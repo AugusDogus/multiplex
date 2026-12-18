@@ -1,0 +1,238 @@
+{
+  "version": "2.0.0",
+  "protocolVersion": "1.6.4",
+  "drift": {
+    "softThresholdMs": 40,
+    "hardSeekThresholdMs": 400,
+    "minRate": 0.97,
+    "maxRate": 1.03
+  },
+  "rotation": {
+    "advanceLeadSeconds": 45,
+    "minPlaybackSeconds": 5,
+    "endThresholdSeconds": 0.5,
+    "createStaggerMs": 8000,
+    "everyoneJoinedGraceMs": 10000,
+    "maxRoomAgeMs": 1800000
+  },
+  "syncplayVectors": [
+    {
+      "id": "sync-01-initial-play-apply",
+      "description": "Remote play command with higher commandId updates target state and emits ApplyPlayback",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 0,
+        "paused": true,
+        "positionMs": 0,
+        "lastUpdateMs": 1000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 1500,
+        "fromDeviceId": "dev-b",
+        "commandId": 1,
+        "paused": false,
+        "positionMs": 12000
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 1,
+        "paused": false,
+        "positionMs": 12000,
+        "action": "hard_seek"
+      }
+    },
+    {
+      "id": "sync-02-stale-command-ignored",
+      "description": "Remote command with commandId lower than current state is rejected without mutating playback",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 5,
+        "paused": false,
+        "positionMs": 45000,
+        "lastUpdateMs": 5000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 5200,
+        "fromDeviceId": "dev-b",
+        "commandId": 4,
+        "paused": true,
+        "positionMs": 30000
+      },
+      "expect": {
+        "accepted": false,
+        "commandId": 5,
+        "paused": false,
+        "positionMs": 45000,
+        "action": "none"
+      }
+    },
+    {
+      "id": "sync-03-self-echo-suppressed",
+      "description": "Echo of local device's own commandId does not trigger redundant seek",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 7,
+        "paused": false,
+        "positionMs": 90000,
+        "lastUpdateMs": 10000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 10100,
+        "fromDeviceId": "dev-a",
+        "commandId": 7,
+        "paused": false,
+        "positionMs": 90000
+      },
+      "expect": {
+        "accepted": false,
+        "commandId": 7,
+        "paused": false,
+        "positionMs": 90000,
+        "action": "none"
+      }
+    },
+    {
+      "id": "sync-04-small-drift-soft-nudge",
+      "description": "Drift between 40ms and 400ms while playing emits soft_nudge instead of hard_seek",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 8,
+        "paused": false,
+        "positionMs": 60000,
+        "lastUpdateMs": 20000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 20000,
+        "fromDeviceId": "dev-b",
+        "commandId": 9,
+        "paused": false,
+        "positionMs": 60180
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 9,
+        "paused": false,
+        "positionMs": 60180,
+        "action": "soft_nudge"
+      }
+    },
+    {
+      "id": "sync-05-tiny-drift-ignored",
+      "description": "Drift within 40ms while playing updates commandId with no corrective seek",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 9,
+        "paused": false,
+        "positionMs": 60180,
+        "lastUpdateMs": 21000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 21000,
+        "fromDeviceId": "dev-b",
+        "commandId": 10,
+        "paused": false,
+        "positionMs": 60205
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 10,
+        "paused": false,
+        "positionMs": 60205,
+        "action": "none"
+      }
+    },
+    {
+      "id": "sync-06-local-seek-increments-counter",
+      "description": "Local user seek increments commandId monotonically and requests broadcast",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 10,
+        "paused": false,
+        "positionMs": 60205,
+        "lastUpdateMs": 22000
+      },
+      "event": {
+        "kind": "local_seek",
+        "nowMs": 22500,
+        "positionMs": 120000
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 11,
+        "paused": false,
+        "positionMs": 120000,
+        "action": "broadcast"
+      }
+    }
+  ],
+  "leaderElectionVectors": [
+    {
+      "id": "leader-01-capability-priority-and-id-tiebreak",
+      "description": "Clients supporting room creation sort before observer-only clients, then by plexUserId and deviceId",
+      "participants": [
+        { "plexUserId": 200, "deviceId": "gc-1", "canCreateRoom": false, "isPresent": true },
+        { "plexUserId": 150, "deviceId": "web-2", "canCreateRoom": true, "isPresent": true },
+        { "plexUserId": 100, "deviceId": "rune-1", "canCreateRoom": true, "isPresent": true },
+        { "plexUserId": 100, "deviceId": "ios-1", "canCreateRoom": true, "isPresent": false }
+      ],
+      "expectOrder": ["rune-1", "web-2", "gc-1"]
+    }
+  ],
+  "socialVectors": [
+    {
+      "id": "social-01-chat-bounded-ring-and-reaction",
+      "description": "Chat messages are deduplicated by id and capped at maxMessages; reactions remain bounded and typed",
+      "maxMessages": 3,
+      "events": [
+        {
+          "kind": "chat",
+          "id": "m1",
+          "userId": 100,
+          "author": "Augie",
+          "body": "Ready?",
+          "sentAtMs": 1000
+        },
+        {
+          "kind": "chat",
+          "id": "m1",
+          "userId": 100,
+          "author": "Augie",
+          "body": "Ready?",
+          "sentAtMs": 1000
+        },
+        {
+          "kind": "chat",
+          "id": "m2",
+          "userId": 200,
+          "author": "Sam",
+          "body": "Yep!",
+          "sentAtMs": 1200
+        },
+        {
+          "kind": "chat",
+          "id": "m3",
+          "userId": 100,
+          "author": "Augie",
+          "body": "Starting",
+          "sentAtMs": 1400
+        },
+        {
+          "kind": "chat",
+          "id": "m4",
+          "userId": 200,
+          "author": "Sam",
+          "body": "Nice",
+          "sentAtMs": 1600
+        },
+        { "kind": "reaction", "id": "r1", "userId": 200, "emoji": "popcorn", "sentAtMs": 1700 }
+      ],
+      "expectChatIds": ["m2", "m3", "m4"],
+      "expectLastReactionEmoji": "popcorn"
+    }
+  ]
+}

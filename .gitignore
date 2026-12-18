@@ -1,64 +1,26 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
-# dependencies
+# Dependencies & build outputs
 node_modules/
-.pnp
-.pnp.js
-
-# testing
-coverage/
-
-# database
-db.sqlite
-*.sqlite-journal
-
-# next.js
-.next/
-out/
-next-env.d.ts
-
-# production
+dist/
 build/
-
-# misc
-.DS_Store
-*.pem
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-
-# local env files
-# do not commit any .env files to git, except for the .env.example file. https://create.t3.gg/en/usage/env-variables#using-environment-variables
-.env
-.env*.local
-
-# vercel
-.vercel
-
-# typescript
+target/
+.turbo/
 *.tsbuildinfo
 
-# local compiler caches
-.zig-cache/
+# Vendored agent reference sources (opensrc)
+opensrc/
+.agent_sources/
 
-# idea files
-.idea
+# Env & local secrets
+.env
+.env.*
+!.env.example
 
-# llms
-llms/
+# OS & editor
+.DS_Store
+Thumbs.db
 
-# Ephemeral agent/implementation plans — keep out of the repo.
-plans/
-
-# playwright
-/apps/web/test-results/
-/apps/web/playwright-report/
-/apps/web/blob-report/
-/apps/web/playwright/.cache/
-/apps/web/e2e/.auth/
-
-# local Watch Together harness credentials and generated artifacts
-/.watch-together-harness/
+# Test & emulator artifacts
+test-results/
+playwright-report/
+*.log
+packages/mpx-core/build/

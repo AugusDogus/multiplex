@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-
-MULTIPLEX_PLATFORM=gamecube sh \
-  "$script_dir/../../../packages/libogc-gx/scripts/build-reference-dol.sh"

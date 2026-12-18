@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": [
+    "opensrc/**",
+    ".agents/**",
+    ".claude/**",
+    ".cursor/**",
+    "packages/tokens/generated/**",
+    "packages/mpx-core/**"
+  ]
+}
