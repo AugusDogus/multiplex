@@ -1,5 +1,5 @@
-import "@multiplex/tokens/marquee.css";
-import "./components/marquee/marquee.css";
+import "@multiplex/tokens/multiplex.css";
+import "./components/ui/ui.css";
 import "./app/app.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

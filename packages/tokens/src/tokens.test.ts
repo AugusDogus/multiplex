@@ -49,7 +49,7 @@ const mutate = (path: string, value: unknown): unknown => {
 const parsed = parse(specJson);
 if (!parsed.ok)
   throw new Error(`spec must be valid for this suite:\n${JSON.stringify(parsed.error, null, 2)}`);
-const marquee = parsed.value;
+const multiplex = parsed.value;
 
 const errorsOf = (doc: unknown): ReadonlyArray<SchemaError> => {
   const result = parse(doc);
@@ -95,7 +95,7 @@ describe("Color", () => {
   });
 
   test("translucent foregrounds are composited before measuring", () => {
-    const canvas = marquee.color.dark.canvas;
+    const canvas = multiplex.color.dark.canvas;
     const halfWhite = { r: 1, g: 1, b: 1, alpha: 0.5 };
     const opaque = Color.over(halfWhite, canvas);
     expect(Color.isOpaque(opaque)).toBe(true);
@@ -107,8 +107,8 @@ describe("Color", () => {
     expect(Color.toRgb565({ r: 1, g: 0, b: 0, alpha: 1 })).toBe(0xf800);
     expect(Color.toRgb565({ r: 0, g: 1, b: 0, alpha: 1 })).toBe(0x07e0);
     expect(Color.toRgb565({ r: 0, g: 0, b: 1, alpha: 1 })).toBe(0x001f);
-    const canvas = Color.toRgba8(marquee.color.dark.canvas);
-    const back = Color.toRgba8(Color.fromRgb565(Color.toRgb565(marquee.color.dark.canvas)));
+    const canvas = Color.toRgba8(multiplex.color.dark.canvas);
+    const back = Color.toRgba8(Color.fromRgb565(Color.toRgb565(multiplex.color.dark.canvas)));
     expect(Math.abs(back.r - canvas.r)).toBeLessThanOrEqual(4);
     expect(Math.abs(back.g - canvas.g)).toBeLessThanOrEqual(2);
     expect(Math.abs(back.b - canvas.b)).toBeLessThanOrEqual(4);
@@ -147,37 +147,41 @@ describe("DTCG reader", () => {
   });
 });
 
-describe("Marquee spec", () => {
+describe("Multiplex token spec", () => {
   test("parses and satisfies every invariant", () => {
     expect(parsed.ok).toBe(true);
   });
 
   test("defines all six primitives and all four tiers", () => {
-    expect(Object.keys(marquee.primitive).toSorted()).toEqual([...PRIMITIVES].toSorted());
-    expect(Object.keys(marquee.tier).toSorted()).toEqual([...TIERS].toSorted());
+    expect(Object.keys(multiplex.primitive).toSorted()).toEqual([...PRIMITIVES].toSorted());
+    expect(Object.keys(multiplex.tier).toSorted()).toEqual([...TIERS].toSorted());
   });
 
-  test("pins the core Marquee values", () => {
-    expect(Color.toHex(marquee.color.dark.canvas)).toBe("#0b0b0e");
-    expect(marquee.typography.sizeVh).toEqual({
+  test("pins the core Multiplex token values", () => {
+    expect(Color.toHex(multiplex.color.dark.canvas)).toBe("#0b0b0e");
+    expect(multiplex.typography.sizeVh).toEqual({
       display: 6,
       title: 3.6,
       body: 2.6,
       caption: 2.1,
       overline: 1.8,
     });
-    expect(marquee.typography.weight).toEqual({ tier1: 400, tier2: 500, tier3: 500, tier4: 600 });
-    expect(marquee.typography.fontFamily.display.slice(0, 2)).toEqual(["Geist", "Inter Display"]);
-    expect(marquee.focus).toMatchObject({ scale: 1.08, hoverScale: 1.04, outlineWidthPx: 3 });
-    expect(marquee.focus.outlineColor).toEqual(marquee.color.dark.accent.base);
-    expect(marquee.motion.spring).toEqual({ response: 0.35, damping: 0.85 });
-    expect(marquee.motion.eased).toEqual({ liftMs: 160, sheetMs: 220, easing: [0.22, 1, 0.36, 1] });
-    expect(TIERS.map((t) => marquee.tier[t].springs)).toEqual([true, true, false, false]);
+    expect(multiplex.typography.weight).toEqual({ tier1: 400, tier2: 500, tier3: 500, tier4: 600 });
+    expect(multiplex.typography.fontFamily.display.slice(0, 2)).toEqual(["Geist", "Inter Display"]);
+    expect(multiplex.focus).toMatchObject({ scale: 1.08, hoverScale: 1.04, outlineWidthPx: 3 });
+    expect(multiplex.focus.outlineColor).toEqual(multiplex.color.dark.accent.base);
+    expect(multiplex.motion.spring).toEqual({ response: 0.35, damping: 0.85 });
+    expect(multiplex.motion.eased).toEqual({
+      liftMs: 160,
+      sheetMs: 220,
+      easing: [0.22, 1, 0.36, 1],
+    });
+    expect(TIERS.map((t) => multiplex.tier[t].springs)).toEqual([true, true, false, false]);
   });
 
   test("covers Movies, TV, Live TV, Music, Photos, and Watch Together with the right aspects", () => {
     expect(Object.keys(MEDIA_COVERAGE).toSorted()).toEqual([...MEDIA].toSorted());
-    const { Tile, Sheet, Transport } = marquee.primitive;
+    const { Tile, Sheet, Transport } = multiplex.primitive;
     expect(Tile.poster).toEqual({ w: 2, h: 3 });
     expect(Tile.still).toEqual({ w: 16, h: 9 });
     expect(Tile.channel).toEqual({ w: 16, h: 9 });
@@ -185,22 +189,22 @@ describe("Marquee spec", () => {
     expect(Tile.photo).toEqual({ w: 4, h: 3 });
     expect(Sheet.lightbox).toEqual({ standard: { w: 4, h: 3 }, wide: { w: 16, h: 9 } });
     expect(Transport.miniPlayer.artwork).toEqual({ w: 1, h: 1 });
-    expect(marquee.primitive.Room.chatDrawer.maxMessages).toBeGreaterThan(0);
+    expect(multiplex.primitive.Room.chatDrawer.maxMessages).toBeGreaterThan(0);
   });
 
   test("every text level reaches WCAG AA over canvas and every surface in both palettes", () => {
-    for (const palette of [marquee.color.dark, marquee.color.light]) {
+    for (const palette of [multiplex.color.dark, multiplex.color.light]) {
       for (const level of TEXT_LEVELS) {
         for (const bg of [palette.canvas, ...palette.surface]) {
           expect(Color.contrast(palette.text[level], bg)).toBeGreaterThanOrEqual(AA_TEXT);
         }
       }
     }
-    expect(marquee.color.dark.text.secondary.alpha).toBeGreaterThanOrEqual(0.7);
+    expect(multiplex.color.dark.text.secondary.alpha).toBeGreaterThanOrEqual(0.7);
   });
 
   test("Tier 4 is a centered 592x444 safe area inside 640x480 with 2px strokes and 4.5 posters", () => {
-    const t4 = marquee.tier.tier4;
+    const t4 = multiplex.tier.tier4;
     expect([t4.logicalWidth, t4.logicalHeight]).toEqual([640, 480]);
     expect(safeRect(t4)).toEqual({ x: 24, y: 18, w: 592, h: 444 });
     expect(t4.minStrokePx).toBeGreaterThanOrEqual(2);
@@ -221,15 +225,15 @@ describe("Marquee spec", () => {
 
   test("TV tiers never render text below a 20px caption and keep the scale monotonic", () => {
     for (const tier of TIERS) {
-      const sizes = TYPE_ROLES.map((role) => resolvedTextPx(marquee, tier, role));
+      const sizes = TYPE_ROLES.map((role) => resolvedTextPx(multiplex, tier, role));
       expect(sizes).toEqual(sizes.toSorted((a, b) => b - a));
       if (tier !== "tier1")
-        expect(resolvedTextPx(marquee, tier, "caption")).toBeGreaterThanOrEqual(20);
+        expect(resolvedTextPx(multiplex, tier, "caption")).toBeGreaterThanOrEqual(20);
     }
   });
 
   test("only Tier 1 offers light mode", () => {
-    expect(TIERS.filter((t) => marquee.tier[t].lightMode)).toEqual(["tier1"]);
+    expect(TIERS.filter((t) => multiplex.tier[t].lightMode)).toEqual(["tier1"]);
   });
 });
 
@@ -389,7 +393,7 @@ describe("invariant enforcement", () => {
 });
 
 describe("Easing LUT", () => {
-  const lut = Easing.lut(marquee.motion.eased.easing);
+  const lut = Easing.lut(multiplex.motion.eased.easing);
 
   test("has 256 monotonic uint16 samples from 0 to 65535", () => {
     expect(lut).toHaveLength(LUT_SIZE);
@@ -405,7 +409,7 @@ describe("Easing LUT", () => {
 
   test("matches the analytic curve and is ease-out shaped", () => {
     expect(lut[128]).toBe(
-      Math.round(Easing.evaluate(marquee.motion.eased.easing, 128 / 255) * LUT_MAX),
+      Math.round(Easing.evaluate(multiplex.motion.eased.easing, 128 / 255) * LUT_MAX),
     );
     expect(lut[64] ?? 0).toBeGreaterThan(LUT_MAX * 0.5);
     expect(Easing.evaluate([0, 0, 1, 1], 0.3)).toBeCloseTo(0.3, 9);
@@ -413,16 +417,16 @@ describe("Easing LUT", () => {
 });
 
 describe("compile", () => {
-  const files = compile(marquee);
+  const files = compile(multiplex);
   const byName = new Map(files.map((f) => [f.fileName, f.contents]));
   const get = (name: TargetFileName): string => byName.get(name) ?? "";
 
   test("emits exactly the five targets, deterministically", () => {
     expect(files.map((f) => f.fileName)).toEqual(TARGETS.map((t) => t.fileName));
-    expect(compile(marquee)).toEqual(files);
+    expect(compile(multiplex)).toEqual(files);
     for (const { contents } of files) {
       expect(contents).toContain(
-        "GENERATED by @multiplex/tokens from spec/tokens/marquee.tokens.json. DO NOT EDIT.",
+        "GENERATED by @multiplex/tokens from spec/tokens/multiplex.tokens.json. DO NOT EDIT.",
       );
       expect(contents.endsWith("\n")).toBe(true);
       expect(balanced(contents)).toBe(true);
@@ -436,8 +440,8 @@ describe("compile", () => {
     expect(onDisk).toEqual(files.map((f) => f.contents));
   });
 
-  test("marquee.css exposes custom properties with Tier 1-only light mode", () => {
-    const css = get("marquee.css");
+  test("multiplex.css exposes custom properties with Tier 1-only light mode", () => {
+    const css = get("multiplex.css");
     expect(css).toContain("--mpx-color-canvas: #0b0b0e;");
     expect(css).toContain("--mpx-font-size-caption: max(2.1vh, var(--mpx-min-text));");
     expect(css).toContain("--mpx-ease: cubic-bezier(0.22, 1, 0.36, 1);");
@@ -451,33 +455,33 @@ describe("compile", () => {
     expect(css).not.toMatch(/\[data-mpx-tier="tier[234]"\][^{]*\{[^}]*color-scheme: light/);
   });
 
-  test("MarqueeTokens.swift declares Sendable tokens and the Glass gate", () => {
-    const swift = get("MarqueeTokens.swift");
-    expect(swift).toContain("public struct MarqueeRGBA: Sendable, Hashable {");
-    expect(swift).toContain("public struct MarqueeTierCapabilities: Sendable, Hashable {");
-    expect(swift).toContain("canvas: MarqueeRGBA(rgba8: 0x0B0B0EFF)");
+  test("MultiplexTokens.swift declares Sendable tokens and the Glass gate", () => {
+    const swift = get("MultiplexTokens.swift");
+    expect(swift).toContain("public struct MultiplexRGBA: Sendable, Hashable {");
+    expect(swift).toContain("public struct MultiplexTierCapabilities: Sendable, Hashable {");
+    expect(swift).toContain("canvas: MultiplexRGBA(rgba8: 0x0B0B0EFF)");
     expect(swift).toContain("public enum Glass {");
     expect(swift).toContain("return caps.blur && caps.alphaLayers");
     expect(swift).toContain(
       ".spring(response: springResponse, dampingFraction: springDampingFraction)",
     );
     expect(swift).toMatch(
-      /case \.tier4:\s+return MarqueeTierCapabilities\(\s+blur: false,\s+alphaLayers: false/,
+      /case \.tier4:\s+return MultiplexTierCapabilities\(\s+blur: false,\s+alphaLayers: false/,
     );
   });
 
-  test("MarqueeTokens.kt maps to Compose and Material 3", () => {
-    const kt = get("MarqueeTokens.kt");
+  test("MultiplexTokens.kt maps to Compose and Material 3", () => {
+    const kt = get("MultiplexTokens.kt");
     expect(kt).toContain("package gg.multiplex.tokens");
-    expect(kt).toContain("object MarqueeTokens {");
+    expect(kt).toContain("object MultiplexTokens {");
     expect(kt).toContain("canvas = Color(0xFF0B0B0E),");
     expect(kt).toContain("val Easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)");
-    expect(kt).toContain("fun MarqueePalette.toColorScheme(dark: Boolean): ColorScheme =");
+    expect(kt).toContain("fun MultiplexPalette.toColorScheme(dark: Boolean): ColorScheme =");
     expect(kt).toContain("spring(dampingRatio = SpringDampingRatio, stiffness = SpringStiffness)");
   });
 
-  test("marquee_tokens.rs declares TierCapabilities, palettes, and the LUT", () => {
-    const rs = get("marquee_tokens.rs");
+  test("multiplex_tokens.rs declares TierCapabilities, palettes, and the LUT", () => {
+    const rs = get("multiplex_tokens.rs");
     expect(rs).toContain("pub struct TierCapabilities {");
     expect(rs).toContain("pub const TIER4: TierCapabilities = TierCapabilities {");
     expect(rs).toContain("safe_rect: Rect { x: 24, y: 18, w: 592, h: 444 },");
@@ -499,7 +503,7 @@ describe("compile", () => {
     expect(h).not.toMatch(/\bmalloc\b|\bfloat\b|\bdouble\b/);
     const body = /mpx_ease_lut\[MPX_EASE_LUT_SIZE\] = \{([^}]*)\}/.exec(h)?.[1] ?? "";
     const values = body.match(/\d+(?=u)/g)?.map(Number) ?? [];
-    expect(values).toEqual([...Easing.lut(marquee.motion.eased.easing)]);
+    expect(values).toEqual([...Easing.lut(multiplex.motion.eased.easing)]);
   });
 });
 
@@ -517,7 +521,7 @@ describe("native toolchains (skipped when not installed)", () => {
   const generated = join(import.meta.dir, "..", "generated");
 
   test.skipIf(Bun.which("rustc") === null)(
-    "rustc compiles marquee_tokens.rs with -D warnings",
+    "rustc compiles multiplex_tokens.rs with -D warnings",
     async () => {
       const dir = await mkdtemp(join(tmpdir(), "mpx-tokens-rs-"));
       try {
@@ -529,7 +533,7 @@ describe("native toolchains (skipped when not installed)", () => {
           "lib",
           "-D",
           "warnings",
-          join(generated, "marquee_tokens.rs"),
+          join(generated, "multiplex_tokens.rs"),
           "-o",
           join(dir, "lib.rlib"),
         ]);
@@ -579,7 +583,7 @@ describe("native toolchains (skipped when not installed)", () => {
         const probe = await run([exe]);
         const [start, end, mid, safeW, canvas] = probe.out.trim().split(" ").map(Number);
         expect([start, end, safeW, canvas]).toEqual([0, 65535, 592, 0x0862]);
-        const analytic = Easing.evaluate(marquee.motion.eased.easing, 32768 / 65535) * LUT_MAX;
+        const analytic = Easing.evaluate(multiplex.motion.eased.easing, 32768 / 65535) * LUT_MAX;
         expect(Math.abs((mid ?? 0) - analytic)).toBeLessThan(LUT_MAX * 0.002);
       } finally {
         await rm(dir, { recursive: true, force: true });

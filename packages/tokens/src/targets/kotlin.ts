@@ -1,6 +1,6 @@
 import { Color } from "../color.ts";
 import { Easing } from "../easing.ts";
-import { type Marquee, type Palette, TIERS, TYPE_ROLES, type Tier } from "../schema.ts";
+import { type Multiplex, type Palette, TIERS, TYPE_ROLES, type Tier } from "../schema.ts";
 import {
   CAP_FIELDS,
   GENERATED_NOTICE,
@@ -25,24 +25,24 @@ const color = (c: Color): string => {
 };
 
 const palette = (p: Palette): string =>
-  `MarqueePalette(\n${paletteEntries(p)
+  `MultiplexPalette(\n${paletteEntries(p)
     .map(([name, c]) => `        ${name} = ${color(c)},`)
     .join("\n")}\n    )`;
 
-const caps = (m: Marquee, tier: Tier): string => {
+const caps = (m: Multiplex, tier: Tier): string => {
   const c = m.tier[tier];
   const args = CAP_FIELDS.map(({ key, kind }) => {
     const v = c[key];
     const literal = typeof v === "boolean" ? String(v) : kind === "float" ? kfloat(v) : int(v);
     return `            ${key} = ${literal},`;
   });
-  return `        MarqueeTier.${pascal(tier)} -> MarqueeTierCapabilities(\n${args.join("\n")}\n        )`;
+  return `        MultiplexTier.${pascal(tier)} -> MultiplexTierCapabilities(\n${args.join("\n")}\n        )`;
 };
 
 const perTier = (name: string, values: Readonly<Record<Tier, number>>): string =>
   [
-    `        fun ${name}(tier: MarqueeTier): Int = when (tier) {`,
-    ...TIERS.map((t) => `            MarqueeTier.${pascal(t)} -> ${int(values[t])}`),
+    `        fun ${name}(tier: MultiplexTier): Int = when (tier) {`,
+    ...TIERS.map((t) => `            MultiplexTier.${pascal(t)} -> ${int(values[t])}`),
     "        }",
   ].join("\n");
 
@@ -68,7 +68,7 @@ const COLOR_SCHEME_ARGS = [
 
 const stringLiteralList = (xs: ReadonlyArray<string>): string => `listOf(${quotedList(xs)})`;
 
-export const emitKotlin = (m: Marquee): string => {
+export const emitKotlin = (m: Multiplex): string => {
   const [x1, y1, x2, y2] = m.motion.eased.easing;
   return `// ${GENERATED_NOTICE}
 @file:Suppress("MagicNumber")
@@ -88,15 +88,15 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-enum class MarqueeTier { ${TIERS.map(pascal).join(", ")} }
+enum class MultiplexTier { ${TIERS.map(pascal).join(", ")} }
 
-enum class MarqueeTypeRole { ${TYPE_ROLES.map(pascal).join(", ")} }
+enum class MultiplexTypeRole { ${TYPE_ROLES.map(pascal).join(", ")} }
 
-data class MarqueeAspect(val width: Int, val height: Int) {
+data class MultiplexAspect(val width: Int, val height: Int) {
     val ratio: Float get() = width.toFloat() / height.toFloat()
 }
 
-data class MarqueeTierCapabilities(
+data class MultiplexTierCapabilities(
 ${CAP_FIELDS.map(({ key, kind }) => `    val ${key}: ${KOTLIN_TYPE[kind]},`).join("\n")}
 ) {
     /** Overscan-safe rect in logical pixels; insets are split evenly across opposite edges. */
@@ -106,22 +106,22 @@ ${CAP_FIELDS.map(({ key, kind }) => `    val ${key}: ${KOTLIN_TYPE[kind]},`).joi
     val safeHeight: Int get() = logicalHeight - 2 * safeY
 }
 
-data class MarqueePalette(
+data class MultiplexPalette(
 ${paletteEntries(m.color.dark)
   .map(([name]) => `    val ${name}: Color,`)
   .join("\n")}
 )
 
-object MarqueeTokens {
+object MultiplexTokens {
     val Dark = ${palette(m.color.dark)}
 
     /** Tier 1 only. TV tiers are dark-only; use [palette]. */
     val Light = ${palette(m.color.light)}
 
-    fun palette(tier: MarqueeTier, prefersLight: Boolean): MarqueePalette =
+    fun palette(tier: MultiplexTier, prefersLight: Boolean): MultiplexPalette =
         if (prefersLight && capabilities(tier).lightMode) Light else Dark
 
-    fun capabilities(tier: MarqueeTier): MarqueeTierCapabilities = when (tier) {
+    fun capabilities(tier: MultiplexTier): MultiplexTierCapabilities = when (tier) {
 ${TIERS.map((t) => caps(m, t)).join("\n")}
     }
 
@@ -130,8 +130,8 @@ ${TIERS.map((t) => caps(m, t)).join("\n")}
         val TextFamilies: List<String> = ${stringLiteralList(m.typography.fontFamily.text)}
 
         /** Percent of viewport height. */
-        fun sizeVh(role: MarqueeTypeRole): Float = when (role) {
-${TYPE_ROLES.map((r) => `            MarqueeTypeRole.${pascal(r)} -> ${kfloat(m.typography.sizeVh[r])}`).join("\n")}
+        fun sizeVh(role: MultiplexTypeRole): Float = when (role) {
+${TYPE_ROLES.map((r) => `            MultiplexTypeRole.${pascal(r)} -> ${kfloat(m.typography.sizeVh[r])}`).join("\n")}
         }
 
 ${perTier("minTextPx", m.typography.minTextPx)}
@@ -139,7 +139,7 @@ ${perTier("minTextPx", m.typography.minTextPx)}
 ${perTier("weight", m.typography.weight)}
 
         /** Resolved size: max(vh * viewportHeight / 100, minTextPx(tier)). */
-        fun size(role: MarqueeTypeRole, viewportHeight: Dp, tier: MarqueeTier): Dp =
+        fun size(role: MultiplexTypeRole, viewportHeight: Dp, tier: MultiplexTier): Dp =
             max(sizeVh(role) * viewportHeight.value / 100f, minTextPx(tier).toFloat()).dp
     }
 
@@ -154,7 +154,7 @@ ${perTier("weight", m.typography.weight)}
     }
 
     object Motion {
-        /** Tier 1-2 only ([MarqueeTierCapabilities.springs]). */
+        /** Tier 1-2 only ([MultiplexTierCapabilities.springs]). */
         const val SpringResponse: Float = ${kfloat(m.motion.spring.response)}
         const val SpringDampingRatio: Float = ${kfloat(m.motion.spring.damping)}
         /** Unit-mass stiffness derived from response: (2π / response)². */
@@ -164,7 +164,7 @@ ${perTier("weight", m.typography.weight)}
         val Easing = CubicBezierEasing(${kfloat(x1)}, ${kfloat(y1)}, ${kfloat(x2)}, ${kfloat(y2)})
 
         /** Lift animation for a tier: spring on tier1-tier2, baked eased curve otherwise. */
-        fun <T> lift(tier: MarqueeTier): AnimationSpec<T> =
+        fun <T> lift(tier: MultiplexTier): AnimationSpec<T> =
             if (capabilities(tier).springs) {
                 spring(dampingRatio = SpringDampingRatio, stiffness = SpringStiffness)
             } else {
@@ -180,13 +180,13 @@ ${primitiveScalars(m)
   )
   .join("\n")}
 ${primitiveAspects(m)
-  .map(([name, a]) => `        val ${pascal(name)} = MarqueeAspect(${int(a.w)}, ${int(a.h)})`)
+  .map(([name, a]) => `        val ${pascal(name)} = MultiplexAspect(${int(a.w)}, ${int(a.h)})`)
   .join("\n")}
     }
 }
 
-/** Material 3 Expressive color scheme mapped from a Marquee palette. */
-fun MarqueePalette.toColorScheme(dark: Boolean): ColorScheme =
+/** Material 3 Expressive color scheme mapped from a Multiplex palette. */
+fun MultiplexPalette.toColorScheme(dark: Boolean): ColorScheme =
     if (dark) {
         darkColorScheme(${COLOR_SCHEME_ARGS})
     } else {

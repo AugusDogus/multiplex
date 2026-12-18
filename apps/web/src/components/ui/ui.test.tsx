@@ -6,7 +6,7 @@ import { FocusMemory, ShelfNav } from "./focus";
 import {
   DriftStatus,
   Hero,
-  MarqueeLimits,
+  MultiplexLimits,
   ReactionBursts,
   Room,
   type RoomProps,
@@ -206,15 +206,15 @@ describe("Room", () => {
     );
   });
 
-  test("reaction bursts are bounded by Marquee tokens", () => {
+  test("reaction bursts are bounded by Multiplex tokens", () => {
     const bursts = Array.from({ length: 5 }, (_, i) => ({
       key: `r${i}`,
       reaction: { id: `r${i}`, userId: 1, author: "bob", emoji: "popcorn", sentAtMs: i },
     }));
     const html = renderToStaticMarkup(<ReactionBursts bursts={bursts} onDone={noop} />);
-    expect(html.match(/class="mpx-burst"/g)).toHaveLength(MarqueeLimits.reactionMaxConcurrent);
+    expect(html.match(/class="mpx-burst"/g)).toHaveLength(MultiplexLimits.reactionMaxConcurrent);
     expect(html.match(/mpx-burst__particle/g)).toHaveLength(
-      MarqueeLimits.reactionMaxConcurrent * MarqueeLimits.reactionParticles,
+      MultiplexLimits.reactionMaxConcurrent * MultiplexLimits.reactionParticles,
     );
     expect(html).toContain("🍿");
   });
@@ -230,15 +230,15 @@ describe("token discipline", () => {
       })),
     );
 
-  test("CSS uses only defined Marquee variables and no raw colours, lengths or timings", async () => {
+  test("CSS uses only defined Multiplex variables and no raw colours, lengths or timings", async () => {
     const generated = await Bun.file(
-      new URL("../../../../../packages/tokens/generated/marquee.css", import.meta.url),
+      new URL("../../../../../packages/tokens/generated/multiplex.css", import.meta.url),
     ).text();
     const defined = new Set(Array.from(generated.matchAll(/(--mpx-[\w-]+):/g), (m) => m[1]));
     const sheets = await sources("src/**/*.css");
     expect(sheets.map((s) => s.path).toSorted()).toEqual([
       "src/app/app.css",
-      "src/components/marquee/marquee.css",
+      "src/components/ui/ui.css",
     ]);
     for (const { path, text } of sheets) {
       const css = text.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -263,7 +263,7 @@ describe("token discipline", () => {
   });
 
   test("motion respects prefers-reduced-motion", async () => {
-    const css = await Bun.file(new URL("./marquee.css", import.meta.url)).text();
+    const css = await Bun.file(new URL("./ui.css", import.meta.url)).text();
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
-import { Hero, Shelf, Tile, type TileShape } from "../components/marquee";
+import { Hero, Shelf, Tile, type TileShape } from "../components/ui";
 import { describe, runResult } from "./run";
 
 export type Catalog = {

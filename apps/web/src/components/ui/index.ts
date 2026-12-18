@@ -22,4 +22,4 @@ export {
   type TransportHandle,
   type TransportProps,
 } from "./Transport";
-export { MarqueeLimits } from "./tokens";
+export { MultiplexLimits } from "./tokens";

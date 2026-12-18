@@ -9,7 +9,7 @@ import {
   type RoomPhase,
   type SeatView,
   type SyncCommand,
-} from "../components/marquee";
+} from "../components/ui";
 
 export type RoomView = {
   readonly phase: RoomPhase;

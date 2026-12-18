@@ -1,5 +1,5 @@
 import { Color } from "../color.ts";
-import { type Marquee, type Palette, TIERS, TYPE_ROLES, type Tier } from "../schema.ts";
+import { type Multiplex, type Palette, TIERS, TYPE_ROLES, type Tier } from "../schema.ts";
 import {
   CAP_FIELDS,
   GENERATED_NOTICE,
@@ -14,26 +14,26 @@ import {
 
 const SWIFT_TYPE = { bool: "Bool", int: "Int", float: "Double" } as const;
 
-const rgba = (c: Color): string => `MarqueeRGBA(rgba8: ${hex(Color.toRgba8Packed(c), 8)})`;
+const rgba = (c: Color): string => `MultiplexRGBA(rgba8: ${hex(Color.toRgba8Packed(c), 8)})`;
 
 const palette = (p: Palette): string =>
-  `MarqueePalette(\n${paletteEntries(p)
+  `MultiplexPalette(\n${paletteEntries(p)
     .map(([name, c]) => `        ${name}: ${rgba(c)}`)
     .join(",\n")}\n    )`;
 
-const caps = (m: Marquee, tier: Tier): string => {
+const caps = (m: Multiplex, tier: Tier): string => {
   const c = m.tier[tier];
   const args = CAP_FIELDS.map(({ key, kind }) => {
     const v = c[key];
     const literal = typeof v === "boolean" ? String(v) : kind === "float" ? float(v) : int(v);
     return `                ${key}: ${literal}`;
   });
-  return `        case .${tier}:\n            return MarqueeTierCapabilities(\n${args.join(",\n")}\n            )`;
+  return `        case .${tier}:\n            return MultiplexTierCapabilities(\n${args.join(",\n")}\n            )`;
 };
 
 const perTierSwitch = (name: string, values: Readonly<Record<Tier, number>>): string =>
   [
-    `        public static func ${name}(for tier: MarqueeTier) -> Int {`,
+    `        public static func ${name}(for tier: MultiplexTier) -> Int {`,
     "            switch tier {",
     ...TIERS.map((t) => `            case .${t}: return ${int(values[t])}`),
     "            }",
@@ -42,7 +42,7 @@ const perTierSwitch = (name: string, values: Readonly<Record<Tier, number>>): st
 
 const stringLiteralList = (xs: ReadonlyArray<string>): string => `[${quotedList(xs)}]`;
 
-export const emitSwift = (m: Marquee): string => {
+export const emitSwift = (m: Multiplex): string => {
   const [x1, y1, x2, y2] = m.motion.eased.easing;
   return `// ${GENERATED_NOTICE}
 // Swift 6, strict concurrency safe: every token is an immutable Sendable value.
@@ -52,7 +52,7 @@ import SwiftUI
 #endif
 
 /// sRGB color with straight alpha, stored as packed 0xRRGGBBAA.
-public struct MarqueeRGBA: Sendable, Hashable {
+public struct MultiplexRGBA: Sendable, Hashable {
     public let rgba8: UInt32
 
     public init(rgba8: UInt32) {
@@ -65,22 +65,22 @@ public struct MarqueeRGBA: Sendable, Hashable {
     public var alpha: Double { Double(rgba8 & 0xFF) / 255.0 }
 }
 
-public struct MarqueeAspect: Sendable, Hashable {
+public struct MultiplexAspect: Sendable, Hashable {
     public let width: Int
     public let height: Int
 
     public var ratio: Double { Double(width) / Double(height) }
 }
 
-public enum MarqueeTier: String, Sendable, Hashable, CaseIterable {
+public enum MultiplexTier: String, Sendable, Hashable, CaseIterable {
 ${TIERS.map((t) => `    case ${t}`).join("\n")}
 }
 
-public enum MarqueeTypeRole: String, Sendable, Hashable, CaseIterable {
+public enum MultiplexTypeRole: String, Sendable, Hashable, CaseIterable {
 ${TYPE_ROLES.map((r) => `    case ${r}`).join("\n")}
 }
 
-public struct MarqueeTierCapabilities: Sendable, Hashable {
+public struct MultiplexTierCapabilities: Sendable, Hashable {
 ${CAP_FIELDS.map(({ key, kind }) => `    public let ${key}: ${SWIFT_TYPE[kind]}`).join("\n")}
 
     /// Overscan-safe rect in logical pixels; insets are split evenly across opposite edges.
@@ -90,23 +90,23 @@ ${CAP_FIELDS.map(({ key, kind }) => `    public let ${key}: ${SWIFT_TYPE[kind]}`
     public var safeHeight: Int { logicalHeight - 2 * safeY }
 }
 
-public struct MarqueePalette: Sendable, Hashable {
+public struct MultiplexPalette: Sendable, Hashable {
 ${paletteEntries(m.color.dark)
-  .map(([name]) => `    public let ${name}: MarqueeRGBA`)
+  .map(([name]) => `    public let ${name}: MultiplexRGBA`)
   .join("\n")}
 }
 
-public enum MarqueeTokens {
+public enum MultiplexTokens {
     public static let dark = ${palette(m.color.dark)}
 
     /// Tier 1 only. TV tiers are dark-only; use \`palette(for:prefersLight:)\`.
     public static let light = ${palette(m.color.light)}
 
-    public static func palette(for tier: MarqueeTier, prefersLight: Bool) -> MarqueePalette {
+    public static func palette(for tier: MultiplexTier, prefersLight: Bool) -> MultiplexPalette {
         prefersLight && capabilities(for: tier).lightMode ? light : dark
     }
 
-    public static func capabilities(for tier: MarqueeTier) -> MarqueeTierCapabilities {
+    public static func capabilities(for tier: MultiplexTier) -> MultiplexTierCapabilities {
         switch tier {
 ${TIERS.map((t) => caps(m, t)).join("\n")}
         }
@@ -117,7 +117,7 @@ ${TIERS.map((t) => caps(m, t)).join("\n")}
         public static let textFamilies: [String] = ${stringLiteralList(m.typography.fontFamily.text)}
 
         /// Percent of viewport height.
-        public static func sizeVh(_ role: MarqueeTypeRole) -> Double {
+        public static func sizeVh(_ role: MultiplexTypeRole) -> Double {
             switch role {
 ${TYPE_ROLES.map((r) => `            case .${r}: return ${float(m.typography.sizeVh[r])}`).join("\n")}
             }
@@ -128,7 +128,7 @@ ${perTierSwitch("minTextPx", m.typography.minTextPx)}
 ${perTierSwitch("weight", m.typography.weight)}
 
         /// Resolved size in points: max(vh * viewportHeight / 100, minTextPx(tier)).
-        public static func size(_ role: MarqueeTypeRole, viewportHeight: Double, tier: MarqueeTier) -> Double {
+        public static func size(_ role: MultiplexTypeRole, viewportHeight: Double, tier: MultiplexTier) -> Double {
             max(sizeVh(role) * viewportHeight / 100.0, Double(minTextPx(for: tier)))
         }
     }
@@ -144,7 +144,7 @@ ${perTierSwitch("weight", m.typography.weight)}
     }
 
     public enum Motion {
-        /// Tier 1-2 only (\`MarqueeTierCapabilities.springs\`).
+        /// Tier 1-2 only (\`MultiplexTierCapabilities.springs\`).
         public static let springResponse: Double = ${float(m.motion.spring.response)}
         public static let springDampingFraction: Double = ${float(m.motion.spring.damping)}
         public static let liftMs: Int = ${int(m.motion.eased.liftMs)}
@@ -162,7 +162,7 @@ ${primitiveScalars(m)
 ${primitiveAspects(m)
   .map(
     ([name, a]) =>
-      `        public static let ${name} = MarqueeAspect(width: ${int(a.w)}, height: ${int(a.h)})`,
+      `        public static let ${name} = MultiplexAspect(width: ${int(a.w)}, height: ${int(a.h)})`,
   )
   .join("\n")}
     }
@@ -170,21 +170,21 @@ ${primitiveAspects(m)
 
 /// Gate for Liquid Glass and material blur: only tiers that blur alpha layers may use it.
 public enum Glass {
-    public static func isAvailable(on tier: MarqueeTier) -> Bool {
-        let caps = MarqueeTokens.capabilities(for: tier)
+    public static func isAvailable(on tier: MultiplexTier) -> Bool {
+        let caps = MultiplexTokens.capabilities(for: tier)
         return caps.blur && caps.alphaLayers
     }
 }
 
 #if canImport(SwiftUI)
-extension MarqueeRGBA {
+extension MultiplexRGBA {
     public var color: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha) }
 }
 
-extension MarqueeTokens.Motion {
+extension MultiplexTokens.Motion {
     /// Lift animation for a tier: spring on tier1-tier2, baked eased curve otherwise.
-    public static func lift(for tier: MarqueeTier) -> Animation {
-        if MarqueeTokens.capabilities(for: tier).springs {
+    public static func lift(for tier: MultiplexTier) -> Animation {
+        if MultiplexTokens.capabilities(for: tier).springs {
             return .spring(response: springResponse, dampingFraction: springDampingFraction)
         }
         return .timingCurve(easing.x1, easing.y1, easing.x2, easing.y2, duration: Double(liftMs) / 1000.0)

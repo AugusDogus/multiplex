@@ -1,5 +1,5 @@
 /**
- * `bun run build`: validate spec/tokens/marquee.tokens.json and write generated/.
+ * `bun run build`: validate spec/tokens/multiplex.tokens.json and write generated/.
  * `bun run build --check`: fail if generated/ is stale instead of writing.
  */
 import { join } from "node:path";
@@ -15,7 +15,7 @@ const checkOnly = process.argv.includes("--check");
 const specFile = Bun.file(specPath);
 if (!(await specFile.exists())) {
   console.error(
-    `marquee: token spec not found at ${specPath}. Nothing was generated; restore ${SOURCE_PATH}.`,
+    `multiplex: token spec not found at ${specPath}. Nothing was generated; restore ${SOURCE_PATH}.`,
   );
   process.exit(1);
 }
@@ -23,7 +23,7 @@ if (!(await specFile.exists())) {
 const parsed = parseJson(await specFile.text());
 if (!parsed.ok) {
   console.error(
-    `marquee: ${SOURCE_PATH} failed validation (${parsed.error.length} error(s)). generated/ was left untouched.`,
+    `multiplex: ${SOURCE_PATH} failed validation (${parsed.error.length} error(s)). generated/ was left untouched.`,
   );
   for (const error of parsed.error) console.error(`  ${formatSchemaError(error)}`);
   process.exit(1);
@@ -48,10 +48,10 @@ if (!checkOnly) await Promise.all(changed.map((file) => Bun.write(file.path, fil
 
 if (checkOnly && stale.length > 0) {
   console.error(
-    `marquee: generated/ is stale: ${stale.join(", ")}. Run \`bun --filter @multiplex/tokens build\` and commit the result.`,
+    `multiplex: generated/ is stale: ${stale.join(", ")}. Run \`bun --filter @multiplex/tokens build\` and commit the result.`,
   );
   process.exit(1);
 }
 console.log(
-  `marquee: ${checkOnly ? "verified" : "compiled"} ${files.length} targets in packages/tokens/generated (${files.map((f) => f.fileName).join(", ")})`,
+  `multiplex: ${checkOnly ? "verified" : "compiled"} ${files.length} targets in packages/tokens/generated (${files.map((f) => f.fileName).join(", ")})`,
 );

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Marquee hardware capability tier (Tier 1 high-spec modern down to Tier 4 480i/p retro consoles).
+/// Multiplex hardware capability tier (Tier 1 high-spec modern down to Tier 4 480i/p retro consoles).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TierProfile {

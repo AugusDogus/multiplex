@@ -1,9 +1,9 @@
 //! Headless Rune verification suite for `mpx-desktop`.
 //!
 //! Verifies:
-//! 1. Headless PNG rendering of Marquee Home + Watch Together Room + Transport Player
+//! 1. Headless PNG rendering of Multiplex Home + Watch Together Room + Transport Player
 //!    via Rune's real offscreen GPU renderer (valid PNG header, exact size, non-uniform pixels).
-//! 2. Semantic element / accessibility tree dump containing expected Marquee roles and labels.
+//! 2. Semantic element / accessibility tree dump containing expected Multiplex roles and labels.
 //! 3. Scripted keyboard/D-pad focus navigation updating `DesktopState`, `SyncplayMachine`,
 //!    `SocialLog`, and `MockVideoSurface`.
 //! 4. `MockVideoSurface` and feature-gated `MpvPlaybackBackend` contracts.
@@ -36,7 +36,7 @@ fn send_key(rt: &mut rune::Runtime<mpx_desktop::state::DesktopState>, key: Key) 
 }
 
 #[test]
-fn headless_renders_marquee_home_room_and_verifies_element_tree() -> Result<(), String> {
+fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<(), String> {
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
     let png_path = temp_png_path("home-room");
 
@@ -67,36 +67,36 @@ fn headless_renders_marquee_home_room_and_verifies_element_tree() -> Result<(), 
         report.distinct_rgb_samples
     );
 
-    // Verify expected keyed Marquee regions exist and are laid out on screen.
+    // Verify expected keyed Multiplex regions exist and are laid out on screen.
     for key in [
-        "marquee-root",
-        "marquee-header",
-        "marquee-hero",
+        "multiplex-root",
+        "multiplex-header",
+        "multiplex-hero",
         "hero-cta",
-        "marquee-shelves",
+        "multiplex-shelves",
         "tile-0-0",
         "tile-0-1",
         "tile-1-0",
         "tile-1-1",
         "tile-1-2",
         "tile-1-3",
-        "marquee-room",
+        "multiplex-room",
         "room-seat-0",
         "room-seat-1",
         "room-seat-2",
         "room-chat",
         "room-reactions",
-        "marquee-transport",
+        "multiplex-transport",
         "video-surface",
         "transport-play-pause",
     ] {
         assert!(
             rt.find(key).is_some(),
-            "expected keyed Marquee element `{key}` in presented tree"
+            "expected keyed Multiplex element `{key}` in presented tree"
         );
     }
 
-    // Verify Rune's semantic accessibility tree + JSON dump expose Marquee roles and labels.
+    // Verify Rune's semantic accessibility tree + JSON dump expose Multiplex roles and labels.
     let tree = accessibility_dump(&rt);
     assert!(
         tree.nodes.len() >= 10,
@@ -106,7 +106,7 @@ fn headless_renders_marquee_home_room_and_verifies_element_tree() -> Result<(), 
 
     let json = accessibility_json_string(&rt);
     for expected in [
-        "Multiplex Marquee Desktop",
+        "Multiplex Desktop",
         "Featured Hero",
         "Play Featured",
         "Library Shelves",

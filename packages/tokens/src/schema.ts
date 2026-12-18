@@ -1,5 +1,5 @@
 /**
- * Marquee token model: parses a DTCG document into a strictly typed `Marquee` value and
+ * Multiplex token model: parses a DTCG document into a strictly typed `Multiplex` value and
  * enforces the design invariants every target relies on (contrast, Tier 4 safety, coverage).
  */
 import { Color } from "./color.ts";
@@ -63,7 +63,7 @@ export type Rect = {
   readonly h: number;
 };
 
-export type Marquee = {
+export type Multiplex = {
   readonly color: { readonly dark: Palette; readonly light: Palette };
   readonly typography: {
     readonly fontFamily: {
@@ -420,7 +420,7 @@ class Reader {
   reportUnknown(): void {
     for (const path of this.tokens.keys()) {
       if (!this.consumed.has(path))
-        this.errors.push(dtcgError(path, "unknown token; not part of the Marquee schema"));
+        this.errors.push(dtcgError(path, "unknown token; not part of the Multiplex schema"));
     }
   }
 }
@@ -470,7 +470,7 @@ const readTier = (r: Reader, p: string): TierCapabilities => ({
   posterGapPx: r.px(`${p}.posterGapPx`),
 });
 
-const read = (r: Reader): Marquee => ({
+const read = (r: Reader): Multiplex => ({
   color: { dark: readPalette(r, "color.dark"), light: readPalette(r, "color.light") },
   typography: {
     fontFamily: {
@@ -582,7 +582,7 @@ export const safeRect = (caps: TierCapabilities): Rect => {
 };
 
 /** Resolved text size in px for a tier: max(vh * logicalHeight / 100, minTextPx), rounded. */
-export const resolvedTextPx = (m: Marquee, tier: Tier, role: TypeRole): number =>
+export const resolvedTextPx = (m: Multiplex, tier: Tier, role: TypeRole): number =>
   Math.max(
     Math.round((m.typography.sizeVh[role] * m.tier[tier].logicalHeight) / 100),
     m.typography.minTextPx[tier],
@@ -674,7 +674,7 @@ const checkPalette = (name: "dark" | "light", p: Palette, out: InvariantViolatio
   }
 };
 
-const checkTier = (m: Marquee, tier: Tier, out: InvariantViolation[]): void => {
+const checkTier = (m: Multiplex, tier: Tier, out: InvariantViolation[]): void => {
   const caps = m.tier[tier];
   const p = `tier.${tier}`;
   const insetW = (caps.logicalWidth * caps.safeAreaPct) / 100;
@@ -807,8 +807,8 @@ const checkTier = (m: Marquee, tier: Tier, out: InvariantViolation[]): void => {
   }
 };
 
-/** Check every Marquee design invariant. Returns all violations (empty when valid). */
-export const checkInvariants = (m: Marquee): ReadonlyArray<InvariantViolation> => {
+/** Check every Multiplex design invariant. Returns all violations (empty when valid). */
+export const checkInvariants = (m: Multiplex): ReadonlyArray<InvariantViolation> => {
   const out: InvariantViolation[] = [];
   checkPalette("dark", m.color.dark, out);
   checkPalette("light", m.color.light, out);
@@ -999,7 +999,7 @@ export const checkInvariants = (m: Marquee): ReadonlyArray<InvariantViolation> =
 };
 
 /** Decode a DTCG document into the typed model without checking design invariants. */
-const decode = (document: unknown): Result<Marquee, ReadonlyArray<SchemaError>> => {
+const decode = (document: unknown): Result<Multiplex, ReadonlyArray<SchemaError>> => {
   const flat = Dtcg.flatten(document);
   if (!flat.ok) return flat;
   const reader = new Reader(flat.value);
@@ -1009,15 +1009,15 @@ const decode = (document: unknown): Result<Marquee, ReadonlyArray<SchemaError>> 
 };
 
 /** Decode and validate. The only entry point compilers should use. */
-export const parse = (document: unknown): Result<Marquee, ReadonlyArray<SchemaError>> => {
+export const parse = (document: unknown): Result<Multiplex, ReadonlyArray<SchemaError>> => {
   const decoded = decode(document);
   if (!decoded.ok) return decoded;
   const violations = checkInvariants(decoded.value);
   return violations.length > 0 ? Result.err(violations) : decoded;
 };
 
-/** Parse JSON text (e.g. the contents of `marquee.tokens.json`). */
-export const parseJson = (text: string): Result<Marquee, ReadonlyArray<SchemaError>> => {
+/** Parse JSON text (e.g. the contents of `multiplex.tokens.json`). */
+export const parseJson = (text: string): Result<Multiplex, ReadonlyArray<SchemaError>> => {
   let document: unknown;
   try {
     document = JSON.parse(text);

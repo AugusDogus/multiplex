@@ -1,5 +1,5 @@
 import { Color } from "../color.ts";
-import { type Marquee, type Palette, TIERS, TYPE_ROLES, type Tier, safeRect } from "../schema.ts";
+import { type Multiplex, type Palette, TIERS, TYPE_ROLES, type Tier, safeRect } from "../schema.ts";
 import {
   GENERATED_NOTICE,
   kebab,
@@ -15,7 +15,7 @@ const stripUnit = (name: string): string => name.replace(/(Px|Ms)$/, "");
 const colorDecls = (p: Palette): ReadonlyArray<string> =>
   paletteEntries(p).map(([name, c]) => `  --mpx-color-${kebab(name)}: ${Color.toHex(c)};`);
 
-const tierDecls = (m: Marquee, tier: Tier): ReadonlyArray<string> => {
+const tierDecls = (m: Multiplex, tier: Tier): ReadonlyArray<string> => {
   const caps = m.tier[tier];
   const safe = safeRect(caps);
   return [
@@ -37,7 +37,7 @@ const TIER1 = `:is(:not([data-mpx-tier]), [data-mpx-tier="tier1"])`;
 const fontList = (families: ReadonlyArray<string>): string =>
   families.map((f) => (/^[a-z-]+$/.test(f) ? f : `"${f}"`)).join(", ");
 
-export const emitCss = (m: Marquee): string => {
+export const emitCss = (m: Multiplex): string => {
   const [x1, y1, x2, y2] = m.motion.eased.easing;
   const root = [
     "  color-scheme: dark;",

@@ -11,7 +11,7 @@ export type HeroProps = {
   readonly backdropUrl?: string;
   /**
    * Artwork key colour from server metadata (for example Plex UltraBlur). Data, not a
-   * design token, so it may be any CSS colour; defaults to the Marquee accent.
+   * design token, so it may be any CSS colour; defaults to the Multiplex accent.
    */
   readonly keyColor?: string;
   readonly primary: HeroAction;

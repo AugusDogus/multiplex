@@ -13,7 +13,7 @@ export {
   resolvedTextPx,
   safeRect,
   type InvariantViolation,
-  type Marquee,
+  type Multiplex,
   type SchemaError,
   type Tier,
   type TierCapabilities,

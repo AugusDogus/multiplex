@@ -2,7 +2,7 @@
 
 //! Multiplex v2 Rune desktop client spike.
 //!
-//! Wires compiled DTCG Marquee tokens (`mpx-tokens`), shared deterministic client
+//! Wires compiled DTCG Multiplex tokens (`mpx-tokens`), shared deterministic client
 //! state machines (`mpx-core-rs`, `mpx-protocol`), a zero-copy `VideoSurface` /
 //! `PlaybackBackend` abstraction (`MockVideoSurface` + feature-gated `MpvPlaybackBackend`),
 //! and headless PNG + element-tree verification via Rune.
@@ -51,7 +51,7 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
             }),
         ],
         ..AppSpec::new(
-            "Multiplex Marquee",
+            "Multiplex",
             DEFAULT_WINDOW_SIZE,
             DesktopState::demo,
             view::view,
@@ -59,7 +59,7 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
     }
 }
 
-/// Builds a headless Rune [`Runtime`] wired with the full `AppSpec` key routing and Marquee view.
+/// Builds a headless Rune [`Runtime`] wired with the full `AppSpec` key routing and Multiplex view.
 #[must_use]
 pub fn headless_runtime(size: (f32, f32), scale: f32) -> Runtime<DesktopState> {
     App::new(build_app_spec()).headless_runtime(size, Env::new(true, scale))

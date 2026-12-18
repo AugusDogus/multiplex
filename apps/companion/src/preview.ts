@@ -64,7 +64,7 @@ export function renderRoom(card: Card) {
 <meta property="og:description" content="${description}">
 <meta property="og:image" content="${escape(card.image)}">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="/marquee.css">
+<link rel="stylesheet" href="/multiplex.css">
 <link rel="stylesheet" href="/room.css">
 </head>
 <body><main>

@@ -49,7 +49,7 @@ impl TransportControl {
     }
 }
 
-/// Discriminated focus target across Marquee desktop regions.
+/// Discriminated focus target across Multiplex desktop regions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusTarget {
     HeroCta,
@@ -175,7 +175,7 @@ impl WatchTogetherState {
         });
 
         Self {
-            room_id: String::from("wt-marquee-cinema-01"),
+            room_id: String::from("wt-multiplex-cinema-01"),
             room_title: String::from("Friday Night Cinema"),
             participants,
             syncplay,
@@ -244,7 +244,7 @@ pub struct DesktopState {
 }
 
 impl DesktopState {
-    /// Builds the seeded Marquee desktop state spanning all 5 media kinds + Watch Together room.
+    /// Builds the seeded Multiplex desktop state spanning all 5 media kinds + Watch Together room.
     pub fn new() -> Result<Self, PlaybackError> {
         let shelves = demo_shelves();
         let video = MockVideoSurface::new(320, 180)?;

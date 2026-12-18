@@ -5,4 +5,4 @@
 !packages/*/package.json
 !apps/companion/src/
 !packages/capability/src/
-!packages/tokens/generated/marquee.css
+!packages/tokens/generated/multiplex.css

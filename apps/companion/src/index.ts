@@ -65,9 +65,9 @@ export const makeCompanion = Effect.gen(function* () {
     if (request.method === "GET") {
       if (path === "/health") return Response.json({ ok: true });
       if (path === "/api/lan/profile") return consoleProfile(url.searchParams.get("console"));
-      if (path === "/marquee.css")
+      if (path === "/multiplex.css")
         return new Response(
-          Bun.file(new URL("../../../packages/tokens/generated/marquee.css", import.meta.url)),
+          Bun.file(new URL("../../../packages/tokens/generated/multiplex.css", import.meta.url)),
         );
       if (path === "/room.css")
         return new Response(Bun.file(new URL("./room.css", import.meta.url)));

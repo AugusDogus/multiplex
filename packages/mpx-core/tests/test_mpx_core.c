@@ -613,8 +613,8 @@ static void run_social_vectors(JsonCursor root) {
 }
 
 static void run_drawlist_and_layout_tests(void) {
-  /* Verify compiled DTCG Marquee tokens are wired directly into palette & tiers */
-  MpxMarqueePalette pal = mpx_marquee_palette();
+  /* Verify compiled DTCG Multiplex tokens are wired directly into palette & tiers */
+  MpxMultiplexPalette pal = mpx_multiplex_palette();
   EXPECT(pal.bg_canvas == MPX_COLOR_CANVAS_RGBA8, "canvas token match");
   EXPECT(pal.surface_card == MPX_COLOR_SURFACE2_RGBA8, "surface2 token match");
   EXPECT(pal.surface_elevated == MPX_COLOR_SURFACE3_RGBA8,

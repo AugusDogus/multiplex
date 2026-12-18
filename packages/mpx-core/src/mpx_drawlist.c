@@ -7,11 +7,11 @@
 #include <string.h>
 
 /* ============================================================================
- * Marquee Semantic Token Palette (Compiled DTCG Tokens via mpx_tokens.h)
+ * Multiplex Semantic Token Palette (Compiled DTCG Tokens via mpx_tokens.h)
  * ============================================================================ */
 
-MpxMarqueePalette mpx_marquee_palette(void) {
-  MpxMarqueePalette p;
+MpxMultiplexPalette mpx_multiplex_palette(void) {
+  MpxMultiplexPalette p;
   uint32_t scrim_alpha = (uint32_t)((MPX_HERO_SCRIM_OPACITY_Q16 * 255u) >> 16);
   p.bg_canvas = MPX_COLOR_CANVAS_RGBA8;
   p.surface_card = MPX_COLOR_SURFACE2_RGBA8;
@@ -31,7 +31,7 @@ MpxMarqueePalette mpx_marquee_palette(void) {
 }
 
 MpxColor mpx_media_kind_accent(MpxMediaKind kind) {
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   switch (kind) {
   case MPX_MEDIA_MOVIE:
     return p.accent_movie;
@@ -90,7 +90,7 @@ int32_t mpx_lerp_i32_q16(int32_t a, int32_t b, mpx_q16_t t_q16) {
 }
 
 /* ============================================================================
- * Marquee Tier 2 / Tier 3 / Tier 4 Safe-Area Layout Calculator
+ * Multiplex Tier 2 / Tier 3 / Tier 4 Safe-Area Layout Calculator
  * ============================================================================ */
 
 static MpxRect mpx_rect_from_token(mpx_rect r) {
@@ -464,7 +464,7 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
 }
 
 /* ============================================================================
- * 6 Marquee UI Primitives (Tile, Shelf, Hero, Sheet, Transport, Room)
+ * 6 Multiplex UI Primitives (Tile, Shelf, Hero, Sheet, Transport, Room)
  * ============================================================================ */
 
 MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
@@ -472,7 +472,7 @@ MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
   if (list == NULL || tile == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   MpxColor accent = mpx_media_kind_accent(tile->media_kind);
   MpxColor border = tile->focused ? p.accent_focus : p.border_subtle;
   uint8_t stroke = tile->focused ? (uint8_t)MPX_FOCUS_OUTLINE_WIDTH_PX
@@ -550,7 +550,7 @@ MpxStatus mpx_ui_emit_shelf(MpxDrawList *list, const MpxShelfSpec *shelf,
   if (list == NULL || shelf == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   const MpxRect safe = list->layout.safe_rect;
   int16_t y_base = (int16_t)(safe.y + shelf->row_y_offset);
 
@@ -600,7 +600,7 @@ MpxStatus mpx_ui_emit_hero(MpxDrawList *list, const MpxHeroSpec *hero,
   if (list == NULL || hero == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   const MpxRect safe = list->layout.safe_rect;
   int16_t hero_h = (int16_t)((safe.h * 45) / 100);
   MpxRect hero_rect = {safe.x, safe.y, safe.w, hero_h};
@@ -666,7 +666,7 @@ MpxStatus mpx_ui_emit_sheet(MpxDrawList *list, const MpxSheetSpec *sheet,
   if (list == NULL || sheet == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   const MpxRect safe = list->layout.safe_rect;
   int16_t sheet_w = (int16_t)((safe.w * 60) / 100);
   int16_t sheet_h = (int16_t)((safe.h * 70) / 100);
@@ -726,7 +726,7 @@ MpxStatus mpx_ui_emit_transport(MpxDrawList *list,
   if (list == NULL || transport == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   const MpxRect safe = list->layout.safe_rect;
   MpxColor accent = mpx_media_kind_accent(transport->media_kind);
 
@@ -805,7 +805,7 @@ MpxStatus mpx_ui_emit_room(MpxDrawList *list, const MpxRoomSpec *room,
   if (list == NULL || room == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  MpxMarqueePalette p = mpx_marquee_palette();
+  MpxMultiplexPalette p = mpx_multiplex_palette();
   const MpxRect safe = list->layout.safe_rect;
   int16_t panel_w = (int16_t)((safe.w * 38) / 100);
   MpxRect panel = {(int16_t)(safe.x + safe.w - panel_w), safe.y, panel_w,

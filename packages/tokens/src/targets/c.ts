@@ -1,6 +1,6 @@
 import { Color } from "../color.ts";
 import { Easing, LUT_SIZE } from "../easing.ts";
-import { type Marquee, TYPE_ROLES, type Tier, resolvedTextPx, safeRect } from "../schema.ts";
+import { type Multiplex, TYPE_ROLES, type Tier, resolvedTextPx, safeRect } from "../schema.ts";
 import {
   GENERATED_NOTICE,
   hex,
@@ -23,7 +23,7 @@ const chunk = <T>(xs: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArr
     xs.slice(i * size, i * size + size),
   );
 
-const tierBlock = (m: Marquee, tier: Tier): string => {
+const tierBlock = (m: Multiplex, tier: Tier): string => {
   const c = m.tier[tier];
   const s = safeRect(c);
   const T = `MPX_${screaming(tier)}`;
@@ -71,7 +71,7 @@ const tierBlock = (m: Marquee, tier: Tier): string => {
   ].join("\n");
 };
 
-export const emitC = (m: Marquee): string => {
+export const emitC = (m: Multiplex): string => {
   const dark = m.color.dark;
   const colors = paletteEntries(dark).flatMap(([name, c]) => {
     const N = `MPX_COLOR_${screaming(name)}`;
@@ -87,7 +87,7 @@ export const emitC = (m: Marquee): string => {
   const [x1, y1, x2, y2] = m.motion.eased.easing;
   return `/* ${GENERATED_NOTICE} */
 /*
- * Marquee tokens for the C11 console core (tier2-tier4). Zero allocation: every value is a
+ * Multiplex tokens for the C11 console core (tier2-tier4). Zero allocation: every value is a
  * macro or a static const. Dark palette only (TV tiers are dark-only).
  *
  * Colors: *_RGBA8 is straight-alpha 0xRRGGBBAA. *_RGB565 is the color composited over

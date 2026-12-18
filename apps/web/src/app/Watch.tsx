@@ -8,7 +8,7 @@ import { Library, type MediaItem } from "../client/library";
 import type { PlaybackIntent } from "../client/playback";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
-import { Room, Sheet, Transport, type TransportHandle } from "../components/marquee";
+import { Room, Sheet, Transport, type TransportHandle } from "../components/ui";
 import { describe, runResult } from "./run";
 import { useRoom } from "./useRoom";
 

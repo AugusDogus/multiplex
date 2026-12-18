@@ -1,7 +1,7 @@
 //! Adapter mapping compiled `mpx-tokens` DTCG constants to Rune visual types.
 //!
 //! All colors, typography sizes, radii, focus lift metrics, and motion timings
-//! originate from `mpx_tokens` (compiled from `spec/tokens/marquee.tokens.json`).
+//! originate from `mpx_tokens` (compiled from `spec/tokens/multiplex.tokens.json`).
 
 use mpx_tokens::{Palette, Rgba8, Tier, TierCapabilities, TypeRole, focus, motion, primitive, typography};
 use rune::{Color, Spring, TextStyle};
@@ -20,7 +20,7 @@ pub fn rgba_with_opacity(c: Rgba8, opacity: f32) -> Color {
     Color::srgba_u8(c.r, c.g, c.b, alpha)
 }
 
-/// Returns the active Marquee palette for the desktop tier.
+/// Returns the active Multiplex palette for the desktop tier.
 #[must_use]
 pub const fn desktop_palette(prefers_light: bool) -> Palette {
     mpx_tokens::palette(Tier::Tier1, prefers_light)
@@ -32,7 +32,7 @@ pub const fn desktop_caps() -> TierCapabilities {
     mpx_tokens::capabilities(Tier::Tier1)
 }
 
-/// Builds a Rune [`TextStyle`] from a Marquee [`TypeRole`], scaled to the desktop viewport height.
+/// Builds a Rune [`TextStyle`] from a Multiplex [`TypeRole`], scaled to the desktop viewport height.
 ///
 /// `mpx_tokens::typography::size_vh` defines each role as a percentage of viewport height,
 /// floored at `typography::min_text_px(Tier::Tier1)`.

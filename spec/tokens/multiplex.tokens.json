@@ -1,6 +1,6 @@
 {
   "$schema": "https://www.designtokens.org/schemas/2025.10/format.json",
-  "$description": "Marquee: the Multiplex v2 design system. Single source of truth compiled by @multiplex/tokens to CSS, Swift, Kotlin, Rust, and C11. Non-standard types: boolean (Multiplex extension).",
+  "$description": "Multiplex v2 design tokens. Single source of truth compiled by @multiplex/tokens to CSS, Swift, Kotlin, Rust, and C11. Non-standard types: boolean (Multiplex extension).",
   "color": {
     "dark": {
       "$type": "color",
@@ -472,7 +472,7 @@
     }
   },
   "primitive": {
-    "$description": "The six Marquee primitives. Pixel values are at the 1080p reference unless stated.",
+    "$description": "The six Multiplex UI primitives. Pixel values are at the 1080p reference unless stated.",
     "Tile": {
       "$description": "Focusable artwork card.",
       "radiusPx": {

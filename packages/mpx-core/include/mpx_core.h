@@ -182,12 +182,12 @@ const MpxChatMessage *mpx_social_chat_at(const MpxSocialRing *ring,
 const MpxReactionEvent *mpx_social_last_reaction(const MpxSocialRing *ring);
 
 /* ============================================================================
- * Marquee Semantic Palette, Fixed-Point Motion, Safe-Area Layout & GPU DrawList
+ * Multiplex Semantic Palette, Fixed-Point Motion, Safe-Area Layout & GPU DrawList
  * ============================================================================ */
 
 typedef uint32_t MpxColor; /* Packed RGBA8888 */
 
-typedef struct MpxMarqueePalette {
+typedef struct MpxMultiplexPalette {
   MpxColor bg_canvas;
   MpxColor surface_card;
   MpxColor surface_elevated;
@@ -201,9 +201,9 @@ typedef struct MpxMarqueePalette {
   MpxColor accent_music;
   MpxColor accent_photo;
   MpxColor border_subtle;
-} MpxMarqueePalette;
+} MpxMultiplexPalette;
 
-MpxMarqueePalette mpx_marquee_palette(void);
+MpxMultiplexPalette mpx_multiplex_palette(void);
 MpxColor mpx_media_kind_accent(MpxMediaKind kind);
 const char *mpx_media_kind_label(MpxMediaKind kind);
 
@@ -328,7 +328,7 @@ MpxStatus mpx_draw_clip_pop(MpxDrawList *list, uint8_t layer);
 MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list);
 
 /* ============================================================================
- * 6 Marquee UI Primitives (Tile, Shelf, Hero, Sheet, Transport, Room)
+ * 6 Multiplex UI Primitives (Tile, Shelf, Hero, Sheet, Transport, Room)
  * supporting all 5 Media Kinds (Movie, TV, Live TV, Music, Photo)
  * ============================================================================ */
 

@@ -1,6 +1,6 @@
 import { type CSSProperties, type FormEvent, useState } from "react";
 import type { ChatMessage, Reaction } from "../../client/syncplay/social";
-import { MarqueeLimits } from "./tokens";
+import { MultiplexLimits } from "./tokens";
 
 export type SeatView = {
   readonly name: string;
@@ -25,7 +25,7 @@ const reactionNames = Object.keys(ReactionGlyphs).filter(isReactionName);
 export const glyph = (emoji: string) => (isReactionName(emoji) ? ReactionGlyphs[emoji] : emoji);
 
 export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
-  const shown = props.seats.slice(0, MarqueeLimits.seatsMax);
+  const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
   return (
     <span className="mpx-seat-dots" role="img" aria-label={`${props.seats.length} in room`}>
       {shown.map((seat) => (
@@ -43,7 +43,7 @@ export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
 function SeatRow(props: { readonly seats: readonly SeatView[] }) {
   return (
     <ul className="mpx-room__seats" aria-label="Seats">
-      {props.seats.slice(0, MarqueeLimits.seatsMax).map((seat) => (
+      {props.seats.slice(0, MultiplexLimits.seatsMax).map((seat) => (
         <li
           key={seat.name}
           className="mpx-seat"
@@ -73,7 +73,7 @@ type Vars<K extends string> = CSSProperties & Record<`--${K}`, number>;
 const slotStyle = (slot: number): Vars<"slot"> => ({ "--slot": slot });
 const particleStyle = (i: number): Vars<"i" | "n"> => ({
   "--i": i,
-  "--n": MarqueeLimits.reactionParticles,
+  "--n": MultiplexLimits.reactionParticles,
 });
 
 /** Particle bursts, at most `reactionMaxConcurrent` at once. Calls `onDone` when one finishes. */
@@ -81,7 +81,7 @@ export function ReactionBursts(props: {
   readonly bursts: readonly Burst[];
   readonly onDone: (key: string) => void;
 }) {
-  const live = props.bursts.slice(-MarqueeLimits.reactionMaxConcurrent);
+  const live = props.bursts.slice(-MultiplexLimits.reactionMaxConcurrent);
   return (
     <div className="mpx-bursts" aria-live="polite">
       {live.map((burst, slot) => (
@@ -96,7 +96,7 @@ export function ReactionBursts(props: {
           <span className="mpx-visually-hidden">
             {burst.reaction.author} reacted {burst.reaction.emoji}
           </span>
-          {Array.from({ length: MarqueeLimits.reactionParticles }, (_, i) => (
+          {Array.from({ length: MultiplexLimits.reactionParticles }, (_, i) => (
             <span
               key={i}
               aria-hidden="true"
@@ -146,7 +146,7 @@ export function ChatDrawer(props: {
   return (
     <aside className="mpx-chat" aria-label="Room chat">
       <ol className="mpx-chat__log" aria-live="polite">
-        {props.messages.slice(-MarqueeLimits.chatMaxMessages).map((m) => (
+        {props.messages.slice(-MultiplexLimits.chatMaxMessages).map((m) => (
           <li key={m.id} className="mpx-chat__message" data-you={m.author === props.you}>
             <span className="mpx-chat__author">{m.author}</span>
             <span className="mpx-chat__body">{m.body}</span>

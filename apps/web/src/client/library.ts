@@ -8,7 +8,7 @@ export type MediaKind = "movies" | "tv" | "liveTv" | "music" | "photos";
 
 export const MediaKind = {
   all: ["movies", "tv", "liveTv", "music", "photos"] as const,
-  /** Plex section `type` to the Marquee media kind it is presented as. */
+  /** Plex section `type` to the Multiplex media kind it is presented as. */
   fromSectionType: (type: string): MediaKind | undefined => {
     switch (type) {
       case "movie":
@@ -152,7 +152,7 @@ export const Library = {
       }),
     ),
 
-  /** Every section Marquee knows how to present, with its items, fetched concurrently. */
+  /** Every section Multiplex knows how to present, with its items, fetched concurrently. */
   all: (ctx: PlexContext, server: VerifiedServer) =>
     Library.sections(ctx, server).pipe(
       Effect.flatMap((sections) =>

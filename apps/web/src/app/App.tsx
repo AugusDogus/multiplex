@@ -6,7 +6,7 @@ import { createWebClient, type WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
-import { MarqueeLimits, Sheet } from "../components/marquee";
+import { MultiplexLimits, Sheet } from "../components/ui";
 import { type Catalog, Details, Home } from "./Home";
 import { describe, runCancellable, runResult } from "./run";
 import { Storage } from "./storage";
@@ -213,7 +213,7 @@ export function App() {
     const probe: PositionProbe = { current: () => undefined };
     const sync = await runResult(
       client.syncplay(session, room, {
-        chatMax: MarqueeLimits.chatMaxMessages,
+        chatMax: MultiplexLimits.chatMaxMessages,
         localPositionMs: () => probe.current(),
       }),
     );

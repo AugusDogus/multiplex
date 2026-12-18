@@ -1,4 +1,4 @@
-//! Marquee dark-cinema Rune UI shell (`Hero`, `Shelf`/`Tile`, `Room`, and `Transport`).
+//! Multiplex dark-cinema Rune UI shell (`Hero`, `Shelf`/`Tile`, `Room`, and `Transport`).
 //!
 //! Zero raw visual tokens: every color, corner radius, focus ring width, scale factor,
 //! and motion spring is sourced from `mpx-tokens` via `crate::tokens`.
@@ -33,14 +33,14 @@ fn format_mmss(ms: u64) -> String {
     format!("{mins:02}:{secs:02}")
 }
 
-/// Root Marquee desktop view driven by [`DesktopState`].
+/// Root Multiplex desktop view driven by [`DesktopState`].
 pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
     let pal = tokens::desktop_palette(false);
     let bg_canvas = tokens::rgba(pal.canvas);
 
     let header = header_bar(s);
     let catalog_column = col()
-        .key("marquee-catalog")
+        .key("multiplex-catalog")
         .grow(1.0)
         .min_w(0.0)
         .gap(16.0)
@@ -48,7 +48,7 @@ pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         .child(shelves_section(s));
 
     let mut body = row()
-        .key("marquee-body")
+        .key("multiplex-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -60,9 +60,9 @@ pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
     }
 
     let mut root = col()
-        .key("marquee-root")
+        .key("multiplex-root")
         .role("main")
-        .label("Multiplex Marquee Desktop")
+        .label("Multiplex Desktop")
         .w_full()
         .h_full()
         .padding(16.0)
@@ -85,22 +85,22 @@ fn header_bar(s: &DesktopState) -> El {
     let sync_snap = s.room.syncplay.snapshot();
 
     let brand = row()
-        .key("marquee-brand")
+        .key("multiplex-brand")
         .items_center()
         .gap(10.0)
         .child(
-            el().key("marquee-brand-dot")
+            el().key("multiplex-brand-dot")
                 .size(12.0, 12.0)
                 .radius(6.0)
                 .fill(tokens::rgba(pal.accent)),
         )
         .child(
-            text("MULTIPLEX MARQUEE")
+            text("MULTIPLEX")
                 .font(title_style)
                 .color(tokens::rgba(pal.text_primary)),
         );
 
-    let kind_pills = row().key("marquee-kind-pills").gap(8.0).children(
+    let kind_pills = row().key("multiplex-kind-pills").gap(8.0).children(
         [
             MediaKind::Movie,
             MediaKind::Tv,
@@ -153,9 +153,9 @@ fn header_bar(s: &DesktopState) -> El {
         );
 
     row()
-        .key("marquee-header")
+        .key("multiplex-header")
         .role("banner")
-        .label("Marquee Navigation Header")
+        .label("Multiplex Navigation Header")
         .w_full()
         .items_center()
         .justify_between()
@@ -199,7 +199,7 @@ fn hero_section(s: &DesktopState) -> El {
     let scrim_fill = tokens::rgba_with_opacity(pal.surface1, primitive::HERO_SCRIM_OPACITY);
 
     col()
-        .key("marquee-hero")
+        .key("multiplex-hero")
         .role("region")
         .label("Featured Hero")
         .w_full()
@@ -236,7 +236,7 @@ fn shelves_section(s: &DesktopState) -> El {
     let heading_style = tokens::text_style(TypeRole::Caption, VIEWPORT_H, 200.0);
 
     col()
-        .key("marquee-shelves")
+        .key("multiplex-shelves")
         .role("region")
         .label("Library Shelves")
         .w_full()
@@ -496,7 +496,7 @@ fn room_panel(s: &DesktopState) -> El {
         }));
 
     col()
-        .key("marquee-room")
+        .key("multiplex-room")
         .role("region")
         .label("Watch Together Room")
         .w(316.0)
@@ -658,7 +658,7 @@ fn transport_overlay(s: &DesktopState) -> El {
         .child(controls);
 
     row()
-        .key("marquee-transport")
+        .key("multiplex-transport")
         .role("region")
         .label("Transport Player")
         .w_full()

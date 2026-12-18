@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Compiled Marquee DTCG design tokens for Rust and Rune clients."
+description = "Compiled Multiplex DTCG design tokens for Rust and Rune clients."
 
 [lints]
 workspace = true

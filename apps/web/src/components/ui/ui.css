@@ -1,6 +1,6 @@
 /*
- * Marquee primitives for the web client. Every colour, size, radius, aspect and timing
- * resolves to a compiled Marquee token from @multiplex/tokens/marquee.css. The --web-*
+ * Multiplex UI primitives for the web client. Every colour, size, radius, aspect and timing
+ * resolves to a compiled Multiplex token from @multiplex/tokens/multiplex.css. The --web-*
  * values below are derived from tokens with calc() so tiers rescale them; none are raw.
  */
 :root {
@@ -222,7 +222,7 @@
   background: var(--mpx-color-accent);
 }
 
-/* Lift: the shared Marquee focus state. Hover lifts only on real pointers. */
+/* Lift: the shared Multiplex focus state. Hover lifts only on real pointers. */
 .mpx-tile:focus-visible {
   outline: none;
 }

@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
 
-/** Each shape maps to one Marquee aspect token; only channels carry a badge. */
+/** Each shape maps to one Multiplex aspect token; only channels carry a badge. */
 export type TileShape =
   | { readonly kind: "poster" }
   | { readonly kind: "still" }

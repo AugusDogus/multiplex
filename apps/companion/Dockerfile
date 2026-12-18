@@ -18,7 +18,7 @@ FROM docker.io/oven/bun:1.3.14-alpine
 WORKDIR /app/apps/companion/src
 COPY --from=build /out/main.js ./
 COPY apps/companion/src/room.css apps/companion/src/watch-together.png ./
-COPY packages/tokens/generated/marquee.css /app/packages/tokens/generated/marquee.css
+COPY packages/tokens/generated/multiplex.css /app/packages/tokens/generated/multiplex.css
 ENV HOST=0.0.0.0 PORT=32403
 EXPOSE 32403
 USER bun

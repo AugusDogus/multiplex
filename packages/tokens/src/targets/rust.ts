@@ -1,7 +1,7 @@
 import { Color } from "../color.ts";
 import { Easing } from "../easing.ts";
 import {
-  type Marquee,
+  type Multiplex,
   type Palette,
   TIERS,
   TYPE_ROLES,
@@ -36,7 +36,7 @@ const palette = (p: Palette): string =>
     .map(([name, c]) => `    ${snake(name)}: ${rgba(c)},`)
     .join("\n")}\n}`;
 
-const caps = (m: Marquee, tier: Tier): string => {
+const caps = (m: Multiplex, tier: Tier): string => {
   const c = m.tier[tier];
   const safe = safeRect(c);
   const fields = CAP_FIELDS.map(({ key, kind }) => {
@@ -54,14 +54,14 @@ const chunk = <T>(xs: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArr
 
 const stringLiteralList = (xs: ReadonlyArray<string>): string => `[${quotedList(xs)}]`;
 
-export const emitRust = (m: Marquee): string => {
+export const emitRust = (m: Multiplex): string => {
   const [x1, y1, x2, y2] = m.motion.eased.easing;
   const lut = chunk(Easing.lut(m.motion.eased.easing), 12)
     .map((row) => `    ${row.join(", ")},`)
     .join("\n");
   return `// ${GENERATED_NOTICE}
-// Marquee design tokens for Rune (desktop, Xbox One/X) and the shared Rust client core.
-// Usable as a module file (\`mod marquee_tokens;\`) or via \`include!\`.
+// Multiplex design tokens for Rune (desktop, Xbox One/X) and the shared Rust client core.
+// Usable as a module file (\`mod multiplex_tokens;\`) or via \`include!\`.
 
 /// sRGB color, straight alpha, 8 bits per channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

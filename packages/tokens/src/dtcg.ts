@@ -1,7 +1,7 @@
 /**
  * Generic DTCG (Design Tokens Community Group, 2025.10) reader: flattens groups into
  * dot-path tokens, inherits `$type` from ancestor groups, and resolves `{alias}` references.
- * Marquee-specific structure and invariants live in `schema.ts`.
+ * Multiplex-specific structure and invariants live in `schema.ts`.
  */
 import { Result } from "./result.ts";
 

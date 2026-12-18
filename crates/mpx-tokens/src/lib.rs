@@ -1,12 +1,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-//! Compiled Marquee design tokens for Rune (desktop, Xbox One/X) and shared Rust crates.
+//! Compiled Multiplex design tokens for Rune (desktop, Xbox One/X) and shared Rust crates.
 //!
-//! All token values come directly from `packages/tokens/generated/marquee_tokens.rs`
-//! (generated from `spec/tokens/marquee.tokens.json`) via `include!` so there is a
+//! All token values come directly from `packages/tokens/generated/multiplex_tokens.rs`
+//! (generated from `spec/tokens/multiplex.tokens.json`) via `include!` so there is a
 //! single source of truth across CSS, Swift, Kotlin, Rust, and C11.
 
-include!("../../../packages/tokens/generated/marquee_tokens.rs");
+include!("../../../packages/tokens/generated/multiplex_tokens.rs");
 
 impl Rgba8 {
     /// Returns normalized sRGB channels `(r, g, b, a)` in `0.0..=1.0`.
