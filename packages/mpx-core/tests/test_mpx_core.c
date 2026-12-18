@@ -342,6 +342,7 @@ static void run_syncplay_vectors(JsonCursor root) {
            vec_id);
 
     char local_dev[MPX_DEVICE_ID_MAX] = {0};
+    char auth_str[32] = "confirmed";
     uint64_t init_cmd = 0, init_pos = 0, init_ts = 0;
     bool init_paused = false;
 
@@ -351,6 +352,10 @@ static void run_syncplay_vectors(JsonCursor root) {
     EXPECT(json_find_field(init_obj, "commandId", &val) &&
                json_parse_u64(&val, &init_cmd),
            "%s commandId", vec_id);
+    if (json_find_field(init_obj, "authority", &val)) {
+      EXPECT(json_parse_string(&val, auth_str, sizeof(auth_str)),
+             "%s authority", vec_id);
+    }
     EXPECT(json_find_field(init_obj, "paused", &val) &&
                json_parse_bool(&val, &init_paused),
            "%s paused", vec_id);
@@ -365,6 +370,11 @@ static void run_syncplay_vectors(JsonCursor root) {
     EXPECT(mpx_sync_init(&state, local_dev, init_cmd, init_paused, init_pos,
                          init_ts, drift) == MPX_OK,
            "%s sync_init", vec_id);
+    if (strcmp(auth_str, "claimed") == 0) {
+      mpx_sync_set_authority(&state, MPX_AUTH_CLAIMED);
+    } else {
+      mpx_sync_set_authority(&state, MPX_AUTH_CONFIRMED);
+    }
 
     MpxSyncEvent evt;
     memset(&evt, 0, sizeof(evt));
@@ -391,6 +401,11 @@ static void run_syncplay_vectors(JsonCursor root) {
       EXPECT(json_find_field(evt_obj, "paused", &val) &&
                  json_parse_bool(&val, &evt.paused),
              "%s event.paused", vec_id);
+      if (json_find_field(evt_obj, "localPositionMs", &val)) {
+        evt.has_local_position = true;
+        EXPECT(json_parse_u64(&val, &evt.local_position_ms),
+               "%s event.localPositionMs", vec_id);
+      }
     } else if (strcmp(kind_str, "local_seek") == 0) {
       evt.kind = MPX_SYNC_EVT_LOCAL_SEEK;
     } else {
@@ -401,6 +416,7 @@ static void run_syncplay_vectors(JsonCursor root) {
 
     bool exp_accepted = false, exp_paused = false;
     uint64_t exp_cmd = 0, exp_pos = 0;
+    double exp_rate = 1.0;
     char exp_action[32] = {0};
     EXPECT(json_find_field(exp_obj, "accepted", &val) &&
                json_parse_bool(&val, &exp_accepted),
@@ -417,6 +433,9 @@ static void run_syncplay_vectors(JsonCursor root) {
     EXPECT(json_find_field(exp_obj, "action", &val) &&
                json_parse_string(&val, exp_action, sizeof(exp_action)),
            "%s expect.action", vec_id);
+    EXPECT(json_find_field(exp_obj, "playbackRate", &val) &&
+               json_parse_double(&val, &exp_rate),
+           "%s expect.playbackRate", vec_id);
 
     EXPECT(out.accepted == exp_accepted, "%s accepted mismatch", vec_id);
     EXPECT(out.command_id == exp_cmd, "%s commandId mismatch", vec_id);
@@ -425,16 +444,32 @@ static void run_syncplay_vectors(JsonCursor root) {
     EXPECT(strcmp(mpx_sync_action_name(out.action), exp_action) == 0,
            "%s action mismatch: got %s expected %s", vec_id,
            mpx_sync_action_name(out.action), exp_action);
+    EXPECT(fabs(out.playback_rate - exp_rate) < 1e-9,
+           "%s playbackRate mismatch: got %.6f expected %.6f", vec_id,
+           out.playback_rate, exp_rate);
 
-    if (out.action == MPX_SYNC_ACTION_SOFT_NUDGE) {
-      EXPECT(out.rate_milli >= drift.min_rate_milli &&
-                 out.rate_milli <= drift.max_rate_milli,
-             "%s soft_nudge rate %" PRId32 " out of bounds", vec_id,
-             out.rate_milli);
+    if (strcmp(vec_id, "sync-03-self-echo-suppressed") == 0) {
+      EXPECT(state.authority == MPX_AUTH_CONFIRMED,
+             "self-echo must confirm authority");
+    }
+    if (strcmp(vec_id, "sync-06-local-seek-increments-counter") == 0) {
+      EXPECT(state.authority == MPX_AUTH_CLAIMED,
+             "local seek must mark authority claimed");
     }
   }
-  EXPECT(count > 0u, "expected at least one syncplay vector");
-  printf("  [PASS] syncplayVectors (%zu vectors)\n", count);
+  EXPECT(count == 10u, "expected all 10 v2.1.0 syncplay vectors, got %zu",
+         count);
+
+  /* Verify active playback_rate is applied when projecting local playback head */
+  MpxSyncState rate_st;
+  EXPECT(mpx_sync_init(&rate_st, "dev-a", 1u, false, 10000u, 1000u, drift) ==
+             MPX_OK,
+         "rate projection init");
+  rate_st.playback_rate = 1.015;
+  EXPECT(mpx_sync_projected_position_ms(&rate_st, 3000u) == 12030u,
+         "projection must use active playback_rate (10000 + 2000*1.015)");
+
+  printf("  [PASS] syncplayVectors (%zu vectors + rate projection)\n", count);
 }
 
 static void run_leader_vectors(JsonCursor root) {
@@ -507,7 +542,24 @@ static void run_leader_vectors(JsonCursor root) {
   EXPECT(mpx_leader_failover_delay_ms(0, 8000u) == 0u, "rank 0 delay");
   EXPECT(mpx_leader_failover_delay_ms(1, 8000u) == 8000u, "rank 1 delay");
   EXPECT(mpx_leader_failover_delay_ms(2, 8000u) == 16000u, "rank 2 delay");
-  printf("  [PASS] leaderElectionVectors (%zu vectors)\n", count);
+
+  /* Top-K regression: higher-priority candidates later in array must NOT be dropped */
+  MpxParticipant topk_parts[5] = {
+      {500u, "obs-1", false, true},
+      {400u, "obs-2", false, true},
+      {300u, "host-late-2", true, true},
+      {100u, "host-late-offline", true, false},
+      {50u, "host-last-best", true, true},
+  };
+  size_t top2[2] = {0, 0};
+  size_t n_top2 = mpx_elect_leaders(topk_parts, 5u, top2, 2u);
+  EXPECT(n_top2 == 2u, "top-2 leader count");
+  EXPECT(strcmp(topk_parts[top2[0]].device_id, "host-last-best") == 0,
+         "top-2 rank 0 must find last high-priority participant");
+  EXPECT(strcmp(topk_parts[top2[1]].device_id, "host-late-2") == 0,
+         "top-2 rank 1 must find second high-priority participant");
+
+  printf("  [PASS] leaderElectionVectors (%zu vectors + top-K scan)\n", count);
 }
 
 static void run_social_vectors(JsonCursor root) {
@@ -892,10 +944,12 @@ static void run_http_and_extractors_tests(void) {
   EXPECT(strcmp((const char *)body, "Hello Multiplex") == 0,
          "chunked decoded body");
 
-  /* 3. Plex XML tag + attribute extractor with XML entities */
+  /* 3. Plex XML tag + attribute extractor with entities, comments & CDATA */
   const char *plex_xml =
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<!-- comment with > and <Video ratingKey=\"999\" title=\"FAKE\"/> -->"
       "<MediaContainer size=\"2\">"
+      "<![CDATA[ raw > text <Video ratingKey=\"998\" title=\"CDATA_FAKE\"/> ]]>"
       "<Video ratingKey=\"404\" title=\"Solaris &amp; Drift\" duration=\"7680000\"/>"
       "<Video ratingKey=\"405\" title=\"Night &quot;Shift&quot;\" duration=\"1680000\"/>"
       "</MediaContainer>";
@@ -906,7 +960,7 @@ static void run_http_and_extractors_tests(void) {
   EXPECT(mpx_xml_next_tag(&cur, "Video", &attrs) == MPX_OK, "xml video 1");
   EXPECT(mpx_xml_find_attr_u64(attrs, "ratingKey", &rkey) == MPX_OK &&
              rkey == 404u,
-         "xml ratingKey 1");
+         "xml ratingKey 1 (skipped comment & CDATA fakes)");
   EXPECT(mpx_xml_find_attr(attrs, "title", title, sizeof(title)) == MPX_OK &&
              strcmp(title, "Solaris & Drift") == 0,
          "xml entity &amp;");
@@ -917,15 +971,65 @@ static void run_http_and_extractors_tests(void) {
   EXPECT(mpx_xml_next_tag(&cur, "Video", &attrs) == MPX_ERR_NOT_FOUND,
          "xml eof");
 
-  printf("  [PASS] mpx_http (streaming HTTP/1.1 + chunked + Plex JSON/XML)\n");
+  /* 4. Long ignored HTTP headers (>512 bytes) skipped cleanly; oversized status returns MPX_ERR_CAPACITY */
+  char long_resp[2048];
+  char csp_val[800];
+  memset(csp_val, 'a', sizeof(csp_val) - 1u);
+  csp_val[sizeof(csp_val) - 1u] = '\0';
+  const char *esc_body = "{\"url\":\"https://a\\u0026b\\u003dc\"}";
+  size_t esc_body_len = strlen(esc_body);
+  int lr_n = snprintf(long_resp, sizeof(long_resp),
+                      "HTTP/1.1 200 OK\r\n"
+                      "Set-Cookie: sid=%s; Path=/\r\n"
+                      "Content-Security-Policy: default-src 'self' %s\r\n"
+                      "Content-Length: %zu\r\n"
+                      "\r\n"
+                      "%s",
+                      csp_val, csp_val, esc_body_len, esc_body);
+  EXPECT(lr_n > 1600 && (size_t)lr_n < sizeof(long_resp), "build long header resp");
+  EXPECT(mpx_http_parser_init(&p) == MPX_OK, "long header init");
+  size_t c_all = 0u, w_all = 0u;
+  EXPECT(mpx_http_parser_feed(&p, (const uint8_t *)long_resp, (size_t)lr_n,
+                              &c_all, body, sizeof(body), &w_all) == MPX_OK,
+         "long ignored headers must not abort");
+  EXPECT(mpx_http_parser_is_complete(&p) && w_all == esc_body_len,
+         "long header body ok");
+  body[w_all] = '\0';
+  char decoded_url[64] = {0};
+  EXPECT(mpx_json_find_str(mpx_slice_from_cstr((const char *)body), "url",
+                           decoded_url, sizeof(decoded_url)) == MPX_OK &&
+             strcmp(decoded_url, "https://a&b=c") == 0,
+         "json \\u0026 and \\u003d decoded");
+
+  /* Oversized status line must return MPX_ERR_CAPACITY (not masked as MPX_ERR_PARSE) */
+  char huge_status[700];
+  memset(huge_status, 'X', sizeof(huge_status) - 3u);
+  memcpy(huge_status, "HTTP/1.1 200 ", 13u);
+  huge_status[sizeof(huge_status) - 3u] = '\r';
+  huge_status[sizeof(huge_status) - 2u] = '\n';
+  huge_status[sizeof(huge_status) - 1u] = '\0';
+  EXPECT(mpx_http_parser_init(&p) == MPX_OK, "huge status init");
+  EXPECT(mpx_http_parser_feed(&p, (const uint8_t *)huge_status,
+                              strlen(huge_status), &c_all, body, sizeof(body),
+                              &w_all) == MPX_ERR_CAPACITY,
+         "oversized status line must return MPX_ERR_CAPACITY");
+
+  printf("  [PASS] mpx_http (streaming HTTP/1.1 + long headers + \\u00XX + XML CDATA/comments)\n");
 }
 
 static void run_hls_tests(void) {
-  char start_url[512];
-  EXPECT(mpx_hls_build_plex_start_url("https://pms.local:32400", "404",
-                                      "sess-gc-1", "tok123", 4000u, 640u, 480u,
-                                      start_url, sizeof(start_url)) == MPX_OK,
-         "build plex start url");
+  /* Verify 360+ byte *.plex.direct transcode URL fits MPX_HLS_URI_MAX (512) */
+  char start_url[MPX_HLS_URI_MAX];
+  const char *plex_direct_host =
+      "https://192-168-1-42.abcdef0123456789abcdef0123456789.plex.direct:32400";
+  EXPECT(mpx_hls_build_plex_start_url(
+             plex_direct_host, "40412345",
+             "mpx-session-gamecube-0123456789abcdef0123456789",
+             "PlexToken0123456789abcdef0123456789", 4000u, 640u, 480u,
+             start_url, sizeof(start_url)) == MPX_OK,
+         "build 300+ byte plex.direct start url");
+  EXPECT(strlen(start_url) > 256u && strlen(start_url) < MPX_HLS_URI_MAX,
+         "plex.direct start url exceeds old 256 limit and fits 512");
   EXPECT(mpx_hls_validate_plex_url(start_url) == MPX_OK,
          "validate waitForSegments=1");
   EXPECT(mpx_hls_validate_plex_url(
@@ -941,10 +1045,15 @@ static void run_hls_tests(void) {
   const char *master_m3u8 =
       "#EXTM3U\n"
       "#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=640x480,CODECS=\"avc1.4d401e,mp4a.40.2\"\n"
-      "sub/480p.m3u8\n"
+      "session/sess-gc-1/base/index.m3u8\n"
       "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"\n"
-      "sub/1080p.m3u8\n";
+      "session/sess-gc-1/hd/index.m3u8\n";
   MpxHlsMaster master;
+  EXPECT(mpx_hls_parse_master(
+             master_m3u8, strlen(master_m3u8),
+             "https://pms.local:32400/video/:/transcode/universal/start.m3u8?protocol=hls",
+             &master) == MPX_ERR_PROTOCOL,
+         "reject master start.m3u8 without waitForSegments=1");
   EXPECT(mpx_hls_parse_master(master_m3u8, strlen(master_m3u8), start_url,
                               &master) == MPX_OK,
          "parse master");
@@ -954,7 +1063,21 @@ static void run_hls_tests(void) {
   const MpxHlsVariant *t2v = mpx_hls_select_variant(&master, 12000000u, 1080u);
   EXPECT(t2v != NULL && t2v->height == 1080u, "select 1080p for Tier 2");
 
-  /* Media playlist + deduplication + waitForSegments=1 gate */
+  /* Overlong URI (>512 bytes) MUST return MPX_ERR_BUFFER_TOO_SMALL (never silently truncate) */
+  char overlong_uri[600];
+  memset(overlong_uri, 'z', sizeof(overlong_uri) - 1u);
+  overlong_uri[sizeof(overlong_uri) - 1u] = '\0';
+  char overlong_m3u8[700];
+  snprintf(overlong_m3u8, sizeof(overlong_m3u8),
+           "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\n%s.ts\n",
+           overlong_uri);
+  MpxHlsSegmentRing ring;
+  EXPECT(mpx_hls_ring_init(&ring) == MPX_OK, "ring init");
+  EXPECT(mpx_hls_parse_media(&ring, overlong_m3u8, strlen(overlong_m3u8),
+                             t4v->uri, NULL) == MPX_ERR_BUFFER_TOO_SMALL,
+         "reject >512B URI without silent truncation");
+
+  /* Media playlist: start.m3u8 requires waitForSegments=1, resolved variant index.m3u8 does NOT */
   const char *media_m3u8 =
       "#EXTM3U\n"
       "#EXT-X-TARGETDURATION:4\n"
@@ -965,23 +1088,23 @@ static void run_hls_tests(void) {
       "#EXTINF:3.500,\n"
       "seg_00011.ts\n"
       "#EXT-X-ENDLIST\n";
-  MpxHlsSegmentRing ring;
-  EXPECT(mpx_hls_ring_init(&ring) == MPX_OK, "ring init");
+  EXPECT(mpx_hls_ring_init(&ring) == MPX_OK, "ring init 2");
   EXPECT(mpx_hls_parse_media(
              &ring, media_m3u8, strlen(media_m3u8),
-             "https://pms.local:32400/video/:/transcode/universal/index.m3u8?protocol=hls",
+             "https://pms.local:32400/video/:/transcode/universal/start.m3u8?protocol=hls",
              NULL) == MPX_ERR_PROTOCOL,
-         "reject media playlist without waitForSegments=1");
+         "reject start.m3u8 without waitForSegments=1");
 
   size_t added = 0u;
-  EXPECT(mpx_hls_parse_media(&ring, media_m3u8, strlen(media_m3u8), start_url,
+  /* Resolved variant media playlist index.m3u8 has NO waitForSegments=1 and MUST succeed */
+  EXPECT(mpx_hls_parse_media(&ring, media_m3u8, strlen(media_m3u8), t4v->uri,
                              &added) == MPX_OK,
-         "parse media ok");
+         "accept resolved variant index.m3u8 without waitForSegments=1");
   EXPECT(added == 2u && ring.count == 2u && ring.endlist, "2 segments + endlist");
   EXPECT(mpx_hls_ring_buffer_health_ms(&ring) == 7500u, "buffer health 7500ms");
 
   /* Re-parsing same playlist must deduplicate to 0 newly added */
-  EXPECT(mpx_hls_parse_media(&ring, media_m3u8, strlen(media_m3u8), start_url,
+  EXPECT(mpx_hls_parse_media(&ring, media_m3u8, strlen(media_m3u8), t4v->uri,
                              &added) == MPX_OK &&
              added == 0u,
          "media sequence dedup");
@@ -992,7 +1115,69 @@ static void run_hls_tests(void) {
          "pop seg 10");
   EXPECT(mpx_hls_ring_buffer_health_ms(&ring) == 3500u, "remaining 3500ms");
 
-  printf("  [PASS] mpx_hls (waitForSegments=1 + master/media + bounded ring)\n");
+  /* 120-segment VOD playlist: segment 0 MUST be preserved (never evicted by >64 segments) */
+  char vod120[8192];
+  size_t vpos = (size_t)snprintf(
+      vod120, sizeof(vod120),
+      "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n");
+  for (unsigned int s = 0u; s < 120u; ++s) {
+    vpos += (size_t)snprintf(vod120 + vpos, sizeof(vod120) - vpos,
+                             "#EXTINF:4.000,\nseg_%05u.ts\n", s);
+  }
+  vpos += (size_t)snprintf(vod120 + vpos, sizeof(vod120) - vpos,
+                           "#EXT-X-ENDLIST\n");
+  EXPECT(mpx_hls_ring_init(&ring) == MPX_OK, "vod120 ring init");
+  EXPECT(mpx_hls_parse_media(&ring, vod120, vpos, t4v->uri, &added) == MPX_OK,
+         "parse 120-segment VOD playlist");
+  EXPECT(added == MPX_HLS_MAX_SEGMENTS && ring.count == MPX_HLS_MAX_SEGMENTS,
+         "vod120 buffered first 64 segments");
+  const MpxHlsSegment *first_seg = mpx_hls_ring_peek(&ring, 0u);
+  const MpxHlsSegment *last_seg = mpx_hls_ring_peek(&ring, 63u);
+  EXPECT(first_seg != NULL && first_seg->media_sequence == 0u,
+         "vod120 MUST preserve segment 0");
+  EXPECT(last_seg != NULL && last_seg->media_sequence == 63u,
+         "vod120 window tail is segment 63");
+
+  /* Pop 10 segments, re-parse -> fills segments 64..73 without losing segment 10 */
+  for (size_t i = 0u; i < 10u; ++i) {
+    EXPECT(mpx_hls_ring_pop(&ring, &popped) == MPX_OK &&
+               popped.media_sequence == i,
+           "vod120 pop in order");
+  }
+  EXPECT(mpx_hls_parse_media(&ring, vod120, vpos, t4v->uri, &added) == MPX_OK &&
+             added == 10u && ring.count == 64u,
+         "vod120 refilled next 10 segments");
+  EXPECT(mpx_hls_ring_peek(&ring, 0u)->media_sequence == 10u &&
+             mpx_hls_ring_peek(&ring, 63u)->media_sequence == 73u,
+         "vod120 advanced window 10..73");
+
+  /* Seek window_start_seq to 80 -> buffers 80..119 */
+  EXPECT(mpx_hls_ring_set_window(&ring, 80u) == MPX_OK, "vod120 set window 80");
+  EXPECT(mpx_hls_parse_media(&ring, vod120, vpos, t4v->uri, &added) == MPX_OK &&
+             added == 40u && ring.count == 40u,
+         "vod120 windowed seek 80..119");
+  EXPECT(mpx_hls_ring_peek(&ring, 0u)->media_sequence == 80u &&
+             mpx_hls_ring_peek(&ring, 39u)->media_sequence == 119u,
+         "vod120 window starts at 80 and ends at 119");
+
+  /* Rolling live playlist (>64 segments, no ENDLIST) still evicts oldest to track live edge */
+  char live80[6144];
+  size_t lpos = (size_t)snprintf(
+      live80, sizeof(live80),
+      "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n");
+  for (unsigned int s = 0u; s < 80u; ++s) {
+    lpos += (size_t)snprintf(live80 + lpos, sizeof(live80) - lpos,
+                             "#EXTINF:4.000,\nlive_%05u.ts\n", 100u + s);
+  }
+  EXPECT(mpx_hls_ring_init(&ring) == MPX_OK, "live80 ring init");
+  EXPECT(mpx_hls_parse_media(&ring, live80, lpos, t4v->uri, &added) == MPX_OK &&
+             added == 80u && ring.count == MPX_HLS_MAX_SEGMENTS,
+         "live80 evicts oldest for rolling live edge");
+  EXPECT(mpx_hls_ring_peek(&ring, 0u)->media_sequence == 116u &&
+             mpx_hls_ring_peek(&ring, 63u)->media_sequence == 179u,
+         "live80 keeps latest 64 live segments 116..179");
+
+  printf("  [PASS] mpx_hls (512B URIs + start.m3u8-only waitForSegments + 120-seg VOD + live)\n");
 }
 
 static void run_app_controller_tests(void) {
@@ -1000,7 +1185,50 @@ static void run_app_controller_tests(void) {
   static MpxDrawList list;
   MpxAppConfig cfg = {"gamecube", "gc-dol001", MPX_TIER_4,
                       UINT64_C(24) * 1024u * 1024u};
+
+  /* 1. Production init MUST start cleanly with empty state (no demo data) */
   EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "app init");
+  EXPECT(app.screen == MPX_SCREEN_PIN_AUTH && !app.authenticated,
+         "prod init starts on PIN auth unauthenticated");
+  EXPECT(app.shelves[0].item_count == 0u && app.seat_count == 0u &&
+             mpx_social_chat_count(&app.social) == 0u,
+         "prod init has empty catalog, seats, and chat");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK,
+         "prod empty PIN screen renders cleanly");
+  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK &&
+             mpx_app_render(&app, &list, 16667u) == MPX_OK,
+         "prod empty Home screen renders cleanly");
+
+  /* 2. Explicit demo seeding for UI / host-sim flows */
+  EXPECT(mpx_app_seed_demo(&app) == MPX_OK, "app seed demo");
+  EXPECT(app.screen == MPX_SCREEN_HOME && app.shelves[0].item_count == 6u &&
+             app.seat_count == 4u,
+         "seed demo populates catalog and room");
+
+  /* Verify Tier 4 Home measured-width ellipsis: ZERO clipped characters! */
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render seeded home t4");
+  bool saw_ellipsized_solaris = false;
+  bool saw_compact_meta = false;
+  for (size_t i = 0u; i < list.cmd_count; ++i) {
+    const MpxDrawCmd *c = &list.cmds[i];
+    if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
+      continue;
+    }
+    const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
+    uint8_t adv = mpx_glyph_advance_px(MPX_TIER_4, c->data.glyph_run.font_size_px);
+    int32_t px_w = (int32_t)c->data.glyph_run.text_len * (int32_t)adv;
+    EXPECT(px_w <= (int32_t)c->rect.w,
+           "Tier 4 glyph run '%s' (%dpx) clips inside rect width %dpx", txt,
+           px_w, (int)c->rect.w);
+    if (strcmp(txt, "Solaris D...") == 0) {
+      saw_ellipsized_solaris = true;
+    }
+    if (strcmp(txt, "2026 | 2h08m") == 0) {
+      saw_compact_meta = true;
+    }
+  }
+  EXPECT(saw_ellipsized_solaris, "Tier 4 focused card title ellipsized with ...");
+  EXPECT(saw_compact_meta, "Tier 4 compact metadata 2026 | 2h08m fits unclipped");
 
   /* PIN Auth -> Home transition */
   EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH) == MPX_OK, "pin screen");

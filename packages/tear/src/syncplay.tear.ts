@@ -1,6 +1,6 @@
 import { createVirtualClock } from "@anomaly/tear/host/system";
 import { ChoiceRng } from "@anomaly/tear/pbt";
-import { apply, order, type Suite } from "./model";
+import { apply, order, type Playback, type Suite } from "./model";
 
 function timeline() {
   const clock = createVirtualClock(0n);
@@ -20,21 +20,20 @@ function timeline() {
 }
 
 function peer(localDeviceId: string, drift: Suite["drift"]) {
-  let state = { localDeviceId, commandId: 0, positionMs: 0, paused: true, lastUpdateMs: 0 };
-  let pending: number | undefined;
+  let state: Playback = {
+    localDeviceId,
+    authority: "confirmed",
+    commandId: 0,
+    positionMs: 0,
+    paused: true,
+    lastUpdateMs: 0,
+  };
   function deliver(event: Parameters<typeof apply>[1]) {
     const outcome = apply(state, event, drift);
     state = outcome.state;
-    if (event.kind === "local_seek") pending = state.commandId;
-    else if (
-      pending !== undefined &&
-      event.fromDeviceId === localDeviceId &&
-      pending === event.commandId
-    )
-      pending = undefined;
     return outcome;
   }
-  return { deliver, read: () => ({ ...state, pending }) };
+  return { deliver, read: () => state };
 }
 
 export function simulate(seed: number, { drift, rotation }: Suite) {
@@ -48,7 +47,7 @@ export function simulate(seed: number, { drift, rotation }: Suite) {
   const check = (ok: boolean, reason: string) => {
     if (!ok) failures.push(reason);
   };
-  // Two writers issue simultaneous seeks. The first writer replaces its outstanding seek.
+  // Both writers replace an outstanding seek before the first acknowledgement arrives.
   const seek = (positionMs: number) =>
     ({ kind: "local_seek", nowMs: time.now(), positionMs }) as const;
   const echo = (p: ReturnType<typeof a.read>) =>
@@ -62,43 +61,47 @@ export function simulate(seed: number, { drift, rotation }: Suite) {
     }) as const;
   a.deliver(seek(draw(10000)));
   b.deliver(seek(20000 + draw(10000)));
-  const old = a.read(),
-    other = b.read();
+  const old = a.read();
   a.deliver(seek(40000 + draw(10000)));
-  const replacement = a.read();
+  b.deliver(seek(60000 + draw(10000)));
+  const winner = draw(2) === 0 ? a.read() : b.read();
+  check(a.read().commandId === b.read().commandId && winner.commandId === 2, "unequal claims");
   time.at(1 + draw(8), () => {
     const result = a.deliver(echo(old));
-    check(!result.accepted && a.read().pending === 2, "stale acknowledgement cleared replacement");
-  });
-  time.at(10 + draw(5), () => {
-    const result = a.deliver(echo(replacement));
     check(
-      !result.accepted && result.reason === "self_echo" && a.read().pending === undefined,
-      "self echo applied",
+      !result.accepted && result.reason === "stale" && a.read().authority === "claimed",
+      "stale acknowledgement cleared replacement",
     );
   });
-  let winner = other;
-  let revision = 2;
-  // Model serialized commits with out-of-order delivery to replicas. C misses every commit.
-  const deliveries = [replacement, other]
-    .map((claim) => ({ claim, arrival: draw(20) }))
-    .toSorted((x, y) => x.arrival - y.arrival);
-  for (const { claim } of deliveries) {
-    winner = claim;
-    const commit = { ...claim, commandId: ++revision };
-    for (const client of [a, b]) {
-      time.at(20 + draw(30), () => client.deliver(echo(commit)));
-    }
+  // Only the server's winner is broadcast, with the original claim ID.
+  for (const client of [a, b]) {
+    time.at(10 + draw(20), () => {
+      const mine = client.read().localDeviceId === winner.localDeviceId;
+      const result = client.deliver(echo(winner));
+      check(
+        mine
+          ? !result.accepted && result.reason === "self_echo"
+          : result.accepted && result.action === "hard_seek",
+        "incorrect equal-ID arbitration",
+      );
+    });
+    time.at(30 + draw(20), () => {
+      const result = client.deliver(echo(old));
+      check(!result.accepted && result.reason === "stale", "reordered commit applied");
+    });
   }
   time.at(60, () => {
     check(isolated.read().commandId === 0, "partition leaked a commit");
-    isolated.deliver(echo({ ...winner, commandId: revision }));
+    isolated.deliver(echo(winner));
     const stale = isolated.deliver(echo(old));
     check(!stale.accepted && stale.reason === "stale", "late packet accepted");
     for (const client of [a, b, isolated]) {
       const snapshot = client.read();
       check(
-        snapshot.commandId === revision && snapshot.positionMs === winner.positionMs,
+        snapshot.authority === "confirmed" &&
+          snapshot.commandId === winner.commandId &&
+          snapshot.positionMs === winner.positionMs &&
+          snapshot.paused === winner.paused,
         "replicas diverged after recovery",
       );
     }
@@ -151,8 +154,9 @@ export function simulate(seed: number, { drift, rotation }: Suite) {
   check(playing.room === "B" && playing.episode === 2, "rotation did not swap exactly once");
 
   const gap = 41 + draw(360);
-  const base = {
+  const base: Playback = {
     localDeviceId: "a",
+    authority: "confirmed",
     commandId: 0,
     positionMs: 1000,
     lastUpdateMs: 0,
@@ -161,16 +165,15 @@ export function simulate(seed: number, { drift, rotation }: Suite) {
   const remote = {
     kind: "remote_state",
     fromDeviceId: "b",
-    commandId: 1,
+    commandId: base.commandId,
     paused: false,
     nowMs: time.now(),
   } as const;
-  const soft = apply(base, { ...remote, positionMs: 1000 + time.now() + gap }, drift);
+  const soft = apply(base, { ...remote, localPositionMs: 1000, positionMs: 1000 + gap }, drift);
   const hard = apply(base, { ...remote, positionMs: 1000 + time.now() + 401 + draw(500) }, drift);
   check(
     soft.action === "soft_nudge" &&
-      (soft.state.rate ?? 1) > 1 &&
-      (soft.state.rate ?? 1) <= drift.maxRate &&
+      soft.state.rate === 1 + (gap / 400) * 0.03 &&
       hard.action === "hard_seek",
     "incorrect drift correction",
   );

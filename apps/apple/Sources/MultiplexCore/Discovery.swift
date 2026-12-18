@@ -33,10 +33,15 @@ public struct ServerConnection: Codable, Sendable, Equatable {
         self.ipv6 = ipv6
     }
 
-    /// `true` only when both the declared protocol and the URI scheme are HTTPS.
-    public var isHTTPS: Bool { scheme == "https" && uri.hasPrefix("https://") }
+    /// The scheme the URI really parses to; the advertised `protocol` field is not trusted.
+    var parsedScheme: String? {
+        guard let components = URLComponents(string: uri), components.host != nil else { return nil }
+        return components.scheme?.lowercased()
+    }
 
-    var isExplicitLANHTTP: Bool { scheme == "http" && uri.hasPrefix("http://") && local && !relay }
+    public var isHTTPS: Bool { parsedScheme == "https" }
+
+    var isExplicitLANHTTP: Bool { parsedScheme == "http" && local && !relay }
 
     /// 0 local HTTPS, 1 remote HTTPS, 2 relay HTTPS, 3 opt-in LAN HTTP, 4 anything else.
     var priority: Int {
@@ -191,6 +196,7 @@ public enum Discovery {
                         throw PlexError.invalidURL(operation: "Verify Plex Media Server identity", value: connection.uri)
                     }
                     let op = "Verify Plex Media Server identity"
+                    // Unauthenticated: no token goes anywhere until the machine ID is verified.
                     let url = try PlexURL.make(base, path: "/identity", operation: op)
                     let identity = try await ctx.json(op, url: url, as: Identity.self, timeout: .seconds(4))
                     return try verify(
@@ -212,9 +218,25 @@ public enum Discovery {
         throw .serverUnreachable(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts)
     }
 
-    /// Discovers and verifies the first media server on the account.
+    /// Discovers and verifies the first media server on the account, trying each in order.
     public static func firstServer(_ ctx: PlexContext, token: String) async throws(PlexError) -> VerifiedServer {
-        guard let first = try await resources(ctx, token: token).first else { throw .noServerFound }
-        return try await connect(ctx, resource: first, token: token)
+        let servers = try await resources(ctx, token: token)
+        var failures: [(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])] = []
+        for resource in servers {
+            do throws(PlexError) {
+                return try await connect(ctx, resource: resource, token: token)
+            } catch let .serverUnreachable(name, machineIdentifier, attempts) {
+                failures.append((name, machineIdentifier, attempts))
+            }
+        }
+        guard let first = failures.first else { throw .noServerFound }
+        if failures.count == 1 {
+            throw .serverUnreachable(name: first.name, machineIdentifier: first.machineIdentifier, attempts: first.attempts)
+        }
+        throw .serverUnreachable(
+            name: failures.map(\.name).joined(separator: ", "),
+            machineIdentifier: first.machineIdentifier,
+            attempts: failures.flatMap(\.attempts)
+        )
     }
 }

@@ -6,6 +6,7 @@ import type { Room } from "../client/together";
 import {
   type Burst,
   DriftStatus,
+  MultiplexLimits,
   type RoomPhase,
   type SeatView,
   type SyncCommand,
@@ -69,17 +70,19 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
               return setCommand({ seq: seq.current, paused: event.step.state.paused, action });
             }
             setDrift(DriftStatus.fromAction(action));
-            if (!event.step.accepted && action.kind === "none") return;
+            // Heartbeats and in-sync updates need no player change; pause flips always hard-seek.
+            if (action.kind === "none") return;
             seq.current += 1;
             return setCommand({ seq: seq.current, paused: event.step.state.paused, action });
           }
           case "Chat":
             return setMessages(sync.chat());
           case "Reaction":
-            return setBursts((all) => [
-              ...all,
-              { key: event.reaction.id, reaction: event.reaction },
-            ]);
+            return setBursts((all) =>
+              [...all, { key: event.reaction.id, reaction: event.reaction }].slice(
+                -MultiplexLimits.reactionMaxConcurrent,
+              ),
+            );
           case "Closed":
             return setConnected(sync.isOpen());
           default:

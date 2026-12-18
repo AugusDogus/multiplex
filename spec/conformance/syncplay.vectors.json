@@ -1,11 +1,13 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "protocolVersion": "1.6.4",
   "drift": {
     "softThresholdMs": 40,
     "hardSeekThresholdMs": 400,
     "minRate": 0.97,
-    "maxRate": 1.03
+    "maxRate": 1.03,
+    "formula": "proportional_to_hard_seek_span",
+    "pausedSeekThresholdMs": 0
   },
   "rotation": {
     "advanceLeadSeconds": 45,
@@ -18,10 +20,11 @@
   "syncplayVectors": [
     {
       "id": "sync-01-initial-play-apply",
-      "description": "Remote play command with higher commandId updates target state and emits ApplyPlayback",
+      "description": "Remote play command with higher commandId updates target state and emits hard_seek",
       "initial": {
         "localDeviceId": "dev-a",
         "commandId": 0,
+        "authority": "confirmed",
         "paused": true,
         "positionMs": 0,
         "lastUpdateMs": 1000
@@ -39,7 +42,8 @@
         "commandId": 1,
         "paused": false,
         "positionMs": 12000,
-        "action": "hard_seek"
+        "action": "hard_seek",
+        "playbackRate": 1.0
       }
     },
     {
@@ -48,6 +52,7 @@
       "initial": {
         "localDeviceId": "dev-a",
         "commandId": 5,
+        "authority": "confirmed",
         "paused": false,
         "positionMs": 45000,
         "lastUpdateMs": 5000
@@ -65,15 +70,17 @@
         "commandId": 5,
         "paused": false,
         "positionMs": 45000,
-        "action": "none"
+        "action": "none",
+        "playbackRate": 1.0
       }
     },
     {
       "id": "sync-03-self-echo-suppressed",
-      "description": "Echo of local device's own commandId does not trigger redundant seek",
+      "description": "Echo of local device's own claimed commandId confirms authority without triggering redundant seek",
       "initial": {
         "localDeviceId": "dev-a",
         "commandId": 7,
+        "authority": "claimed",
         "paused": false,
         "positionMs": 90000,
         "lastUpdateMs": 10000
@@ -91,15 +98,17 @@
         "commandId": 7,
         "paused": false,
         "positionMs": 90000,
-        "action": "none"
+        "action": "none",
+        "playbackRate": 1.0
       }
     },
     {
       "id": "sync-04-small-drift-soft-nudge",
-      "description": "Drift between 40ms and 400ms while playing emits soft_nudge instead of hard_seek",
+      "description": "Drift strictly above 40ms and up to 400ms while playing emits proportional soft_nudge",
       "initial": {
         "localDeviceId": "dev-a",
         "commandId": 8,
+        "authority": "confirmed",
         "paused": false,
         "positionMs": 60000,
         "lastUpdateMs": 20000
@@ -117,15 +126,17 @@
         "commandId": 9,
         "paused": false,
         "positionMs": 60180,
-        "action": "soft_nudge"
+        "action": "soft_nudge",
+        "playbackRate": 1.0135
       }
     },
     {
       "id": "sync-05-tiny-drift-ignored",
-      "description": "Drift within 40ms while playing updates commandId with no corrective seek",
+      "description": "Drift within 40ms (including exact 40ms boundary) while playing updates commandId with no corrective seek",
       "initial": {
         "localDeviceId": "dev-a",
         "commandId": 9,
+        "authority": "confirmed",
         "paused": false,
         "positionMs": 60180,
         "lastUpdateMs": 21000
@@ -136,22 +147,24 @@
         "fromDeviceId": "dev-b",
         "commandId": 10,
         "paused": false,
-        "positionMs": 60205
+        "positionMs": 60220
       },
       "expect": {
         "accepted": true,
         "commandId": 10,
         "paused": false,
-        "positionMs": 60205,
-        "action": "none"
+        "positionMs": 60220,
+        "action": "none",
+        "playbackRate": 1.0
       }
     },
     {
       "id": "sync-06-local-seek-increments-counter",
-      "description": "Local user seek increments commandId monotonically and requests broadcast",
+      "description": "Local user seek increments commandId monotonically, marks authority claimed, and requests broadcast",
       "initial": {
         "localDeviceId": "dev-a",
         "commandId": 10,
+        "authority": "confirmed",
         "paused": false,
         "positionMs": 60205,
         "lastUpdateMs": 22000
@@ -166,7 +179,121 @@
         "commandId": 11,
         "paused": false,
         "positionMs": 120000,
-        "action": "broadcast"
+        "action": "broadcast",
+        "playbackRate": 1.0
+      }
+    },
+    {
+      "id": "sync-07-equal-id-claim-lost-to-peer",
+      "description": "When local device claimed commandId=11 and server echoes winning peer dev-b at commandId=11, local adopts dev-b and hard-seeks",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 11,
+        "authority": "claimed",
+        "paused": false,
+        "positionMs": 120000,
+        "lastUpdateMs": 22500
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 22600,
+        "fromDeviceId": "dev-b",
+        "commandId": 11,
+        "paused": false,
+        "positionMs": 185000
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 11,
+        "paused": false,
+        "positionMs": 185000,
+        "action": "hard_seek",
+        "playbackRate": 1.0
+      }
+    },
+    {
+      "id": "sync-08-heartbeat-measured-drift-nudge",
+      "description": "Server heartbeat repeating confirmed commandId measures drift against actual localPositionMs and emits soft_nudge",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 11,
+        "authority": "confirmed",
+        "paused": false,
+        "positionMs": 185000,
+        "lastUpdateMs": 22600
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 27600,
+        "fromDeviceId": "dev-b",
+        "commandId": 11,
+        "paused": false,
+        "positionMs": 190000,
+        "localPositionMs": 189800
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 11,
+        "paused": false,
+        "positionMs": 190000,
+        "action": "soft_nudge",
+        "playbackRate": 1.015
+      }
+    },
+    {
+      "id": "sync-09-paused-small-drift-hard-seeks",
+      "description": "While paused, any non-zero drift (e.g. 10ms) hard-seeks so frames match exactly",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 12,
+        "authority": "confirmed",
+        "paused": true,
+        "positionMs": 50000,
+        "lastUpdateMs": 30000
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 30100,
+        "fromDeviceId": "dev-b",
+        "commandId": 13,
+        "paused": true,
+        "positionMs": 50010
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 13,
+        "paused": true,
+        "positionMs": 50010,
+        "action": "hard_seek",
+        "playbackRate": 1.0
+      }
+    },
+    {
+      "id": "sync-10-pause-transition-zero-drift-applies",
+      "description": "Changing paused state with zero drift still emits hard_seek/apply so the player pauses immediately",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 13,
+        "authority": "confirmed",
+        "paused": false,
+        "positionMs": 50010,
+        "lastUpdateMs": 30100
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 30100,
+        "fromDeviceId": "dev-b",
+        "commandId": 14,
+        "paused": true,
+        "positionMs": 50010
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 14,
+        "paused": true,
+        "positionMs": 50010,
+        "action": "hard_seek",
+        "playbackRate": 1.0
       }
     }
   ],

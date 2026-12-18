@@ -89,9 +89,9 @@ static MpxStatus ps5_destroy_tex(void *vctx, uint32_t id) {
   return MPX_OK;
 }
 
-static MpxStatus ps5_ok(void *vctx) {
+static MpxStatus ps5_unsupported(void *vctx) {
   (void)vctx;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_media_open(void *vctx, MpxMediaKind k, const char *u,
@@ -99,19 +99,22 @@ static MpxStatus ps5_media_open(void *vctx, MpxMediaKind k, const char *u,
   (void)vctx;
   (void)k;
   (void)ms;
-  return u != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  if (u == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_media_seek(void *vctx, uint64_t ms) {
   (void)vctx;
   (void)ms;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_media_rate(void *vctx, int32_t r) {
   (void)vctx;
   (void)r;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_media_pos(void *vctx, uint64_t *ms) {
@@ -120,27 +123,27 @@ static MpxStatus ps5_media_pos(void *vctx, uint64_t *ms) {
     return MPX_ERR_INVALID_ARG;
   }
   *ms = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
   (void)vctx;
   (void)rate;
   (void)ch;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_audio_pcm(void *vctx, const int16_t *s, size_t n) {
   (void)vctx;
   (void)s;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_audio_vol(void *vctx, int32_t v) {
   (void)vctx;
   (void)v;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_net_http(void *vctx, const char *m, const char *u,
@@ -158,7 +161,7 @@ static MpxStatus ps5_net_http(void *vctx, const char *m, const char *u,
   }
   out->status_code = 0u;
   out->body_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_ws_connect(void *vctx, const char *u, uint32_t *h) {
@@ -166,8 +169,8 @@ static MpxStatus ps5_ws_connect(void *vctx, const char *u, uint32_t *h) {
   if (u == NULL || h == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  *h = 1u;
-  return MPX_OK;
+  *h = 0u;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_ws_send(void *vctx, uint32_t h, const uint8_t *p,
@@ -176,7 +179,7 @@ static MpxStatus ps5_ws_send(void *vctx, uint32_t h, const uint8_t *p,
   (void)h;
   (void)p;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
@@ -189,13 +192,13 @@ static MpxStatus ps5_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_ws_close(void *vctx, uint32_t h) {
   (void)vctx;
   (void)h;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_input_poll(void *vctx, MpxInputState *out) {
@@ -204,7 +207,7 @@ static MpxStatus ps5_input_poll(void *vctx, MpxInputState *out) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_store_read(void *vctx, const char *k, uint8_t *b,
@@ -217,7 +220,7 @@ static MpxStatus ps5_store_read(void *vctx, const char *k, uint8_t *b,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_ERR_NOT_FOUND;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_store_write(void *vctx, const char *k, const uint8_t *d,
@@ -226,13 +229,13 @@ static MpxStatus ps5_store_write(void *vctx, const char *k, const uint8_t *d,
   (void)k;
   (void)d;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps5_store_del(void *vctx, const char *k) {
   (void)vctx;
   (void)k;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
@@ -255,18 +258,18 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
 
   out_hal->media.ctx = ctx;
   out_hal->media.open_stream = ps5_media_open;
-  out_hal->media.play = ps5_ok;
-  out_hal->media.pause = ps5_ok;
+  out_hal->media.play = ps5_unsupported;
+  out_hal->media.pause = ps5_unsupported;
   out_hal->media.seek_ms = ps5_media_seek;
   out_hal->media.set_rate_milli = ps5_media_rate;
   out_hal->media.get_position_ms = ps5_media_pos;
-  out_hal->media.close = ps5_ok;
+  out_hal->media.close = ps5_unsupported;
 
   out_hal->audio.ctx = ctx;
   out_hal->audio.open_pcm = ps5_audio_open;
   out_hal->audio.submit_pcm16 = ps5_audio_pcm;
   out_hal->audio.set_volume_milli = ps5_audio_vol;
-  out_hal->audio.close = ps5_ok;
+  out_hal->audio.close = ps5_unsupported;
 
   out_hal->net.ctx = ctx;
   out_hal->net.http_request = ps5_net_http;

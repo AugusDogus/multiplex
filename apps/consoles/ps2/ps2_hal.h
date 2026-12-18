@@ -40,6 +40,8 @@ typedef struct MpxPs2Context {
   uint16_t fb_width;
   uint16_t fb_height;
   size_t gif_qword_count;
+  size_t last_giftag_idx;
+  bool has_giftag;
   uint32_t submitted_sprites;
   uint32_t ipu_frames_presented;
   MpxPs2GifQword gif_buf[MPX_PS2_GIF_QWORDS_MAX];

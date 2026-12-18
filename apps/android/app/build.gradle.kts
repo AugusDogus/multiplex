@@ -41,7 +41,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "2.0.0"
-        // Empty means live plex.tv. Set to e.g. "http://10.0.2.2:7357" to target `bun run emulate` from the Android Emulator.
+        // Empty means live plex.tv. Set to e.g. "http://10.0.2.2:32401" to target `bun run emulate` from the Android Emulator.
         buildConfigField("String", "MULTIPLEX_EMULATOR_ORIGIN", "\"${providers.gradleProperty("multiplex.emulatorOrigin").getOrElse("")}\"")
     }
 

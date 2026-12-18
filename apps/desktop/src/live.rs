@@ -125,26 +125,19 @@ fn run(client: Client, rx: &Receiver<Command>, send: &dyn Fn(Update)) -> Result<
             Err(RecvTimeoutError::Timeout) => {}
         }
         if let Some(room) = &mut worker.room {
-            match room.poll() {
+            match room.poll_with_position(|| match worker.player.as_mut()?.sample_position() {
+                Ok(position) => position,
+                Err(error) => {
+                    send(Update::Status(error.to_string()));
+                    None
+                }
+            }) {
                 Ok(Some(outcome)) => {
                     if let Some(player) = &mut worker.player {
-                        if let Err(err) = correct(player, &outcome.action) {
-                            send(Update::Status(err.to_string()));
+                        match correct(player, &outcome.action) {
+                            Ok(deadline) => worker.reset_rate = deadline,
+                            Err(err) => send(Update::Status(err.to_string())),
                         }
-                        // Identical command IDs are correctly ignored by the core. A nudge
-                        // must still end even if the server sends only duplicate ticks.
-                        worker.reset_rate = match outcome.action {
-                            SyncplayAction::SoftNudge {
-                                drift_ms,
-                                playback_rate,
-                            } => {
-                                let seconds = drift_ms.unsigned_abs() as f64
-                                    / 1000.0
-                                    / (playback_rate - 1.0).abs();
-                                Some(Instant::now() + Duration::from_secs_f64(seconds))
-                            }
-                            _ => None,
-                        };
                     }
                     changed = true;
                 }
@@ -190,7 +183,16 @@ fn run(client: Client, rx: &Receiver<Command>, send: &dyn Fn(Update)) -> Result<
     Ok(())
 }
 
-fn correct(player: &mut MpvIpcBackend, action: &SyncplayAction) -> Result<()> {
+fn nudge_deadline(now: Instant, drift_ms: i64, playback_rate: f64) -> Option<Instant> {
+    let delta = (playback_rate - 1.0).abs();
+    if !playback_rate.is_finite() || playback_rate <= 0.0 || delta <= 1e-6 {
+        return None;
+    }
+    let seconds = drift_ms.unsigned_abs() as f64 / 1000.0 / delta;
+    now.checked_add(Duration::try_from_secs_f64(seconds).ok()?)
+}
+
+fn correct(player: &mut MpvIpcBackend, action: &SyncplayAction) -> Result<Option<Instant>> {
     match action {
         SyncplayAction::HardSeek {
             target_position_ms,
@@ -204,11 +206,22 @@ fn correct(player: &mut MpvIpcBackend, action: &SyncplayAction) -> Result<()> {
                 player.play()?
             }
         }
-        SyncplayAction::SoftNudge { playback_rate, .. } => player.set_rate(*playback_rate)?,
+        SyncplayAction::SoftNudge {
+            playback_rate,
+            drift_ms,
+        } => {
+            let deadline = nudge_deadline(Instant::now(), *drift_ms, *playback_rate);
+            player.set_rate(if deadline.is_some() {
+                *playback_rate
+            } else {
+                1.0
+            })?;
+            return Ok(deadline);
+        }
         SyncplayAction::None => player.set_rate(1.0)?,
         SyncplayAction::Broadcast { .. } => {}
     }
-    Ok(())
+    Ok(None)
 }
 
 struct Worker<'a> {
@@ -336,5 +349,33 @@ impl Worker<'_> {
     }
     fn room_mut(&mut self) -> Result<&mut Syncplay> {
         self.room.as_mut().ok_or(Error::Socket)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nudge_deadlines_reject_invalid_rates_and_overflow() {
+        let now = Instant::now();
+        for rate in [
+            1.0,
+            1.0 + f64::EPSILON,
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(nudge_deadline(now, 100, rate), None);
+        }
+        assert_eq!(nudge_deadline(now, i64::MIN, 1.00001), None);
+        for (drift, rate) in [(200, 1.015), (-200, 0.985)] {
+            assert_eq!(
+                nudge_deadline(now, drift, rate),
+                now.checked_add(Duration::from_nanos(13_333_333_333))
+            );
+        }
     }
 }

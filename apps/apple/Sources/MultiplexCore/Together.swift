@@ -18,8 +18,11 @@ public struct Room: Codable, Sendable, Equatable, Identifiable {
     public var source: SourceURI? { sourceUri.flatMap(SourceURI.init(parsing:)) }
 }
 
-/// `server://<machineIdentifier>/<key>`: how a room names what it plays.
+/// `server://<machineIdentifier>/com.plexapp.plugins.library<key>`, as Plex clients name what
+/// a room plays. Parsing accepts the provider segment as optional and only server-relative keys.
 public struct SourceURI: Sendable, Equatable {
+    static let libraryProvider = "/com.plexapp.plugins.library"
+
     public let machineIdentifier: String
     public let key: String
 
@@ -35,11 +38,14 @@ public struct SourceURI: Sendable, Equatable {
         guard let slash = rest.firstIndex(of: "/"), slash > rest.startIndex, rest.index(after: slash) < rest.endIndex else {
             return nil
         }
+        var key = String(rest[slash...])
+        if key.hasPrefix(Self.libraryProvider + "/") { key.removeFirst(Self.libraryProvider.count) }
+        guard key.hasPrefix("/"), !key.hasPrefix("//"), !key.contains("\\") else { return nil }
         machineIdentifier = String(rest[..<slash])
-        key = String(rest[slash...])
+        self.key = key
     }
 
-    public var rawValue: String { "server://\(machineIdentifier)\(key)" }
+    public var rawValue: String { "server://\(machineIdentifier)\(Self.libraryProvider)\(key)" }
 }
 
 /// Direct `together.plex.tv` room CRUD. No Multiplex service sits in between.
@@ -85,14 +91,32 @@ public enum Together {
         return try await ctx.json(op, url: url(ctx, roomPath(id), op), as: Room.self, token: session.token)
     }
 
+    /// Live `together.plex.tv` has no join endpoint: joining is opening SyncPlay for the room.
+    /// Only the emulator tracks membership over `POST /rooms/:id/join`.
     public static func join(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) -> Room {
+        guard ctx.endpoints.isEmulator else { return try await get(ctx, session: session, id: id) }
         let op = "Join Watch Together room"
         return try await ctx.json(op, .post, url: url(ctx, roomPath(id) + "/join", op), as: Room.self, token: session.token)
     }
 
     public static func leave(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) {
+        guard ctx.endpoints.isEmulator else { return }
         let op = "Leave Watch Together room"
         _ = try await ctx.send(op, .post, url: url(ctx, roomPath(id) + "/leave", op), token: session.token)
+    }
+
+    /// SyncPlay endpoint for `room`, honoring its advertised `syncplayHost` / `syncplayPort`.
+    public static func syncPlayURL(_ ctx: PlexContext, room: Room) -> URL {
+        guard var components = URLComponents(url: ctx.endpoints.syncPlay, resolvingAgainstBaseURL: true) else {
+            return ctx.endpoints.syncPlay
+        }
+        if let host = room.syncplayHost, !host.isEmpty {
+            components.host = host
+            components.port = room.syncplayPort
+        } else if let port = room.syncplayPort {
+            components.port = port
+        }
+        return components.url ?? ctx.endpoints.syncPlay
     }
 
     public static func remove(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) {

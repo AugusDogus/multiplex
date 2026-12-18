@@ -30,6 +30,8 @@ public actor SyncPlaySession {
         public let maxReactions: Int
         public let drift: DriftConfig
         public let timeout: Duration
+        /// Measured player position, so heartbeats correct real drift rather than modelled drift.
+        public let localPositionMs: (@Sendable () async -> UInt64?)?
 
         public init(
             url: URL,
@@ -39,7 +41,8 @@ public actor SyncPlaySession {
             maxMessages: Int,
             maxReactions: Int,
             drift: DriftConfig = .standard,
-            timeout: Duration = .seconds(8)
+            timeout: Duration = .seconds(8),
+            localPositionMs: (@Sendable () async -> UInt64?)? = nil
         ) {
             self.url = url
             self.token = token
@@ -49,6 +52,7 @@ public actor SyncPlaySession {
             self.maxReactions = maxReactions
             self.drift = drift
             self.timeout = timeout
+            self.localPositionMs = localPositionMs
         }
     }
 
@@ -145,7 +149,7 @@ public actor SyncPlaySession {
             while !Task.isCancelled {
                 guard let frame = try await nextFrame(connection) else { continue }
                 if case .hello = frame { welcomed = true }
-                receive(frame)
+                await receive(frame, on: connection)
                 if welcomed, case .state = frame { return .joined }
             }
             return .timedOut
@@ -157,7 +161,7 @@ public actor SyncPlaySession {
     private func receiveLoop(_ connection: any WebSocketConnection) async {
         while !Task.isCancelled {
             do throws(PlexError) {
-                if let frame = try await nextFrame(connection) { receive(frame) }
+                if let frame = try await nextFrame(connection) { await receive(frame, on: connection) }
             } catch {
                 if case .open = link { link = .closed }
                 continuation.yield(.closed(reason: error.description))
@@ -202,18 +206,52 @@ public actor SyncPlaySession {
 
     // MARK: Inbound
 
-    private func receive(_ frame: SyncPlayFrames.Inbound) {
+    /// Arbiter event for a State frame, or `nil` when a counter-only frame carries nothing new.
+    /// Live counter-only frames: a server counter means a peer changed playback; a client
+    /// counter acknowledges our own command; anything else is a heartbeat for the current state.
+    static func remoteEvent(
+        for state: SyncPlayFrames.State,
+        machine: SyncplayMachine,
+        username: String,
+        nowMs: UInt64,
+        localPositionMs: UInt64?
+    ) -> SyncplayEvent? {
+        let from: String?
+        let commandID: UInt64
+        if let explicit = state.commandId {
+            (from, commandID) = (state.playstate.setBy, explicit)
+        } else if state.serverAck > 0 {
+            (from, commandID) = (state.playstate.setBy, machine.commandID == .max ? .max : machine.commandID + 1)
+        } else if state.clientAck > 0 {
+            (from, commandID) = (username, machine.commandID)
+        } else if machine.authority == .claimed {
+            return nil
+        } else {
+            (from, commandID) = (state.playstate.setBy, machine.commandID)
+        }
+        return .remoteState(
+            nowMs: nowMs,
+            fromDeviceID: from,
+            commandID: commandID,
+            paused: state.playstate.paused,
+            positionMs: state.positionMs,
+            localPositionMs: localPositionMs
+        )
+    }
+
+    private func receive(_ frame: SyncPlayFrames.Inbound, on connection: any WebSocketConnection) async {
         switch frame {
         case let .hello(hello):
             continuation.yield(.welcome(username: hello.username))
         case let .state(state):
-            let outcome = machine.apply(.remoteState(
-                nowMs: now(),
-                fromDeviceID: state.playstate.setBy,
-                commandID: state.commandId,
-                paused: state.playstate.paused,
-                positionMs: state.positionMs
-            ))
+            let measured = await options.localPositionMs?()
+            guard let event = Self.remoteEvent(for: state, machine: machine, username: options.username, nowMs: now(), localPositionMs: measured) else {
+                return
+            }
+            let outcome = machine.apply(event)
+            if state.serverAck > 0 {
+                await reply(try SyncPlayFrames.serverAck(state.serverAck, paused: outcome.paused, positionMs: outcome.positionMs), on: connection)
+            }
             continuation.yield(.playback(outcome, setBy: state.playstate.setBy))
         case let .set(set):
             for (username, entry) in set.user ?? [:] {
@@ -251,8 +289,19 @@ public actor SyncPlaySession {
             if social.push(reaction) { continuation.yield(.reaction(reaction)) }
         case let .error(payload):
             continuation.yield(.protocolError("Server rejected a frame: \(payload)"))
-        case .ping, .pong:
+        case let .ping(value):
+            await reply(try SyncPlayFrames.pong(value), on: connection)
+        case .pong:
             break
+        }
+    }
+
+    /// Best-effort protocol reply (Pong, server acks); a failure surfaces as a protocol error.
+    private func reply(_ frame: @autoclosure () throws(PlexError) -> String, on connection: any WebSocketConnection) async {
+        do throws(PlexError) {
+            try await connection.send(text: frame())
+        } catch {
+            continuation.yield(.protocolError(error.description))
         }
     }
 

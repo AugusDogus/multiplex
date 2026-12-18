@@ -15,6 +15,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored public let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var readyObserver: NSKeyValueObservation?
     @ObservationIgnored private var hdrTask: Task<Void, Never>?
     private static let log = Logger(subsystem: "gg.multiplex", category: "AVPlayerPlaybackEngine")
 
@@ -23,6 +24,23 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         #if os(iOS)
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         #endif
+    }
+
+    /// AVPlayer must not outlive its observers: removing them here keeps a deallocated engine
+    /// from leaving a periodic time observer or notification block registered.
+    isolated deinit {
+        removeObservers()
+    }
+
+    private func removeObservers() {
+        hdrTask?.cancel()
+        hdrTask = nil
+        readyObserver?.invalidate()
+        readyObserver = nil
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
     }
 
     public func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool) {
@@ -47,6 +65,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
+        }
+        readyObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            let ready = item.status == .readyToPlay
+            Task { @MainActor [weak self] in self?.state.isReadyToPlay = ready }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -84,12 +106,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     }
 
     public func stop() {
-        hdrTask?.cancel()
-        hdrTask = nil
-        if let timeObserver { player.removeTimeObserver(timeObserver) }
-        timeObserver = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = nil
+        removeObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
         state = PlaybackState()

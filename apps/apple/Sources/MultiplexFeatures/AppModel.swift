@@ -34,7 +34,7 @@ public final class AppModel {
     public let context: PlexContext
     public let player: PlayerModel
     public let room: RoomModel
-    @ObservationIgnored private let store = TokenStore()
+    @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     @ObservationIgnored private let startupError: PlexError?
 
@@ -57,6 +57,7 @@ public final class AppModel {
         self.startupError = startupError
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
         context = PlexContext(endpoints: endpoints, identity: identity)
+        store = TokenStore(scope: endpoints.credentialScope)
         player = PlayerModel(identity: identity, tier: tier)
         room = RoomModel(context: context)
         room.player = player

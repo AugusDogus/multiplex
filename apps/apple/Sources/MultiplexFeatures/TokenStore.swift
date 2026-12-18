@@ -2,18 +2,28 @@
 import Foundation
 import Security
 
-/// Plex user token in the Keychain (this device only, after first unlock).
+/// Plex user token in the Keychain (this device only, after first unlock), scoped to the
+/// environment that issued it (`Endpoints.credentialScope`) so switching to the emulator never
+/// sends a live Plex token.
 struct TokenStore: Sendable {
     let service = "gg.multiplex.plex"
-    let account = "plex-user-token"
+    let account: String
 
-    private var query: [String: Any] {
+    init(scope: String) {
+        account = "plex-user-token:\(scope)"
+        // Pre-scoping builds stored one token whose environment is unknown; never reuse it.
+        SecItemDelete(Self.query(service: service, account: "plex-user-token") as CFDictionary)
+    }
+
+    private static func query(service: String, account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
     }
+
+    private var query: [String: Any] { Self.query(service: service, account: account) }
 
     func load() -> String? {
         var request = query

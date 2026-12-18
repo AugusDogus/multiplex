@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -21,15 +20,20 @@ import androidx.media3.session.SessionToken
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import gg.multiplex.core.playback.PlaybackIntent
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 
 /**
  * Media3 ExoPlayer through a `MediaController` bound to [PlaybackService]. HLS items are tagged
  * `application/x-mpegURL` so the HLS source is used even with `?waitForSegments=1` query strings.
+ * Plans start HLS at offset 0 and seek to the resume point, so positions are always absolute
+ * media-timeline positions and backward seeks before the resume point stay inside the playlist.
  */
 class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     override val backend = PlaybackBackend.ExoPlayer
@@ -40,12 +44,17 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
     private var queue: List<QueueEntry> = emptyList()
+    private var future: ListenableFuture<MediaController>? = null
 
-    /** Server-side transcodes start at the requested offset; positions are reported on the media timeline. */
-    private var timelineOffsetMs = 0L
+    /** Whether the playhead is moving; position sampling runs only while it is. */
+    private val playing = MutableStateFlow(false)
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = publish(player)
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playing.value = isPlaying
+        }
 
         override fun onPlayerError(error: PlaybackException) {
             _status.value = PlaybackStatus.Failed(
@@ -56,28 +65,35 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     }
 
     fun connect() {
-        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
-        future.addListener(
+        if (future != null) return
+        val building = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
+        future = building
+        building.addListener(
             {
+                if (building.isCancelled) return@addListener
                 try {
-                    val player = future.get()
+                    val player = building.get()
                     player.addListener(listener)
                     controller.value = player
                     while (pending.isNotEmpty()) pending.removeFirst().invoke(player)
                 } catch (e: ExecutionException) {
                     _status.value = PlaybackStatus.Failed("Could not start the playback service (${e.cause?.message}). Restart the app to retry.")
+                } catch (e: CancellationException) {
+                    Unit
                 }
             },
             ContextCompat.getMainExecutor(context),
         )
     }
 
+    /** Releases the controller, or cancels it if it is still connecting. */
     fun release() {
-        controller.value?.let {
-            it.removeListener(listener)
-            it.release()
-        }
+        controller.value?.removeListener(listener)
         controller.value = null
+        pending.clear()
+        playing.value = false
+        future?.let(MediaController::releaseFuture)
+        future = null
     }
 
     private fun withPlayer(block: (Player) -> Unit) {
@@ -94,8 +110,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         val duration = player.duration.takeIf { it > 0 && !entry.nowPlaying.live }
         _status.value = PlaybackStatus.Active(
             nowPlaying = entry.nowPlaying,
-            positionMs = player.currentPosition + timelineOffsetMs,
-            durationMs = duration?.plus(timelineOffsetMs),
+            positionMs = player.currentPosition,
+            durationMs = duration,
             paused = !player.playWhenReady,
             buffering = player.playbackState == Player.STATE_BUFFERING,
             rate = player.playbackParameters.speed,
@@ -106,8 +122,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
         this.queue = queue
         val first = queue.getOrNull(startIndex)?.intent
-        timelineOffsetMs = if (first is PlaybackIntent.Hls && !first.live) first.startMs else 0
-        val seekMs = if (first is PlaybackIntent.Direct) startMs else 0
+        val seekMs = if (first is PlaybackIntent.Hls && first.live) 0 else startMs
         val items = queue.map { it.toMediaItem() }
         withPlayer { player ->
             player.setMediaItems(items, startIndex, seekMs)
@@ -120,7 +135,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     override fun pause() = withPlayer { it.pause() }
 
-    override fun seekTo(positionMs: Long) = withPlayer { it.seekTo(maxOf(0, positionMs - timelineOffsetMs)) }
+    override fun seekTo(positionMs: Long) = withPlayer { it.seekTo(maxOf(0, positionMs)) }
 
     override fun setRate(rate: Double) = withPlayer { it.setPlaybackSpeed(rate.toFloat()) }
 
@@ -139,22 +154,16 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     @Composable
     override fun VideoSurface(modifier: Modifier) {
         val player by controller.collectAsState()
-        // Positions move continuously; sample them while a surface is on screen.
-        LaunchedEffect(player) {
-            val current = player ?: return@LaunchedEffect
-            while (true) {
-                publish(current)
-                delay(POSITION_SAMPLE_MS)
-            }
-        }
         PlayerSurface(player = player, modifier = modifier, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
     }
 
-    /** Samples the playhead for mini-player and transport progress when no video surface is shown. */
+    /** Samples the playhead for transport and mini-player progress, only while playback is moving. */
     suspend fun samplePositions() {
-        while (true) {
-            controller.value?.let(::publish)
-            delay(POSITION_SAMPLE_MS)
+        playing.collectLatest { isPlaying ->
+            while (isPlaying) {
+                controller.value?.let(::publish)
+                delay(POSITION_SAMPLE_MS)
+            }
         }
     }
 

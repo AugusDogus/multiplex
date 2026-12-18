@@ -20,6 +20,10 @@ struct Response {
 struct Container {
     directory: Vec<Section>,
     metadata: Vec<Item>,
+    #[serde(rename = "totalSize")]
+    total_size: Option<usize>,
+    #[serde(rename = "offset")]
+    offset: Option<usize>,
     dvr: Vec<Dvr>,
     channel: Vec<Channel>,
 }
@@ -74,6 +78,7 @@ struct Media {
     audio_codec: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    channel_identifier: Option<String>,
     begins_at: Option<u64>,
     ends_at: Option<u64>,
     on_air: Option<bool>,
@@ -132,16 +137,42 @@ impl Session {
                 .key
                 .parse::<u64>()
                 .map_err(|_| Error::Invalid("section key".into()))?;
-            let path = format!("/library/sections/{key}/all?type={filter}");
-            for item in self.pms::<Response>(&path)?.data.metadata {
-                if item.kind == "channel" {
-                    if let Some(part) = item.media.first().and_then(Media::part) {
-                        channels.insert(item.rating_key, part.to_owned());
-                    }
-                } else if let Some(media) = item.playable(machine)
-                    && media.media_kind() == shelves[slot].kind
+            const PAGE_SIZE: usize = 200;
+            let mut start = 0;
+            let mut previous_first = None;
+            loop {
+                let path = format!(
+                    "/library/sections/{key}/all?type={filter}&X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}"
+                );
+                let page = self.pms::<Response>(&path)?.data;
+                let count = page.metadata.len();
+                let Some(first) = page.metadata.first() else {
+                    break;
+                };
+                // A PMS ignoring the offset must not cause an unbounded request loop.
+                if page.offset.is_some_and(|offset| offset != start)
+                    || previous_first.as_ref() == Some(&first.rating_key)
                 {
-                    shelves[slot].items.push(media);
+                    return Err(Error::Invalid(path));
+                }
+                previous_first = Some(first.rating_key.clone());
+                for item in page.metadata {
+                    if item.kind == "channel" {
+                        if let Some(part) = item.media.first().and_then(Media::part) {
+                            channels.insert(item.rating_key, part.to_owned());
+                        }
+                    } else if let Some(media) = item.playable(machine)
+                        && media.media_kind() == shelves[slot].kind
+                    {
+                        shelves[slot].items.push(media);
+                    }
+                }
+                start += count;
+                if page
+                    .total_size
+                    .map_or(count < PAGE_SIZE, |total| start >= total)
+                {
+                    break;
                 }
             }
         }
@@ -157,13 +188,13 @@ impl Session {
                 url::form_urlencoded::byte_serialize(dvr.lineup.as_bytes()).collect::<String>();
             let path = format!("/{epg}/lineups/{lineup}/channels");
             let now = now_ms() / 1000;
-            let date = time::OffsetDateTime::now_utc().date();
+            let mut channel_ids = HashMap::new();
             for ch in self.pms::<Response>(&path)?.data.channel {
                 let channel = &ch.id;
-                let query = url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("channelGridKey", ch.grid_key.as_deref().unwrap_or(channel))
-                    .append_pair("date", &date.to_string())
-                    .finish();
+                if let Some(grid_key) = ch.grid_key {
+                    channel_ids.insert(grid_key, channel.clone());
+                }
+                channel_ids.insert(channel.clone(), channel.clone());
                 shelves[2].items.push(MediaItem::LiveTv(LiveTvChannel {
                     number: ch.vcn.unwrap_or_else(|| ch.id.clone()),
                     channel_key: channel.clone(),
@@ -176,30 +207,42 @@ impl Session {
                     },
                     server_machine_id: machine.clone(),
                 }));
-                let path = format!("/{epg}/grid?{query}");
-                for item in self.pms::<Response>(&path)?.data.metadata {
-                    for media in item.media {
-                        let (Some(start), Some(end)) = (media.begins_at, media.ends_at) else {
-                            continue;
-                        };
-                        if start <= now
-                            && now < end
-                            && let Some(part) = media.part()
-                        {
-                            channels.insert(channel.clone(), part.to_owned());
-                        }
-                        guide.push(EpgAiring {
-                            channel_key: channel.clone(),
-                            title: item.title.clone(),
-                            airing_id: item.rating_key.clone(),
-                            starts_at_ms: start.saturating_mul(1000),
-                            ends_at_ms: end.saturating_mul(1000),
-                            is_live: media.on_air.unwrap_or(start <= now && now < end),
-                            subtitle: None,
-                            season_number: item.parent_index,
-                            episode_number: item.index,
-                        });
+            }
+            if channel_ids.is_empty() {
+                continue;
+            }
+            // One time-bounded grid per lineup, independent of the number of channels.
+            let end = now + time::Duration::hours(2).whole_seconds().unsigned_abs();
+            let path = format!("/{epg}/grid?type=1&beginsAt={now}&endsAt={end}");
+            for item in self.pms::<Response>(&path)?.data.metadata {
+                for media in item.media {
+                    let Some(channel) = media
+                        .channel_identifier
+                        .as_ref()
+                        .and_then(|id| channel_ids.get(id))
+                    else {
+                        continue;
+                    };
+                    let (Some(start), Some(end)) = (media.begins_at, media.ends_at) else {
+                        continue;
+                    };
+                    if start <= now
+                        && now < end
+                        && let Some(part) = media.part()
+                    {
+                        channels.insert(channel.clone(), part.to_owned());
                     }
+                    guide.push(EpgAiring {
+                        channel_key: channel.clone(),
+                        title: item.title.clone(),
+                        airing_id: item.rating_key.clone(),
+                        starts_at_ms: start.saturating_mul(1000),
+                        ends_at_ms: end.saturating_mul(1000),
+                        is_live: media.on_air.unwrap_or(start <= now && now < end),
+                        subtitle: None,
+                        season_number: item.parent_index,
+                        episode_number: item.index,
+                    });
                 }
             }
         }

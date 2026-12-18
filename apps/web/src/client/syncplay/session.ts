@@ -61,22 +61,46 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     emit({ kind: "Seats", seats });
   }
 
-  function receive(frame: Inbound) {
+  /** Arbiter event for a State frame, or `undefined` when a counter-only frame carries nothing new. */
+  function remoteEvent(
+    current: ArbiterState,
+    frame: Extract<Inbound, { State: unknown }>["State"],
+  ) {
+    const { playstate, ignoringOnTheFly } = frame;
+    const setBy = playstate.setBy ?? null;
+    const base = {
+      kind: "remote_state" as const,
+      nowMs: now(),
+      paused: playstate.paused,
+      positionMs: playstate.position * 1000,
+    };
+    if (frame.commandId !== undefined)
+      return { ...base, fromDeviceId: setBy, commandId: frame.commandId };
+    // Live counter-only frames: a server counter means another peer changed playback; a client
+    // counter acknowledges our own command; anything else is a heartbeat for the current state.
+    if ((ignoringOnTheFly?.server ?? 0) > 0)
+      return { ...base, fromDeviceId: setBy, commandId: current.commandId + 1 };
+    if ((ignoringOnTheFly?.client ?? 0) > 0)
+      return { ...base, fromDeviceId: options.username, commandId: current.commandId };
+    if (current.authority.kind === "Claimed") return undefined;
+    return { ...base, fromDeviceId: setBy, commandId: current.commandId };
+  }
+
+  function receive(frame: Inbound, reply: (frame: string) => void) {
     if ("Hello" in frame) return emit({ kind: "Welcome", username: frame.Hello.username });
+    if ("Ping" in frame) return reply(Frames.pong(frame.Ping));
     if ("State" in frame) {
-      const { commandId, playstate } = frame.State;
+      const event = remoteEvent(state, frame.State);
+      const serverAck = frame.State.ignoringOnTheFly?.server ?? 0;
+      if (!event) return;
       const localPositionMs = options.localPositionMs?.();
       const step = Arbiter.step(state, {
-        kind: "remote_state",
-        nowMs: now(),
-        fromDeviceId: playstate.setBy ?? null,
-        commandId,
-        paused: playstate.paused,
-        positionMs: playstate.position * 1000,
+        ...event,
         ...(localPositionMs === undefined ? {} : { localPositionMs }),
       });
       state = step.state;
-      return emit({ kind: "Playback", step, setBy: playstate.setBy ?? null });
+      if (serverAck > 0) reply(Frames.serverAck(serverAck, state.paused, state.positionMs));
+      return emit({ kind: "Playback", step, setBy: frame.State.playstate.setBy ?? null });
     }
     if ("Set" in frame) {
       for (const [username, entry] of Object.entries(frame.Set.user ?? {})) {
@@ -156,7 +180,9 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         emit({ kind: "ProtocolError", message: `Undecodable SyncPlay frame: ${decoded.failure}` });
         return;
       }
-      receive(decoded.success);
+      receive(decoded.success, (frame) => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(frame);
+      });
       if ("Hello" in decoded.success) welcomed = true;
       // The server answers Hello with the room's current State; then we are in sync.
       if (welcomed && "State" in decoded.success) {

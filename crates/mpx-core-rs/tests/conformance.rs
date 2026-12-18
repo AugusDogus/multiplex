@@ -3,9 +3,10 @@ use std::fs;
 use std::path::Path;
 
 use mpx_core_rs::{
-    DiscoveryError, LeaderCandidate, LobbyError, LobbyMachine, RotationError, RotationMachine,
-    RotationPhase, SocialLog, SyncplayAction, SyncplayEvent, SyncplayMachine, elect_leader_order,
-    evaluate_leader_claim, failover_delay_ms, rank_connections, verify_endpoint,
+    Authority, DiscoveryError, LeaderCandidate, LobbyError, LobbyMachine, RotationError,
+    RotationMachine, RotationPhase, SocialLog, SyncplayAction, SyncplayEvent, SyncplayMachine,
+    elect_leader_order, evaluate_leader_claim, failover_delay_ms, rank_connections,
+    verify_endpoint,
 };
 use mpx_protocol::{
     ChatMessage, ConnectionProtocol, ConnectionSchemePolicy, DriftConfig, LobbyStartPolicy,
@@ -38,6 +39,7 @@ struct SyncplayVector {
 #[serde(rename_all = "camelCase")]
 struct SyncplayInitial {
     local_device_id: String,
+    authority: Authority,
     command_id: u64,
     paused: bool,
     position_ms: u64,
@@ -54,6 +56,7 @@ enum SyncplayVectorEvent {
         command_id: u64,
         paused: bool,
         position_ms: u64,
+        local_position_ms: Option<u64>,
     },
     #[serde(rename_all = "camelCase")]
     LocalSeek { now_ms: u64, position_ms: u64 },
@@ -67,6 +70,7 @@ struct SyncplayExpect {
     paused: bool,
     position_ms: u64,
     action: String,
+    playback_rate: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,8 +112,8 @@ enum SocialVectorEvent {
 }
 
 fn load_vectors() -> Result<ConformanceFile, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/conformance/syncplay.vectors.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/conformance/syncplay.vectors.json");
     let raw = fs::read_to_string(&path)?;
     Ok(serde_json::from_str(&raw)?)
 }
@@ -117,7 +121,7 @@ fn load_vectors() -> Result<ConformanceFile, Box<dyn Error>> {
 #[test]
 fn golden_syncplay_vectors_pass_100_percent() -> TestResult {
     let spec = load_vectors()?;
-    assert!(!spec.syncplay_vectors.is_empty());
+    assert_eq!(spec.syncplay_vectors.len(), 10);
 
     for vec in &spec.syncplay_vectors {
         let mut machine = SyncplayMachine::new(
@@ -127,7 +131,8 @@ fn golden_syncplay_vectors_pass_100_percent() -> TestResult {
             vec.initial.position_ms,
             vec.initial.last_update_ms,
             spec.drift,
-        );
+        )
+        .with_authority(vec.initial.authority);
 
         let event = match &vec.event {
             SyncplayVectorEvent::RemoteState {
@@ -136,7 +141,9 @@ fn golden_syncplay_vectors_pass_100_percent() -> TestResult {
                 command_id,
                 paused,
                 position_ms,
+                local_position_ms,
             } => SyncplayEvent::RemoteState {
+                local_position_ms: *local_position_ms,
                 now_ms: *now_ms,
                 from_device_id: from_device_id.clone(),
                 command_id: *command_id,
@@ -153,20 +160,53 @@ fn golden_syncplay_vectors_pass_100_percent() -> TestResult {
         };
 
         let out = machine.apply(event);
-        assert_eq!(out.accepted, vec.expect.accepted, "vector {} accepted", vec.id);
-        assert_eq!(out.command_id, vec.expect.command_id, "vector {} commandId", vec.id);
+        assert_eq!(
+            out.accepted, vec.expect.accepted,
+            "vector {} accepted",
+            vec.id
+        );
+        assert_eq!(
+            out.command_id, vec.expect.command_id,
+            "vector {} commandId",
+            vec.id
+        );
         assert_eq!(out.paused, vec.expect.paused, "vector {} paused", vec.id);
-        assert_eq!(out.position_ms, vec.expect.position_ms, "vector {} positionMs", vec.id);
-        assert_eq!(out.action.tag(), vec.expect.action, "vector {} action", vec.id);
+        assert_eq!(
+            out.position_ms, vec.expect.position_ms,
+            "vector {} positionMs",
+            vec.id
+        );
+        assert_eq!(
+            out.action.tag(),
+            vec.expect.action,
+            "vector {} action",
+            vec.id
+        );
 
+        let authority = match vec.event {
+            SyncplayVectorEvent::LocalSeek { .. } => Authority::Claimed,
+            SyncplayVectorEvent::RemoteState { command_id, .. }
+                if command_id < vec.initial.command_id =>
+            {
+                vec.initial.authority
+            }
+            SyncplayVectorEvent::RemoteState { .. } => Authority::Confirmed,
+        };
+        assert_eq!(
+            machine.authority(),
+            authority,
+            "vector {} authority",
+            vec.id
+        );
+        assert!(
+            (out.playback_rate - vec.expect.playback_rate).abs() <= 1e-6,
+            "vector {} playbackRate {} expected {}",
+            vec.id,
+            out.playback_rate,
+            vec.expect.playback_rate
+        );
         if let SyncplayAction::SoftNudge { playback_rate, .. } = out.action {
-            assert!(
-                playback_rate >= spec.drift.min_rate && playback_rate <= spec.drift.max_rate,
-                "vector {} soft_nudge rate {playback_rate} outside [{}, {}]",
-                vec.id,
-                spec.drift.min_rate,
-                spec.drift.max_rate
-            );
+            assert_eq!(playback_rate, out.playback_rate);
         }
     }
     Ok(())
@@ -184,6 +224,7 @@ fn syncplay_local_pause_play_and_negative_drift_nudge() {
         command_id: 2,
         paused: false,
         position_ms: 9_800,
+        local_position_ms: None,
     });
     assert!(out.accepted);
     match out.action {
@@ -192,7 +233,8 @@ fn syncplay_local_pause_play_and_negative_drift_nudge() {
             drift_ms,
         } => {
             assert_eq!(drift_ms, -200);
-            assert!(playback_rate < 1.0 && playback_rate >= cfg.min_rate);
+            assert!((playback_rate - 0.985).abs() <= 1e-6);
+            assert_eq!(machine.projected_position_ms(2_000), 10_785);
         }
         other => panic!("expected SoftNudge, got {other:?}"),
     }
@@ -212,6 +254,21 @@ fn syncplay_local_pause_play_and_negative_drift_nudge() {
     assert_eq!(resumed.command_id, 4);
     assert!(!resumed.paused);
     assert_eq!(resumed.action.tag(), "broadcast");
+    let echo = |command_id| SyncplayEvent::RemoteState {
+        now_ms: 3_100,
+        from_device_id: "dev-a".into(),
+        command_id,
+        paused: false,
+        position_ms: 10_800,
+        local_position_ms: Some(10_400),
+    };
+    assert!(!machine.apply(echo(3)).accepted);
+    assert_eq!(machine.authority(), Authority::Claimed);
+    assert!(!machine.apply(echo(4)).accepted);
+    assert_eq!(machine.authority(), Authority::Confirmed);
+    let heartbeat = machine.apply(echo(4));
+    assert!(heartbeat.accepted);
+    assert_eq!(heartbeat.playback_rate, cfg.max_rate);
 }
 
 #[test]

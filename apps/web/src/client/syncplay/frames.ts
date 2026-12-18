@@ -18,7 +18,8 @@ const Inbound = S.Union([
   }),
   S.Struct({
     State: S.Struct({
-      commandId: count,
+      /** Multiplex/emulator extension; live `syncplay.plex.tv` sends counter-only frames. */
+      commandId: S.optionalKey(count),
       playstate: S.Struct({
         paused: S.Boolean,
         position: S.Finite,
@@ -84,4 +85,13 @@ export const Frames = {
   reaction: (id: string, emoji: string) =>
     JSON.stringify({ Reaction: { id, emoji, sentAtMs: Date.now() } }),
   ping: (value: number) => JSON.stringify({ Ping: value }),
+  pong: (value: unknown) => JSON.stringify({ Pong: value }),
+  /** Acknowledge a server-originated change so the server stops ignoring our on-the-fly state. */
+  serverAck: (server: number, paused: boolean, positionMs: number) =>
+    JSON.stringify({
+      State: {
+        playstate: { paused, position: positionMs / 1000 },
+        ignoringOnTheFly: { server },
+      },
+    }),
 } as const;

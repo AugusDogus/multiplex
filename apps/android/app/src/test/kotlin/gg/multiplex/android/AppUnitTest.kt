@@ -8,13 +8,11 @@ import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
 import gg.multiplex.android.ui.primitives.ReactionKind
 import gg.multiplex.android.ui.primitives.formatClock
-import gg.multiplex.android.ui.screens.aspectFor
 import gg.multiplex.android.ui.theme.glassAvailable
-import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.tokens.MultiplexTier
-import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
@@ -50,11 +48,23 @@ class AppUnitTest {
     }
 
     @Test
-    fun `soft nudge only adjusts rate`() {
+    fun `soft nudge only adjusts rate proportionally to drift`() {
         val engine = RecordingEngine()
         engine.apply(machine.step(SyncplayEvent.RemoteState(0, "peer", 6, false, 60_200)))
-        assertEquals(1, engine.calls.size)
-        assertTrue(engine.calls.single().startsWith("rate:1.0"))
+        assertEquals(1.015, engine.calls.single().removePrefix("rate:").toDouble(), 1e-9)
+    }
+
+    @Test
+    fun `a pause from a peer at zero drift still pauses the player`() {
+        val engine = RecordingEngine()
+        engine.apply(machine.step(SyncplayEvent.RemoteState(0, "peer", 6, true, 60_000)))
+        assertEquals(listOf("seek:60000", "pause", "rate:1.0"), engine.calls)
+    }
+
+    @Test
+    fun `credentials are scoped per environment`() {
+        assertEquals("plexToken:live", CredentialStore.tokenKey(Endpoints.Live))
+        assertEquals("plexToken:emulator:http://10.0.2.2:32401", CredentialStore.tokenKey(Endpoints.Emulator("http://10.0.2.2:32401/")))
     }
 
     @Test
@@ -68,14 +78,6 @@ class AppUnitTest {
     fun `glass is gated by tier blur capability`() {
         assertTrue(glassAvailable(MultiplexTier.Tier1))
         assertFalse(glassAvailable(MultiplexTier.Tier3))
-    }
-
-    @Test
-    fun `every media kind maps to a token aspect`() {
-        assertEquals(MultiplexTokens.Primitive.TilePoster, aspectFor(MediaKind.Movies))
-        assertEquals(MultiplexTokens.Primitive.TileChannel, aspectFor(MediaKind.LiveTv))
-        assertEquals(MultiplexTokens.Primitive.TileAlbum, aspectFor(MediaKind.Music))
-        assertEquals(MultiplexTokens.Primitive.TilePhoto, aspectFor(MediaKind.Photos))
     }
 
     @Test

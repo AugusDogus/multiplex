@@ -35,58 +35,78 @@ MpxStatus mpx_sync_init(MpxSyncState *state, const char *local_device_id,
   memset(state, 0, sizeof(*state));
   copy_cstr(state->local_device_id, sizeof(state->local_device_id),
             local_device_id);
+  state->authority = MPX_AUTH_CONFIRMED;
   state->command_id = command_id;
   state->paused = paused;
   state->position_ms = position_ms;
   state->last_update_ms = last_update_ms;
   state->rate_milli = 1000;
+  state->playback_rate = 1.0;
   state->drift = drift;
   return MPX_OK;
 }
 
-static uint64_t project_local_position_ms(const MpxSyncState *state,
-                                          uint64_t now_ms) {
+void mpx_sync_set_authority(MpxSyncState *state, MpxSyncAuthority authority) {
+  if (state == NULL) {
+    return;
+  }
+  state->authority = authority;
+}
+
+static int32_t rate_to_milli(double rate) {
+  if (rate <= 0.0) {
+    return 0;
+  }
+  return (int32_t)(rate * 1000.0 + 0.5);
+}
+
+uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
+                                        uint64_t now_ms) {
+  if (state == NULL) {
+    return 0u;
+  }
   if (state->paused || now_ms <= state->last_update_ms) {
     return state->position_ms;
   }
   uint64_t elapsed = now_ms - state->last_update_ms;
-  if (UINT64_MAX - state->position_ms < elapsed) {
+  double rate = state->playback_rate > 0.0 ? state->playback_rate : 1.0;
+  double scaled = (double)elapsed * rate;
+  uint64_t adv =
+      scaled >= (double)UINT64_MAX ? UINT64_MAX : (uint64_t)(scaled + 0.5);
+  if (UINT64_MAX - state->position_ms < adv) {
     return UINT64_MAX;
   }
-  return state->position_ms + elapsed;
+  return state->position_ms + adv;
 }
 
-static int32_t compute_nudge_rate_milli(const MpxDriftConfig *drift,
-                                        int64_t drift_ms, uint64_t abs_drift) {
-  uint64_t span = drift->hard_seek_threshold_ms > 0u
-                      ? (uint64_t)drift->hard_seek_threshold_ms
-                      : 1u;
-  uint64_t clamped_abs = abs_drift > span ? span : abs_drift;
-  int32_t rate = 1000;
+static double compute_nudge_rate(const MpxDriftConfig *drift, int64_t drift_ms,
+                                 uint64_t abs_drift) {
+  double span = drift->hard_seek_threshold_ms > 0u
+                    ? (double)drift->hard_seek_threshold_ms
+                    : 1.0;
+  double ratio = (double)abs_drift / span;
+  if (ratio < 0.0) {
+    ratio = 0.0;
+  } else if (ratio > 1.0) {
+    ratio = 1.0;
+  }
 
+  double min_rate = (double)drift->min_rate_milli / 1000.0;
+  double max_rate = (double)drift->max_rate_milli / 1000.0;
+  double candidate = 1.0;
   if (drift_ms >= 0) {
-    int64_t max_delta = (int64_t)(drift->max_rate_milli - 1000);
-    int64_t delta = (max_delta * (int64_t)clamped_abs) / (int64_t)span;
-    if (delta == 0 && max_delta > 0) {
-      delta = 1;
-    }
-    rate = (int32_t)(1000 + delta);
+    candidate = 1.0 + (max_rate - 1.0) * ratio;
   } else {
-    int64_t min_delta = (int64_t)(1000 - drift->min_rate_milli);
-    int64_t delta = (min_delta * (int64_t)clamped_abs) / (int64_t)span;
-    if (delta == 0 && min_delta > 0) {
-      delta = 1;
-    }
-    rate = (int32_t)(1000 - delta);
+    candidate = 1.0 - (1.0 - min_rate) * ratio;
   }
 
-  if (rate < drift->min_rate_milli) {
-    rate = drift->min_rate_milli;
+  if (candidate < min_rate) {
+    candidate = min_rate;
   }
-  if (rate > drift->max_rate_milli) {
-    rate = drift->max_rate_milli;
+  if (candidate > max_rate) {
+    candidate = max_rate;
   }
-  return rate;
+  return candidate;
 }
 
 MpxSyncOutcome mpx_sync_apply(MpxSyncState *state, const MpxSyncEvent *event) {
@@ -96,82 +116,101 @@ MpxSyncOutcome mpx_sync_apply(MpxSyncState *state, const MpxSyncEvent *event) {
   if (state == NULL || event == NULL) {
     out.accepted = false;
     out.status = MPX_ERR_INVALID_ARG;
+    out.playback_rate = 1.0;
+    out.rate_milli = 1000;
     out.action = MPX_SYNC_ACTION_NONE;
     return out;
   }
 
   if (event->kind == MPX_SYNC_EVT_REMOTE_STATE) {
-    bool is_self = strcmp(event->from_device_id, state->local_device_id) == 0;
-    if (is_self && event->command_id <= state->command_id) {
-      out.accepted = false;
-      out.status = MPX_ERR_SELF_ECHO;
-      out.command_id = state->command_id;
-      out.position_ms = state->position_ms;
-      out.rate_milli = state->rate_milli;
-      out.paused = state->paused;
-      out.action = MPX_SYNC_ACTION_NONE;
-      return out;
-    }
-    if (event->command_id <= state->command_id) {
+    if (event->command_id < state->command_id) {
       out.accepted = false;
       out.status = MPX_ERR_STALE_COMMAND;
+      out.authority = state->authority;
       out.command_id = state->command_id;
       out.position_ms = state->position_ms;
       out.rate_milli = state->rate_milli;
+      out.playback_rate = state->playback_rate;
       out.paused = state->paused;
       out.action = MPX_SYNC_ACTION_NONE;
       return out;
     }
 
-    uint64_t projected = project_local_position_ms(state, event->now_ms);
+    bool is_self = strcmp(event->from_device_id, state->local_device_id) == 0;
+    bool confirming = (event->command_id == state->command_id) &&
+                      (state->authority == MPX_AUTH_CLAIMED);
+    state->authority = MPX_AUTH_CONFIRMED;
+
+    if (confirming && is_self) {
+      out.accepted = false;
+      out.status = MPX_ERR_SELF_ECHO;
+      out.authority = state->authority;
+      out.command_id = state->command_id;
+      out.position_ms = state->position_ms;
+      out.rate_milli = state->rate_milli;
+      out.playback_rate = state->playback_rate;
+      out.paused = state->paused;
+      out.action = MPX_SYNC_ACTION_NONE;
+      return out;
+    }
+
+    uint64_t projected =
+        event->has_local_position
+            ? event->local_position_ms
+            : mpx_sync_projected_position_ms(state, event->now_ms);
     int64_t drift_ms = 0;
     uint64_t abs_drift = 0;
 
     if (event->position_ms >= projected) {
       abs_drift = event->position_ms - projected;
-      drift_ms = abs_drift > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)abs_drift;
+      drift_ms =
+          abs_drift > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)abs_drift;
     } else {
       abs_drift = projected - event->position_ms;
-      drift_ms = abs_drift > (uint64_t)INT64_MAX ? -INT64_MAX : -(int64_t)abs_drift;
+      drift_ms =
+          abs_drift > (uint64_t)INT64_MAX ? -INT64_MAX : -(int64_t)abs_drift;
     }
 
     MpxSyncAction action = MPX_SYNC_ACTION_NONE;
-    int32_t next_rate = 1000;
+    double next_rate = 1.0;
 
-    if (state->paused != event->paused) {
+    if (state->paused != event->paused || (event->paused && abs_drift > 0u) ||
+        abs_drift > (uint64_t)state->drift.hard_seek_threshold_ms) {
       action = MPX_SYNC_ACTION_HARD_SEEK;
-    } else if (event->paused) {
-      action = abs_drift > 0u ? MPX_SYNC_ACTION_HARD_SEEK : MPX_SYNC_ACTION_NONE;
-    } else if (abs_drift > (uint64_t)state->drift.hard_seek_threshold_ms) {
-      action = MPX_SYNC_ACTION_HARD_SEEK;
+      next_rate = 1.0;
     } else if (abs_drift > (uint64_t)state->drift.soft_threshold_ms) {
       action = MPX_SYNC_ACTION_SOFT_NUDGE;
-      next_rate = compute_nudge_rate_milli(&state->drift, drift_ms, abs_drift);
+      next_rate = compute_nudge_rate(&state->drift, drift_ms, abs_drift);
     } else {
       action = MPX_SYNC_ACTION_NONE;
+      next_rate = 1.0;
     }
 
     state->command_id = event->command_id;
     state->paused = event->paused;
     state->position_ms = event->position_ms;
     state->last_update_ms = event->now_ms;
-    state->rate_milli = next_rate;
+    state->playback_rate = next_rate;
+    state->rate_milli = rate_to_milli(next_rate);
 
     out.accepted = true;
     out.status = MPX_OK;
+    out.authority = state->authority;
     out.command_id = state->command_id;
     out.position_ms = state->position_ms;
     out.rate_milli = state->rate_milli;
+    out.playback_rate = state->playback_rate;
     out.drift_ms = drift_ms;
     out.paused = state->paused;
     out.action = action;
     return out;
   }
 
-  /* Local seek / pause / play increments command counter monotonically */
+  /* Local seek / pause / play increments command counter monotonically & claims authority */
   if (state->command_id < UINT64_MAX) {
     state->command_id += 1u;
   }
+  state->authority = MPX_AUTH_CLAIMED;
   if (event->kind == MPX_SYNC_EVT_LOCAL_PAUSE) {
     state->paused = true;
   } else if (event->kind == MPX_SYNC_EVT_LOCAL_PLAY) {
@@ -179,13 +218,16 @@ MpxSyncOutcome mpx_sync_apply(MpxSyncState *state, const MpxSyncEvent *event) {
   }
   state->position_ms = event->position_ms;
   state->last_update_ms = event->now_ms;
+  state->playback_rate = 1.0;
   state->rate_milli = 1000;
 
   out.accepted = true;
   out.status = MPX_OK;
+  out.authority = state->authority;
   out.command_id = state->command_id;
   out.position_ms = state->position_ms;
   out.rate_milli = state->rate_milli;
+  out.playback_rate = state->playback_rate;
   out.drift_ms = 0;
   out.paused = state->paused;
   out.action = MPX_SYNC_ACTION_BROADCAST;
@@ -225,20 +267,32 @@ size_t mpx_elect_leaders(const MpxParticipant *participants, size_t count,
   }
 
   size_t out_count = 0;
-  for (size_t i = 0; i < count && out_count < max_out; ++i) {
+  for (size_t i = 0; i < count; ++i) {
     if (!participants[i].is_present) {
       continue;
     }
 
-    size_t pos = out_count;
-    while (pos > 0 &&
-           leader_comes_before(&participants[i],
-                               &participants[out_indices[pos - 1]])) {
-      out_indices[pos] = out_indices[pos - 1];
-      --pos;
+    if (out_count < max_out) {
+      size_t pos = out_count;
+      while (pos > 0 &&
+             leader_comes_before(&participants[i],
+                                 &participants[out_indices[pos - 1]])) {
+        out_indices[pos] = out_indices[pos - 1];
+        --pos;
+      }
+      out_indices[pos] = i;
+      ++out_count;
+    } else if (leader_comes_before(&participants[i],
+                                   &participants[out_indices[max_out - 1]])) {
+      size_t pos = max_out - 1;
+      while (pos > 0 &&
+             leader_comes_before(&participants[i],
+                                 &participants[out_indices[pos - 1]])) {
+        out_indices[pos] = out_indices[pos - 1];
+        --pos;
+      }
+      out_indices[pos] = i;
     }
-    out_indices[pos] = i;
-    ++out_count;
   }
 
   return out_count;

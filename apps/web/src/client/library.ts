@@ -1,8 +1,9 @@
 import { Effect, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { ItemNotFound } from "./errors";
+import { ItemNotFound, UnsafeServerPath } from "./errors";
 import { requestJson } from "./http";
+import { ServerPath } from "./serverPath";
 
 export type MediaKind = "movies" | "tv" | "liveTv" | "music" | "photos";
 
@@ -104,10 +105,18 @@ function pms<A>(
   path: string,
   schema: S.Decoder<A>,
 ) {
-  return requestJson(op, new URL(path, server.uri), schema, {
-    identity: ctx.identity,
-    token: server.accessToken,
-  });
+  return Effect.fromResult(ServerPath.resolve(server.uri, path)).pipe(
+    Effect.mapError(
+      (why) =>
+        new UnsafeServerPath({
+          key: path,
+          message: `${op} was refused: ${why}, so the server token was not sent. Pick another item; if this keeps happening, the server returned unexpected metadata.`,
+        }),
+    ),
+    Effect.flatMap((url) =>
+      requestJson(op, url, schema, { identity: ctx.identity, token: server.accessToken }),
+    ),
+  );
 }
 
 const playableTypes = new Set(["movie", "episode", "track", "photo", "channel", "clip"]);

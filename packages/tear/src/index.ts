@@ -22,9 +22,9 @@ export function verify(input: Suite = suite) {
     const {
       accepted,
       action,
-      state: { commandId, paused, positionMs },
+      state: { commandId, paused, positionMs, rate: playbackRate = 1 },
     } = apply(v.initial, v.event, input.drift);
-    check(v.id, { accepted, action, commandId, paused, positionMs }, v.expect);
+    check(v.id, { accepted, action, commandId, paused, positionMs, playbackRate }, v.expect);
   }
   for (const v of input.leaderElectionVectors) {
     check(

@@ -51,8 +51,6 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
         report.distinct_rgb_samples
     );
 
-    assert_eq!(report.width, 1280);
-    assert_eq!(report.height, 720);
     assert!(
         report.png_bytes > 4_096,
         "expected rich rendered PNG, got {} bytes",

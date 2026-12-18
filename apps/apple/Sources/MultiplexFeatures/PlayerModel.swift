@@ -41,6 +41,14 @@ public final class PlayerModel {
         }
     }
 
+    /// Loads a Watch Together room's item paused at the start of its timeline. The room, not
+    /// personal resume state or autoplay, decides where playback is; `RoomModel` applies it.
+    func prepareForRoom(_ item: MediaItem) {
+        queue = nil
+        start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
+        isFullScreen = true
+    }
+
     /// Plans and starts `item`. Tracks start a queue (`queue` defaults to just this track).
     public func play(_ item: MediaItem, queue tracks: [MediaItem] = []) {
         if item.playable == .audio {
@@ -56,6 +64,10 @@ public final class PlayerModel {
     }
 
     private func start(_ item: MediaItem, presentation: Presentation) {
+        start(item, presentation: presentation, resumeAtMs: UInt64(max(0, item.viewOffset ?? 0)), autoplay: true)
+    }
+
+    private func start(_ item: MediaItem, presentation: Presentation, resumeAtMs: UInt64, autoplay: Bool) {
         guard let server else { return }
         do throws(PlexError) {
             let intent = try PlaybackPlanner.plan(
@@ -63,7 +75,7 @@ public final class PlayerModel {
                 server: server,
                 item: item,
                 decoder: controller.backend.decoder,
-                offsetSeconds: (item.viewOffset ?? 0) / 1000,
+                offsetSeconds: Double(resumeAtMs) / 1000,
                 viewport: (
                     width: MultiplexTokens.capabilities(for: tier).logicalWidth,
                     height: MultiplexTokens.capabilities(for: tier).logicalHeight
@@ -71,7 +83,7 @@ public final class PlayerModel {
             )
             error = nil
             self.presentation = presentation
-            controller.load(intent, resumeAtMs: UInt64(max(0, item.viewOffset ?? 0)), autoplay: true)
+            controller.load(intent, resumeAtMs: resumeAtMs, autoplay: autoplay)
         } catch {
             self.error = error
         }

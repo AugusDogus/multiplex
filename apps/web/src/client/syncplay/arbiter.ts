@@ -1,9 +1,10 @@
 /**
- * Pure SyncPlay arbitration, checked against `spec/conformance/syncplay.vectors.json`.
+ * Pure SyncPlay arbitration, checked against `spec/conformance/syncplay.vectors.json` (v2.1.0).
  *
- * The room's command counter is monotonic. A local command claims `commandId + 1`
- * and stays `Claimed` until the server echoes it back (confirm) or another peer's
- * command with the same or a higher id wins (we adopt theirs). Anything older is stale.
+ * The room's command counter is monotonic. A local command claims `commandId + 1` and stays
+ * `Claimed` until the server echoes it back (confirm) or another peer's command with the same
+ * or a higher id wins (we adopt theirs). A same-id frame while `Confirmed` is a heartbeat that
+ * re-anchors the timeline and corrects measured drift. Anything older is stale.
  */
 
 export const Drift = {
@@ -11,9 +12,11 @@ export const Drift = {
   hardSeekThresholdMs: 400,
   minRate: 0.97,
   maxRate: 1.03,
-  /** Close a soft drift over this window, clamped to the rate bounds above. */
-  correctionWindowMs: 2000,
+  pausedSeekThresholdMs: 0,
 } as const;
+
+/** Longest a soft nudge may hold a non-1.0x rate before the player returns to 1.0x. */
+const maxNudgeMs = Drift.hardSeekThresholdMs / (Drift.maxRate - 1);
 
 export type Authority = { readonly kind: "Confirmed" } | { readonly kind: "Claimed" };
 
@@ -23,6 +26,7 @@ export type ArbiterState = {
   readonly paused: boolean;
   readonly positionMs: number;
   readonly lastUpdateMs: number;
+  readonly playbackRate: number;
   readonly authority: Authority;
 };
 
@@ -34,7 +38,7 @@ export type ArbiterEvent =
       readonly commandId: number;
       readonly paused: boolean;
       readonly positionMs: number;
-      /** Measured player position. When present, same-id heartbeats correct real drift. */
+      /** Measured player position. When absent, drift is measured against the projected timeline. */
       readonly localPositionMs?: number;
     }
   | { readonly kind: "local_seek"; readonly nowMs: number; readonly positionMs: number }
@@ -58,7 +62,7 @@ export type ArbiterAction =
 
 export type ArbiterStep = {
   readonly state: ArbiterState;
-  /** Whether a remote command replaced local playback. */
+  /** Whether a remote frame replaced the shared timeline. */
   readonly accepted: boolean;
   readonly action: ArbiterAction;
 };
@@ -70,6 +74,8 @@ function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
+const rateOf = (action: ArbiterAction) => (action.kind === "soft_nudge" ? action.rate : 1);
+
 export const Arbiter = {
   initial: (localDeviceId: string, nowMs: number): ArbiterState => ({
     localDeviceId,
@@ -77,26 +83,45 @@ export const Arbiter = {
     paused: true,
     positionMs: 0,
     lastUpdateMs: nowMs,
+    playbackRate: 1,
     authority: confirmed,
   }),
 
   /** Where the shared timeline says playback is now. */
   positionAt: (state: ArbiterState, nowMs: number) =>
-    state.paused ? state.positionMs : state.positionMs + (nowMs - state.lastUpdateMs),
+    state.paused ? state.positionMs : state.positionMs + Math.max(0, nowMs - state.lastUpdateMs),
 
-  /** Correction for a player at `localMs` that should be at `targetMs`. */
-  correct: (targetMs: number, localMs: number, paused: boolean): ArbiterAction => {
+  /** Correction for a player at `localMs` (currently `wasPaused`) that should be at `targetMs`. */
+  correct: (
+    targetMs: number,
+    localMs: number,
+    wasPaused: boolean,
+    paused: boolean,
+  ): ArbiterAction => {
     const driftMs = targetMs - localMs;
     const magnitude = Math.abs(driftMs);
-    if (magnitude > Drift.hardSeekThresholdMs || (paused && magnitude >= Drift.softThresholdMs))
+    if (
+      wasPaused !== paused ||
+      (paused && magnitude > Drift.pausedSeekThresholdMs) ||
+      magnitude > Drift.hardSeekThresholdMs
+    )
       return { kind: "hard_seek", driftMs, positionMs: targetMs };
-    if (magnitude >= Drift.softThresholdMs)
-      return {
-        kind: "soft_nudge",
-        driftMs,
-        rate: clamp(1 + driftMs / Drift.correctionWindowMs, Drift.minRate, Drift.maxRate),
-      };
-    return none;
+    if (paused || magnitude <= Drift.softThresholdMs) return none;
+    return {
+      kind: "soft_nudge",
+      driftMs,
+      rate: clamp(
+        1 + (driftMs / Drift.hardSeekThresholdMs) * (Drift.maxRate - 1),
+        Drift.minRate,
+        Drift.maxRate,
+      ),
+    };
+  },
+
+  /** How long a soft nudge should hold its rate before returning to 1.0x, bounded. */
+  nudgeDurationMs: (action: Extract<ArbiterAction, { kind: "soft_nudge" }>) => {
+    const delta = Math.abs(action.rate - 1);
+    return delta === 0 ? 0 : Math.min(maxNudgeMs, Math.abs(action.driftMs) / delta);
   },
 
   step: (state: ArbiterState, event: ArbiterEvent): ArbiterStep => {
@@ -110,30 +135,23 @@ export const Arbiter = {
           paused,
           positionMs: event.positionMs,
           lastUpdateMs: event.nowMs,
+          playbackRate: 1,
           authority: { kind: "Claimed" },
         },
         accepted: true,
         action: { kind: "broadcast", commandId, paused, positionMs: event.positionMs },
       };
     }
-    const reject = { state, accepted: false, action: none };
-    if (event.commandId < state.commandId) return reject;
-    if (event.commandId === state.commandId) {
-      const fromSelf = event.fromDeviceId === state.localDeviceId;
-      if (state.authority.kind === "Claimed" && fromSelf)
-        return { state: { ...state, authority: confirmed }, accepted: false, action: none };
-      if (state.authority.kind === "Confirmed") {
-        if (event.localPositionMs === undefined) return reject;
-        // Heartbeat for the current command: re-anchor and correct measured drift only.
-        return {
-          state: { ...state, positionMs: event.positionMs, lastUpdateMs: event.nowMs },
-          accepted: false,
-          action: Arbiter.correct(event.positionMs, event.localPositionMs, state.paused),
-        };
-      }
-      // Claimed, but another peer's command took this id first: theirs wins.
-    }
+    if (event.commandId < state.commandId) return { state, accepted: false, action: none };
+    if (
+      event.commandId === state.commandId &&
+      state.authority.kind === "Claimed" &&
+      event.fromDeviceId === state.localDeviceId
+    )
+      return { state: { ...state, authority: confirmed }, accepted: false, action: none };
+    // A newer command, a lost equal-id claim race, or a heartbeat for the confirmed command.
     const localMs = event.localPositionMs ?? Arbiter.positionAt(state, event.nowMs);
+    const action = Arbiter.correct(event.positionMs, localMs, state.paused, event.paused);
     return {
       state: {
         ...state,
@@ -141,10 +159,11 @@ export const Arbiter = {
         paused: event.paused,
         positionMs: event.positionMs,
         lastUpdateMs: event.nowMs,
+        playbackRate: rateOf(action),
         authority: confirmed,
       },
       accepted: true,
-      action: Arbiter.correct(event.positionMs, localMs, event.paused),
+      action,
     };
   },
 } as const;

@@ -11,6 +11,7 @@ import gg.multiplex.core.net.resolveUrl
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Connection candidate advertised by `plex.tv/api/v2/resources` (`*.plex.direct`, LAN, or relay). */
 @Serializable
@@ -23,8 +24,12 @@ data class Connection(
     val relay: Boolean,
     @SerialName("IPv6") val ipv6: Boolean = false,
 ) {
-    /** True only when both the declared protocol and the URI scheme are HTTPS. */
-    val isHttps: Boolean get() = protocol == "https" && uri.startsWith("https://")
+    /** The scheme the URI really parses to; the advertised [protocol] field is not trusted. */
+    private val scheme: String? get() = uri.toHttpUrlOrNull()?.scheme
+
+    val isHttps: Boolean get() = scheme == "https"
+
+    val isHttp: Boolean get() = scheme == "http"
 }
 
 @Serializable
@@ -90,7 +95,7 @@ object ConnectionRanking {
                     SchemePolicy.HttpsOnly -> connection.isHttps
                     SchemePolicy.AllowExplicitLanHttp ->
                         connection.isHttps ||
-                            (connection.local && !connection.relay && connection.protocol == "http" && connection.uri.startsWith("http://"))
+                            (connection.local && !connection.relay && connection.isHttp)
                 }
                 if (eligible) {
                     Candidate.Try(connection, priorityTier(connection))
@@ -118,8 +123,9 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                 is Candidate.Refused -> attempts += ConnectionAttempt(candidate.uri, candidate.reason)
                 is Candidate.Try -> {
                     val uri = candidate.connection.uri
+                    // Probe unauthenticated: no token goes anywhere until the machine ID is verified.
                     val identity = resolveUrl("Verify Plex Media Server identity", uri, "/identity").flatMap {
-                        http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), token = accessToken, timeoutMs = 4_000)
+                        http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = 4_000)
                     }
                     when (identity) {
                         is PlexResult.Err -> attempts += ConnectionAttempt(uri, "unreachable: ${identity.error.message}")
@@ -148,11 +154,31 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
         )
     }
 
+    /** The first advertised media server that verifies, trying each server in order. */
     suspend fun firstServer(token: String): PlexResult<VerifiedServer> = resources(token).flatMap { servers ->
-        val first = servers.firstOrNull()
+        val failures = mutableListOf<PlexError.ServerUnreachable>()
+        for (server in servers) {
+            when (val connected = connect(server, token)) {
+                is PlexResult.Ok -> return@flatMap connected
+                is PlexResult.Err -> (connected.error as? PlexError.ServerUnreachable)?.let(failures::add) ?: return@flatMap connected
+            }
+        }
+        val first = failures.firstOrNull()
             ?: return@flatMap PlexResult.err(
                 PlexError.NoServerFound("This Plex account has no media servers. Add or share a server at plex.tv, then sign in again."),
             )
-        connect(first, token)
+        if (failures.size == 1) {
+            PlexResult.err(first)
+        } else {
+            PlexResult.err(
+                PlexError.ServerUnreachable(
+                    failures.joinToString { it.name },
+                    first.machineIdentifier,
+                    failures.flatMap { it.attempts },
+                    "None of your ${failures.size} media servers could be verified on any advertised connection. " +
+                        "Your account and libraries are unchanged; check a server is online, then retry.",
+                ),
+            )
+        }
     }
 }

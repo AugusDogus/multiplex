@@ -1,6 +1,7 @@
 package gg.multiplex.core
 
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.syncplay.DriftConfig
 import gg.multiplex.core.syncplay.Frames
 import gg.multiplex.core.syncplay.InboundFrame
 import gg.multiplex.core.syncplay.LeaderCandidate
@@ -33,6 +34,15 @@ class SyncplayTest {
     }
 
     @Test
+    fun `soft nudge holds its rate for a bounded time that closes the drift`() {
+        val machine = SyncplayMachine("dev-a", 1, paused = false, positionMs = 10_000, lastUpdateMs = 0)
+        val nudge = machine.step(SyncplayEvent.RemoteState(0, "dev-b", 2, false, 10_200)).action as SyncplayAction.SoftNudge
+        assertEquals(1.015, nudge.playbackRate, 1e-9)
+        assertEquals(200.0, nudge.holdMs * (nudge.playbackRate - 1.0), 1.0)
+        assertTrue(nudge.holdMs <= DriftConfig().maxNudgeMs)
+    }
+
+    @Test
     fun `drift beyond 400ms hard seeks`() {
         val machine = SyncplayMachine("dev-a", 1, paused = false, positionMs = 10_000, lastUpdateMs = 0)
         assertEquals("hard_seek", machine.step(SyncplayEvent.RemoteState(0, "dev-b", 2, false, 10_401)).action.tag)
@@ -51,7 +61,7 @@ class SyncplayTest {
     @Test
     fun `frames round trip positions in seconds`() {
         val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0), nowMs = 0)
-        assertEquals(InboundFrame.State(3, false, 12_345, true, null), state)
+        assertEquals(InboundFrame.State(3, false, 12_345, true, null, clientAck = 3), state)
         assertTrue(Frames.hello("augie", "room-1").contains("\"version\":\"1.6.4\""))
         assertTrue(Frames.decode("{not json", 0) is InboundFrame.Malformed)
     }
@@ -90,5 +100,35 @@ class SyncplayTest {
         listener.onMessage("""{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn"}}""")
         assertEquals(listOf("m1"), session.state.value.social.messages.map { it.id })
         assertEquals("popcorn", session.state.value.social.lastReaction?.emoji)
+    }
+
+    @Test
+    fun `live counter-only frames decode, are acknowledged, and Ping is answered with Pong`() = runTest {
+        val sent = mutableListOf<String>()
+        lateinit var listener: SyncPlaySocketListener
+        val session = SyncPlaySession(
+            SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = "t", room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+            transport = { _, l ->
+                listener = l
+                object : SyncPlaySocket {
+                    override fun send(text: String): Boolean = sent.add(text)
+                    override fun close(code: Int, reason: String) = Unit
+                }
+            },
+            clock = { 1_000 },
+        )
+        val connecting = async { session.connect(timeoutMs = 5_000) }
+        yield()
+        listener.onOpen()
+        listener.onMessage("""{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}""")
+        listener.onMessage("""{"State":{"playstate":{"paused":false,"position":30.0,"setBy":"sam"},"ignoringOnTheFly":{"server":1}}}""")
+        assertEquals(PlexResult.ok(Unit), connecting.await())
+        assertEquals(1L, session.state.value.machine.commandId)
+        assertEquals(30_000L, session.state.value.machine.positionMs)
+        assertTrue(sent.last().contains("\"ignoringOnTheFly\":{\"server\":1}"))
+        assertTrue(!sent.last().contains("commandId"))
+
+        listener.onMessage("""{"Ping":42}""")
+        assertEquals("""{"Pong":42}""", sent.last())
     }
 }

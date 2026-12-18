@@ -19,11 +19,13 @@ fn send(peer: &mut Peer, value: Value) -> Result {
 }
 fn relay(a: &mut Peer, b: &mut Peer) -> Result {
     let mut seats = serde_json::Map::new();
+    let mut host_name = None;
     for peer in [&mut *a, &mut *b] {
         let hello = read(peer)?;
         assert_eq!(hello["Hello"]["version"], "1.6.4");
         assert_eq!(hello["Hello"]["room"]["name"], "room-1");
         let name = hello["Hello"]["username"].as_str().ok_or("username")?;
+        host_name.get_or_insert_with(|| name.to_owned());
         seats.insert(name.into(), json!({"isReady":true}));
         send(peer, hello)?;
     }
@@ -41,10 +43,25 @@ fn relay(a: &mut Peer, b: &mut Peer) -> Result {
     let state = read(a)?;
     assert_eq!(state["State"]["playstate"]["position"], 43.25);
     assert_eq!(state["State"]["playstate"]["doSeek"], true);
+    send(
+        a,
+        json!({"State":{
+            "playstate":{"paused":true,"position":43.25,"setBy":host_name},
+            "ignoringOnTheFly":{"client":1,"server":7}
+        }}),
+    )?;
     send(b, state)?;
     for key in ["Chat", "Reaction"] {
         let frame = read(a)?;
         assert!(frame[key].is_object());
+        if key == "Reaction" {
+            let reply = read(a)?;
+            assert_eq!(
+                reply["State"]["ignoringOnTheFly"],
+                json!({"client":0,"server":7})
+            );
+            assert_eq!(reply["State"]["playstate"]["doSeek"], false);
+        }
         send(b, frame)?;
     }
     Ok(())
@@ -59,6 +76,8 @@ pub fn serve(listener: TcpListener) -> Result {
     let addr = listener.local_addr()?;
     let mut current = 0;
     let mut approved = false;
+    let mut movie_pages = 0;
+    let mut grids = 0;
     let mut host = None;
     let mut guest = None;
     let room = json!({"id":"room-1","sourceUri":"server://multiplex-local-pms/library/metadata/101","title":"Desktop test",
@@ -83,12 +102,8 @@ pub fn serve(listener: TcpListener) -> Result {
         reader.read_line(&mut line)?;
         let mut words = line.split_whitespace();
         let method = words.next().ok_or("method")?;
-        let path = words
-            .next()
-            .ok_or("path")?
-            .split('?')
-            .next()
-            .ok_or("path")?;
+        let target = words.next().ok_or("path")?;
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let mut headers = String::new();
         while reader.read_line(&mut headers)? > 0 && !headers.ends_with("\r\n\r\n") {}
         let headers = headers.to_ascii_lowercase();
@@ -139,7 +154,22 @@ pub fn serve(listener: TcpListener) -> Result {
                 json!({"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"show"},{"key":"4","type":"artist"},{"key":"5","type":"photo"}]}})
             }
             ("GET", "/library/sections/1/all") => {
-                playable("101", "movie", "First Light", "/movie.m3u8")
+                assert_eq!(
+                    query,
+                    format!(
+                        "type=1&X-Plex-Container-Start={movie_pages}&X-Plex-Container-Size=200"
+                    )
+                );
+                // Simulate a server-side page cap below the requested size.
+                let mut page = match movie_pages {
+                    0 => playable("101", "movie", "First Light", "/movie.m3u8"),
+                    1 => playable("102", "movie", "Second Light", "/second.m3u8"),
+                    _ => return Err("read past totalSize".into()),
+                };
+                page["MediaContainer"]["totalSize"] = json!(2);
+                page["MediaContainer"]["offset"] = json!(movie_pages);
+                movie_pages += 1;
+                page
             }
             ("GET", "/library/sections/2/all") => playable("203", "episode", "Orbit", "/tv.m3u8"),
             ("GET", "/library/sections/4/all") => playable("403", "track", "Track", "/tone.mp3"),
@@ -148,13 +178,17 @@ pub fn serve(listener: TcpListener) -> Result {
                 json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"}]}})
             }
             ("GET", "/guide/lineups/dvr/channels") => {
-                json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"}]}})
+                json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"},{"id":"302","title":"News"}]}})
             }
             ("GET", "/guide/grid") => {
+                grids += 1;
+                assert!(!query.contains("channelGridKey"));
                 json!({"MediaContainer":{"Metadata":[{"ratingKey":"301","type":"clip","title":"On Air",
                 "Media":[{"channelIdentifier":"301","onAir":true,"beginsAt":0,"endsAt":4102444800u64,"Part":[{"key":"/live.m3u8"}]}]}]}})
             }
             ("POST", "/rooms") => {
+                assert_eq!(movie_pages, 2);
+                assert_eq!(grids, 1);
                 let request: Value = serde_json::from_slice(&body)?;
                 assert_eq!(request["sourceUri"], room["sourceUri"]);
                 assert_eq!(request["users"], json!([2]));

@@ -10,11 +10,13 @@ struct Vectors: Decodable {
         let hardSeekThresholdMs: UInt64
         let minRate: Double
         let maxRate: Double
+        let pausedSeekThresholdMs: UInt64
     }
 
     struct Initial: Decodable {
         let localDeviceId: String
         let commandId: UInt64
+        let authority: String
         let paused: Bool
         let positionMs: UInt64
         let lastUpdateMs: UInt64
@@ -27,6 +29,7 @@ struct Vectors: Decodable {
         let commandId: UInt64?
         let paused: Bool?
         let positionMs: UInt64
+        let localPositionMs: UInt64?
     }
 
     struct Expect: Decodable {
@@ -35,6 +38,7 @@ struct Vectors: Decodable {
         let paused: Bool
         let positionMs: UInt64
         let action: String
+        let playbackRate: Double
     }
 
     struct SyncplayVector: Decodable {
@@ -68,6 +72,7 @@ struct Vectors: Decodable {
         let expectLastReactionEmoji: String
     }
 
+    let version: String
     let protocolVersion: String
     let drift: Drift
     let rotation: RotationConfig
@@ -96,26 +101,37 @@ struct ConformanceVectorTests {
     }
 
     @Test func sharedConfigMatchesCoreDefaults() {
+        #expect(vectors.version == "2.1.0")
         #expect(vectors.protocolVersion == SyncPlayFrames.protocolVersion)
         let drift = DriftConfig(
             softThresholdMs: vectors.drift.softThresholdMs,
             hardSeekThresholdMs: vectors.drift.hardSeekThresholdMs,
             minRate: vectors.drift.minRate,
-            maxRate: vectors.drift.maxRate
+            maxRate: vectors.drift.maxRate,
+            pausedSeekThresholdMs: vectors.drift.pausedSeekThresholdMs
         )
         #expect(drift == .standard)
         #expect(vectors.rotation == .standard)
     }
 
     @Test func everySyncplayVectorPasses() throws {
-        #expect(!vectors.syncplayVectors.isEmpty)
+        #expect(vectors.syncplayVectors.count == 10)
         for vector in vectors.syncplayVectors {
+            let authority: Authority
+            switch vector.initial.authority {
+            case "confirmed": authority = .confirmed
+            case "claimed": authority = .claimed
+            default:
+                Issue.record("\(vector.id): unknown authority \(vector.initial.authority)")
+                continue
+            }
             var machine = SyncplayMachine(
                 localDeviceID: vector.initial.localDeviceId,
                 commandID: vector.initial.commandId,
                 paused: vector.initial.paused,
                 positionMs: vector.initial.positionMs,
-                lastUpdateMs: vector.initial.lastUpdateMs
+                lastUpdateMs: vector.initial.lastUpdateMs,
+                authority: authority
             )
             let e = vector.event
             let event: SyncplayEvent
@@ -123,7 +139,14 @@ struct ConformanceVectorTests {
             case "remote_state":
                 let commandID = try #require(e.commandId, "\(vector.id): remote_state needs commandId")
                 let paused = try #require(e.paused as Bool?, "\(vector.id): remote_state needs paused")
-                event = .remoteState(nowMs: e.nowMs, fromDeviceID: e.fromDeviceId, commandID: commandID, paused: paused, positionMs: e.positionMs)
+                event = .remoteState(
+                    nowMs: e.nowMs,
+                    fromDeviceID: e.fromDeviceId,
+                    commandID: commandID,
+                    paused: paused,
+                    positionMs: e.positionMs,
+                    localPositionMs: e.localPositionMs
+                )
             case "local_seek":
                 event = .localSeek(nowMs: e.nowMs, positionMs: e.positionMs)
             case "local_pause":
@@ -140,7 +163,16 @@ struct ConformanceVectorTests {
             #expect(outcome.paused == vector.expect.paused, "\(vector.id)")
             #expect(outcome.positionMs == vector.expect.positionMs, "\(vector.id)")
             #expect(outcome.action.tag == vector.expect.action, "\(vector.id)")
+            #expect(abs(outcome.playbackRate - vector.expect.playbackRate) < 1e-9, "\(vector.id)")
         }
+    }
+
+    @Test func softNudgeHoldIsBoundedAndClosesTheDrift() {
+        let config = DriftConfig.standard
+        let hold = config.nudgeHoldMs(rate: 1.015, driftMs: 200)
+        #expect(abs(Double(hold) * 0.015 - 200) < 1)
+        #expect(hold <= config.maxNudgeMs)
+        #expect(config.nudgeHoldMs(rate: 1.0, driftMs: 200) == 0)
     }
 
     @Test func softNudgeStaysWithinRateBounds() {
@@ -151,7 +183,7 @@ struct ConformanceVectorTests {
             return
         }
         #expect(driftMs == 180)
-        #expect(rate > 1.0 && rate <= DriftConfig.standard.maxRate)
+        #expect(abs(rate - 1.0135) < 1e-9)
     }
 
     @Test func everyLeaderVectorPasses() {

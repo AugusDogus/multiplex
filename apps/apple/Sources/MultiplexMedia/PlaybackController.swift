@@ -20,6 +20,8 @@ public struct PlaybackState: Sendable, Equatable {
     public var rate: Double = 1
     /// True when the current video is HDR, so chrome withdraws Liquid Glass over it.
     public var isHDR = false
+    /// The loaded item can accept seeks and play/pause (AVPlayerItem `.readyToPlay`).
+    public var isReadyToPlay = false
 
     public init() {}
 }

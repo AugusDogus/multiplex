@@ -3,6 +3,7 @@ package gg.multiplex.android.ui.theme
 import android.provider.Settings
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -144,4 +145,4 @@ fun glassAvailable(tier: MultiplexTier = AppTier): Boolean =
 
 @Composable
 fun Modifier.multiplexGlass(state: HazeState): Modifier =
-    if (glassAvailable()) hazeBlur(HazeInput.Sources(state), style = HazeMaterials.thin(Multiplex.palette.surface2)) else this
+    if (glassAvailable()) hazeBlur(HazeInput.Sources(state), style = HazeMaterials.thin(Multiplex.palette.surface2)) else background(Multiplex.palette.surface2)

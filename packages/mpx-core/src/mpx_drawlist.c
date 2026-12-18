@@ -324,6 +324,19 @@ MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
   return push_cmd(list, &cmd);
 }
 
+uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px) {
+  if (tier == MPX_TIER_4) {
+    return font_size_px >= 28u ? 16u : 8u;
+  }
+  if (font_size_px >= 56u) {
+    return 32u;
+  }
+  if (font_size_px >= 34u) {
+    return 24u;
+  }
+  return 16u;
+}
+
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
                              MpxColor color, uint8_t font_size_px,
                              MpxTextAlign align, uint8_t layer) {
@@ -359,6 +372,59 @@ MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
   cmd.data.glyph_run.font_size_px = font_size_px;
   cmd.data.glyph_run.align = (uint8_t)align;
   return push_cmd(list, &cmd);
+}
+
+MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
+                                        const char *text, MpxColor color,
+                                        uint8_t font_size_px,
+                                        MpxTextAlign align, uint8_t layer) {
+  if (list == NULL || text == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  MpxRect clipped;
+  if (!clamp_rect_to_safe(rect, &list->layout, &clipped)) {
+    return MPX_OK;
+  }
+  size_t len = strlen(text);
+  if (len == 0u) {
+    return MPX_OK;
+  }
+  uint8_t adv = mpx_glyph_advance_px(list->layout.tier, font_size_px);
+  if (adv == 0u || clipped.w < (int16_t)adv) {
+    return MPX_OK;
+  }
+  size_t max_chars = (size_t)(clipped.w / (int16_t)adv);
+  if (len <= max_chars) {
+    return mpx_draw_glyph_run(list, rect, text, color, font_size_px, align,
+                              layer);
+  }
+
+  char buf[MPX_BODY_MAX + 1];
+  if (max_chars > MPX_BODY_MAX) {
+    max_chars = MPX_BODY_MAX;
+  }
+  if (max_chars <= 3u) {
+    for (size_t i = 0u; i < max_chars; ++i) {
+      buf[i] = '.';
+    }
+    buf[max_chars] = '\0';
+  } else {
+    size_t keep = max_chars - 3u;
+    if (keep > len) {
+      keep = len;
+    }
+    while (keep > 1u &&
+           (text[keep - 1u] == ' ' || text[keep - 1u] == '|' ||
+            text[keep - 1u] == '-')) {
+      keep--;
+    }
+    memcpy(buf, text, keep);
+    buf[keep + 0u] = '.';
+    buf[keep + 1u] = '.';
+    buf[keep + 2u] = '.';
+    buf[keep + 3u] = '\0';
+  }
+  return mpx_draw_glyph_run(list, rect, buf, color, font_size_px, align, layer);
 }
 
 MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
@@ -525,24 +591,24 @@ MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
   }
 
   if (tile->title != NULL) {
-    MpxRect title_rect = {(int16_t)(bounds.x + 4),
+    MpxRect title_rect = {(int16_t)(bounds.x + inset + 2),
                           (int16_t)(bounds.y + art_h + 2),
-                          (int16_t)(bounds.w - 8), 18};
-    st = mpx_draw_glyph_run(list, title_rect, tile->title, p.text_primary,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 2u));
+                          (int16_t)(bounds.w - (inset + 2) * 2), 18};
+    st = mpx_draw_glyph_run_ellipsized(
+        list, title_rect, tile->title, p.text_primary,
+        list->layout.font_body_px, MPX_ALIGN_LEFT, (uint8_t)(layer + 2u));
     if (st != MPX_OK) {
       return st;
     }
   }
 
   if (tile->subtitle != NULL) {
-    MpxRect sub_rect = {(int16_t)(bounds.x + 4),
+    MpxRect sub_rect = {(int16_t)(bounds.x + inset + 2),
                         (int16_t)(bounds.y + art_h + 20),
-                        (int16_t)(bounds.w - 8), 16};
-    st = mpx_draw_glyph_run(list, sub_rect, tile->subtitle, p.text_muted,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT,
-                            (uint8_t)(layer + 2u));
+                        (int16_t)(bounds.w - (inset + 2) * 2), 16};
+    st = mpx_draw_glyph_run_ellipsized(
+        list, sub_rect, tile->subtitle, p.text_muted, list->layout.font_body_px,
+        MPX_ALIGN_LEFT, (uint8_t)(layer + 2u));
     if (st != MPX_OK) {
       return st;
     }

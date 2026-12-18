@@ -80,19 +80,17 @@ export function startEmulator(port = defaultPort) {
       (await watch.route(req, url, id)) ?? Response.json({ error: "Unknown path" }, { status: 404 })
     );
   }
-  const server = Bun.serve<{ userId: number | undefined }>({
+  const server = Bun.serve<{ userId: number }>({
     hostname: "127.0.0.1",
     port,
     maxRequestBodySize: 65536,
     async fetch(req, listener) {
       const url = new URL(req.url);
       const token = req.headers.get("X-Plex-Token") ?? url.searchParams.get("X-Plex-Token") ?? "";
-      if (
-        url.pathname === "/ws" &&
-        (!token || session.tokens.has(token)) &&
-        listener.upgrade(req, { data: { userId: session.tokens.get(token) } })
-      )
-        return;
+      if (url.pathname === "/ws") {
+        const userId = session.tokens.get(token);
+        if (userId !== undefined && listener.upgrade(req, { data: { userId } })) return;
+      }
       const response = await route(req, url, token);
       for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;

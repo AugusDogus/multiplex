@@ -9,8 +9,8 @@ Client-direct Plex and Watch Together platform built from first principles for a
 - **Protocol spec and golden traces (`spec/conformance/`)**: Single source of truth for Plex auth, discovery, playback intent, Movies, TV, Live TV, Music, Photos, and Watch Together (SyncPlay + chat + reactions).
 - **Agent control plane (`rat-stack`)**: Effect v4 + Bun packages (`packages/capability`, `packages/emulate`, `packages/tear`, `apps/cli`) exposing one typed capability surface across CLI, HTTP, and MCP.
 - **Design tokens (`spec/tokens/multiplex.tokens.json`, `packages/tokens`)**: One DTCG JSON source compiled to CSS, Swift, Kotlin, Rust (Rune), and C11 (`mpx_tokens.h`), gated by Tier 1 to Tier 4 capability profiles.
-- **Modern client core (`crates/mpx-protocol`, `crates/mpx-core-rs`)**: Pure deterministic Rust state machine compiled to Native (Rune Desktop, Xbox One/X), UniFFI (Swift iOS/tvOS, Kotlin Android), and WASM (Web SPA).
-- **Console engine (`packages/mpx-core`)**: Pure C11 zero-malloc core and hardware GPU draw-list engine shared across all 11 consoles (GameCube, Wii, PS2, Original Xbox, PS3, Xbox 360, Switch, PS4, PS5, Xbox One, Xbox One X).
+- **Client cores (`crates/mpx-core-rs`, `packages/mpx-core`, plus native TS/Kotlin/Swift cores)**: Deterministic state machines (Rust native/WASM-ready for Desktop, pure C11 for consoles, and idiomatic native TS/Kotlin/Swift cores for Web, Android, and Apple), all verified against one golden conformance suite (`spec/conformance/syncplay.vectors.json`).
+- **Console engine (`packages/mpx-core`, `apps/consoles/`)**: Pure C11 zero-malloc core, GPU draw-list engine, 480i/1080p host visual oracle, and platform HAL scaffolds across all 11 consoles (GameCube, Wii, PS2, Original Xbox, PS3, Xbox 360, Switch, PS4, PS5, Xbox One, Xbox One X). Unimplemented console HAL calls return explicit `MPX_ERR_UNSUPPORTED` until hardware-proven.
 - **Legacy v1 reference**: Preserved immutably at git tag `archive/v1-legacy`. Inspect with `git show archive/v1-legacy:<path>`.
 
 ## Commands
@@ -30,7 +30,7 @@ Run from the workspace root:
 | Start local Plex + SyncPlay emulator | `bun run emulate`                                                                     |
 | Run capability CLI                   | `bun run cli -- --help`                                                               |
 | Web dev server (portless HTTPS)      | `bun run dev:web`                                                                     |
-| Rune desktop app (local emulator)    | `cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32499`                       |
+| Rune desktop app (local emulator)    | `cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32401`                       |
 | Console 480i/1080p visual oracle     | `make -C apps/consoles/host-sim run`                                                  |
 | Android JVM tests + debug APK        | `(cd apps/android && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug)` |
 | Apple core tests (Linux Swift 6)     | `podman run --rm -v "$PWD":/w -w /w/apps/apple swift:6.2 swift test`                  |

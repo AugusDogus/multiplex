@@ -1,8 +1,9 @@
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { PlaybackUnsupported } from "./errors";
 import { Library, type MediaItem } from "./library";
+import { ServerPath } from "./serverPath";
 
 /** What the browser can do, injected so planning stays testable outside a DOM. */
 export type MediaEnvironment = {
@@ -97,11 +98,11 @@ export function transcodeUrl(
 function hlsFromPart(
   ctx: PlexContext,
   server: VerifiedServer,
-  partKey: string,
+  part: URL,
   live: boolean,
   offsetSeconds: number,
 ) {
-  const url = new URL(partKey, server.uri);
+  const url = new URL(part);
   if (!live) {
     url.searchParams.set("offset", String(offsetSeconds));
     url.searchParams.set("waitForSegments", "1");
@@ -110,8 +111,8 @@ function hlsFromPart(
   return url.href;
 }
 
-function directUrl(server: VerifiedServer, partKey: string) {
-  const url = new URL(partKey, server.uri);
+function directUrl(server: VerifiedServer, part: URL) {
+  const url = new URL(part);
   url.searchParams.set("X-Plex-Token", server.accessToken);
   return url.href;
 }
@@ -140,6 +141,9 @@ export function planPlayback(
     const media = item.Media?.[0];
     const part = media?.Part[0];
     if (!media || !part) return yield* unsupported(item, "it has no playable media part");
+    const partUrl = ServerPath.resolve(server.uri, part.key);
+    if (Result.isFailure(partUrl))
+      return yield* unsupported(item, `its media part key ${partUrl.failure}`);
     const container = (part.container ?? media.container ?? "").toLowerCase();
 
     if (item.type === "photo")
@@ -161,7 +165,7 @@ export function planPlayback(
         kind: "Hls",
         engine,
         media: kind,
-        url: hlsFromPart(ctx, server, part.key, live, offsetSeconds),
+        url: hlsFromPart(ctx, server, partUrl.success, live, offsetSeconds),
         live,
         startSeconds: offsetSeconds,
       } satisfies PlaybackIntent;
@@ -194,7 +198,7 @@ export function planPlayback(
         return {
           kind: "Direct",
           media: kind,
-          url: directUrl(server, part.key),
+          url: directUrl(server, partUrl.success),
           mimeType: mime,
         } satisfies PlaybackIntent;
     }

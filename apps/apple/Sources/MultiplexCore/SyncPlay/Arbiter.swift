@@ -1,24 +1,50 @@
 import Foundation
 
-/// Drift reconciliation parameters shared with `spec/conformance/syncplay.vectors.json`.
+/// Drift reconciliation parameters shared with `spec/conformance/syncplay.vectors.json` (v2.1.0).
 public struct DriftConfig: Sendable, Equatable, Codable {
     public let softThresholdMs: UInt64
     public let hardSeekThresholdMs: UInt64
     public let minRate: Double
     public let maxRate: Double
+    public let pausedSeekThresholdMs: UInt64
 
-    public init(softThresholdMs: UInt64 = 40, hardSeekThresholdMs: UInt64 = 400, minRate: Double = 0.97, maxRate: Double = 1.03) {
+    public init(
+        softThresholdMs: UInt64 = 40,
+        hardSeekThresholdMs: UInt64 = 400,
+        minRate: Double = 0.97,
+        maxRate: Double = 1.03,
+        pausedSeekThresholdMs: UInt64 = 0
+    ) {
         self.softThresholdMs = softThresholdMs
         self.hardSeekThresholdMs = hardSeekThresholdMs
         self.minRate = minRate
         self.maxRate = maxRate
+        self.pausedSeekThresholdMs = pausedSeekThresholdMs
     }
 
     public static let standard = DriftConfig()
+
+    /// Longest a soft nudge may hold a non-1.0x rate before the player returns to 1.0x.
+    public var maxNudgeMs: UInt64 { UInt64(Double(hardSeekThresholdMs) / (maxRate - 1.0)) }
+
+    /// How long a nudge at `rate` should be held to close `driftMs`, bounded by `maxNudgeMs`.
+    public func nudgeHoldMs(rate: Double, driftMs: Int64) -> UInt64 {
+        let delta = abs(rate - 1.0)
+        guard delta > 0 else { return 0 }
+        return min(maxNudgeMs, UInt64(Double(driftMs.magnitude) / delta))
+    }
+}
+
+/// `confirmed`: server-acknowledged state. `claimed`: optimistic local command awaiting the server.
+public enum Authority: Sendable, Equatable {
+    case confirmed
+    case claimed
 }
 
 public enum SyncplayEvent: Sendable, Equatable {
-    case remoteState(nowMs: UInt64, fromDeviceID: String?, commandID: UInt64, paused: Bool, positionMs: UInt64)
+    /// `localPositionMs` is the measured player position; when `nil`, drift is measured against
+    /// the projected shared timeline.
+    case remoteState(nowMs: UInt64, fromDeviceID: String?, commandID: UInt64, paused: Bool, positionMs: UInt64, localPositionMs: UInt64? = nil)
     case localSeek(nowMs: UInt64, positionMs: UInt64)
     case localPause(nowMs: UInt64, positionMs: UInt64)
     case localPlay(nowMs: UInt64, positionMs: UInt64)
@@ -57,8 +83,11 @@ public struct SyncplayOutcome: Sendable, Equatable {
     public let action: SyncplayAction
 }
 
-/// Deterministic SyncPlay command arbiter and drift reconciler. The room command counter is
-/// monotonic: stale and self-echoed commands are rejected without mutating playback.
+/// Deterministic SyncPlay command arbiter and drift reconciler (conformance v2.1.0).
+///
+/// Lower ids are stale. An equal id while `claimed` is either our own echo (confirm, no seek)
+/// or a peer winning the claim race (adopt theirs). An equal id while `confirmed` is a server
+/// heartbeat: re-anchor and correct measured drift.
 public struct SyncplayMachine: Sendable, Equatable {
     public let localDeviceID: String
     public private(set) var commandID: UInt64
@@ -66,6 +95,7 @@ public struct SyncplayMachine: Sendable, Equatable {
     public private(set) var positionMs: UInt64
     public private(set) var lastUpdateMs: UInt64
     public private(set) var playbackRate: Double = 1.0
+    public private(set) var authority: Authority
     public private(set) var lastSenderDeviceID: String?
     public let drift: DriftConfig
 
@@ -75,6 +105,7 @@ public struct SyncplayMachine: Sendable, Equatable {
         paused: Bool = true,
         positionMs: UInt64 = 0,
         lastUpdateMs: UInt64,
+        authority: Authority = .confirmed,
         drift: DriftConfig = .standard
     ) {
         self.localDeviceID = localDeviceID
@@ -82,10 +113,11 @@ public struct SyncplayMachine: Sendable, Equatable {
         self.paused = paused
         self.positionMs = positionMs
         self.lastUpdateMs = lastUpdateMs
+        self.authority = authority
         self.drift = drift
     }
 
-    /// Local playback head at `nowMs`, without mutating state.
+    /// Shared timeline position at `nowMs`, without mutating state.
     public func projectedPositionMs(at nowMs: UInt64) -> UInt64 {
         guard !paused else { return positionMs }
         let elapsed = nowMs >= lastUpdateMs ? nowMs - lastUpdateMs : 0
@@ -94,8 +126,8 @@ public struct SyncplayMachine: Sendable, Equatable {
 
     public mutating func apply(_ event: SyncplayEvent) -> SyncplayOutcome {
         switch event {
-        case let .remoteState(nowMs, from, commandID, paused, positionMs):
-            applyRemote(nowMs: nowMs, from: from, commandID: commandID, paused: paused, positionMs: positionMs)
+        case let .remoteState(nowMs, from, commandID, paused, positionMs, localPositionMs):
+            applyRemote(nowMs: nowMs, from: from, commandID: commandID, paused: paused, positionMs: positionMs, localPositionMs: localPositionMs)
         case let .localSeek(nowMs, positionMs):
             applyLocal(nowMs: nowMs, paused: paused, positionMs: positionMs)
         case let .localPause(nowMs, positionMs):
@@ -105,29 +137,38 @@ public struct SyncplayMachine: Sendable, Equatable {
         }
     }
 
-    private mutating func applyRemote(nowMs: UInt64, from: String?, commandID incoming: UInt64, paused remotePaused: Bool, positionMs remote: UInt64) -> SyncplayOutcome {
-        if from == localDeviceID, incoming <= commandID { return rejected(.selfEcho) }
-        if incoming <= commandID { return rejected(.staleCommand) }
+    private mutating func applyRemote(
+        nowMs: UInt64,
+        from: String?,
+        commandID incoming: UInt64,
+        paused remotePaused: Bool,
+        positionMs remote: UInt64,
+        localPositionMs: UInt64?
+    ) -> SyncplayOutcome {
+        if incoming < commandID { return rejected(.staleCommand) }
+        if incoming == commandID, authority == .claimed, from == localDeviceID {
+            authority = .confirmed
+            return rejected(.selfEcho)
+        }
 
-        let projected = projectedPositionMs(at: nowMs)
-        let driftMs: Int64 = remote >= projected
-            ? Int64(clamping: remote - projected)
-            : -Int64(clamping: projected - remote)
+        let local = localPositionMs ?? projectedPositionMs(at: nowMs)
+        let driftMs: Int64 = remote >= local
+            ? Int64(clamping: remote - local)
+            : -Int64(clamping: local - remote)
         let absDrift = driftMs.magnitude
 
         let action: SyncplayAction
         var nextRate = 1.0
-        if paused != remotePaused {
+        if paused != remotePaused
+            || (remotePaused && absDrift > drift.pausedSeekThresholdMs)
+            || absDrift > drift.hardSeekThresholdMs {
             action = .hardSeek(targetPositionMs: remote, paused: remotePaused)
-        } else if remotePaused {
-            action = absDrift > 0 ? .hardSeek(targetPositionMs: remote, paused: true) : .none
-        } else if absDrift > drift.hardSeekThresholdMs {
-            action = .hardSeek(targetPositionMs: remote, paused: false)
-        } else if absDrift > drift.softThresholdMs {
-            nextRate = nudgeRate(driftMs: driftMs, absDrift: absDrift)
-            action = .softNudge(playbackRate: nextRate, driftMs: driftMs)
-        } else {
+        } else if remotePaused || absDrift <= drift.softThresholdMs {
             action = .none
+        } else {
+            let proportional = 1.0 + (Double(driftMs) / Double(max(drift.hardSeekThresholdMs, 1))) * (drift.maxRate - 1.0)
+            nextRate = min(max(proportional, drift.minRate), drift.maxRate)
+            action = .softNudge(playbackRate: nextRate, driftMs: driftMs)
         }
 
         commandID = incoming
@@ -135,6 +176,7 @@ public struct SyncplayMachine: Sendable, Equatable {
         positionMs = remote
         lastUpdateMs = nowMs
         playbackRate = nextRate
+        authority = .confirmed
         lastSenderDeviceID = from
         return outcome(accepted: true, reject: nil, action: action)
     }
@@ -145,6 +187,7 @@ public struct SyncplayMachine: Sendable, Equatable {
         positionMs = next
         lastUpdateMs = nowMs
         playbackRate = 1.0
+        authority = .claimed
         lastSenderDeviceID = localDeviceID
         return outcome(accepted: true, reject: nil, action: .broadcast(commandID: commandID, paused: paused, positionMs: positionMs))
     }
@@ -163,14 +206,5 @@ public struct SyncplayMachine: Sendable, Equatable {
             playbackRate: playbackRate,
             action: action
         )
-    }
-
-    private func nudgeRate(driftMs: Int64, absDrift: UInt64) -> Double {
-        let span = Double(max(drift.hardSeekThresholdMs, 1))
-        let ratio = min(max(Double(absDrift) / span, 0), 1)
-        let candidate = driftMs >= 0
-            ? 1.0 + (drift.maxRate - 1.0) * ratio
-            : 1.0 - (1.0 - drift.minRate) * ratio
-        return min(max(candidate, drift.minRate), drift.maxRate)
     }
 }

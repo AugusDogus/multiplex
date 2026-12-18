@@ -41,7 +41,12 @@ export type Candidate =
   | { readonly kind: "Try"; readonly connection: Connection }
   | { readonly kind: "Refused"; readonly uri: string; readonly outcome: string };
 
-const rank = (c: Connection) => (c.protocol === "https" ? 0 : 3) + (c.relay ? 2 : c.local ? 0 : 1);
+/** The scheme the URI really uses; the advertised `protocol` field is not trusted. */
+function scheme(c: Connection) {
+  return URL.canParse(c.uri) ? new URL(c.uri).protocol : undefined;
+}
+
+const rank = (c: Connection) => (scheme(c) === "https:" ? 0 : 3) + (c.relay ? 2 : c.local ? 0 : 1);
 
 /**
  * Order connections https-first (local, remote, relay) and refuse plain HTTP unless the
@@ -52,7 +57,14 @@ export function candidates(resource: Resource, endpoints: Endpoints): readonly C
   return [...resource.connections]
     .toSorted((a, b) => rank(a) - rank(b))
     .map((connection): Candidate => {
-      if (connection.protocol === "https") return { kind: "Try", connection };
+      const protocol = scheme(connection);
+      if (protocol === "https:") return { kind: "Try", connection };
+      if (protocol !== "http:")
+        return {
+          kind: "Refused",
+          uri: connection.uri,
+          outcome: "refused: connection URI is not an http(s) URL",
+        };
       if (!Endpoints.allowsPlainHttpServers(endpoints))
         return {
           kind: "Refused",
@@ -118,7 +130,7 @@ export const Discovery = {
         return {
           name: resource.name,
           machineIdentifier: resource.clientIdentifier,
-          uri: connection.uri,
+          uri: new URL(connection.uri).origin,
           accessToken: resource.accessToken ?? token,
           local: connection.local,
           relay: connection.relay,
@@ -132,16 +144,28 @@ export const Discovery = {
       });
     }),
 
-  /** Discover the first media server that verifies. */
+  /** Discover the first media server that verifies, trying each advertised server in order. */
   firstServer: (ctx: PlexContext, token: string) =>
     Effect.gen(function* () {
       const servers = yield* Discovery.resources(ctx, token);
-      const first = servers[0];
+      const failures: ServerUnreachable[] = [];
+      for (const server of servers) {
+        const result = yield* Effect.result(Discovery.connect(ctx, server, token));
+        if (Result.isSuccess(result)) return result.success;
+        failures.push(result.failure);
+      }
+      const [first, ...rest] = failures;
       if (!first)
         return yield* new NoServerFound({
           message:
             "This Plex account has no media servers. Add or share a server at plex.tv, then sign in again.",
         });
-      return yield* Discovery.connect(ctx, first, token);
+      if (rest.length === 0) return yield* first;
+      return yield* new ServerUnreachable({
+        name: failures.map((f) => f.name).join(", "),
+        machineIdentifier: first.machineIdentifier,
+        attempts: failures.flatMap((f) => f.attempts),
+        message: `None of your ${failures.length} media servers could be verified on any advertised connection. Your account and libraries are unchanged; check a server is online, then retry.`,
+      });
     }),
 } as const;

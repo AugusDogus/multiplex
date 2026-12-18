@@ -24,6 +24,8 @@ function send(operation: string, url: URL, options: RequestOptions) {
       fetch(url, {
         method: options.method ?? "GET",
         headers,
+        // Never follow a redirect with a token attached: it could carry credentials off-origin.
+        redirect: options.token ? "error" : "follow",
         signal: AbortSignal.any([
           signal,
           AbortSignal.timeout(options.timeoutMs ?? defaultTimeoutMs),

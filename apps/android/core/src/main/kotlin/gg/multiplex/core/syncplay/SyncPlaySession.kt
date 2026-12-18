@@ -196,13 +196,16 @@ class SyncPlaySession(
                 val now = clock()
                 var step: SyncplayStep? = null
                 _state.update { snapshot ->
-                    val measured = localPositionMs()
-                    val anchored = if (measured != null && !snapshot.machine.paused) snapshot.machine.copy(positionMs = measured, lastUpdateMs = now) else snapshot.machine
-                    val next = anchored.step(SyncplayEvent.RemoteState(now, frame.setBy, frame.commandId, frame.paused, frame.positionMs))
+                    val event = remoteEvent(snapshot.machine, frame, now) ?: return@update snapshot
+                    val next = snapshot.machine.step(event)
                     step = next
                     snapshot.copy(machine = next.machine)
                 }
-                step?.let { _events.tryEmit(SyncPlayEvent.Playback(it, frame.setBy)) }
+                val applied = step ?: return
+                if (frame.serverAck > 0) {
+                    socket.get()?.send(Frames.serverAck(frame.serverAck, applied.machine.paused, applied.machine.positionMs))
+                }
+                _events.tryEmit(SyncPlayEvent.Playback(applied, frame.setBy))
             }
             is InboundFrame.Presence -> _state.update { snapshot ->
                 var seats = snapshot.seats - frame.left.toSet()
@@ -233,8 +236,26 @@ class SyncPlaySession(
             }
             is InboundFrame.ServerError -> _events.tryEmit(SyncPlayEvent.ProtocolError("Server rejected a frame: ${frame.detail}"))
             is InboundFrame.Malformed -> _events.tryEmit(SyncPlayEvent.ProtocolError(frame.detail))
-            InboundFrame.Ping, InboundFrame.Pong -> Unit
+            is InboundFrame.Ping -> socket.get()?.send(Frames.pong(frame.value))
+            InboundFrame.Pong -> Unit
         }
+    }
+
+    /**
+     * Arbiter event for a State frame, or null when a counter-only frame carries nothing new.
+     * Live counter-only frames: a server counter means a peer changed playback; a client counter
+     * acknowledges our own command; anything else is a heartbeat for the current state.
+     */
+    private fun remoteEvent(machine: SyncplayMachine, frame: InboundFrame.State, now: Long): SyncplayEvent.RemoteState? {
+        val measured = localPositionMs()
+        val (from, commandId) = when {
+            frame.commandId != null -> frame.setBy to frame.commandId
+            frame.serverAck > 0 -> frame.setBy to machine.commandId + 1
+            frame.clientAck > 0 -> options.username to machine.commandId
+            machine.authority == Authority.Claimed -> return null
+            else -> frame.setBy to machine.commandId
+        }
+        return SyncplayEvent.RemoteState(now, from, commandId, frame.paused, frame.positionMs, measured)
     }
 
     private inner class Listener : SyncPlaySocketListener {

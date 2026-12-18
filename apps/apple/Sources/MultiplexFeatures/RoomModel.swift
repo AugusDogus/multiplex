@@ -26,6 +26,11 @@ public final class RoomModel {
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private var syncPlay: SyncPlaySession?
     @ObservationIgnored private var events: Task<Void, Never>?
+    /// True once the room's item is loaded and ready; until then outcomes are only recorded,
+    /// and the latest authoritative state is applied once when the player becomes ready.
+    @ObservationIgnored private var playerReady = false
+    @ObservationIgnored private var readiness: Task<Void, Never>?
+    @ObservationIgnored private var nudgeReset: Task<Void, Never>?
 
     init(context: PlexContext) {
         self.context = context
@@ -61,31 +66,61 @@ public final class RoomModel {
     }
 
     private func run(_ obtain: () async throws(PlexError) -> Room) async {
-        guard let session else { return }
+        guard let session, let server else { return }
         isConnecting = true
         defer { isConnecting = false }
         do throws(PlexError) {
             let room = try await obtain()
+            if let source = room.source, source.machineIdentifier != server.machineIdentifier {
+                throw .roomOnOtherServer(room: room.id, machineIdentifier: source.machineIdentifier, server: server.name)
+            }
+            let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
+                guard let state = player?.controller.state, state.isReadyToPlay else { return nil }
+                return state.positionMs
+            }
             let syncPlay = SyncPlaySession(options: .init(
-                url: context.endpoints.syncPlay,
+                url: Together.syncPlayURL(context, room: room),
                 token: session.token,
                 room: room.id,
                 username: session.user.username,
                 maxMessages: MultiplexTokens.Primitive.chatMaxMessages,
-                maxReactions: MultiplexTokens.Primitive.reactionMaxConcurrent
+                maxReactions: MultiplexTokens.Primitive.reactionMaxConcurrent,
+                localPositionMs: probe
             ))
+            playerReady = false
             listen(to: syncPlay)
             try await syncPlay.connect()
             self.room = room
             self.syncPlay = syncPlay
             error = nil
-            if let key = room.source?.key, let player, player.current?.key != key,
-               let item = await itemForRoom(key: key) {
-                player.play(item)
+            if let key = room.source?.key, let player, let item = await itemForRoom(key: key) {
+                player.prepareForRoom(item)
+                awaitReadiness(of: player, then: syncPlay)
+            } else {
+                playerReady = true
             }
         } catch {
             self.error = error
             leave()
+        }
+    }
+
+    /// Waits (bounded) for the prepared item to load, then applies the latest room snapshot once.
+    private func awaitReadiness(of player: PlayerModel, then syncPlay: SyncPlaySession) {
+        readiness?.cancel()
+        readiness = Task { [weak self] in
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !Task.isCancelled, !player.controller.state.isReadyToPlay, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled, let self else { return }
+            let machine = await syncPlay.machine
+            self.playerReady = true
+            guard machine.commandID > 0 else { return }
+            self.apply(.hardSeek(
+                targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()),
+                paused: machine.paused
+            ))
         }
     }
 
@@ -102,6 +137,11 @@ public final class RoomModel {
     public func leave() {
         events?.cancel()
         events = nil
+        readiness?.cancel()
+        readiness = nil
+        nudgeReset?.cancel()
+        nudgeReset = nil
+        playerReady = false
         let leaving = (syncPlay, room, session)
         syncPlay = nil
         room = nil
@@ -175,6 +215,9 @@ public final class RoomModel {
             let host = room?.users.first?.title
             seats = list.map { .init(id: $0.username, name: $0.username, isReady: $0.isReady, isHost: $0.username == host) }
         case let .playback(outcome, _):
+            // Before the room's item is ready, keep the room state in the session's machine and
+            // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.
+            guard playerReady else { return }
             apply(outcome.action)
         case let .chat(message):
             messages.append(.init(id: message.id, author: message.author, body: message.body, isMine: message.author == me))
@@ -193,19 +236,30 @@ public final class RoomModel {
     /// hard seek for large drift or play/pause changes. Broadcasts are already local.
     private func apply(_ action: SyncplayAction) {
         guard let controller = player?.controller else { return }
+        nudgeReset?.cancel()
+        nudgeReset = nil
         switch action {
         case .none:
             if case .correcting = sync { controller.setRate(1) }
             sync = .inSync
-        case let .softNudge(rate, _):
+        case let .softNudge(rate, driftMs):
             controller.setRate(rate)
             sync = .correcting(rate: rate)
+            // A nudge closes its drift in bounded time; then return to 1.0x instead of sticking.
+            let hold = DriftConfig.standard.nudgeHoldMs(rate: rate, driftMs: driftMs)
+            nudgeReset = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(hold))
+                guard !Task.isCancelled, let self else { return }
+                self.player?.controller.setRate(1)
+                self.sync = .inSync
+            }
         case let .hardSeek(target, paused):
             controller.setRate(1)
             controller.seek(toMs: target)
             if paused { controller.pause() } else { controller.play() }
             sync = .inSync
         case let .broadcast(_, paused, positionMs):
+            controller.setRate(1)
             controller.seek(toMs: positionMs)
             if paused { controller.pause() } else { controller.play() }
             sync = .inSync

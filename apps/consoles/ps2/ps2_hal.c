@@ -49,15 +49,25 @@ static uint64_t ps2_gs_rgbaq(MpxColor rgba) {
   return r | (g << 8) | (b << 16) | (a << 24) | (UINT64_C(0x3F800000) << 32);
 }
 
+static void ps2_push_giftag_ad(MpxPs2Context *ctx, uint16_t nloop) {
+  /* Clear any prior EOP bit so only the final flushed GIFtag terminates DMA */
+  if (ctx->has_giftag && ctx->last_giftag_idx < ctx->gif_qword_count) {
+    ctx->gif_buf[ctx->last_giftag_idx].lo &= ~(UINT64_C(1) << 15);
+  }
+  ctx->last_giftag_idx = ctx->gif_qword_count;
+  ctx->has_giftag = true;
+  /* GIFTag: NLOOP=nloop, EOP=0 (set at flush), PRE=0, FLG=PACKED, NREG=1 (A+D) */
+  uint64_t tag_lo = (uint64_t)nloop | (UINT64_C(1) << 60);
+  uint64_t tag_hi = UINT64_C(0x0E);
+  (void)ps2_gif_push(ctx, tag_lo, tag_hi);
+}
+
 static void ps2_emit_gs_sprite(MpxPs2Context *ctx, MpxRect r, MpxColor rgba,
                                uint8_t layer) {
-  /* GIFTag: NLOOP=4, EOP=1, PRE=0, FLG=PACKED, NREG=1 (A+D = 0xE) */
-  uint64_t tag_lo = UINT64_C(4) | (UINT64_C(1) << 15) | (UINT64_C(1) << 60);
-  uint64_t tag_hi = UINT64_C(0x0E);
   if (ctx->gif_qword_count + 5u > MPX_PS2_GIF_QWORDS_MAX) {
     return;
   }
-  (void)ps2_gif_push(ctx, tag_lo, tag_hi);
+  ps2_push_giftag_ad(ctx, 4u);
   (void)ps2_gif_push(ctx, MPX_GS_PRIM_SPRITE | (UINT64_C(1) << 6),
                      MPX_GS_REG_PRIM);
   (void)ps2_gif_push(ctx, ps2_gs_rgbaq(rgba), MPX_GS_REG_RGBAQ);
@@ -70,12 +80,22 @@ static void ps2_emit_gs_sprite(MpxPs2Context *ctx, MpxRect r, MpxColor rgba,
   ctx->submitted_sprites += 1u;
 }
 
+static void ps2_emit_gs_scissor(MpxPs2Context *ctx, uint64_t sc) {
+  if (ctx->gif_qword_count + 2u > MPX_PS2_GIF_QWORDS_MAX) {
+    return;
+  }
+  ps2_push_giftag_ad(ctx, 1u);
+  (void)ps2_gif_push(ctx, sc, MPX_GS_REG_SCISSOR);
+}
+
 static MpxStatus ps2_begin_frame(void *vctx, MpxRect *out_vp) {
   MpxPs2Context *ctx = (MpxPs2Context *)vctx;
   if (ctx == NULL || out_vp == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   ctx->gif_qword_count = 0u;
+  ctx->last_giftag_idx = 0u;
+  ctx->has_giftag = false;
   ctx->submitted_sprites = 0u;
   out_vp->x = 0;
   out_vp->y = 0;
@@ -116,20 +136,21 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
                     ((uint64_t)(c->rect.x + c->rect.w - 1) << 16) |
                     ((uint64_t)c->rect.y << 32) |
                     ((uint64_t)(c->rect.y + c->rect.h - 1) << 48);
-      (void)ps2_gif_push(ctx, UINT64_C(1) | (UINT64_C(1) << 15) | (UINT64_C(1) << 60),
-                         UINT64_C(0x0E));
-      (void)ps2_gif_push(ctx, sc, MPX_GS_REG_SCISSOR);
+      ps2_emit_gs_scissor(ctx, sc);
       break;
     }
     case MPX_DRAW_CLIP_POP: {
       uint64_t sc = ((uint64_t)(ctx->fb_width - 1u) << 16) |
                     ((uint64_t)(ctx->fb_height - 1u) << 48);
-      (void)ps2_gif_push(ctx, UINT64_C(1) | (UINT64_C(1) << 15) | (UINT64_C(1) << 60),
-                         UINT64_C(0x0E));
-      (void)ps2_gif_push(ctx, sc, MPX_GS_REG_SCISSOR);
+      ps2_emit_gs_scissor(ctx, sc);
       break;
     }
     }
+  }
+
+  /* Mark EOP=1 ONLY on the final GIFtag at flush time */
+  if (ctx->has_giftag && ctx->last_giftag_idx < ctx->gif_qword_count) {
+    ctx->gif_buf[ctx->last_giftag_idx].lo |= (UINT64_C(1) << 15);
   }
 
 #if defined(_EE)
@@ -175,12 +196,12 @@ static MpxStatus ps2_input_poll(void *vctx, MpxInputState *out) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
-static MpxStatus ps2_ok(void *vctx) {
+static MpxStatus ps2_unsupported(void *vctx) {
   (void)vctx;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_media_open(void *vctx, MpxMediaKind k, const char *url,
@@ -188,19 +209,22 @@ static MpxStatus ps2_media_open(void *vctx, MpxMediaKind k, const char *url,
   (void)vctx;
   (void)k;
   (void)ms;
-  return url != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  if (url == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_media_seek(void *vctx, uint64_t ms) {
   (void)vctx;
   (void)ms;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_media_rate(void *vctx, int32_t r) {
   (void)vctx;
   (void)r;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_media_pos(void *vctx, uint64_t *ms) {
@@ -209,27 +233,27 @@ static MpxStatus ps2_media_pos(void *vctx, uint64_t *ms) {
     return MPX_ERR_INVALID_ARG;
   }
   *ms = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
   (void)vctx;
   (void)rate;
   (void)ch;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_audio_pcm(void *vctx, const int16_t *s, size_t n) {
   (void)vctx;
   (void)s;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_audio_vol(void *vctx, int32_t vol) {
   (void)vctx;
   (void)vol;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_net_http(void *vctx, const char *m, const char *u,
@@ -247,7 +271,7 @@ static MpxStatus ps2_net_http(void *vctx, const char *m, const char *u,
   }
   out->status_code = 0u;
   out->body_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_ws_connect(void *vctx, const char *u, uint32_t *h) {
@@ -255,8 +279,8 @@ static MpxStatus ps2_ws_connect(void *vctx, const char *u, uint32_t *h) {
   if (u == NULL || h == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  *h = 1u;
-  return MPX_OK;
+  *h = 0u;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_ws_send(void *vctx, uint32_t h, const uint8_t *p,
@@ -265,7 +289,7 @@ static MpxStatus ps2_ws_send(void *vctx, uint32_t h, const uint8_t *p,
   (void)h;
   (void)p;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
@@ -278,13 +302,13 @@ static MpxStatus ps2_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_ws_close(void *vctx, uint32_t h) {
   (void)vctx;
   (void)h;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_store_read(void *vctx, const char *k, uint8_t *b,
@@ -297,7 +321,7 @@ static MpxStatus ps2_store_read(void *vctx, const char *k, uint8_t *b,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_ERR_NOT_FOUND;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_store_write(void *vctx, const char *k, const uint8_t *d,
@@ -306,13 +330,13 @@ static MpxStatus ps2_store_write(void *vctx, const char *k, const uint8_t *d,
   (void)k;
   (void)d;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps2_store_del(void *vctx, const char *k) {
   (void)vctx;
   (void)k;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
@@ -340,18 +364,18 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
 
   out_hal->media.ctx = ctx;
   out_hal->media.open_stream = ps2_media_open;
-  out_hal->media.play = ps2_ok;
-  out_hal->media.pause = ps2_ok;
+  out_hal->media.play = ps2_unsupported;
+  out_hal->media.pause = ps2_unsupported;
   out_hal->media.seek_ms = ps2_media_seek;
   out_hal->media.set_rate_milli = ps2_media_rate;
   out_hal->media.get_position_ms = ps2_media_pos;
-  out_hal->media.close = ps2_ok;
+  out_hal->media.close = ps2_unsupported;
 
   out_hal->audio.ctx = ctx;
   out_hal->audio.open_pcm = ps2_audio_open;
   out_hal->audio.submit_pcm16 = ps2_audio_pcm;
   out_hal->audio.set_volume_milli = ps2_audio_vol;
-  out_hal->audio.close = ps2_ok;
+  out_hal->audio.close = ps2_unsupported;
 
   out_hal->net.ctx = ctx;
   out_hal->net.http_request = ps2_net_http;

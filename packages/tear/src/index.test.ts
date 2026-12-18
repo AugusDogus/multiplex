@@ -3,8 +3,13 @@ import { simulate, suite, vectors, verify } from "./index";
 import { apply, log } from "./model";
 
 test("every conformance vector passes, and an incorrect expectation fails by ID", () => {
+  expect(suite.syncplayVectors).toHaveLength(10);
   expect(verify()).toEqual({ total: vectors.length, passed: vectors.length, failures: [] });
   const [first, ...rest] = suite.syncplayVectors;
+  const incorrectRate = { ...first, expect: { ...first.expect, playbackRate: 0.99 } };
+  expect(verify({ ...suite, syncplayVectors: [incorrectRate, ...rest] }).failures).toEqual([
+    first.id,
+  ]);
   const changed = { ...first, expect: { ...first.expect, accepted: !first.expect.accepted } };
   expect(verify({ ...suite, syncplayVectors: [changed, ...rest] }).failures).toEqual([first.id]);
 });
@@ -19,7 +24,14 @@ test("replayable concurrent seeks, reordered commits, handoff, failover and part
 
 function correction(delta: number, paused = false) {
   return apply(
-    { localDeviceId: "a", commandId: 1, paused, positionMs: 1000, lastUpdateMs: 0 },
+    {
+      localDeviceId: "a",
+      authority: "confirmed",
+      commandId: 1,
+      paused,
+      positionMs: 1000,
+      lastUpdateMs: 0,
+    },
     {
       kind: "remote_state",
       fromDeviceId: "b",
@@ -39,6 +51,30 @@ test("drift boundaries include paused and negative drift after advancing playhea
   expect(correction(-401).action).toBe("hard_seek");
   expect(correction(1, true).action).toBe("hard_seek");
 });
+test("a confirmed heartbeat projects the active rate unless a measurement is available", () => {
+  const { state } = correction(-400);
+  const tick = {
+    kind: "remote_state",
+    commandId: state.commandId,
+    fromDeviceId: state.localDeviceId,
+    paused: false,
+    nowMs: state.lastUpdateMs + 5000,
+    positionMs: state.positionMs + 4850,
+  } as const;
+  expect(apply(state, tick, suite.drift)).toMatchObject({
+    accepted: true,
+    action: "none",
+    state: { authority: "confirmed", rate: 1 },
+  });
+  expect(
+    apply(state, { ...tick, localPositionMs: tick.positionMs + 200 }, suite.drift),
+  ).toMatchObject({
+    accepted: true,
+    action: "soft_nudge",
+    state: { rate: 0.985 },
+  });
+});
+
 const burst = (id: string, emoji: string) =>
   ({ kind: "reaction", id, userId: 1, emoji, sentAtMs: 1 }) as const;
 test("bounded reactions deduplicate before eviction", () => {

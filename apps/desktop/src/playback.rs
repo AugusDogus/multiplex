@@ -439,6 +439,15 @@ pub struct MpvIpcBackend {
     emulator: Option<String>,
 }
 
+fn command_data(operation: &'static str, reply: &Value) -> Result<Value, PlaybackError> {
+    match reply["error"].as_str() {
+        Some("success") => Ok(reply["data"].clone()),
+        // mpv may temporarily lose its playhead while seeking or buffering.
+        Some("property unavailable") if operation == "position" => Ok(Value::Null),
+        _ => Err(PlaybackError::Rejected(operation)),
+    }
+}
+
 impl MpvIpcBackend {
     pub fn launch() -> Result<Self, PlaybackError> {
         Self::spawn(Command::new("mpv"), None)
@@ -556,12 +565,21 @@ impl MpvIpcBackend {
         loop {
             let reply = self.receive()?;
             if reply["request_id"] == self.serial {
-                if reply["error"] != "success" {
-                    return Err(PlaybackError::Rejected(operation));
-                }
-                return Ok(reply["data"].clone());
+                return command_data(operation, &reply);
             }
         }
+    }
+    pub(crate) fn sample_position(&mut self) -> Result<Option<u64>, PlaybackError> {
+        if self.info.state == TransportState::Idle {
+            return Ok(None);
+        }
+        let reply = self.command("position", json!(["get_property", "time-pos"]))?;
+        if self.info.state == TransportState::Idle || reply.is_null() {
+            return Ok(None);
+        }
+        let seconds = reply.as_f64().ok_or(PlaybackError::Ipc)?;
+        self.info.position_ms = (seconds * 1000.0).round() as u64;
+        Ok(Some(self.info.position_ms))
     }
     pub fn audio_track(&mut self, id: u32) -> Result<(), PlaybackError> {
         self.command("audio track", json!(["set_property", "aid", id]))?;
@@ -633,14 +651,11 @@ impl PlaybackBackend for MpvIpcBackend {
         Ok(())
     }
     fn tick(&mut self, _delta_ms: u64) -> Result<(), PlaybackError> {
+        if self.sample_position()?.is_none() {
+            return Ok(());
+        }
+        let paused = self.command("pause", json!(["get_property", "pause"]))?;
         if self.info.state != TransportState::Idle {
-            let reply = self.command("position", json!(["get_property", "time-pos"]));
-            if self.info.state == TransportState::Idle {
-                return Ok(());
-            }
-            let seconds = reply?.as_f64().ok_or(PlaybackError::Ipc)?;
-            self.info.position_ms = (seconds * 1000.0).round() as u64;
-            let paused = self.command("pause", json!(["get_property", "pause"]))?;
             self.info.state = if paused == true {
                 TransportState::Paused
             } else {
@@ -657,6 +672,23 @@ impl PlaybackBackend for MpvIpcBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_position_is_transient_but_other_errors_are_fatal() {
+        let unavailable = json!({"error":"property unavailable"});
+        assert_eq!(command_data("position", &unavailable), Ok(Value::Null));
+        assert_eq!(
+            command_data("position", &json!({"error":"success","data":null})),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            command_data("pause", &unavailable),
+            Err(PlaybackError::Rejected("pause"))
+        );
+        assert_eq!(
+            command_data("position", &json!({"error":"failure"})),
+            Err(PlaybackError::Rejected("position"))
+        );
+    }
     #[test]
     #[ignore = "requires mpv on PATH and MPX_TEST_MPV_EMULATOR"]
     fn mpv_ipc_playback() -> Result<(), Box<dyn std::error::Error>> {

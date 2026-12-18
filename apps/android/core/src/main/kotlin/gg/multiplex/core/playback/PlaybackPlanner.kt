@@ -7,8 +7,9 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.resolveUrl
+import gg.multiplex.core.net.valueOrNull
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class MediaTrack { Video, Audio }
 
@@ -59,14 +60,14 @@ object PlaybackPlanner {
                     builder.setQueryParameter("offset", (startMs / 1_000).toString())
                     builder.setQueryParameter("waitForSegments", "1")
                 }
-            } ?: return unsupported(item, "the server address is invalid")
+            } ?: return unsupported(item, "its media part key is not a path on ${server.name}")
             return PlexResult.ok(PlaybackIntent.Hls(track, url, live, startMs))
         }
 
         if (decoders.canDirectPlay(track, container, media)) {
-            val direct = server.uri.toHttpUrlOrNull()?.resolve(part.key)?.newBuilder()
+            val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
-                ?: return unsupported(item, "the server address is invalid")
+                ?: return unsupported(item, "its media part key is not a path on ${server.name}")
             return PlexResult.ok(PlaybackIntent.Direct(track, direct, container))
         }
 
@@ -82,7 +83,7 @@ object PlaybackPlanner {
     }
 
     private fun session(identity: ClientIdentity, server: VerifiedServer, path: String, configure: (HttpUrl.Builder) -> Unit): String? {
-        val builder = server.uri.toHttpUrlOrNull()?.resolve(path)?.newBuilder() ?: return null
+        val builder = resolveUrl("Plan playback", server.uri, path).valueOrNull()?.newBuilder() ?: return null
         configure(builder)
         identity.headers.forEach { (name, value) -> builder.setQueryParameter(name, value) }
         builder.setQueryParameter("X-Plex-Token", server.accessToken)

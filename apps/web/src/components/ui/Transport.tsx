@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { PlaybackIntent } from "../../client/playback";
-import type { ArbiterAction } from "../../client/syncplay/arbiter";
+import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { ReactionPicker, type ReactionName, SeatDots, type SeatView } from "./Room";
 
 export type DriftStatus =
@@ -103,11 +103,27 @@ export function Transport(props: TransportProps) {
             startPosition: intent.live ? -1 : startAtSeconds,
             lowLatencyMode: intent.live,
           });
+          // Recover once per kind from fatal network/media errors before giving up.
+          const recovered = { network: false, media: false };
           hls.on(Hls.Events.ERROR, (_event, data) => {
-            if (data.fatal)
-              setFailure(
-                `Playback stopped (${data.type}: ${data.details}). The stream may have ended or the server is unreachable; close and retry.`,
-              );
+            if (!data.fatal) return;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !recovered.network) {
+              recovered.network = true;
+              hls.startLoad();
+              return;
+            }
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered.media) {
+              recovered.media = true;
+              hls.recoverMediaError();
+              return;
+            }
+            setFailure(
+              `Playback stopped (${data.type}: ${data.details}). The stream may have ended or the server is unreachable; close and retry.`,
+            );
+          });
+          hls.on(Hls.Events.FRAG_LOADED, () => {
+            recovered.network = false;
+            recovered.media = false;
           });
           hls.loadSource(intent.url);
           hls.attachMedia(el);
@@ -136,13 +152,21 @@ export function Transport(props: TransportProps) {
 
   const latest = useRef(command);
   latest.current = command;
+  const nudgeReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(nudgeReset.current), []);
   const apply = (target: SyncCommand | undefined) => {
     const el = media.current;
     // Before metadata loads, seeks and play() are lost; onLoadedMetadata re-applies.
     if (!el || !target || el.readyState < HTMLMediaElement.HAVE_METADATA) return;
     const { action } = target;
     if (action.kind === "hard_seek") el.currentTime = action.positionMs / 1000;
+    clearTimeout(nudgeReset.current);
     el.playbackRate = action.kind === "soft_nudge" ? action.rate : 1;
+    // A nudge closes its drift in bounded time; then return to 1.0x rather than overshooting.
+    if (action.kind === "soft_nudge")
+      nudgeReset.current = setTimeout(() => {
+        el.playbackRate = 1;
+      }, Arbiter.nudgeDurationMs(action));
     if (target.paused && !el.paused) el.pause();
     if (!target.paused && el.paused)
       el.play().then(

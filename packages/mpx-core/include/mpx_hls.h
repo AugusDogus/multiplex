@@ -14,7 +14,7 @@ extern "C" {
 enum {
   MPX_HLS_MAX_SEGMENTS = 64,
   MPX_HLS_MAX_VARIANTS = 8,
-  MPX_HLS_URI_MAX = 256,
+  MPX_HLS_URI_MAX = 512,
   MPX_HLS_CODECS_MAX = 64
 };
 
@@ -43,6 +43,7 @@ typedef struct MpxHlsSegmentRing {
   MpxHlsSegment items[MPX_HLS_MAX_SEGMENTS];
   size_t head;
   size_t count;
+  uint64_t window_start_seq;
   uint64_t highest_seen_seq;
   bool has_seen_seq;
   uint32_t target_duration_ms;
@@ -80,9 +81,18 @@ const MpxHlsVariant *mpx_hls_select_variant(const MpxHlsMaster *master,
 MpxStatus mpx_hls_ring_init(MpxHlsSegmentRing *ring);
 
 /*
+ * Sets the starting media sequence for VOD windowed parsing (clears queued
+ * segments so re-parsing populates starting at start_seq without evicting it).
+ */
+MpxStatus mpx_hls_ring_set_window(MpxHlsSegmentRing *ring, uint64_t start_seq);
+
+/*
  * Parses an HLS Media M3U8 playlist and enqueues unseen segments in order.
- * Enforces `waitForSegments=1` when base_url targets a Plex transcoder path.
- * Deduplicates by monotonic media_sequence so live refreshes never duplicate.
+ * Enforces `waitForSegments=1` on Plex universal `start.m3u8` URLs (not on
+ * resolved variant media playlists such as `index.m3u8`).
+ * For VOD playlists, preserves the requested `window_start_seq` window without
+ * overwriting earlier segments; oldest-entry eviction is strictly for rolling
+ * live playlists.
  */
 MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
                               size_t len, const char *base_url,

@@ -1,6 +1,8 @@
 //! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state and
 //! social expiry use milliseconds. Only explicit user actions raise a claim.
-use mpx_core_rs::{LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
+use mpx_core_rs::{
+    Authority, LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
+};
 use mpx_protocol::{ChatMessage, DriftConfig, LobbyStartPolicy, Participant, ReactionEvent};
 use mpx_tokens::primitive;
 use serde::Deserialize;
@@ -56,8 +58,9 @@ enum Frame {
     Pong(Value),
     Error(serde::de::IgnoredAny),
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Counters {
+    client: Option<u64>,
     server: Option<u64>,
 }
 #[derive(Deserialize)]
@@ -100,6 +103,40 @@ struct Identity {
 fn identity(name: &str) -> Option<(u64, String)> {
     let decoded: Identity = serde_json::from_str(name.trim_end_matches('_')).ok()?;
     Some((decoded.id.parse().ok()?, decoded.device))
+}
+
+// Legacy server counters acknowledge transport messages, not new command revisions.
+fn resolve_revision(
+    machine: &SyncplayMachine,
+    command: Option<u64>,
+    author: Option<String>,
+    counters: &Counters,
+) -> Option<(u64, String)> {
+    let sender = author
+        .as_deref()
+        .and_then(identity)
+        .map(|(_, device)| device)
+        .or(author);
+    if let Some(id) = command {
+        return Some((id, sender.unwrap_or_else(|| "server".into())));
+    }
+    let current = machine.snapshot().command_id;
+    let ack = counters.client.unwrap_or_default();
+    let local = machine.local_device_id();
+    if ack > 0 && ack != current {
+        return None;
+    }
+    if machine.authority() == Authority::Claimed {
+        if ack > 0 && sender.is_none() {
+            return Some((current, local.to_owned()));
+        }
+        // An ordinary tick in flight before our seek cannot settle the claim.
+        if ack == 0 && counters.server.unwrap_or_default() == 0 && sender.as_deref() != Some(local)
+        {
+            return None;
+        }
+    }
+    Some((current, sender.unwrap_or_else(|| "server".into())))
 }
 
 pub struct Syncplay {
@@ -274,6 +311,13 @@ impl Syncplay {
 
     /// Process at most one frame, with a short read deadline for interleaving user commands.
     pub fn poll(&mut self) -> Result<Option<SyncplayOutcome>> {
+        self.poll_with_position(|| None)
+    }
+
+    pub(crate) fn poll_with_position(
+        &mut self,
+        sample: impl FnOnce() -> Option<u64>,
+    ) -> Result<Option<SyncplayOutcome>> {
         self.state.clock_ms = now_ms();
         self.state
             .social
@@ -374,33 +418,31 @@ impl Syncplay {
                     return Err(Error::Frame);
                 }
                 let position_ms = (playstate.position * 1000.0).round() as u64;
-                let sender = playstate
-                    .author
-                    .as_deref()
-                    .and_then(identity)
-                    .map(|(_, d)| d)
-                    .or(playstate.author)
-                    .unwrap_or_else(|| "server".into());
-                let prev = self.state.syncplay.snapshot();
-                // Legacy servers use counters without command IDs. Acknowledge
-                // server ticks with client=0, never relay them as local seeks.
-                if command.is_none()
-                    || counters.as_ref().and_then(|c| c.server).unwrap_or_default() > 0
-                {
+                let counters = counters.unwrap_or_default();
+                let server = counters.server.unwrap_or_default();
+                // Acknowledge ticks even if a newer local command is pending.
+                if command.is_none() || server > 0 {
                     let mut ping = ping.unwrap_or_else(|| json!({}));
                     if !ping.is_object() {
                         return Err(Error::Frame);
                     }
                     ping["clientLatencyCalculation"] = json!(now as f64 / 1000.0);
                     self.send(json!({"State":{"playstate":{"position":playstate.position,"paused":playstate.paused,"doSeek":false},
-                        "ignoringOnTheFly":{"client":0,"server":counters.and_then(|c|c.server).unwrap_or_default()},"ping":ping}}))?;
+                        "ignoringOnTheFly":{"client":0,"server":server},"ping":ping}}))?;
                 }
-                let command_id = command.unwrap_or_else(|| prev.command_id.saturating_add(1));
-                let projected = self.state.syncplay.projected_position_ms(now);
+                let Some((command_id, sender)) =
+                    resolve_revision(&self.state.syncplay, command, playstate.author, &counters)
+                else {
+                    return Ok(None);
+                };
+                let local_position_ms = sample();
+                let projected = local_position_ms
+                    .unwrap_or_else(|| self.state.syncplay.projected_position_ms(now));
                 let outcome = self.state.syncplay.apply(SyncplayEvent::RemoteState {
                     now_ms: now,
                     command_id,
                     from_device_id: sender,
+                    local_position_ms,
                     paused: playstate.paused,
                     position_ms,
                 });
@@ -431,5 +473,45 @@ impl Syncplay {
 impl Drop for Syncplay {
     fn drop(&mut self) {
         let _ = self.ws.close(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counter_only_frames_preserve_revision_and_match_the_outstanding_claim() {
+        let mut machine = SyncplayMachine::new("mine", 1, true, 0, 0, DriftConfig::default());
+        let tick = Counters::default();
+        assert_eq!(
+            resolve_revision(&machine, None, None, &tick),
+            Some((1, "server".into()))
+        );
+        machine.apply(SyncplayEvent::LocalSeek {
+            now_ms: 1,
+            position_ms: 500,
+        });
+        let ack = |id| Counters {
+            client: Some(id),
+            server: None,
+        };
+        assert_eq!(resolve_revision(&machine, None, None, &tick), None);
+        assert_eq!(
+            resolve_revision(&machine, None, Some("mine".into()), &ack(1)),
+            None
+        );
+        let local = Some((2, "mine".to_owned()));
+        assert_eq!(resolve_revision(&machine, None, None, &ack(2)), local);
+        let name = json!({"userID":"1","deviceIdentifier":"mine"}).to_string();
+        assert_eq!(resolve_revision(&machine, None, Some(name), &tick), local);
+        let remote = Counters {
+            server: Some(7),
+            client: Some(0),
+        };
+        assert_eq!(
+            resolve_revision(&machine, None, Some("other".into()), &remote),
+            Some((2, "other".into()))
+        );
     }
 }

@@ -80,6 +80,11 @@ typedef enum MpxSyncAction {
   MPX_SYNC_ACTION_BROADCAST = 3
 } MpxSyncAction;
 
+typedef enum MpxSyncAuthority {
+  MPX_AUTH_CONFIRMED = 0,
+  MPX_AUTH_CLAIMED = 1
+} MpxSyncAuthority;
+
 typedef enum MpxSyncEventKind {
   MPX_SYNC_EVT_REMOTE_STATE = 0,
   MPX_SYNC_EVT_LOCAL_SEEK = 1,
@@ -92,16 +97,20 @@ typedef struct MpxSyncEvent {
   uint64_t now_ms;
   uint64_t command_id;
   uint64_t position_ms;
+  bool has_local_position;
+  uint64_t local_position_ms;
   bool paused;
   char from_device_id[MPX_DEVICE_ID_MAX];
 } MpxSyncEvent;
 
 typedef struct MpxSyncState {
   char local_device_id[MPX_DEVICE_ID_MAX];
+  MpxSyncAuthority authority;
   uint64_t command_id;
   uint64_t position_ms;
   uint64_t last_update_ms;
   int32_t rate_milli;
+  double playback_rate;
   bool paused;
   MpxDriftConfig drift;
 } MpxSyncState;
@@ -109,9 +118,11 @@ typedef struct MpxSyncState {
 typedef struct MpxSyncOutcome {
   bool accepted;
   MpxStatus status;
+  MpxSyncAuthority authority;
   uint64_t command_id;
   uint64_t position_ms;
   int32_t rate_milli;
+  double playback_rate;
   int64_t drift_ms;
   bool paused;
   MpxSyncAction action;
@@ -129,6 +140,11 @@ MpxDriftConfig mpx_drift_config_default(void);
 MpxStatus mpx_sync_init(MpxSyncState *state, const char *local_device_id,
                         uint64_t command_id, bool paused, uint64_t position_ms,
                         uint64_t last_update_ms, MpxDriftConfig drift);
+
+void mpx_sync_set_authority(MpxSyncState *state, MpxSyncAuthority authority);
+
+uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
+                                        uint64_t now_ms);
 
 MpxSyncOutcome mpx_sync_apply(MpxSyncState *state, const MpxSyncEvent *event);
 
@@ -316,9 +332,16 @@ MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
                                 uint32_t texture_id, MpxColor tint,
                                 uint8_t layer);
 
+uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px);
+
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
                              MpxColor color, uint8_t font_size_px,
                              MpxTextAlign align, uint8_t layer);
+
+MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
+                                        const char *text, MpxColor color,
+                                        uint8_t font_size_px,
+                                        MpxTextAlign align, uint8_t layer);
 
 MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
                                uint16_t plane_id, uint16_t aspect_num,

@@ -9,7 +9,7 @@ use mpx_protocol::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use thiserror::Error;
-use ureq::{Agent, http::Request};
+use ureq::{Agent, RequestExt, http::Request};
 use url::Url;
 use uuid::Uuid;
 
@@ -174,7 +174,18 @@ impl Client {
         let request = request
             .body(body.map(|v| v.to_string()).unwrap_or_default())
             .map_err(|_| failed())?;
-        let response = self.agent.run(request).map_err(|_| failed())?;
+        let response = if path == "/identity" {
+            // Probe ranked candidates quickly without shortening normal PMS requests.
+            request
+                .with_agent(&self.agent)
+                .configure()
+                .timeout_connect(Some(Duration::from_secs(1)))
+                .timeout_global(Some(Duration::from_secs(2)))
+                .run()
+        } else {
+            self.agent.run(request)
+        }
+        .map_err(|_| failed())?;
         if !response.status().is_success() {
             return Err(Error::Status(path.to_owned(), response.status().as_u16()));
         }

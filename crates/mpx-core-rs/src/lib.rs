@@ -20,5 +20,5 @@ pub use rotation::{
 };
 pub use social::SocialLog;
 pub use syncplay::{
-    RejectReason, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
+    Authority, RejectReason, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
 };

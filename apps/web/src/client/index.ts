@@ -43,7 +43,7 @@ export function createWebClient(ctx: PlexContext) {
       options: { readonly chatMax: number; readonly localPositionMs?: () => number | undefined },
     ) =>
       connectSyncPlay({
-        url: ctx.endpoints.syncplay,
+        url: Together.syncplayUrl(ctx, room),
         token: session.token,
         room: room.id,
         username: session.user.username,

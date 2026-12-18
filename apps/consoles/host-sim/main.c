@@ -694,6 +694,7 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg_t4 = {"gamecube-host-sim", "gc-livingroom", MPX_TIER_4,
                          UINT64_C(24) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t4, 1000u);
+  (void)mpx_app_seed_demo(&app);
 
   /* Home screen (Tier 4 -> tier4-home.png) */
   snprintf(path_buf, sizeof(path_buf), "%s/tier4-home.png", out_dir);
@@ -733,6 +734,7 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg_t3 = {"ps3-host-sim", "ps3-livingroom", MPX_TIER_3,
                          UINT64_C(256) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t3, 2000u);
+  (void)mpx_app_seed_demo(&app);
   if (!render_scene(&app, &list, &r_t3, NULL, false, "tier3-home")) {
     all_ok = false;
   }
@@ -746,6 +748,7 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg_t2 = {"ps5-host-sim", "ps5-theater", MPX_TIER_2,
                          UINT64_C(4096) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t2, 3000u);
+  (void)mpx_app_seed_demo(&app);
   snprintf(path_buf, sizeof(path_buf), "%s/tier2-home.png", out_dir);
   if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-home")) {
     all_ok = false;

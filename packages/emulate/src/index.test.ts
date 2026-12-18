@@ -64,6 +64,40 @@ async function client(username: string, room: string, token: string, commandId =
   expect(await next("State")).toMatchObject({ commandId });
   return { send, next, socket };
 }
+test("SyncPlay requires an approved token and membership even with a claimed user ID", async () => {
+  const host = await approve();
+  const stranger = await approve();
+  const room = S.decodeUnknownSync(S.Struct({ id: S.String }))(
+    await (await request("/rooms", host, "POST")).json(),
+  );
+  const anonymous = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+  const opened = await new Promise<boolean>((resolve) => {
+    anonymous.addEventListener("open", () => resolve(true));
+    anonymous.addEventListener("error", () => resolve(false));
+  });
+  anonymous.close();
+  expect(opened).toBe(false);
+
+  const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws?X-Plex-Token=${stranger}`);
+  const code = await new Promise<number>((resolve, reject) => {
+    socket.addEventListener("open", () =>
+      socket.send(
+        JSON.stringify({
+          Hello: {
+            username: JSON.stringify({ userID: "1" }),
+            version: "1.6.4",
+            room: { name: room.id },
+          },
+        }),
+      ),
+    );
+    socket.addEventListener("message", () => reject(new Error("Nonmember received a room frame")));
+    socket.addEventListener("close", (event) => resolve(event.code));
+    socket.addEventListener("error", reject);
+  });
+  expect(code).toBe(1008);
+  expect(await (await request("/emulate/status")).json()).toMatchObject({ clients: 0 });
+});
 test("PIN, discovery, five libraries, room, two SyncPlay peers and social fan-out", async () => {
   const preflight = await request("/api/v2/pins", "", "OPTIONS");
   expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("*");

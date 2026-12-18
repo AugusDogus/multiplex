@@ -33,6 +33,10 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
     case machineIdentifierMismatch(expected: String, actual: String)
     case insecureSchemeRejected(uri: String)
     case itemNotFound(key: String, server: String)
+    /// A Watch Together room plays from a different server than the verified one.
+    case roomOnOtherServer(room: String, machineIdentifier: String, server: String)
+    /// A Plex key was not a server-relative path, so no authenticated request was made for it.
+    case unsafeServerPath(operation: String, key: String)
     case playbackUnsupported(ratingKey: String, title: String, reason: String)
     case syncPlay(SyncPlayFailure)
 
@@ -60,6 +64,10 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             "Server identity mismatch: expected machine \(expected), got \(actual). Multiplex refused the connection to avoid talking to the wrong server."
         case let .insecureSchemeRejected(uri):
             "Refused plain HTTP connection \(redacted(uri)). Multiplex never downgrades HTTPS; enable secure connections on the server."
+        case let .unsafeServerPath(operation, key):
+            "\(operation) was refused: '\(key)' is not a path on the verified server, so no token was sent. Pick another item; if this keeps happening, the server returned unexpected metadata."
+        case let .roomOnOtherServer(room, machineIdentifier, server):
+            "Room \(room) plays from server \(machineIdentifier), not \(server). You stayed out of the room; ask the host which server it is on."
         case let .itemNotFound(key, server):
             "\(server) has no item at \(key). It may have been removed; pick something else to watch."
         case let .playbackUnsupported(_, title, reason):

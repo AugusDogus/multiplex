@@ -101,9 +101,9 @@ static MpxStatus sw_destroy_tex(void *vctx, uint32_t id) {
   return MPX_OK;
 }
 
-static MpxStatus sw_ok(void *vctx) {
+static MpxStatus sw_unsupported(void *vctx) {
   (void)vctx;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_media_open(void *vctx, MpxMediaKind k, const char *u,
@@ -111,19 +111,22 @@ static MpxStatus sw_media_open(void *vctx, MpxMediaKind k, const char *u,
   (void)vctx;
   (void)k;
   (void)ms;
-  return u != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  if (u == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_media_seek(void *vctx, uint64_t ms) {
   (void)vctx;
   (void)ms;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_media_rate(void *vctx, int32_t r) {
   (void)vctx;
   (void)r;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_media_pos(void *vctx, uint64_t *ms) {
@@ -132,27 +135,27 @@ static MpxStatus sw_media_pos(void *vctx, uint64_t *ms) {
     return MPX_ERR_INVALID_ARG;
   }
   *ms = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
   (void)vctx;
   (void)rate;
   (void)ch;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_audio_pcm(void *vctx, const int16_t *s, size_t n) {
   (void)vctx;
   (void)s;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_audio_vol(void *vctx, int32_t v) {
   (void)vctx;
   (void)v;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_net_http(void *vctx, const char *m, const char *u,
@@ -170,7 +173,7 @@ static MpxStatus sw_net_http(void *vctx, const char *m, const char *u,
   }
   out->status_code = 0u;
   out->body_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_ws_connect(void *vctx, const char *u, uint32_t *h) {
@@ -178,8 +181,8 @@ static MpxStatus sw_ws_connect(void *vctx, const char *u, uint32_t *h) {
   if (u == NULL || h == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  *h = 1u;
-  return MPX_OK;
+  *h = 0u;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_ws_send(void *vctx, uint32_t h, const uint8_t *p,
@@ -188,7 +191,7 @@ static MpxStatus sw_ws_send(void *vctx, uint32_t h, const uint8_t *p,
   (void)h;
   (void)p;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
@@ -201,13 +204,13 @@ static MpxStatus sw_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_ws_close(void *vctx, uint32_t h) {
   (void)vctx;
   (void)h;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_input_poll(void *vctx, MpxInputState *out) {
@@ -216,7 +219,7 @@ static MpxStatus sw_input_poll(void *vctx, MpxInputState *out) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_store_read(void *vctx, const char *k, uint8_t *b,
@@ -229,7 +232,7 @@ static MpxStatus sw_store_read(void *vctx, const char *k, uint8_t *b,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_ERR_NOT_FOUND;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_store_write(void *vctx, const char *k, const uint8_t *d,
@@ -238,13 +241,13 @@ static MpxStatus sw_store_write(void *vctx, const char *k, const uint8_t *d,
   (void)k;
   (void)d;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus sw_store_del(void *vctx, const char *k) {
   (void)vctx;
   (void)k;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
@@ -272,18 +275,18 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
 
   out_hal->media.ctx = ctx;
   out_hal->media.open_stream = sw_media_open;
-  out_hal->media.play = sw_ok;
-  out_hal->media.pause = sw_ok;
+  out_hal->media.play = sw_unsupported;
+  out_hal->media.pause = sw_unsupported;
   out_hal->media.seek_ms = sw_media_seek;
   out_hal->media.set_rate_milli = sw_media_rate;
   out_hal->media.get_position_ms = sw_media_pos;
-  out_hal->media.close = sw_ok;
+  out_hal->media.close = sw_unsupported;
 
   out_hal->audio.ctx = ctx;
   out_hal->audio.open_pcm = sw_audio_open;
   out_hal->audio.submit_pcm16 = sw_audio_pcm;
   out_hal->audio.set_volume_milli = sw_audio_vol;
-  out_hal->audio.close = sw_ok;
+  out_hal->audio.close = sw_unsupported;
 
   out_hal->net.ctx = ctx;
   out_hal->net.http_request = sw_net_http;

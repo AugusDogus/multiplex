@@ -1,6 +1,14 @@
 use mpx_protocol::{DriftConfig, SyncplayState};
 use serde::{Deserialize, Serialize};
 
+/// Whether the current revision has been acknowledged by the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Authority {
+    Confirmed,
+    Claimed,
+}
+
 /// Reason a remote SyncPlay event was rejected without mutating playback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +27,7 @@ pub enum SyncplayEvent {
         command_id: u64,
         paused: bool,
         position_ms: u64,
+        local_position_ms: Option<u64>,
     },
     LocalSeek {
         now_ms: u64,
@@ -84,6 +93,7 @@ pub struct SyncplayOutcome {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncplayMachine {
     local_device_id: String,
+    authority: Authority,
     command_id: u64,
     paused: bool,
     position_ms: u64,
@@ -105,6 +115,7 @@ impl SyncplayMachine {
     ) -> Self {
         Self {
             local_device_id: local_device_id.into(),
+            authority: Authority::Confirmed,
             command_id,
             paused,
             position_ms,
@@ -113,6 +124,22 @@ impl SyncplayMachine {
             last_sender_device_id: None,
             drift,
         }
+    }
+
+    #[must_use]
+    pub fn with_authority(mut self, authority: Authority) -> Self {
+        self.authority = authority;
+        self
+    }
+
+    #[must_use]
+    pub fn authority(&self) -> Authority {
+        self.authority
+    }
+
+    #[must_use]
+    pub fn local_device_id(&self) -> &str {
+        &self.local_device_id
     }
 
     #[must_use]
@@ -134,7 +161,8 @@ impl SyncplayMachine {
             self.position_ms
         } else {
             let elapsed = now_ms.saturating_sub(self.last_update_ms);
-            self.position_ms.saturating_add(elapsed)
+            self.position_ms
+                .saturating_add((elapsed as f64 * self.playback_rate).round() as u64)
         }
     }
 
@@ -147,7 +175,15 @@ impl SyncplayMachine {
                 command_id,
                 paused,
                 position_ms,
-            } => self.apply_remote(now_ms, &from_device_id, command_id, paused, position_ms),
+                local_position_ms,
+            } => self.apply_remote(
+                now_ms,
+                &from_device_id,
+                command_id,
+                paused,
+                position_ms,
+                local_position_ms,
+            ),
             SyncplayEvent::LocalSeek {
                 now_ms,
                 position_ms,
@@ -170,44 +206,30 @@ impl SyncplayMachine {
         command_id: u64,
         paused: bool,
         position_ms: u64,
+        local_position_ms: Option<u64>,
     ) -> SyncplayOutcome {
-        if from_device_id == self.local_device_id && command_id <= self.command_id {
-            return self.rejected(RejectReason::SelfEcho);
-        }
-        if command_id <= self.command_id {
+        if command_id < self.command_id {
             return self.rejected(RejectReason::StaleCommand);
         }
+        let confirming = command_id == self.command_id && self.authority == Authority::Claimed;
+        self.authority = Authority::Confirmed;
+        if confirming && from_device_id == self.local_device_id {
+            return self.rejected(RejectReason::SelfEcho);
+        }
 
-        let projected = self.projected_position_ms(now_ms);
+        let projected = local_position_ms.unwrap_or_else(|| self.projected_position_ms(now_ms));
         let raw_drift = i128::from(position_ms) - i128::from(projected);
         let drift_ms = raw_drift.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         let abs_drift = drift_ms.unsigned_abs();
 
-        let (action, next_rate) = if self.paused != paused {
+        let (action, next_rate) = if self.paused != paused
+            || (paused && abs_drift > 0)
+            || abs_drift > self.drift.hard_seek_threshold_ms
+        {
             (
                 SyncplayAction::HardSeek {
                     target_position_ms: position_ms,
                     paused,
-                },
-                1.0,
-            )
-        } else if paused {
-            if abs_drift > 0 {
-                (
-                    SyncplayAction::HardSeek {
-                        target_position_ms: position_ms,
-                        paused: true,
-                    },
-                    1.0,
-                )
-            } else {
-                (SyncplayAction::None, 1.0)
-            }
-        } else if abs_drift > self.drift.hard_seek_threshold_ms {
-            (
-                SyncplayAction::HardSeek {
-                    target_position_ms: position_ms,
-                    paused: false,
                 },
                 1.0,
             )
@@ -244,6 +266,7 @@ impl SyncplayMachine {
 
     fn apply_local(&mut self, now_ms: u64, paused: bool, position_ms: u64) -> SyncplayOutcome {
         self.command_id = self.command_id.saturating_add(1);
+        self.authority = Authority::Claimed;
         self.paused = paused;
         self.position_ms = position_ms;
         self.last_update_ms = now_ms;

@@ -27,6 +27,9 @@ import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.Viewport
+import gg.multiplex.core.net.errorOrNull
+import gg.multiplex.core.net.resolveUrl
+import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -67,7 +70,7 @@ class DiscoveryAuthPlaybackTest {
 
     @Test
     fun `emulator allows explicit LAN http unless the server requires https`() {
-        val emulator = PlexContext(Endpoints.Emulator("http://127.0.0.1:7357"), ClientIdentity("c"))
+        val emulator = PlexContext(Endpoints.Emulator("http://127.0.0.1:32401"), ClientIdentity("c"))
         assertEquals(SchemePolicy.AllowExplicitLanHttp, ConnectionRanking.policyFor(emulator, resource))
         assertEquals(SchemePolicy.HttpsOnly, ConnectionRanking.policyFor(emulator, resource.copy(httpsRequired = true)))
         assertEquals(SchemePolicy.HttpsOnly, ConnectionRanking.policyFor(PlexContext(Endpoints.Live, ClientIdentity("c")), resource))
@@ -86,6 +89,50 @@ class DiscoveryAuthPlaybackTest {
             assertTrue(error is PlexError.ServerUnreachable)
             assertTrue((error as PlexError.ServerUnreachable).attempts.single().outcome.startsWith("machine ID mismatch"))
         }
+    }
+
+    @Test
+    fun `identity probes never carry a token and the next server is tried when the first is offline`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().body("""{"MediaContainer":{"machineIdentifier":"machine-2"}}""").build())
+            val base = server.url("/").toString().trimEnd('/')
+            val ctx = PlexContext(Endpoints.Emulator(base), ClientIdentity("c"))
+            val offline = Resource("Den", "Plex Media Server", "server", "machine-1", connections = listOf(Connection("http", "127.0.0.1", 1, "http://127.0.0.1:1", true, false)))
+            val online = Resource("Attic", "Plex Media Server", "server", "machine-2", connections = listOf(Connection("http", "127.0.0.1", server.port, base, true, false)))
+            val discovery = Discovery(ctx, PlexHttp(OkHttpClient(), ctx.identity))
+            assertTrue(discovery.connect(offline, "token") is PlexResult.Err)
+            val verified = (discovery.connect(online, "secret-token") as PlexResult.Ok).value
+            assertEquals("machine-2", verified.machineIdentifier)
+            assertEquals(null, server.takeRequest().headers["X-Plex-Token"])
+        }
+    }
+
+    @Test
+    fun `the advertised protocol field never upgrades a plain http uri`() {
+        val lying = resource.copy(connections = listOf(Connection("https", "addr", 32400, "http://192.168.1.2:32400", true, false)))
+        assertTrue(ConnectionRanking.candidates(lying, SchemePolicy.HttpsOnly).single() is Candidate.Refused)
+    }
+
+    @Test
+    fun `authenticated urls stay on the verified origin`() {
+        for (key in listOf("https://evil.example/x", "//evil.example/x", "/\\evil.example", "library/parts/1")) {
+            assertTrue(key, resolveUrl("Load", server.uri, key).errorOrNull() is PlexError.UnsafeServerPath)
+        }
+        val ok = (resolveUrl("Load", server.uri, "/library/parts/1/file.m3u8?session=x") as PlexResult.Ok).value
+        assertEquals("lan.plex.direct", ok.host)
+        assertEquals("x", ok.queryParameter("session"))
+        val evil = item("movie", "m3u8").let { it.copy(media = listOf(it.media.single().copy(parts = listOf(Part("//evil.example/x.m3u8", "m3u8"))))) }
+        assertTrue(PlaybackPlanner.plan(identity, server, evil, { _, _, _ -> false }, 0, Viewport(1f, 1f)) is PlexResult.Err)
+    }
+
+    @Test
+    fun `room source uris carry the library provider and only parse server-relative keys`() {
+        val uri = SourceUri("abc", "/library/metadata/9")
+        assertEquals("server://abc/com.plexapp.plugins.library/library/metadata/9", uri.toString())
+        assertEquals(uri, SourceUri.parse(uri.toString()))
+        assertEquals(SourceUri("abc", "/library/metadata/9"), SourceUri.parse("server://abc/library/metadata/9"))
+        assertEquals(null, SourceUri.parse("server://abc//evil.example/x"))
     }
 
     @Test

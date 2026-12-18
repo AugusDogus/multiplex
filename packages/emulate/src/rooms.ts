@@ -49,13 +49,10 @@ const decode = S.decodeUnknownResult(
     ]),
   ),
 );
-const legacyUser = S.decodeUnknownResult(
-  S.fromJsonString(S.Struct({ userID: S.String.check(S.isPattern(/^\d+$/)) })),
-);
-type Socket = ServerWebSocket<{ userId: number | undefined }>;
+type Socket = ServerWebSocket<{ userId: number }>;
 type Member = {
   username: string;
-  userId: number | undefined;
+  userId: number;
   isReady: boolean | null;
   clientTime: number;
 };
@@ -123,10 +120,8 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
     }
   }
   function join(peer: Socket, username: string) {
-    const encoded = legacyUser(username);
-    const userId =
-      peer.data.userId ?? (Result.isSuccess(encoded) ? Number(encoded.success.userID) : undefined);
-    if (userId !== undefined && !users.has(userId)) return peer.close(1008, "Join the room first");
+    const { userId } = peer.data;
+    if (!users.has(userId)) return peer.close(1008, "Join the room first");
     peers.set(peer, { username, userId, isReady: null, clientTime: 0 });
     peer.send(JSON.stringify({ Hello: { version: "1.6.4", room: { name: id }, username } }));
     presence(username, "joined");
@@ -153,7 +148,7 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
       const event = chat ? frame.Chat : frame.Reaction;
       const data = {
         ...event,
-        userId: member.userId ?? event.userId,
+        userId: member.userId,
         sentAtMs: event.sentAtMs ?? Date.now(),
         username: member.username,
       };

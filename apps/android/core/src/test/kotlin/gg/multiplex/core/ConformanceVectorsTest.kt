@@ -1,5 +1,6 @@
 package gg.multiplex.core
 
+import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.DriftConfig
 import gg.multiplex.core.syncplay.LeaderCandidate
 import gg.multiplex.core.syncplay.LeaderElection
@@ -36,11 +37,18 @@ class ConformanceVectorsTest {
     private fun JsonObject.obj(key: String) = getValue(key).jsonObject
 
     private val drift = spec.obj("drift").let {
-        DriftConfig(it.long("softThresholdMs"), it.long("hardSeekThresholdMs"), it.getValue("minRate").jsonPrimitive.double, it.getValue("maxRate").jsonPrimitive.double)
+        DriftConfig(
+            it.long("softThresholdMs"),
+            it.long("hardSeekThresholdMs"),
+            it.getValue("minRate").jsonPrimitive.double,
+            it.getValue("maxRate").jsonPrimitive.double,
+            it.long("pausedSeekThresholdMs"),
+        )
     }
 
     @Test
     fun `spec constants match core defaults`() {
+        assertEquals("2.1.0", spec.str("version"))
         assertEquals("1.6.4", spec.str("protocolVersion"))
         assertEquals(DriftConfig(), drift)
         val rotation = spec.obj("rotation")
@@ -60,7 +68,7 @@ class ConformanceVectorsTest {
     @Test
     fun `every syncplay vector passes`() {
         val vectors = spec.getValue("syncplayVectors").jsonArray.map { it.jsonObject }
-        assertTrue("expected syncplay vectors", vectors.isNotEmpty())
+        assertEquals("expected all ten syncplay vectors", 10, vectors.size)
         for (vector in vectors) {
             val id = vector.str("id")
             val initial = vector.obj("initial")
@@ -70,11 +78,23 @@ class ConformanceVectorsTest {
                 paused = initial.bool("paused"),
                 positionMs = initial.long("positionMs"),
                 lastUpdateMs = initial.long("lastUpdateMs"),
+                authority = when (val authority = initial.str("authority")) {
+                    "confirmed" -> Authority.Confirmed
+                    "claimed" -> Authority.Claimed
+                    else -> error("$id: unknown authority $authority")
+                },
                 drift = drift,
             )
             val e = vector.obj("event")
             val event = when (val kind = e.str("kind")) {
-                "remote_state" -> SyncplayEvent.RemoteState(e.long("nowMs"), e.str("fromDeviceId"), e.long("commandId"), e.bool("paused"), e.long("positionMs"))
+                "remote_state" -> SyncplayEvent.RemoteState(
+                    e.long("nowMs"),
+                    e.str("fromDeviceId"),
+                    e.long("commandId"),
+                    e.bool("paused"),
+                    e.long("positionMs"),
+                    e["localPositionMs"]?.jsonPrimitive?.long,
+                )
                 "local_seek" -> SyncplayEvent.LocalSeek(e.long("nowMs"), e.long("positionMs"))
                 "local_pause" -> SyncplayEvent.LocalPause(e.long("nowMs"), e.long("positionMs"))
                 "local_play" -> SyncplayEvent.LocalPlay(e.long("nowMs"), e.long("positionMs"))
@@ -87,6 +107,7 @@ class ConformanceVectorsTest {
             assertEquals("$id paused", expect.bool("paused"), step.machine.paused)
             assertEquals("$id positionMs", expect.long("positionMs"), step.machine.positionMs)
             assertEquals("$id action", expect.str("action"), step.action.tag)
+            assertEquals("$id playbackRate", expect.getValue("playbackRate").jsonPrimitive.double, step.machine.playbackRate, 1e-9)
         }
     }
 

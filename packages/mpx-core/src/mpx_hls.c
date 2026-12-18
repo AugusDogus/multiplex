@@ -107,6 +107,28 @@ static bool next_line(const char **p, const char *end, const char **line_start,
  * Plex waitForSegments=1 Enforcement & URI Resolution
  * ============================================================================ */
 
+static bool is_plex_universal_start_url(const char *url) {
+  if (url == NULL) {
+    return false;
+  }
+  const char *end = url + strlen(url);
+  const char *q = strchr(url, '?');
+  if (q != NULL && q < end) {
+    end = q;
+  }
+  const char *frag = strchr(url, '#');
+  if (frag != NULL && frag < end) {
+    end = frag;
+  }
+  const char *needle = "/transcode/universal/start.m3u8";
+  size_t needle_len = strlen(needle);
+  size_t path_len = (size_t)(end - url);
+  if (path_len < needle_len) {
+    return false;
+  }
+  return memcmp(url + path_len - needle_len, needle, needle_len) == 0;
+}
+
 MpxStatus mpx_hls_validate_plex_url(const char *url) {
   if (url == NULL || url[0] == '\0') {
     return MPX_ERR_INVALID_ARG;
@@ -294,6 +316,12 @@ MpxStatus mpx_hls_parse_master(const char *m3u8, size_t len,
   if (m3u8 == NULL || out_master == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
+  if (is_plex_universal_start_url(base_url)) {
+    MpxStatus vst = mpx_hls_validate_plex_url(base_url);
+    if (vst != MPX_OK) {
+      return vst;
+    }
+  }
   memset(out_master, 0, sizeof(*out_master));
 
   const char *p = m3u8;
@@ -327,6 +355,9 @@ MpxStatus mpx_hls_parse_master(const char *m3u8, size_t len,
       pending_variant = false;
       if (out_master->variant_count < MPX_HLS_MAX_VARIANTS) {
         char rel[MPX_HLS_URI_MAX];
+        if (line_len + 1u > sizeof(rel)) {
+          return MPX_ERR_BUFFER_TOO_SMALL;
+        }
         copy_n_cstr(rel, sizeof(rel), line, line_len);
         MpxStatus st =
             mpx_hls_resolve_uri(base_url, rel, cur.uri, sizeof(cur.uri));
@@ -377,23 +408,39 @@ MpxStatus mpx_hls_ring_init(MpxHlsSegmentRing *ring) {
   return MPX_OK;
 }
 
-static bool extract_quoted_uri(const char *s, size_t len, char *out,
-                               size_t out_cap) {
+MpxStatus mpx_hls_ring_set_window(MpxHlsSegmentRing *ring, uint64_t start_seq) {
+  if (ring == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  ring->head = 0u;
+  ring->count = 0u;
+  ring->window_start_seq = start_seq;
+  ring->highest_seen_seq = 0u;
+  ring->has_seen_seq = false;
+  return MPX_OK;
+}
+
+static MpxStatus extract_quoted_uri(const char *s, size_t len, char *out,
+                                    size_t out_cap) {
   const char *p = s;
   const char *end = s + len;
-  while (p + 5 < end) {
+  while (p + 5 <= end) {
     if (memcmp(p, "URI=\"", 5) == 0) {
       p += 5;
       const char *q = (const char *)memchr(p, '"', (size_t)(end - p));
       if (q == NULL) {
-        return false;
+        return MPX_ERR_PARSE;
       }
-      copy_n_cstr(out, out_cap, p, (size_t)(q - p));
-      return true;
+      size_t ulen = (size_t)(q - p);
+      if (ulen + 1u > out_cap) {
+        return MPX_ERR_BUFFER_TOO_SMALL;
+      }
+      copy_n_cstr(out, out_cap, p, ulen);
+      return MPX_OK;
     }
     p++;
   }
-  return false;
+  return MPX_ERR_NOT_FOUND;
 }
 
 static void ring_push_segment(MpxHlsSegmentRing *ring,
@@ -403,11 +450,28 @@ static void ring_push_segment(MpxHlsSegmentRing *ring,
     idx = (ring->head + ring->count) % MPX_HLS_MAX_SEGMENTS;
     ring->count += 1u;
   } else {
-    /* Overwrite oldest segment to keep strict O(1) bounded memory */
+    /* Overwrite oldest segment strictly for rolling live playlists */
     idx = ring->head;
     ring->head = (ring->head + 1u) % MPX_HLS_MAX_SEGMENTS;
   }
   ring->items[idx] = *seg;
+}
+
+static bool prescan_playlist_is_vod(const char *m3u8, size_t len) {
+  const char *p = m3u8;
+  const char *end = m3u8 + len;
+  const char *line = NULL;
+  size_t line_len = 0u;
+  while (next_line(&p, end, &line, &line_len)) {
+    if (starts_with(line, line_len, "#EXT-X-ENDLIST")) {
+      return true;
+    }
+    if (starts_with(line, line_len, "#EXT-X-PLAYLIST-TYPE:") &&
+        starts_with(line + 21, line_len - 21u, "VOD")) {
+      return true;
+    }
+  }
+  return false;
 }
 
 MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
@@ -416,13 +480,15 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
   if (ring == NULL || m3u8 == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  /* Enforce waitForSegments=1 on Plex universal transcoder playlists */
-  if (base_url != NULL && strstr(base_url, "/transcode/universal/") != NULL) {
+  /* Enforce waitForSegments=1 ONLY on Plex universal start.m3u8 URLs */
+  if (is_plex_universal_start_url(base_url)) {
     MpxStatus vst = mpx_hls_validate_plex_url(base_url);
     if (vst != MPX_OK) {
       return vst;
     }
   }
+
+  bool vod_mode = ring->is_vod || ring->endlist || prescan_playlist_is_vod(m3u8, len);
 
   const char *p = m3u8;
   const char *end = m3u8 + len;
@@ -464,11 +530,16 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
     } else if (starts_with(line, line_len, "#EXT-X-PLAYLIST-TYPE:")) {
       if (starts_with(line + 21, line_len - 21u, "VOD")) {
         ring->is_vod = true;
+        vod_mode = true;
       }
     } else if (starts_with(line, line_len, "#EXT-X-MAP:")) {
       char rel_map[MPX_HLS_URI_MAX];
-      if (extract_quoted_uri(line + 11, line_len - 11u, rel_map,
-                             sizeof(rel_map))) {
+      MpxStatus ust =
+          extract_quoted_uri(line + 11, line_len - 11u, rel_map, sizeof(rel_map));
+      if (ust == MPX_ERR_BUFFER_TOO_SMALL || ust == MPX_ERR_PARSE) {
+        return ust;
+      }
+      if (ust == MPX_OK) {
         MpxStatus st = mpx_hls_resolve_uri(
             base_url, rel_map, ring->init_map_uri, sizeof(ring->init_map_uri));
         if (st != MPX_OK) {
@@ -479,6 +550,7 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
       pending_discontinuity = true;
     } else if (starts_with(line, line_len, "#EXT-X-ENDLIST")) {
       ring->endlist = true;
+      vod_mode = true;
     } else if (starts_with(line, line_len, "#EXTINF:")) {
       uint32_t dur_ms = 0u;
       if (!parse_seconds_to_ms(line + 8, line_len - 8u, &dur_ms)) {
@@ -491,8 +563,15 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
     } else if (pending_extinf) {
       pending_extinf = false;
       uint64_t seq = cur_seq++;
-      bool is_new = !ring->has_seen_seq || seq > ring->highest_seen_seq;
+      bool before_window = vod_mode && seq < ring->window_start_seq;
+      bool is_new = !before_window &&
+                    (!ring->has_seen_seq || seq > ring->highest_seen_seq);
       if (is_new) {
+        if (vod_mode && ring->count >= MPX_HLS_MAX_SEGMENTS) {
+          /* Preserve requested VOD playback window; do not overwrite start */
+          pending_discontinuity = false;
+          continue;
+        }
         MpxHlsSegment seg;
         memset(&seg, 0, sizeof(seg));
         seg.media_sequence = seq;
@@ -501,6 +580,9 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
         seg.fetched = false;
 
         char rel[MPX_HLS_URI_MAX];
+        if (line_len + 1u > sizeof(rel)) {
+          return MPX_ERR_BUFFER_TOO_SMALL;
+        }
         copy_n_cstr(rel, sizeof(rel), line, line_len);
         MpxStatus st =
             mpx_hls_resolve_uri(base_url, rel, seg.uri, sizeof(seg.uri));

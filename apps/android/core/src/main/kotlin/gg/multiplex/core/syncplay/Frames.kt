@@ -16,12 +16,25 @@ const val SYNCPLAY_PROTOCOL_VERSION = "1.6.4"
 /** Decoded inbound frame. Unknown or malformed frames become [Malformed] rather than throwing. */
 sealed interface InboundFrame {
     data class Hello(val username: String, val room: String) : InboundFrame
-    data class State(val commandId: Long, val paused: Boolean, val positionMs: Long, val doSeek: Boolean, val setBy: String?) : InboundFrame
+    /**
+     * [commandId] is a Multiplex/emulator extension; live `syncplay.plex.tv` sends counter-only
+     * frames. [serverAck] > 0 means the server applied a peer change we must acknowledge;
+     * [clientAck] > 0 acknowledges our own command.
+     */
+    data class State(
+        val commandId: Long?,
+        val paused: Boolean,
+        val positionMs: Long,
+        val doSeek: Boolean,
+        val setBy: String?,
+        val serverAck: Long = 0,
+        val clientAck: Long = 0,
+    ) : InboundFrame
     data class Presence(val joined: List<String>, val left: List<String>, val ready: Pair<String, Boolean?>?) : InboundFrame
     data class Members(val room: String, val members: Map<String, Boolean?>) : InboundFrame
     data class Chat(val message: ChatMessage) : InboundFrame
     data class ReactionFrame(val reaction: Reaction) : InboundFrame
-    data object Ping : InboundFrame
+    data class Ping(val value: JsonElement) : InboundFrame
     data object Pong : InboundFrame
     data class ServerError(val detail: String) : InboundFrame
     data class Malformed(val detail: String) : InboundFrame
@@ -46,7 +59,10 @@ private data class Envelope(
 
 @Serializable private data class PlayState(val paused: Boolean, val position: Double, val doSeek: Boolean = false, val setBy: String? = null)
 
-@Serializable private data class StateBody(val commandId: Long, val playstate: PlayState)
+@Serializable private data class OnTheFly(val client: Long? = null, val server: Long? = null)
+
+@Serializable
+private data class StateBody(val commandId: Long? = null, val playstate: PlayState, val ignoringOnTheFly: OnTheFly? = null)
 
 @Serializable private data class UserEvent(val joined: Boolean = false, val left: Boolean = false)
 
@@ -82,8 +98,16 @@ object Frames {
         }
         envelope.hello?.let { return InboundFrame.Hello(it.username, it.room.name) }
         envelope.state?.let {
-            if (it.commandId < 0 || !it.playstate.position.isFinite()) return InboundFrame.Malformed("State frame has an invalid commandId or position")
-            return InboundFrame.State(it.commandId, it.playstate.paused, (it.playstate.position * 1_000).roundToLong(), it.playstate.doSeek, it.playstate.setBy)
+            if ((it.commandId ?: 0) < 0 || !it.playstate.position.isFinite()) return InboundFrame.Malformed("State frame has an invalid commandId or position")
+            return InboundFrame.State(
+                it.commandId,
+                it.playstate.paused,
+                (it.playstate.position * 1_000).roundToLong(),
+                it.playstate.doSeek,
+                it.playstate.setBy,
+                serverAck = it.ignoringOnTheFly?.server ?: 0,
+                clientAck = it.ignoringOnTheFly?.client ?: 0,
+            )
         }
         envelope.set?.let { set ->
             val users = set.user.orEmpty()
@@ -105,7 +129,7 @@ object Frames {
             val emoji = r.emoji ?: return InboundFrame.Malformed("Reaction frame ${r.id} has no emoji")
             return InboundFrame.ReactionFrame(Reaction(r.id, r.userId, r.username ?: r.author ?: UNKNOWN_AUTHOR, emoji, r.sentAtMs ?: nowMs))
         }
-        if (envelope.ping != null) return InboundFrame.Ping
+        envelope.ping?.let { return InboundFrame.Ping(it) }
         if (envelope.pong != null) return InboundFrame.Pong
         envelope.error?.let { return InboundFrame.ServerError(it.toString()) }
         return InboundFrame.Malformed("Unrecognised SyncPlay frame")
@@ -154,5 +178,16 @@ object Frames {
         }
     }.toString()
 
-    fun pong(value: Long): String = buildJsonObject { put("Pong", value) }.toString()
+    fun pong(value: JsonElement): String = buildJsonObject { put("Pong", value) }.toString()
+
+    /** Acknowledge a server-originated change so the server stops ignoring our on-the-fly state. */
+    fun serverAck(server: Long, paused: Boolean, positionMs: Long): String = buildJsonObject {
+        putJsonObject("State") {
+            putJsonObject("playstate") {
+                put("paused", paused)
+                put("position", positionMs / 1_000.0)
+            }
+            putJsonObject("ignoringOnTheFly") { put("server", server) }
+        }
+    }.toString()
 }

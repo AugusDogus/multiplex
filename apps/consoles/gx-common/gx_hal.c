@@ -31,6 +31,8 @@ static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
   uint8_t cb = (uint8_t)((rgba >> 8) & 0xFFu);
   uint8_t ca = (uint8_t)(rgba & 0xFFu);
 
+  GX_SetNumChans(1);
+  GX_SetNumTexGens(0);
   GX_SetNumTevStages(1);
   GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
   GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
@@ -51,57 +53,92 @@ static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
 }
 
 /*
- * Clean-Room MIT 4-Stage GX TEV BT.601 YUV420p -> RGB Hardware Combiner.
+ * Clean-Room MIT 8-Stage GX TEV BT.601 YUV420p -> RGB Hardware Combiner.
  * Expects Y on GX_TEXMAP0 (GX_TF_I8), U on GX_TEXMAP1 (GX_TF_I8),
  * and V on GX_TEXMAP2 (GX_TF_I8), converting directly on the GPU rasterizer
- * with zero CPU per-pixel color conversion.
+ * with zero CPU per-pixel color conversion:
+ *   Y' = 1.169 * (Y - 16/255)
+ *   R  = Y' + 1.600 * (V - 0.5)
+ *   G  = Y' - 0.816 * (V - 0.5) - 0.392 * (U - 0.5)
+ *   B  = Y' + 2.000 * (U - 0.5)
+ * Uses signed unclamped intermediate TEV registers (C1 = 2*(V-0.5),
+ * C2 = 2*(U-0.5)) so chroma never corrupts luma or black levels.
  */
 static void gx_configure_tev_yuv420_bt601(void) {
-  /* BT.601 limited-range constants scaled for GX fixed-point TEV KColors */
-  static const GXColor k_y_bias = {16, 16, 16, 0};
-  static const GXColor k_y_gain = {149, 149, 149, 255}; /* 1.164 / 2 */
-  static const GXColor k_v_r = {204, 0, 0, 0};          /* +1.596 / 2 */
-  static const GXColor k_uv_g = {0, 104, 0, 0};         /* -0.813 / 2 */
-  static const GXColor k_u_b = {0, 50, 255, 0};         /* -0.392 / 2, +2.017 / 2 */
+  /* Pack scalar Y bias (16) and Y gain/2 (149) in K1.a and K2.a */
+  static const GXColor k_u_g = {0, 50, 0, 255};    /* K0: -0.392/2 on G; A=1 */
+  static const GXColor k_v_r = {204, 0, 0, 16};    /* K1: +1.596/2 on R; A=16 */
+  static const GXColor k_uv_g = {0, 104, 0, 149};  /* K2: -0.813/2 on G; A=149 */
+  static const GXColor k_u_b = {0, 0, 255, 0};     /* K3: +2.017/2 on B */
 
   GX_SetNumChans(0);
   GX_SetNumTexGens(1);
   GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
-  GX_SetNumTevStages(4);
+  GX_SetNumTevStages(8);
 
-  GX_SetTevKColor(GX_KCOLOR0, k_y_bias);
-  GX_SetTevKColor(GX_KCOLOR1, k_y_gain);
-  GX_SetTevKColor(GX_KCOLOR2, k_v_r);
+  GX_SetTevKColor(GX_KCOLOR0, k_u_g);
+  GX_SetTevKColor(GX_KCOLOR1, k_v_r);
+  GX_SetTevKColor(GX_KCOLOR2, k_uv_g);
   GX_SetTevKColor(GX_KCOLOR3, k_u_b);
 
-  /* Stage 0: TEVREG0 = clamp((Y - 16/255) * 1.164) */
+  /* Stage 0: C0 = clamp(Y - 16/255) */
   GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K0);
-  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_ONE, GX_CC_KONST);
+  GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K1_A);
+  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_KONST, GX_CC_ONE, GX_CC_TEXC);
   GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
                    GX_TEVREG0);
 
-  /* Stage 1: TEVPREV = Y' * k_y_gain * 2 */
-  GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE1, GX_TEV_KCSEL_K1);
+  /* Stage 1: CPREV = 2 * C0 * (149/255) = Y' */
+  GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
+  GX_SetTevKColorSel(GX_TEVSTAGE1, GX_TEV_KCSEL_K2_A);
   GX_SetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_C0, GX_CC_KONST, GX_CC_ZERO);
-  GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE,
-                   GX_TEVPREV);
+  GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2,
+                   GX_FALSE, GX_TEVPREV);
 
-  /* Stage 2: Accumulate V chroma (R+, G-) */
-  (void)k_uv_g;
+  /* Stage 2: C1 = 2 * (V - 0.5) (signed unclamped) */
   GX_SetTevOrder(GX_TEVSTAGE2, GX_TEXCOORD0, GX_TEXMAP2, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE2, GX_TEV_KCSEL_K2);
-  GX_SetTevColorIn(GX_TEVSTAGE2, GX_CC_ZERO, GX_CC_TEXC, GX_CC_KONST, GX_CC_CPREV);
+  GX_SetTevColorIn(GX_TEVSTAGE2, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC);
   GX_SetTevColorOp(GX_TEVSTAGE2, GX_TEV_ADD, GX_TB_SUBHALF, GX_CS_SCALE_2,
-                   GX_TRUE, GX_TEVPREV);
+                   GX_FALSE, GX_TEVREG1);
 
-  /* Stage 3: Accumulate U chroma (B+, G-) -> final RGB in EFB */
-  GX_SetTevOrder(GX_TEVSTAGE3, GX_TEXCOORD0, GX_TEXMAP1, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE3, GX_TEV_KCSEL_K3);
-  GX_SetTevColorIn(GX_TEVSTAGE3, GX_CC_ZERO, GX_CC_TEXC, GX_CC_KONST, GX_CC_CPREV);
-  GX_SetTevColorOp(GX_TEVSTAGE3, GX_TEV_ADD, GX_TB_SUBHALF, GX_CS_SCALE_2,
-                   GX_TRUE, GX_TEVPREV);
+  /* Stage 3: CPREV = CPREV + C1 * k_v_r (adds V -> +R) */
+  GX_SetTevOrder(GX_TEVSTAGE3, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
+  GX_SetTevKColorSel(GX_TEVSTAGE3, GX_TEV_KCSEL_K1);
+  GX_SetTevColorIn(GX_TEVSTAGE3, GX_CC_ZERO, GX_CC_C1, GX_CC_KONST, GX_CC_CPREV);
+  GX_SetTevColorOp(GX_TEVSTAGE3, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
+                   GX_FALSE, GX_TEVPREV);
+
+  /* Stage 4: CPREV = CPREV - C1 * k_uv_g (subtracts V -> -G) */
+  GX_SetTevOrder(GX_TEVSTAGE4, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
+  GX_SetTevKColorSel(GX_TEVSTAGE4, GX_TEV_KCSEL_K2);
+  GX_SetTevColorIn(GX_TEVSTAGE4, GX_CC_ZERO, GX_CC_C1, GX_CC_KONST, GX_CC_CPREV);
+  GX_SetTevColorOp(GX_TEVSTAGE4, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1,
+                   GX_FALSE, GX_TEVPREV);
+
+  /* Stage 5: C2 = 2 * (U - 0.5) (signed unclamped) */
+  GX_SetTevOrder(GX_TEVSTAGE5, GX_TEXCOORD0, GX_TEXMAP1, GX_COLORNULL);
+  GX_SetTevColorIn(GX_TEVSTAGE5, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC);
+  GX_SetTevColorOp(GX_TEVSTAGE5, GX_TEV_ADD, GX_TB_SUBHALF, GX_CS_SCALE_2,
+                   GX_FALSE, GX_TEVREG2);
+
+  /* Stage 6: CPREV = CPREV + C2 * k_u_b (adds U -> +B) */
+  GX_SetTevOrder(GX_TEVSTAGE6, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
+  GX_SetTevKColorSel(GX_TEVSTAGE6, GX_TEV_KCSEL_K3);
+  GX_SetTevColorIn(GX_TEVSTAGE6, GX_CC_ZERO, GX_CC_C2, GX_CC_KONST, GX_CC_CPREV);
+  GX_SetTevColorOp(GX_TEVSTAGE6, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
+                   GX_FALSE, GX_TEVPREV);
+
+  /* Stage 7: CPREV = clamp(CPREV - C2 * k_u_g) (subtracts U -> -G, opaque A) */
+  GX_SetTevOrder(GX_TEVSTAGE7, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
+  GX_SetTevKColorSel(GX_TEVSTAGE7, GX_TEV_KCSEL_K0);
+  GX_SetTevKAlphaSel(GX_TEVSTAGE7, GX_TEV_KASEL_K0_A);
+  GX_SetTevColorIn(GX_TEVSTAGE7, GX_CC_ZERO, GX_CC_C2, GX_CC_KONST, GX_CC_CPREV);
+  GX_SetTevColorOp(GX_TEVSTAGE7, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+                   GX_TEVPREV);
+  GX_SetTevAlphaIn(GX_TEVSTAGE7, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO,
+                   GX_CA_KONST);
+  GX_SetTevAlphaOp(GX_TEVSTAGE7, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+                   GX_TEVPREV);
 }
 
 static void gx_emit_video_quad(MpxRect r) {
@@ -278,8 +315,10 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
   ctx->last_buttons_held = mapped;
   out_state->stick_x = (int16_t)(PAD_StickX(0) * 256);
   out_state->stick_y = (int16_t)(PAD_StickY(0) * 256);
-#endif
   return MPX_OK;
+#else
+  return MPX_ERR_UNSUPPORTED;
+#endif
 }
 
 static MpxStatus gx_media_stub_open(void *vctx, MpxMediaKind kind,
@@ -287,24 +326,27 @@ static MpxStatus gx_media_stub_open(void *vctx, MpxMediaKind kind,
   (void)vctx;
   (void)kind;
   (void)start_ms;
-  return url != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  if (url == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return MPX_ERR_UNSUPPORTED;
 }
 
-static MpxStatus gx_media_stub_ok(void *vctx) {
+static MpxStatus gx_media_stub_unsupported(void *vctx) {
   (void)vctx;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_media_stub_seek(void *vctx, uint64_t ms) {
   (void)vctx;
   (void)ms;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_media_stub_rate(void *vctx, int32_t rate) {
   (void)vctx;
   (void)rate;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_media_stub_pos(void *vctx, uint64_t *out_ms) {
@@ -313,27 +355,27 @@ static MpxStatus gx_media_stub_pos(void *vctx, uint64_t *out_ms) {
     return MPX_ERR_INVALID_ARG;
   }
   *out_ms = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
   (void)vctx;
   (void)rate;
   (void)ch;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_audio_pcm(void *vctx, const int16_t *samples, size_t n) {
   (void)vctx;
   (void)samples;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_audio_vol(void *vctx, int32_t vol) {
   (void)vctx;
   (void)vol;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_net_http(void *vctx, const char *method, const char *url,
@@ -351,7 +393,7 @@ static MpxStatus gx_net_http(void *vctx, const char *method, const char *url,
   }
   out_resp->status_code = 0u;
   out_resp->body_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_net_ws_connect(void *vctx, const char *url,
@@ -360,8 +402,8 @@ static MpxStatus gx_net_ws_connect(void *vctx, const char *url,
   if (url == NULL || out_handle == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  *out_handle = 1u;
-  return MPX_OK;
+  *out_handle = 0u;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_net_ws_send(void *vctx, uint32_t h, const uint8_t *p,
@@ -370,7 +412,7 @@ static MpxStatus gx_net_ws_send(void *vctx, uint32_t h, const uint8_t *p,
   (void)h;
   (void)p;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_net_ws_poll(void *vctx, uint32_t h, uint8_t *buf,
@@ -383,13 +425,13 @@ static MpxStatus gx_net_ws_poll(void *vctx, uint32_t h, uint8_t *buf,
     return MPX_ERR_INVALID_ARG;
   }
   *out_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_net_ws_close(void *vctx, uint32_t h) {
   (void)vctx;
   (void)h;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_storage_read(void *vctx, const char *key, uint8_t *buf,
@@ -402,7 +444,7 @@ static MpxStatus gx_storage_read(void *vctx, const char *key, uint8_t *buf,
     return MPX_ERR_INVALID_ARG;
   }
   *out_len = 0u;
-  return MPX_ERR_NOT_FOUND;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_storage_write(void *vctx, const char *key,
@@ -411,13 +453,13 @@ static MpxStatus gx_storage_write(void *vctx, const char *key,
   (void)key;
   (void)data;
   (void)len;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus gx_storage_del(void *vctx, const char *key) {
   (void)vctx;
   (void)key;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
@@ -474,18 +516,18 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
 
   out_hal->media.ctx = ctx;
   out_hal->media.open_stream = gx_media_stub_open;
-  out_hal->media.play = gx_media_stub_ok;
-  out_hal->media.pause = gx_media_stub_ok;
+  out_hal->media.play = gx_media_stub_unsupported;
+  out_hal->media.pause = gx_media_stub_unsupported;
   out_hal->media.seek_ms = gx_media_stub_seek;
   out_hal->media.set_rate_milli = gx_media_stub_rate;
   out_hal->media.get_position_ms = gx_media_stub_pos;
-  out_hal->media.close = gx_media_stub_ok;
+  out_hal->media.close = gx_media_stub_unsupported;
 
   out_hal->audio.ctx = ctx;
   out_hal->audio.open_pcm = gx_audio_open;
   out_hal->audio.submit_pcm16 = gx_audio_pcm;
   out_hal->audio.set_volume_milli = gx_audio_vol;
-  out_hal->audio.close = gx_media_stub_ok;
+  out_hal->audio.close = gx_media_stub_unsupported;
 
   out_hal->net.ctx = ctx;
   out_hal->net.http_request = gx_net_http;

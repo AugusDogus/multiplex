@@ -99,16 +99,15 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     var destination by rememberSaveable { mutableStateOf(Destination.Movies) }
     var playerOpen by remember { mutableStateOf(false) }
     val haze = rememberHazeState()
-    val status by viewModel.engine.status.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
-    val active = status as? PlaybackStatus.Active
     val spacing = Multiplex.spacing
+    val images = remember(viewModel) { ImageResolver(viewModel::imageUrl) }
 
     BackHandler(enabled = destination != Destination.Movies) { destination = Destination.Movies }
 
-    CompositionLocalProvider(LocalImages provides ImageResolver(viewModel::imageUrl)) {
+    CompositionLocalProvider(LocalImages provides images) {
     Box(Modifier.fillMaxSize()) {
         val content: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier) {
@@ -140,9 +139,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     content(Modifier.fillMaxSize())
-                    active?.takeIf { it.nowPlaying.track == MediaTrack.Audio }?.let {
-                        MultiplexMiniPlayer(it, { viewModel.setPaused(!it.paused, it.positionMs) }, viewModel.engine::skipNext, { playerOpen = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(spacing.half))
-                    }
+                    MiniPlayerSlot(viewModel, onOpen = { playerOpen = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(spacing.half))
                 }
             }
         } else {
@@ -152,9 +149,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = spacing.half, vertical = spacing.quarter),
                     verticalArrangement = Arrangement.spacedBy(spacing.quarter),
                 ) {
-                    active?.takeIf { it.nowPlaying.track == MediaTrack.Audio }?.let {
-                        MultiplexMiniPlayer(it, { viewModel.setPaused(!it.paused, it.positionMs) }, viewModel.engine::skipNext, { playerOpen = true })
-                    }
+                    MiniPlayerSlot(viewModel, onOpen = { playerOpen = true })
                     // Material 3 Expressive floating short navigation bar over Haze glass.
                     ShortNavigationBar(
                         modifier = Modifier.fillMaxWidth().clip(Multiplex.sheetShape).multiplexGlass(haze),
@@ -175,8 +170,8 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             }
         }
 
-        if (playerOpen && active != null && active.nowPlaying.track == MediaTrack.Video) {
-            PlayerOverlay(viewModel, active, synced = together is TogetherState.InRoom, onClose = {
+        if (playerOpen) {
+            PlayerSlot(viewModel, synced = together is TogetherState.InRoom, onClose = {
                 playerOpen = false
                 viewModel.stopPlayback()
             })
@@ -191,6 +186,26 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             ) { Text(message) }
         }
     }
+    }
+}
+
+/**
+ * Playback status changes several times a second while playing, so it is collected only in these
+ * leaf slots; the shell around them does not recompose on every position sample.
+ */
+@Composable
+private fun MiniPlayerSlot(viewModel: AppViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val status by viewModel.engine.status.collectAsStateWithLifecycle()
+    (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Audio }?.let {
+        MultiplexMiniPlayer(it, { viewModel.setPaused(!it.paused, it.positionMs) }, viewModel.engine::skipNext, onOpen, modifier)
+    }
+}
+
+@Composable
+private fun PlayerSlot(viewModel: AppViewModel, synced: Boolean, onClose: () -> Unit) {
+    val status by viewModel.engine.status.collectAsStateWithLifecycle()
+    (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }?.let {
+        PlayerOverlay(viewModel, it, synced, onClose)
     }
 }
 

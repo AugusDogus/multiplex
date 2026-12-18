@@ -29,6 +29,7 @@ import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.syncplay.SyncPlayEvent
+import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.together.Room
@@ -36,6 +37,7 @@ import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,6 +89,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
     private var roomJob: Job? = null
+    private var nudgeReset: Job? = null
 
     init {
         exo.connect()
@@ -198,7 +201,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         home?.let { LibraryClient.imageUrl(it.server, path, widthPx, heightPx) }
 
     /** Opens an item: photos go to the lightbox, everything else is planned and played. */
-    fun open(item: MediaItem, siblings: List<MediaItem> = listOf(item), autoPlay: Boolean = true) {
+    fun open(item: MediaItem, siblings: List<MediaItem> = listOf(item), autoPlay: Boolean = true, startMs: Long = item.viewOffset ?: 0) {
         if (item.type == "photo") {
             val photos = siblings.filter { it.type == "photo" && it.isPlayable }
             _lightbox.value = Lightbox(photos, maxOf(0, photos.indexOfFirst { it.ratingKey == item.ratingKey }))
@@ -209,7 +212,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val entries = queue.mapNotNull { entry -> plan(h, entry) }
         val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
         if (start < 0) return
-        engine.load(entries, start, item.viewOffset ?: 0, autoPlay)
+        engine.load(entries, start, startMs, autoPlay)
     }
 
     fun openLightboxUrl(photo: MediaItem, widthPx: Float, heightPx: Float): String? {
@@ -235,7 +238,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun plan(h: Home, item: MediaItem): QueueEntry? {
-        val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, item.viewOffset ?: 0, Viewport(1f, 1f))
+        // HLS starts at offset 0 so the player timeline is absolute; the engine seeks to the resume point.
+        val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f))
         return when (planned) {
             is PlexResult.Err -> {
                 _notice.value = planned.error.message
@@ -322,7 +326,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         leaveRoom()
         val session = SyncPlaySession(
             SyncPlayOptions(
-                url = graph.plex.endpoints.syncplay,
+                url = graph.together.syncplayUrl(room),
                 token = h.session.token,
                 room = room.id,
                 username = h.session.user.username,
@@ -336,22 +340,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         roomJob = viewModelScope.launch {
             session.events.collect { event ->
                 when (event) {
-                    is SyncPlayEvent.Playback -> if (event.setBy != h.session.user.username) engine.apply(event.step)
+                    // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
+                    is SyncPlayEvent.Playback -> {
+                        engine.apply(event.step)
+                        resetNudge(event.step.action)
+                    }
                     is SyncPlayEvent.ProtocolError -> _notice.value = event.message
                     else -> Unit
                 }
             }
         }
-        item?.let { open(it, autoPlay = false) }
+        // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
+        item?.let { open(it, autoPlay = false, startMs = 0) }
         when (val connected = session.connect()) {
             is PlexResult.Err -> _notice.value = connected.error.message
-            is PlexResult.Ok -> Unit
+            is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
+        }
+    }
+
+    /** Moves the player to the latest authoritative room state once connected. */
+    private fun applyRoomSnapshot(session: SyncPlaySession) {
+        val machine = session.state.value.machine
+        if (machine.commandId == 0L) return
+        engine.seekTo(machine.projectedPositionMs(System.currentTimeMillis()))
+        if (machine.paused) engine.pause() else engine.play()
+    }
+
+    /** A soft nudge holds its rate for a bounded time, then playback returns to 1.0x. */
+    private fun resetNudge(action: SyncplayAction) {
+        nudgeReset?.cancel()
+        if (action !is SyncplayAction.SoftNudge) return
+        nudgeReset = viewModelScope.launch {
+            delay(action.holdMs)
+            engine.setRate(1.0)
         }
     }
 
     fun leaveRoom() {
         val current = _together.value as? TogetherState.InRoom ?: return
         roomJob?.cancel()
+        nudgeReset?.cancel()
         current.session.close()
         _together.value = TogetherState.Lobby(emptyList(), loading = false)
         home?.let { h -> viewModelScope.launch { graph.together.leave(h.session, current.room.id) } }

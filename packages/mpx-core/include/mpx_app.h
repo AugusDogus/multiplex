@@ -142,8 +142,14 @@ typedef struct MpxApp {
   MpxPerfFrame perf;
 } MpxApp;
 
-/* Initializes MpxApp with default Multiplex catalog & Watch Together state. */
+/* Initializes MpxApp with clean, empty production state (PIN Auth screen). */
 MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms);
+
+/*
+ * Populates MpxApp with offline demo catalog, room seats, and chat feed.
+ * Intended for host-sim visual oracle and offline UI tests, not production boot.
+ */
+MpxStatus mpx_app_seed_demo(MpxApp *app);
 
 /* Advances deterministic app state given input edges and current time. */
 MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input, uint64_t now_ms);

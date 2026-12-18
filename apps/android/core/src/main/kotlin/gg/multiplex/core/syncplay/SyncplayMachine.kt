@@ -8,9 +8,16 @@ data class DriftConfig(
     val hardSeekThresholdMs: Long = 400,
     val minRate: Double = 0.97,
     val maxRate: Double = 1.03,
-)
+    val pausedSeekThresholdMs: Long = 0,
+) {
+    /** Longest a soft nudge may hold a non-1.0x rate before the player returns to 1.0x. */
+    val maxNudgeMs: Long get() = (hardSeekThresholdMs / (maxRate - 1.0)).toLong()
+}
 
 enum class RejectReason { StaleCommand, SelfEcho }
+
+/** `Confirmed`: server-acknowledged state. `Claimed`: optimistic local command awaiting the server. */
+enum class Authority { Confirmed, Claimed }
 
 sealed interface SyncplayEvent {
     val nowMs: Long
@@ -21,6 +28,8 @@ sealed interface SyncplayEvent {
         val commandId: Long,
         val paused: Boolean,
         val positionMs: Long,
+        /** Measured player position. When null, drift is measured against the projected timeline. */
+        val localPositionMs: Long? = null,
     ) : SyncplayEvent
 
     data class LocalSeek(override val nowMs: Long, val positionMs: Long) : SyncplayEvent
@@ -36,7 +45,8 @@ sealed interface SyncplayAction {
         override val tag = "none"
     }
 
-    data class SoftNudge(val playbackRate: Double, val driftMs: Long) : SyncplayAction {
+    /** Hold [playbackRate] for at most [holdMs], then return to 1.0x. */
+    data class SoftNudge(val playbackRate: Double, val driftMs: Long, val holdMs: Long) : SyncplayAction {
         override val tag = "soft_nudge"
     }
 
@@ -57,8 +67,12 @@ data class SyncplayStep(
 )
 
 /**
- * Deterministic SyncPlay command arbiter and drift reconciler. Immutable: every event returns a
- * new machine. Semantics match `crates/mpx-core-rs/src/syncplay.rs` exactly.
+ * Deterministic SyncPlay command arbiter and drift reconciler (conformance v2.1.0). Immutable:
+ * every event returns a new machine.
+ *
+ * Lower ids are stale. An equal id while [Authority.Claimed] is either our own echo (confirm,
+ * no seek) or a peer winning the claim race (adopt theirs). An equal id while
+ * [Authority.Confirmed] is a heartbeat: re-anchor and correct measured drift.
  */
 data class SyncplayMachine(
     val localDeviceId: String,
@@ -67,10 +81,11 @@ data class SyncplayMachine(
     val positionMs: Long,
     val lastUpdateMs: Long,
     val playbackRate: Double = 1.0,
+    val authority: Authority = Authority.Confirmed,
     val lastSenderDeviceId: String? = null,
     val drift: DriftConfig = DriftConfig(),
 ) {
-    /** Local playback head at [nowMs] without mutating state. */
+    /** Shared timeline position at [nowMs] without mutating state. */
     fun projectedPositionMs(nowMs: Long): Long =
         if (paused) positionMs else positionMs + maxOf(0, nowMs - lastUpdateMs)
 
@@ -82,27 +97,39 @@ data class SyncplayMachine(
     }
 
     private fun remote(event: SyncplayEvent.RemoteState): SyncplayStep {
-        if (event.fromDeviceId == localDeviceId && event.commandId <= commandId) return rejected(RejectReason.SelfEcho)
-        if (event.commandId <= commandId) return rejected(RejectReason.StaleCommand)
-
-        val driftMs = event.positionMs - projectedPositionMs(event.nowMs)
-        val absDrift = abs(driftMs)
-        val action: SyncplayAction = when {
-            paused != event.paused -> SyncplayAction.HardSeek(event.positionMs, event.paused)
-            event.paused -> if (absDrift > 0) SyncplayAction.HardSeek(event.positionMs, true) else SyncplayAction.None
-            absDrift > drift.hardSeekThresholdMs -> SyncplayAction.HardSeek(event.positionMs, false)
-            absDrift > drift.softThresholdMs -> SyncplayAction.SoftNudge(nudgeRate(driftMs, absDrift), driftMs)
-            else -> SyncplayAction.None
+        if (event.commandId < commandId) return rejected(this, RejectReason.StaleCommand)
+        if (event.commandId == commandId && authority == Authority.Claimed && event.fromDeviceId == localDeviceId) {
+            return rejected(copy(authority = Authority.Confirmed), RejectReason.SelfEcho)
         }
+        val localMs = event.localPositionMs ?: projectedPositionMs(event.nowMs)
+        val action = correct(event.positionMs, localMs, event.paused)
         val next = copy(
             commandId = event.commandId,
             paused = event.paused,
             positionMs = event.positionMs,
             lastUpdateMs = event.nowMs,
             playbackRate = (action as? SyncplayAction.SoftNudge)?.playbackRate ?: 1.0,
+            authority = Authority.Confirmed,
             lastSenderDeviceId = event.fromDeviceId,
         )
         return SyncplayStep(next, accepted = true, rejectReason = null, action = action)
+    }
+
+    private fun correct(targetMs: Long, localMs: Long, nextPaused: Boolean): SyncplayAction {
+        val driftMs = targetMs - localMs
+        val absDrift = abs(driftMs)
+        return when {
+            paused != nextPaused ||
+                (nextPaused && absDrift > drift.pausedSeekThresholdMs) ||
+                absDrift > drift.hardSeekThresholdMs -> SyncplayAction.HardSeek(targetMs, nextPaused)
+            nextPaused || absDrift <= drift.softThresholdMs -> SyncplayAction.None
+            else -> {
+                val rate = (1.0 + (driftMs.toDouble() / drift.hardSeekThresholdMs) * (drift.maxRate - 1.0))
+                    .coerceIn(drift.minRate, drift.maxRate)
+                val hold = if (rate == 1.0) 0 else minOf(drift.maxNudgeMs, (absDrift / abs(rate - 1.0)).toLong())
+                SyncplayAction.SoftNudge(rate, driftMs, hold)
+            }
+        }
     }
 
     private fun local(nowMs: Long, paused: Boolean, positionMs: Long): SyncplayStep {
@@ -112,16 +139,12 @@ data class SyncplayMachine(
             positionMs = positionMs,
             lastUpdateMs = nowMs,
             playbackRate = 1.0,
+            authority = Authority.Claimed,
             lastSenderDeviceId = localDeviceId,
         )
         return SyncplayStep(next, true, null, SyncplayAction.Broadcast(next.commandId, paused, positionMs))
     }
 
-    private fun rejected(reason: RejectReason) = SyncplayStep(this, accepted = false, rejectReason = reason, action = SyncplayAction.None)
-
-    private fun nudgeRate(driftMs: Long, absDrift: Long): Double {
-        val ratio = (absDrift.toDouble() / maxOf(1, drift.hardSeekThresholdMs)).coerceIn(0.0, 1.0)
-        val candidate = if (driftMs >= 0) 1.0 + (drift.maxRate - 1.0) * ratio else 1.0 - (1.0 - drift.minRate) * ratio
-        return candidate.coerceIn(drift.minRate, drift.maxRate)
-    }
+    private fun rejected(machine: SyncplayMachine, reason: RejectReason) =
+        SyncplayStep(machine, accepted = false, rejectReason = reason, action = SyncplayAction.None)
 }

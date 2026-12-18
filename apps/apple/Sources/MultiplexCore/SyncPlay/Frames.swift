@@ -47,9 +47,21 @@ public enum SyncPlayFrames {
         public let setBy: String?
     }
 
+    /// SyncPlay "ignoring on the fly" counters. `server > 0` means the server applied a peer
+    /// change we must acknowledge; `client > 0` acknowledges our own command.
+    public struct OnTheFly: Codable, Sendable, Equatable {
+        public let client: UInt64?
+        public let server: UInt64?
+    }
+
     public struct State: Codable, Sendable, Equatable {
-        public let commandId: UInt64
+        /// Multiplex/emulator extension; live `syncplay.plex.tv` sends counter-only frames.
+        public let commandId: UInt64?
         public let playstate: Playstate
+        public let ignoringOnTheFly: OnTheFly?
+
+        public var serverAck: UInt64 { ignoringOnTheFly?.server ?? 0 }
+        public var clientAck: UInt64 { ignoringOnTheFly?.client ?? 0 }
 
         public var positionMs: UInt64 {
             guard playstate.position.isFinite, playstate.position > 0 else { return 0 }
@@ -177,6 +189,21 @@ public enum SyncPlayFrames {
             "ignoringOnTheFly": .object(["client": .integer(Int64(clamping: commandID))]),
             "ping": .object(["clientLatencyCalculation": .number(Double(nowMs) / 1000)]),
         ])]))
+    }
+
+    /// Acknowledges a server-originated change so the server stops ignoring our on-the-fly state.
+    public static func serverAck(_ server: UInt64, paused: Bool, positionMs: UInt64) throws(PlexError) -> String {
+        try encode(.object(["State": .object([
+            "playstate": .object([
+                "paused": .bool(paused),
+                "position": .number(Double(positionMs) / 1000),
+            ]),
+            "ignoringOnTheFly": .object(["server": .integer(Int64(clamping: server))]),
+        ])]))
+    }
+
+    public static func pong(_ value: JSONValue) throws(PlexError) -> String {
+        try encode(.object(["Pong": value]))
     }
 
     public static func ready(_ isReady: Bool) throws(PlexError) -> String {

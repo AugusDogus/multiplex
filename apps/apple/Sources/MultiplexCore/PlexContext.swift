@@ -38,13 +38,31 @@ public struct Endpoints: Sendable, Equatable {
         return Endpoints(kind: .emulator(origin: origin), plexTV: origin, together: origin, syncPlay: syncPlay, link: link)
     }
 
-    public var allowsPlainHTTPServers: Bool {
+    public var isEmulator: Bool {
         if case .emulator = kind { return true }
         return false
     }
 
+    public var allowsPlainHTTPServers: Bool { isEmulator }
+
     public var connectionPolicy: ConnectionPolicy {
         allowsPlainHTTPServers ? .allowExplicitLANHTTP : .httpsOnly
+    }
+
+    /// Which environment a saved credential belongs to: `live`, or `emulator:<origin>` for one
+    /// canonical emulator origin. Tokens are stored per scope so switching environments never
+    /// sends a live Plex token to the emulator (or the reverse).
+    public var credentialScope: String {
+        switch kind {
+        case .live:
+            return "live"
+        case let .emulator(origin):
+            guard let components = URLComponents(url: origin, resolvingAgainstBaseURL: true),
+                  let scheme = components.scheme?.lowercased(), let host = components.host?.lowercased()
+            else { return "emulator:\(origin.absoluteString)" }
+            let port = components.port ?? (scheme == "https" ? 443 : 80)
+            return "emulator:\(scheme)://\(host):\(port)"
+        }
     }
 }
 
@@ -169,6 +187,39 @@ public enum PlexURL {
             throw .invalidURL(operation: operation, value: "\(base.absoluteString)\(path)")
         }
         return url
+    }
+
+    /// Builds an authenticated URL for an untrusted, server-relative Plex key (metadata, part or
+    /// room source keys). Absolute URLs, `//host` references and backslashes are refused; a
+    /// query-bearing key is split into its path and query items rather than stuffed into the
+    /// path; and the result must stay on `base`'s origin.
+    public static func server(
+        _ base: URL,
+        key: String,
+        items: [(String, String)] = [],
+        operation: String
+    ) throws(PlexError) -> URL {
+        guard key.hasPrefix("/"), !key.hasPrefix("//"), !key.contains("\\"),
+              let parsed = URLComponents(string: key), parsed.scheme == nil, parsed.host == nil,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
+        else { throw .unsafeServerPath(operation: operation, key: key) }
+        components.percentEncodedPath = parsed.percentEncodedPath
+        let encoded = items.map { name, value in "\(encode(name))=\(encode(value))" }
+        let query = ([parsed.percentEncodedQuery].compactMap { $0 }.filter { !$0.isEmpty }) + encoded
+        components.percentEncodedQuery = query.isEmpty ? nil : query.joined(separator: "&")
+        components.fragment = nil
+        guard let url = components.url else { throw .invalidURL(operation: operation, value: "\(base.absoluteString)\(key)") }
+        guard sameOrigin(url, base) else { throw .unsafeServerPath(operation: operation, key: key) }
+        return url
+    }
+
+    static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
+        func origin(_ url: URL) -> (String?, String?, Int?) {
+            let c = URLComponents(url: url, resolvingAgainstBaseURL: true)
+            let scheme = c?.scheme?.lowercased()
+            return (scheme, c?.host?.lowercased(), c?.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : nil))
+        }
+        return origin(a) == origin(b)
     }
 
     static func encode(_ value: String) -> String {

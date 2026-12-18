@@ -92,7 +92,7 @@ public enum PlaybackPlanner {
         case .image:
             return .image(url: try LibraryClient.imageURL(server, path: part.key, width: viewport.width, height: viewport.height))
         case .live:
-            let url = try PlexURL.make(server.uri, path: part.key, items: sessionParams(identity: identity, server: server), operation: op)
+            let url = try PlexURL.server(server.uri, key: part.key, items: sessionParams(identity: identity, server: server), operation: op)
             return .hls(url: url, media: .video, live: true, startSeconds: 0)
         case .video, .audio:
             let kind: PlaybackMedia = playable == .audio ? .audio : .video
@@ -100,11 +100,11 @@ public enum PlaybackPlanner {
             if container == "m3u8" {
                 var items: [(String, String)] = [("offset", seconds(offset)), ("waitForSegments", "1")]
                 items += sessionParams(identity: identity, server: server)
-                let url = try PlexURL.make(server.uri, path: part.key, items: items, operation: op)
+                let url = try PlexURL.server(server.uri, key: part.key, items: items, operation: op)
                 return .hls(url: url, media: kind, live: false, startSeconds: offset)
             }
             if canDirectPlay(media: media, container: container, kind: kind, decoder: decoder) {
-                let url = try PlexURL.make(server.uri, path: part.key, query: ["X-Plex-Token": server.accessToken], operation: op)
+                let url = try PlexURL.server(server.uri, key: part.key, items: [("X-Plex-Token", server.accessToken)], operation: op)
                 return .direct(url: url, media: kind, container: container)
             }
             let url = try transcodeURL(identity: identity, server: server, item: item, media: kind, offsetSeconds: offset)

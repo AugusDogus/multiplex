@@ -78,6 +78,11 @@ fn exercise(origin: &str) -> TestResult {
         a.state.syncplay.snapshot().position_ms,
         b.state.syncplay.snapshot().position_ms
     );
+    assert_eq!(
+        a.state.syncplay.authority(),
+        mpx_core_rs::Authority::Confirmed
+    );
+    assert_eq!(a.state.syncplay.snapshot().command_id, 1);
     assert_eq!(b.state.syncplay.snapshot().position_ms, 43_250);
     assert_eq!(
         b.state.social.messages().back().map(|m| m.body.as_str()),

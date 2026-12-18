@@ -5,6 +5,82 @@ import MultiplexCore
 import Observation
 import QuartzCore
 
+/// The raw libmpv handle. Only ever dereferenced on `MPVCore.queue`, which is what makes the
+/// unchecked conformance sound.
+struct MPVHandle: @unchecked Sendable {
+    let raw: OpaquePointer
+}
+
+/// Owns the libmpv handle and serialises every blocking libmpv call (`mpv_command`,
+/// `mpv_get_property`, ...) on a dedicated serial queue so none of them run on the main actor.
+final class MPVCore: Sendable {
+    struct Snapshot: Sendable {
+        var positionMs: UInt64?
+        var durationMs: UInt64?
+        var rate: Double?
+        var isHDR = false
+        var paused = false
+        var ended = false
+    }
+
+    private let handle: MPVHandle
+    private let queue = DispatchQueue(label: "gg.multiplex.mpv", qos: .userInitiated)
+
+    init(handle: OpaquePointer) {
+        self.handle = MPVHandle(raw: handle)
+    }
+
+    deinit {
+        // Queued after any pending commands, so the handle is destroyed only once they finish.
+        let handle = handle
+        queue.async { mpv_terminate_destroy(handle.raw) }
+    }
+
+    func setProperty(_ name: String, _ value: String) {
+        queue.async { [handle] in _ = mpv_set_property_string(handle.raw, name, value) }
+    }
+
+    func command(_ args: [String]) {
+        queue.async { [handle] in
+            var cArgs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+            cArgs.append(nil)
+            defer { for pointer in cArgs { free(UnsafeMutablePointer(mutating: pointer)) } }
+            _ = mpv_command(handle.raw, &cArgs)
+        }
+    }
+
+    func snapshot() async -> Snapshot {
+        await withCheckedContinuation { continuation in
+            queue.async { [handle] in
+                let handle = handle.raw
+                var snapshot = Snapshot()
+                var position = 0.0
+                var duration = 0.0
+                var speed = 1.0
+                var paused: Int32 = 0
+                var eof: Int32 = 0
+                if mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0, position.isFinite, position >= 0 {
+                    snapshot.positionMs = UInt64(position * 1000)
+                }
+                if mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &duration) >= 0, duration.isFinite, duration > 0 {
+                    snapshot.durationMs = UInt64(duration * 1000)
+                }
+                if mpv_get_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0 { snapshot.rate = speed }
+                if let gamma = mpv_get_property_string(handle, "video-params/gamma") {
+                    let value = String(cString: gamma)
+                    mpv_free(gamma)
+                    snapshot.isHDR = value == "pq" || value == "hlg"
+                }
+                _ = mpv_get_property(handle, "eof-reached", MPV_FORMAT_FLAG, &eof)
+                _ = mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
+                snapshot.paused = paused != 0
+                snapshot.ended = eof != 0
+                continuation.resume(returning: snapshot)
+            }
+        }
+    }
+}
+
 /// Opt-in libmpv backend (MPVKit): Metal rendering through MoltenVK, VideoToolbox hardware
 /// decode, FFmpeg demuxing and libass subtitles. Plays MKV/HEVC/TrueHD/ASS directly where
 /// AVFoundation would need a server transcode. Build with `MULTIPLEX_MPV=1`.
@@ -15,14 +91,15 @@ public final class MPVPlaybackEngine: PlaybackController {
     public private(set) var state = PlaybackState()
     @ObservationIgnored public var onEnded: (@MainActor () -> Void)?
     /// Render target; host it with `MPVSurface`.
-    @ObservationIgnored public let layer = CAMetalLayer()
-    @ObservationIgnored private var handle: OpaquePointer?
+    @ObservationIgnored public let layer: CAMetalLayer
+    @ObservationIgnored private let core: MPVCore
     @ObservationIgnored private var poll: Task<Void, Never>?
     @ObservationIgnored private var endReported = false
 
     /// Returns `nil` when libmpv cannot be created or initialised on this device.
     public init?() {
         guard let created = mpv_create() else { return nil }
+        let layer = CAMetalLayer()
         let options: [(String, String)] = [
             ("vo", "gpu-next"),
             ("gpu-api", "vulkan"),
@@ -39,100 +116,78 @@ public final class MPVPlaybackEngine: PlaybackController {
             mpv_terminate_destroy(created)
             return nil
         }
-        handle = created
+        self.layer = layer
+        core = MPVCore(handle: created)
     }
 
     isolated deinit {
         poll?.cancel()
-        if let handle { mpv_terminate_destroy(handle) }
     }
 
     public func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool) {
-        guard handle != nil, let source = intent.playableSource(resumeAtMs: resumeAtMs) else {
+        guard let source = intent.playableSource(resumeAtMs: resumeAtMs) else {
             state.status = .failed("This item cannot be opened by the mpv player. Try the native player instead.")
             return
         }
         state = PlaybackState()
         state.status = .loading
         endReported = false
-        setProperty("start", source.startMs > 0 ? String(Double(source.startMs) / 1000) : "none")
-        setProperty("pause", autoplay ? "no" : "yes")
-        command(["loadfile", source.url.absoluteString, "replace"])
+        core.setProperty("start", source.startMs > 0 ? String(Double(source.startMs) / 1000) : "none")
+        core.setProperty("pause", autoplay ? "no" : "yes")
+        core.command(["loadfile", source.url.absoluteString, "replace"])
         startPolling()
     }
 
-    public func play() { setProperty("pause", "no") }
-    public func pause() { setProperty("pause", "yes") }
+    public func play() { core.setProperty("pause", "no") }
+    public func pause() { core.setProperty("pause", "yes") }
 
     public func seek(toMs positionMs: UInt64) {
-        command(["seek", String(Double(positionMs) / 1000), "absolute+exact"])
+        core.command(["seek", String(Double(positionMs) / 1000), "absolute+exact"])
         state.positionMs = positionMs
     }
 
     public func setRate(_ rate: Double) {
-        setProperty("speed", String(rate))
+        core.setProperty("speed", String(rate))
         state.rate = rate
     }
 
     public func stop() {
         poll?.cancel()
         poll = nil
-        command(["stop"])
+        core.command(["stop"])
         state = PlaybackState()
     }
 
     private func startPolling() {
         poll?.cancel()
+        let core = core
         poll = Task { [weak self] in
             while !Task.isCancelled {
-                self?.refresh()
+                let snapshot = await core.snapshot()
+                guard !Task.isCancelled else { return }
+                self?.apply(snapshot)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
     }
 
-    private func refresh() {
-        guard let handle else { return }
-        var position = 0.0
-        var duration = 0.0
-        var speed = 1.0
-        var paused: Int32 = 0
-        var eof: Int32 = 0
-        if mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0, position.isFinite, position >= 0 {
-            state.positionMs = UInt64(position * 1000)
+    private func apply(_ snapshot: MPVCore.Snapshot) {
+        if let position = snapshot.positionMs {
+            state.positionMs = position
+            state.isReadyToPlay = true
         }
-        let hasDuration = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &duration) >= 0
-        state.durationMs = hasDuration && duration.isFinite && duration > 0 ? UInt64(duration * 1000) : nil
-        if mpv_get_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0 { state.rate = speed }
-        if let gamma = mpv_get_property_string(handle, "video-params/gamma") {
-            let value = String(cString: gamma)
-            mpv_free(gamma)
-            state.isHDR = value == "pq" || value == "hlg"
-        }
-        _ = mpv_get_property(handle, "eof-reached", MPV_FORMAT_FLAG, &eof)
-        _ = mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
-        if eof != 0 {
+        state.durationMs = snapshot.durationMs
+        if let rate = snapshot.rate { state.rate = rate }
+        state.isHDR = snapshot.isHDR
+        if snapshot.ended {
             state.status = .ended
             if !endReported {
                 endReported = true
                 onEnded?()
             }
-        } else {
-            state.status = paused != 0 ? .paused : .playing
+        } else if state.isReadyToPlay {
+            state.status = snapshot.paused ? .paused : .playing
         }
-    }
-
-    private func setProperty(_ name: String, _ value: String) {
-        guard let handle else { return }
-        mpv_set_property_string(handle, name, value)
-    }
-
-    private func command(_ args: [String]) {
-        guard let handle else { return }
-        var cArgs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
-        cArgs.append(nil)
-        defer { for pointer in cArgs { free(UnsafeMutablePointer(mutating: pointer)) } }
-        mpv_command(handle, &cArgs)
     }
 }
 

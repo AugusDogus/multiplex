@@ -49,6 +49,9 @@ sealed interface PlexError {
         override val message: String,
     ) : PlexError
     data class ItemNotFound(val key: String, override val message: String) : PlexError
+
+    /** A Plex key was not a server-relative path, so no authenticated request was made for it. */
+    data class UnsafeServerPath(val key: String, override val message: String) : PlexError
     data class PlaybackUnsupported(val ratingKey: String, override val message: String) : PlexError
     data class SyncPlay(val reason: SyncPlayFailure, override val message: String) : PlexError
 }

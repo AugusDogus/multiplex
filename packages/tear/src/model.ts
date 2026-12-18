@@ -3,9 +3,20 @@ import { Schema as S } from "effect";
 const n = S.Int.check(S.isGreaterThanOrEqualTo(0));
 const id = S.NonEmptyString;
 const common = { paused: S.Boolean, commandId: n, positionMs: n };
-const initial = S.Struct({ ...common, localDeviceId: id, lastUpdateMs: n });
+const initial = S.Struct({
+  ...common,
+  localDeviceId: id,
+  authority: S.Literals(["claimed", "confirmed"]),
+  lastUpdateMs: n,
+});
 const Event = S.Union([
-  S.Struct({ ...common, kind: S.Literal("remote_state"), fromDeviceId: id, nowMs: n }),
+  S.Struct({
+    ...common,
+    kind: S.Literal("remote_state"),
+    fromDeviceId: id,
+    nowMs: n,
+    localPositionMs: S.optionalKey(n),
+  }),
   S.Struct({ kind: S.Literal("local_seek"), positionMs: n, nowMs: n }),
 ]);
 const candidate = S.Struct({
@@ -21,13 +32,15 @@ const message = S.Union([
 ]);
 const vector = { id, description: S.String };
 export const Suite = S.Struct({
-  version: id,
+  version: S.Literal("2.1.0"),
   protocolVersion: S.Literal("1.6.4"),
   drift: S.Struct({
     softThresholdMs: n,
     hardSeekThresholdMs: n,
     minRate: S.Finite,
     maxRate: S.Finite,
+    formula: S.Literal("proportional_to_hard_seek_span"),
+    pausedSeekThresholdMs: S.Literal(0),
   }),
   rotation: S.Struct({
     advanceLeadSeconds: n,
@@ -45,6 +58,7 @@ export const Suite = S.Struct({
       expect: S.Struct({
         ...common,
         accepted: S.Boolean,
+        playbackRate: S.Finite,
         action: S.Literals(["none", "hard_seek", "soft_nudge", "broadcast"]),
       }),
     }),
@@ -63,34 +77,65 @@ export const Suite = S.Struct({
   ),
 });
 export type Suite = typeof Suite.Type;
-type Playback = typeof initial.Type & { rate?: number };
+export type Playback = typeof initial.Type & { readonly rate?: number };
 export function apply(state: Playback, input: typeof Event.Type, drift: Suite["drift"]) {
   const { positionMs, nowMs } = input;
   if (input.kind === "local_seek") {
     return {
-      state: { ...state, positionMs, lastUpdateMs: nowMs, commandId: state.commandId + 1, rate: 1 },
+      state: {
+        ...state,
+        authority: "claimed",
+        positionMs,
+        lastUpdateMs: nowMs,
+        commandId: state.commandId + 1,
+        rate: 1,
+      },
       accepted: true,
       action: "broadcast",
     } as const;
   }
   const { commandId, paused, fromDeviceId } = input;
-  if (commandId <= state.commandId) {
+  if (commandId < state.commandId) {
+    return { state, accepted: false, action: "none", reason: "stale" } as const;
+  }
+  if (
+    commandId === state.commandId &&
+    state.authority === "claimed" &&
+    fromDeviceId === state.localDeviceId
+  ) {
     return {
-      state,
+      state: { ...state, authority: "confirmed" },
       accepted: false,
       action: "none",
-      reason: fromDeviceId === state.localDeviceId ? "self_echo" : "stale",
+      reason: "self_echo",
     } as const;
   }
   const elapsed = state.paused ? 0 : Math.max(0, nowMs - state.lastUpdateMs);
-  const delta = positionMs - state.positionMs - Math.round(elapsed * (state.rate ?? 1));
+  const local = input.localPositionMs ?? state.positionMs + Math.round(elapsed * (state.rate ?? 1));
+  const delta = positionMs - local;
   const gap = Math.abs(delta);
-  const hard = paused !== state.paused || (paused && gap > 0) || gap > drift.hardSeekThresholdMs;
+  const hard =
+    paused !== state.paused ||
+    (paused && gap > drift.pausedSeekThresholdMs) ||
+    gap > drift.hardSeekThresholdMs;
   const action = hard ? "hard_seek" : gap > drift.softThresholdMs ? "soft_nudge" : "none";
-  const limit = delta > 0 ? drift.maxRate : drift.minRate;
-  const rate = action === "soft_nudge" ? 1 + ((limit - 1) * gap) / drift.hardSeekThresholdMs : 1;
+  const rate =
+    action === "soft_nudge"
+      ? Math.max(
+          drift.minRate,
+          Math.min(drift.maxRate, 1 + (delta / drift.hardSeekThresholdMs) * 0.03),
+        )
+      : 1;
   return {
-    state: { ...state, commandId, paused, positionMs, lastUpdateMs: nowMs, rate },
+    state: {
+      ...state,
+      authority: "confirmed",
+      commandId,
+      paused,
+      positionMs,
+      lastUpdateMs: nowMs,
+      rate,
+    },
     accepted: true,
     action,
   } as const;

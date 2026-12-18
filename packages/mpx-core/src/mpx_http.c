@@ -236,14 +236,41 @@ static MpxStatus parse_header_line(MpxHttpParser *p) {
   return MPX_OK;
 }
 
-static MpxStatus consume_line_byte(MpxHttpParser *p, uint8_t b, bool *got_eol) {
+static bool is_tracked_header_name(const char *name, size_t name_len) {
+  return ascii_ieq_cstr(name, name_len, "Content-Length") ||
+         ascii_ieq_cstr(name, name_len, "Transfer-Encoding") ||
+         ascii_ieq_cstr(name, name_len, "Content-Type") ||
+         ascii_ieq_cstr(name, name_len, "Location") ||
+         ascii_ieq_cstr(name, name_len, "ETag") ||
+         ascii_ieq_cstr(name, name_len, "Connection");
+}
+
+static MpxStatus consume_line_byte(MpxHttpParser *p, uint8_t b,
+                                   bool skip_ignored_header,
+                                   bool skip_any_overflow, bool *got_eol) {
   *got_eol = false;
   if (b == '\n') {
     *got_eol = true;
     return MPX_OK;
   }
+  if (p->line_overflow) {
+    return MPX_OK;
+  }
   if (p->line_len + 1u >= MPX_HTTP_LINE_MAX) {
+    if (skip_any_overflow) {
+      p->line_overflow = true;
+      return MPX_OK;
+    }
+    if (skip_ignored_header) {
+      const char *colon = (const char *)memchr(p->line_buf, ':', p->line_len);
+      if (colon != NULL && colon > p->line_buf &&
+          !is_tracked_header_name(p->line_buf, (size_t)(colon - p->line_buf))) {
+        p->line_overflow = true;
+        return MPX_OK;
+      }
+    }
     p->state = MPX_HTTP_STATE_ERROR;
+    p->last_error = MPX_ERR_CAPACITY;
     return MPX_ERR_CAPACITY;
   }
   p->line_buf[p->line_len++] = (char)b;
@@ -259,20 +286,24 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
   }
   size_t consumed = 0u;
   size_t written = 0u;
+  MpxStatus err_status = MPX_ERR_PARSE;
 
   while (consumed < in_len && parser->state != MPX_HTTP_STATE_COMPLETE &&
          parser->state != MPX_HTTP_STATE_ERROR) {
     switch (parser->state) {
     case MPX_HTTP_STATE_STATUS_LINE: {
       bool eol = false;
-      MpxStatus st = consume_line_byte(parser, in_data[consumed++], &eol);
+      MpxStatus st =
+          consume_line_byte(parser, in_data[consumed++], false, false, &eol);
       if (st != MPX_OK) {
+        err_status = st;
         goto done_err;
       }
       if (eol) {
         st = parse_status_line(parser);
         if (st != MPX_OK) {
           parser->state = MPX_HTTP_STATE_ERROR;
+          err_status = st;
           goto done_err;
         }
       }
@@ -281,15 +312,23 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
 
     case MPX_HTTP_STATE_HEADERS: {
       bool eol = false;
-      MpxStatus st = consume_line_byte(parser, in_data[consumed++], &eol);
+      MpxStatus st =
+          consume_line_byte(parser, in_data[consumed++], true, false, &eol);
       if (st != MPX_OK) {
+        err_status = st;
         goto done_err;
       }
       if (eol) {
-        st = parse_header_line(parser);
-        if (st != MPX_OK) {
-          parser->state = MPX_HTTP_STATE_ERROR;
-          goto done_err;
+        if (parser->line_overflow) {
+          parser->line_len = 0u;
+          parser->line_overflow = false;
+        } else {
+          st = parse_header_line(parser);
+          if (st != MPX_OK) {
+            parser->state = MPX_HTTP_STATE_ERROR;
+            err_status = st;
+            goto done_err;
+          }
         }
       }
       break;
@@ -329,8 +368,10 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
 
     case MPX_HTTP_STATE_BODY_CHUNK_SIZE: {
       bool eol = false;
-      MpxStatus st = consume_line_byte(parser, in_data[consumed++], &eol);
+      MpxStatus st =
+          consume_line_byte(parser, in_data[consumed++], false, false, &eol);
       if (st != MPX_OK) {
+        err_status = st;
         goto done_err;
       }
       if (eol) {
@@ -341,7 +382,7 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
         uint64_t chunk_sz = 0u;
         if (!parse_u64_hex(parser->line_buf, len, &chunk_sz)) {
           parser->state = MPX_HTTP_STATE_ERROR;
-          st = MPX_ERR_PARSE;
+          err_status = MPX_ERR_PARSE;
           goto done_err;
         }
         parser->line_len = 0u;
@@ -394,24 +435,14 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
           parser->state = MPX_HTTP_STATE_BODY_CHUNK_SIZE;
         } else {
           parser->state = MPX_HTTP_STATE_ERROR;
-          if (out_consumed != NULL) {
-            *out_consumed = consumed;
-          }
-          if (out_body_written != NULL) {
-            *out_body_written = written;
-          }
-          return MPX_ERR_PARSE;
+          err_status = MPX_ERR_PARSE;
+          goto done_err;
         }
       } else {
         if (b != '\n') {
           parser->state = MPX_HTTP_STATE_ERROR;
-          if (out_consumed != NULL) {
-            *out_consumed = consumed;
-          }
-          if (out_body_written != NULL) {
-            *out_body_written = written;
-          }
-          return MPX_ERR_PARSE;
+          err_status = MPX_ERR_PARSE;
+          goto done_err;
         }
         parser->state = MPX_HTTP_STATE_BODY_CHUNK_SIZE;
       }
@@ -420,18 +451,25 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
 
     case MPX_HTTP_STATE_BODY_TRAILERS: {
       bool eol = false;
-      MpxStatus st = consume_line_byte(parser, in_data[consumed++], &eol);
+      MpxStatus st =
+          consume_line_byte(parser, in_data[consumed++], false, true, &eol);
       if (st != MPX_OK) {
+        err_status = st;
         goto done_err;
       }
       if (eol) {
-        size_t len = parser->line_len;
-        if (len > 0u && parser->line_buf[len - 1u] == '\r') {
-          len--;
-        }
-        parser->line_len = 0u;
-        if (len == 0u) {
-          parser->state = MPX_HTTP_STATE_COMPLETE;
+        if (parser->line_overflow) {
+          parser->line_len = 0u;
+          parser->line_overflow = false;
+        } else {
+          size_t len = parser->line_len;
+          if (len > 0u && parser->line_buf[len - 1u] == '\r') {
+            len--;
+          }
+          parser->line_len = 0u;
+          if (len == 0u) {
+            parser->state = MPX_HTTP_STATE_COMPLETE;
+          }
         }
       }
       break;
@@ -474,16 +512,20 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
   if (out_body_written != NULL) {
     *out_body_written = written;
   }
-  return parser->state == MPX_HTTP_STATE_ERROR ? MPX_ERR_PARSE : MPX_OK;
+  if (parser->state == MPX_HTTP_STATE_ERROR) {
+    return parser->last_error != MPX_OK ? parser->last_error : MPX_ERR_PARSE;
+  }
+  return MPX_OK;
 
 done_err:
+  parser->last_error = err_status;
   if (out_consumed != NULL) {
     *out_consumed = consumed;
   }
   if (out_body_written != NULL) {
     *out_body_written = written;
   }
-  return MPX_ERR_PARSE;
+  return err_status;
 }
 
 MpxStatus mpx_http_parser_finish_eof(MpxHttpParser *parser) {
@@ -528,6 +570,26 @@ static void jr_skip_ws(JsonReader *r) {
   }
 }
 
+static bool parse_hex4(const char *p, uint16_t *out) {
+  uint16_t v = 0u;
+  for (size_t i = 0u; i < 4u; ++i) {
+    unsigned char ch = (unsigned char)p[i];
+    uint16_t nib = 0u;
+    if (ch >= '0' && ch <= '9') {
+      nib = (uint16_t)(ch - '0');
+    } else if (ch >= 'a' && ch <= 'f') {
+      nib = (uint16_t)(10u + (ch - 'a'));
+    } else if (ch >= 'A' && ch <= 'F') {
+      nib = (uint16_t)(10u + (ch - 'A'));
+    } else {
+      return false;
+    }
+    v = (uint16_t)((v << 4) | nib);
+  }
+  *out = v;
+  return true;
+}
+
 static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
   jr_skip_ws(r);
   if (r->p >= r->end || *r->p != '"') {
@@ -548,6 +610,12 @@ static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
       case '/':
         ch = esc;
         break;
+      case 'b':
+        ch = '\b';
+        break;
+      case 'f':
+        ch = '\f';
+        break;
       case 'n':
         ch = '\n';
         break;
@@ -557,14 +625,19 @@ static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
       case 't':
         ch = '\t';
         break;
-      case 'u':
-        /* Skip 4 hex digits; store '?' for non-ASCII escapes */
+      case 'u': {
+        /* Decode \u00XX ASCII escapes (e.g. \u0026 -> '&'); '?' for non-ASCII */
         if ((size_t)(r->end - r->p) < 4u) {
           return false;
         }
+        uint16_t cp = 0u;
+        if (!parse_hex4(r->p, &cp)) {
+          return false;
+        }
         r->p += 4;
-        ch = '?';
+        ch = (cp >= 0x0001u && cp <= 0x007Fu) ? (char)cp : '?';
         break;
+      }
       default:
         ch = esc;
         break;
@@ -880,6 +953,19 @@ static bool is_xml_name_char(char c) {
   return isalnum(u) || c == '_' || c == '-' || c == ':' || c == '.';
 }
 
+static const char *find_substr(const char *hay, const char *end,
+                               const char *needle, size_t nlen) {
+  if (nlen == 0u || hay == NULL || end == NULL || (size_t)(end - hay) < nlen) {
+    return NULL;
+  }
+  for (const char *p = hay; p + nlen <= end; ++p) {
+    if (p[0] == needle[0] && memcmp(p, needle, nlen) == 0) {
+      return p;
+    }
+  }
+  return NULL;
+}
+
 MpxStatus mpx_xml_next_tag(MpxStrSlice *cursor, const char *tag_name,
                            MpxStrSlice *out_attrs) {
   if (cursor == NULL || cursor->ptr == NULL || out_attrs == NULL) {
@@ -900,8 +986,40 @@ MpxStatus mpx_xml_next_tag(MpxStrSlice *cursor, const char *tag_name,
     if (p >= end) {
       break;
     }
-    /* Skip XML declarations, comments, and closing tags */
-    if (*p == '?' || *p == '!' || *p == '/') {
+    /* Skip XML declarations (?>), comments (-->), CDATA (]]>), and closing tags */
+    if (*p == '?') {
+      const char *close_pi = find_substr(p + 1, end, "?>", 2u);
+      if (close_pi == NULL) {
+        return MPX_ERR_PARSE;
+      }
+      p = close_pi + 2;
+      continue;
+    }
+    if (*p == '!') {
+      if ((size_t)(end - p) >= 3u && memcmp(p, "!--", 3) == 0) {
+        const char *close_cmt = find_substr(p + 3, end, "-->", 3u);
+        if (close_cmt == NULL) {
+          return MPX_ERR_PARSE;
+        }
+        p = close_cmt + 3;
+        continue;
+      }
+      if ((size_t)(end - p) >= 8u && memcmp(p, "![CDATA[", 8) == 0) {
+        const char *close_cd = find_substr(p + 8, end, "]]>", 3u);
+        if (close_cd == NULL) {
+          return MPX_ERR_PARSE;
+        }
+        p = close_cd + 3;
+        continue;
+      }
+      const char *gt = (const char *)memchr(p, '>', (size_t)(end - p));
+      if (gt == NULL) {
+        return MPX_ERR_PARSE;
+      }
+      p = gt + 1;
+      continue;
+    }
+    if (*p == '/') {
       const char *gt = (const char *)memchr(p, '>', (size_t)(end - p));
       if (gt == NULL) {
         return MPX_ERR_PARSE;

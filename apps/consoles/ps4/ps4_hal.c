@@ -35,7 +35,10 @@ static MpxStatus ps4_begin_frame(void *vctx, MpxRect *out_vp) {
   out_vp->h = (int16_t)ctx->fb_height;
 #if defined(__ORBIS__)
   glViewport(0, 0, ctx->fb_width, ctx->fb_height);
-  glClearColor(0.043f, 0.043f, 0.055f, 1.0f);
+  glClearColor((float)((MPX_COLOR_CANVAS_RGBA8 >> 24) & 0xFFu) / 255.0f,
+               (float)((MPX_COLOR_CANVAS_RGBA8 >> 16) & 0xFFu) / 255.0f,
+               (float)((MPX_COLOR_CANVAS_RGBA8 >> 8) & 0xFFu) / 255.0f,
+               (float)(MPX_COLOR_CANVAS_RGBA8 & 0xFFu) / 255.0f);
   glClear(GL_COLOR_BUFFER_BIT);
 #endif
   return MPX_OK;
@@ -104,9 +107,9 @@ static MpxStatus ps4_destroy_tex(void *vctx, uint32_t id) {
   return MPX_OK;
 }
 
-static MpxStatus ps4_ok(void *vctx) {
+static MpxStatus ps4_unsupported(void *vctx) {
   (void)vctx;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_media_open(void *vctx, MpxMediaKind k, const char *u,
@@ -114,19 +117,22 @@ static MpxStatus ps4_media_open(void *vctx, MpxMediaKind k, const char *u,
   (void)vctx;
   (void)k;
   (void)ms;
-  return u != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  if (u == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_media_seek(void *vctx, uint64_t ms) {
   (void)vctx;
   (void)ms;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_media_rate(void *vctx, int32_t r) {
   (void)vctx;
   (void)r;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_media_pos(void *vctx, uint64_t *ms) {
@@ -135,27 +141,27 @@ static MpxStatus ps4_media_pos(void *vctx, uint64_t *ms) {
     return MPX_ERR_INVALID_ARG;
   }
   *ms = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
   (void)vctx;
   (void)rate;
   (void)ch;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_audio_pcm(void *vctx, const int16_t *s, size_t n) {
   (void)vctx;
   (void)s;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_audio_vol(void *vctx, int32_t v) {
   (void)vctx;
   (void)v;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_net_http(void *vctx, const char *m, const char *u,
@@ -173,7 +179,7 @@ static MpxStatus ps4_net_http(void *vctx, const char *m, const char *u,
   }
   out->status_code = 0u;
   out->body_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_ws_connect(void *vctx, const char *u, uint32_t *h) {
@@ -181,8 +187,8 @@ static MpxStatus ps4_ws_connect(void *vctx, const char *u, uint32_t *h) {
   if (u == NULL || h == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  *h = 1u;
-  return MPX_OK;
+  *h = 0u;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_ws_send(void *vctx, uint32_t h, const uint8_t *p,
@@ -191,7 +197,7 @@ static MpxStatus ps4_ws_send(void *vctx, uint32_t h, const uint8_t *p,
   (void)h;
   (void)p;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
@@ -204,13 +210,13 @@ static MpxStatus ps4_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_ws_close(void *vctx, uint32_t h) {
   (void)vctx;
   (void)h;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_input_poll(void *vctx, MpxInputState *out) {
@@ -219,7 +225,7 @@ static MpxStatus ps4_input_poll(void *vctx, MpxInputState *out) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_store_read(void *vctx, const char *k, uint8_t *b,
@@ -232,7 +238,7 @@ static MpxStatus ps4_store_read(void *vctx, const char *k, uint8_t *b,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_ERR_NOT_FOUND;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_store_write(void *vctx, const char *k, const uint8_t *d,
@@ -241,13 +247,13 @@ static MpxStatus ps4_store_write(void *vctx, const char *k, const uint8_t *d,
   (void)k;
   (void)d;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus ps4_store_del(void *vctx, const char *k) {
   (void)vctx;
   (void)k;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
@@ -268,18 +274,18 @@ MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
 
   out_hal->media.ctx = ctx;
   out_hal->media.open_stream = ps4_media_open;
-  out_hal->media.play = ps4_ok;
-  out_hal->media.pause = ps4_ok;
+  out_hal->media.play = ps4_unsupported;
+  out_hal->media.pause = ps4_unsupported;
   out_hal->media.seek_ms = ps4_media_seek;
   out_hal->media.set_rate_milli = ps4_media_rate;
   out_hal->media.get_position_ms = ps4_media_pos;
-  out_hal->media.close = ps4_ok;
+  out_hal->media.close = ps4_unsupported;
 
   out_hal->audio.ctx = ctx;
   out_hal->audio.open_pcm = ps4_audio_open;
   out_hal->audio.submit_pcm16 = ps4_audio_pcm;
   out_hal->audio.set_volume_milli = ps4_audio_vol;
-  out_hal->audio.close = ps4_ok;
+  out_hal->audio.close = ps4_unsupported;
 
   out_hal->net.ctx = ctx;
   out_hal->net.http_request = ps4_net_http;

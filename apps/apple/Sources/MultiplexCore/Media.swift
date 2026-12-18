@@ -307,7 +307,7 @@ public enum LibraryClient {
         query: [(String, String)] = [],
         as type: T.Type
     ) async throws(PlexError) -> T {
-        let url = try PlexURL.make(server.uri, path: path, items: query, operation: op)
+        let url = try PlexURL.server(server.uri, key: path, items: query, operation: op)
         return try await ctx.json(op, url: url, as: type, token: server.accessToken)
     }
 

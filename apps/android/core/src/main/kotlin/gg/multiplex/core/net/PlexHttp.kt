@@ -81,7 +81,15 @@ class PlexHttp(
             HttpMethod.POST -> builder.post(requestBody)
             HttpMethod.DELETE -> builder.delete()
         }
-        val callClient = if (timeoutMs == null) client else client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        // Never follow a redirect with a token attached: it could carry credentials off-origin.
+        val callClient = if (timeoutMs == null && token == null) {
+            client
+        } else {
+            client.newBuilder().apply {
+                if (timeoutMs != null) callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                if (token != null) followRedirects(false).followSslRedirects(false)
+            }.build()
+        }
         val call = callClient.newCall(builder.build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
@@ -107,7 +115,19 @@ class PlexHttp(
     }
 
     private fun read(operation: String, url: HttpUrl, response: Response): PlexResult<String> {
-        val text = response.body.string()
+        // Reading the body can still time out or reset after headers arrived; that is a value, not a crash.
+        val text = try {
+            response.body.string()
+        } catch (e: IOException) {
+            return PlexResult.err(
+                PlexError.Network(
+                    operation,
+                    redact(url),
+                    "$operation lost the connection to ${url.host} while reading the response (${e.message ?: e.javaClass.simpleName}). " +
+                        "Nothing was changed; check the network connection, then retry.",
+                ),
+            )
+        }
         if (response.isSuccessful) return PlexResult.ok(text)
         val hint = when (response.code) {
             401 -> "The Plex token was rejected; sign in again."
@@ -130,14 +150,23 @@ class PlexHttp(
     }
 }
 
-/** Resolves [path] against [base], rejecting malformed bases as a value instead of throwing. */
+/**
+ * Resolves the server-relative [path] against [base]. Plex keys from servers or rooms are
+ * untrusted: absolute URLs, `//host` references and backslash tricks are refused, and the result
+ * must stay on [base]'s origin, so an authenticated request can never be redirected off-server.
+ */
 fun resolveUrl(operation: String, base: String, path: String): PlexResult<HttpUrl> {
-    val resolved = base.toHttpUrlOrNull()?.resolve(path)
-    return if (resolved == null) {
-        PlexResult.err(
-            PlexError.Network(operation, base, "$operation has an invalid address ($base$path). Nothing was sent; sign in again to refresh server addresses."),
+    val baseUrl = base.toHttpUrlOrNull()
+        ?: return PlexResult.err(
+            PlexError.Network(operation, base, "$operation has an invalid address ($base). Nothing was sent; sign in again to refresh server addresses."),
         )
-    } else {
-        PlexResult.ok(resolved)
-    }
+    val unsafe = PlexError.UnsafeServerPath(
+        path,
+        "$operation was refused: \"$path\" is not a path on ${baseUrl.host}, so no token was sent. " +
+            "Pick another item; if this keeps happening, the server returned unexpected metadata.",
+    )
+    if (!path.startsWith("/") || path.startsWith("//") || '\\' in path) return PlexResult.err(unsafe)
+    val resolved = baseUrl.resolve(path)
+    val sameOrigin = resolved != null && resolved.scheme == baseUrl.scheme && resolved.host == baseUrl.host && resolved.port == baseUrl.port
+    return if (resolved == null || !sameOrigin) PlexResult.err(unsafe) else PlexResult.ok(resolved)
 }

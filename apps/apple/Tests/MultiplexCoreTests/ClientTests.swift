@@ -111,6 +111,21 @@ struct DiscoveryTests {
         #expect(await http.requests.allSatisfy { $0.url.scheme == "https" })
     }
 
+    @Test func firstServerFallsThroughToTheNextServerWhenTheFirstIsOffline() async throws {
+        let http = FakeHTTP([
+            "plex.tv/api/v2/resources": FakeHTTP.json(#"""
+            [{"name":"Offline","product":"Plex Media Server","provides":"server","clientIdentifier":"m-1","connections":[{"protocol":"https","address":"a","port":32400,"uri":"https://offline.plex.direct:32400","local":true,"relay":false}]},
+             {"name":"Online","product":"Plex Media Server","provides":"server","clientIdentifier":"m-2","connections":[{"protocol":"https","address":"b","port":32400,"uri":"https://online.plex.direct:32400","local":true,"relay":false}]}]
+            """#),
+            "online.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"m-2"}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let server = try await Discovery.firstServer(ctx, token: "user-token")
+        #expect(server.machineIdentifier == "m-2")
+        let probes = await http.requests.filter { $0.url.path == "/identity" }
+        #expect(probes.count == 2 && probes.allSatisfy { $0.headers["X-Plex-Token"] == nil })
+    }
+
     @Test func unreachableServerReportsEveryAttempt() async {
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([:]))
         do throws(PlexError) {
@@ -247,9 +262,49 @@ struct MediaTests {
 
     @Test func sourceURIRoundTrips() {
         let uri = SourceURI(machineIdentifier: "machine-1", key: "/library/metadata/7")
-        #expect(uri.rawValue == "server://machine-1/library/metadata/7")
+        #expect(uri.rawValue == "server://machine-1/com.plexapp.plugins.library/library/metadata/7")
         #expect(SourceURI(parsing: uri.rawValue) == uri)
+        #expect(SourceURI(parsing: "server://machine-1/library/metadata/7") == uri)
         #expect(SourceURI(parsing: "server://only-host") == nil)
+        #expect(SourceURI(parsing: "server://machine-1//evil.example/x") == nil)
+    }
+
+    @Test func authenticatedURLsStayOnTheVerifiedOrigin() throws {
+        for key in ["https://evil.example/x", "//evil.example/x", "/\\evil.example", "library/parts/1"] {
+            #expect(throws: PlexError.unsafeServerPath(operation: "Load", key: key)) {
+                try PlexURL.server(Fixtures.server.uri, key: key, operation: "Load")
+            }
+        }
+        let url = try PlexURL.server(
+            Fixtures.server.uri,
+            key: "/library/parts/1/file.m3u8?session=a%2Fb",
+            items: [("X-Plex-Token", "server-token")],
+            operation: "Load"
+        )
+        #expect(url.host == "10-0-0-2.abc.plex.direct")
+        #expect(url.path == "/library/parts/1/file.m3u8")
+        #expect(url.query == "session=a%2Fb&X-Plex-Token=server-token")
+        let evil = try Fixtures.item(type: "movie", container: "m3u8", partKey: "//evil.example/x.m3u8")
+        #expect(throws: PlexError.self) {
+            try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: evil, decoder: .avFoundation, offsetSeconds: 0, viewport: (1, 1))
+        }
+    }
+
+    @Test func roomsHonorAdvertisedSyncPlayHostAndLiveSkipsJoin() async throws {
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
+            "together.plex.tv/rooms/r1": FakeHTTP.json(#"{"id":"r1","title":"t","users":[],"syncplayHost":"sp2.plex.tv","syncplayPort":8443}"#),
+        ]))
+        let session = PlexSession(user: PlexUser(id: 1, uuid: "u", username: "augie", title: "Augie", thumb: nil), token: "tok")
+        let room = try await Together.join(ctx, session: session, id: "r1")
+        #expect(Together.syncPlayURL(ctx, room: room).absoluteString == "wss://sp2.plex.tv:8443/ws")
+        try await Together.leave(ctx, session: session, id: "r1")
+        let requests = await (ctx.transport as? FakeHTTP)?.requests ?? []
+        #expect(requests.map(\.method) == [.get])
+    }
+
+    @Test func credentialsAreScopedPerEnvironment() throws {
+        #expect(Endpoints.live.credentialScope == "live")
+        #expect(try Endpoints.emulator(origin: builtIn("http://127.0.0.1:32401/")).credentialScope == "emulator:http://127.0.0.1:32401")
     }
 }
 
@@ -339,6 +394,30 @@ struct SyncPlayTests {
         #expect(chats == ["m1", "m2", "m3"])
         #expect(await session.social.messages.map(\.id) == ["m2", "m3"])
         #expect(await session.social.lastReaction?.emoji == "popcorn")
+        await session.close()
+    }
+
+    @Test func liveCounterOnlyFramesAreAcknowledgedAndPingIsAnswered() async throws {
+        let socket = FakeSocket(onSend: { frame in
+            if frame.contains("\"Hello\"") {
+                return [
+                    #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                    #"{"State":{"playstate":{"paused":false,"position":30,"setBy":"sam"},"ignoringOnTheFly":{"server":1}}}"#,
+                ]
+            }
+            return []
+        })
+        let session = Self.session(socket)
+        try await session.connect()
+        #expect(await session.machine.commandID == 1)
+        #expect(await session.machine.positionMs == 30_000)
+        let ack = try #require(await socket.sent.last)
+        #expect(ack.contains(#""ignoringOnTheFly":{"server":1}"#) && !ack.contains("commandId"))
+
+        await socket.deliver(#"{"Ping":42}"#)
+        await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
+        for await event in session.events { if case .reaction = event { break } }
+        #expect(await socket.sent.contains(#"{"Pong":42}"#))
         await session.close()
     }
 

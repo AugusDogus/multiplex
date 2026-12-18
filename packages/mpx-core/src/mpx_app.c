@@ -58,22 +58,22 @@ static void seed_default_catalog(MpxApp *app) {
   copy_cstr(m->heading, sizeof(m->heading), "MOVIES");
   m->item_count = 6u;
   init_item(&m->items[0], MPX_MEDIA_MOVIE, 101u, 7680000u, 38u, 0u,
-            "Solaris Drift", "2026 | 2h 08m",
+            "Solaris Drift", "2026 | 2h08m",
             "SCI-FI | 4K HDR10 | DIRECT PLAY | WATCH TOGETHER");
   init_item(&m->items[1], MPX_MEDIA_MOVIE, 102u, 6420000u, 0u, 0u,
-            "Glass Harbor", "2025 | 1h 47m",
+            "Glass Harbor", "2025 | 1h47m",
             "THRILLER | 1080P | DTS-HD | DIRECT PLAY");
   init_item(&m->items[2], MPX_MEDIA_MOVIE, 103u, 8100000u, 72u, 0u,
-            "Kestrel Run", "2024 | 2h 15m",
+            "Kestrel Run", "2024 | 2h15m",
             "ACTION | 4K DOLBY VISION | HLS 8 MBPS");
   init_item(&m->items[3], MPX_MEDIA_MOVIE, 104u, 5940000u, 15u, 0u,
-            "Autumn Signal", "2024 | 1h 39m",
+            "Autumn Signal", "2024 | 1h39m",
             "DRAMA | 1080P | AAC STEREO");
   init_item(&m->items[4], MPX_MEDIA_MOVIE, 105u, 7020000u, 0u, 0u,
-            "Cobalt Express", "2023 | 1h 57m",
+            "Cobalt Express", "2023 | 1h57m",
             "MYSTERY | 4K | WATCH TOGETHER READY");
   init_item(&m->items[5], MPX_MEDIA_MOVIE, 106u, 6180000u, 90u, 0u,
-            "North Star 77", "2022 | 1h 43m",
+            "North Star 77", "2022 | 1h43m",
             "DOCUMENTARY | 1080P | DIRECT PLAY");
 
   /* Shelf 1: TV Shows */
@@ -106,22 +106,22 @@ static void seed_default_catalog(MpxApp *app) {
   copy_cstr(ltv->heading, sizeof(ltv->heading), "LIVE TV");
   ltv->item_count = 6u;
   init_item(&ltv->items[0], MPX_MEDIA_LIVE_TV, 301u, 3600000u, 55u, 41u,
-            "CH 4.1 News", "Evening Desk LIVE",
+            "CH 4.1 News", "Evening Desk",
             "LIVE TV | HDHOMERUN TUNER 0 | 1080I MPEG-2");
   init_item(&ltv->items[1], MPX_MEDIA_LIVE_TV, 302u, 7200000u, 30u, 72u,
-            "CH 7.2 Sports", "Playoff Overtime",
+            "CH 7.2 Sports", "Overtime",
             "LIVE TV | 720P 60FPS | ZERO-BUFFER HLS");
   init_item(&ltv->items[2], MPX_MEDIA_LIVE_TV, 303u, 3600000u, 75u, 91u,
-            "CH 9.1 Cinema", "Classic Noir Hour",
+            "CH 9.1 Cinema", "Noir Hour",
             "LIVE TV | 480P SD | DIRECT MPEG-TS");
   init_item(&ltv->items[3], MPX_MEDIA_LIVE_TV, 304u, 1800000u, 40u, 114u,
-            "CH 11.4 Sci", "Deep Ocean Live",
+            "CH 11.4 Sci", "Ocean Live",
             "LIVE TV | 1080P | CLOSED CAPTIONS");
   init_item(&ltv->items[4], MPX_MEDIA_LIVE_TV, 305u, 3600000u, 15u, 131u,
-            "CH 13.1 Retro", "90s Arcade Doc",
+            "CH 13.1 Retro", "90s Arcade",
             "LIVE TV | 480I CRT FRIENDLY | STEREO");
   init_item(&ltv->items[5], MPX_MEDIA_LIVE_TV, 306u, 3600000u, 80u, 221u,
-            "CH 22.1 Music", "Synthwave Sessions",
+            "CH 22.1 Music", "Synth Live",
             "LIVE TV | 720P | 256 KBPS AAC");
 
   /* Shelf 3: Music */
@@ -130,22 +130,22 @@ static void seed_default_catalog(MpxApp *app) {
   copy_cstr(mus->heading, sizeof(mus->heading), "MUSIC");
   mus->item_count = 6u;
   init_item(&mus->items[0], MPX_MEDIA_MUSIC, 401u, 254000u, 42u, 0u,
-            "Midnight Tape", "Vela Quartet | 4:14",
+            "Midnight Tape", "Vela | 4:14",
             "FLAC 24-BIT 48KHZ | TRACK 03 OF 11");
   init_item(&mus->items[1], MPX_MEDIA_MUSIC, 402u, 218000u, 0u, 0u,
-            "Analog Bloom", "Kora Synth | 3:38",
+            "Analog Bloom", "Kora | 3:38",
             "MP3 320 KBPS | ALBUM: WARM TAPE");
   init_item(&mus->items[2], MPX_MEDIA_MUSIC, 403u, 312000u, 0u, 0u,
-            "Harbor Rain", "Soren Bell | 5:12",
+            "Harbor Rain", "Soren | 5:12",
             "FLAC 16-BIT 44.1KHZ | AMBIENT");
   init_item(&mus->items[3], MPX_MEDIA_MUSIC, 404u, 196000u, 0u, 0u,
-            "Neon Arcade", "Pulse 84 | 3:16",
+            "Neon Arcade", "Pulse | 3:16",
             "AAC 256 KBPS | OST EDITION");
   init_item(&mus->items[4], MPX_MEDIA_MUSIC, 405u, 285000u, 0u, 0u,
-            "Static Choir", "North Echo | 4:45",
+            "Static Choir", "Echo | 4:45",
             "FLAC LOSSLESS | LIVE AT REYKJAVIK");
   init_item(&mus->items[5], MPX_MEDIA_MUSIC, 406u, 240000u, 0u, 0u,
-            "Copper Skies", "Maren Trio | 4:00",
+            "Copper Skies", "Maren | 4:00",
             "FLAC 24-BIT | JAZZ QUARTET");
 
   /* Shelf 4: Photos */
@@ -154,22 +154,22 @@ static void seed_default_catalog(MpxApp *app) {
   copy_cstr(ph->heading, sizeof(ph->heading), "PHOTOS");
   ph->item_count = 6u;
   init_item(&ph->items[0], MPX_MEDIA_PHOTO, 501u, 6000u, 0u, 0u,
-            "Kyoto Dusk", "2026-04 | 42 Photos",
+            "Kyoto Dusk", "2026 | 42p",
             "PHOTO ALBUM | 35MM F/2.0 | 4:3 LIGHTBOX");
   init_item(&ph->items[1], MPX_MEDIA_PHOTO, 502u, 6000u, 0u, 0u,
-            "Alps Ridge", "2026-02 | 19 Photos",
+            "Alps Ridge", "2026 | 19p",
             "PHOTO ALBUM | SNOWFALL | 16:9 WIDE");
   init_item(&ph->items[2], MPX_MEDIA_PHOTO, 503u, 6000u, 0u, 0u,
-            "CRT Lab Bench", "2026-01 | 28 Photos",
+            "CRT Lab Bench", "2026 | 28p",
             "HARDWARE ARCHIVE | PVM-20M4U | 480I");
   init_item(&ph->items[3], MPX_MEDIA_PHOTO, 504u, 6000u, 0u, 0u,
-            "Pacific Coast", "2025-11 | 64 Photos",
+            "Pacific Coast", "2025 | 64p",
             "ROAD TRIP | SUNSET | RAW JPEG");
   init_item(&ph->items[4], MPX_MEDIA_PHOTO, 505u, 6000u, 0u, 0u,
-            "Night Market", "2025-09 | 31 Photos",
+            "Night Market", "2025 | 31p",
             "STREET PHOTOGRAPHY | ISO 1600");
   init_item(&ph->items[5], MPX_MEDIA_PHOTO, 506u, 6000u, 0u, 0u,
-            "Studio Setup", "2025-07 | 15 Photos",
+            "Studio Setup", "2025 | 15p",
             "AUDIO GEAR | ANALOG MIXER");
 }
 
@@ -251,6 +251,26 @@ static uint64_t default_budget_for_tier(MpxTier tier) {
   }
 }
 
+static void init_empty_shelves(MpxApp *app) {
+  static const struct {
+    MpxMediaKind kind;
+    const char *heading;
+  } k_shelves[MPX_APP_SHELF_COUNT] = {
+      {MPX_MEDIA_MOVIE, "MOVIES"},
+      {MPX_MEDIA_TV, "TV SHOWS"},
+      {MPX_MEDIA_LIVE_TV, "LIVE TV"},
+      {MPX_MEDIA_MUSIC, "MUSIC"},
+      {MPX_MEDIA_PHOTO, "PHOTOS"},
+  };
+  for (size_t i = 0u; i < MPX_APP_SHELF_COUNT; ++i) {
+    memset(&app->shelves[i], 0, sizeof(app->shelves[i]));
+    app->shelves[i].kind = k_shelves[i].kind;
+    copy_cstr(app->shelves[i].heading, sizeof(app->shelves[i].heading),
+              k_shelves[i].heading);
+    app->shelves[i].item_count = 0u;
+  }
+}
+
 MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
   if (app == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -266,11 +286,49 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
 
   copy_cstr(app->platform_name, sizeof(app->platform_name), plat);
   app->tier = tier;
-  app->screen = MPX_SCREEN_HOME;
-  app->prev_screen = MPX_SCREEN_HOME;
+  app->screen = MPX_SCREEN_PIN_AUTH;
+  app->prev_screen = MPX_SCREEN_PIN_AUTH;
   app->now_ms = now_ms;
   app->last_frame_ms = now_ms;
 
+  app->pin_code[0] = '\0';
+  app->pin_expires_sec = 0u;
+  app->authenticated = false;
+
+  app->home_zone = MPX_HOME_FOCUS_SHELF;
+  app->active_shelf = 0u;
+
+  init_empty_shelves(app);
+  (void)mpx_sync_init(&app->sync, dev, 0u, true, 0u, now_ms,
+                      mpx_drift_config_default());
+  (void)mpx_social_init(&app->social, 16u, 8u);
+  (void)mpx_hls_ring_init(&app->hls_ring);
+
+  app->player_kind = MPX_MEDIA_MOVIE;
+  app->player_paused = true;
+
+  copy_cstr(app->perf.platform, sizeof(app->perf.platform), app->platform_name);
+  app->perf.tier = tier;
+  app->perf.mem_budget_bytes =
+      (cfg != NULL && cfg->mem_budget_bytes > 0u)
+          ? cfg->mem_budget_bytes
+          : default_budget_for_tier(tier);
+  app->perf.buffer_health_ms = 0u;
+  app->perf.active_media_kind = MPX_MEDIA_MOVIE;
+  return MPX_OK;
+}
+
+MpxStatus mpx_app_seed_demo(MpxApp *app) {
+  if (app == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  char local_dev[MPX_DEVICE_ID_MAX];
+  copy_cstr(local_dev, sizeof(local_dev),
+            app->sync.local_device_id[0] != '\0' ? app->sync.local_device_id
+                                                 : "console-01");
+
+  app->screen = MPX_SCREEN_HOME;
+  app->prev_screen = MPX_SCREEN_HOME;
   copy_cstr(app->pin_code, sizeof(app->pin_code), "K7M4");
   app->pin_expires_sec = 295u;
   app->authenticated = true;
@@ -284,23 +342,14 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
   app->shelf_focus_col[4] = 0u;
 
   seed_default_catalog(app);
-  seed_default_room(app, dev, now_ms);
-  (void)mpx_hls_ring_init(&app->hls_ring);
+  seed_default_room(app, local_dev, app->now_ms);
 
   app->player_kind = MPX_MEDIA_MOVIE;
   app->player_shelf = 0u;
   app->player_col = 0u;
   app->player_pos_ms = 1420000u;
   app->player_dur_ms = app->shelves[0].items[0].duration_ms;
-
-  copy_cstr(app->perf.platform, sizeof(app->perf.platform), app->platform_name);
-  app->perf.tier = tier;
-  app->perf.mem_budget_bytes =
-      (cfg != NULL && cfg->mem_budget_bytes > 0u)
-          ? cfg->mem_budget_bytes
-          : default_budget_for_tier(tier);
-  app->perf.buffer_health_ms = 6000u;
-  app->perf.active_media_kind = MPX_MEDIA_MOVIE;
+  app->player_paused = false;
   return MPX_OK;
 }
 
@@ -354,7 +403,13 @@ static void update_shelf_scroll_target(MpxApp *app, uint8_t shelf_idx,
 
 static void start_playback(MpxApp *app, uint8_t shelf_idx, uint8_t col_idx,
                            bool in_room) {
+  if (shelf_idx >= MPX_APP_SHELF_COUNT) {
+    return;
+  }
   const MpxCatalogShelf *sh = &app->shelves[shelf_idx];
+  if (sh->item_count == 0u) {
+    return;
+  }
   if (col_idx >= sh->item_count) {
     col_idx = 0u;
   }
@@ -453,11 +508,13 @@ static void tick_home(MpxApp *app, uint32_t pressed, uint64_t now_ms) {
       update_shelf_scroll_target(app, app->active_shelf, now_ms);
     }
   } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-    app->detail_shelf = app->active_shelf;
-    app->detail_col = app->shelf_focus_col[app->active_shelf];
-    app->detail_option_idx = 0u;
-    app->prev_screen = MPX_SCREEN_HOME;
-    app->screen = MPX_SCREEN_DETAIL;
+    if (count > 0u) {
+      app->detail_shelf = app->active_shelf;
+      app->detail_col = app->shelf_focus_col[app->active_shelf];
+      app->detail_option_idx = 0u;
+      app->prev_screen = MPX_SCREEN_HOME;
+      app->screen = MPX_SCREEN_DETAIL;
+    }
   }
 }
 
@@ -817,7 +874,8 @@ static MpxStatus render_pin_auth(MpxApp *app, MpxDrawList *list) {
     return st;
   }
   st = mpx_draw_glyph_run(
-      list, pin_box, app->pin_code, MPX_COLOR_ACCENT_RGBA8,
+      list, pin_box, app->pin_code[0] != '\0' ? app->pin_code : "----",
+      MPX_COLOR_ACCENT_RGBA8,
       is_t4 ? (uint8_t)MPX_TIER4_FONT_PX_DISPLAY
             : (uint8_t)MPX_TIER2_FONT_PX_DISPLAY,
       MPX_ALIGN_CENTER, 4u);
@@ -961,16 +1019,18 @@ static MpxStatus render_home_shelf(MpxApp *app, MpxDrawList *list,
       }
     }
 
-    /* Title + Subtitle inside lower card region (only if enough unclipped width) */
-    int16_t visible_right = (int16_t)(bounds.x + bounds.w - inset - 2);
-    if (visible_right > safe.x + safe.w - 2) {
-      visible_right = (int16_t)(safe.x + safe.w - 2);
+    /* Title + Subtitle inside lower card region (measured-width ellipsis) */
+    int16_t pad_x = (int16_t)(inset + 2);
+    int16_t text_x = (int16_t)(bounds.x + pad_x);
+    int16_t visible_right = (int16_t)(bounds.x + bounds.w - pad_x);
+    if (visible_right > safe.x + safe.w - 4) {
+      visible_right = (int16_t)(safe.x + safe.w - 4);
     }
-    int16_t text_w = (int16_t)(visible_right - (bounds.x + inset + 2));
+    int16_t text_w = (int16_t)(visible_right - text_x);
     if (text_w >= 32) {
-      MpxRect tr = {(int16_t)(bounds.x + inset + 2),
-                    even_i16(bounds.y + art_h + 2), text_w, is_t4 ? 20 : 28};
-      st = mpx_draw_glyph_run(
+      MpxRect tr = {text_x, even_i16(bounds.y + art_h + 2), text_w,
+                    is_t4 ? 20 : 28};
+      st = mpx_draw_glyph_run_ellipsized(
           list, tr, it->title,
           focused ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8,
           list->layout.font_body_px, MPX_ALIGN_LEFT, (uint8_t)(layer + 3u));
@@ -981,12 +1041,10 @@ static MpxStatus render_home_shelf(MpxApp *app, MpxDrawList *list,
 
       int16_t sub_y = even_i16(tr.y + tr.h + 2);
       if (sub_y + (is_t4 ? 18 : 24) <= bounds.y + bounds.h - inset) {
-        MpxRect sr = {(int16_t)(bounds.x + inset + 2), sub_y, text_w,
-                      is_t4 ? 18 : 24};
-        st = mpx_draw_glyph_run(list, sr, it->subtitle,
-                                MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                                list->layout.font_body_px, MPX_ALIGN_LEFT,
-                                (uint8_t)(layer + 3u));
+        MpxRect sr = {text_x, sub_y, text_w, is_t4 ? 18 : 24};
+        st = mpx_draw_glyph_run_ellipsized(
+            list, sr, it->subtitle, MPX_COLOR_TEXT_SECONDARY_RGBA8,
+            list->layout.font_body_px, MPX_ALIGN_LEFT, (uint8_t)(layer + 3u));
         if (st != MPX_OK) {
           (void)mpx_draw_clip_pop(list, layer);
           return st;
@@ -1002,8 +1060,11 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   const MpxRect safe = list->layout.safe_rect;
   const bool is_t4 = app->tier == MPX_TIER_4;
   const MpxCatalogItem *feat = mpx_app_focused_item(app);
+  MpxCatalogItem empty_feat;
   if (feat == NULL) {
-    feat = &app->shelves[0].items[0];
+    init_item(&empty_feat, app->shelves[app->active_shelf].kind, 0u, 0u, 0u, 0u,
+              "No Library Loaded", "", "CONNECT TO PLEX MEDIA SERVER");
+    feat = &empty_feat;
   }
 
   MpxStatus st = render_top_bar(
@@ -1050,7 +1111,7 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   MpxRect title_r = {(int16_t)(hero_r.x + 14),
                      even_i16(hero_r.y + (is_t4 ? 42 : 64)),
                      (int16_t)(hero_r.w - 28), is_t4 ? 32 : 68};
-  st = mpx_draw_glyph_run(
+  st = mpx_draw_glyph_run_ellipsized(
       list, title_r, feat->title, MPX_COLOR_TEXT_PRIMARY_RGBA8,
       is_t4 ? (uint8_t)MPX_TIER4_FONT_PX_DISPLAY
             : (uint8_t)MPX_TIER2_FONT_PX_DISPLAY,
@@ -1062,9 +1123,10 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   MpxRect meta_r = {(int16_t)(hero_r.x + 14),
                     even_i16(hero_r.y + (is_t4 ? 80 : 144)),
                     (int16_t)(hero_r.w - 28), is_t4 ? 22 : 34};
-  st = mpx_draw_glyph_run(list, meta_r, feat->metadata,
-                          MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                          list->layout.font_body_px, MPX_ALIGN_LEFT, 5u);
+  st = mpx_draw_glyph_run_ellipsized(list, meta_r, feat->metadata,
+                                     MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                                     list->layout.font_body_px, MPX_ALIGN_LEFT,
+                                     5u);
   if (st != MPX_OK) {
     return st;
   }
@@ -1137,14 +1199,19 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
   if (st != MPX_OK) {
     return st;
   }
+  const MpxCatalogShelf *sh =
+      app->detail_shelf < MPX_APP_SHELF_COUNT ? &app->shelves[app->detail_shelf]
+                                              : &app->shelves[0];
   const MpxCatalogItem *it =
-      &app->shelves[app->detail_shelf].items[app->detail_col];
+      (sh->item_count > 0u && app->detail_col < sh->item_count)
+          ? &sh->items[app->detail_col]
+          : NULL;
   const char *opts[MPX_APP_DETAIL_OPTIONS] = {
       "Play Now", "Start Watch Together", k_audio_tracks[app->audio_track_idx],
       k_sub_tracks[app->subtitle_track_idx], "Back to Library"};
   MpxSheetSpec sheet;
-  sheet.media_kind = it->kind;
-  sheet.title = it->title;
+  sheet.media_kind = it != NULL ? it->kind : sh->kind;
+  sheet.title = it != NULL ? it->title : "No Item Selected";
   sheet.options = opts;
   sheet.option_count = MPX_APP_DETAIL_OPTIONS;
   sheet.selected_index = app->detail_option_idx;
@@ -1152,19 +1219,26 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
 }
 
 static MpxStatus render_player(MpxApp *app, MpxDrawList *list) {
+  const MpxCatalogShelf *sh =
+      app->player_shelf < MPX_APP_SHELF_COUNT ? &app->shelves[app->player_shelf]
+                                              : &app->shelves[0];
   const MpxCatalogItem *it =
-      &app->shelves[app->player_shelf].items[app->player_col];
+      (sh->item_count > 0u && app->player_col < sh->item_count)
+          ? &sh->items[app->player_col]
+          : NULL;
   char status_buf[48];
-  if (app->player_kind == MPX_MEDIA_LIVE_TV) {
+  if (app->player_kind == MPX_MEDIA_LIVE_TV && it != NULL) {
     snprintf(status_buf, sizeof(status_buf), "LIVE CH %u.%u",
              (unsigned int)(it->channel_number / 10u),
              (unsigned int)(it->channel_number % 10u));
   } else if (app->player_kind == MPX_MEDIA_MUSIC) {
-    snprintf(status_buf, sizeof(status_buf), "TRACK %u/6",
-             (unsigned int)(app->player_col + 1u));
+    snprintf(status_buf, sizeof(status_buf), "TRACK %u/%zu",
+             (unsigned int)(app->player_col + 1u),
+             sh->item_count > 0u ? sh->item_count : 1u);
   } else if (app->player_kind == MPX_MEDIA_PHOTO) {
-    snprintf(status_buf, sizeof(status_buf), "PHOTO %u/6",
-             (unsigned int)(app->player_col + 1u));
+    snprintf(status_buf, sizeof(status_buf), "PHOTO %u/%zu",
+             (unsigned int)(app->player_col + 1u),
+             sh->item_count > 0u ? sh->item_count : 1u);
   } else {
     snprintf(status_buf, sizeof(status_buf), "%s",
              app->player_paused ? "PAUSED" : "PLAYING");
@@ -1172,7 +1246,7 @@ static MpxStatus render_player(MpxApp *app, MpxDrawList *list) {
 
   MpxTransportSpec tr;
   tr.media_kind = app->player_kind;
-  tr.title = it->title;
+  tr.title = it != NULL ? it->title : "No Media Loaded";
   tr.status_text = status_buf;
   tr.position_ms = app->player_pos_ms;
   tr.duration_ms = app->player_dur_ms > 0u ? app->player_dur_ms : 1000u;
@@ -1224,11 +1298,13 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   /* Room title & code */
   char room_line[64];
   snprintf(room_line, sizeof(room_line), "ROOM %s | LEADER: %.12s",
-           app->room_code, leader_dev);
+           app->room_code[0] != '\0' ? app->room_code : "NONE", leader_dev);
   MpxRect rhead = {(int16_t)(left_panel.x + 10), even_i16(left_panel.y + 8),
                    (int16_t)(left_panel.w - 20), is_t4 ? 22 : 34};
-  st = mpx_draw_glyph_run(list, rhead, room_line, MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                          list->layout.font_body_px, MPX_ALIGN_LEFT, 2u);
+  st = mpx_draw_glyph_run_ellipsized(list, rhead, room_line,
+                                     MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                                     list->layout.font_body_px, MPX_ALIGN_LEFT,
+                                     2u);
   if (st != MPX_OK) {
     return st;
   }
@@ -1243,10 +1319,15 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   if (st != MPX_OK) {
     return st;
   }
-  const MpxCatalogItem *now_it =
-      &app->shelves[app->player_shelf].items[app->player_col];
+  const MpxCatalogShelf *psh =
+      app->player_shelf < MPX_APP_SHELF_COUNT ? &app->shelves[app->player_shelf]
+                                              : &app->shelves[0];
+  const char *np_title =
+      (psh->item_count > 0u && app->player_col < psh->item_count)
+          ? psh->items[app->player_col].title
+          : "Idle";
   char np_line[64];
-  snprintf(np_line, sizeof(np_line), "%s | %s | CMD #%" PRIu64, now_it->title,
+  snprintf(np_line, sizeof(np_line), "%s | %s | CMD #%" PRIu64, np_title,
            app->sync.paused ? "PAUSED" : "SYNCED", app->sync.command_id);
   MpxRect np_bar = {(int16_t)(vid_r.x + 6),
                     even_i16(vid_r.y + vid_r.h - (is_t4 ? 26 : 38)),
@@ -1257,8 +1338,10 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   if (st != MPX_OK) {
     return st;
   }
-  st = mpx_draw_glyph_run(list, np_bar, np_line, MPX_COLOR_SYNC_ACTIVE_RGBA8,
-                          list->layout.font_body_px, MPX_ALIGN_LEFT, 4u);
+  st = mpx_draw_glyph_run_ellipsized(list, np_bar, np_line,
+                                     MPX_COLOR_SYNC_ACTIVE_RGBA8,
+                                     list->layout.font_body_px, MPX_ALIGN_LEFT,
+                                     4u);
   if (st != MPX_OK) {
     return st;
   }
@@ -1295,9 +1378,10 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
     MpxRect name_r = {(int16_t)(srow.x + 8), even_i16(srow.y + 2),
                       (int16_t)(srow.w - (is_t4 ? 92 : 160)),
                       even_i16(srow.h - 4)};
-    st = mpx_draw_glyph_run(list, name_r, seat->display_name,
-                            MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT, 3u);
+    st = mpx_draw_glyph_run_ellipsized(list, name_r, seat->display_name,
+                                       MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                                       list->layout.font_body_px,
+                                       MPX_ALIGN_LEFT, 3u);
     if (st != MPX_OK) {
       return st;
     }
@@ -1410,15 +1494,19 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
     }
     MpxRect ar = {(int16_t)(bubble.x + 6), even_i16(bubble.y + 4),
                   (int16_t)(bubble.w - 12), is_t4 ? 18 : 26};
-    st = mpx_draw_glyph_run(list, ar, cm->author, MPX_COLOR_ACCENT_RGBA8,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT, 3u);
+    st = mpx_draw_glyph_run_ellipsized(list, ar, cm->author,
+                                       MPX_COLOR_ACCENT_RGBA8,
+                                       list->layout.font_body_px,
+                                       MPX_ALIGN_LEFT, 3u);
     if (st != MPX_OK) {
       return st;
     }
     MpxRect br = {(int16_t)(bubble.x + 6), even_i16(ar.y + ar.h + 2),
                   (int16_t)(bubble.w - 12), is_t4 ? 18 : 30};
-    st = mpx_draw_glyph_run(list, br, cm->body, MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                            list->layout.font_body_px, MPX_ALIGN_LEFT, 3u);
+    st = mpx_draw_glyph_run_ellipsized(list, br, cm->body,
+                                       MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                                       list->layout.font_body_px,
+                                       MPX_ALIGN_LEFT, 3u);
     if (st != MPX_OK) {
       return st;
     }
@@ -1445,7 +1533,7 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
            k_quick_chats[app->quick_chat_idx]);
   MpxRect qchat_text = {(int16_t)(qchat_r.x + 8), qchat_r.y,
                         (int16_t)(qchat_r.w - 16), qchat_r.h};
-  st = mpx_draw_glyph_run(
+  st = mpx_draw_glyph_run_ellipsized(
       list, qchat_text, qlabel,
       chat_foc ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8,
       list->layout.font_body_px, MPX_ALIGN_LEFT, 3u);
@@ -1553,8 +1641,7 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *out_list,
   app->perf.draw_cmd_count = (uint32_t)out_list->cmd_count;
   app->perf.mem_used_bytes = (uint64_t)(sizeof(MpxApp) + sizeof(MpxDrawList));
   app->perf.drift_ms = app->last_drift_ms;
-  uint32_t hls_ms = mpx_hls_ring_buffer_health_ms(&app->hls_ring);
-  app->perf.buffer_health_ms = hls_ms > 0u ? hls_ms : 6000u;
+  app->perf.buffer_health_ms = mpx_hls_ring_buffer_health_ms(&app->hls_ring);
   const MpxCatalogItem *cur = mpx_app_focused_item(app);
   app->perf.active_media_kind =
       app->screen == MPX_SCREEN_PLAYER

@@ -47,6 +47,12 @@ export class ItemNotFound extends S.TaggedError<ItemNotFound>()("ItemNotFound", 
   message: S.String,
 }) {}
 
+/** A Plex key was not a server-relative path, so no authenticated request was made for it. */
+export class UnsafeServerPath extends S.TaggedError<UnsafeServerPath>()("UnsafeServerPath", {
+  key: S.String,
+  message: S.String,
+}) {}
+
 export class SyncPlayError extends S.TaggedError<SyncPlayError>()("SyncPlayError", {
   reason: S.Literals(["ConnectFailed", "Closed", "Timeout", "NotConnected"]),
   message: S.String,

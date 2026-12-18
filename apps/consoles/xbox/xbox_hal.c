@@ -13,16 +13,17 @@
 #include <pbkit/pbkit.h>
 #endif
 
-/* NV097 Kelvin method offsets for direct NV2A push-buffer quads */
-#define MPX_NV097_SET_BEGIN_END          UINT32_C(0x17FC)
-#define MPX_NV097_SET_BEGIN_END_QUADS    UINT32_C(0x0007)
-#define MPX_NV097_SET_BEGIN_END_END      UINT32_C(0x0000)
-#define MPX_NV097_SET_VERTEX_DATA4F_M    UINT32_C(0x1500)
-#define MPX_NV097_SET_COMBINER_CONTROL   UINT32_C(0x1E60)
-#define MPX_NV097_SET_COMBINER_FACTOR0   UINT32_C(0x0A60)
-#define MPX_NV097_SET_COMBINER_FACTOR1   UINT32_C(0x0A80)
-#define MPX_NV097_SET_SURFACE_CLIP_H     UINT32_C(0x0200)
-#define MPX_NV097_SET_SURFACE_CLIP_V     UINT32_C(0x0204)
+/* NV097 Kelvin method offsets (SUBCH_3D = 0) for direct NV2A push-buffer quads */
+#define MPX_NV097_SET_SURFACE_CLIP_H      UINT32_C(0x0200)
+#define MPX_NV097_SET_SURFACE_CLIP_V      UINT32_C(0x0204)
+#define MPX_NV097_SET_COMBINER_FACTOR0    UINT32_C(0x0A60)
+#define MPX_NV097_SET_COMBINER_FACTOR1    UINT32_C(0x0A80)
+#define MPX_NV097_SET_BEGIN_END           UINT32_C(0x1808)
+#define MPX_NV097_SET_BEGIN_END_END       UINT32_C(0x0000)
+#define MPX_NV097_SET_BEGIN_END_QUADS     UINT32_C(0x0008)
+#define MPX_NV097_SET_VERTEX_DATA2S       UINT32_C(0x1900)
+#define MPX_NV097_SET_VERTEX_DATA4UB_CLR0 UINT32_C(0x194C)
+#define MPX_NV097_SET_COMBINER_CONTROL    UINT32_C(0x1E60)
 
 static void nv2a_push(MpxXboxContext *ctx, uint32_t word) {
   if (ctx->pushbuf_used < MPX_XBOX_PUSHBUF_DWORDS) {
@@ -31,9 +32,18 @@ static void nv2a_push(MpxXboxContext *ctx, uint32_t word) {
 }
 
 static uint32_t nv2a_method_hdr(uint32_t method, uint32_t count) {
-  return (count << 18) | (method & 0x1FFFu);
+  return ((count & 0x7FFu) << 18) | (method & 0x1FFCu);
 }
 
+static uint32_t rgba8_to_abgr8(MpxColor c) {
+  uint32_t r = (c >> 24) & 0xFFu;
+  uint32_t g = (c >> 16) & 0xFFu;
+  uint32_t b = (c >> 8) & 0xFFu;
+  uint32_t a = c & 0xFFu;
+  return (a << 24) | (b << 16) | (g << 8) | r;
+}
+
+#if defined(NXDK)
 static uint32_t rgba8_to_argb8(MpxColor c) {
   uint32_t r = (c >> 24) & 0xFFu;
   uint32_t g = (c >> 16) & 0xFFu;
@@ -41,15 +51,38 @@ static uint32_t rgba8_to_argb8(MpxColor c) {
   uint32_t a = c & 0xFFu;
   return (a << 24) | (r << 16) | (g << 8) | b;
 }
+#endif
+
+static uint32_t pack_s16_xy(int16_t x, int16_t y) {
+  return ((uint32_t)(uint16_t)x) | ((uint32_t)(uint16_t)y << 16);
+}
 
 static void nv2a_emit_quad(MpxXboxContext *ctx, MpxRect r, MpxColor rgba) {
-  uint32_t argb = rgba8_to_argb8(rgba);
+  if (ctx->pushbuf_used + 14u > MPX_XBOX_PUSHBUF_DWORDS) {
+    return;
+  }
+  uint32_t abgr = rgba8_to_abgr8(rgba);
+  int16_t x0 = r.x;
+  int16_t y0 = r.y;
+  int16_t x1 = (int16_t)(r.x + r.w);
+  int16_t y1 = (int16_t)(r.y + r.h);
+
+  /* NV097_SET_BEGIN_END (0x00041808) -> QUADS */
   nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
   nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_QUADS);
-  nv2a_push(ctx, argb);
-  nv2a_push(ctx, ((uint32_t)(uint16_t)r.x) | ((uint32_t)(uint16_t)r.y << 16));
-  nv2a_push(ctx, ((uint32_t)(uint16_t)(r.x + r.w)) |
-                     ((uint32_t)(uint16_t)(r.y + r.h) << 16));
+  /* NV097_SET_VERTEX_DATA4UB_CLR0 (0x0004194C) -> diffuse RGBA */
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
+  nv2a_push(ctx, abgr);
+  /* 4 quad corners via NV097_SET_VERTEX_DATA2S (0x00041900) */
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x0, y0));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x1, y0));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x1, y1));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x0, y1));
+  /* NV097_SET_BEGIN_END (0x00041808) -> END */
   nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
   nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_END);
   ctx->submitted_quads += 1u;
@@ -57,6 +90,9 @@ static void nv2a_emit_quad(MpxXboxContext *ctx, MpxRect r, MpxColor rgba) {
 
 /* Configures NV2A 2-stage register combiner for planar YUV420p -> RGB */
 static void nv2a_configure_yuv_combiner(MpxXboxContext *ctx) {
+  if (ctx->pushbuf_used + 6u > MPX_XBOX_PUSHBUF_DWORDS) {
+    return;
+  }
   /* 2 general combiners + final combiner: Y on tex0, U on tex1, V on tex2 */
   nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_COMBINER_CONTROL, 1u));
   nv2a_push(ctx, UINT32_C(0x00010102));
@@ -113,19 +149,39 @@ static MpxStatus xbox_submit_drawlist(void *vctx, const MpxDrawList *list) {
       ctx->submitted_yuv_planes += 1u;
       break;
     case MPX_DRAW_CLIP_PUSH:
-      nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_SURFACE_CLIP_H, 2u));
-      nv2a_push(ctx, ((uint32_t)(uint16_t)c->rect.w << 16) |
-                         (uint32_t)(uint16_t)c->rect.x);
-      nv2a_push(ctx, ((uint32_t)(uint16_t)c->rect.h << 16) |
-                         (uint32_t)(uint16_t)c->rect.y);
+      if (ctx->pushbuf_used + 3u <= MPX_XBOX_PUSHBUF_DWORDS) {
+        nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_SURFACE_CLIP_H, 2u));
+        nv2a_push(ctx, ((uint32_t)(uint16_t)c->rect.w << 16) |
+                           (uint32_t)(uint16_t)c->rect.x);
+        nv2a_push(ctx, ((uint32_t)(uint16_t)c->rect.h << 16) |
+                           (uint32_t)(uint16_t)c->rect.y);
+      }
       break;
     case MPX_DRAW_CLIP_POP:
-      nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_SURFACE_CLIP_H, 2u));
-      nv2a_push(ctx, ((uint32_t)ctx->fb_width << 16));
-      nv2a_push(ctx, ((uint32_t)ctx->fb_height << 16));
+      if (ctx->pushbuf_used + 3u <= MPX_XBOX_PUSHBUF_DWORDS) {
+        nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_SURFACE_CLIP_H, 2u));
+        nv2a_push(ctx, ((uint32_t)ctx->fb_width << 16));
+        nv2a_push(ctx, ((uint32_t)ctx->fb_height << 16));
+      }
       break;
     }
   }
+#if defined(NXDK)
+  if (ctx->pushbuf_used > 0u) {
+    /* Submit staged NV097 words cleanly to pbkit push-buffer in safe chunks */
+    size_t off = 0u;
+    while (off < ctx->pushbuf_used) {
+      size_t chunk = ctx->pushbuf_used - off;
+      if (chunk > 128u) {
+        chunk = 128u;
+      }
+      uint32_t *p = pb_begin();
+      memcpy(p, &ctx->pushbuf[off], chunk * sizeof(uint32_t));
+      pb_end(p + chunk);
+      off += chunk;
+    }
+  }
+#endif
   return MPX_OK;
 }
 
@@ -158,9 +214,9 @@ static MpxStatus xbox_destroy_tex(void *vctx, uint32_t id) {
   return MPX_OK;
 }
 
-static MpxStatus xbox_ok(void *vctx) {
+static MpxStatus xbox_unsupported(void *vctx) {
   (void)vctx;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_media_open(void *vctx, MpxMediaKind k, const char *u,
@@ -168,19 +224,22 @@ static MpxStatus xbox_media_open(void *vctx, MpxMediaKind k, const char *u,
   (void)vctx;
   (void)k;
   (void)ms;
-  return u != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  if (u == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_media_seek(void *vctx, uint64_t ms) {
   (void)vctx;
   (void)ms;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_media_rate(void *vctx, int32_t r) {
   (void)vctx;
   (void)r;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_media_pos(void *vctx, uint64_t *ms) {
@@ -189,27 +248,27 @@ static MpxStatus xbox_media_pos(void *vctx, uint64_t *ms) {
     return MPX_ERR_INVALID_ARG;
   }
   *ms = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
   (void)vctx;
   (void)rate;
   (void)ch;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_audio_pcm(void *vctx, const int16_t *s, size_t n) {
   (void)vctx;
   (void)s;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_audio_vol(void *vctx, int32_t v) {
   (void)vctx;
   (void)v;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_net_http(void *vctx, const char *m, const char *u,
@@ -227,7 +286,7 @@ static MpxStatus xbox_net_http(void *vctx, const char *m, const char *u,
   }
   out->status_code = 0u;
   out->body_len = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_ws_connect(void *vctx, const char *u, uint32_t *h) {
@@ -235,8 +294,8 @@ static MpxStatus xbox_ws_connect(void *vctx, const char *u, uint32_t *h) {
   if (u == NULL || h == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  *h = 1u;
-  return MPX_OK;
+  *h = 0u;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_ws_send(void *vctx, uint32_t h, const uint8_t *p,
@@ -245,7 +304,7 @@ static MpxStatus xbox_ws_send(void *vctx, uint32_t h, const uint8_t *p,
   (void)h;
   (void)p;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
@@ -258,13 +317,13 @@ static MpxStatus xbox_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_ws_close(void *vctx, uint32_t h) {
   (void)vctx;
   (void)h;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_input_poll(void *vctx, MpxInputState *out) {
@@ -273,7 +332,7 @@ static MpxStatus xbox_input_poll(void *vctx, MpxInputState *out) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_store_read(void *vctx, const char *k, uint8_t *b,
@@ -286,7 +345,7 @@ static MpxStatus xbox_store_read(void *vctx, const char *k, uint8_t *b,
     return MPX_ERR_INVALID_ARG;
   }
   *out = 0u;
-  return MPX_ERR_NOT_FOUND;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_store_write(void *vctx, const char *k, const uint8_t *d,
@@ -295,13 +354,13 @@ static MpxStatus xbox_store_write(void *vctx, const char *k, const uint8_t *d,
   (void)k;
   (void)d;
   (void)n;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 static MpxStatus xbox_store_del(void *vctx, const char *k) {
   (void)vctx;
   (void)k;
-  return MPX_OK;
+  return MPX_ERR_UNSUPPORTED;
 }
 
 MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
@@ -330,18 +389,18 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
 
   out_hal->media.ctx = ctx;
   out_hal->media.open_stream = xbox_media_open;
-  out_hal->media.play = xbox_ok;
-  out_hal->media.pause = xbox_ok;
+  out_hal->media.play = xbox_unsupported;
+  out_hal->media.pause = xbox_unsupported;
   out_hal->media.seek_ms = xbox_media_seek;
   out_hal->media.set_rate_milli = xbox_media_rate;
   out_hal->media.get_position_ms = xbox_media_pos;
-  out_hal->media.close = xbox_ok;
+  out_hal->media.close = xbox_unsupported;
 
   out_hal->audio.ctx = ctx;
   out_hal->audio.open_pcm = xbox_audio_open;
   out_hal->audio.submit_pcm16 = xbox_audio_pcm;
   out_hal->audio.set_volume_milli = xbox_audio_vol;
-  out_hal->audio.close = xbox_ok;
+  out_hal->audio.close = xbox_unsupported;
 
   out_hal->net.ctx = ctx;
   out_hal->net.http_request = xbox_net_http;

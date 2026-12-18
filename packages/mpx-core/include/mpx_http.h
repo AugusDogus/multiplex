@@ -50,6 +50,8 @@ typedef struct MpxHttpParser {
   char etag[MPX_HTTP_ETAG_MAX];
   char line_buf[MPX_HTTP_LINE_MAX];
   size_t line_len;
+  bool line_overflow;
+  MpxStatus last_error;
 } MpxHttpParser;
 
 MpxStatus mpx_http_parser_init(MpxHttpParser *parser);
