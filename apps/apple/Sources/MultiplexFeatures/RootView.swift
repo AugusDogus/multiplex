@@ -41,6 +41,8 @@ struct SignInView: View {
 
     var body: some View {
         VStack(spacing: theme.gap) {
+            MultiplexLogo(size: theme.size(.display) * 1.5)
+                .foregroundStyle(theme.palette.textPrimary.color)
             Text("Multiplex").font(theme.font(.display))
             Text("Your Plex, together. Sign in with your Plex account; Multiplex talks to your server directly.")
                 .font(theme.font(.body))

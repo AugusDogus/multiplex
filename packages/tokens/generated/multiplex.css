@@ -2,17 +2,17 @@
 
 :root {
   color-scheme: dark;
-  --mpx-color-canvas: #0b0b0e;
-  --mpx-color-surface1: #131318;
-  --mpx-color-surface2: #1a1a21;
-  --mpx-color-surface3: #23232c;
-  --mpx-color-surface4: #2d2d38;
+  --mpx-color-canvas: #0a0a0a;
+  --mpx-color-surface1: #141414;
+  --mpx-color-surface2: #1c1c1c;
+  --mpx-color-surface3: #262626;
+  --mpx-color-surface4: #333333;
   --mpx-color-text-primary: #ffffff;
   --mpx-color-text-secondary: #ffffffb8;
   --mpx-color-text-tertiary: #ffffff8f;
-  --mpx-color-accent: #f5b83d;
-  --mpx-color-on-accent: #0b0b0e;
-  --mpx-color-accent-glow: #f5b83d73;
+  --mpx-color-accent: #f5f5f5;
+  --mpx-color-on-accent: #0a0a0a;
+  --mpx-color-accent-glow: #ffffff59;
   --mpx-color-sync-active: #3dd68c;
   --mpx-color-host: #b49cff;
   --mpx-color-warning: #ff8a4c;
@@ -29,9 +29,9 @@
   --mpx-focus-scale: 1.08;
   --mpx-focus-hover-scale: 1.04;
   --mpx-focus-outline-width: max(3px, var(--mpx-min-stroke));
-  --mpx-focus-outline-color: #f5b83d;
+  --mpx-focus-outline-color: #f5f5f5;
   --mpx-focus-glow-radius: 12px;
-  --mpx-focus-glow-color: #f5b83d73;
+  --mpx-focus-glow-color: #ffffff59;
   --mpx-spring-response: 0.35;
   --mpx-spring-damping: 0.85;
   --mpx-duration-lift: 160ms;
@@ -82,17 +82,17 @@
 @media (prefers-color-scheme: light) {
   :root:is(:not([data-mpx-tier]), [data-mpx-tier="tier1"]):not([data-mpx-theme="dark"]) {
     color-scheme: light;
-    --mpx-color-canvas: #f6f6f8;
-    --mpx-color-surface1: #ffffff;
-    --mpx-color-surface2: #f0f0f3;
-    --mpx-color-surface3: #e8e8ec;
-    --mpx-color-surface4: #dfdfe5;
-    --mpx-color-text-primary: #0b0b0e;
-    --mpx-color-text-secondary: #0b0b0ebd;
-    --mpx-color-text-tertiary: #0b0b0e9e;
-    --mpx-color-accent: #8a5a00;
+    --mpx-color-canvas: #ffffff;
+    --mpx-color-surface1: #fafafa;
+    --mpx-color-surface2: #f5f5f5;
+    --mpx-color-surface3: #ebebeb;
+    --mpx-color-surface4: #e0e0e0;
+    --mpx-color-text-primary: #0a0a0a;
+    --mpx-color-text-secondary: #0a0a0abd;
+    --mpx-color-text-tertiary: #0a0a0a9e;
+    --mpx-color-accent: #171717;
     --mpx-color-on-accent: #ffffff;
-    --mpx-color-accent-glow: #8a5a0059;
+    --mpx-color-accent-glow: #17171740;
     --mpx-color-sync-active: #0f7a45;
     --mpx-color-host: #6b46e0;
     --mpx-color-warning: #b5480b;
@@ -104,17 +104,17 @@
 
 :root:is(:not([data-mpx-tier]), [data-mpx-tier="tier1"])[data-mpx-theme="light"] {
   color-scheme: light;
-  --mpx-color-canvas: #f6f6f8;
-  --mpx-color-surface1: #ffffff;
-  --mpx-color-surface2: #f0f0f3;
-  --mpx-color-surface3: #e8e8ec;
-  --mpx-color-surface4: #dfdfe5;
-  --mpx-color-text-primary: #0b0b0e;
-  --mpx-color-text-secondary: #0b0b0ebd;
-  --mpx-color-text-tertiary: #0b0b0e9e;
-  --mpx-color-accent: #8a5a00;
+  --mpx-color-canvas: #ffffff;
+  --mpx-color-surface1: #fafafa;
+  --mpx-color-surface2: #f5f5f5;
+  --mpx-color-surface3: #ebebeb;
+  --mpx-color-surface4: #e0e0e0;
+  --mpx-color-text-primary: #0a0a0a;
+  --mpx-color-text-secondary: #0a0a0abd;
+  --mpx-color-text-tertiary: #0a0a0a9e;
+  --mpx-color-accent: #171717;
   --mpx-color-on-accent: #ffffff;
-  --mpx-color-accent-glow: #8a5a0059;
+  --mpx-color-accent-glow: #17171740;
   --mpx-color-sync-active: #0f7a45;
   --mpx-color-host: #6b46e0;
   --mpx-color-warning: #b5480b;

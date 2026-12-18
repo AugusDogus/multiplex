@@ -6,7 +6,7 @@ import { createWebClient, type WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
-import { MultiplexLimits, Sheet } from "../components/ui";
+import { MultiplexLimits, MultiplexLogo, Sheet } from "../components/ui";
 import { type Catalog, Details, Home } from "./Home";
 import { describe, runCancellable, runResult } from "./run";
 import { Storage } from "./storage";
@@ -262,7 +262,10 @@ export function App() {
   return (
     <div className="web-shell">
       <header className="web-header">
-        <span className="web-brand">Multiplex</span>
+        <span className="web-brand">
+          <MultiplexLogo />
+          Multiplex
+        </span>
         <span className="web-muted">{catalog.server.name}</span>
         <span className="web-spacer" />
         <button
@@ -377,7 +380,7 @@ function Connect(props: {
   return (
     <main className="web-center">
       <section className="web-card">
-        <p className="web-overline">Multiplex</p>
+        <MultiplexLogo className="web-hero-logo" label="Multiplex" />
         <h1 className="web-title">Watch together, straight from Plex.</h1>
         <p className="web-muted">
           This browser talks to plex.tv, your media server and Watch Together directly. No Multiplex

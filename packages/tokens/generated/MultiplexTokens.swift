@@ -86,17 +86,17 @@ public struct MultiplexPalette: Sendable, Hashable {
 
 public enum MultiplexTokens {
     public static let dark = MultiplexPalette(
-        canvas: MultiplexRGBA(rgba8: 0x0B0B0EFF),
-        surface1: MultiplexRGBA(rgba8: 0x131318FF),
-        surface2: MultiplexRGBA(rgba8: 0x1A1A21FF),
-        surface3: MultiplexRGBA(rgba8: 0x23232CFF),
-        surface4: MultiplexRGBA(rgba8: 0x2D2D38FF),
+        canvas: MultiplexRGBA(rgba8: 0x0A0A0AFF),
+        surface1: MultiplexRGBA(rgba8: 0x141414FF),
+        surface2: MultiplexRGBA(rgba8: 0x1C1C1CFF),
+        surface3: MultiplexRGBA(rgba8: 0x262626FF),
+        surface4: MultiplexRGBA(rgba8: 0x333333FF),
         textPrimary: MultiplexRGBA(rgba8: 0xFFFFFFFF),
         textSecondary: MultiplexRGBA(rgba8: 0xFFFFFFB8),
         textTertiary: MultiplexRGBA(rgba8: 0xFFFFFF8F),
-        accent: MultiplexRGBA(rgba8: 0xF5B83DFF),
-        onAccent: MultiplexRGBA(rgba8: 0x0B0B0EFF),
-        accentGlow: MultiplexRGBA(rgba8: 0xF5B83D73),
+        accent: MultiplexRGBA(rgba8: 0xF5F5F5FF),
+        onAccent: MultiplexRGBA(rgba8: 0x0A0A0AFF),
+        accentGlow: MultiplexRGBA(rgba8: 0xFFFFFF59),
         syncActive: MultiplexRGBA(rgba8: 0x3DD68CFF),
         host: MultiplexRGBA(rgba8: 0xB49CFFFF),
         warning: MultiplexRGBA(rgba8: 0xFF8A4CFF),
@@ -107,17 +107,17 @@ public enum MultiplexTokens {
 
     /// Tier 1 only. TV tiers are dark-only; use `palette(for:prefersLight:)`.
     public static let light = MultiplexPalette(
-        canvas: MultiplexRGBA(rgba8: 0xF6F6F8FF),
-        surface1: MultiplexRGBA(rgba8: 0xFFFFFFFF),
-        surface2: MultiplexRGBA(rgba8: 0xF0F0F3FF),
-        surface3: MultiplexRGBA(rgba8: 0xE8E8ECFF),
-        surface4: MultiplexRGBA(rgba8: 0xDFDFE5FF),
-        textPrimary: MultiplexRGBA(rgba8: 0x0B0B0EFF),
-        textSecondary: MultiplexRGBA(rgba8: 0x0B0B0EBD),
-        textTertiary: MultiplexRGBA(rgba8: 0x0B0B0E9E),
-        accent: MultiplexRGBA(rgba8: 0x8A5A00FF),
+        canvas: MultiplexRGBA(rgba8: 0xFFFFFFFF),
+        surface1: MultiplexRGBA(rgba8: 0xFAFAFAFF),
+        surface2: MultiplexRGBA(rgba8: 0xF5F5F5FF),
+        surface3: MultiplexRGBA(rgba8: 0xEBEBEBFF),
+        surface4: MultiplexRGBA(rgba8: 0xE0E0E0FF),
+        textPrimary: MultiplexRGBA(rgba8: 0x0A0A0AFF),
+        textSecondary: MultiplexRGBA(rgba8: 0x0A0A0ABD),
+        textTertiary: MultiplexRGBA(rgba8: 0x0A0A0A9E),
+        accent: MultiplexRGBA(rgba8: 0x171717FF),
         onAccent: MultiplexRGBA(rgba8: 0xFFFFFFFF),
-        accentGlow: MultiplexRGBA(rgba8: 0x8A5A0059),
+        accentGlow: MultiplexRGBA(rgba8: 0x17171740),
         syncActive: MultiplexRGBA(rgba8: 0x0F7A45FF),
         host: MultiplexRGBA(rgba8: 0x6B46E0FF),
         warning: MultiplexRGBA(rgba8: 0xB5480BFF),
@@ -248,8 +248,8 @@ public enum MultiplexTokens {
         public static let hoverScale: Double = 1.04
         public static let outlineWidthPx: Int = 3
         public static let glowRadiusPx: Int = 12
-        public static let outlineColor = MultiplexRGBA(rgba8: 0xF5B83DFF)
-        public static let glowColor = MultiplexRGBA(rgba8: 0xF5B83D73)
+        public static let outlineColor = MultiplexRGBA(rgba8: 0xF5F5F5FF)
+        public static let glowColor = MultiplexRGBA(rgba8: 0xFFFFFF59)
     }
 
     public enum Motion {

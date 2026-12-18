@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import gg.multiplex.android.SignInStep
+import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.theme.Multiplex
 
 @Composable
@@ -40,6 +41,7 @@ fun LoadingScreen(message: String) = Centered {
 @Composable
 fun SignInScreen(step: SignInStep, onStart: () -> Unit) = Centered {
     val palette = Multiplex.palette
+    MultiplexLogo(size = Multiplex.spacing.gutter * 3, tint = palette.textPrimary, contentDescription = null)
     Text("Multiplex", style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
     when (step) {
         SignInStep.Idle -> {

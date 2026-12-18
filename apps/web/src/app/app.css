@@ -43,10 +43,23 @@ code {
   backdrop-filter: blur(var(--mpx-focus-glow-radius));
 }
 .web-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-2);
   font-family: var(--mpx-font-display);
   font-size: var(--mpx-font-size-title);
   font-weight: 800;
   letter-spacing: -0.02em;
+  color: var(--mpx-color-accent);
+}
+.mpx-logo {
+  inline-size: 1em;
+  block-size: 1em;
+  flex: none;
+}
+.web-hero-logo {
+  inline-size: var(--mpx-font-size-display);
+  block-size: var(--mpx-font-size-display);
   color: var(--mpx-color-accent);
 }
 .web-spacer {

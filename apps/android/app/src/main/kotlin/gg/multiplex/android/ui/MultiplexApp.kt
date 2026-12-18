@@ -55,6 +55,7 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.primitives.ImageResolver
 import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
 import gg.multiplex.android.ui.primitives.MultiplexTransport
 import gg.multiplex.android.ui.screens.ErrorScreen
@@ -136,7 +137,10 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
 
         if (Multiplex.viewport.isExpanded) {
             Row(Modifier.fillMaxSize()) {
-                WideNavigationRail(modifier = Modifier.safeDrawingPadding()) {
+                WideNavigationRail(
+                    modifier = Modifier.safeDrawingPadding(),
+                    header = { MultiplexLogo(size = spacing.gutter, tint = Multiplex.palette.textPrimary) },
+                ) {
                     Destination.entries.forEach { d ->
                         WideNavigationRailItem(
                             selected = destination == d,

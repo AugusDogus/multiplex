@@ -14,7 +14,7 @@ use rune::Pixels;
 /// Scene family painted for a title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motif {
-    /// Amber-noir skyline drowned in fog.
+    /// Silver-noir rain cityscape with cool atmospheric shafts and mist.
     NoirCity,
     /// Layered desert ridges under a pale sun.
     DuneSun,
@@ -78,7 +78,7 @@ impl Artwork {
         let lower = key.to_ascii_lowercase();
         match kind {
             MediaKind::Movie if lower.contains("blade-runner") => {
-                keyed(Motif::NoirCity, DARK.accent, DARK.warning)
+                keyed(Motif::NoirCity, DARK.accent, DARK.offline)
             }
             MediaKind::Movie if lower.contains("dune") => {
                 keyed(Motif::DuneSun, DARK.warning, DARK.accent)
@@ -185,23 +185,26 @@ impl Artwork {
         let canvas = rgb(DARK.canvas);
         let key = rgb(self.keys.key);
         let glow = rgb(self.keys.glow);
+        // Cool graphite body tone and a restrained silver highlight.
+        let steel = mix(canvas, glow, 0.55);
+        let silver = mix(glow, key, 0.45);
         let horizon = 0.66;
-        // Rust-dark zenith to a burning amber horizon.
+        // Charcoal zenith to a pale silver horizon haze.
         let t = smoothstep(0.0, horizon, v);
-        let mut sky = mix(mix(canvas, glow, 0.22), mix(key, glow, 0.35), t * t);
-        // Giant diffuse sodium glow behind the towers.
+        let mut sky = mix(mix(canvas, steel, 0.3), mix(steel, silver, 0.35), t * t);
+        // Diffuse moonlit glow behind the towers.
         let gx = ar * 0.68;
         let d = ((x - gx).powi(2) + (v - 0.52).powi(2) * 1.6).sqrt();
-        sky = add(sky, scale(key, 0.55 * (-d * 3.2).exp()));
-        // Crepuscular shafts fanning out of the glow.
+        sky = add(sky, scale(silver, 0.32 * (-d * 3.2).exp()));
+        // Atmospheric shafts fanning out of the glow.
         let ray = fbm((v - 0.52).atan2(x - gx) * 9.0, 0.5, s ^ 3, 2);
         sky = add(
             sky,
-            scale(key, 0.12 * smoothstep(0.45, 0.8, ray) * (-d * 1.4).exp()),
+            scale(silver, 0.1 * smoothstep(0.45, 0.8, ray) * (-d * 1.4).exp()),
         );
         // Drifting fog bands.
         let fog = fbm(x * 2.2, v * 7.0, s, 4);
-        sky = mix(sky, mix(key, rgb(DARK.text_primary), 0.15), 0.18 * fog * t);
+        sky = mix(sky, silver, 0.14 * fog * t);
 
         let mut c = sky;
         // Three skyline layers, hazier toward the back.
@@ -220,9 +223,9 @@ impl Artwork {
             }
             if v > top {
                 let haze = 0.62 - depth * 0.42;
-                let silhouette = mix(canvas, mix(key, glow, 0.5), 0.10 + 0.08 * (1.0 - depth));
+                let silhouette = mix(canvas, steel, 0.1 + 0.1 * (1.0 - depth));
                 c = mix(silhouette, sky, haze.clamp(0.0, 1.0));
-                // Lit windows on the nearer layers.
+                // Cool lit windows on the nearer layers.
                 if layer > 0 {
                     let wy = ((v - top) * 120.0).floor() as i32 as u32;
                     let wx = (fx * 6.0).floor() as u32;
@@ -230,17 +233,17 @@ impl Artwork {
                     let lit = hash2(ci * 7 + wx, wy, s ^ layer) > odds;
                     let in_cell = ((v - top) * 120.0).fract() < 0.45 && (fx * 6.0).fract() < 0.45;
                     if lit && in_cell && fx > 0.08 && fx < 0.92 {
-                        c = mix(c, mix(key, rgb(DARK.text_primary), 0.3), 0.75 - depth * 0.3);
+                        c = mix(c, mix(silver, key, 0.35), 0.6 - depth * 0.25);
                     }
                 }
             }
         }
-        // Wet street reflecting the glow.
+        // Wet street mirroring the silver glow.
         if v > 0.9 {
             let r = (v - 0.9) / 0.1;
             c = mix(
                 c,
-                mix(canvas, key, 0.12 + 0.1 * fbm(x * 30.0, v * 4.0, s, 2)),
+                mix(canvas, silver, 0.1 + 0.1 * fbm(x * 30.0, v * 4.0, s, 2)),
                 r,
             );
         }
@@ -252,9 +255,17 @@ impl Artwork {
         if head || coat {
             c = mix(canvas, c, 0.08);
         }
-        // Low ground mist over everything.
-        let mist = smoothstep(0.7, 0.98, v) * fbm(x * 3.0 + 9.0, v * 10.0, s ^ 7, 3);
-        mix(c, mix(key, rgb(DARK.text_primary), 0.2), 0.22 * mist)
+        // Slanted rain streaks over the whole frame.
+        let slant = x + v * 0.12;
+        let lane = (slant * 150.0).floor() as i32 as u32;
+        let drop = hash2(lane, 5, s ^ 0x5A17);
+        let seg = (v * 5.0 + drop * 13.0).fract();
+        if drop > 0.62 && seg < 0.22 && (slant * 150.0).fract() < 0.14 {
+            c = add(c, scale(silver, 0.1 + 0.08 * drop));
+        }
+        // Low rain mist over everything.
+        let mist = smoothstep(0.6, 0.98, v) * fbm(x * 3.0 + 9.0, v * 10.0, s ^ 7, 3);
+        mix(c, silver, 0.2 * mist)
     }
 
     fn dune_sun(&self, x: f32, v: f32, ar: f32) -> V3 {

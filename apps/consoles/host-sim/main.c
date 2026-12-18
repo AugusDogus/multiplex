@@ -418,22 +418,22 @@ static RgbF synth_cinema_pixel(uint32_t tex_id, bool is_video, bool is_backdrop,
 
   /* --- 1. SOLARIS DRIFT: Hero Backdrop (1101), Video Frame, and Poster (101) --- */
   if (is_video || (is_backdrop && base_id == 101u) || base_id == 101u) {
-    /* Deep indigo cosmos -> terracotta nebula -> warm amber-gold eclipse */
-    RgbF sky_top = rgb_hex(0x090C1Eu);
-    RgbF sky_mid = rgb_hex(0x191636u);
-    RgbF horizon_warm = rgb_hex(0x9C441Du);
-    RgbF gold_glow = rgb_hex(0xF5B83Du);
-    RgbF corona_hi = rgb_hex(0xFFF0C2u);
+    /* Deep obsidian/graphite cosmos -> cool silver-slate mist -> crisp white eclipse */
+    RgbF sky_top = rgb_hex(0x07080Bu);
+    RgbF sky_mid = rgb_hex(0x13161Du);
+    RgbF slate_mist = rgb_hex(0x343D4Cu);
+    RgbF silver_glow = rgb_hex(0xBCC8D8u);
+    RgbF corona_hi = rgb_hex(0xF8FAFCu);
 
     double neb = fbm(u * 3.8 + 1.2, v * 2.6 + 0.5, 101u);
     RgbF col = rgb_lerp(sky_top, sky_mid, smoothstep(0.0, 0.55, v));
-    col = rgb_lerp(col, horizon_warm,
-                   smoothstep(0.32, 0.85, v + (neb - 0.5) * 0.25) * 0.72);
+    col = rgb_lerp(col, slate_mist,
+                   smoothstep(0.30, 0.85, v + (neb - 0.5) * 0.25) * 0.66);
 
-    /* Sweeping diagonal warm cosmic dust band */
+    /* Sweeping diagonal cool silver cosmic mist band */
     double band_d = fabs((v - 0.58) + (u - 0.55) * 0.28 + (neb - 0.5) * 0.16);
     double band = exp(-band_d * band_d * 24.0);
-    col = rgb_add_glow(col, gold_glow, band * 0.42);
+    col = rgb_add_glow(col, silver_glow, band * 0.34);
 
     /* Planet & eclipse position tuned per aspect */
     double aspect = (is_video || is_backdrop) ? 1.85 : 0.68;
@@ -444,12 +444,12 @@ static RgbF synth_cinema_pixel(uint32_t tex_id, bool is_video, bool is_backdrop,
     double dy = (v - py);
     double dist = sqrt(dx * dx + dy * dy);
 
-    /* Radiant solar eclipse glow behind planet */
+    /* Radiant crisp white & silver eclipse corona behind planet */
     double sun_dx = (u - (px - 0.04)) * aspect;
     double sun_dy = (v - (py - 0.05));
     double sun_d = sqrt(sun_dx * sun_dx + sun_dy * sun_dy);
-    col = rgb_add_glow(col, gold_glow, exp(-sun_d * 2.8) * (is_backdrop ? 0.78 : 0.85));
-    col = rgb_add_glow(col, corona_hi, exp(-sun_d * 8.2) * (is_backdrop ? 0.52 : 0.68));
+    col = rgb_add_glow(col, silver_glow, exp(-sun_d * 2.9) * (is_backdrop ? 0.64 : 0.74));
+    col = rgb_add_glow(col, corona_hi, exp(-sun_d * 8.0) * (is_backdrop ? 0.54 : 0.70));
 
     /* Tilted orbital ring behind/front of planet */
     double rx = dx * 0.94 + dy * 0.34;
@@ -459,34 +459,34 @@ static RgbF synth_cinema_pixel(uint32_t tex_id, bool is_video, bool is_backdrop,
                   (0.55 + 0.45 * sin(rdist * 45.0));
     double disc_mask = 1.0 - smoothstep(pr - 0.008, pr + 0.008, dist);
     if (dy <= 0.02) {
-      col = rgb_add_glow(col, rgb_lerp(gold_glow, corona_hi, 0.35),
-                         ring * 0.65 * (1.0 - disc_mask));
+      col = rgb_add_glow(col, rgb_lerp(silver_glow, corona_hi, 0.45),
+                         ring * 0.62 * (1.0 - disc_mask));
     }
 
-    /* Smooth anti-aliased dark obsidian planet disc with illuminated golden crescent limb */
+    /* Smooth anti-aliased dark obsidian planet disc with illuminated silver-white crescent limb */
     if (disc_mask > 0.001) {
       double edge = smoothstep(pr - 0.045, pr, dist);
       double lit_side = clamp01((-dx * 0.65 - dy * 0.75) / (pr + 1e-4));
-      RgbF planet_dark = rgb_hex(0x0B0B14u);
-      RgbF planet_lit = rgb_lerp(horizon_warm, corona_hi, lit_side * lit_side);
+      RgbF planet_dark = rgb_hex(0x08090Cu);
+      RgbF planet_lit = rgb_lerp(slate_mist, corona_hi, lit_side * lit_side);
       double shade = pow(lit_side, 2.2) * edge;
       RgbF pcol = rgb_lerp(planet_dark, planet_lit, shade * 0.92);
       col = rgb_lerp(col, pcol, disc_mask);
     }
     if (dy > 0.0) {
-      col = rgb_add_glow(col, rgb_lerp(gold_glow, corona_hi, 0.35), ring * 0.62);
+      col = rgb_add_glow(col, rgb_lerp(silver_glow, corona_hi, 0.45), ring * 0.60);
     }
-    /* Atmospheric rim bloom around planet silhouette */
+    /* Atmospheric crisp white rim bloom around planet silhouette */
     double rim = exp(-pow((dist - pr) * 18.0, 2.0));
-    col = rgb_add_glow(col, corona_hi, rim * 0.38);
+    col = rgb_add_glow(col, corona_hi, rim * 0.42);
 
-    /* Silhouetted desert/orbital horizon ridge at bottom */
+    /* Silhouetted obsidian/graphite orbital horizon ridge at bottom */
     double ridge_h = (is_video || is_backdrop)
                          ? (0.82 - 0.06 * sin(u * 5.2 + 0.8) - 0.04 * neb)
                          : (0.76 - 0.08 * sin(u * 4.5 + 1.1) - 0.05 * neb);
     if (v > ridge_h) {
       double blend_r = smoothstep(ridge_h, ridge_h + 0.025, v);
-      RgbF sil = rgb_lerp(rgb_hex(0x0C0A12u), rgb_hex(0x1B1118u),
+      RgbF sil = rgb_lerp(rgb_hex(0x090A0Du), rgb_hex(0x161920u),
                           exp(-(v - ridge_h) * 14.0));
       col = rgb_lerp(col, sil, blend_r);
     }
@@ -498,16 +498,16 @@ static RgbF synth_cinema_pixel(uint32_t tex_id, bool is_video, bool is_backdrop,
       double hull = fabs(sy + sx * 0.12) - 0.024 * (1.0 - clamp01(fabs(sx) * 4.2));
       double ship_m = (1.0 - smoothstep(-0.008, 0.008, hull)) *
                       (1.0 - smoothstep(0.19, 0.22, fabs(sx)));
-      col = rgb_lerp(col, rgb_hex(0x0C0D14u), ship_m);
+      col = rgb_lerp(col, rgb_hex(0x0A0B0Eu), ship_m);
       double eng = sqrt((u - 0.165) * (u - 0.165) * 3.4 + (v - 0.575) * (v - 0.575));
-      col = rgb_add_glow(col, rgb_hex(0x7AD7FFu), exp(-eng * 24.0) * 0.85);
+      col = rgb_add_glow(col, rgb_hex(0xDCE8FFu), exp(-eng * 24.0) * 0.85);
     }
 
-    /* Soft atmospheric star bokeh in upper sky (keep clear of top border on video) */
+    /* Soft atmospheric starfield bokeh in upper sky (keep clear of top border on video) */
     double st_n = value_noise(u * 24.0, v * 16.0, 777u);
-    if (st_n > 0.87 && v > 0.08 && v < 0.62 && dist > pr * 1.15) {
-      double sparkle = smoothstep(0.87, 0.98, st_n) * (1.0 - v * 1.3);
-      col = rgb_add_glow(col, corona_hi, sparkle * 0.48);
+    if (st_n > 0.84 && v > 0.08 && v < 0.64 && dist > pr * 1.15) {
+      double sparkle = smoothstep(0.84, 0.98, st_n) * (1.0 - v * 1.25);
+      col = rgb_add_glow(col, corona_hi, sparkle * 0.56);
     }
     return col;
   }

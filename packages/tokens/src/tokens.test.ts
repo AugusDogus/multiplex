@@ -158,7 +158,9 @@ describe("Multiplex token spec", () => {
   });
 
   test("pins the core Multiplex token values", () => {
-    expect(Color.toHex(multiplex.color.dark.canvas)).toBe("#0b0b0e");
+    expect(Color.toHex(multiplex.color.dark.canvas)).toBe("#0a0a0a");
+    expect(Color.toHex(multiplex.color.dark.accent.base)).toBe("#f5f5f5");
+    expect(Color.toHex(multiplex.color.light.accent.base)).toBe("#171717");
     expect(multiplex.typography.sizeVh).toEqual({
       display: 6,
       title: 3.6,
@@ -442,7 +444,7 @@ describe("compile", () => {
 
   test("multiplex.css exposes custom properties with Tier 1-only light mode", () => {
     const css = get("multiplex.css");
-    expect(css).toContain("--mpx-color-canvas: #0b0b0e;");
+    expect(css).toContain("--mpx-color-canvas: #0a0a0a;");
     expect(css).toContain("--mpx-font-size-caption: max(2.1vh, var(--mpx-min-text));");
     expect(css).toContain("--mpx-ease: cubic-bezier(0.22, 1, 0.36, 1);");
     expect(css).toContain("--mpx-tile-poster-aspect: 2 / 3;");
@@ -459,7 +461,7 @@ describe("compile", () => {
     const swift = get("MultiplexTokens.swift");
     expect(swift).toContain("public struct MultiplexRGBA: Sendable, Hashable {");
     expect(swift).toContain("public struct MultiplexTierCapabilities: Sendable, Hashable {");
-    expect(swift).toContain("canvas: MultiplexRGBA(rgba8: 0x0B0B0EFF)");
+    expect(swift).toContain("canvas: MultiplexRGBA(rgba8: 0x0A0A0AFF)");
     expect(swift).toContain("public enum Glass {");
     expect(swift).toContain("return caps.blur && caps.alphaLayers");
     expect(swift).toContain(
@@ -474,7 +476,7 @@ describe("compile", () => {
     const kt = get("MultiplexTokens.kt");
     expect(kt).toContain("package gg.multiplex.tokens");
     expect(kt).toContain("object MultiplexTokens {");
-    expect(kt).toContain("canvas = Color(0xFF0B0B0E),");
+    expect(kt).toContain("canvas = Color(0xFF0A0A0A),");
     expect(kt).toContain("val Easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)");
     expect(kt).toContain("fun MultiplexPalette.toColorScheme(dark: Boolean): ColorScheme =");
     expect(kt).toContain("spring(dampingRatio = SpringDampingRatio, stiffness = SpringStiffness)");
@@ -485,7 +487,7 @@ describe("compile", () => {
     expect(rs).toContain("pub struct TierCapabilities {");
     expect(rs).toContain("pub const TIER4: TierCapabilities = TierCapabilities {");
     expect(rs).toContain("safe_rect: Rect { x: 24, y: 18, w: 592, h: 444 },");
-    expect(rs).toContain("canvas: Rgba8::new(0x0B, 0x0B, 0x0E, 0xFF),");
+    expect(rs).toContain("canvas: Rgba8::new(0x0A, 0x0A, 0x0A, 0xFF),");
     expect(rs).toContain("pub const EASE_LUT: [u16; 256] = [");
   });
 
@@ -493,8 +495,8 @@ describe("compile", () => {
     const h = get("mpx_tokens.h");
     expect(h).toMatch(/^#ifndef MPX_TOKENS_H$/m);
     expect(h).toMatch(/^#endif \/\* MPX_TOKENS_H \*\/$/m);
-    expect(h).toMatch(/#define MPX_COLOR_CANVAS_RGBA8\s+UINT32_C\(0x0B0B0EFF\)/);
-    expect(h).toMatch(/#define MPX_COLOR_CANVAS_RGB565\s+UINT16_C\(0x0862\)/);
+    expect(h).toMatch(/#define MPX_COLOR_CANVAS_RGBA8\s+UINT32_C\(0x0A0A0AFF\)/);
+    expect(h).toMatch(/#define MPX_COLOR_CANVAS_RGB565\s+UINT16_C\(0x0841\)/);
     expect(h).not.toContain("MPX_TIER1_");
     for (const tier of ["TIER2", "TIER3", "TIER4"])
       expect(h).toContain(`#define MPX_${tier}_SAFE_W`);
@@ -582,7 +584,7 @@ describe("native toolchains (skipped when not installed)", () => {
         expect(build.code).toBe(0);
         const probe = await run([exe]);
         const [start, end, mid, safeW, canvas] = probe.out.trim().split(" ").map(Number);
-        expect([start, end, safeW, canvas]).toEqual([0, 65535, 592, 0x0862]);
+        expect([start, end, safeW, canvas]).toEqual([0, 65535, 592, 0x0841]);
         const analytic = Easing.evaluate(multiplex.motion.eased.easing, 32768 / 65535) * LUT_MAX;
         expect(Math.abs((mid ?? 0) - analytic)).toBeLessThan(LUT_MAX * 0.002);
       } finally {

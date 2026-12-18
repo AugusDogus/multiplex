@@ -45,6 +45,12 @@ public struct BrowseView: View {
             #if os(iOS)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .toolbarTitleDisplayMode(.inlineLarge)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    MultiplexLogo(size: theme.size(.title))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                }
+            }
             #endif
         }
     }

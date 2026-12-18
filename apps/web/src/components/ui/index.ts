@@ -1,4 +1,5 @@
 export { Hero, type HeroProps } from "./Hero";
+export { MultiplexLogo, multiplexLogoPath, type MultiplexLogoProps } from "./MultiplexLogo";
 export {
   ChatDrawer,
   ReactionBursts,

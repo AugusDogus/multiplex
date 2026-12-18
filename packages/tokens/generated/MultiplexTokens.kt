@@ -69,17 +69,17 @@ data class MultiplexPalette(
 
 object MultiplexTokens {
     val Dark = MultiplexPalette(
-        canvas = Color(0xFF0B0B0E),
-        surface1 = Color(0xFF131318),
-        surface2 = Color(0xFF1A1A21),
-        surface3 = Color(0xFF23232C),
-        surface4 = Color(0xFF2D2D38),
+        canvas = Color(0xFF0A0A0A),
+        surface1 = Color(0xFF141414),
+        surface2 = Color(0xFF1C1C1C),
+        surface3 = Color(0xFF262626),
+        surface4 = Color(0xFF333333),
         textPrimary = Color(0xFFFFFFFF),
         textSecondary = Color(0xB8FFFFFF),
         textTertiary = Color(0x8FFFFFFF),
-        accent = Color(0xFFF5B83D),
-        onAccent = Color(0xFF0B0B0E),
-        accentGlow = Color(0x73F5B83D),
+        accent = Color(0xFFF5F5F5),
+        onAccent = Color(0xFF0A0A0A),
+        accentGlow = Color(0x59FFFFFF),
         syncActive = Color(0xFF3DD68C),
         host = Color(0xFFB49CFF),
         warning = Color(0xFFFF8A4C),
@@ -90,17 +90,17 @@ object MultiplexTokens {
 
     /** Tier 1 only. TV tiers are dark-only; use [palette]. */
     val Light = MultiplexPalette(
-        canvas = Color(0xFFF6F6F8),
-        surface1 = Color(0xFFFFFFFF),
-        surface2 = Color(0xFFF0F0F3),
-        surface3 = Color(0xFFE8E8EC),
-        surface4 = Color(0xFFDFDFE5),
-        textPrimary = Color(0xFF0B0B0E),
-        textSecondary = Color(0xBD0B0B0E),
-        textTertiary = Color(0x9E0B0B0E),
-        accent = Color(0xFF8A5A00),
+        canvas = Color(0xFFFFFFFF),
+        surface1 = Color(0xFFFAFAFA),
+        surface2 = Color(0xFFF5F5F5),
+        surface3 = Color(0xFFEBEBEB),
+        surface4 = Color(0xFFE0E0E0),
+        textPrimary = Color(0xFF0A0A0A),
+        textSecondary = Color(0xBD0A0A0A),
+        textTertiary = Color(0x9E0A0A0A),
+        accent = Color(0xFF171717),
         onAccent = Color(0xFFFFFFFF),
-        accentGlow = Color(0x598A5A00),
+        accentGlow = Color(0x40171717),
         syncActive = Color(0xFF0F7A45),
         host = Color(0xFF6B46E0),
         warning = Color(0xFFB5480B),
@@ -217,8 +217,8 @@ object MultiplexTokens {
         const val HoverScale: Float = 1.04f
         val OutlineWidth: Dp = 3.dp
         val GlowRadius: Dp = 12.dp
-        val OutlineColor = Color(0xFFF5B83D)
-        val GlowColor = Color(0x73F5B83D)
+        val OutlineColor = Color(0xFFF5F5F5)
+        val GlowColor = Color(0x59FFFFFF)
     }
 
     object Motion {

@@ -43,7 +43,8 @@ FACES: List[Tuple[str, int, int, bool]] = [
 #   96    : U+2026 ellipsis '…'
 #   97    : U+2022 bullet '•'
 #   98    : U+25B6 geometric play triangle '▶' (synthesized cleanly at supersample)
-SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6]
+#   99    : U+2318 Multiplex Command logo '⌘' (Lucide Command path, supersampled SDF)
+SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6, 0x2318]
 GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS)
 
 
@@ -176,15 +177,105 @@ def rasterize_play_triangle(px_size: int, deflicker: bool) -> Tuple[int, int, in
     return (w, h, bearing_x, bearing_y, advance, bytes(data))
 
 
+def dist_to_multiplex_logo_path(x: float, y: float) -> float:
+    """
+    Exact Euclidean distance to Lucide's Command looped-square SVG path
+    in its native 24x24 viewBox:
+      M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3
+    Exploits exact 4-fold symmetry around (12, 12).
+    """
+    ax = abs(x - 12.0)
+    ay = abs(y - 12.0)
+    d_vert = math.hypot(ax - 3.0, max(0.0, ay - 6.0))
+    d_horiz = math.hypot(max(0.0, ax - 6.0), ay - 3.0)
+    d = d_vert if d_vert < d_horiz else d_horiz
+    if ax >= 6.0 or ay >= 6.0:
+        d_arc = abs(math.hypot(ax - 6.0, ay - 6.0) - 3.0)
+        if d_arc < d:
+            d = d_arc
+    return d
+
+
+def rasterize_multiplex_logo(
+    px_size: int, cap_height: int, deflicker: bool
+) -> Tuple[int, int, int, int, int, bytes]:
+    """
+    Supersample-rasterize the exact Lucide Command '⌘' Multiplex logo glyph
+    with smooth rounded arcs and crisp 2px-equivalent stroke in 24x24 space.
+    """
+    # Map inked extent [2, 22] (20 viewBox units) to crisp optical logo size
+    ink_px = max(12, int(round(px_size * 0.88)))
+    if deflicker and (ink_px & 1) == 1:
+        ink_px += 1
+    pad = 1
+    cw = ink_px + pad * 2
+    ch = ink_px + pad * 2
+
+    # Slightly reinforce stroke only on tiny 480i sizes (<22px) so horizontal bars
+    # stay >= 2px solid without closing the 4 corner loop holes.
+    stroke_half_vb = 1.08 if (deflicker and px_size <= 20) else 1.0
+    # ViewBox coordinate range mapped across ink_px pixels: [2.0 - margin, 22.0 + margin]
+    vb_span = 20.0 + (stroke_half_vb - 1.0) * 2.0
+    vb_origin = 12.0 - vb_span * 0.5
+    vb_per_px = vb_span / float(ink_px)
+
+    ss = 8
+    inv_ss2 = 1.0 / float(ss * ss)
+    rows: List[List[int]] = [[0] * cw for _ in range(ch)]
+    for py in range(ch):
+        for px in range(cw):
+            hits = 0
+            for sy in range(ss):
+                vy = vb_origin + ((py - pad) + (sy + 0.5) / ss) * vb_per_px
+                for sx in range(ss):
+                    vx = vb_origin + ((px - pad) + (sx + 0.5) / ss) * vb_per_px
+                    if dist_to_multiplex_logo_path(vx, vy) <= stroke_half_vb:
+                        hits += 1
+            rows[py][px] = int(round(hits * inv_ss2 * 255.0))
+
+    if deflicker:
+        rows = deflicker_480i_column(rows, max_peak_delta=16)
+
+    rh = len(rows)
+    rw = len(rows[0]) if rh > 0 else 0
+    min_x, min_y = rw, rh
+    max_x, max_y = -1, -1
+    for y in range(rh):
+        for x in range(rw):
+            if rows[y][x] > 3:
+                min_x = min(min_x, x)
+                min_y = min(min_y, y)
+                max_x = max(max_x, x)
+                max_y = max(max_y, y)
+    if max_x < min_x:
+        return (0, 0, 0, 0, ink_px + 2, b"")
+
+    w = max_x - min_x + 1
+    h = max_y - min_y + 1
+    data = bytearray()
+    for y in range(min_y, max_y + 1):
+        for x in range(min_x, max_x + 1):
+            data.append(rows[y][x])
+
+    # Optically center vertically against the face cap height
+    bearing_x = 0
+    bearing_y = -int(round((cap_height + h) * 0.5))
+    advance = w + max(2, px_size // 6)
+    return (w, h, bearing_x, bearing_y, advance, bytes(data))
+
+
 def rasterize_glyph(
     font: ImageFont.FreeTypeFont,
     codepoint: int,
     px_size: int,
     ascent: int,
+    cap_height: int,
     deflicker: bool,
 ) -> Tuple[int, int, int, int, int, bytes]:
     if codepoint == 0x25B6:
         return rasterize_play_triangle(px_size, deflicker)
+    if codepoint == 0x2318:
+        return rasterize_multiplex_logo(px_size, cap_height, deflicker)
 
     ch = chr(codepoint)
     advance = int(round(font.getlength(ch)))
@@ -274,7 +365,7 @@ def main() -> int:
         face_start = len(alpha_blob)
         for cp in codepoints:
             w, h, bx, by, adv, pixels = rasterize_glyph(
-                font, cp, px_size, ascent, deflicker
+                font, cp, px_size, ascent, cap_height, deflicker
             )
             offset = len(alpha_blob)
             alpha_blob.extend(pixels)
@@ -407,6 +498,9 @@ def main() -> int:
   }
   if (codepoint == 0x25B6u) {
     return 98u;
+  }
+  if (codepoint == 0x2318u) {
+    return 99u;
   }
   return (size_t)('?' - 32);
 }

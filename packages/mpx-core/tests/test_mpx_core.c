@@ -1235,8 +1235,13 @@ static void run_app_controller_tests(void) {
 
   /* Verify Tier 4 Home proportional Inter measurement: ZERO clipped glyph runs! */
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render seeded home t4");
+  EXPECT(mpx_measure_text_px(MPX_TIER_4, "\xE2\x8C\x98", 18u) >= 16,
+         "Multiplex Command logo glyph U+2318 baked into Tier 4 atlas");
+  EXPECT(mpx_measure_text_px(MPX_TIER_2, "\xE2\x8C\x98", 28u) >= 24,
+         "Multiplex Command logo glyph U+2318 baked into Tier 2 atlas");
   bool saw_solaris = false;
   bool saw_compact_meta = false;
+  bool saw_brand_logo = false;
   for (size_t i = 0u; i < list.cmd_count; ++i) {
     const MpxDrawCmd *c = &list.cmds[i];
     if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
@@ -1251,11 +1256,15 @@ static void run_app_controller_tests(void) {
     if (strcmp(txt, "Solaris Drift") == 0) {
       saw_solaris = true;
     }
+    if (strstr(txt, "\xE2\x8C\x98 Multiplex") != NULL) {
+      saw_brand_logo = true;
+    }
     if (strstr(txt, "2026") != NULL && strstr(txt, "2h 08m") != NULL) {
       saw_compact_meta = true;
     }
   }
   EXPECT(saw_solaris, "Tier 4 focused title Solaris Drift fits cleanly with Inter");
+  EXPECT(saw_brand_logo, "Tier 4 Home emits Multiplex Command logo glyph");
   EXPECT(saw_compact_meta, "Tier 4 cinema metadata 2026 · 2h 08m fits unclipped");
 
   /* Explicitly verify proportional ellipsizer truncates an overlong string cleanly */

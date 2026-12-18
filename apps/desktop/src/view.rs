@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use mpx_protocol::{MediaItem, MediaKind, Participant};
 use mpx_tokens::{Palette, Rgba8, TIER1, TypeRole, focus, primitive};
-use rune::{Color, Cx, El, SurfaceFit, TextStyle, col, el, row, text};
+use rune::{Color, Cx, El, Icon, SurfaceFit, TextStyle, col, el, icon, row, text};
 
 use crate::artwork::{ArtSlot, Artwork};
 use crate::playback::{PlaybackBackend, TransportState, VideoSurface};
@@ -33,6 +33,13 @@ const LANDSCAPE_H: f32 = POSTER_H * 5.0 / 8.0;
 const AVATAR: f32 = VIEW_H * primitive::ROOM_AVATAR_VH / 100.0 * SHELF_DENSITY;
 const DOCK_THUMB_H: f32 = space::XL + space::LG + space::XS;
 const PILL: f32 = VIEW_H;
+
+/// The Multiplex looped-square `⌘` mark (24x24 viewBox, stroked in the element's color).
+static MULTIPLEX_LOGO: Icon = Icon {
+    name: "multiplex-logo",
+    view: 24.0,
+    body: r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 fn c(token: Rgba8) -> Color {
     tokens::rgba(token)
@@ -239,18 +246,11 @@ fn header_bar(s: &DesktopState) -> El {
         .items_center()
         .gap(space::SM + space::XS / 2.0)
         .child(
-            el().key("multiplex-brand-mark")
-                .size(space::XL, space::XL)
-                .radius(space::SM)
-                .fill(c(P.accent))
-                .linear_gradient(PI * 0.75, [(0.0, c(P.accent)), (1.0, c(P.warning))])
-                .shadow(space::XS, space::LG, a(P.accent, veil::TRACK))
-                .center()
-                .child(
-                    el().size(space::SM, space::SM)
-                        .radius(space::XS)
-                        .fill(c(P.on_accent)),
-                ),
+            icon(&MULTIPLEX_LOGO, space::XL)
+                .key("multiplex-brand-mark")
+                .role("img")
+                .label("Multiplex logo")
+                .color(c(P.text_primary)),
         )
         .child(
             text("Multiplex")
@@ -396,7 +396,6 @@ fn header_bar(s: &DesktopState) -> El {
 
 fn hero_section(s: &DesktopState) -> El {
     let featured = s.featured_item();
-    let key = featured.map_or(P.accent, |item| Artwork::for_item(item).keys.key);
     let cta_focused = s.focus == FocusTarget::HeroCta;
 
     let action = if !s.is_live() {
@@ -482,7 +481,7 @@ fn hero_section(s: &DesktopState) -> El {
         .child(
             text(overline)
                 .font(font(TypeRole::Overline, 300.0))
-                .color(c(key)),
+                .color(c(P.accent)),
         )
         .child(
             text(s.active_title.as_str())
@@ -587,7 +586,6 @@ fn tile_card(
     row_h: f32,
 ) -> El {
     let kind = item.media_kind();
-    let art = Artwork::for_item(item);
     let aspect = Artwork::tile_aspect(kind);
     let art_w = (row_h * aspect.w as f32 / aspect.h as f32).round();
     let focused = s.focus
@@ -648,8 +646,8 @@ fn tile_card(
                             el().w_frac(f32::from(progress) / 100.0)
                                 .h_full()
                                 .radius(PILL)
-                                .fill(c(art.keys.key))
-                                .shadow(0.0, space::SM, a(art.keys.key, veil::GLASS)),
+                                .fill(c(P.accent))
+                                .shadow(0.0, space::SM, c(P.accent_glow)),
                         ),
                 ),
         );
@@ -980,7 +978,6 @@ fn transport_overlay(s: &DesktopState) -> El {
         .clone()
         .unwrap_or_else(|| (s.active_title.clone(), s.video.telemetry()));
     let featured = s.featured_item();
-    let key = featured.map_or(P.accent, |item| Artwork::for_item(item).keys.key);
     let thumb_w = DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32;
 
     let thumb = match (s.player.is_some(), featured) {
@@ -1029,8 +1026,8 @@ fn transport_overlay(s: &DesktopState) -> El {
                         .w_frac(frac.max(0.01))
                         .h_full()
                         .radius(PILL)
-                        .fill(c(key))
-                        .shadow(0.0, space::MD, a(key, veil::GLASS))
+                        .fill(c(P.accent))
+                        .shadow(0.0, space::MD, c(P.accent_glow))
                         .items_center()
                         .justify_end()
                         .child(
@@ -1038,7 +1035,7 @@ fn transport_overlay(s: &DesktopState) -> El {
                                 .mr(-knob / 2.0)
                                 .radius(PILL)
                                 .fill(c(P.text_primary))
-                                .shadow(0.0, space::SM, a(key, veil::SCRIM)),
+                                .shadow(0.0, space::SM, c(P.accent_glow)),
                         ),
                 ),
         )
@@ -1121,10 +1118,7 @@ fn transport_overlay(s: &DesktopState) -> El {
             tel.playback_rate
         )
     } else {
-        format!(
-            "{}  ·  {:.2}x  ·  frame {}",
-            tel.backend_name, tel.playback_rate, tel.presented_frames
-        )
+        String::from("4K HDR10  ·  Direct Play")
     };
 
     let info_col = col()

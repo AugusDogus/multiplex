@@ -48,7 +48,7 @@ mod tests {
         assert_eq!(palette(Tier::Tier2, true), DARK);
         assert_eq!(palette(Tier::Tier3, true), DARK);
         assert_eq!(palette(Tier::Tier4, true), DARK);
-        assert_eq!(DARK.canvas.packed(), 0x0B0B_0EFF);
+        assert_eq!(DARK.canvas.packed(), 0x0A0A_0AFF);
         assert_eq!(DARK.accent, focus::OUTLINE_COLOR);
         assert_eq!(DARK.accent_glow, focus::GLOW_COLOR);
     }
