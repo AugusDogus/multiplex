@@ -370,6 +370,11 @@ static void run_syncplay_vectors(JsonCursor root) {
     EXPECT(mpx_sync_init(&state, local_dev, init_cmd, init_paused, init_pos,
                          init_ts, drift) == MPX_OK,
            "%s sync_init", vec_id);
+    if (json_find_field(init_obj, "playbackRate", &val)) {
+      EXPECT(json_parse_double(&val, &state.playback_rate),
+             "%s initial.playbackRate", vec_id);
+      state.rate_milli = (int32_t)llround(state.playback_rate * 1000.0);
+    }
     if (strcmp(auth_str, "claimed") == 0) {
       mpx_sync_set_authority(&state, MPX_AUTH_CLAIMED);
     } else {
@@ -457,17 +462,17 @@ static void run_syncplay_vectors(JsonCursor root) {
              "local seek must mark authority claimed");
     }
   }
-  EXPECT(count == 10u, "expected all 10 v2.1.0 syncplay vectors, got %zu",
+  EXPECT(count == 11u, "expected all 11 v2.1.0 syncplay vectors, got %zu",
          count);
 
-  /* Verify active playback_rate is applied when projecting local playback head */
+  /* Local nudges do not change the shared room timeline. */
   MpxSyncState rate_st;
   EXPECT(mpx_sync_init(&rate_st, "dev-a", 1u, false, 10000u, 1000u, drift) ==
              MPX_OK,
          "rate projection init");
   rate_st.playback_rate = 1.015;
-  EXPECT(mpx_sync_projected_position_ms(&rate_st, 3000u) == 12030u,
-         "projection must use active playback_rate (10000 + 2000*1.015)");
+  EXPECT(mpx_sync_projected_position_ms(&rate_st, 3000u) == 12000u,
+         "room projection must advance at 1x (10000 + 2000)");
 
   printf("  [PASS] syncplayVectors (%zu vectors + rate projection)\n", count);
 }

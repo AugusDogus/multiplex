@@ -105,6 +105,7 @@ public struct SyncplayMachine: Sendable, Equatable {
         paused: Bool = true,
         positionMs: UInt64 = 0,
         lastUpdateMs: UInt64,
+        playbackRate: Double = 1.0,
         authority: Authority = .confirmed,
         drift: DriftConfig = .standard
     ) {
@@ -113,6 +114,7 @@ public struct SyncplayMachine: Sendable, Equatable {
         self.paused = paused
         self.positionMs = positionMs
         self.lastUpdateMs = lastUpdateMs
+        self.playbackRate = playbackRate
         self.authority = authority
         self.drift = drift
     }

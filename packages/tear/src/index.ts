@@ -22,7 +22,7 @@ export function verify(input: Suite = suite) {
     const {
       accepted,
       action,
-      state: { commandId, paused, positionMs, rate: playbackRate = 1 },
+      state: { commandId, paused, positionMs, playbackRate = 1 },
     } = apply(v.initial, v.event, input.drift);
     check(v.id, { accepted, action, commandId, paused, positionMs, playbackRate }, v.expect);
   }

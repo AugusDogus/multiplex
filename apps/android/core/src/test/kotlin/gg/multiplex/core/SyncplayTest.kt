@@ -1,6 +1,7 @@
 package gg.multiplex.core
 
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.DriftConfig
 import gg.multiplex.core.syncplay.Frames
 import gg.multiplex.core.syncplay.InboundFrame
@@ -16,6 +17,8 @@ import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import kotlinx.coroutines.async
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -61,7 +64,8 @@ class SyncplayTest {
     @Test
     fun `frames round trip positions in seconds`() {
         val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0), nowMs = 0)
-        assertEquals(InboundFrame.State(3, false, 12_345, true, null, clientAck = 3), state)
+        val ping = buildJsonObject { put("clientLatencyCalculation", 0.0) }
+        assertEquals(InboundFrame.State(3, false, 12_345, true, null, clientAck = 3, ping = ping), state)
         assertTrue(Frames.hello("augie", "room-1").contains("\"version\":\"1.6.4\""))
         assertTrue(Frames.decode("{not json", 0) is InboundFrame.Malformed)
     }
@@ -106,9 +110,11 @@ class SyncplayTest {
     fun `live counter-only frames decode, are acknowledged, and Ping is answered with Pong`() = runTest {
         val sent = mutableListOf<String>()
         lateinit var listener: SyncPlaySocketListener
+        var opened = ""
         val session = SyncPlaySession(
-            SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = "t", room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
-            transport = { _, l ->
+            SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+            transport = { url, l ->
+                opened = url
                 listener = l
                 object : SyncPlaySocket {
                     override fun send(text: String): Boolean = sent.add(text)
@@ -125,10 +131,63 @@ class SyncplayTest {
         assertEquals(PlexResult.ok(Unit), connecting.await())
         assertEquals(1L, session.state.value.machine.commandId)
         assertEquals(30_000L, session.state.value.machine.positionMs)
-        assertTrue(sent.last().contains("\"ignoringOnTheFly\":{\"server\":1}"))
+        assertEquals("wss://syncplay.plex.tv/ws", opened)
+        assertTrue(sent.last().contains("\"ignoringOnTheFly\":{\"client\":0,\"server\":1}"))
         assertTrue(!sent.last().contains("commandId"))
 
         listener.onMessage("""{"Ping":42}""")
         assertEquals("""{"Pong":42}""", sent.last())
+    }
+
+    private fun liveSession(sent: MutableList<String>, onListener: (SyncPlaySocketListener) -> Unit) = SyncPlaySession(
+        SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+        transport = { _, l ->
+            onListener(l)
+            object : SyncPlaySocket {
+                override fun send(text: String): Boolean = sent.add(text)
+                override fun close(code: Int, reason: String) = Unit
+            }
+        },
+        clock = { 1_000 },
+    )
+
+    @Test
+    fun `counter-only heartbeats get a State reply with ping, and a playing room is authoritative`() = runTest {
+        val sent = mutableListOf<String>()
+        lateinit var listener: SyncPlaySocketListener
+        val session = liveSession(sent) { listener = it }
+        val connecting = async { session.connect(timeoutMs = 5_000) }
+        yield()
+        listener.onOpen()
+        listener.onMessage("""{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}""")
+        listener.onMessage("""{"State":{"playstate":{"paused":false,"position":75.0,"setBy":"sam"},"ping":{"latencyCalculation":1}}}""")
+        assertEquals(PlexResult.ok(Unit), connecting.await())
+        assertEquals(0L, session.state.value.machine.commandId)
+        assertTrue(session.hasAuthoritativeState)
+        val reply = sent.last()
+        assertTrue(reply.contains("\"ignoringOnTheFly\":{\"client\":0,\"server\":0}"))
+        assertTrue(reply.contains("\"latencyCalculation\":1"))
+        assertTrue(reply.contains("\"clientLatencyCalculation\":1.0"))
+    }
+
+    @Test
+    fun `a counter-only client ack confirms only the claim it names`() = runTest {
+        val sent = mutableListOf<String>()
+        lateinit var listener: SyncPlaySocketListener
+        val session = liveSession(sent) { listener = it }
+        val connecting = async { session.connect(timeoutMs = 5_000) }
+        yield()
+        listener.onOpen()
+        listener.onMessage("""{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}""")
+        listener.onMessage("""{"State":{"playstate":{"paused":true,"position":0.0}}}""")
+        assertEquals(PlexResult.ok(Unit), connecting.await())
+        assertTrue(!session.hasAuthoritativeState)
+        session.seek(20_000)
+        session.seek(30_000)
+        listener.onMessage("""{"State":{"playstate":{"paused":true,"position":20.0},"ignoringOnTheFly":{"client":1}}}""")
+        assertEquals(Authority.Claimed, session.state.value.machine.authority)
+        listener.onMessage("""{"State":{"playstate":{"paused":true,"position":30.0},"ignoringOnTheFly":{"client":2}}}""")
+        assertEquals(Authority.Confirmed, session.state.value.machine.authority)
+        assertEquals(2L, session.state.value.machine.commandId)
     }
 }

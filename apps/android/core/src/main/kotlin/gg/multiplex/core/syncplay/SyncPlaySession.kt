@@ -84,7 +84,8 @@ sealed interface SyncPlayEvent {
 data class SyncPlayOptions(
     /** SyncPlay WebSocket endpoint, for example `Endpoints.syncplay`. */
     val url: String,
-    val token: String,
+    /** Emulator only: live SyncPlay must never see the Plex token. */
+    val token: String?,
     val room: String,
     val username: String,
     val chatMax: Int,
@@ -120,13 +121,21 @@ class SyncPlaySession(
     private val pending = AtomicReference<CompletableDeferred<PlexResult<Unit>>?>(null)
     private val counter = AtomicLong(0)
 
+    @Volatile private var authoritative = false
+
+    /**
+     * Whether the room has an authoritative timeline: a numbered command, or a live counter-only
+     * State (which never carries `commandId`) that is already playing or past the start.
+     */
+    val hasAuthoritativeState: Boolean get() = authoritative || _state.value.machine.commandId > 0
+
     /** Connects and resolves once the server answered Hello and sent the room's current State. */
     suspend fun connect(timeoutMs: Long = 8_000): PlexResult<Unit> {
         val ready = CompletableDeferred<PlexResult<Unit>>()
         pending.set(ready)
         _state.update { it.copy(link = LinkState.Connecting) }
         val separator = if ('?' in options.url) '&' else '?'
-        val url = "${options.url}${separator}X-Plex-Token=${URLEncoder.encode(options.token, Charsets.UTF_8)}"
+        val url = options.token?.let { "${options.url}${separator}X-Plex-Token=${URLEncoder.encode(it, Charsets.UTF_8)}" } ?: options.url
         socket.getAndSet(transport.open(url, Listener()))?.close(1000, "Reconnecting")
         return withTimeoutOrNull(timeoutMs) { ready.await() } ?: run {
             socket.getAndSet(null)?.close(1000, "Connect timed out")
@@ -194,17 +203,22 @@ class SyncPlaySession(
             }
             is InboundFrame.State -> {
                 val now = clock()
+                // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
+                if (frame.commandId == null || frame.serverAck > 0) {
+                    socket.get()?.send(Frames.serverAck(frame.serverAck, frame.paused, frame.positionMs, frame.ping, now))
+                }
+                val started = frame.commandId?.let { it > 0 } ?: (!frame.paused || frame.positionMs > 0)
+                if (started) authoritative = true
                 var step: SyncplayStep? = null
                 _state.update { snapshot ->
+                    // A CAS retry must not leak a step computed against a stale snapshot.
+                    step = null
                     val event = remoteEvent(snapshot.machine, frame, now) ?: return@update snapshot
                     val next = snapshot.machine.step(event)
                     step = next
                     snapshot.copy(machine = next.machine)
                 }
                 val applied = step ?: return
-                if (frame.serverAck > 0) {
-                    socket.get()?.send(Frames.serverAck(frame.serverAck, applied.machine.paused, applied.machine.positionMs))
-                }
                 _events.tryEmit(SyncPlayEvent.Playback(applied, frame.setBy))
             }
             is InboundFrame.Presence -> _state.update { snapshot ->
@@ -251,7 +265,7 @@ class SyncPlaySession(
         val (from, commandId) = when {
             frame.commandId != null -> frame.setBy to frame.commandId
             frame.serverAck > 0 -> frame.setBy to machine.commandId + 1
-            frame.clientAck > 0 -> options.username to machine.commandId
+            frame.clientAck > 0 -> if (frame.clientAck == machine.commandId) options.username to machine.commandId else return null
             machine.authority == Authority.Claimed -> return null
             else -> frame.setBy to machine.commandId
         }

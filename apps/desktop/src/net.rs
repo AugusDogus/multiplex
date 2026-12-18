@@ -81,6 +81,23 @@ pub struct Room {
     pub syncplay_port: Option<u16>,
 }
 
+const LIBRARY_PROVIDER: &str = "com.plexapp.plugins.library/";
+
+pub(crate) fn room_rating_key<'a>(uri: &'a str, machine_id: &str) -> Result<&'a str> {
+    let (server, path) = uri
+        .strip_prefix("server://")
+        .and_then(|source| source.split_once('/'))
+        .ok_or(Error::Media)?;
+    if server.is_empty() || server != machine_id {
+        return Err(Error::Media);
+    }
+    path.strip_prefix(LIBRARY_PROVIDER)
+        .unwrap_or(path)
+        .strip_prefix("library/metadata/")
+        .filter(|key| !key.is_empty() && !key.contains(['/', '\\', '?', '#']))
+        .ok_or(Error::Media)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Resource {
@@ -403,9 +420,9 @@ impl Session {
             .read_json()
             .map_err(|_| Error::Invalid("room".into()))
     }
-    pub(crate) fn source(&self, key: &str) -> String {
+    fn source(&self, key: &str) -> String {
         format!(
-            "server://{}/library/metadata/{key}",
+            "server://{}/{LIBRARY_PROVIDER}library/metadata/{key}",
             self.endpoint.machine_identifier
         )
     }
@@ -448,6 +465,25 @@ fn room_path(id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn room_sources_match_only_library_items_on_the_verified_server() -> Result<()> {
+        for uri in [
+            "server://pms/com.plexapp.plugins.library/library/metadata/101",
+            "server://pms/library/metadata/101",
+        ] {
+            assert_eq!(room_rating_key(uri, "pms")?, "101");
+        }
+        for uri in [
+            "server://other/library/metadata/101",
+            "server://pms/other/library/metadata/101",
+            "server://pms/library/metadata/",
+            "server://pms/library/metadata/101/children",
+        ] {
+            assert!(matches!(room_rating_key(uri, "pms"), Err(Error::Media)));
+        }
+        Ok(())
+    }
+
     #[test]
     fn plaintext_is_scoped_to_explicit_loopback_emulators() -> Result<()> {
         for invalid in [

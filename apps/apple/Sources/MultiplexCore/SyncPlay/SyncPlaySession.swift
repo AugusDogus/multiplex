@@ -23,7 +23,8 @@ public actor SyncPlaySession {
 
     public struct Options: Sendable {
         public let url: URL
-        public let token: String
+        /// Emulator only: live SyncPlay must never see the Plex token.
+        public let token: String?
         public let room: String
         public let username: String
         public let maxMessages: Int
@@ -35,7 +36,7 @@ public actor SyncPlaySession {
 
         public init(
             url: URL,
-            token: String,
+            token: String?,
             room: String,
             username: String,
             maxMessages: Int,
@@ -80,6 +81,11 @@ public actor SyncPlaySession {
     private var link: Link = .idle
     private var receiveTask: Task<Void, Never>?
     private var counter: UInt64 = 0
+    private var authoritative = false
+
+    /// Whether the room has an authoritative timeline: a numbered command, or a live counter-only
+    /// State (which never carries `commandId`) that is already playing or past the start.
+    public var hasAuthoritativeState: Bool { authoritative || machine.commandID > 0 }
 
     public init(
         options: Options,
@@ -109,7 +115,7 @@ public actor SyncPlaySession {
         let url = try PlexURL.make(
             options.url,
             path: options.url.path.isEmpty ? "/" : options.url.path,
-            query: ["X-Plex-Token": options.token],
+            items: options.token.map { [("X-Plex-Token", $0)] } ?? [],
             operation: "Open SyncPlay socket"
         )
         let connection = try await transport.connect(url: url, headers: [:])
@@ -223,6 +229,8 @@ public actor SyncPlaySession {
         } else if state.serverAck > 0 {
             (from, commandID) = (state.playstate.setBy, machine.commandID == .max ? .max : machine.commandID + 1)
         } else if state.clientAck > 0 {
+            // Only the ack naming our current claim confirms it; older acks are stale.
+            guard state.clientAck == machine.commandID else { return nil }
             (from, commandID) = (username, machine.commandID)
         } else if machine.authority == .claimed {
             return nil
@@ -244,14 +252,19 @@ public actor SyncPlaySession {
         case let .hello(hello):
             continuation.yield(.welcome(username: hello.username))
         case let .state(state):
+            // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
+            if state.commandId == nil || state.serverAck > 0 {
+                await reply(
+                    try SyncPlayFrames.serverAck(state.serverAck, paused: state.playstate.paused, positionMs: state.positionMs, ping: state.ping, nowMs: now()),
+                    on: connection
+                )
+            }
+            if state.commandId.map({ $0 > 0 }) ?? (!state.playstate.paused || state.positionMs > 0) { authoritative = true }
             let measured = await options.localPositionMs?()
             guard let event = Self.remoteEvent(for: state, machine: machine, username: options.username, nowMs: now(), localPositionMs: measured) else {
                 return
             }
             let outcome = machine.apply(event)
-            if state.serverAck > 0 {
-                await reply(try SyncPlayFrames.serverAck(state.serverAck, paused: outcome.paused, positionMs: outcome.positionMs), on: connection)
-            }
             continuation.yield(.playback(outcome, setBy: state.playstate.setBy))
         case let .set(set):
             for (username, entry) in set.user ?? [:] {

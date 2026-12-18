@@ -80,7 +80,7 @@ pub fn serve(listener: TcpListener) -> Result {
     let mut grids = 0;
     let mut host = None;
     let mut guest = None;
-    let room = json!({"id":"room-1","sourceUri":"server://multiplex-local-pms/library/metadata/101","title":"Desktop test",
+    let room = json!({"id":"room-1","sourceUri":"server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/101","title":"Desktop test",
         "users":[{"id":1,"title":"Viewer 1"},{"id":2,"title":"Viewer 2"}]});
     for stream in listener.incoming() {
         let mut stream = stream?;

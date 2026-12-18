@@ -69,14 +69,10 @@ uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
     return state->position_ms;
   }
   uint64_t elapsed = now_ms - state->last_update_ms;
-  double rate = state->playback_rate > 0.0 ? state->playback_rate : 1.0;
-  double scaled = (double)elapsed * rate;
-  uint64_t adv =
-      scaled >= (double)UINT64_MAX ? UINT64_MAX : (uint64_t)(scaled + 0.5);
-  if (UINT64_MAX - state->position_ms < adv) {
+  if (UINT64_MAX - state->position_ms < elapsed) {
     return UINT64_MAX;
   }
-  return state->position_ms + adv;
+  return state->position_ms + elapsed;
 }
 
 static double compute_nudge_rate(const MpxDriftConfig *drift, int64_t drift_ms,

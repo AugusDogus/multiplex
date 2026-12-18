@@ -54,7 +54,7 @@ export class UnsafeServerPath extends S.TaggedError<UnsafeServerPath>()("UnsafeS
 }) {}
 
 export class SyncPlayError extends S.TaggedError<SyncPlayError>()("SyncPlayError", {
-  reason: S.Literals(["ConnectFailed", "Closed", "Timeout", "NotConnected"]),
+  reason: S.Literals(["ConnectFailed", "Closed", "Timeout", "NotConnected", "UnsafeEndpoint"]),
   message: S.String,
 }) {}
 

@@ -44,6 +44,7 @@ struct SyncplayInitial {
     paused: bool,
     position_ms: u64,
     last_update_ms: u64,
+    playback_rate: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,7 +122,7 @@ fn load_vectors() -> Result<ConformanceFile, Box<dyn Error>> {
 #[test]
 fn golden_syncplay_vectors_pass_100_percent() -> TestResult {
     let spec = load_vectors()?;
-    assert_eq!(spec.syncplay_vectors.len(), 10);
+    assert_eq!(spec.syncplay_vectors.len(), 11);
 
     for vec in &spec.syncplay_vectors {
         let mut machine = SyncplayMachine::new(
@@ -132,7 +133,8 @@ fn golden_syncplay_vectors_pass_100_percent() -> TestResult {
             vec.initial.last_update_ms,
             spec.drift,
         )
-        .with_authority(vec.initial.authority);
+        .with_authority(vec.initial.authority)
+        .with_playback_rate(vec.initial.playback_rate.unwrap_or(1.0));
 
         let event = match &vec.event {
             SyncplayVectorEvent::RemoteState {
@@ -234,7 +236,7 @@ fn syncplay_local_pause_play_and_negative_drift_nudge() {
         } => {
             assert_eq!(drift_ms, -200);
             assert!((playback_rate - 0.985).abs() <= 1e-6);
-            assert_eq!(machine.projected_position_ms(2_000), 10_785);
+            assert_eq!(machine.projected_position_ms(2_000), 10_800);
         }
         other => panic!("expected SoftNudge, got {other:?}"),
     }

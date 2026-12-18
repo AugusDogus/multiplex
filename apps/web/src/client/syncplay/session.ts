@@ -18,7 +18,8 @@ export type SyncPlayEvent =
 export type SyncPlayOptions = {
   /** SyncPlay WebSocket endpoint, for example `Endpoints.syncplay`. */
   readonly url: string;
-  readonly token: string;
+  /** Emulator only: live SyncPlay must never see the Plex token. */
+  readonly token?: string;
   readonly room: string;
   readonly username: string;
   readonly chatMax: number;
@@ -44,6 +45,11 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   const timeoutMs = options.timeoutMs ?? 8000;
   let link: Link = { kind: "Idle" };
   let state: ArbiterState = Arbiter.initial(options.username, now());
+  /**
+   * Whether the room has an authoritative timeline: a numbered command, or a live counter-only
+   * State (which never carries `commandId`) that is already playing or past the start.
+   */
+  let authoritative = false;
   let seats = new Map<string, Seat>();
   let chat = ChatLog.empty(options.chatMax);
   let seen = ReactionSeen.empty(recentReactions * 4);
@@ -80,8 +86,11 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     // counter acknowledges our own command; anything else is a heartbeat for the current state.
     if ((ignoringOnTheFly?.server ?? 0) > 0)
       return { ...base, fromDeviceId: setBy, commandId: current.commandId + 1 };
-    if ((ignoringOnTheFly?.client ?? 0) > 0)
-      return { ...base, fromDeviceId: options.username, commandId: current.commandId };
+    const clientAck = ignoringOnTheFly?.client ?? 0;
+    if (clientAck > 0)
+      return clientAck === current.commandId
+        ? { ...base, fromDeviceId: options.username, commandId: current.commandId }
+        : undefined;
     if (current.authority.kind === "Claimed") return undefined;
     return { ...base, fromDeviceId: setBy, commandId: current.commandId };
   }
@@ -92,14 +101,21 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     if ("State" in frame) {
       const event = remoteEvent(state, frame.State);
       const serverAck = frame.State.ignoringOnTheFly?.server ?? 0;
+      // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
+      if (frame.State.commandId === undefined || serverAck > 0) {
+        const { paused, position } = frame.State.playstate;
+        reply(Frames.serverAck(serverAck, paused, position * 1000, frame.State.ping));
+      }
       if (!event) return;
+      const { commandId, playstate } = frame.State;
+      if (commandId === undefined ? !playstate.paused || playstate.position > 0 : commandId > 0)
+        authoritative = true;
       const localPositionMs = options.localPositionMs?.();
       const step = Arbiter.step(state, {
         ...event,
         ...(localPositionMs === undefined ? {} : { localPositionMs }),
       });
       state = step.state;
-      if (serverAck > 0) reply(Frames.serverAck(serverAck, state.paused, state.positionMs));
       return emit({ kind: "Playback", step, setBy: frame.State.playstate.setBy ?? null });
     }
     if ("Set" in frame) {
@@ -160,7 +176,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
 
   const open = Effect.callback<void, SyncPlayError>((resume) => {
     const url = new URL(options.url);
-    url.searchParams.set("X-Plex-Token", options.token);
+    if (options.token !== undefined) url.searchParams.set("X-Plex-Token", options.token);
     const socket = new WebSocket(url.href);
     let welcomed = false;
     let settled = false;
@@ -248,6 +264,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     username: options.username,
     room: options.room,
     state: () => state,
+    hasAuthoritativeState: () => authoritative || state.commandId > 0,
     seats: (): ReadonlyMap<string, Seat> => seats,
     chat: () => chat.messages,
     reactions: () => reactions,

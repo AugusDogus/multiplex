@@ -8,6 +8,7 @@ const initial = S.Struct({
   localDeviceId: id,
   authority: S.Literals(["claimed", "confirmed"]),
   lastUpdateMs: n,
+  playbackRate: S.optionalKey(S.Finite),
 });
 const Event = S.Union([
   S.Struct({
@@ -77,7 +78,7 @@ export const Suite = S.Struct({
   ),
 });
 export type Suite = typeof Suite.Type;
-export type Playback = typeof initial.Type & { readonly rate?: number };
+export type Playback = typeof initial.Type;
 export function apply(state: Playback, input: typeof Event.Type, drift: Suite["drift"]) {
   const { positionMs, nowMs } = input;
   if (input.kind === "local_seek") {
@@ -88,7 +89,7 @@ export function apply(state: Playback, input: typeof Event.Type, drift: Suite["d
         positionMs,
         lastUpdateMs: nowMs,
         commandId: state.commandId + 1,
-        rate: 1,
+        playbackRate: 1,
       },
       accepted: true,
       action: "broadcast",
@@ -111,7 +112,7 @@ export function apply(state: Playback, input: typeof Event.Type, drift: Suite["d
     } as const;
   }
   const elapsed = state.paused ? 0 : Math.max(0, nowMs - state.lastUpdateMs);
-  const local = input.localPositionMs ?? state.positionMs + Math.round(elapsed * (state.rate ?? 1));
+  const local = input.localPositionMs ?? state.positionMs + elapsed;
   const delta = positionMs - local;
   const gap = Math.abs(delta);
   const hard =
@@ -134,7 +135,7 @@ export function apply(state: Playback, input: typeof Event.Type, drift: Suite["d
       paused,
       positionMs,
       lastUpdateMs: nowMs,
-      rate,
+      playbackRate: rate,
     },
     accepted: true,
     action,

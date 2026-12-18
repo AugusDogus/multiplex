@@ -10,7 +10,7 @@ Golden protocol vectors and behavioral invariants shared across all five Multipl
 
 ## Rules
 
-1. Every core implementation MUST load and pass all 12 vectors in `syncplay.vectors.json` with zero skipped cases, asserting exact `accepted`, `commandId`, `paused`, `positionMs`, `action`, and `playbackRate`.
+1. Every core implementation MUST load and pass all 13 vectors in `syncplay.vectors.json` with zero skipped cases, asserting exact `accepted`, `commandId`, `paused`, `positionMs`, `action`, and `playbackRate`.
 2. `packages/emulate` MUST implement the server side independently (never importing client arbitration reducers).
 3. Adding a new bug fix or minimized failing trace from `packages/tear` adds a vector here so all five runtimes lock down the regression simultaneously.
 

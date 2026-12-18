@@ -97,6 +97,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public func seek(toMs positionMs: UInt64) {
         player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
         state.positionMs = positionMs
+        state.sampledAtMs = PlaybackState.clockMs()
     }
 
     public func setRate(_ rate: Double) {
@@ -115,6 +116,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     private func tick(_ time: CMTime) {
         if time.isNumeric, time.seconds.isFinite, time.seconds >= 0 {
             state.positionMs = UInt64(time.seconds * 1000)
+            state.sampledAtMs = PlaybackState.clockMs()
         }
         if let duration = player.currentItem?.duration, duration.isNumeric, duration.seconds.isFinite {
             state.durationMs = UInt64(max(0, duration.seconds) * 1000)

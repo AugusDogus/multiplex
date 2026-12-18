@@ -133,6 +133,12 @@ impl SyncplayMachine {
     }
 
     #[must_use]
+    pub fn with_playback_rate(mut self, playback_rate: f64) -> Self {
+        self.playback_rate = playback_rate;
+        self
+    }
+
+    #[must_use]
     pub fn authority(&self) -> Authority {
         self.authority
     }
@@ -154,15 +160,14 @@ impl SyncplayMachine {
         }
     }
 
-    /// Projects the local playback head at `now_ms` without mutating state.
+    /// Projects the shared room timeline at 1x, independent of local rate nudges.
     #[must_use]
     pub fn projected_position_ms(&self, now_ms: u64) -> u64 {
         if self.paused {
             self.position_ms
         } else {
             let elapsed = now_ms.saturating_sub(self.last_update_ms);
-            self.position_ms
-                .saturating_add((elapsed as f64 * self.playback_rate).round() as u64)
+            self.position_ms.saturating_add(elapsed)
         }
     }
 

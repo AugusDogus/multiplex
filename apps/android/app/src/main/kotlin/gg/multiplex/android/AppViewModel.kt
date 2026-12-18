@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import gg.multiplex.android.playback.AndroidDecoderSupport
@@ -324,17 +325,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun enter(h: Home, room: Room, item: MediaItem?) {
         leaveRoom()
+        val url = when (val resolved = graph.together.syncplayUrl(room)) {
+            is PlexResult.Err -> return run { _notice.value = resolved.error.message }
+            is PlexResult.Ok -> resolved.value
+        }
         val session = SyncPlaySession(
             SyncPlayOptions(
-                url = graph.together.syncplayUrl(room),
-                token = h.session.token,
+                url = url,
+                // Live SyncPlay never receives the Plex token; only the emulator checks membership.
+                token = h.session.token.takeIf { graph.plex.endpoints is Endpoints.Emulator },
                 room = room.id,
                 username = h.session.user.username,
                 chatMax = MultiplexTokens.Primitive.ChatMaxMessages,
                 reactionMax = MultiplexTokens.Primitive.ReactionMaxConcurrent,
             ),
             graph.syncPlayTransport,
-            localPositionMs = { (engine.status.value as? PlaybackStatus.Active)?.positionMs },
+            // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
+            localPositionMs = { (engine.status.value as? PlaybackStatus.Active)?.positionAt(SystemClock.elapsedRealtime()) },
         )
         _together.value = TogetherState.InRoom(room, session)
         roomJob = viewModelScope.launch {
@@ -360,8 +367,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Moves the player to the latest authoritative room state once connected. */
     private fun applyRoomSnapshot(session: SyncPlaySession) {
+        // Live rooms send counter-only State frames, so `commandId` can be 0 for a room already playing.
+        if (!session.hasAuthoritativeState) return
         val machine = session.state.value.machine
-        if (machine.commandId == 0L) return
         engine.seekTo(machine.projectedPositionMs(System.currentTimeMillis()))
         if (machine.paused) engine.pause() else engine.play()
     }

@@ -17,6 +17,7 @@ public enum SyncPlayFailure: Sendable, Equatable {
     case timeout(room: String, waitedMs: UInt64)
     case notConnected(room: String)
     case undecodableFrame(reason: String)
+    case unsafeEndpoint(room: String, endpoint: String, reason: String)
 }
 
 /// Every expected failure in the Multiplex client core. Thrown with typed throws
@@ -82,6 +83,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
                 "Not connected to room \(room); the action was not sent. Reconnect, then retry."
             case let .undecodableFrame(reason):
                 "Received a SyncPlay frame Multiplex could not read (\(reason)). Playback state was not changed."
+            case let .unsafeEndpoint(room, endpoint, reason):
+                "Room \(room) advertised SyncPlay at \(endpoint), which \(reason). Nothing was sent; ask the host to recreate the room."
             }
         }
     }

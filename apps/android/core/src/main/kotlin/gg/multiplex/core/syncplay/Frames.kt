@@ -5,6 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -29,6 +30,8 @@ sealed interface InboundFrame {
         val setBy: String?,
         val serverAck: Long = 0,
         val clientAck: Long = 0,
+        /** The server's latency probe, echoed back in heartbeat replies. */
+        val ping: JsonObject? = null,
     ) : InboundFrame
     data class Presence(val joined: List<String>, val left: List<String>, val ready: Pair<String, Boolean?>?) : InboundFrame
     data class Members(val room: String, val members: Map<String, Boolean?>) : InboundFrame
@@ -62,7 +65,7 @@ private data class Envelope(
 @Serializable private data class OnTheFly(val client: Long? = null, val server: Long? = null)
 
 @Serializable
-private data class StateBody(val commandId: Long? = null, val playstate: PlayState, val ignoringOnTheFly: OnTheFly? = null)
+private data class StateBody(val commandId: Long? = null, val playstate: PlayState, val ignoringOnTheFly: OnTheFly? = null, val ping: JsonObject? = null)
 
 @Serializable private data class UserEvent(val joined: Boolean = false, val left: Boolean = false)
 
@@ -107,6 +110,7 @@ object Frames {
                 it.playstate.setBy,
                 serverAck = it.ignoringOnTheFly?.server ?: 0,
                 clientAck = it.ignoringOnTheFly?.client ?: 0,
+                ping = it.ping,
             )
         }
         envelope.set?.let { set ->
@@ -180,14 +184,25 @@ object Frames {
 
     fun pong(value: JsonElement): String = buildJsonObject { put("Pong", value) }.toString()
 
-    /** Acknowledge a server-originated change so the server stops ignoring our on-the-fly state. */
-    fun serverAck(server: Long, paused: Boolean, positionMs: Long): String = buildJsonObject {
+    /**
+     * Reply to a counter-only heartbeat or server change: echoes the server counter (0 for a plain
+     * tick) and the server's ping plus our latency stamp, as Plex clients do.
+     */
+    fun serverAck(server: Long, paused: Boolean, positionMs: Long, ping: JsonObject?, nowMs: Long): String = buildJsonObject {
         putJsonObject("State") {
             putJsonObject("playstate") {
                 put("paused", paused)
                 put("position", positionMs / 1_000.0)
+                put("doSeek", false)
             }
-            putJsonObject("ignoringOnTheFly") { put("server", server) }
+            putJsonObject("ignoringOnTheFly") {
+                put("client", 0)
+                put("server", server)
+            }
+            putJsonObject("ping") {
+                ping?.forEach { (key, value) -> put(key, value) }
+                put("clientLatencyCalculation", nowMs / 1_000.0)
+            }
         }
     }.toString()
 }

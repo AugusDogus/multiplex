@@ -2,6 +2,7 @@ package gg.multiplex.android
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackBackend
 import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
@@ -10,6 +11,7 @@ import gg.multiplex.android.ui.primitives.ReactionKind
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.glassAvailable
 import gg.multiplex.core.net.Endpoints
+import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.tokens.MultiplexTier
@@ -85,5 +87,22 @@ class AppUnitTest {
         assertEquals(ReactionKind.Popcorn.glyph, ReactionKind.glyph("popcorn"))
         assertEquals("1:01:05", formatClock(3_665_000))
         assertEquals("0:09", formatClock(9_000))
+    }
+
+    @Test
+    fun `sampled positions project forward while playing so heartbeats see no sampling lag`() {
+        val status = PlaybackStatus.Active(
+            nowPlaying = NowPlaying("1", "Film", null, null, MediaTrack.Video, live = false),
+            positionMs = 10_000,
+            durationMs = null,
+            paused = false,
+            buffering = false,
+            rate = 1f,
+            hasNext = false,
+            sampledAtMs = 1_000,
+        )
+        assertEquals(10_250L, status.positionAt(1_250))
+        assertEquals(10_000L, status.copy(paused = true).positionAt(1_250))
+        assertEquals(10_000L, status.copy(buffering = true).positionAt(1_250))
     }
 }

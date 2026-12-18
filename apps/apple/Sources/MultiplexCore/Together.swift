@@ -105,18 +105,36 @@ public enum Together {
         _ = try await ctx.send(op, .post, url: url(ctx, roomPath(id) + "/leave", op), token: session.token)
     }
 
-    /// SyncPlay endpoint for `room`, honoring its advertised `syncplayHost` / `syncplayPort`.
-    public static func syncPlayURL(_ ctx: PlexContext, room: Room) -> URL {
-        guard var components = URLComponents(url: ctx.endpoints.syncPlay, resolvingAgainstBaseURL: true) else {
-            return ctx.endpoints.syncPlay
+    /// SyncPlay endpoint for `room`, honoring its advertised `syncplayHost` / `syncplayPort` only
+    /// when they stay on `*.plex.tv` (live) or on the configured emulator origin.
+    public static func syncPlayURL(_ ctx: PlexContext, room: Room) throws(PlexError) -> URL {
+        let base = ctx.endpoints.syncPlay
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: true) else {
+            throw .invalidURL(operation: "Open SyncPlay socket", value: base.absoluteString)
         }
-        if let host = room.syncplayHost, !host.isEmpty {
-            components.host = host
-            components.port = room.syncplayPort
-        } else if let port = room.syncplayPort {
-            components.port = port
+        let host = room.syncplayHost ?? components.host ?? ""
+        let port = room.syncplayHost == nil ? room.syncplayPort ?? components.port : room.syncplayPort
+        func refuse(_ reason: String) -> PlexError {
+            .syncPlay(.unsafeEndpoint(room: room.id, endpoint: "\(host):\(port.map(String.init) ?? "default")", reason: reason))
         }
-        return components.url ?? ctx.endpoints.syncPlay
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+        guard !host.isEmpty, host.unicodeScalars.allSatisfy(allowed.contains), (port ?? 0) >= 0, (port ?? 0) <= 65_535 else {
+            throw refuse("is not a valid host and port")
+        }
+        components.host = host
+        components.port = port
+        guard let url = components.url else { throw refuse("is not a valid address") }
+        let resolved = host.lowercased()
+        switch ctx.endpoints.kind {
+        case .live:
+            guard resolved == "syncplay.plex.tv" || resolved.hasSuffix(".plex.tv") else { throw refuse("is not a plex.tv host") }
+        case let .emulator(origin):
+            let expected = URLComponents(url: origin, resolvingAgainstBaseURL: true)
+            guard resolved == expected?.host?.lowercased(), port == expected?.port else {
+                throw refuse("is not the configured emulator (\(origin.absoluteString))")
+            }
+        }
+        return url
     }
 
     public static func remove(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) {

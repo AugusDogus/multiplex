@@ -141,7 +141,25 @@ describe("Watch Together wire format", () => {
       syncplayHost: "sp2.plex.tv",
       syncplayPort: 8443,
     };
-    expect(Together.syncplayUrl(ctx, room)).toBe("wss://sp2.plex.tv:8443/ws");
+    expect(Together.syncplayUrl(ctx, room)).toEqual(Result.succeed("wss://sp2.plex.tv:8443/ws"));
+  });
+
+  test.each(["evil.example", "plex.tv.evil.example", "evilplex.tv", "sp.plex.tv/x", "a b.plex.tv"])(
+    "live SyncPlay refuses advertised host %p",
+    (syncplayHost) => {
+      const result = Together.syncplayUrl(ctx, { id: "r", title: "t", users: [], syncplayHost });
+      expect(Result.isFailure(result) && result.failure.reason).toBe("UnsafeEndpoint");
+    },
+  );
+
+  test("emulator SyncPlay must stay on the configured emulator origin", () => {
+    const emu = { ...ctx, endpoints: Endpoints.emulator("http://127.0.0.1:32401") };
+    const room = { id: "r", title: "t", users: [], syncplayHost: "127.0.0.1", syncplayPort: 32401 };
+    expect(Together.syncplayUrl(emu, room)).toEqual(Result.succeed("ws://127.0.0.1:32401/ws"));
+    expect(Result.isFailure(Together.syncplayUrl(emu, { ...room, syncplayPort: 9 }))).toBe(true);
+    expect(
+      Result.isFailure(Together.syncplayUrl(emu, { ...room, syncplayHost: "sp.plex.tv" })),
+    ).toBe(true);
   });
 
   test("live counter-only State frames decode without a commandId", () => {

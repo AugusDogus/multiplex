@@ -59,6 +59,8 @@ public enum SyncPlayFrames {
         public let commandId: UInt64?
         public let playstate: Playstate
         public let ignoringOnTheFly: OnTheFly?
+        /// The server's latency probe, echoed back in heartbeat replies.
+        public let ping: [String: JSONValue]?
 
         public var serverAck: UInt64 { ignoringOnTheFly?.server ?? 0 }
         public var clientAck: UInt64 { ignoringOnTheFly?.client ?? 0 }
@@ -191,14 +193,25 @@ public enum SyncPlayFrames {
         ])]))
     }
 
-    /// Acknowledges a server-originated change so the server stops ignoring our on-the-fly state.
-    public static func serverAck(_ server: UInt64, paused: Bool, positionMs: UInt64) throws(PlexError) -> String {
-        try encode(.object(["State": .object([
+    /// Replies to a counter-only heartbeat or server change: echoes the server counter (0 for a
+    /// plain tick) and the server's ping plus our latency stamp, as Plex clients do.
+    public static func serverAck(
+        _ server: UInt64,
+        paused: Bool,
+        positionMs: UInt64,
+        ping: [String: JSONValue]?,
+        nowMs: UInt64
+    ) throws(PlexError) -> String {
+        var echoed = ping ?? [:]
+        echoed["clientLatencyCalculation"] = .number(Double(nowMs) / 1000)
+        return try encode(.object(["State": .object([
             "playstate": .object([
                 "paused": .bool(paused),
                 "position": .number(Double(positionMs) / 1000),
+                "doSeek": .bool(false),
             ]),
-            "ignoringOnTheFly": .object(["server": .integer(Int64(clamping: server))]),
+            "ignoringOnTheFly": .object(["client": .integer(0), "server": .integer(Int64(clamping: server))]),
+            "ping": .object(echoed),
         ])]))
     }
 

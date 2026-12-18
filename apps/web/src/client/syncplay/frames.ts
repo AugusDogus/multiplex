@@ -29,6 +29,7 @@ const Inbound = S.Union([
       ignoringOnTheFly: S.optionalKey(
         S.Struct({ client: S.optionalKey(count), server: S.optionalKey(count) }),
       ),
+      ping: S.optionalKey(S.Record(S.String, S.Json)),
     }),
   }),
   S.Struct({
@@ -86,12 +87,21 @@ export const Frames = {
     JSON.stringify({ Reaction: { id, emoji, sentAtMs: Date.now() } }),
   ping: (value: number) => JSON.stringify({ Ping: value }),
   pong: (value: unknown) => JSON.stringify({ Pong: value }),
-  /** Acknowledge a server-originated change so the server stops ignoring our on-the-fly state. */
-  serverAck: (server: number, paused: boolean, positionMs: number) =>
+  /**
+   * Reply to a counter-only heartbeat or server change: echoes the server counter (0 for a plain
+   * tick) and carries a ping so the server keeps measuring latency, as Plex clients do.
+   */
+  serverAck: (
+    server: number,
+    paused: boolean,
+    positionMs: number,
+    ping: Readonly<Record<string, typeof S.Json.Type>> = {},
+  ) =>
     JSON.stringify({
       State: {
-        playstate: { paused, position: positionMs / 1000 },
-        ignoringOnTheFly: { server },
+        playstate: { paused, position: positionMs / 1000, doSeek: false },
+        ignoringOnTheFly: { client: 0, server },
+        ping: { ...ping, clientLatencyCalculation: Date.now() / 1000 },
       },
     }),
 } as const;

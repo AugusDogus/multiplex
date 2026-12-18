@@ -4,14 +4,17 @@ import gg.multiplex.core.auth.Session
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.HttpMethod
 import gg.multiplex.core.net.PlexContext
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
+import gg.multiplex.core.net.SyncPlayFailure
 import gg.multiplex.core.net.resolveUrl
 import kotlinx.serialization.Serializable
 import java.net.URI
+import java.net.URISyntaxException
 import java.net.URLEncoder
 
 @Serializable
@@ -49,6 +52,8 @@ data class SourceUri(val machineIdentifier: String, val key: String) {
         }
     }
 }
+
+private val HOST = Regex("^[A-Za-z0-9.-]+$")
 
 /** Direct `together.plex.tv` room CRUD. No Multiplex service sits in between. */
 class TogetherClient(private val context: PlexContext, private val http: PlexHttp) {
@@ -98,12 +103,41 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
             }
         }
 
-    /** SyncPlay endpoint for [room], honoring its advertised `syncplayHost` / `syncplayPort`. */
-    fun syncplayUrl(room: Room): String {
+    /**
+     * SyncPlay endpoint for [room], honoring its advertised `syncplayHost` / `syncplayPort` only
+     * when they stay on `*.plex.tv` (live) or on the configured emulator origin.
+     */
+    fun syncplayUrl(room: Room): PlexResult<String> {
         val base = URI(context.endpoints.syncplay)
-        val host = room.syncplayHost?.takeIf { it.isNotBlank() } ?: base.host
+        val host = room.syncplayHost ?: base.host
         val port = room.syncplayPort ?: if (room.syncplayHost != null) -1 else base.port
-        return URI(base.scheme, null, host, port, base.path, base.query, null).toString()
+        fun refuse(why: String) = PlexResult.err(
+            PlexError.SyncPlay(
+                SyncPlayFailure.UnsafeEndpoint,
+                "Room ${room.id} advertised SyncPlay at $host:$port, which $why. Nothing was sent; ask the host to recreate the room.",
+            ),
+        )
+        if (!HOST.matches(host) || port !in -1..65_535) return refuse("is not a valid host and port")
+        val url = try {
+            URI(base.scheme, null, host, port, base.path, base.query, null)
+        } catch (e: URISyntaxException) {
+            return refuse("is not a valid address (${e.reason})")
+        }
+        val resolved = url.host?.lowercase() ?: return refuse("is not a valid host")
+        return when (val endpoints = context.endpoints) {
+            Endpoints.Live ->
+                if (resolved == "syncplay.plex.tv" || resolved.endsWith(".plex.tv")) PlexResult.ok(url.toString())
+                else refuse("is not a plex.tv host")
+            is Endpoints.Emulator -> {
+                val origin = try {
+                    URI(endpoints.origin)
+                } catch (e: URISyntaxException) {
+                    return refuse("cannot be checked against the emulator origin ${endpoints.origin}")
+                }
+                if (resolved == origin.host?.lowercase() && url.port == origin.port) PlexResult.ok(url.toString())
+                else refuse("is not the configured emulator (${origin.authority})")
+            }
+        }
     }
 
     suspend fun remove(session: Session, id: String): PlexResult<Unit> =

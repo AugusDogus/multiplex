@@ -2,6 +2,7 @@ package gg.multiplex.android.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -116,6 +117,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             buffering = player.playbackState == Player.STATE_BUFFERING,
             rate = player.playbackParameters.speed,
             hasNext = player.hasNextMediaItem(),
+            sampledAtMs = SystemClock.elapsedRealtime(),
         )
     }
 

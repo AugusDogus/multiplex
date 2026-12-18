@@ -22,6 +22,7 @@ const Vectors = S.Struct({
         localDeviceId: S.String,
         lastUpdateMs: S.Finite,
         authority: S.Literals(["confirmed", "claimed"]),
+        playbackRate: S.optionalKey(S.Finite),
         ...Playback,
       }),
       event: S.Union([
@@ -106,14 +107,15 @@ test("drift thresholds match the conformance spec", () => {
 });
 
 describe("syncplay conformance vectors", () => {
-  test("all ten vectors are present", () => expect(spec.syncplayVectors).toHaveLength(10));
+  test("all eleven syncplay vectors are present", () =>
+    expect(spec.syncplayVectors).toHaveLength(11));
   for (const vector of spec.syncplayVectors) {
     test(vector.id, () => {
-      const { authority, ...initial } = vector.initial;
+      const { authority, playbackRate = 1, ...initial } = vector.initial;
       const step = Arbiter.step(
         {
           ...initial,
-          playbackRate: 1,
+          playbackRate,
           authority: { kind: authority === "claimed" ? "Claimed" : "Confirmed" },
         },
         vector.event,

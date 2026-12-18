@@ -295,6 +295,35 @@
         "action": "hard_seek",
         "playbackRate": 1.0
       }
+    },
+    {
+      "id": "sync-11-projected-timeline-stays-1x-after-nudge",
+      "description": "Authoritative room timeline advances at 1.0x wall-clock time even when local playbackRate is nudged (0.97x), preventing artificial drift on subsequent heartbeats without localPositionMs",
+      "initial": {
+        "localDeviceId": "dev-a",
+        "commandId": 14,
+        "authority": "confirmed",
+        "paused": false,
+        "positionMs": 100000,
+        "lastUpdateMs": 40000,
+        "playbackRate": 0.97
+      },
+      "event": {
+        "kind": "remote_state",
+        "nowMs": 45000,
+        "fromDeviceId": "dev-b",
+        "commandId": 14,
+        "paused": false,
+        "positionMs": 105000
+      },
+      "expect": {
+        "accepted": true,
+        "commandId": 14,
+        "paused": false,
+        "positionMs": 105000,
+        "action": "none",
+        "playbackRate": 1.0
+      }
     }
   ],
   "leaderElectionVectors": [

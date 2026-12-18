@@ -29,7 +29,10 @@ import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.resolveUrl
+import gg.multiplex.core.net.SyncPlayFailure
+import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.SourceUri
+import gg.multiplex.core.together.TogetherClient
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -106,6 +109,46 @@ class DiscoveryAuthPlaybackTest {
             assertEquals("machine-2", verified.machineIdentifier)
             assertEquals(null, server.takeRequest().headers["X-Plex-Token"])
         }
+    }
+
+    @Test
+    fun `unauthenticated identity probes do not follow redirects to another server`() = runTest {
+        MockWebServer().use { spoof ->
+            spoof.start()
+            spoof.enqueue(MockResponse.Builder().body("""{"MediaContainer":{"machineIdentifier":"machine-1"}}""").build())
+            MockWebServer().use { server ->
+                server.start()
+                server.enqueue(MockResponse.Builder().code(302).addHeader("Location", spoof.url("/identity").toString()).build())
+                val base = server.url("/").toString().trimEnd('/')
+                val ctx = PlexContext(Endpoints.Emulator(base), ClientIdentity("c"))
+                val local = Resource("Den", "Plex Media Server", "server", "machine-1", connections = listOf(Connection("http", "127.0.0.1", server.port, base, true, false)))
+                assertTrue(Discovery(ctx, PlexHttp(OkHttpClient(), ctx.identity)).connect(local, "token") is PlexResult.Err)
+                assertEquals(0, spoof.requestCount)
+            }
+        }
+    }
+
+    private fun syncplayUrl(endpoints: Endpoints, host: String?, port: Int? = null): PlexResult<String> {
+        val ctx = PlexContext(endpoints, ClientIdentity("c"))
+        return TogetherClient(ctx, PlexHttp(OkHttpClient(), ctx.identity)).syncplayUrl(Room("r", "t", syncplayHost = host, syncplayPort = port))
+    }
+
+    @Test
+    fun `live SyncPlay hosts must be on plex tv and invalid syntax is a value`() {
+        assertEquals(PlexResult.ok("wss://syncplay.plex.tv/ws"), syncplayUrl(Endpoints.Live, null))
+        assertEquals(PlexResult.ok("wss://sp2.plex.tv:8443/ws"), syncplayUrl(Endpoints.Live, "sp2.plex.tv", 8443))
+        listOf("evil.example", "plex.tv.evil.example", "evilplex.tv", "a b.plex.tv", "sp.plex.tv/x", "[::1", "").forEach { host ->
+            val error = (syncplayUrl(Endpoints.Live, host) as PlexResult.Err).error
+            assertEquals(host, SyncPlayFailure.UnsafeEndpoint, (error as PlexError.SyncPlay).reason)
+        }
+    }
+
+    @Test
+    fun `emulator SyncPlay must stay on the configured emulator origin`() {
+        val emulator = Endpoints.Emulator("http://127.0.0.1:32401")
+        assertEquals(PlexResult.ok("ws://127.0.0.1:32401/ws"), syncplayUrl(emulator, "127.0.0.1", 32401))
+        assertTrue(syncplayUrl(emulator, "127.0.0.1", 9) is PlexResult.Err)
+        assertTrue(syncplayUrl(emulator, "sp.plex.tv", 32401) is PlexResult.Err)
     }
 
     @Test

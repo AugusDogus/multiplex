@@ -21,19 +21,33 @@ final class MPVCore: Sendable {
         var isHDR = false
         var paused = false
         var ended = false
+        var sampledAtMs: UInt64 = 0
+    }
+
+    /// libmpv renders into this layer through its `wid`, which is an unretained pointer, so the
+    /// core keeps it alive until `mpv_terminate_destroy` has finished. Never touched off main.
+    private struct RetainedLayer: @unchecked Sendable {
+        let layer: CAMetalLayer
     }
 
     private let handle: MPVHandle
+    private let layer: RetainedLayer
     private let queue = DispatchQueue(label: "gg.multiplex.mpv", qos: .userInitiated)
 
-    init(handle: OpaquePointer) {
+    init(handle: OpaquePointer, layer: CAMetalLayer) {
         self.handle = MPVHandle(raw: handle)
+        self.layer = RetainedLayer(layer: layer)
     }
 
     deinit {
-        // Queued after any pending commands, so the handle is destroyed only once they finish.
+        // Queued after any pending commands, so the handle is destroyed only once they finish;
+        // the render layer is released only after libmpv has stopped drawing into it.
         let handle = handle
-        queue.async { mpv_terminate_destroy(handle.raw) }
+        let layer = layer
+        queue.async {
+            mpv_terminate_destroy(handle.raw)
+            withExtendedLifetime(layer) {}
+        }
     }
 
     func setProperty(_ name: String, _ value: String) {
@@ -61,6 +75,7 @@ final class MPVCore: Sendable {
                 var eof: Int32 = 0
                 if mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0, position.isFinite, position >= 0 {
                     snapshot.positionMs = UInt64(position * 1000)
+                    snapshot.sampledAtMs = PlaybackState.clockMs()
                 }
                 if mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &duration) >= 0, duration.isFinite, duration > 0 {
                     snapshot.durationMs = UInt64(duration * 1000)
@@ -117,7 +132,7 @@ public final class MPVPlaybackEngine: PlaybackController {
             return nil
         }
         self.layer = layer
-        core = MPVCore(handle: created)
+        core = MPVCore(handle: created, layer: layer)
     }
 
     isolated deinit {
@@ -144,6 +159,7 @@ public final class MPVPlaybackEngine: PlaybackController {
     public func seek(toMs positionMs: UInt64) {
         core.command(["seek", String(Double(positionMs) / 1000), "absolute+exact"])
         state.positionMs = positionMs
+        state.sampledAtMs = PlaybackState.clockMs()
     }
 
     public func setRate(_ rate: Double) {
@@ -174,6 +190,7 @@ public final class MPVPlaybackEngine: PlaybackController {
     private func apply(_ snapshot: MPVCore.Snapshot) {
         if let position = snapshot.positionMs {
             state.positionMs = position
+            state.sampledAtMs = snapshot.sampledAtMs
             state.isReadyToPlay = true
         }
         state.durationMs = snapshot.durationMs

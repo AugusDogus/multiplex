@@ -173,7 +173,7 @@ export function simulate(seed: number, { drift, rotation }: Suite) {
   const hard = apply(base, { ...remote, positionMs: 1000 + time.now() + 401 + draw(500) }, drift);
   check(
     soft.action === "soft_nudge" &&
-      soft.state.rate === 1 + (gap / 400) * 0.03 &&
+      soft.state.playbackRate === 1 + (gap / 400) * 0.03 &&
       hard.action === "hard_seek",
     "incorrect drift correction",
   );

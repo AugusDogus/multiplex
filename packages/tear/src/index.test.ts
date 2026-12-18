@@ -3,7 +3,7 @@ import { simulate, suite, vectors, verify } from "./index";
 import { apply, log } from "./model";
 
 test("every conformance vector passes, and an incorrect expectation fails by ID", () => {
-  expect(suite.syncplayVectors).toHaveLength(10);
+  expect(suite.syncplayVectors).toHaveLength(11);
   expect(verify()).toEqual({ total: vectors.length, passed: vectors.length, failures: [] });
   const [first, ...rest] = suite.syncplayVectors;
   const incorrectRate = { ...first, expect: { ...first.expect, playbackRate: 0.99 } };
@@ -46,12 +46,12 @@ function correction(delta: number, paused = false) {
 test("drift boundaries include paused and negative drift after advancing playhead", () => {
   expect(correction(40).action).toBe("none");
   expect(correction(-41).action).toBe("soft_nudge");
-  expect(correction(-400).state.rate).toBe(0.97);
-  expect(correction(400).state.rate).toBe(1.03);
+  expect(correction(-400).state.playbackRate).toBe(0.97);
+  expect(correction(400).state.playbackRate).toBe(1.03);
   expect(correction(-401).action).toBe("hard_seek");
   expect(correction(1, true).action).toBe("hard_seek");
 });
-test("a confirmed heartbeat projects the active rate unless a measurement is available", () => {
+test("a confirmed heartbeat projects the room at 1x unless a measurement is available", () => {
   const { state } = correction(-400);
   const tick = {
     kind: "remote_state",
@@ -59,19 +59,19 @@ test("a confirmed heartbeat projects the active rate unless a measurement is ava
     fromDeviceId: state.localDeviceId,
     paused: false,
     nowMs: state.lastUpdateMs + 5000,
-    positionMs: state.positionMs + 4850,
+    positionMs: state.positionMs + 5000,
   } as const;
   expect(apply(state, tick, suite.drift)).toMatchObject({
     accepted: true,
     action: "none",
-    state: { authority: "confirmed", rate: 1 },
+    state: { authority: "confirmed", playbackRate: 1 },
   });
   expect(
     apply(state, { ...tick, localPositionMs: tick.positionMs + 200 }, suite.drift),
   ).toMatchObject({
     accepted: true,
     action: "soft_nudge",
-    state: { rate: 0.985 },
+    state: { playbackRate: 0.985 },
   });
 });
 

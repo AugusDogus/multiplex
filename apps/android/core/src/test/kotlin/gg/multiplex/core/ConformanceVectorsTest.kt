@@ -68,7 +68,7 @@ class ConformanceVectorsTest {
     @Test
     fun `every syncplay vector passes`() {
         val vectors = spec.getValue("syncplayVectors").jsonArray.map { it.jsonObject }
-        assertEquals("expected all ten syncplay vectors", 10, vectors.size)
+        assertEquals("expected all eleven syncplay vectors", 11, vectors.size)
         for (vector in vectors) {
             val id = vector.str("id")
             val initial = vector.obj("initial")
@@ -78,6 +78,7 @@ class ConformanceVectorsTest {
                 paused = initial.bool("paused"),
                 positionMs = initial.long("positionMs"),
                 lastUpdateMs = initial.long("lastUpdateMs"),
+                playbackRate = initial["playbackRate"]?.jsonPrimitive?.double ?: 1.0,
                 authority = when (val authority = initial.str("authority")) {
                     "confirmed" -> Authority.Confirmed
                     "claimed" -> Authority.Claimed

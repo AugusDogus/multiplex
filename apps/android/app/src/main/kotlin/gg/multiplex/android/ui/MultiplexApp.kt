@@ -32,6 +32,7 @@ import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,13 +108,22 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
 
     BackHandler(enabled = destination != Destination.Movies) { destination = Destination.Movies }
 
+    // Starting or joining a room opens its video; the room tab keeps chat and seats one tap away.
+    val roomId = (together as? TogetherState.InRoom)?.room?.id
+    LaunchedEffect(roomId) {
+        if (roomId != null) {
+            destination = Destination.Together
+            playerOpen = true
+        }
+    }
+
     CompositionLocalProvider(LocalImages provides images) {
     Box(Modifier.fillMaxSize()) {
         val content: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier) {
                 when (destination) {
                     Destination.Live -> LiveTvScreen(home.liveTv, onTune = { airing, channel -> viewModel.tune(airing, channel); playerOpen = true })
-                    Destination.Together -> TogetherScreen(viewModel, home)
+                    Destination.Together -> TogetherScreen(viewModel, home, onWatch = { playerOpen = true })
                     else -> LibraryScreen(
                         kind = destination.kind ?: MediaKind.Movies,
                         libraries = home.libraries,
@@ -171,9 +181,11 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
         }
 
         if (playerOpen) {
-            PlayerSlot(viewModel, synced = together is TogetherState.InRoom, onClose = {
+            val synced = together is TogetherState.InRoom
+            PlayerSlot(viewModel, synced = synced, onClose = {
                 playerOpen = false
-                viewModel.stopPlayback()
+                // In a room, closing only hides the video so Start watching can bring it back.
+                if (!synced) viewModel.stopPlayback()
             })
         }
 

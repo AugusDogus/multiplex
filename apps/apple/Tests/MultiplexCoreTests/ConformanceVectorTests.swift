@@ -20,6 +20,7 @@ struct Vectors: Decodable {
         let paused: Bool
         let positionMs: UInt64
         let lastUpdateMs: UInt64
+        let playbackRate: Double?
     }
 
     struct Event: Decodable {
@@ -115,7 +116,7 @@ struct ConformanceVectorTests {
     }
 
     @Test func everySyncplayVectorPasses() throws {
-        #expect(vectors.syncplayVectors.count == 10)
+        #expect(vectors.syncplayVectors.count == 11)
         for vector in vectors.syncplayVectors {
             let authority: Authority
             switch vector.initial.authority {
@@ -131,6 +132,7 @@ struct ConformanceVectorTests {
                 paused: vector.initial.paused,
                 positionMs: vector.initial.positionMs,
                 lastUpdateMs: vector.initial.lastUpdateMs,
+                playbackRate: vector.initial.playbackRate ?? 1.0,
                 authority: authority
             )
             let e = vector.event

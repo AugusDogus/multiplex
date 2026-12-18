@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -28,23 +29,26 @@ import gg.multiplex.core.net.PlexResult
 
 /** Watch Together lobby (rooms on together.plex.tv) and the live room with seats, chat and reactions. */
 @Composable
-fun TogetherScreen(viewModel: AppViewModel, home: Home) {
+fun TogetherScreen(viewModel: AppViewModel, home: Home, onWatch: () -> Unit) {
     val state by viewModel.together.collectAsStateWithLifecycle()
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     when (val s = state) {
         is TogetherState.InRoom -> {
             val snapshot by s.session.state.collectAsStateWithLifecycle()
-            MultiplexRoom(
-                title = s.room.title,
-                snapshot = snapshot,
-                localUsername = home.session.user.username,
-                onReady = { report(viewModel, s.session.setReady(it)) },
-                onSend = { report(viewModel, s.session.sendChat(it)) },
-                onReact = { report(viewModel, s.session.react(it.wire)) },
-                onLeave = viewModel::leaveRoom,
-                modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-            )
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                FilledTonalButton(onClick = onWatch, modifier = Modifier.padding(horizontal = spacing.gutter)) { Text("Start watching") }
+                MultiplexRoom(
+                    title = s.room.title,
+                    snapshot = snapshot,
+                    localUsername = home.session.user.username,
+                    onReady = { report(viewModel, s.session.setReady(it)) },
+                    onSend = { report(viewModel, s.session.sendChat(it)) },
+                    onReact = { report(viewModel, s.session.react(it.wire)) },
+                    onLeave = viewModel::leaveRoom,
+                    modifier = Modifier.weight(1f).fillMaxSize(),
+                )
+            }
         }
         is TogetherState.Lobby -> {
             LaunchedEffect(Unit) { viewModel.refreshRooms() }

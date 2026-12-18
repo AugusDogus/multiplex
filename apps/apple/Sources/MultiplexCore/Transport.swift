@@ -46,9 +46,9 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: HTTPRequest, operation: String) async throws(PlexError) -> HTTPResponse
 }
 
-/// Refuses every redirect for requests carrying `X-Plex-Token`, and any cross-origin redirect,
-/// so credentials can never be forwarded off the verified origin. The 3xx surfaces as an
-/// `httpStatus` error instead.
+/// Refuses every redirect: a token could be forwarded off the verified origin, and an
+/// unauthenticated `/identity` probe could be redirected to spoof another server's identity.
+/// The 3xx surfaces as an `httpStatus` error instead.
 final class AuthenticatedRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
         _ session: URLSession,
@@ -57,13 +57,7 @@ final class AuthenticatedRedirectPolicy: NSObject, URLSessionTaskDelegate, Senda
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        completionHandler(Self.allows(original: task.originalRequest, redirect: request) ? request : nil)
-    }
-
-    static func allows(original: URLRequest?, redirect: URLRequest) -> Bool {
-        guard let original, let from = original.url, let to = redirect.url else { return false }
-        if original.value(forHTTPHeaderField: "X-Plex-Token") != nil { return false }
-        return PlexURL.sameOrigin(from, to)
+        completionHandler(nil)
     }
 }
 

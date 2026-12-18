@@ -2,7 +2,7 @@
 //! consumes snapshots and sends intent, including while a PIN is being linked.
 use crate::{
     catalog::Catalog,
-    net::{Client, Error, Result, Room, Session},
+    net::{Client, Error, Result, Room, Session, room_rating_key},
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, TransportState},
     state::{WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
@@ -264,12 +264,13 @@ impl Worker<'_> {
         Ok(())
     }
     fn enter(&mut self, room: Room) -> Result<()> {
+        let key = room_rating_key(&room.source_uri, &self.session.endpoint.machine_identifier)?;
         let item = self
             .catalog
             .shelves
             .iter()
             .flat_map(|s| &s.items)
-            .find(|item| self.session.source(item.key()) == room.source_uri)
+            .find(|item| item.key() == key)
             .ok_or(Error::Media)?
             .clone();
         self.room = Some(Syncplay::connect(&self.session, room)?);

@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { Auth, type Session } from "./auth";
 import type { PlexContext } from "./config";
 import { Discovery, type VerifiedServer } from "./discovery";
@@ -42,13 +43,18 @@ export function createWebClient(ctx: PlexContext) {
       room: Room,
       options: { readonly chatMax: number; readonly localPositionMs?: () => number | undefined },
     ) =>
-      connectSyncPlay({
-        url: Together.syncplayUrl(ctx, room),
-        token: session.token,
-        room: room.id,
-        username: session.user.username,
-        ...options,
-      }),
+      Effect.fromResult(Together.syncplayUrl(ctx, room)).pipe(
+        Effect.flatMap((url) =>
+          connectSyncPlay({
+            url,
+            // Live SyncPlay never receives the Plex token; only the emulator checks membership.
+            ...(ctx.endpoints.kind === "Emulator" ? { token: session.token } : {}),
+            room: room.id,
+            username: session.user.username,
+            ...options,
+          }),
+        ),
+      ),
   } as const;
 }
 

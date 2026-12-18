@@ -28,7 +28,7 @@ fun <T> PlexResult<T>.errorOrNull(): PlexError? = (this as? PlexResult.Err)?.err
 /** One advertised connection that was tried (or refused) while verifying a server. */
 data class ConnectionAttempt(val uri: String, val outcome: String)
 
-enum class SyncPlayFailure { ConnectFailed, Timeout, NotConnected }
+enum class SyncPlayFailure { ConnectFailed, Timeout, NotConnected, UnsafeEndpoint }
 
 /**
  * Structured, user-recoverable failures. Every [message] says what happened, what is still

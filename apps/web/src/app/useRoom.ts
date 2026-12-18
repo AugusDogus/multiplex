@@ -29,15 +29,16 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
   const seq = useRef(0);
   const isHost = room.users[0]?.id === session.user.id;
   const [seats, setSeats] = useState(() => sync.seats());
-  const [commandId, setCommandId] = useState(() => sync.state().commandId);
+  const [live, setLive] = useState(() => sync.hasAuthoritativeState());
   const [messages, setMessages] = useState(() => sync.chat());
   const [bursts, setBursts] = useState<readonly Burst[]>([]);
   const [connected, setConnected] = useState(() => sync.isOpen());
   const [drift, setDrift] = useState<DriftStatus>({ kind: "InSync" });
   const [command, setCommand] = useState<SyncCommand | undefined>(() => {
     const state = sync.state();
-    // Joining a room already in progress: jump straight to where the room is.
-    return state.commandId > 0
+    // Joining a room already in progress: jump straight to where the room is. Live rooms send
+    // counter-only State frames, so `commandId` can be 0 for a room already playing.
+    return sync.hasAuthoritativeState()
       ? {
           seq: 0,
           paused: state.paused,
@@ -57,7 +58,7 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
           case "Seats":
             return setSeats(event.seats);
           case "Playback": {
-            setCommandId(event.step.state.commandId);
+            setLive(sync.hasAuthoritativeState());
             setConnected(true);
             // Our own command: the player already moved, but it must still adopt the paused
             // state (for example the host's Start, issued from the lobby).
@@ -104,7 +105,7 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
   );
 
   return {
-    phase: commandId > 0 ? "live" : "lobby",
+    phase: live ? "live" : "lobby",
     seats: seatViews,
     messages,
     bursts,

@@ -1,5 +1,6 @@
 package gg.multiplex.android.playback
 
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.runtime.Composable
@@ -71,6 +72,7 @@ class MpvPlaybackEngine(private val mpv: MpvBridge) : PlaybackEngine {
             buffering = false,
             rate = (mpv.doubleProperty("speed") ?: 1.0).toFloat(),
             hasNext = index + 1 < queue.size,
+            sampledAtMs = SystemClock.elapsedRealtime(),
         )
     }
 

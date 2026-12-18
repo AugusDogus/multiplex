@@ -296,10 +296,27 @@ struct MediaTests {
         ]))
         let session = PlexSession(user: PlexUser(id: 1, uuid: "u", username: "augie", title: "Augie", thumb: nil), token: "tok")
         let room = try await Together.join(ctx, session: session, id: "r1")
-        #expect(Together.syncPlayURL(ctx, room: room).absoluteString == "wss://sp2.plex.tv:8443/ws")
+        #expect(try Together.syncPlayURL(ctx, room: room).absoluteString == "wss://sp2.plex.tv:8443/ws")
         try await Together.leave(ctx, session: session, id: "r1")
         let requests = await (ctx.transport as? FakeHTTP)?.requests ?? []
         #expect(requests.map(\.method) == [.get])
+    }
+
+    static func room(host: String?, port: Int? = nil) -> Room {
+        Room(id: "r", title: "t", type: nil, sourceUri: nil, syncplayHost: host, syncplayPort: port, users: [])
+    }
+
+    @Test(arguments: ["evil.example", "plex.tv.evil.example", "evilplex.tv", "a b.plex.tv", "sp.plex.tv/x", ""])
+    func liveSyncPlayRefusesHostsOffPlexTV(host: String) {
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([:]))
+        #expect(throws: PlexError.self) { try Together.syncPlayURL(ctx, room: Self.room(host: host)) }
+    }
+
+    @Test func emulatorSyncPlayMustStayOnTheConfiguredOrigin() throws {
+        let ctx = PlexContext(endpoints: try .emulator(origin: builtIn("http://127.0.0.1:32401")), identity: Fixtures.identity, transport: FakeHTTP([:]))
+        #expect(try Together.syncPlayURL(ctx, room: Self.room(host: "127.0.0.1", port: 32401)).absoluteString == "ws://127.0.0.1:32401/ws")
+        #expect(throws: PlexError.self) { try Together.syncPlayURL(ctx, room: Self.room(host: "127.0.0.1", port: 9)) }
+        #expect(throws: PlexError.self) { try Together.syncPlayURL(ctx, room: Self.room(host: "sp.plex.tv", port: 32401)) }
     }
 
     @Test func credentialsAreScopedPerEnvironment() throws {
@@ -412,13 +429,68 @@ struct SyncPlayTests {
         #expect(await session.machine.commandID == 1)
         #expect(await session.machine.positionMs == 30_000)
         let ack = try #require(await socket.sent.last)
-        #expect(ack.contains(#""ignoringOnTheFly":{"server":1}"#) && !ack.contains("commandId"))
+        #expect(ack.contains(#""ignoringOnTheFly":{"client":0,"server":1}"#) && !ack.contains("commandId"))
 
         await socket.deliver(#"{"Ping":42}"#)
         await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
         for await event in session.events { if case .reaction = event { break } }
         #expect(await socket.sent.contains(#"{"Pong":42}"#))
         await session.close()
+    }
+
+    static func liveSession(_ socket: FakeSocket) -> SyncPlaySession {
+        SyncPlaySession(
+            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: nil, room: "room-1", username: "augie", maxMessages: 2, maxReactions: 4, timeout: .seconds(2)),
+            transport: socket,
+            now: { 10_000 }
+        )
+    }
+
+    static func liveReplies(initial: String) -> @Sendable (String) -> [String] {
+        { frame in
+            frame.contains("\"Hello\"")
+                ? [#"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#, initial]
+                : []
+        }
+    }
+
+    @Test func liveSocketsOmitTheTokenAndHeartbeatsGetAStateReplyWithPing() async throws {
+        let socket = FakeSocket(onSend: Self.liveReplies(initial: #"{"State":{"playstate":{"paused":false,"position":75,"setBy":"sam"},"ping":{"latencyCalculation":1}}}"#))
+        let session = Self.liveSession(socket)
+        try await session.connect()
+        #expect(await socket.connectedURL?.query == nil)
+        #expect(await session.machine.commandID == 0)
+        #expect(await session.hasAuthoritativeState)
+        let reply = try #require(await socket.sent.last)
+        #expect(reply.contains(#""ignoringOnTheFly":{"client":0,"server":0}"#))
+        #expect(reply.contains(#""latencyCalculation":1"#) && reply.contains(#""clientLatencyCalculation":10"#))
+        await session.close()
+    }
+
+    @Test func counterOnlyClientAckConfirmsOnlyTheClaimItNames() async throws {
+        let socket = FakeSocket(onSend: Self.liveReplies(initial: #"{"State":{"playstate":{"paused":true,"position":0}}}"#))
+        let session = Self.liveSession(socket)
+        try await session.connect()
+        #expect(!(await session.hasAuthoritativeState))
+        try await session.seek(to: 20_000)
+        try await session.seek(to: 30_000)
+        let stale = #"{"State":{"playstate":{"paused":true,"position":20},"ignoringOnTheFly":{"client":1}}}"#
+        let current = #"{"State":{"playstate":{"paused":true,"position":30},"ignoringOnTheFly":{"client":2}}}"#
+        let claimed = await session.machine
+        #expect(SyncPlaySession.remoteEvent(for: try Self.state(stale), machine: claimed, username: "augie", nowMs: 1, localPositionMs: nil) == nil)
+        #expect(SyncPlaySession.remoteEvent(for: try Self.state(current), machine: claimed, username: "augie", nowMs: 1, localPositionMs: nil) != nil)
+        await socket.deliver(stale)
+        await socket.deliver(current)
+        await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
+        for await event in session.events { if case .reaction = event { break } }
+        #expect(await session.machine.authority == .confirmed)
+        #expect(await session.machine.commandID == 2)
+        await session.close()
+    }
+
+    static func state(_ raw: String) throws -> SyncPlayFrames.State {
+        guard case let .state(state) = try SyncPlayFrames.decode(raw) else { throw PlexError.syncPlay(.undecodableFrame(reason: "expected State")) }
+        return state
     }
 
     @Test func silentServerTimesOut() async {

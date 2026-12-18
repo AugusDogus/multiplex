@@ -76,11 +76,13 @@ public final class RoomModel {
             }
             let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
                 guard let state = player?.controller.state, state.isReadyToPlay else { return nil }
-                return state.positionMs
+                // Positions are sampled every 250ms; project to now so heartbeats see no sampling lag.
+                return state.positionMs(at: PlaybackState.clockMs())
             }
-            let syncPlay = SyncPlaySession(options: .init(
+            let syncPlay = try SyncPlaySession(options: .init(
                 url: Together.syncPlayURL(context, room: room),
-                token: session.token,
+                // Live SyncPlay never receives the Plex token; only the emulator checks membership.
+                token: context.endpoints.isEmulator ? session.token : nil,
                 room: room.id,
                 username: session.user.username,
                 maxMessages: MultiplexTokens.Primitive.chatMaxMessages,
@@ -116,7 +118,8 @@ public final class RoomModel {
             guard !Task.isCancelled, let self else { return }
             let machine = await syncPlay.machine
             self.playerReady = true
-            guard machine.commandID > 0 else { return }
+            // Live rooms send counter-only State frames, so `commandID` can be 0 for a room already playing.
+            guard await syncPlay.hasAuthoritativeState else { return }
             self.apply(.hardSeek(
                 targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()),
                 paused: machine.paused

@@ -1,7 +1,7 @@
-import { Effect, Schema as S } from "effect";
+import { Effect, Result, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import type { Session } from "./auth";
-import type { RequestError } from "./errors";
+import { type RequestError, SyncPlayError } from "./errors";
 import { requestJson, requestVoid } from "./http";
 
 export const RoomUser = S.Struct({ id: S.Int, title: S.String });
@@ -83,12 +83,34 @@ export const Together = {
         })
       : Effect.void,
 
-  /** SyncPlay endpoint for a room, honoring its advertised `syncplayHost` / `syncplayPort`. */
-  syncplayUrl: (ctx: PlexContext, room: Room) => {
+  /**
+   * SyncPlay endpoint for a room, honoring its advertised `syncplayHost` / `syncplayPort` only
+   * when they stay on `*.plex.tv` (live) or on the configured emulator origin.
+   */
+  syncplayUrl: (ctx: PlexContext, room: Room): Result.Result<string, SyncPlayError> => {
     const endpoint = new URL(ctx.endpoints.syncplay);
-    if (room.syncplayHost) endpoint.hostname = room.syncplayHost;
-    if (room.syncplayPort !== undefined) endpoint.port = String(room.syncplayPort);
-    return endpoint.href;
+    const host = room.syncplayHost ?? endpoint.hostname;
+    const port = room.syncplayPort === undefined ? endpoint.port : String(room.syncplayPort);
+    const refuse = (why: string) =>
+      Result.fail(
+        new SyncPlayError({
+          reason: "UnsafeEndpoint",
+          message: `Room ${room.id} advertised SyncPlay at ${host}:${port}, which ${why}. Nothing was sent; ask the host to recreate the room.`,
+        }),
+      );
+    if (!/^[a-z0-9.-]+$/i.test(host) || !/^\d{0,5}$/.test(port))
+      return refuse("is not a valid host and port");
+    endpoint.hostname = host;
+    endpoint.port = port;
+    if (endpoint.hostname !== host.toLowerCase()) return refuse("is not a valid host");
+    if (ctx.endpoints.kind === "Live")
+      return endpoint.hostname === "syncplay.plex.tv" || endpoint.hostname.endsWith(".plex.tv")
+        ? Result.succeed(endpoint.href)
+        : refuse("is not a plex.tv host");
+    const origin = new URL(ctx.endpoints.origin);
+    return endpoint.hostname === origin.hostname && endpoint.port === origin.port
+      ? Result.succeed(endpoint.href)
+      : refuse(`is not the configured emulator (${origin.host})`);
   },
 
   remove: (ctx: PlexContext, session: Session, id: string) =>

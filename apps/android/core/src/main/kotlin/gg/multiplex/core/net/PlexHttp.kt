@@ -81,15 +81,13 @@ class PlexHttp(
             HttpMethod.POST -> builder.post(requestBody)
             HttpMethod.DELETE -> builder.delete()
         }
-        // Never follow a redirect with a token attached: it could carry credentials off-origin.
-        val callClient = if (timeoutMs == null && token == null) {
-            client
-        } else {
-            client.newBuilder().apply {
-                if (timeoutMs != null) callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                if (token != null) followRedirects(false).followSslRedirects(false)
-            }.build()
-        }
+        // Never follow redirects: a token could leak off-origin, and an unauthenticated
+        // `/identity` probe could be redirected to spoof another server's identity.
+        val callClient = client.newBuilder().apply {
+            if (timeoutMs != null) callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            followRedirects(false)
+            followSslRedirects(false)
+        }.build()
         val call = callClient.newCall(builder.build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }

@@ -22,8 +22,21 @@ public struct PlaybackState: Sendable, Equatable {
     public var isHDR = false
     /// The loaded item can accept seeks and play/pause (AVPlayerItem `.readyToPlay`).
     public var isReadyToPlay = false
+    /// `PlaybackState.clockMs()` when `positionMs` was sampled from the player.
+    public var sampledAtMs: UInt64 = 0
 
     public init() {}
+
+    /// Monotonic milliseconds for `sampledAtMs`.
+    public static func clockMs() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds / 1_000_000
+    }
+
+    /// `positionMs` projected to `nowMs` while playing, so a 250ms sample never reads as drift.
+    public func positionMs(at nowMs: UInt64) -> UInt64 {
+        guard status == .playing, nowMs > sampledAtMs else { return positionMs }
+        return positionMs + UInt64(Double(nowMs - sampledAtMs) * max(0, rate))
+    }
 }
 
 /// Playback engines Multiplex can drive. libmpv is opt-in (`MULTIPLEX_MPV=1`).

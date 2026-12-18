@@ -30,7 +30,13 @@ sealed interface PlaybackStatus {
         val buffering: Boolean,
         val rate: Float,
         val hasNext: Boolean,
-    ) : PlaybackStatus
+        /** `SystemClock.elapsedRealtime()` when [positionMs] was read from the player. */
+        val sampledAtMs: Long,
+    ) : PlaybackStatus {
+        /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
+        fun positionAt(nowMs: Long): Long =
+            if (paused || buffering) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()
+    }
     data class Failed(val message: String) : PlaybackStatus
 }
 
