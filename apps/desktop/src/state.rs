@@ -1,5 +1,11 @@
 //! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
 
+use crate::{
+    catalog::Catalog,
+    live::{Command, Controller, Update},
+    net::Client,
+    playback::PlaybackTelemetry,
+};
 use mpx_core_rs::{LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
 use mpx_protocol::{
     ArtworkRef, AudioCodec, ChatMessage, ClientCapabilities, DriftConfig, LibraryShelf,
@@ -59,6 +65,7 @@ pub enum FocusTarget {
 }
 
 /// Live Watch Together session state backed by `mpx-core-rs` state machines.
+#[derive(Clone)]
 pub struct WatchTogetherState {
     pub room_id: String,
     pub room_title: String,
@@ -68,7 +75,7 @@ pub struct WatchTogetherState {
     pub social: SocialLog,
     pub last_drift_ms: i64,
     pub clock_ms: u64,
-    next_msg_seq: u64,
+    pub(crate) next_msg_seq: u64,
 }
 
 impl WatchTogetherState {
@@ -197,7 +204,10 @@ impl WatchTogetherState {
             user_id: 1001,
             emoji: emoji.to_owned(),
             sent_at_ms: self.clock_ms,
-            expires_at_ms: Some(self.clock_ms.saturating_add(u64::from(primitive::REACTION_DURATION_MS))),
+            expires_at_ms: Some(
+                self.clock_ms
+                    .saturating_add(u64::from(primitive::REACTION_DURATION_MS)),
+            ),
         });
     }
 
@@ -229,8 +239,31 @@ impl WatchTogetherState {
     }
 }
 
-/// Complete desktop client state for the Rune spike.
+enum Mode {
+    Demo,
+    Starting(Client),
+    Online(Controller),
+    Snapshot,
+}
+
+#[derive(Default)]
+enum Input {
+    #[default]
+    Browse,
+    Join(String),
+    Invite(String),
+    Chat(String),
+}
+
+/// Desktop application state and Rune input routing.
 pub struct DesktopState {
+    mode: Mode,
+    input: Input,
+    pub status: String,
+    pub guide: Vec<mpx_protocol::EpgAiring>,
+    pub selection: (usize, usize),
+    pub details: bool,
+    pub player: Option<(String, PlaybackTelemetry)>,
     pub shelves: Vec<LibraryShelf>,
     pub room: WatchTogetherState,
     pub video: MockVideoSurface,
@@ -250,6 +283,13 @@ impl DesktopState {
         let video = MockVideoSurface::new(320, 180)?;
         let room = WatchTogetherState::demo();
         Ok(Self {
+            mode: Mode::Demo,
+            input: Input::Browse,
+            status: String::new(),
+            guide: vec![],
+            selection: (0, 0),
+            details: false,
+            player: None,
             shelves,
             room,
             video,
@@ -274,6 +314,273 @@ impl DesktopState {
                 unreachable!("320x180 MockVideoSurface dimensions are statically valid")
             }
         }
+    }
+
+    pub fn interactive(client: Client) -> Self {
+        let mut state = Self::demo();
+        state.mode = Mode::Starting(client);
+        state.shelves.clear();
+        state.room = WatchTogetherState::empty("", &[]);
+        state.active_title = "Multiplex".into();
+        state.active_subtitle.clear();
+        state.status = "Requesting Plex PIN".into();
+        state.show_room_panel = false;
+        state.show_transport_overlay = false;
+        state
+    }
+
+    pub(crate) fn setup(&mut self, wake: rune::Waker) {
+        if let Mode::Starting(client) = &self.mode {
+            self.mode = Mode::Online(Controller::start(client.clone(), wake));
+        }
+    }
+
+    pub fn poll_live(&mut self) -> bool {
+        let Mode::Online(controller) = &self.mode else {
+            return false;
+        };
+        let updates: Vec<_> = controller.updates.try_iter().collect();
+        let changed = !updates.is_empty();
+        for update in updates {
+            match update {
+                Update::Status(message) => self.status = message,
+                Update::Library(catalog) => self.install(catalog),
+                Update::Room(room) => self.room = *room,
+                Update::Stopped => {
+                    self.show_transport_overlay = false;
+                    self.player = None;
+                }
+                Update::Player(title, tel) => {
+                    if self.player.is_none() {
+                        self.show_transport_overlay = true;
+                    }
+                    self.player = Some((title, tel));
+                }
+            }
+        }
+        changed
+    }
+
+    /// Deterministic headless rendering of data fetched through the live client.
+    pub fn hydrate(&mut self, catalog: Catalog, room: WatchTogetherState) {
+        self.mode = Mode::Snapshot;
+        self.room = room;
+        self.install(catalog);
+        let snap = self.room.syncplay.snapshot();
+        if let Some(item) = self.shelves.first().and_then(|s| s.items.first()) {
+            let result = self
+                .video
+                .load(item.key(), item.media_kind(), media_item_duration_ms(item))
+                .and_then(|()| self.video.seek_ms(snap.position_ms))
+                .and_then(|()| {
+                    if snap.paused {
+                        self.video.pause()
+                    } else {
+                        self.video.play()
+                    }
+                });
+            if let Err(error) = result {
+                self.status = error.to_string();
+            }
+        }
+    }
+
+    fn install(&mut self, catalog: Catalog) {
+        self.shelves = catalog.shelves;
+        self.guide = catalog.guide;
+        self.status.clear();
+        self.browse(0, 0);
+    }
+
+    pub fn is_live(&self) -> bool {
+        !matches!(self.mode, Mode::Demo)
+    }
+    pub fn prompt(&self) -> String {
+        match &self.input {
+            Input::Invite(id) => format!("Invite Plex user ID  {id}_"),
+            Input::Join(id) => format!("Room ID  {id}_"),
+            Input::Chat(body) => format!("Message  {body}_"),
+            Input::Browse if !self.status.is_empty() => self.status.clone(),
+            Input::Browse if self.room.room_id.is_empty() => {
+                "R  Room    N  Create    I  Invite    J  Join    1-5  Libraries".into()
+            }
+            Input::Browse => "C  Chat    F  React    L  Leave    A/S  Tracks".into(),
+        }
+    }
+    fn send(&mut self, cmd: Command) {
+        if let Mode::Online(controller) = &self.mode
+            && controller.commands.send(cmd).is_err()
+        {
+            self.status = "Plex disconnected. Restart to sign in again.".into();
+        }
+    }
+    pub fn browse(&mut self, tab: usize, index: usize) {
+        if !self.is_live() {
+            if let Some(shelf) = self.shelves.get(tab) {
+                self.active_kind = shelf.kind;
+            }
+            return;
+        }
+        let Some(shelf) = self.shelves.get(tab) else {
+            return;
+        };
+        self.selection = (tab, index);
+        self.details = false;
+        self.focus = FocusTarget::ShelfTile {
+            shelf_idx: tab,
+            tile_idx: index,
+        };
+        self.active_kind = shelf.kind;
+        if let Some(item) = shelf.items.get(index) {
+            self.active_title = media_item_title(item);
+            self.active_subtitle = media_item_subtitle(item);
+            if let MediaItem::LiveTv(channel) = item
+                && let Some(show) = self
+                    .guide
+                    .iter()
+                    .find(|a| a.channel_key == channel.channel_key && a.is_live)
+            {
+                self.active_subtitle = format!("{}  |  {}", channel.title, show.title);
+            }
+        } else {
+            self.active_title = shelf.title.clone();
+            self.active_subtitle = "No playable items on this server".into();
+        }
+    }
+    pub fn react(&mut self, emoji: &str) {
+        if self.is_live() {
+            self.send(Command::React(emoji.into()))
+        } else {
+            self.room.send_reaction(emoji)
+        }
+    }
+    pub fn play_selected(&mut self) {
+        if self.is_live() {
+            self.send(Command::Play(self.selection.0, self.selection.1));
+        } else {
+            self.select_tile(0, 0);
+        }
+    }
+    fn live_key(&mut self, key: &Key) -> bool {
+        if !matches!(self.input, Input::Browse) {
+            match key {
+                Key::Escape => self.input = Input::Browse,
+                Key::Enter => match std::mem::take(&mut self.input) {
+                    Input::Invite(id) => match id.trim().parse::<u64>() {
+                        Ok(user) if user > 0 => self.send(Command::Create(
+                            self.selection.0,
+                            self.selection.1,
+                            vec![user],
+                        )),
+                        _ => self.status = "Press I and enter a numeric Plex user ID.".into(),
+                    },
+                    Input::Chat(body) if !body.trim().is_empty() => self.send(Command::Chat(body)),
+                    Input::Join(id) if !id.trim().is_empty() => {
+                        self.send(Command::Join(id.trim().to_owned()))
+                    }
+                    _ => {}
+                },
+                _ => {
+                    if let Input::Chat(text) | Input::Join(text) | Input::Invite(text) =
+                        &mut self.input
+                    {
+                        match key {
+                            Key::Backspace => {
+                                text.pop();
+                            }
+                            Key::Text(t) if text.len() + t.len() <= 512 => text.push_str(t),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        let (tab, index) = self.selection;
+        let in_room = !self.room.room_id.is_empty();
+        match key {
+            Key::Escape => {
+                if self.details {
+                    self.browse(tab, index)
+                } else {
+                    self.show_room_panel = false;
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx: tab,
+                        tile_idx: index,
+                    };
+                }
+            }
+            Key::Text(t) => match t.to_ascii_lowercase().as_str() {
+                "n" if !in_room => {
+                    self.show_room_panel = true;
+                    self.send(Command::Create(tab, index, vec![]));
+                }
+                "i" if !in_room => {
+                    self.show_room_panel = true;
+                    self.input = Input::Invite(String::new());
+                }
+                "j" if !in_room => {
+                    self.show_room_panel = true;
+                    self.input = Input::Join(String::new());
+                }
+                "c" if in_room => {
+                    self.show_room_panel = true;
+                    self.input = Input::Chat(String::new());
+                }
+                "f" if in_room => self.react("CLAP"),
+                "l" if in_room => self.send(Command::Leave),
+                "a" | "s" => self.send(Command::Track(t.eq_ignore_ascii_case("a"))),
+                "1" | "2" | "3" | "4" | "5" => self.browse(usize::from(t.as_bytes()[0] - b'1'), 0),
+                " " if self.player.is_none() => self.play_selected(),
+                _ => return false,
+            },
+            Key::Tab if self.focus == FocusTarget::HeroCta => {
+                self.browse(tab, index);
+            }
+            Key::Tab => {
+                self.details = false;
+                self.cycle_region();
+            }
+            Key::Left if matches!(self.focus, FocusTarget::RoomSeat { .. }) => {
+                self.browse(tab, index)
+            }
+            Key::Up if matches!(self.focus, FocusTarget::Transport(_)) => self.browse(tab, index),
+            Key::Enter if self.details => self.play_selected(),
+            Key::Left | Key::Right if self.details => {
+                self.seek_relative_ms(if *key == Key::Left { -15_000 } else { 15_000 })
+            }
+            Key::Up | Key::Down
+                if matches!(
+                    self.focus,
+                    FocusTarget::ShelfTile { .. } | FocusTarget::HeroCta
+                ) =>
+            {
+                self.browse(
+                    if *key == Key::Up {
+                        tab.saturating_sub(1)
+                    } else {
+                        (tab + 1).min(4)
+                    },
+                    0,
+                )
+            }
+            Key::Left | Key::Right if matches!(self.focus, FocusTarget::ShelfTile { .. }) => {
+                let max = self
+                    .shelves
+                    .get(tab)
+                    .map_or(0, |s| s.items.len().saturating_sub(1));
+                self.browse(
+                    tab,
+                    if *key == Key::Left {
+                        index.saturating_sub(1)
+                    } else {
+                        (index + 1).min(max)
+                    },
+                )
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Returns a concise human-readable description of the active focus target.
@@ -310,6 +617,16 @@ impl DesktopState {
         else {
             return;
         };
+        if self.is_live() {
+            self.browse(shelf_idx, tile_idx);
+            self.details = true;
+            if let MediaItem::Movie(m) = item
+                && let Some(summary) = m.summary
+            {
+                self.active_subtitle = summary;
+            }
+            return;
+        }
         let duration = media_item_duration_ms(&item);
         let kind = item.media_kind();
         self.active_title = media_item_title(&item);
@@ -322,6 +639,10 @@ impl DesktopState {
 
     /// Toggles playback through both `SyncplayMachine` and `MockVideoSurface`.
     pub fn toggle_playback(&mut self) {
+        if self.is_live() {
+            self.send(Command::Toggle);
+            return;
+        }
         let pos = self.video.telemetry().position_ms;
         let outcome = self.room.toggle_play_pause(pos);
         if outcome.paused {
@@ -333,6 +654,10 @@ impl DesktopState {
 
     /// Seeks playback relative to the current position and broadcasts via `SyncplayMachine`.
     pub fn seek_relative_ms(&mut self, delta_ms: i64) {
+        if self.is_live() {
+            self.send(Command::Seek(delta_ms));
+            return;
+        }
         let tel = self.video.telemetry();
         let next = if delta_ms >= 0 {
             tel.position_ms
@@ -349,7 +674,7 @@ impl DesktopState {
     pub fn activate_focused(&mut self) {
         match self.focus {
             FocusTarget::HeroCta => {
-                self.select_tile(0, 0);
+                self.play_selected();
             }
             FocusTarget::ShelfTile {
                 shelf_idx,
@@ -358,7 +683,7 @@ impl DesktopState {
                 self.select_tile(shelf_idx, tile_idx);
             }
             FocusTarget::RoomSeat { .. } => {
-                self.room.send_reaction("CLAP");
+                self.react("CLAP");
             }
             FocusTarget::Transport(ctrl) => match ctrl {
                 TransportControl::PlayPause => self.toggle_playback(),
@@ -373,6 +698,10 @@ impl DesktopState {
 
     /// Handles scripted and live keyboard / D-pad navigation. Returns `true` when consumed.
     pub fn handle_key(&mut self, key: &Key) -> bool {
+        if self.is_live() && self.live_key(key) {
+            self.key_events_handled += 1;
+            return true;
+        }
         let consumed = match key {
             Key::Down => {
                 self.move_vertical(1);
@@ -407,7 +736,7 @@ impl DesktopState {
                     self.show_room_panel = !self.show_room_panel;
                     true
                 }
-                "p" | "P" => {
+                "p" | "P" if !self.is_live() || self.player.is_some() => {
                     self.show_transport_overlay = !self.show_transport_overlay;
                     true
                 }
@@ -430,7 +759,9 @@ impl DesktopState {
         };
         if consumed {
             self.key_events_handled = self.key_events_handled.saturating_add(1);
-            let _ = self.video.tick(16);
+            if !self.is_live() {
+                let _ = self.video.tick(16);
+            }
         }
         consumed
     }
@@ -583,7 +914,10 @@ impl DesktopState {
     /// Returns whether playback is currently paused.
     #[must_use]
     pub fn is_paused(&self) -> bool {
-        self.video.telemetry().state == TransportState::Paused
+        self.player
+            .as_ref()
+            .map_or_else(|| self.video.telemetry().state, |(_, tel)| tel.state)
+            == TransportState::Paused
     }
 }
 
@@ -592,7 +926,10 @@ impl DesktopState {
 pub fn media_item_title(item: &MediaItem) -> String {
     match item {
         MediaItem::Movie(m) => m.title.clone(),
-        MediaItem::Tv(ep) => format!("{} S{:02}E{:02}", ep.series_title, ep.season_index, ep.episode_index),
+        MediaItem::Tv(ep) => format!(
+            "{} S{:02}E{:02}",
+            ep.series_title, ep.season_index, ep.episode_index
+        ),
         MediaItem::LiveTv(ch) => format!("{} {}", ch.number, ch.call_sign),
         MediaItem::Music(tr) => tr.title.clone(),
         MediaItem::Photo(ph) => ph.title.clone(),
@@ -605,13 +942,25 @@ pub fn media_item_subtitle(item: &MediaItem) -> String {
     match item {
         MediaItem::Movie(m) => format!(
             "{} | {}",
-            m.year.map_or_else(|| String::from("Movie"), |y| y.to_string()),
-            m.content_rating.as_deref().unwrap_or("4K")
+            m.year
+                .map_or_else(|| String::from("Movie"), |y| y.to_string()),
+            m.content_rating.as_deref().unwrap_or("Unrated")
         ),
         MediaItem::Tv(ep) => ep.title.clone(),
-        MediaItem::LiveTv(ch) => format!("{} | {}", ch.title, if ch.is_hd { "LIVE HD" } else { "LIVE" }),
+        MediaItem::LiveTv(ch) => format!(
+            "{} | {}",
+            ch.title,
+            if ch.is_hd { "LIVE HD" } else { "LIVE" }
+        ),
+        MediaItem::Music(tr) if tr.artist_name.is_empty() => format!("{:?}", tr.codec),
         MediaItem::Music(tr) => format!("{} - {}", tr.artist_name, tr.album_title),
-        MediaItem::Photo(ph) => format!("{}x{} {}", ph.width, ph.height, ph.camera_model.as_deref().unwrap_or("RAW")),
+        MediaItem::Photo(ph) if ph.width == 0 => ph.mime_type.clone(),
+        MediaItem::Photo(ph) => format!(
+            "{}x{} {}",
+            ph.width,
+            ph.height,
+            ph.camera_model.as_deref().unwrap_or("RAW")
+        ),
     }
 }
 

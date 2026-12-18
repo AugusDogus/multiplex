@@ -21,10 +21,7 @@ use mpx_protocol::MediaKind;
 use rune::{Key, KeyEvent, Mods};
 
 fn temp_png_path(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "mpx-desktop-{name}-{}.png",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("mpx-desktop-{name}-{}.png", std::process::id()))
 }
 
 fn send_key(rt: &mut rune::Runtime<mpx_desktop::state::DesktopState>, key: Key) {
@@ -248,10 +245,7 @@ fn playback_backends_honor_deterministic_mock_and_feature_gated_mpv_contracts() 
             hwdec: MpvHwdecMode::LinuxVulkanDmaBuf,
             ..MpvRenderContextConfig::default()
         }),
-        ZeroCopyInteropHandle::LinuxVulkanDmaBuf {
-            plane_count: 2,
-            ..
-        }
+        ZeroCopyInteropHandle::LinuxVulkanDmaBuf { plane_count: 2, .. }
     ));
     assert!(matches!(
         MpvPlaybackBackend::planned_interop(&MpvRenderContextConfig {

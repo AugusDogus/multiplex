@@ -1,0 +1,186 @@
+//! A scripted Plex peer, independent of the client codecs. A short script keeps
+//! the workspace suite offline without needing Bun, mpv or a fixed port.
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    time::Duration,
+};
+use tungstenite::{Message, WebSocket};
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Peer = WebSocket<TcpStream>;
+
+fn read(peer: &mut Peer) -> Result<Value> {
+    Ok(serde_json::from_str(peer.read()?.to_text()?)?)
+}
+fn send(peer: &mut Peer, value: Value) -> Result {
+    peer.send(Message::text(value.to_string()))?;
+    Ok(())
+}
+fn relay(a: &mut Peer, b: &mut Peer) -> Result {
+    let mut seats = serde_json::Map::new();
+    for peer in [&mut *a, &mut *b] {
+        let hello = read(peer)?;
+        assert_eq!(hello["Hello"]["version"], "1.6.4");
+        assert_eq!(hello["Hello"]["room"]["name"], "room-1");
+        let name = hello["Hello"]["username"].as_str().ok_or("username")?;
+        seats.insert(name.into(), json!({"isReady":true}));
+        send(peer, hello)?;
+    }
+    for peer in [&mut *a, &mut *b] {
+        assert!(read(peer)?["List"].is_object());
+        assert_eq!(read(peer)?["Set"]["ready"]["isReady"], true);
+        let ping = read(peer)?;
+        send(peer, json!({"List":{"room-1":seats}}))?;
+        send(peer, json!({"Ping":42}))?;
+        send(peer, json!({"Pong":ping["Ping"]}))?;
+    }
+    for peer in [&mut *a, &mut *b] {
+        assert_eq!(read(peer)?["Pong"], 42)
+    }
+    let state = read(a)?;
+    assert_eq!(state["State"]["playstate"]["position"], 43.25);
+    assert_eq!(state["State"]["playstate"]["doSeek"], true);
+    send(b, state)?;
+    for key in ["Chat", "Reaction"] {
+        let frame = read(a)?;
+        assert!(frame[key].is_object());
+        send(b, frame)?;
+    }
+    Ok(())
+}
+
+fn playable(id: &str, kind: &str, title: &str, path: &str) -> Value {
+    json!({"MediaContainer":{"Metadata":[{"ratingKey":id,"type":kind,"title":title,"duration":120000,
+        "Media":[{"container":"mp3","Part":[{"key":path}]}]}]}})
+}
+
+pub fn serve(listener: TcpListener) -> Result {
+    let addr = listener.local_addr()?;
+    let mut current = 0;
+    let mut approved = false;
+    let mut host = None;
+    let mut guest = None;
+    let room = json!({"id":"room-1","sourceUri":"server://multiplex-local-pms/library/metadata/101","title":"Desktop test",
+        "users":[{"id":1,"title":"Viewer 1"},{"id":2,"title":"Viewer 2"}]});
+    for stream in listener.incoming() {
+        let mut stream = stream?;
+        stream.set_read_timeout(Some(Duration::from_secs(6)))?;
+        let mut prefix = [0; 8];
+        let n = stream.peek(&mut prefix)?;
+        if prefix[..n].starts_with(b"GET /ws") {
+            let mut peer = tungstenite::accept(stream)?;
+            if let Some(a) = host.as_mut() {
+                relay(a, &mut peer)?;
+                guest = Some(peer);
+            } else {
+                host = Some(peer);
+            }
+            continue;
+        }
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let mut words = line.split_whitespace();
+        let method = words.next().ok_or("method")?;
+        let path = words
+            .next()
+            .ok_or("path")?
+            .split('?')
+            .next()
+            .ok_or("path")?;
+        let mut headers = String::new();
+        while reader.read_line(&mut headers)? > 0 && !headers.ends_with("\r\n\r\n") {}
+        let headers = headers.to_ascii_lowercase();
+        let header = |key: &str| {
+            headers
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .map(str::trim)
+        };
+        let mut body = vec![0; header("content-length:").unwrap_or("0").parse()?];
+        reader.read_exact(&mut body)?;
+        assert!(header("x-plex-client-identifier:").is_some());
+        if path.starts_with("/library/") || path == "/livetv/dvrs" {
+            assert_eq!(header("x-plex-token:"), Some("pms"));
+        } else if path.starts_with("/rooms")
+            || path == "/api/v2/user"
+            || path == "/api/v2/resources"
+        {
+            assert_eq!(header("x-plex-token:"), Some("account"));
+        }
+        let value = match (method, path) {
+            ("POST", "/api/v2/pins") => {
+                current += 1;
+                approved = false;
+                json!({"code":"ABCD","id":current})
+            }
+            ("POST", p) if p == format!("/emulate/pins/{current}/approve") => {
+                approved = true;
+                json!({})
+            }
+            ("GET", p) if p == format!("/api/v2/pins/{current}") => {
+                json!({"code":"ABCD","id":current,"authToken":approved.then_some("account")})
+            }
+            ("GET", "/api/v2/user") => json!({"id":current,"title":format!("Viewer {current}")}),
+            ("GET", "/api/v2/resources") => {
+                let resource = |id: &str| {
+                    json!({"name":"Local","provides":"server","clientIdentifier":id,"accessToken":"pms",
+                "connections":[{"uri":format!("http://{addr}"),"protocol":"http","address":"127.0.0.1","port":addr.port(),"local":true,"relay":false}]})
+                };
+                // Only the second advertised ID matches the server behind this origin.
+                json!([resource("stale-pms"), resource("multiplex-local-pms")])
+            }
+            ("GET", "/identity") => {
+                assert_eq!(header("x-plex-token:"), None);
+                json!({"MediaContainer":{"machineIdentifier":"multiplex-local-pms"}})
+            }
+            ("GET", "/library/sections") => {
+                json!({"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"show"},{"key":"4","type":"artist"},{"key":"5","type":"photo"}]}})
+            }
+            ("GET", "/library/sections/1/all") => {
+                playable("101", "movie", "First Light", "/movie.m3u8")
+            }
+            ("GET", "/library/sections/2/all") => playable("203", "episode", "Orbit", "/tv.m3u8"),
+            ("GET", "/library/sections/4/all") => playable("403", "track", "Track", "/tone.mp3"),
+            ("GET", "/library/sections/5/all") => playable("502", "photo", "Photo", "/still.png"),
+            ("GET", "/livetv/dvrs") => {
+                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"}]}})
+            }
+            ("GET", "/guide/lineups/dvr/channels") => {
+                json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"}]}})
+            }
+            ("GET", "/guide/grid") => {
+                json!({"MediaContainer":{"Metadata":[{"ratingKey":"301","type":"clip","title":"On Air",
+                "Media":[{"channelIdentifier":"301","onAir":true,"beginsAt":0,"endsAt":4102444800u64,"Part":[{"key":"/live.m3u8"}]}]}]}})
+            }
+            ("POST", "/rooms") => {
+                let request: Value = serde_json::from_slice(&body)?;
+                assert_eq!(request["sourceUri"], room["sourceUri"]);
+                assert_eq!(request["users"], json!([2]));
+                room.clone()
+            }
+            ("GET", "/rooms") => json!({"rooms":[room]}),
+            ("GET", "/rooms/room-1") | ("POST", "/rooms/room-1/join") => room.clone(),
+            ("POST", "/rooms/room-1/leave") => {
+                drop(guest.take());
+                room.clone()
+            }
+            ("DELETE", "/rooms/room-1") => {
+                write!(
+                    stream,
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                )?;
+                break;
+            }
+            _ => return Err(format!("unexpected {method} {path}").into()),
+        };
+        let payload = value.to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )?;
+    }
+    Ok(())
+}

@@ -1,0 +1,461 @@
+//! Plex account, server discovery and Watch Together REST. Tokens stay scoped to
+//! either the account services or the identity-verified PMS.
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use mpx_core_rs::{rank_connections, verify_endpoint};
+use mpx_protocol::{
+    ConnectionSchemePolicy, PlexServerResource, ServerConnection, VerifiedEndpoint,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use thiserror::Error;
+use ureq::{Agent, http::Request};
+use url::Url;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("Use a loopback emulator origin such as http://127.0.0.1:32401")]
+    Origin,
+    #[error("Plex request failed for {0}. Check the connection and retry.")]
+    Transport(String),
+    #[error("Plex returned HTTP {1} for {0}")]
+    Status(String, u16),
+    #[error("Invalid Plex response for {0}")]
+    Invalid(String),
+    #[error("No reachable PMS matched its advertised machine ID and connection policy")]
+    Discovery,
+    #[error("Use a room ID containing letters, digits, underscores or hyphens")]
+    RoomId,
+    #[error("This room's media isn't available on the verified server")]
+    Media,
+    #[error("SyncPlay connection failed. Check room membership and rejoin.")]
+    Socket,
+    #[error("Invalid SyncPlay 1.6.4 frame")]
+    Frame,
+    #[error(transparent)]
+    Playback(#[from] crate::playback::PlaybackError),
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pin {
+    pub id: u64,
+    pub code: String,
+    auth_token: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct User {
+    pub id: u64,
+    pub title: Option<String>,
+    pub username: Option<String>,
+}
+
+impl User {
+    pub fn name(&self) -> &str {
+        self.title
+            .as_deref()
+            .or(self.username.as_deref())
+            .unwrap_or("Viewer")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Room {
+    pub id: String,
+    pub title: String,
+    pub source_uri: String,
+    #[serde(default)]
+    pub users: Vec<User>,
+    pub syncplay_host: Option<String>,
+    pub syncplay_port: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Resource {
+    client_identifier: String,
+    name: String,
+    #[serde(default)]
+    provides: String,
+    #[serde(default)]
+    product_version: String,
+    #[serde(default)]
+    owned: bool,
+    access_token: Option<String>,
+    #[serde(default)]
+    connections: Vec<ServerConnection>,
+}
+
+#[derive(Clone)]
+pub struct Client {
+    agent: Agent,
+    emulator: Option<String>,
+    device: String,
+}
+
+pub struct Session {
+    client: Client,
+    pub user: User,
+    pub endpoint: VerifiedEndpoint,
+    account_token: String,
+    server_token: String,
+}
+
+impl Client {
+    pub fn new(emulator: Option<&str>) -> Result<Self> {
+        let emulator = emulator
+            .map(|value| {
+                let url = Url::parse(value).map_err(|_| Error::Origin)?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.path() != "/"
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(Error::Origin);
+                }
+                Ok(url.origin().ascii_serialization())
+            })
+            .transpose()?;
+        let agent = Agent::config_builder()
+            .https_only(emulator.is_none())
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        Ok(Self {
+            agent,
+            emulator,
+            device: Uuid::new_v4().to_string(),
+        })
+    }
+
+    fn base<'a>(&'a self, live: &'a str) -> &'a str {
+        self.emulator.as_deref().unwrap_or(live)
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        base: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<ureq::Body> {
+        let failed = || Error::Transport(path.to_owned());
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{base}{path}"))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("X-Plex-Product", "Multiplex")
+            .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
+            .header("X-Plex-Platform", std::env::consts::OS)
+            .header("X-Plex-Device", "Desktop")
+            .header("X-Plex-Device-Name", "Multiplex Desktop")
+            .header("X-Plex-Client-Identifier", &self.device);
+        if let Some(token) = token {
+            request = request.header("X-Plex-Token", token);
+        }
+        let request = request
+            .body(body.map(|v| v.to_string()).unwrap_or_default())
+            .map_err(|_| failed())?;
+        let response = self.agent.run(request).map_err(|_| failed())?;
+        if !response.status().is_success() {
+            return Err(Error::Status(path.to_owned(), response.status().as_u16()));
+        }
+        Ok(response.into_body())
+    }
+
+    fn get<T: DeserializeOwned>(&self, base: &str, path: &str, token: Option<&str>) -> Result<T> {
+        self.request("GET", base, path, token, None)?
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_json()
+            .map_err(|_| Error::Invalid(path.to_owned()))
+    }
+
+    pub fn pin(&self) -> Result<Pin> {
+        self.request(
+            "POST",
+            self.base("https://plex.tv"),
+            "/api/v2/pins?strong=false",
+            None,
+            None,
+        )?
+        .read_json()
+        .map_err(|_| Error::Invalid("PIN".into()))
+    }
+
+    pub fn approve_local(&self, pin: &Pin) -> Result<()> {
+        let origin = self.emulator.as_deref().ok_or(Error::Origin)?;
+        self.request(
+            "POST",
+            origin,
+            &format!("/emulate/pins/{}/approve", pin.id),
+            None,
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub fn poll(&self, pin: &Pin) -> Result<Option<Session>> {
+        let plex = self.base("https://plex.tv");
+        let response: Pin = self.get(plex, &format!("/api/v2/pins/{}", pin.id), None)?;
+        if response.id != pin.id || response.code != pin.code {
+            return Err(Error::Invalid("PIN".into()));
+        }
+        let Some(token) = response.auth_token.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let user = self.get(
+            self.base("https://clients.plex.tv"),
+            "/api/v2/user",
+            Some(&token),
+        )?;
+        let resources: Vec<Resource> = self.get(
+            plex,
+            "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
+            Some(&token),
+        )?;
+        let policy = if self.emulator.is_some() {
+            ConnectionSchemePolicy::AllowExplicitLanHttp
+        } else {
+            ConnectionSchemePolicy::HttpsOnly
+        };
+        for resource in resources {
+            if !resource.provides.split(',').any(|s| s == "server")
+                || resource.client_identifier.is_empty()
+            {
+                continue;
+            }
+            let server = PlexServerResource {
+                name: resource.name,
+                machine_identifier: resource.client_identifier,
+                product_version: resource.product_version,
+                owned: resource.owned,
+                access_token: resource.access_token,
+                connections: resource.connections,
+            };
+            let expected = &server.machine_identifier;
+            let Ok(candidates) = rank_connections(&server, expected, policy) else {
+                continue;
+            };
+            for candidate in candidates {
+                let mut conn = candidate.connection;
+                conn.uri = conn.uri.trim_end_matches('/').to_owned();
+                if self
+                    .emulator
+                    .as_ref()
+                    .is_some_and(|origin| origin != &conn.uri)
+                    || !Url::parse(&conn.uri)
+                        .is_ok_and(|u| u.origin().ascii_serialization() == conn.uri)
+                {
+                    continue;
+                }
+                let start = Instant::now();
+                let Ok(identity) = self.get::<Value>(&conn.uri, "/identity", None) else {
+                    continue;
+                };
+                let Some(observed) = identity["MediaContainer"]["machineIdentifier"].as_str()
+                else {
+                    continue;
+                };
+                if let Ok(endpoint) = verify_endpoint(
+                    &server.name,
+                    conn,
+                    observed,
+                    expected,
+                    policy,
+                    start.elapsed().as_millis() as u32,
+                    now_ms(),
+                ) {
+                    return Ok(Some(Session {
+                        client: self.clone(),
+                        user,
+                        endpoint,
+                        server_token: server.access_token.unwrap_or_else(|| token.clone()),
+                        account_token: token,
+                    }));
+                }
+            }
+        }
+        Err(Error::Discovery)
+    }
+
+    pub fn is_emulator(&self) -> bool {
+        self.emulator.is_some()
+    }
+}
+
+impl Session {
+    pub(crate) fn pms<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.client.get(
+            &self.endpoint.connection.uri,
+            path,
+            Some(&self.server_token),
+        )
+    }
+    pub(crate) fn emulator_origin(&self) -> Option<&str> {
+        self.client.emulator.as_deref()
+    }
+    pub fn device(&self) -> &str {
+        &self.client.device
+    }
+    pub(crate) fn socket(&self, room: &Room) -> Result<(String, Option<&str>)> {
+        if let Some(base) = &self.client.emulator {
+            return Ok((
+                format!("{}/ws", base.replacen("http", "ws", 1)),
+                Some(&self.account_token),
+            ));
+        }
+        let host = room.syncplay_host.as_deref().unwrap_or("syncplay.plex.tv");
+        if !host.ends_with(".plex.tv")
+            || !host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
+        {
+            return Err(Error::Socket);
+        }
+        Ok((
+            format!("wss://{host}:{}/ws", room.syncplay_port.unwrap_or(443)),
+            None,
+        ))
+    }
+    pub(crate) fn stream(&self, key: &str) -> Result<Url> {
+        let base = Url::parse(&self.endpoint.connection.uri).map_err(|_| Error::Media)?;
+        let mut url = base.join(key).map_err(|_| Error::Media)?;
+        if !key.starts_with('/')
+            || key.starts_with("//")
+            || url.origin() != base.origin()
+            || key.contains('\\')
+        {
+            return Err(Error::Media);
+        }
+        let params: Vec<_> = url
+            .query_pairs()
+            .filter(|(name, _)| {
+                !name.eq_ignore_ascii_case("X-Plex-Token")
+                    && !name.eq_ignore_ascii_case("waitForSegments")
+            })
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        url.set_query(None);
+        url.query_pairs_mut().extend_pairs(params);
+        if url.path().ends_with(".m3u8") {
+            url.query_pairs_mut()
+                .append_pair("waitForSegments", "1")
+                .append_pair("X-Plex-Client-Identifier", self.device());
+        }
+        url.query_pairs_mut()
+            .append_pair("X-Plex-Token", &self.server_token);
+        Ok(url)
+    }
+
+    fn room_request(&self, method: &str, path: &str, body: Option<Value>) -> Result<ureq::Body> {
+        self.client.request(
+            method,
+            self.client.base("https://together.plex.tv"),
+            path,
+            Some(&self.account_token),
+            body,
+        )
+    }
+    pub fn rooms(&self) -> Result<Vec<Room>> {
+        #[derive(Deserialize)]
+        struct Rooms {
+            rooms: Vec<Room>,
+        }
+        Ok(self
+            .room_request("GET", "/rooms", None)?
+            .read_json::<Rooms>()
+            .map_err(|_| Error::Invalid("room list".into()))?
+            .rooms)
+    }
+    pub fn create(&self, title: &str, key: &str, users: &[u64]) -> Result<Room> {
+        let body = json!({"title":title,"sourceUri":self.source(key),"users":users});
+        self.room_request("POST", "/rooms", Some(body))?
+            .read_json()
+            .map_err(|_| Error::Invalid("room".into()))
+    }
+    pub(crate) fn source(&self, key: &str) -> String {
+        format!(
+            "server://{}/library/metadata/{key}",
+            self.endpoint.machine_identifier
+        )
+    }
+    pub fn room(&self, id: &str) -> Result<Room> {
+        self.room_request("GET", &room_path(id)?, None)?
+            .read_json()
+            .map_err(|_| Error::Invalid("room".into()))
+    }
+    pub fn join(&self, id: &str) -> Result<Room> {
+        // Live Plex joins an invited seat with Hello. The emulator registers membership first.
+        if !self.client.is_emulator() {
+            return self.room(id);
+        }
+        self.room_request("POST", &format!("{}/join", room_path(id)?), None)?
+            .read_json()
+            .map_err(|_| Error::Invalid("room".into()))
+    }
+    pub fn leave(&self, id: &str) -> Result<()> {
+        if self.client.is_emulator() {
+            self.room_request("POST", &format!("{}/leave", room_path(id)?), None)?;
+        }
+        Ok(())
+    }
+    pub fn delete(&self, id: &str) -> Result<()> {
+        self.room_request("DELETE", &room_path(id)?, None)?;
+        Ok(())
+    }
+}
+fn room_path(id: &str) -> Result<String> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+    {
+        return Err(Error::RoomId);
+    }
+    Ok(format!("/rooms/{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plaintext_is_scoped_to_explicit_loopback_emulators() -> Result<()> {
+        for invalid in [
+            "http://plex.tv",
+            "http://127.0.0.1@plex.tv",
+            "http://localhost/path",
+            "file:///tmp/data",
+        ] {
+            assert!(matches!(Client::new(Some(invalid)), Err(Error::Origin)));
+        }
+        let live = Client::new(None)?;
+        assert!(!live.is_emulator());
+        let pin = Pin {
+            id: 1,
+            code: "TEST".to_owned(),
+            auth_token: None,
+        };
+        assert!(matches!(live.approve_local(&pin), Err(Error::Origin)));
+        assert!(matches!(room_path("../pins"), Err(Error::RoomId)));
+        Ok(())
+    }
+}

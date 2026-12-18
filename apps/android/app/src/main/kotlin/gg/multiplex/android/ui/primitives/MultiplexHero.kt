@@ -1,0 +1,73 @@
+package gg.multiplex.android.ui.primitives
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.tokens.MultiplexTokens
+
+/** Full-bleed backdrop hero with a canvas scrim and title, summary and actions. */
+@Composable
+fun MultiplexHero(
+    title: String,
+    backdropPath: String?,
+    modifier: Modifier = Modifier,
+    overline: String? = null,
+    summary: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val viewport = Multiplex.viewport
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    val height = viewport.vh(MultiplexTokens.Primitive.HeroHeightVh)
+    val url = backdropPath?.let { path ->
+        with(LocalDensity.current) { LocalImages.current.url(path, viewport.width.toPx(), height.toPx()) }
+    }
+    Box(modifier.fillMaxWidth().height(height)) {
+        if (url != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalPlatformContext.current).data(url).allowHardware(true).build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0f to palette.canvas.copy(alpha = 0f),
+                    1f to palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity),
+                ),
+            ),
+        )
+        Column(
+            Modifier.align(Alignment.BottomStart).padding(spacing.gutter).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(spacing.quarter),
+        ) {
+            overline?.let { Text(it.uppercase(), style = MaterialTheme.typography.labelMedium, color = palette.accent) }
+            Text(title, style = MaterialTheme.typography.displaySmall, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), content = actions)
+        }
+    }
+}

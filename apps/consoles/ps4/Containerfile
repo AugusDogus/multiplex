@@ -1,0 +1,10 @@
+# Cross-compile environment for PlayStation 4 (OpenOrbis PS4 Toolchain)
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential clang lld llvm git ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
+WORKDIR /workspace
+CMD ["make", "-C", "apps/consoles/ps4"]

@@ -1,0 +1,41 @@
+# PlayStation 4 (OpenOrbis Toolchain + piglet GLES + libSceVideodec)
+OO_PS4_TOOLCHAIN ?= /opt/OpenOrbis/PS4Toolchain
+CC := clang
+LD := ld.lld
+
+ROOT_DIR := $(abspath $(CURDIR)/../../..)
+CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+BUILD_DIR := $(CURDIR)/build
+
+CFLAGS := --target=x86_64-pc-freebsd12-elf -std=c11 -Wall -Wextra -Werror -pedantic -O2 -fPIC \
+	-D__ORBIS__ -I$(CORE_DIR)/include -I$(CURDIR) -I$(OO_PS4_TOOLCHAIN)/include
+LDFLAGS := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
+	-L$(OO_PS4_TOOLCHAIN)/lib -lc -lSceVideoOut -lScePad -lSceNet -lSceVideodec
+
+SRCS := \
+	$(CURDIR)/main.c \
+	$(CURDIR)/ps4_hal.c \
+	$(CORE_DIR)/src/mpx_syncplay.c \
+	$(CORE_DIR)/src/mpx_social.c \
+	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_http.c \
+	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_app.c
+
+.PHONY: all clean podman-build
+
+all: $(BUILD_DIR)/eboot.bin
+
+$(BUILD_DIR)/multiplex-ps4.elf: $(SRCS)
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) -fuse-ld=lld $(SRCS) $(LDFLAGS) -o $@
+
+$(BUILD_DIR)/eboot.bin: $(BUILD_DIR)/multiplex-ps4.elf
+	$(OO_PS4_TOOLCHAIN)/bin/linux/create-fself -in=$< -out=$(BUILD_DIR)/eboot.oelf --eboot=$@ --paid 0x3800000000000011
+
+podman-build:
+	podman build -f $(CURDIR)/Containerfile -t multiplex-openorbis $(ROOT_DIR)
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-openorbis make -C apps/consoles/ps4
+
+clean:
+	rm -rf $(BUILD_DIR)

@@ -1,0 +1,361 @@
+import Foundation
+import Testing
+@testable import MultiplexCore
+
+@Suite("Plex PIN auth")
+struct AuthTests {
+    @Test func pinStatusIsDeterministic() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let pending = Pin(id: 1, code: "ABCD", authToken: nil, expiresAt: "2023-11-14T22:13:20Z")
+        #expect(pending.status(at: now.addingTimeInterval(-1)) == .pending)
+        #expect(pending.status(at: now) == .expired)
+        let claimed = Pin(id: 1, code: "ABCD", authToken: "tok", expiresAt: "2000-01-01T00:00:00Z")
+        #expect(claimed.status(at: now) == .claimed(token: "tok"))
+        #expect(Pin(id: 1, code: "A", authToken: "", expiresAt: nil).status(at: now) == .pending)
+    }
+
+    @Test func pinFlowCreatesPollsAndSignsIn() async throws {
+        let http = FakeHTTP([
+            "plex.tv/api/v2/pins": FakeHTTP.json(#"{"id":42,"code":"WXYZ","authToken":null,"expiresAt":"2999-01-01T00:00:00Z"}"#),
+            "plex.tv/api/v2/pins/42": FakeHTTP.json(#"{"id":42,"code":"WXYZ","authToken":"user-token","expiresAt":"2999-01-01T00:00:00Z"}"#),
+            "plex.tv/api/v2/user": FakeHTTP.json(#"{"id":7,"uuid":"u","username":"augie","title":"Augie"}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let pin = try await PlexAuth.createPin(ctx)
+        #expect(pin.code == "WXYZ")
+        let token = try await PlexAuth.waitForToken(ctx, pin: pin, interval: .milliseconds(1))
+        let session = try await PlexAuth.signIn(ctx, token: token)
+        #expect(session.user.username == "augie")
+
+        let requests = await http.requests
+        #expect(requests.first?.method == .post)
+        #expect(requests.first?.url.query == "strong=false")
+        #expect(requests.first?.headers["X-Plex-Client-Identifier"] == "test-client")
+        #expect(requests.last?.headers["X-Plex-Token"] == "user-token")
+    }
+
+    @Test func expiredPinFailsWithRecoveryMessage() async {
+        let http = FakeHTTP([
+            "plex.tv/api/v2/pins/9": FakeHTTP.json(#"{"id":9,"code":"OLD1","authToken":null,"expiresAt":"2000-01-01T00:00:00Z"}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let pin = Pin(id: 9, code: "OLD1", authToken: nil, expiresAt: nil)
+        await #expect(throws: PlexError.pinExpired(pinID: 9, code: "OLD1")) {
+            try await PlexAuth.waitForToken(ctx, pin: pin, interval: .milliseconds(1))
+        }
+        #expect(PlexError.pinExpired(pinID: 9, code: "OLD1").description.contains("plex.tv/link"))
+    }
+}
+
+@Suite("Discovery")
+struct DiscoveryTests {
+    static func connection(_ uri: String, local: Bool, relay: Bool = false, ipv6: Bool = false) -> ServerConnection {
+        let scheme = uri.hasPrefix("https://") ? "https" : "http"
+        return ServerConnection(scheme: scheme, address: "a", port: 32400, uri: uri, local: local, relay: relay, ipv6: ipv6)
+    }
+
+    static let resource = ServerResource(
+        name: "Home",
+        clientIdentifier: "machine-1",
+        accessToken: "server-token",
+        connections: [
+            connection("https://relay.plex.direct:8443", local: false, relay: true),
+            connection("http://10.0.0.2:32400", local: true),
+            connection("https://remote.plex.direct:32400", local: false),
+            connection("https://v6.plex.direct:32400", local: true, ipv6: true),
+            connection("https://lan.plex.direct:32400", local: true),
+        ]
+    )
+
+    @Test func ranksHTTPSFirstAndRefusesHTTPOnLivePlex() {
+        let ranked = Discovery.candidates(for: Self.resource, policy: .httpsOnly)
+        #expect(ranked == [
+            .attempt(Self.connection("https://lan.plex.direct:32400", local: true)),
+            .attempt(Self.connection("https://v6.plex.direct:32400", local: true, ipv6: true)),
+            .attempt(Self.connection("https://remote.plex.direct:32400", local: false)),
+            .attempt(Self.connection("https://relay.plex.direct:8443", local: false, relay: true)),
+            .refused(uri: "http://10.0.0.2:32400", reason: "refused: plain HTTP is only allowed against the local emulator"),
+        ])
+    }
+
+    @Test func emulatorMayUseExplicitLANHTTPUnlessServerRequiresHTTPS() {
+        let lan = Self.connection("http://127.0.0.1:8787", local: true)
+        let open = ServerResource(name: "Emu", clientIdentifier: "m", connections: [lan])
+        #expect(Discovery.candidates(for: open, policy: .allowExplicitLANHTTP) == [.attempt(lan)])
+        let strict = ServerResource(name: "Emu", clientIdentifier: "m", httpsRequired: true, connections: [lan])
+        #expect(Discovery.candidates(for: strict, policy: .allowExplicitLANHTTP) == [.refused(uri: lan.uri, reason: "refused: server requires HTTPS")])
+    }
+
+    @Test func verifyRejectsMismatchedMachineAndHTTPDowngrade() throws {
+        let https = Self.connection("https://lan.plex.direct:32400", local: true)
+        #expect(throws: PlexError.machineIdentifierMismatch(expected: "machine-1", actual: "other")) {
+            try Discovery.verify(resource: Self.resource, connection: https, observedMachineIdentifier: "other", policy: .httpsOnly, fallbackToken: "t")
+        }
+        let http = Self.connection("http://10.0.0.2:32400", local: true)
+        #expect(throws: PlexError.insecureSchemeRejected(uri: http.uri)) {
+            try Discovery.verify(resource: Self.resource, connection: http, observedMachineIdentifier: "machine-1", policy: .httpsOnly, fallbackToken: "t")
+        }
+        let verified = try Discovery.verify(resource: Self.resource, connection: https, observedMachineIdentifier: "machine-1", policy: .httpsOnly, fallbackToken: "t")
+        #expect(verified.accessToken == "server-token")
+    }
+
+    @Test func connectSkipsImpostorAndVerifiesNextCandidate() async throws {
+        let http = FakeHTTP([
+            "lan.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"impostor"}}"#),
+            "v6.plex.direct/identity": FakeHTTP.json("", status: 503),
+            "remote.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"machine-1"}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let server = try await Discovery.connect(ctx, resource: Self.resource, token: "user-token")
+        #expect(server.uri.absoluteString == "https://remote.plex.direct:32400")
+        #expect(await http.requests.allSatisfy { $0.url.scheme == "https" })
+    }
+
+    @Test func unreachableServerReportsEveryAttempt() async {
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([:]))
+        do throws(PlexError) {
+            _ = try await Discovery.connect(ctx, resource: Self.resource, token: "t")
+            Issue.record("expected serverUnreachable")
+        } catch let .serverUnreachable(_, machine, attempts) {
+            #expect(machine == "machine-1")
+            #expect(attempts.count == 5)
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+    }
+}
+
+@Suite("Playback planner")
+struct PlaybackTests {
+    func query(_ url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+    }
+
+    @Test func incompatibleVideoTranscodesWithWaitForSegments() throws {
+        let item = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "hevc", audioCodec: "dca", width: 3840)
+        let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .avFoundation, offsetSeconds: 90, viewport: (1920, 1080))
+        guard case let .hls(url, media, live, start) = intent else {
+            Issue.record("expected HLS, got \(intent)")
+            return
+        }
+        #expect(url.path == "/video/:/transcode/universal/start.m3u8")
+        #expect(query(url)["waitForSegments"] == "1")
+        #expect(query(url)["path"] == "/library/metadata/1")
+        #expect(query(url)["offset"] == "90")
+        #expect(query(url)["X-Plex-Token"] == "server-token")
+        #expect(media == .video && !live && start == 90)
+    }
+
+    @Test func compatibleFileDirectPlays() throws {
+        let item = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
+        let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .avFoundation, offsetSeconds: 0, viewport: (1920, 1080))
+        guard case let .direct(url, media, container) = intent else {
+            Issue.record("expected direct play, got \(intent)")
+            return
+        }
+        #expect(url.path == "/library/parts/1/file")
+        #expect(media == .video && container == "mp4")
+    }
+
+    @Test func mpvDirectPlaysWhatAVFoundationCannot() throws {
+        let item = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "hevc", audioCodec: "truehd", width: 3840)
+        let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .mpv, offsetSeconds: 0, viewport: (1920, 1080))
+        var isDirect = false
+        if case .direct = intent { isDirect = true }
+        #expect(isDirect)
+    }
+
+    @Test func audioTranscodeUsesMusicEndpoint() throws {
+        let item = try Fixtures.item(type: "track", container: "ogg", audioCodec: "vorbis")
+        let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .avFoundation, offsetSeconds: 0, viewport: (0, 0))
+        guard case let .hls(url, media, _, _) = intent else {
+            Issue.record("expected HLS, got \(intent)")
+            return
+        }
+        #expect(url.path == "/music/:/transcode/universal/start.m3u8")
+        #expect(query(url)["waitForSegments"] == "1")
+        #expect(media == .audio)
+    }
+
+    @Test func liveChannelPlaysWithoutOffsetOrWait() throws {
+        let item = try Fixtures.item(type: "channel", container: "m3u8", duration: nil, partKey: "/livetv/301/live.m3u8")
+        let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .avFoundation, offsetSeconds: 300, viewport: (1920, 1080))
+        guard case let .hls(url, _, live, start) = intent else {
+            Issue.record("expected HLS, got \(intent)")
+            return
+        }
+        #expect(live && start == 0)
+        #expect(query(url)["waitForSegments"] == nil)
+    }
+
+    @Test func photoBecomesImageTranscode() throws {
+        let item = try Fixtures.item(type: "photo", container: "jpeg", partKey: "/library/parts/9/photo.jpg")
+        let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .avFoundation, offsetSeconds: 0, viewport: (1200, 800))
+        guard case let .image(url) = intent else {
+            Issue.record("expected image, got \(intent)")
+            return
+        }
+        #expect(url.path == "/photo/:/transcode")
+        #expect(query(url)["url"] == "/library/parts/9/photo.jpg")
+        #expect(query(url)["width"] == "1200")
+    }
+
+    @Test func containersWithoutPartsAreRejected() throws {
+        let show = try JSONDecoder().decode(MediaItem.self, from: Data(#"{"ratingKey":"5","key":"/library/metadata/5/children","type":"show","title":"Show"}"#.utf8))
+        #expect(throws: PlexError.self) {
+            try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: show, decoder: .avFoundation, offsetSeconds: 0, viewport: (1, 1))
+        }
+    }
+}
+
+@Suite("Media kinds")
+struct MediaTests {
+    @Test func sectionTypesMapToFiveKinds() {
+        #expect(MediaKind(sectionType: "movie") == .movies)
+        #expect(MediaKind(sectionType: "show") == .tv)
+        #expect(MediaKind(sectionType: "artist") == .music)
+        #expect(MediaKind(sectionType: "photo") == .photos)
+        #expect(MediaKind(sectionType: "clip") == nil)
+        #expect(MediaKind.allCases.count == 5)
+    }
+
+    @Test func epgGridPlacesAiringsInSlots() throws {
+        let json = #"{"ratingKey":"301","key":"/k","type":"clip","title":"News","Media":[{"channelIdentifier":"c1","beginsAt":1800,"endsAt":5400,"onAir":true,"Part":[{"key":"/livetv/301/live.m3u8"}]}]}"#
+        let airing = try #require(EpgAiring(gridItem: JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))))
+        let start = EpgGuide.windowStart(containing: Date(timeIntervalSince1970: 2000), slotMinutes: 30)
+        #expect(start.timeIntervalSince1970 == 1800)
+        let row = EpgGuide.row([airing], channel: "c1", start: start, slots: 4, slotMinutes: 30)
+        #expect(row.map(\.startSlot) == [0])
+        #expect(row.map(\.spanSlots) == [2])
+        #expect(EpgGuide.row([airing], channel: "c2", start: start, slots: 4, slotMinutes: 30).isEmpty)
+    }
+
+    @Test func musicQueueAdvancesWithRepeatModes() throws {
+        let a = try Fixtures.item(type: "track", key: "/a", container: "mp3", audioCodec: "mp3")
+        let b = try Fixtures.item(type: "track", key: "/b", container: "mp3", audioCodec: "mp3")
+        var queue = try #require(MusicQueue(tracks: [a, b]))
+        let advancedToB = queue.advance()
+        #expect(advancedToB && queue.index == 1)
+        let advancedPastEnd = queue.advance()
+        #expect(!advancedPastEnd)
+        queue.repeatMode = .all
+        let wrapped = queue.advance()
+        #expect(wrapped && queue.index == 0)
+        #expect(MusicQueue(tracks: []) == nil)
+    }
+
+    @Test func sourceURIRoundTrips() {
+        let uri = SourceURI(machineIdentifier: "machine-1", key: "/library/metadata/7")
+        #expect(uri.rawValue == "server://machine-1/library/metadata/7")
+        #expect(SourceURI(parsing: uri.rawValue) == uri)
+        #expect(SourceURI(parsing: "server://only-host") == nil)
+    }
+}
+
+@Suite("SyncPlay frames and session")
+struct SyncPlayTests {
+    @Test func decodesInboundFramesAndConvertsSecondsToMs() throws {
+        let state = try SyncPlayFrames.decode(#"{"State":{"commandId":3,"playstate":{"paused":false,"position":12.5,"setBy":"sam"}}}"#)
+        guard case let .state(frame) = state else {
+            Issue.record("expected State, got \(state)")
+            return
+        }
+        #expect(frame.commandId == 3 && frame.positionMs == 12500 && frame.playstate.setBy == "sam")
+
+        let list = try SyncPlayFrames.decode(#"{"List":{"room-1":{"augie":{"isReady":true},"sam":{}}}}"#)
+        #expect(list == .list(["room-1": ["augie": .init(isReady: true), "sam": .init(isReady: nil)]]))
+        #expect(throws: PlexError.self) { try SyncPlayFrames.decode(#"{"Nope":{}}"#) }
+        #expect(throws: PlexError.self) { try SyncPlayFrames.decode("not json") }
+    }
+
+    @Test func encodesOutboundStateInSeconds() throws {
+        let frame = try SyncPlayFrames.state(commandID: 11, paused: false, positionMs: 120_000, doSeek: true, nowMs: 2000)
+        guard case let .state(state) = try SyncPlayFrames.decode(frame) else {
+            Issue.record("expected State, got \(frame)")
+            return
+        }
+        #expect(state.commandId == 11)
+        #expect(state.playstate.position == 120)
+        #expect(state.positionMs == 120_000)
+        #expect(state.playstate.doSeek == true)
+        #expect(frame.contains(#""ignoringOnTheFly":{"client":11}"#))
+        #expect(try SyncPlayFrames.hello(username: "augie", room: "r") == #"{"Hello":{"room":{"name":"r"},"username":"augie","version":"1.6.4"}}"#)
+    }
+
+    static func session(_ socket: FakeSocket) -> SyncPlaySession {
+        SyncPlaySession(
+            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "tok", room: "room-1", username: "augie", maxMessages: 2, maxReactions: 4, timeout: .seconds(2)),
+            transport: socket,
+            now: { 10_000 }
+        )
+    }
+
+    static func serverReplies(_ frame: String) -> [String] {
+        if frame.contains("\"Hello\"") {
+            return [
+                #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                #"{"State":{"commandId":4,"playstate":{"paused":true,"position":30,"setBy":"sam"}}}"#,
+            ]
+        }
+        if frame.contains("\"List\"") { return [#"{"List":{"room-1":{"augie":{"isReady":true},"sam":{"isReady":false}}}}"#] }
+        return []
+    }
+
+    @Test func handshakeAdoptsRoomStateAndBroadcastsLocalSeek() async throws {
+        let socket = FakeSocket(onSend: Self.serverReplies)
+        let session = Self.session(socket)
+        try await session.connect()
+        #expect(await socket.connectedURL?.query == "X-Plex-Token=tok")
+        #expect(await session.machine.commandID == 4)
+        #expect(await session.machine.positionMs == 30_000)
+        #expect(await session.isOpen)
+
+        try await session.seek(to: 45_000)
+        let last = try #require(await socket.sent.last)
+        let decoded = try SyncPlayFrames.decode(last)
+        guard case let .state(state) = decoded else {
+            Issue.record("expected outbound State, got \(decoded)")
+            return
+        }
+        #expect(state.commandId == 5 && state.positionMs == 45_000 && state.playstate.doSeek == true)
+        await session.close()
+    }
+
+    @Test func chatIsDedupedAndBoundedFromTheWire() async throws {
+        let socket = FakeSocket(onSend: Self.serverReplies)
+        let session = Self.session(socket)
+        try await session.connect()
+        for id in ["m1", "m1", "m2", "m3"] {
+            await socket.deliver(#"{"Chat":{"id":"\#(id)","username":"sam","body":"hi","sentAtMs":1}}"#)
+        }
+        await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
+
+        var chats: [String] = []
+        for await event in session.events {
+            if case let .chat(message) = event { chats.append(message.id) }
+            if case .reaction = event { break }
+        }
+        #expect(chats == ["m1", "m2", "m3"])
+        #expect(await session.social.messages.map(\.id) == ["m2", "m3"])
+        #expect(await session.social.lastReaction?.emoji == "popcorn")
+        await session.close()
+    }
+
+    @Test func silentServerTimesOut() async {
+        let session = SyncPlaySession(
+            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "t", room: "quiet", username: "augie", maxMessages: 2, maxReactions: 2, timeout: .milliseconds(50)),
+            transport: FakeSocket()
+        )
+        await #expect(throws: PlexError.syncPlay(.timeout(room: "quiet", waitedMs: 50))) {
+            try await session.connect()
+        }
+    }
+
+    @Test func actionsBeforeConnectAreRefused() async {
+        let session = Self.session(FakeSocket())
+        await #expect(throws: PlexError.syncPlay(.notConnected(room: "room-1"))) {
+            try await session.sendChat("hello")
+        }
+    }
+}

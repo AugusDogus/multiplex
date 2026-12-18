@@ -1,0 +1,14 @@
+# Cross-compile environment for Original Xbox (nxdk + pbkit + clang/lld)
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential clang lld llvm cmake git ca-certificates flex bison \
+    python3 pkg-config && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --recursive https://github.com/XboxDev/nxdk.git /opt/nxdk && \
+    cd /opt/nxdk && git checkout 29638d0b001f179b73c3513489af10ddc2986216 && \
+    git submodule update --init --recursive
+
+ENV NXDK_DIR=/opt/nxdk
+WORKDIR /workspace
+CMD ["make", "-C", "apps/consoles/xbox"]

@@ -1,0 +1,17 @@
+package gg.multiplex.android
+
+import android.app.Application
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+
+class MultiplexApplication : Application(), SingletonImageLoader.Factory {
+    val graph: AppGraph by lazy { AppGraph(this) }
+
+    /** Coil 3 shares the Plex OkHttp client; hardware bitmaps stay enabled for poster grids. */
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { graph.okHttp })) }
+            .build()
+}

@@ -1,0 +1,62 @@
+# Multiplex for Android
+
+Native Tier 1 Android client: Kotlin, Jetpack Compose Material 3 Expressive, `chrisbanes/haze` glass chrome, Media3 ExoPlayer and Coil 3. It talks to Plex directly (no Multiplex backend): `plex.tv` PIN auth, machine-ID-verified PMS discovery, `together.plex.tv` rooms and SyncPlay 1.6.4 over `syncplay.plex.tv`.
+
+## Modules
+
+| Module  | Kind                | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `:core` | Pure JVM Kotlin     | `net` (typed `PlexResult`/`PlexError`, OkHttp boundary), `auth` (PIN + `plex.tv/link`), `discovery` (HTTPS-first ranking, no silent downgrade, `/identity` machine-ID check), `media` (Movies, TV, Live TV DVR/channels/EPG grid, Music queue, Photos), `playback` (Direct vs HLS with `waitForSegments=1`), `together` (room CRUD), `syncplay` (arbiter, drift nudge/seek, leader election, bounded social log, frames, WebSocket session). |
+| `:app`  | Android application | Material 3 Expressive shell (floating `ShortNavigationBar` over Haze on phones, `WideNavigationRail` on wide windows), shared primitives (`MultiplexTile`, `MultiplexShelf`, `MultiplexHero`, `MultiplexSheet`, `MultiplexTransport`, `MultiplexMiniPlayer`, `MultiplexRoom`), Media3 `PlaybackService` + `MediaController`, SurfaceView video, opt-in libmpv backend.                                                                       |
+
+`:core` has no Android dependency, so its tests run on any JVM in seconds.
+
+## Design tokens
+
+`app/build.gradle.kts` registers `syncMultiplexTokens`, which copies `packages/tokens/generated/MultiplexTokens.kt` (package `gg.multiplex.tokens`) into `app/build/generated/kotlin/syncMultiplexTokens/` and adds it as a generated Kotlin source directory. Nothing is hand-copied: colors, radii, focus lift, motion, typography (vh-based), and primitive sizes all come from that file. Spacing is derived from the tier's `posterGapPx` token. Regenerate tokens with `bun run tokens:build` from the repo root.
+
+`glassAvailable()` in `ui/theme/MultiplexTheme.kt` mirrors the generated Swift `Glass.isAvailable(on:)` gate: Haze blur is applied to chrome only when the tier has `blur && alphaLayers`.
+
+## Toolchain
+
+- Gradle 9.9.2 (wrapper), AGP 9.5.3 with built-in Kotlin, Kotlin 2.4.21, JDK 17 runtime (`:core` targets JVM 17).
+- `compileSdk` 37.1, `targetSdk` 37, `minSdk` 26. Current Compose 1.13, Coil 3.7 and Haze 2.3 AARs require compileSdk 37.1. Install it with `sdkmanager "platforms;android-37.1"`.
+- Strong Skipping Mode is always on with the Kotlin 2.4 Compose compiler. The old opt-in flag is a deprecation error there, so it is not declared.
+- Predictive back is enabled (`android:enableOnBackInvokedCallback`). Sheets use the Material predictive-back behavior, and the player shrinks with `PredictiveBackHandler` progress.
+
+## Build and test
+
+```sh
+cd apps/android
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+```
+
+- `:core:test` loads `spec/conformance/syncplay.vectors.json` (path passed by Gradle as the `multiplex.vectors` system property) and requires every SyncPlay, leader-election and social vector to pass. It also covers PIN status, HTTPS-only ranking, machine-ID mismatch rejection (MockWebServer), the playback planner, EPG layout and audio queue repeat modes.
+- `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting.
+- The APK lands in `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Run on the Android Emulator
+
+```sh
+# Live plex.tv
+./gradlew :app:installDebug
+
+# Against the local emulator (`bun run emulate` from the repo root). 10.0.2.2 is the host loopback.
+./gradlew :app:installDebug -Pmultiplex.emulatorOrigin=http://10.0.2.2:7357
+```
+
+Plain HTTP to a media server is allowed only when an emulator origin is configured and the server does not set `httpsRequired`. Against live Plex, only HTTPS candidates are tried. Sign in with the code shown at `plex.tv/link`. After that, check the five library tabs, Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from the Together tab).
+
+## Playback
+
+- **ExoPlayer (default):** `PlaybackService` owns one ExoPlayer and its `MediaSession`, so Music continues in the background. The UI drives it through a `MediaController`. HLS items are tagged `application/x-mpegURL` so `?waitForSegments=1` URLs still use the HLS source. Video renders through Media3 Compose `PlayerSurface` with `SURFACE_TYPE_SURFACE_VIEW`.
+- **FFmpeg audio:** the renderers factory uses `EXTENSION_RENDERER_MODE_PREFER`, so a locally built `media3-decoder-ffmpeg` module on the classpath is picked up automatically (TrueHD, DTS, and others). It is not published to Maven, so it is not bundled.
+- **libmpv (opt-in):** `MpvPlaybackEngine` runs over the narrow `MpvBridge` interface. Any AAR that wraps libmpv can register an `MpvBridge.Factory` in `META-INF/services`, and `MpvBridge.discover()` will find it. No libmpv binary ships with the app.
+- **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS.
+- **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client.
+
+## Known gaps
+
+- The plex.tv token is stored in app-private `SharedPreferences`. Move it to a Keystore-backed store before release.
+- The libmpv bridge and the FFmpeg decoder module are integration points. Neither binary is included.
+- No instrumented (on-device) tests yet. Emulator checks are manual (see above).

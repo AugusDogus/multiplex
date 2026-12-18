@@ -1,0 +1,10 @@
+# Cross-compile environment for Nintendo GameCube (DOL-001) & Wii (RVL-001)
+# Pinned devkitPPC digest salvaged from archive/v1-legacy/apps/gamecube/PINS.env
+FROM docker.io/devkitpro/devkitppc@sha256:4c919aa26151dd43d88ca28c922d1fe2409579a8ba60ef56517baf1abdfb1a48
+
+WORKDIR /workspace
+ENV DEVKITPRO=/opt/devkitpro
+ENV DEVKITPPC=/opt/devkitpro/devkitPPC
+ENV PATH="${DEVKITPPC}/bin:${DEVKITPRO}/tools/bin:${PATH}"
+
+CMD ["sh", "-c", "make -C apps/consoles/gamecube && make -C apps/consoles/wii"]

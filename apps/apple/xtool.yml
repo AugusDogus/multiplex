@@ -1,0 +1,7 @@
+# xtool (https://xtool.sh) builds the iOS/iPadOS app from the `MultiplexApp` library product.
+# Linux: `xtool dev` cross-compiles with the Darwin SDK it installs. tvOS is not supported by
+# xtool; build `MultiplexTV` with Xcode (see README.md).
+version: 1
+bundleID: gg.multiplex.app
+product: MultiplexApp
+infoPath: Resources/Info.plist

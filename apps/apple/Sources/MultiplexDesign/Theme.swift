@@ -1,0 +1,96 @@
+#if os(iOS) || os(tvOS)
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Resolved Multiplex tokens for one screen: tier, palette and viewport-relative type and layout.
+/// Every size here derives from `MultiplexTokens`; nothing is hand-tuned.
+public struct MultiplexTheme: Sendable, Equatable {
+    public let tier: MultiplexTier
+    public let palette: MultiplexPalette
+    public let viewportHeight: Double
+
+    public init(tier: MultiplexTier, prefersLight: Bool, viewportHeight: Double) {
+        self.tier = tier
+        palette = MultiplexTokens.palette(for: tier, prefersLight: prefersLight)
+        self.viewportHeight = viewportHeight
+    }
+
+    public var capabilities: MultiplexTierCapabilities { MultiplexTokens.capabilities(for: tier) }
+
+    /// Logical-canvas to points: tokens are authored for the tier's logical height.
+    public var scale: CGFloat { CGFloat(min(1, viewportHeight / Double(capabilities.logicalHeight))) }
+
+    public func vh(_ percent: Double) -> CGFloat { CGFloat(percent * viewportHeight / 100) }
+
+    public var gap: CGFloat { CGFloat(capabilities.posterGapPx) * scale }
+    public var tileRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.tileRadiusPx) }
+    public var sheetRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.sheetRadiusPx) }
+    public var posterWidth: CGFloat { CGFloat(capabilities.posterWidth) * scale }
+    /// Overscan-safe inset for TV tiers (zero on tier 1), never smaller than one gap.
+    public var edgeInset: CGFloat {
+        max(gap, CGFloat(capabilities.safeX) * CGFloat(viewportHeight) / CGFloat(capabilities.logicalHeight))
+    }
+
+    public func size(_ role: MultiplexTypeRole) -> CGFloat {
+        CGFloat(MultiplexTokens.Typography.size(role, viewportHeight: viewportHeight, tier: tier))
+    }
+
+    public var weight: Font.Weight {
+        switch MultiplexTokens.Typography.weight(for: tier) {
+        case ..<450: .regular
+        case ..<550: .medium
+        case ..<650: .semibold
+        default: .bold
+        }
+    }
+
+    /// Token family (falls back to the system face when Geist is not bundled), scaled with
+    /// Dynamic Type.
+    public func font(_ role: MultiplexTypeRole) -> Font {
+        let families = role == .display ? MultiplexTokens.Typography.displayFamilies : MultiplexTokens.Typography.textFamilies
+        let textStyle: Font.TextStyle = switch role {
+        case .display: .largeTitle
+        case .title: .title2
+        case .body: .body
+        case .caption: .caption
+        case .overline: .caption2
+        }
+        let emphasis: Font.Weight = role == .display || role == .title ? .semibold : weight
+        return Font.custom(families.first ?? "", size: size(role), relativeTo: textStyle).weight(emphasis)
+    }
+
+    public static let fallback = MultiplexTheme(
+        tier: .tier1,
+        prefersLight: false,
+        viewportHeight: Double(MultiplexTokens.capabilities(for: .tier1).logicalHeight)
+    )
+}
+
+extension EnvironmentValues {
+    @Entry public var multiplexTheme: MultiplexTheme = .fallback
+}
+
+private struct ThemeRoot: ViewModifier {
+    let tier: MultiplexTier
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            let theme = MultiplexTheme(tier: tier, prefersLight: colorScheme == .light, viewportHeight: Double(proxy.size.height))
+            content
+                .environment(\.multiplexTheme, theme)
+                .tint(theme.palette.accent.color)
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .background(theme.palette.canvas.color.ignoresSafeArea())
+        }
+        .preferredColorScheme(MultiplexTokens.capabilities(for: tier).lightMode ? nil : .dark)
+    }
+}
+
+extension View {
+    /// Resolves the Multiplex theme for `tier` from the live viewport and color scheme.
+    public func multiplexThemeRoot(tier: MultiplexTier) -> some View {
+        modifier(ThemeRoot(tier: tier))
+    }
+}
+#endif

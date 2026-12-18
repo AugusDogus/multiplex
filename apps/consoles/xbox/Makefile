@@ -1,0 +1,36 @@
+# Original Xbox (NV2A pbkit + Mbed TLS 3.6.7 SSE + nxdk lwIP)
+XBE_TITLE = Multiplex
+GEN_XISO = $(XBE_TITLE).iso
+NXDK_DIR ?= /opt/nxdk
+NXDK_NET = y
+LDFLAGS += -stack:1048576
+
+ROOT_DIR := $(abspath $(CURDIR)/../../..)
+CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+
+SRCS := \
+	$(CURDIR)/main.c \
+	$(CURDIR)/xbox_hal.c \
+	$(CORE_DIR)/src/mpx_syncplay.c \
+	$(CORE_DIR)/src/mpx_social.c \
+	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_http.c \
+	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_app.c
+
+CFLAGS += -std=c11 -Wall -Wextra -Werror -pedantic -O2 -DNXDK \
+	-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_xbox_config.h\" \
+	-I$(CORE_DIR)/include -I$(CURDIR)
+
+ifneq ($(wildcard $(NXDK_DIR)/Makefile),)
+include $(NXDK_DIR)/Makefile
+else
+.PHONY: all podman-build
+all:
+	@echo "Set NXDK_DIR to your nxdk checkout or run: make -C apps/consoles/xbox podman-build"
+	@exit 1
+endif
+
+podman-build:
+	podman build -f $(CURDIR)/Containerfile -t multiplex-nxdk $(ROOT_DIR)
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-nxdk make -C apps/consoles/xbox

@@ -1,0 +1,54 @@
+package gg.multiplex.core.net
+
+/** Expected failures travel as values; exceptions are reserved for programmer errors. */
+sealed interface PlexResult<out T> {
+    data class Ok<out T>(val value: T) : PlexResult<T>
+    data class Err(val error: PlexError) : PlexResult<Nothing>
+
+    companion object {
+        fun <T> ok(value: T): PlexResult<T> = Ok(value)
+        fun err(error: PlexError): PlexResult<Nothing> = Err(error)
+    }
+}
+
+inline fun <T, R> PlexResult<T>.map(transform: (T) -> R): PlexResult<R> = when (this) {
+    is PlexResult.Ok -> PlexResult.Ok(transform(value))
+    is PlexResult.Err -> this
+}
+
+inline fun <T, R> PlexResult<T>.flatMap(transform: (T) -> PlexResult<R>): PlexResult<R> = when (this) {
+    is PlexResult.Ok -> transform(value)
+    is PlexResult.Err -> this
+}
+
+fun <T> PlexResult<T>.valueOrNull(): T? = (this as? PlexResult.Ok)?.value
+
+fun <T> PlexResult<T>.errorOrNull(): PlexError? = (this as? PlexResult.Err)?.error
+
+/** One advertised connection that was tried (or refused) while verifying a server. */
+data class ConnectionAttempt(val uri: String, val outcome: String)
+
+enum class SyncPlayFailure { ConnectFailed, Timeout, NotConnected }
+
+/**
+ * Structured, user-recoverable failures. Every [message] says what happened, what is still
+ * intact, and what to do next; tokens are always redacted from URLs.
+ */
+sealed interface PlexError {
+    val message: String
+
+    data class Http(val operation: String, val url: String, val status: Int, override val message: String) : PlexError
+    data class Network(val operation: String, val url: String, override val message: String) : PlexError
+    data class Decode(val operation: String, val url: String, override val message: String) : PlexError
+    data class PinExpired(val pinId: Long, override val message: String) : PlexError
+    data class NoServerFound(override val message: String) : PlexError
+    data class ServerUnreachable(
+        val name: String,
+        val machineIdentifier: String,
+        val attempts: List<ConnectionAttempt>,
+        override val message: String,
+    ) : PlexError
+    data class ItemNotFound(val key: String, override val message: String) : PlexError
+    data class PlaybackUnsupported(val ratingKey: String, override val message: String) : PlexError
+    data class SyncPlay(val reason: SyncPlayFailure, override val message: String) : PlexError
+}

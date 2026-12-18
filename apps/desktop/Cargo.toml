@@ -5,11 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Multiplex v2 Rune desktop client spike with headless verification and zero-copy libmpv surface architecture."
+description = "Client-direct Plex and Watch Together desktop client."
 
 [features]
 default = []
-# Opt-in native libmpv FFI render-context backend (builds cleanly without libmpv-dev when disabled).
+# Compatibility flag for existing builds. Runtime playback uses mpv JSON IPC.
 mpv = []
 
 [lints]
@@ -21,3 +21,11 @@ mpx-protocol = { path = "../../crates/mpx-protocol" }
 mpx-tokens = { path = "../../crates/mpx-tokens" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "4d2daae0d6980bb6e8554fdf6c902ae875ad85f6" }
 thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+time = "0.3"
+tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }

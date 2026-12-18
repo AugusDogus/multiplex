@@ -1,0 +1,37 @@
+cmake_minimum_required(VERSION 3.22)
+project(multiplex_xbox_one C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+get_filename_component(MPX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+set(MPX_CORE "${MPX_ROOT}/packages/mpx-core")
+
+option(MPX_XBOX_ONE_X "Target Xbox One X 4K60 HDR10 profile" OFF)
+
+add_executable(multiplex-xbox-one
+  main.c
+  xbox_one_hal.c
+  "${MPX_CORE}/src/mpx_syncplay.c"
+  "${MPX_CORE}/src/mpx_social.c"
+  "${MPX_CORE}/src/mpx_drawlist.c"
+  "${MPX_CORE}/src/mpx_http.c"
+  "${MPX_CORE}/src/mpx_hls.c"
+  "${MPX_CORE}/src/mpx_app.c"
+)
+
+target_include_directories(multiplex-xbox-one PRIVATE
+  "${MPX_CORE}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+if(MPX_XBOX_ONE_X)
+  target_compile_definitions(multiplex-xbox-one PRIVATE _XBOX_ONE_X=1)
+endif()
+
+if(MSVC)
+  target_compile_options(multiplex-xbox-one PRIVATE /W4 /WX)
+  target_link_libraries(multiplex-xbox-one PRIVATE d3d12 dxgi mfplat mfuuid)
+else()
+  target_compile_options(multiplex-xbox-one PRIVATE -Wall -Wextra -Werror -pedantic)
+endif()

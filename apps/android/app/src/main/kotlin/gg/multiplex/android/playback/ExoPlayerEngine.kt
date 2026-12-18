@@ -1,0 +1,180 @@
+package gg.multiplex.android.playback
+
+import android.content.ComponentName
+import android.content.Context
+import androidx.annotation.OptIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import gg.multiplex.core.playback.PlaybackIntent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutionException
+
+/**
+ * Media3 ExoPlayer through a `MediaController` bound to [PlaybackService]. HLS items are tagged
+ * `application/x-mpegURL` so the HLS source is used even with `?waitForSegments=1` query strings.
+ */
+class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
+    override val backend = PlaybackBackend.ExoPlayer
+
+    private val _status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
+    override val status: StateFlow<PlaybackStatus> = _status.asStateFlow()
+
+    private val controller = MutableStateFlow<Player?>(null)
+    private val pending = ArrayDeque<(Player) -> Unit>()
+    private var queue: List<QueueEntry> = emptyList()
+
+    /** Server-side transcodes start at the requested offset; positions are reported on the media timeline. */
+    private var timelineOffsetMs = 0L
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = publish(player)
+
+        override fun onPlayerError(error: PlaybackException) {
+            _status.value = PlaybackStatus.Failed(
+                "Playback stopped: ${error.errorCodeName}. The server may have ended the stream; press play to retry, " +
+                    "or pick a lower quality.",
+            )
+        }
+    }
+
+    fun connect() {
+        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
+        future.addListener(
+            {
+                try {
+                    val player = future.get()
+                    player.addListener(listener)
+                    controller.value = player
+                    while (pending.isNotEmpty()) pending.removeFirst().invoke(player)
+                } catch (e: ExecutionException) {
+                    _status.value = PlaybackStatus.Failed("Could not start the playback service (${e.cause?.message}). Restart the app to retry.")
+                }
+            },
+            ContextCompat.getMainExecutor(context),
+        )
+    }
+
+    fun release() {
+        controller.value?.let {
+            it.removeListener(listener)
+            it.release()
+        }
+        controller.value = null
+    }
+
+    private fun withPlayer(block: (Player) -> Unit) {
+        val player = controller.value
+        if (player != null) block(player) else pending.addLast(block)
+    }
+
+    private fun publish(player: Player) {
+        val entry = queue.getOrNull(player.currentMediaItemIndex)
+        if (entry == null) {
+            if (_status.value !is PlaybackStatus.Failed) _status.value = PlaybackStatus.Idle
+            return
+        }
+        val duration = player.duration.takeIf { it > 0 && !entry.nowPlaying.live }
+        _status.value = PlaybackStatus.Active(
+            nowPlaying = entry.nowPlaying,
+            positionMs = player.currentPosition + timelineOffsetMs,
+            durationMs = duration?.plus(timelineOffsetMs),
+            paused = !player.playWhenReady,
+            buffering = player.playbackState == Player.STATE_BUFFERING,
+            rate = player.playbackParameters.speed,
+            hasNext = player.hasNextMediaItem(),
+        )
+    }
+
+    override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
+        this.queue = queue
+        val first = queue.getOrNull(startIndex)?.intent
+        timelineOffsetMs = if (first is PlaybackIntent.Hls && !first.live) first.startMs else 0
+        val seekMs = if (first is PlaybackIntent.Direct) startMs else 0
+        val items = queue.map { it.toMediaItem() }
+        withPlayer { player ->
+            player.setMediaItems(items, startIndex, seekMs)
+            player.prepare()
+            player.playWhenReady = autoPlay
+        }
+    }
+
+    override fun play() = withPlayer { it.play() }
+
+    override fun pause() = withPlayer { it.pause() }
+
+    override fun seekTo(positionMs: Long) = withPlayer { it.seekTo(maxOf(0, positionMs - timelineOffsetMs)) }
+
+    override fun setRate(rate: Double) = withPlayer { it.setPlaybackSpeed(rate.toFloat()) }
+
+    override fun skipNext() = withPlayer { it.seekToNextMediaItem() }
+
+    override fun skipPrevious() = withPlayer { it.seekToPreviousMediaItem() }
+
+    override fun stop() = withPlayer {
+        it.stop()
+        it.clearMediaItems()
+        queue = emptyList()
+        _status.value = PlaybackStatus.Idle
+    }
+
+    @OptIn(UnstableApi::class)
+    @Composable
+    override fun VideoSurface(modifier: Modifier) {
+        val player by controller.collectAsState()
+        // Positions move continuously; sample them while a surface is on screen.
+        LaunchedEffect(player) {
+            val current = player ?: return@LaunchedEffect
+            while (true) {
+                publish(current)
+                delay(POSITION_SAMPLE_MS)
+            }
+        }
+        PlayerSurface(player = player, modifier = modifier, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+    }
+
+    /** Samples the playhead for mini-player and transport progress when no video surface is shown. */
+    suspend fun samplePositions() {
+        while (true) {
+            controller.value?.let(::publish)
+            delay(POSITION_SAMPLE_MS)
+        }
+    }
+
+    private fun QueueEntry.toMediaItem(): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(nowPlaying.title)
+            .setArtist(nowPlaying.subtitle)
+            .setArtworkUri(nowPlaying.artworkUrl?.toUri())
+            .build()
+        val builder = MediaItem.Builder().setMediaId(nowPlaying.ratingKey).setMediaMetadata(metadata)
+        return when (val i = intent) {
+            is PlaybackIntent.Direct -> builder.setUri(i.url).build()
+            is PlaybackIntent.Hls -> builder.setUri(i.url).setMimeType(MimeTypes.APPLICATION_M3U8)
+                .apply { if (i.live) setLiveConfiguration(MediaItem.LiveConfiguration.Builder().build()) }
+                .build()
+            is PlaybackIntent.Image -> builder.setUri(i.url).build()
+        }
+    }
+
+    private companion object {
+        const val POSITION_SAMPLE_MS = 250L
+    }
+}

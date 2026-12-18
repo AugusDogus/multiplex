@@ -1,0 +1,44 @@
+# Nintendo Switch (devkitA64 + libnx + deko3d + optional ffmpeg-nvtegra NVDEC)
+DEVKITA64 ?= /opt/devkitpro/devkitA64
+LIBNX ?= /opt/devkitpro/libnx
+CC := $(DEVKITA64)/bin/aarch64-none-elf-gcc
+ELF2NRO := /opt/devkitpro/tools/bin/elf2nro
+
+ROOT_DIR := $(abspath $(CURDIR)/../../..)
+CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+BUILD_DIR := $(CURDIR)/build
+
+CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
+	-D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE \
+	-I$(CORE_DIR)/include -I$(CURDIR) -I$(LIBNX)/include -I/opt/devkitpro/portlibs/switch/include
+LDFLAGS := -specs=$(LIBNX)/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -fPIE \
+	-L$(LIBNX)/lib -L/opt/devkitpro/portlibs/switch/lib
+LIBS := -ldeko3d -lnx -lm
+
+SRCS := \
+	$(CURDIR)/main.c \
+	$(CURDIR)/switch_hal.c \
+	$(CORE_DIR)/src/mpx_syncplay.c \
+	$(CORE_DIR)/src/mpx_social.c \
+	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_http.c \
+	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_app.c
+
+.PHONY: all clean podman-build
+
+all: $(BUILD_DIR)/multiplex-switch.nro
+
+$(BUILD_DIR)/multiplex-switch.elf: $(SRCS)
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
+
+$(BUILD_DIR)/multiplex-switch.nro: $(BUILD_DIR)/multiplex-switch.elf
+	$(ELF2NRO) $< $@
+
+podman-build:
+	podman build -f $(CURDIR)/Containerfile -t multiplex-devkita64 $(ROOT_DIR)
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkita64 make -C apps/consoles/switch
+
+clean:
+	rm -rf $(BUILD_DIR)

@@ -1,0 +1,68 @@
+#ifndef MPX_XBOX_ONE_HAL_H
+#define MPX_XBOX_ONE_HAL_H
+
+#include "mpx_core.h"
+#include "mpx_hal.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * Xbox One (1080p60) & Xbox One X (4K60 HDR10) Retail Dev Mode UWP/GDK DX12 HAL
+ *  - Official Retail Dev Mode: zero console exploits required
+ *  - Runtime hardware model detection (Durango 1080p60 vs Scorpio 4K60 HDR10)
+ *  - DX12 GPU-quad instanced root-signature pipeline + MediaFoundation D3D11VA
+ *  - Note: Xbox One / One X can also run the Rune desktop app directly on wgpu DX12
+ * ============================================================================ */
+
+typedef enum MpxXboxOneModel {
+  MPX_XBOX_ONE_ORIGINAL = 0, /* Durango: 1080p60 SDR, Tier 2, 5 GiB app budget */
+  MPX_XBOX_ONE_S = 1,        /* Edmonton: 1080p60 UI / 4K HDR10 video, Tier 2 */
+  MPX_XBOX_ONE_X = 2         /* Scorpio: 4K60 HDR10, Tier 2/1, 9 GiB app budget */
+} MpxXboxOneModel;
+
+enum {
+  MPX_XBOX_ONE_MAX_QUADS = 1024
+};
+
+typedef struct MpxXboxOneMediaFoundationHook {
+  void *ctx;
+  MpxStatus (*open_mf_d3d11va)(void *ctx, const char *url, bool hdr10);
+  MpxStatus (*copy_nv12_to_dx12_srv)(void *ctx, uint32_t srv_descriptor_idx);
+} MpxXboxOneMediaFoundationHook;
+
+typedef struct MpxXboxOneQuad {
+  MpxRect rect;
+  MpxColor color;
+  uint32_t texture_id;
+} MpxXboxOneQuad;
+
+typedef struct MpxXboxOneContext {
+  bool initialized;
+  MpxXboxOneModel model;
+  MpxTier tier;
+  bool hdr10_enabled;
+  uint16_t output_width;
+  uint16_t output_height;
+  uint64_t app_mem_budget_bytes;
+  uint32_t submitted_quads;
+  uint32_t submitted_video_planes;
+  MpxXboxOneQuad quads[MPX_XBOX_ONE_MAX_QUADS];
+  MpxXboxOneMediaFoundationHook mf_hook;
+} MpxXboxOneContext;
+
+/* Detects Xbox One vs Xbox One S vs Xbox One X at runtime (or uses override). */
+MpxXboxOneModel mpx_xbox_one_detect_model(void);
+
+MpxStatus mpx_xbox_one_hal_init(MpxXboxOneContext *ctx, MpxXboxOneModel model,
+                                MpxPlatformHal *out_hal);
+MpxStatus mpx_xbox_one_hal_attach_mf(MpxXboxOneContext *ctx,
+                                     MpxXboxOneMediaFoundationHook hook);
+MpxStatus mpx_xbox_one_hal_shutdown(MpxXboxOneContext *ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MPX_XBOX_ONE_HAL_H */

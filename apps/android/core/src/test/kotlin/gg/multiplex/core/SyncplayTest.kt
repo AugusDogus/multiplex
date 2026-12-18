@@ -1,0 +1,94 @@
+package gg.multiplex.core
+
+import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.syncplay.Frames
+import gg.multiplex.core.syncplay.InboundFrame
+import gg.multiplex.core.syncplay.LeaderCandidate
+import gg.multiplex.core.syncplay.LeaderElection
+import gg.multiplex.core.syncplay.LinkState
+import gg.multiplex.core.syncplay.RotationConfig
+import gg.multiplex.core.syncplay.SyncPlayOptions
+import gg.multiplex.core.syncplay.SyncPlaySession
+import gg.multiplex.core.syncplay.SyncPlaySocket
+import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import gg.multiplex.core.syncplay.SyncplayAction
+import gg.multiplex.core.syncplay.SyncplayEvent
+import gg.multiplex.core.syncplay.SyncplayMachine
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SyncplayTest {
+    @Test
+    fun `soft nudge rate stays within configured bounds and follows drift sign`() {
+        val machine = SyncplayMachine("dev-a", 1, paused = false, positionMs = 10_000, lastUpdateMs = 0)
+        val ahead = machine.step(SyncplayEvent.RemoteState(0, "dev-b", 2, false, 10_200)).action
+        val behind = machine.step(SyncplayEvent.RemoteState(0, "dev-b", 2, false, 9_800)).action
+        assertTrue(ahead is SyncplayAction.SoftNudge && ahead.playbackRate in 1.0..1.03)
+        assertTrue(behind is SyncplayAction.SoftNudge && behind.playbackRate in 0.97..1.0)
+    }
+
+    @Test
+    fun `drift beyond 400ms hard seeks`() {
+        val machine = SyncplayMachine("dev-a", 1, paused = false, positionMs = 10_000, lastUpdateMs = 0)
+        assertEquals("hard_seek", machine.step(SyncplayEvent.RemoteState(0, "dev-b", 2, false, 10_401)).action.tag)
+    }
+
+    @Test
+    fun `leader claim is rank staggered`() {
+        val candidates = listOf(LeaderCandidate(1, "a", true, true), LeaderCandidate(2, "b", true, true), LeaderCandidate(3, "c", false, true))
+        val config = RotationConfig()
+        assertEquals(0L, LeaderElection.claim("a", candidates, 0, config)?.delayMs)
+        assertNull(LeaderElection.claim("b", candidates, 7_999, config))
+        assertEquals(1, LeaderElection.claim("b", candidates, 8_000, config)?.rank)
+        assertNull("observer-only clients never create rooms", LeaderElection.claim("c", candidates, 60_000, config))
+    }
+
+    @Test
+    fun `frames round trip positions in seconds`() {
+        val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0), nowMs = 0)
+        assertEquals(InboundFrame.State(3, false, 12_345, true, null), state)
+        assertTrue(Frames.hello("augie", "room-1").contains("\"version\":\"1.6.4\""))
+        assertTrue(Frames.decode("{not json", 0) is InboundFrame.Malformed)
+    }
+
+    @Test
+    fun `session connects after Hello and State, then broadcasts local seeks`() = runTest {
+        val sent = mutableListOf<String>()
+        lateinit var listener: SyncPlaySocketListener
+        val session = SyncPlaySession(
+            SyncPlayOptions(url = "ws://emulator/ws", token = "t", room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+            transport = { _, l ->
+                listener = l
+                object : SyncPlaySocket {
+                    override fun send(text: String): Boolean = sent.add(text)
+                    override fun close(code: Int, reason: String) = Unit
+                }
+            },
+            clock = { 1_000 },
+        )
+        val connecting = async { session.connect(timeoutMs = 5_000) }
+        yield()
+        listener.onOpen()
+        listener.onMessage("""{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}""")
+        listener.onMessage("""{"State":{"commandId":4,"playstate":{"paused":false,"position":30.0,"setBy":"sam"}}}""")
+        assertEquals(PlexResult.ok(Unit), connecting.await())
+        assertEquals(LinkState.Open, session.state.value.link)
+        assertEquals(4L, session.state.value.machine.commandId)
+
+        val step = session.seek(60_000)
+        assertTrue(step is PlexResult.Ok && step.value.action is SyncplayAction.Broadcast)
+        assertEquals(5L, session.state.value.machine.commandId)
+        assertTrue(sent.last().contains("\"commandId\":5"))
+
+        listener.onMessage("""{"Chat":{"id":"m1","username":"sam","body":"hi"}}""")
+        listener.onMessage("""{"Chat":{"id":"m1","username":"sam","body":"hi"}}""")
+        listener.onMessage("""{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn"}}""")
+        assertEquals(listOf("m1"), session.state.value.social.messages.map { it.id })
+        assertEquals("popcorn", session.state.value.social.lastReaction?.emoji)
+    }
+}

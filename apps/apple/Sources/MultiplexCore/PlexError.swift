@@ -1,0 +1,89 @@
+import Foundation
+
+/// One connection candidate tried during discovery and what happened to it.
+public struct ConnectionAttempt: Sendable, Equatable {
+    public let uri: String
+    public let outcome: String
+
+    public init(uri: String, outcome: String) {
+        self.uri = uri
+        self.outcome = outcome
+    }
+}
+
+/// Why a SyncPlay operation failed.
+public enum SyncPlayFailure: Sendable, Equatable {
+    case connectFailed(room: String, reason: String)
+    case timeout(room: String, waitedMs: UInt64)
+    case notConnected(room: String)
+    case undecodableFrame(reason: String)
+}
+
+/// Every expected failure in the Multiplex client core. Thrown with typed throws
+/// (`throws(PlexError)`) so callers always handle a closed set of cases.
+public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
+    case invalidURL(operation: String, value: String)
+    case transport(operation: String, url: String, reason: String)
+    case httpStatus(operation: String, url: String, status: Int)
+    case decoding(operation: String, url: String, reason: String)
+    case cancelled(operation: String)
+    case pinExpired(pinID: Int, code: String)
+    case noServerFound
+    case serverUnreachable(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])
+    case machineIdentifierMismatch(expected: String, actual: String)
+    case insecureSchemeRejected(uri: String)
+    case itemNotFound(key: String, server: String)
+    case playbackUnsupported(ratingKey: String, title: String, reason: String)
+    case syncPlay(SyncPlayFailure)
+
+    public var description: String {
+        switch self {
+        case let .invalidURL(operation, value):
+            "\(operation) failed: '\(value)' is not a valid URL. Nothing was sent; check the server or endpoint configuration."
+        case let .transport(operation, url, reason):
+            "\(operation) could not reach \(redacted(url)): \(reason). Check your network connection, then retry."
+        case let .httpStatus(operation, url, status) where status == 401:
+            "\(operation) was rejected by \(redacted(url)) (HTTP 401). Your Plex sign-in has expired or was revoked; sign in again."
+        case let .httpStatus(operation, url, status):
+            "\(operation) failed at \(redacted(url)) with HTTP \(status). Nothing was changed locally; retry, and check the server is online if it persists."
+        case let .decoding(operation, url, reason):
+            "\(operation) got a response from \(redacted(url)) that Multiplex could not read (\(reason)). The server may be running an incompatible version."
+        case let .cancelled(operation):
+            "\(operation) was cancelled before it finished. Nothing was saved."
+        case let .pinExpired(_, code):
+            "PIN \(code) was not linked before it expired. Nothing was saved; request a new PIN and enter it at plex.tv/link."
+        case .noServerFound:
+            "This Plex account has no media servers. Add or share a server at plex.tv, then sign in again."
+        case let .serverUnreachable(name, _, attempts):
+            "Could not verify \"\(name)\" on any of \(attempts.count) advertised connections. Your account and libraries are unchanged; check the server is online, then retry."
+        case let .machineIdentifierMismatch(expected, actual):
+            "Server identity mismatch: expected machine \(expected), got \(actual). Multiplex refused the connection to avoid talking to the wrong server."
+        case let .insecureSchemeRejected(uri):
+            "Refused plain HTTP connection \(redacted(uri)). Multiplex never downgrades HTTPS; enable secure connections on the server."
+        case let .itemNotFound(key, server):
+            "\(server) has no item at \(key). It may have been removed; pick something else to watch."
+        case let .playbackUnsupported(_, title, reason):
+            "Cannot play \"\(title)\": \(reason). Ask the server owner to enable transcoding, or try another device."
+        case let .syncPlay(failure):
+            switch failure {
+            case let .connectFailed(room, reason):
+                "SyncPlay closed before joining room \(room) (\(reason)). Join the room over Watch Together first, then retry."
+            case let .timeout(room, waitedMs):
+                "SyncPlay did not answer for room \(room) within \(waitedMs)ms. Check the SyncPlay endpoint is reachable, then retry."
+            case let .notConnected(room):
+                "Not connected to room \(room); the action was not sent. Reconnect, then retry."
+            case let .undecodableFrame(reason):
+                "Received a SyncPlay frame Multiplex could not read (\(reason)). Playback state was not changed."
+            }
+        }
+    }
+}
+
+/// Strips `X-Plex-Token` values so errors are safe to log and display.
+func redacted(_ url: String) -> String {
+    guard var components = URLComponents(string: url), let items = components.queryItems else { return url }
+    components.queryItems = items.map { item in
+        item.name == "X-Plex-Token" ? URLQueryItem(name: item.name, value: "redacted") : item
+    }
+    return components.string ?? url
+}

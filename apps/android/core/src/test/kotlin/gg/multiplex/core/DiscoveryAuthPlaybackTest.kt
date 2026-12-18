@@ -1,0 +1,152 @@
+package gg.multiplex.core
+
+import gg.multiplex.core.auth.Pin
+import gg.multiplex.core.auth.PinStatus
+import gg.multiplex.core.discovery.Candidate
+import gg.multiplex.core.discovery.Connection
+import gg.multiplex.core.discovery.ConnectionRanking
+import gg.multiplex.core.discovery.Discovery
+import gg.multiplex.core.discovery.Resource
+import gg.multiplex.core.discovery.SchemePolicy
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.AudioQueue
+import gg.multiplex.core.media.EpgAiring
+import gg.multiplex.core.media.EpgGrid
+import gg.multiplex.core.media.MediaInfo
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.RepeatMode
+import gg.multiplex.core.net.ClientIdentity
+import gg.multiplex.core.net.Endpoints
+import gg.multiplex.core.net.PlexContext
+import gg.multiplex.core.net.PlexError
+import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.playback.DecoderSupport
+import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.playback.PlaybackPlanner
+import gg.multiplex.core.playback.Viewport
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiscoveryAuthPlaybackTest {
+    private fun conn(uri: String, local: Boolean, relay: Boolean = false, ipv6: Boolean = false) =
+        Connection(if (uri.startsWith("https")) "https" else "http", "addr", 32400, uri, local, relay, ipv6)
+
+    private val resource = Resource(
+        name = "Den",
+        product = "Plex Media Server",
+        provides = "server",
+        clientIdentifier = "machine-1",
+        connections = listOf(
+            conn("https://relay.plex.direct:8443", local = false, relay = true),
+            conn("http://192.168.1.2:32400", local = true),
+            conn("https://remote.plex.direct:32400", local = false),
+            conn("https://lan.plex.direct:32400", local = true),
+            conn("https://lan6.plex.direct:32400", local = true, ipv6 = true),
+        ),
+    )
+
+    @Test
+    fun `https-only ranking orders local, remote, relay and refuses plain http`() {
+        val candidates = ConnectionRanking.candidates(resource, SchemePolicy.HttpsOnly)
+        val tried = candidates.filterIsInstance<Candidate.Try>().map { it.connection.uri }
+        assertEquals(
+            listOf("https://lan.plex.direct:32400", "https://lan6.plex.direct:32400", "https://remote.plex.direct:32400", "https://relay.plex.direct:8443"),
+            tried,
+        )
+        assertEquals(listOf("http://192.168.1.2:32400"), candidates.filterIsInstance<Candidate.Refused>().map { it.uri })
+    }
+
+    @Test
+    fun `emulator allows explicit LAN http unless the server requires https`() {
+        val emulator = PlexContext(Endpoints.Emulator("http://127.0.0.1:7357"), ClientIdentity("c"))
+        assertEquals(SchemePolicy.AllowExplicitLanHttp, ConnectionRanking.policyFor(emulator, resource))
+        assertEquals(SchemePolicy.HttpsOnly, ConnectionRanking.policyFor(emulator, resource.copy(httpsRequired = true)))
+        assertEquals(SchemePolicy.HttpsOnly, ConnectionRanking.policyFor(PlexContext(Endpoints.Live, ClientIdentity("c")), resource))
+    }
+
+    @Test
+    fun `connect rejects a machine ID mismatch and reports every attempt`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().body("""{"MediaContainer":{"machineIdentifier":"imposter"}}""").build())
+            val base = server.url("/").toString().trimEnd('/')
+            val ctx = PlexContext(Endpoints.Emulator(base), ClientIdentity("c"))
+            val local = Resource("Den", "Plex Media Server", "server", "machine-1", connections = listOf(Connection("http", "127.0.0.1", server.port, base, true, false)))
+            val result = Discovery(ctx, PlexHttp(OkHttpClient(), ctx.identity)).connect(local, "token")
+            val error = (result as PlexResult.Err).error
+            assertTrue(error is PlexError.ServerUnreachable)
+            assertTrue((error as PlexError.ServerUnreachable).attempts.single().outcome.startsWith("machine ID mismatch"))
+        }
+    }
+
+    @Test
+    fun `pin status derives linked, pending and expired`() {
+        assertEquals(PinStatus.Linked("tok"), Pin(1, "ABCD", "tok").status(0))
+        assertEquals(PinStatus.Pending("ABCD"), Pin(1, "ABCD", null, "2030-01-01T00:00:00Z").status(0))
+        assertEquals(PinStatus.Expired, Pin(1, "ABCD", "", "1970-01-01T00:00:01Z").status(5_000))
+    }
+
+    private val server = VerifiedServer("Den", "machine-1", "https://lan.plex.direct:32400", "secret", local = true, relay = false)
+    private val identity = ClientIdentity("client-1")
+    private fun item(type: String, container: String, duration: Long? = 60_000) = MediaItem(
+        ratingKey = "1",
+        key = "/library/metadata/1",
+        type = type,
+        title = "Item",
+        duration = duration,
+        media = listOf(MediaInfo(container = container, videoCodec = "hevc", parts = listOf(Part("/library/parts/1/file.$container", container)))),
+    )
+
+    @Test
+    fun `transcode fallback always waits for segments`() {
+        val plan = PlaybackPlanner.plan(identity, server, item("movie", "mkv"), { _, _, _ -> false }, 90_000, Viewport(1920f, 1080f))
+        val hls = (plan as PlexResult.Ok).value as PlaybackIntent.Hls
+        val url = hls.url.toHttpUrl()
+        assertEquals("1", url.queryParameter("waitForSegments"))
+        assertEquals("90", url.queryParameter("offset"))
+        assertEquals("/video/:/transcode/universal/start.m3u8", url.encodedPath)
+    }
+
+    @Test
+    fun `direct play when decoders support the file, image for photos, live channels skip offsets`() {
+        val direct: DecoderSupport = DecoderSupport { _, _, _ -> true }
+        assertTrue((PlaybackPlanner.plan(identity, server, item("movie", "mp4"), direct, 0, Viewport(1f, 1f)) as PlexResult.Ok).value is PlaybackIntent.Direct)
+        assertTrue((PlaybackPlanner.plan(identity, server, item("photo", "jpeg"), direct, 0, Viewport(800f, 600f)) as PlexResult.Ok).value is PlaybackIntent.Image)
+        val live = (PlaybackPlanner.plan(identity, server, item("channel", "m3u8", null), direct, 5_000, Viewport(1f, 1f)) as PlexResult.Ok).value as PlaybackIntent.Hls
+        assertTrue(live.live)
+        assertEquals(null, live.url.toHttpUrl().queryParameter("waitForSegments"))
+    }
+
+    @Test
+    fun `all five media kinds map from plex section types`() {
+        assertEquals(MediaKind.entries.toList(), listOf("movie", "show", "livetv", "artist", "photo").map { MediaKind.fromSectionType(it) })
+    }
+
+    @Test
+    fun `epg layout clips airings to the window in slot units`() {
+        val start = EpgGrid.slotStart(1_000_000_000L, 30)
+        val airing = EpgAiring("a", "ch1", "News", start - 15 * 60_000, start + 45 * 60_000, true, null)
+        val cell = EpgGrid.layout(listOf(airing), start, start + 120 * 60_000, 30).getValue("ch1").single()
+        assertEquals(0f, cell.startSlot)
+        assertEquals(1.5f, cell.spanSlots)
+    }
+
+    @Test
+    fun `audio queue honours repeat modes`() {
+        val tracks = listOf(item("track", "flac"), item("track", "flac").copy(ratingKey = "2"))
+        val queue = AudioQueue(tracks, 1)
+        assertEquals(null, queue.next(userInitiated = false))
+        assertEquals(0, queue.copy(repeat = RepeatMode.All).next(false)?.index)
+        assertEquals(1, queue.copy(repeat = RepeatMode.One).next(false)?.index)
+        assertEquals(0, queue.copy(repeat = RepeatMode.One).copy(index = 0).next(userInitiated = true)?.index?.minus(1))
+    }
+}

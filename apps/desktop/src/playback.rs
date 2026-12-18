@@ -7,9 +7,18 @@
 //!   and native hardware-accelerated `libmpv` playback.
 //! - [`MockVideoSurface`]: deterministic RGBA/BGRA cinema test-pattern generator for
 //!   headless agent PNG verification and CI.
-//! - [`MpvPlaybackBackend`]: typed `libmpv` FFI / render-context backend gated behind
-//!   the optional `mpv` Cargo feature so default builds succeed without `libmpv-dev`.
+//! - [`MpvIpcBackend`]: external mpv player controlled over private JSON IPC.
 
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+#[cfg(unix)]
+type Pipe = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Pipe = std::fs::File;
 use mpx_protocol::MediaKind;
 use mpx_tokens::DARK;
 use rune::NativeSurface;
@@ -19,20 +28,19 @@ use thiserror::Error;
 /// Typed errors returned by playback backends and video surfaces.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PlaybackError {
-    #[error("invalid video surface dimensions: {width}x{height} (must be non-zero even dimensions)")]
+    #[error(
+        "invalid video surface dimensions: {width}x{height} (must be non-zero even dimensions)"
+    )]
     InvalidDimensions { width: u32, height: u32 },
 
-    #[error("libmpv backend requested, but mpx-desktop was built without `--features mpv`")]
+    #[error("In-process rendering is unavailable. Use mpv JSON IPC for playback.")]
     MpvFeatureDisabled,
-
-    #[error("failed to create libmpv handle (`mpv_create` returned null)")]
-    MpvCreateFailed,
-
-    #[error("libmpv initialization failed with status code {code}")]
-    MpvInitFailed { code: i32 },
-
-    #[error("libmpv command failed (`{command}`): status code {code}")]
-    MpvCommandFailed { command: String, code: i32 },
+    #[error("Could not launch mpv. Install mpv on PATH and retry.")]
+    Launch,
+    #[error("mpv IPC failed. Restart playback and check the player installation.")]
+    Ipc,
+    #[error("mpv rejected {0}. Check that the media is playable.")]
+    Rejected(&'static str),
 
     #[error("failed to upload video frame to Rune NativeSurface: {reason}")]
     SurfacePushFailed { reason: String },
@@ -50,6 +58,8 @@ pub enum TransportState {
 /// `rune-media-surface` importer (`NativeSurface`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZeroCopyInteropHandle {
+    /// mpv renders to its own native window. No texture crosses IPC.
+    ExternalWindow,
     /// Linux: `VK_EXT_external_memory_dma_buf` + `DRM_FORMAT_MOD_*` plane descriptors
     /// imported via `rune::native_surface::linux`.
     LinuxVulkanDmaBuf {
@@ -59,7 +69,10 @@ pub enum ZeroCopyInteropHandle {
     },
     /// macOS: `CVPixelBufferRef` / `IOSurfaceID` imported zero-copy through
     /// `CVMetalTextureCache` via `rune::native_surface::macos`.
-    MacOsMetalIoSurface { io_surface_id: u32, pixel_format: u32 },
+    MacOsMetalIoSurface {
+        io_surface_id: u32,
+        pixel_format: u32,
+    },
     /// Windows: D3D11/DXGI NT shared texture handle imported into D3D12/wgpu via
     /// `rune::native_surface::windows`.
     WindowsD3d11SharedHandle { dxgi_format: u32, keyed_mutex: bool },
@@ -94,7 +107,7 @@ pub trait VideoSurface {
 }
 
 /// Control contract for desktop media playback engines (`MockVideoSurface`, `MpvPlaybackBackend`).
-pub trait PlaybackBackend: VideoSurface {
+pub trait PlaybackBackend {
     /// Loads a media item by rating/channel key and duration.
     fn load(
         &mut self,
@@ -220,11 +233,11 @@ impl MockVideoSurface {
             color: ColorInfo::default(),
             planes: [bytes, Vec::new()],
         };
-        self.surface
-            .push_bytes(frame, frame_id)
-            .map_err(|err| PlaybackError::SurfacePushFailed {
+        self.surface.push_bytes(frame, frame_id).map_err(|err| {
+            PlaybackError::SurfacePushFailed {
                 reason: format!("{err:?}"),
-            })?;
+            }
+        })?;
         self.presented_frames = frame_id;
         Ok(())
     }
@@ -285,7 +298,10 @@ impl PlaybackBackend for MockVideoSurface {
     fn tick(&mut self, delta_ms: u64) -> Result<(), PlaybackError> {
         if self.state == TransportState::Playing && delta_ms > 0 {
             let scaled = ((delta_ms as f64) * self.playback_rate).round().max(0.0) as u64;
-            self.position_ms = self.position_ms.saturating_add(scaled).min(self.duration_ms);
+            self.position_ms = self
+                .position_ms
+                .saturating_add(scaled)
+                .min(self.duration_ms);
             self.push_deterministic_frame()?;
         }
         Ok(())
@@ -341,70 +357,9 @@ impl Default for MpvRenderContextConfig {
     }
 }
 
-/// Typed `libmpv` FFI bindings, compiled only when `--features mpv` is enabled.
-#[cfg(feature = "mpv")]
-#[allow(unsafe_code, dead_code)]
-mod mpv_ffi {
-    use std::ffi::{c_char, c_int, c_void};
-
-    #[repr(C)]
-    pub struct MpvHandle {
-        _private: [u8; 0],
-    }
-
-    #[repr(C)]
-    pub struct MpvRenderContext {
-        _private: [u8; 0],
-    }
-
-    #[repr(C)]
-    pub struct MpvRenderParam {
-        pub param_type: c_int,
-        pub data: *mut c_void,
-    }
-
-    #[link(name = "mpv")]
-    unsafe extern "C" {
-        pub fn mpv_create() -> *mut MpvHandle;
-        pub fn mpv_initialize(ctx: *mut MpvHandle) -> c_int;
-        pub fn mpv_terminate_destroy(ctx: *mut MpvHandle);
-        pub fn mpv_set_option_string(
-            ctx: *mut MpvHandle,
-            name: *const c_char,
-            data: *const c_char,
-        ) -> c_int;
-        pub fn mpv_command_string(ctx: *mut MpvHandle, args: *const c_char) -> c_int;
-        pub fn mpv_render_context_create(
-            res: *mut *mut MpvRenderContext,
-            mpv: *mut MpvHandle,
-            params: *mut MpvRenderParam,
-        ) -> c_int;
-        pub fn mpv_render_context_render(
-            ctx: *mut MpvRenderContext,
-            params: *mut MpvRenderParam,
-        ) -> c_int;
-        pub fn mpv_render_context_free(ctx: *mut MpvRenderContext);
-    }
-}
-
-/// Zero-copy `libmpv` playback backend targeting Rune's `NativeSurface`.
-///
-/// Built behind `--features mpv` so standard workspace builds and CI runners
-/// without `libmpv-dev` compile cleanly while preserving the typed architecture
-/// for Vulkan DMA-BUF (Linux), Metal IOSurface (macOS), and D3D11 shared handles (Windows).
-pub struct MpvPlaybackBackend {
-    surface: NativeSurface,
-    config: MpvRenderContextConfig,
-    state: TransportState,
-    media_key: String,
-    media_kind: MediaKind,
-    position_ms: u64,
-    duration_ms: u64,
-    playback_rate: f64,
-    presented_frames: u64,
-    #[cfg(feature = "mpv")]
-    handle: *mut mpv_ffi::MpvHandle,
-}
+/// Layout descriptors for a future in-process texture importer. These do not
+/// represent live textures, and never require linking libmpv.
+pub struct MpvPlaybackBackend;
 
 impl MpvPlaybackBackend {
     /// Returns the planned zero-copy interop handle descriptor for the configured mode.
@@ -455,9 +410,6 @@ impl MpvPlaybackBackend {
         }
     }
 
-    /// Creates a new `libmpv` backend instance.
-    ///
-    /// Returns [`PlaybackError::MpvFeatureDisabled`] when built without `--features mpv`.
     pub fn new(config: MpvRenderContextConfig) -> Result<Self, PlaybackError> {
         if config.target_width == 0 || config.target_height == 0 {
             return Err(PlaybackError::InvalidDimensions {
@@ -465,50 +417,108 @@ impl MpvPlaybackBackend {
                 height: config.target_height,
             });
         }
+        Err(PlaybackError::MpvFeatureDisabled)
+    }
+}
 
-        #[cfg(not(feature = "mpv"))]
+// Own the process from the instant spawn succeeds, including failed IPC setup.
+struct PlayerProcess(Child);
+impl Drop for PlayerProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct MpvIpcBackend {
+    pipe: BufReader<Pipe>,
+    _process: PlayerProcess,
+    _dir: tempfile::TempDir,
+    info: PlaybackTelemetry,
+    serial: u64,
+    emulator: Option<String>,
+}
+
+impl MpvIpcBackend {
+    pub fn launch() -> Result<Self, PlaybackError> {
+        Self::spawn(Command::new("mpv"), None)
+    }
+    pub(crate) fn for_session(session: &crate::net::Session) -> Result<Self, PlaybackError> {
+        Self::spawn(Command::new("mpv"), session.emulator_origin())
+    }
+    fn spawn(mut command: Command, emulator: Option<&str>) -> Result<Self, PlaybackError> {
+        let dir = tempfile::tempdir().map_err(|_| PlaybackError::Ipc)?;
+        #[cfg(unix)]
         {
-            let _ = config;
-            Err(PlaybackError::MpvFeatureDisabled)
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| PlaybackError::Ipc)?;
         }
-
-        #[cfg(feature = "mpv")]
-        #[allow(unsafe_code)]
+        #[cfg(unix)]
+        let path = dir.path().join("mpv.sock");
+        #[cfg(windows)]
+        let path =
+            std::path::PathBuf::from(format!(r"\\.\pipe\multiplex-{}", uuid::Uuid::new_v4()));
+        let mut process = PlayerProcess(
+            command
+                .args([
+                    "--no-config",
+                    "--idle=yes",
+                    "--no-terminal",
+                    "--hwdec=auto-safe",
+                    "--image-display-duration=inf",
+                    "--no-ytdl",
+                    "--tls-verify=yes",
+                    "--network-timeout=8",
+                    "--no-load-scripts",
+                    "--no-resume-playback",
+                    "--title=Multiplex",
+                ])
+                .arg(format!("--input-ipc-server={}", path.display()))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| PlaybackError::Launch)?,
+        );
+        let start = Instant::now();
+        let pipe = loop {
+            #[cfg(unix)]
+            let connection = Pipe::connect(&path);
+            #[cfg(windows)]
+            let connection = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path);
+            if let Ok(stream) = connection {
+                break stream;
+            }
+            if start.elapsed() > Duration::from_secs(4)
+                || process
+                    .0
+                    .try_wait()
+                    .map_err(|_| PlaybackError::Ipc)?
+                    .is_some()
+            {
+                return Err(PlaybackError::Ipc);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        #[cfg(unix)]
         {
-            use std::ffi::CString;
-
-            // SAFETY: `mpv_create` takes no arguments and returns either null or a newly owned handle.
-            let handle = unsafe { mpv_ffi::mpv_create() };
-            if handle.is_null() {
-                return Err(PlaybackError::MpvCreateFailed);
-            }
-
-            let vo_key = CString::new("vo").map_err(|_| PlaybackError::MpvInitFailed { code: -1 })?;
-            let vo_val =
-                CString::new("libmpv").map_err(|_| PlaybackError::MpvInitFailed { code: -1 })?;
-            // SAFETY: `handle` is non-null and both C strings are valid NUL-terminated buffers.
-            let _ = unsafe { mpv_ffi::mpv_set_option_string(handle, vo_key.as_ptr(), vo_val.as_ptr()) };
-
-            let hwdec_key =
-                CString::new("hwdec").map_err(|_| PlaybackError::MpvInitFailed { code: -1 })?;
-            let hwdec_val = CString::new("auto-safe")
-                .map_err(|_| PlaybackError::MpvInitFailed { code: -1 })?;
-            // SAFETY: `handle` is non-null and both C strings are valid NUL-terminated buffers.
-            let _ = unsafe {
-                mpv_ffi::mpv_set_option_string(handle, hwdec_key.as_ptr(), hwdec_val.as_ptr())
-            };
-
-            // SAFETY: `handle` was returned by `mpv_create` and has not been initialized yet.
-            let status = unsafe { mpv_ffi::mpv_initialize(handle) };
-            if status < 0 {
-                // SAFETY: clean up owned handle on initialization error.
-                unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
-                return Err(PlaybackError::MpvInitFailed { code: status });
-            }
-
-            Ok(Self {
-                surface: NativeSurface::new(),
-                config,
+            pipe.set_read_timeout(Some(Duration::from_secs(10)))
+                .map_err(|_| PlaybackError::Ipc)?;
+            pipe.set_write_timeout(Some(Duration::from_secs(2)))
+                .map_err(|_| PlaybackError::Ipc)?;
+        }
+        Ok(Self {
+            pipe: BufReader::new(pipe),
+            _process: process,
+            _dir: dir,
+            serial: 0,
+            emulator: emulator.map(str::to_owned),
+            info: PlaybackTelemetry {
+                backend_name: "mpv",
                 state: TransportState::Idle,
                 media_key: String::new(),
                 media_kind: MediaKind::Movie,
@@ -516,130 +526,173 @@ impl MpvPlaybackBackend {
                 duration_ms: 0,
                 playback_rate: 1.0,
                 presented_frames: 0,
-                handle,
-            })
-        }
+                interop: ZeroCopyInteropHandle::ExternalWindow,
+            },
+        })
     }
 
-    #[cfg(feature = "mpv")]
-    #[allow(unsafe_code)]
-    fn run_command(&self, command: &str) -> Result<(), PlaybackError> {
-        use std::ffi::CString;
-
-        let cmd = CString::new(command).map_err(|_| PlaybackError::MpvCommandFailed {
-            command: command.to_owned(),
-            code: -1,
-        })?;
-        // SAFETY: `self.handle` is live for the lifetime of `self` and `cmd` is NUL-terminated.
-        let code = unsafe { mpv_ffi::mpv_command_string(self.handle, cmd.as_ptr()) };
-        if code < 0 {
-            return Err(PlaybackError::MpvCommandFailed {
-                command: command.to_owned(),
-                code,
-            });
+    fn receive(&mut self) -> Result<Value, PlaybackError> {
+        let mut line = String::new();
+        self.pipe
+            .read_line(&mut line)
+            .map_err(|_| PlaybackError::Ipc)?;
+        let value: Value = serde_json::from_str(&line).map_err(|_| PlaybackError::Ipc)?;
+        if value["event"] == "end-file" {
+            self.info.state = TransportState::Idle;
+            if value["reason"] == "error" {
+                return Err(PlaybackError::Rejected("loadfile"));
+            }
         }
+        Ok(value)
+    }
+    fn command(&mut self, operation: &'static str, command: Value) -> Result<Value, PlaybackError> {
+        self.serial += 1;
+        writeln!(
+            self.pipe.get_mut(),
+            "{}",
+            json!({"command":command,"request_id":self.serial})
+        )
+        .map_err(|_| PlaybackError::Ipc)?;
+        loop {
+            let reply = self.receive()?;
+            if reply["request_id"] == self.serial {
+                if reply["error"] != "success" {
+                    return Err(PlaybackError::Rejected(operation));
+                }
+                return Ok(reply["data"].clone());
+            }
+        }
+    }
+    pub fn audio_track(&mut self, id: u32) -> Result<(), PlaybackError> {
+        self.command("audio track", json!(["set_property", "aid", id]))?;
+        Ok(())
+    }
+    pub fn subtitle_track(&mut self, id: Option<u32>) -> Result<(), PlaybackError> {
+        self.command(
+            "subtitle track",
+            json!(["set_property", "sid", id.map_or(json!("no"), Value::from)]),
+        )?;
+        Ok(())
+    }
+    pub fn cycle_track(&mut self, audio: bool) -> Result<(), PlaybackError> {
+        self.command(
+            "track switch",
+            json!(["cycle", if audio { "aid" } else { "sid" }]),
+        )?;
         Ok(())
     }
 }
 
-#[cfg(feature = "mpv")]
-#[allow(unsafe_code)]
-impl Drop for MpvPlaybackBackend {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: `self.handle` is uniquely owned by `self` and freed once in `Drop`.
-            unsafe { mpv_ffi::mpv_terminate_destroy(self.handle) };
-            self.handle = std::ptr::null_mut();
+impl PlaybackBackend for MpvIpcBackend {
+    fn load(&mut self, key: &str, kind: MediaKind, duration_ms: u64) -> Result<(), PlaybackError> {
+        let url = url::Url::parse(key).map_err(|_| PlaybackError::Rejected("media URL"))?;
+        let allowed = match &self.emulator {
+            Some(origin) => url.origin().ascii_serialization() == *origin,
+            None => url.scheme() == "https",
+        };
+        if !allowed {
+            return Err(PlaybackError::Rejected("media URL"));
         }
-    }
-}
-
-impl VideoSurface for MpvPlaybackBackend {
-    fn native_surface(&self) -> &NativeSurface {
-        &self.surface
-    }
-
-    fn dimensions(&self) -> (u32, u32) {
-        (self.config.target_width, self.config.target_height)
-    }
-
-    fn interop_handle(&self) -> ZeroCopyInteropHandle {
-        Self::planned_interop(&self.config)
-    }
-}
-
-impl PlaybackBackend for MpvPlaybackBackend {
-    fn load(
-        &mut self,
-        media_key: &str,
-        media_kind: MediaKind,
-        duration_ms: u64,
-    ) -> Result<(), PlaybackError> {
-        self.media_key = media_key.to_owned();
-        self.media_kind = media_kind;
-        self.duration_ms = duration_ms;
-        self.position_ms = 0;
-        self.state = TransportState::Playing;
-        #[cfg(feature = "mpv")]
-        {
-            self.run_command(&format!("loadfile \"{media_key}\""))?;
+        self.command("loadfile", json!(["loadfile", key, "replace"]))?;
+        let start = Instant::now();
+        while self.receive()?["event"] != "file-loaded" {
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err(PlaybackError::Rejected("loadfile"));
+            }
         }
-        Ok(())
+        // Never store a signed URL or expose the account token in telemetry.
+        self.info.media_key = url.path().to_owned();
+        self.info.media_kind = kind;
+        self.info.duration_ms = duration_ms;
+        self.info.position_ms = 0;
+        self.set_rate(1.0)?;
+        self.play()
     }
-
     fn play(&mut self) -> Result<(), PlaybackError> {
-        self.state = TransportState::Playing;
-        #[cfg(feature = "mpv")]
-        {
-            self.run_command("set pause no")?;
-        }
+        self.command("play", json!(["set_property", "pause", false]))?;
+        self.info.state = TransportState::Playing;
         Ok(())
     }
-
     fn pause(&mut self) -> Result<(), PlaybackError> {
-        self.state = TransportState::Paused;
-        #[cfg(feature = "mpv")]
-        {
-            self.run_command("set pause yes")?;
-        }
+        self.command("pause", json!(["set_property", "pause", true]))?;
+        self.info.state = TransportState::Paused;
         Ok(())
     }
-
-    fn seek_ms(&mut self, position_ms: u64) -> Result<(), PlaybackError> {
-        self.position_ms = position_ms.min(self.duration_ms);
-        #[cfg(feature = "mpv")]
-        {
-            let secs = (self.position_ms as f64) / 1000.0;
-            self.run_command(&format!("seek {secs:.3} absolute"))?;
-        }
+    fn seek_ms(&mut self, ms: u64) -> Result<(), PlaybackError> {
+        self.command(
+            "seek",
+            json!(["seek", ms as f64 / 1000.0, "absolute+exact"]),
+        )?;
+        self.info.position_ms = ms;
         Ok(())
     }
-
     fn set_rate(&mut self, rate: f64) -> Result<(), PlaybackError> {
-        self.playback_rate = rate.clamp(0.5, 2.0);
-        #[cfg(feature = "mpv")]
-        {
-            self.run_command(&format!("set speed {:.4}", self.playback_rate))?;
-        }
+        let rate = rate.clamp(0.97, 1.03);
+        self.command("speed", json!(["set_property", "speed", rate]))?;
+        self.info.playback_rate = rate;
         Ok(())
     }
-
     fn tick(&mut self, _delta_ms: u64) -> Result<(), PlaybackError> {
-        // Native `libmpv` pushes new frames asynchronously via its render update callback.
+        if self.info.state != TransportState::Idle {
+            let reply = self.command("position", json!(["get_property", "time-pos"]));
+            if self.info.state == TransportState::Idle {
+                return Ok(());
+            }
+            let seconds = reply?.as_f64().ok_or(PlaybackError::Ipc)?;
+            self.info.position_ms = (seconds * 1000.0).round() as u64;
+            let paused = self.command("pause", json!(["get_property", "pause"]))?;
+            self.info.state = if paused == true {
+                TransportState::Paused
+            } else {
+                TransportState::Playing
+            };
+        }
         Ok(())
     }
-
     fn telemetry(&self) -> PlaybackTelemetry {
-        PlaybackTelemetry {
-            backend_name: "libmpv-zero-copy",
-            state: self.state,
-            media_key: self.media_key.clone(),
-            media_kind: self.media_kind,
-            position_ms: self.position_ms,
-            duration_ms: self.duration_ms,
-            playback_rate: self.playback_rate,
-            presented_frames: self.presented_frames,
-            interop: self.interop_handle(),
+        self.info.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires mpv on PATH and MPX_TEST_MPV_EMULATOR"]
+    fn mpv_ipc_playback() -> Result<(), Box<dyn std::error::Error>> {
+        let origin = std::env::var("MPX_TEST_MPV_EMULATOR")?;
+        let client = crate::net::Client::new(Some(&origin))?;
+        let pin = client.pin()?;
+        client.approve_local(&pin)?;
+        let session = client.poll(&pin)?.ok_or("missing emulator session")?;
+        let catalog = session.catalog()?;
+        let mut command = Command::new("mpv");
+        command.args(["--vo=null", "--ao=null"]);
+        let mut player = MpvIpcBackend::spawn(command, session.emulator_origin())?;
+        assert!(
+            player
+                .load("http://example.invalid/stream", MediaKind::Movie, 1000)
+                .is_err()
+        );
+        for index in [3, 0] {
+            let item = &catalog.shelves[index].items[0];
+            let url = session.playback_url(&catalog, item)?;
+            player.load(
+                url.as_str(),
+                item.media_kind(),
+                crate::state::media_item_duration_ms(item),
+            )?;
+            assert!(!player.telemetry().media_key.contains("Token"));
+            player.pause()?;
+            player.seek_ms(1_000)?;
+            player.set_rate(1.2)?;
+            player.tick(0)?;
+            assert_eq!(player.telemetry().playback_rate, 1.03);
+            assert_eq!(player.telemetry().state, TransportState::Paused);
+            player.subtitle_track(None)?;
+            player.audio_track(1)?;
+            player.play()?;
         }
+        Ok(())
     }
 }

@@ -12,7 +12,9 @@ use crate::state::DesktopState;
 /// Typed errors returned by headless capture and PNG verification helpers.
 #[derive(Debug, Error)]
 pub enum HeadlessError {
-    #[error("no headless GPU adapter available (Vulkan / Metal / DX12 / software adapter required)")]
+    #[error(
+        "no headless GPU adapter available (Vulkan / Metal / DX12 / software adapter required)"
+    )]
     NoGpuAdapter,
 
     #[error("failed to write PNG output to {path}: {source}")]

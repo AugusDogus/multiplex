@@ -1,0 +1,5 @@
+# Cross-compile environment for Nintendo Switch (devkitA64 + libnx + deko3d)
+FROM docker.io/devkitpro/devkita64:latest
+
+WORKDIR /workspace
+CMD ["make", "-C", "apps/consoles/switch"]

@@ -211,7 +211,11 @@ static uint8_t normalize_stroke(uint8_t requested,
   if (requested == 0u) {
     return 0u;
   }
-  return requested < layout->min_stroke_px ? layout->min_stroke_px : requested;
+  uint8_t s = requested < layout->min_stroke_px ? layout->min_stroke_px : requested;
+  if (layout->even_scanlines && ((s & 1u) != 0u)) {
+    s = (uint8_t)(s + 1u);
+  }
+  return s;
 }
 
 static MpxStatus push_cmd(MpxDrawList *list, const MpxDrawCmd *cmd) {
@@ -484,9 +488,11 @@ MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
     return st;
   }
 
-  int16_t art_h = (int16_t)((bounds.h * 3) / 4);
-  MpxRect art_rect = {(int16_t)(bounds.x + 2), (int16_t)(bounds.y + 2),
-                      (int16_t)(bounds.w - 4), (int16_t)(art_h - 4)};
+  int16_t inset = (int16_t)normalize_stroke(stroke, &list->layout);
+  int16_t art_h = (int16_t)(((bounds.h * 3) / 4) & ~1);
+  MpxRect art_rect = {(int16_t)(bounds.x + inset), (int16_t)(bounds.y + inset),
+                      (int16_t)(bounds.w - inset * 2),
+                      (int16_t)(art_h - inset * 2)};
   st = mpx_draw_texture_quad(list, art_rect, tile->texture_id,
                              MPX_COLOR_TEXT_PRIMARY_RGBA8,
                              (uint8_t)(layer + 1u));
@@ -654,7 +660,9 @@ MpxStatus mpx_ui_emit_hero(MpxDrawList *list, const MpxHeroSpec *hero,
   }
 
   if (hero->cta_label != NULL) {
-    st = mpx_draw_glyph_run(list, cta_rect, hero->cta_label, p.text_primary,
+    MpxColor cta_text =
+        hero->cta_focused ? MPX_COLOR_ON_ACCENT_RGBA8 : p.text_primary;
+    st = mpx_draw_glyph_run(list, cta_rect, hero->cta_label, cta_text,
                             list->layout.font_body_px, MPX_ALIGN_CENTER,
                             (uint8_t)(layer + 3u));
   }
@@ -709,7 +717,8 @@ MpxStatus mpx_ui_emit_sheet(MpxDrawList *list, const MpxSheetSpec *sheet,
       return st;
     }
     if (sheet->options != NULL && sheet->options[i] != NULL) {
-      st = mpx_draw_glyph_run(list, row_rect, sheet->options[i], p.text_primary,
+      MpxColor row_text = selected ? MPX_COLOR_ON_ACCENT_RGBA8 : p.text_primary;
+      st = mpx_draw_glyph_run(list, row_rect, sheet->options[i], row_text,
                               list->layout.font_body_px, MPX_ALIGN_LEFT,
                               (uint8_t)(layer + 2u));
       if (st != MPX_OK) {

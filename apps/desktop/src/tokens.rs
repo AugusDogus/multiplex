@@ -3,7 +3,9 @@
 //! All colors, typography sizes, radii, focus lift metrics, and motion timings
 //! originate from `mpx_tokens` (compiled from `spec/tokens/multiplex.tokens.json`).
 
-use mpx_tokens::{Palette, Rgba8, Tier, TierCapabilities, TypeRole, focus, motion, primitive, typography};
+use mpx_tokens::{
+    Palette, Rgba8, Tier, TierCapabilities, TypeRole, focus, motion, primitive, typography,
+};
 use rune::{Color, Spring, TextStyle};
 
 /// Converts a compiled DTCG [`Rgba8`] token into a Rune sRGB [`Color`].

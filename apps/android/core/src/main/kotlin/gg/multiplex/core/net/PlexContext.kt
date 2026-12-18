@@ -1,0 +1,50 @@
+package gg.multiplex.core.net
+
+/**
+ * Where a client talks to. Live and Emulator share every code path; only base URLs and the
+ * plain-HTTP policy differ. Plain HTTP to a media server is only allowed against the emulator.
+ */
+sealed interface Endpoints {
+    val plexTv: String
+    val together: String
+    val syncplay: String
+
+    data object Live : Endpoints {
+        override val plexTv = "https://plex.tv"
+        override val together = "https://together.plex.tv"
+        override val syncplay = "wss://syncplay.plex.tv/ws"
+        const val LINK_URL = "https://plex.tv/link"
+    }
+
+    /** One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together and SyncPlay. */
+    data class Emulator(val origin: String) : Endpoints {
+        private val base = origin.trimEnd('/')
+        override val plexTv = base
+        override val together = base
+        override val syncplay = base.replaceFirst(Regex("^http"), "ws") + "/ws"
+    }
+
+    val allowsPlainHttpServers: Boolean get() = this is Emulator
+}
+
+/** Stable client identity sent as `X-Plex-*` headers on every request. */
+data class ClientIdentity(
+    val clientIdentifier: String,
+    val product: String = "Multiplex",
+    val version: String = "2.0.0",
+    val platform: String = "Android",
+    val device: String = "Android",
+) {
+    val headers: Map<String, String>
+        get() = mapOf(
+            "X-Plex-Client-Identifier" to clientIdentifier,
+            "X-Plex-Product" to product,
+            "X-Plex-Version" to version,
+            "X-Plex-Platform" to platform,
+            "X-Plex-Device" to device,
+            "X-Plex-Device-Name" to "$product $device",
+        )
+}
+
+/** Everything a client call needs: who we are and where we talk to. */
+data class PlexContext(val endpoints: Endpoints, val identity: ClientIdentity)

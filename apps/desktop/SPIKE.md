@@ -1,48 +1,43 @@
-# Multiplex v2 Desktop Spike (Rune + Multiplex Tokens + `libmpv` Zero-Copy Plan)
+# Multiplex desktop
 
-## Status
+Run `cargo run -p mpx-desktop` and enter the displayed PIN at `https://plex.tv/link`. Each launch creates a fresh session. Credentials remain in memory. The app uses the first server whose identity matches Plex discovery over HTTPS.
 
-- **Framework pin**: `anomalyco/rune` at rev `4d2daae0d6980bb6e8554fdf6c902ae875ad85f6` (compiled cleanly as a workspace member with default features, zero `[patch.crates-io]` overrides, and zero system `-dev` header blockers).
-- **Single-source-of-truth tokens**: `apps/desktop` consumes `crates/mpx-tokens`, which includes `packages/tokens/generated/multiplex_tokens.rs` directly via `include!`. Every palette color, focus Lift outline/glow/scale, tile/sheet radius, scrubber height, and spring timing derives from `mpx-tokens`.
-- **State machine integration**: `DesktopState` drives Multiplex `Hero`, `Shelf`/`Tile` (Movies, TV, Live TV, Music, Photos), Watch Together `Room` (seats, host badges, bounded chat, ephemeral reactions), and `Transport` player overlay from `mpx-protocol` and `mpx-core-rs` (`SyncplayMachine`, `LobbyMachine`, `SocialLog`).
-- **Binary and tests**:
-  - `cargo build -p mpx-desktop` builds `target/debug/mpx-desktop` cleanly.
-  - `cargo test -p mpx-desktop` passes all 3 headless verification tests (offscreen GPU PNG capture, semantic element/accessibility tree dump, scripted keyboard/D-pad focus navigation, and playback backend contract tests).
-  - `cargo clippy --workspace --all-targets -- -D warnings` passes with zero warnings (`unsafe_code = "deny"` in default builds).
+For a local session, start `bun run emulate` and run the following command in another terminal.
 
-## Measured Headless Render Timing
+```sh
+cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32401
+```
 
-Measured on Linux (`x86_64`, debug profile, real headless Vulkan GPU path via `rune-gpu`, zero display server required):
+The emulator approves its own PIN. Only an explicit loopback emulator origin allows HTTP and plain WebSockets. Discovery probes `/identity` without credentials before sending the server token.
 
-| Path                                                                                              | Viewport / Scale                     | Output Size                                    | Timing Breakdown                                                                                                                           | Tree / Audit                                                                 |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| In-process `cargo test -p mpx-desktop` (`render_headless_png`)                                    | `1280x720` @ `1.0x`                  | `94,737` bytes PNG (`128+` sampled RGB colors) | Frame + 4 settle ticks: `317.03 ms`; GPU render + readback: `8.21 ms`; Total incl. GPU init + PNG encode: `874.98 ms`                      | Keyed elements + `accessibility_json()` verified; suite finishes in `1.10 s` |
-| Standalone CLI (`target/debug/mpx-desktop --snap out.png --tree tree.json --scene room --settle`) | `1280x720` @ `2.0x` (`2560x1440` px) | `230,133` bytes PNG; `133,139` bytes tree JSON | GPU init: `542.1 ms`; First frame CPU: `305.68 ms` (`737` instances, `143` layout nodes, `675` glyphs); CLI wall-clock total: `2,560.1 ms` | `warnings: []`, scenes `home`, `room`, `player` via `--list-scenes`          |
+## Controls
 
-## Zero-Copy `libmpv` Texture Handoff Plan
+- Click a tab or use 1 through 5. Up and Down change libraries. Left and Right browse items.
+- Enter opens details. Enter again starts playback. Escape backs out.
+- Space pauses or resumes. Left and Right in details seek by 15 seconds. A and S cycle audio and subtitles.
+- R toggles Watch Together. N creates a room for the selection. Use I to create one with a Plex user ID invited. J accepts a room ID. Press Enter to join. Live Plex requires an invited seat. L leaves.
+- C starts a chat message. Enter sends it and Escape cancels. F sends applause. Click a seat to send a heart.
 
-`apps/desktop/src/playback.rs` defines the `VideoSurface` and `PlaybackBackend` traits with two concrete implementations:
+A worker handles Plex REST, SyncPlay 1.6.4 and mpv JSON IPC. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, track lobby presence and bound social history. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
 
-1. **`MockVideoSurface`** (default, zero native deps): generates deterministic BGRA cinema frames using compiled `mpx-tokens` colors and pushes them into `rune::NativeSurface` via `NativeSurface::push_bytes(ByteFrame { format: Format::Bgra, ... }, frame_id)`. Used in headless PNG verification and CI.
-2. **`MpvPlaybackBackend`** (gated behind `--features mpv`): isolates C-ABI `libmpv` bindings in `mpv_ffi` so machines and CI without `libmpv-dev` compile cleanly while returning `PlaybackError::MpvFeatureDisabled` if constructed without the feature.
+## Video output
 
-### Platform Compositing Pipelines (Zero CPU Readback)
+Install `mpv` on PATH for interactive playback. mpv renders in its own window with automatic hardware decoding. A private Unix socket or Windows named pipe carries JSON commands and replies. Signed playback URLs travel over IPC and stay out of process arguments and UI telemetry. The player accepts direct parts and HLS playlists. Live TV playback needs a stream part from the server. The app does not allocate a physical DVR tuner.
 
-All three desktop targets avoid copying decoded video frames through CPU memory by binding `libmpv` hardware-decoded GPU surfaces directly into Rune's `rune-media-surface` external texture importer (`El::native_surface`):
+`MpvPlaybackBackend::planned_interop` documents the future in-process libmpv texture layouts. Linux uses NV12 DMA-BUF planes, macOS uses VideoToolbox IOSurface and Windows uses D3D11 shared textures. IPC does not export textures into Rune. The compatibility feature `mpv` requires no native linking.
 
-- **Linux (Vulkan DMA-BUF)**:
-  - Configure `libmpv` with `vo=libmpv`, `hwdec=vaapi` / `vulkan` (or `auto-safe`), and a Vulkan render context (`MPV_RENDER_API_TYPE_VULKAN` or VA-API DRM prime export).
-  - Export each decoded NV12 / P010 frame as a multi-plane DMA-BUF fd (`DRM_FORMAT_NV12` / `DRM_FORMAT_P010` + `DRM_FORMAT_MOD_*` modifier) alongside an explicit `vk_sync_fd` producer fence.
-  - Import directly into Rune via `rune::native_surface::linux` (`VK_EXT_external_memory_dma_buf` + `dmabuf_barrier`), allowing Rune's `NativeSurface` shader to sample Y/UV planes and apply BT.709 / BT.2020 PQ/HLG tone mapping in the same render pass as Multiplex UI overlays (`Transport`, `Room` chat, reactions).
-- **macOS (Metal `IOSurface`)**:
-  - Configure `libmpv` with `hwdec=videotoolbox` so decoded frames reside in `IOSurface`-backed `CVPixelBufferRef`s (`kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange` / 10-bit `x420`).
-  - Hand the retained `CVPixelBuffer` / `IOSurfaceID` directly to `rune::native_surface::macos` (`CVMetalTextureCache` zero-copy Metal texture views), matching Rune's own `examples/video-tiles` producer boundary.
-  - Wake the Rune UI thread from `mpv_render_context_set_update_callback` using `rune::Waker` so video frames present at content cadence without rebuilding the `El` tree.
-- **Windows (D3D11 / DXGI Shared Handle)**:
-  - Configure `libmpv` with `hwdec=d3d11va` (`DXGI_FORMAT_NV12` / `DXGI_FORMAT_P010`) and open an NT shared texture handle (`IDXGIResource1::CreateSharedHandle`) synchronized with a keyed mutex or shared D3D11/D3D12 fence.
-  - Import the shared handle via `rune::native_surface::windows` directly into Rune's D3D12/wgpu device so `NativeSurface` composites decoded video directly beneath Multiplex transport and Watch Together overlays with zero staging copies.
+## Verification
 
-### SyncPlay Integration
+```sh
+cargo test -p mpx-desktop
+cargo run -p mpx-desktop -- --snap multiplex.png --tree tree.json --scene room --settle
+```
 
-- `SyncplayMachine` in `mpx-core-rs` emits `SyncplayAction::SoftNudge { playback_rate, .. }` and `SyncplayAction::HardSeek { target_position_ms, paused }`.
-- `MpvPlaybackBackend::set_rate` maps soft-nudge rates (`0.97..=1.03`) to `libmpv` `speed` (with `audio-pitch-correction=yes`), and `seek_ms` maps hard seeks to `seek <secs> absolute`, keeping audio/video sync deterministic across desktop, mobile, web, and console tiers.
+Snapshots use deterministic mock frames. The available scenes are `home`, `room` and `player`. Add `--emulator http://127.0.0.1:32401` to hydrate the catalog before capture. The default integration test serves HTTP and WebSocket fixtures on an ephemeral loopback port, signs in two accounts, synchronizes them and verifies a Rune GPU PNG and accessibility tree.
+
+Run these additional checks against a running local emulator. The second command requires mpv and uses null audio and video outputs.
+
+```sh
+MPX_TEST_EMULATOR=http://127.0.0.1:32401 cargo test -p mpx-desktop --test live_emulator -- --include-ignored
+MPX_TEST_MPV_EMULATOR=http://127.0.0.1:32401 cargo test -p mpx-desktop --lib mpv_ipc_playback -- --ignored
+```

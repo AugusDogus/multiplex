@@ -1,0 +1,10 @@
+# Cross-compile environment for PlayStation 5 (ps5-payload-dev/sdk)
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential clang lld llvm git ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+WORKDIR /workspace
+CMD ["make", "-C", "apps/consoles/ps5"]

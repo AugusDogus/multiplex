@@ -1,0 +1,435 @@
+//! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state and
+//! social expiry use milliseconds. Only explicit user actions raise a claim.
+use mpx_core_rs::{LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
+use mpx_protocol::{ChatMessage, DriftConfig, LobbyStartPolicy, Participant, ReactionEvent};
+use mpx_tokens::primitive;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::ErrorKind,
+    net::TcpStream,
+    time::{Duration, Instant},
+};
+use tungstenite::{
+    Message, WebSocket, client::IntoClientRequest, client_tls_with_config,
+    protocol::WebSocketConfig, stream::MaybeTlsStream,
+};
+use url::Url;
+use uuid::Uuid;
+
+use crate::{
+    net::{Error, Result, Room, Session, User, now_ms},
+    state::WatchTogetherState,
+};
+
+#[derive(Deserialize)]
+enum Frame {
+    Hello {
+        version: Option<String>,
+    },
+    State {
+        #[serde(rename = "commandId")]
+        command: Option<u64>,
+        playstate: Playstate,
+        #[serde(rename = "ignoringOnTheFly")]
+        counters: Option<Counters>,
+        ping: Option<Value>,
+    },
+    Set {
+        user: Option<HashMap<String, Presence>>,
+        ready: Option<Ready>,
+    },
+    List(HashMap<String, HashMap<String, Ready>>),
+    Chat {
+        #[serde(flatten)]
+        social: Social,
+        body: String,
+        author: Option<String>,
+    },
+    Reaction {
+        #[serde(flatten)]
+        social: Social,
+        emoji: String,
+    },
+    Ping(Value),
+    Pong(Value),
+    Error(serde::de::IgnoredAny),
+}
+#[derive(Deserialize)]
+struct Counters {
+    server: Option<u64>,
+}
+#[derive(Deserialize)]
+struct Playstate {
+    paused: bool,
+    position: f64,
+    #[serde(rename = "setBy")]
+    author: Option<String>,
+}
+#[derive(Deserialize)]
+struct Presence {
+    event: Option<PresenceEvent>,
+}
+#[derive(Deserialize)]
+struct PresenceEvent {
+    left: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ready {
+    username: Option<String>,
+    is_ready: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Social {
+    id: String,
+    user_id: Option<u64>,
+    username: Option<String>,
+    sent_at_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    #[serde(rename = "userID")]
+    id: String,
+    #[serde(rename = "deviceIdentifier")]
+    device: String,
+}
+fn identity(name: &str) -> Option<(u64, String)> {
+    let decoded: Identity = serde_json::from_str(name.trim_end_matches('_')).ok()?;
+    Some((decoded.id.parse().ok()?, decoded.device))
+}
+
+pub struct Syncplay {
+    ws: WebSocket<MaybeTlsStream<TcpStream>>,
+    pub state: WatchTogetherState,
+    user: User,
+    last_ping: Instant,
+    pub last_pong: Option<u64>,
+}
+
+impl WatchTogetherState {
+    pub fn empty(device: &str, users: &[User]) -> Self {
+        let host = users.first().map_or(0, |u| u.id);
+        let now = now_ms();
+        Self {
+            room_id: String::new(),
+            room_title: "Watch Together".into(),
+            participants: users
+                .iter()
+                .map(|u| participant(u.id, u.name(), u.id == host))
+                .collect(),
+            syncplay: SyncplayMachine::new(device, 0, true, 0, now, DriftConfig::default()),
+            lobby: LobbyMachine::new(
+                LobbyStartPolicy::AllInvitedPresent,
+                host,
+                users.iter().map(|u| u.id),
+            ),
+            social: SocialLog::new(
+                primitive::CHAT_MAX_MESSAGES as usize,
+                primitive::REACTION_MAX_CONCURRENT as usize,
+            ),
+            last_drift_ms: 0,
+            clock_ms: now,
+            next_msg_seq: 0,
+        }
+    }
+    fn presence(&mut self, name: &str, present: bool, ready: Option<bool>) {
+        let (id, device) = if let Some(pair) = identity(name) {
+            pair
+        } else if let Some(p) = self
+            .participants
+            .iter()
+            .find(|p| p.display_name == name || p.device_id == name)
+        {
+            (p.plex_user_id, name.to_owned())
+        } else {
+            // Non-Plex peers may use plain usernames. Keep them distinct from Plex IDs.
+            (u64::MAX - self.participants.len() as u64, name.to_owned())
+        };
+        let index = self
+            .participants
+            .iter()
+            .position(|p| p.plex_user_id == id)
+            .unwrap_or_else(|| {
+                self.participants.push(participant(
+                    id,
+                    if identity(name).is_some() {
+                        "Viewer"
+                    } else {
+                        name
+                    },
+                    false,
+                ));
+                self.participants.len() - 1
+            });
+        let seat = &mut self.participants[index];
+        seat.device_id = device;
+        seat.is_present = present;
+        seat.is_ready = present && ready.unwrap_or(seat.is_ready);
+        self.lobby.set_presence(id, present, self.clock_ms);
+    }
+}
+fn participant(id: u64, name: &str, is_host: bool) -> Participant {
+    Participant {
+        plex_user_id: id,
+        display_name: name.into(),
+        device_id: String::new(),
+        is_host,
+        is_present: false,
+        is_ready: false,
+        capabilities: Default::default(),
+        reported_position_ms: 0,
+        paused: true,
+    }
+}
+
+impl Syncplay {
+    pub fn connect(session: &Session, room: Room) -> Result<Self> {
+        let (address, token) = session.socket(&room)?;
+        let url = Url::parse(&address).map_err(|_| Error::Socket)?;
+        let mut request = address.into_client_request().map_err(|_| Error::Socket)?;
+        if let Some(token) = token {
+            request
+                .headers_mut()
+                .insert("X-Plex-Token", token.parse().map_err(|_| Error::Socket)?);
+        }
+        let timeout = Duration::from_secs(5);
+        let socket = url
+            .socket_addrs(|| None)
+            .map_err(|_| Error::Socket)?
+            .into_iter()
+            .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
+            .ok_or(Error::Socket)?;
+        socket
+            .set_read_timeout(Some(timeout))
+            .map_err(|_| Error::Socket)?;
+        socket
+            .set_write_timeout(Some(timeout))
+            .map_err(|_| Error::Socket)?;
+        let tcp = socket.try_clone().map_err(|_| Error::Socket)?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(65536))
+            .max_frame_size(Some(65536));
+        let (ws, _) = client_tls_with_config(request, socket, Some(config), None)
+            .map_err(|_| Error::Socket)?;
+        tcp.set_read_timeout(Some(Duration::from_millis(30)))
+            .map_err(|_| Error::Socket)?;
+        let device = session.device().to_owned();
+        let mut state = WatchTogetherState::empty(&device, &room.users);
+        state.room_id = room.id;
+        state.room_title = room.title;
+        let username=json!({"userID":session.user.id.to_string(),"deviceIdentifier":device,"deviceName":"Multiplex Desktop"}).to_string();
+        let mut this = Self {
+            ws,
+            state,
+            user: session.user.clone(),
+            last_ping: Instant::now(),
+            last_pong: None,
+        };
+        this.send(json!({"Hello":{"version":"1.6.4","room":{"name":this.state.room_id},"username":username}}))?;
+        Ok(this)
+    }
+
+    fn send(&mut self, frame: Value) -> Result<()> {
+        self.ws
+            .send(Message::text(frame.to_string()))
+            .map_err(|_| Error::Socket)
+    }
+    pub fn ready(&mut self, value: bool) -> Result<()> {
+        self.send(json!({"Set":{"ready":{"isReady":value}}}))
+    }
+    pub fn chat(&mut self, body: &str) -> Result<()> {
+        if body.trim().is_empty() {
+            return Err(Error::Frame);
+        }
+        self.send(json!({"Chat":{"id":Uuid::new_v4().to_string(),"body":body,"author":self.user.name(),"userId":self.user.id,"sentAtMs":now_ms()}}))
+    }
+    pub fn react(&mut self, emoji: &str) -> Result<()> {
+        self.send(json!({"Reaction":{"id":Uuid::new_v4().to_string(),"emoji":emoji,"userId":self.user.id,"sentAtMs":now_ms()}}))
+    }
+    pub fn control(&mut self, position_ms: u64, paused: Option<bool>) -> Result<SyncplayOutcome> {
+        let now_ms = now_ms();
+        let outcome = self.state.syncplay.apply(match paused {
+            None => SyncplayEvent::LocalSeek {
+                position_ms,
+                now_ms,
+            },
+            Some(true) => SyncplayEvent::LocalPause {
+                position_ms,
+                now_ms,
+            },
+            Some(false) => SyncplayEvent::LocalPlay {
+                position_ms,
+                now_ms,
+            },
+        });
+        self.send(json!({"State":{"commandId":outcome.command_id,
+            "playstate":{"paused":outcome.paused,"position":position_ms as f64/1000.0,"doSeek":paused.is_none(),"setBy":null},
+            "ignoringOnTheFly":{"client":outcome.command_id,"server":0},"ping":{"clientLatencyCalculation":now_ms as f64/1000.0}}}))?;
+        Ok(outcome)
+    }
+
+    /// Process at most one frame, with a short read deadline for interleaving user commands.
+    pub fn poll(&mut self) -> Result<Option<SyncplayOutcome>> {
+        self.state.clock_ms = now_ms();
+        self.state
+            .social
+            .prune_expired_reactions(self.state.clock_ms);
+        if self.last_ping.elapsed() >= Duration::from_secs(10) {
+            self.send(json!({"Ping":self.state.clock_ms}))?;
+            self.last_ping = Instant::now();
+        }
+        let msg = match self.ws.read() {
+            Ok(Message::Text(text)) => text,
+            Ok(Message::Close(_)) => return Err(Error::Socket),
+            Ok(Message::Ping(_)) => {
+                self.ws.flush().map_err(|_| Error::Socket)?;
+                return Ok(None);
+            }
+            Ok(_) => return Ok(None),
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+            {
+                return Ok(None);
+            }
+            Err(_) => return Err(Error::Socket),
+        };
+        let now = self.state.clock_ms;
+        match serde_json::from_str(&msg).map_err(|_| Error::Frame)? {
+            Frame::Hello { version } => {
+                if version.is_some_and(|v| v != "1.6.4") {
+                    return Err(Error::Frame);
+                }
+                self.send(json!({"List":{}}))?;
+                self.ready(true)?;
+                self.send(json!({"Ping":now}))?;
+            }
+            Frame::Ping(value) => self.send(json!({"Pong":value}))?,
+            Frame::Pong(value) => self.last_pong = value.as_u64(),
+            Frame::Error(_) => return Err(Error::Frame),
+            Frame::List(mut list) => {
+                if let Some(users) = list.remove(&self.state.room_id) {
+                    for (name, seat) in users {
+                        self.state
+                            .presence(&name, true, Some(seat.is_ready.unwrap_or(false)));
+                    }
+                }
+            }
+            Frame::Set { user, ready } => {
+                if let Some(users) = user {
+                    for (name, seat) in users {
+                        self.state.presence(
+                            &name,
+                            !seat.event.and_then(|ev| ev.left).unwrap_or(false),
+                            None,
+                        );
+                    }
+                }
+                if let Some(Ready {
+                    username: Some(name),
+                    is_ready,
+                }) = ready
+                {
+                    self.state
+                        .presence(&name, true, Some(is_ready.unwrap_or(false)));
+                }
+            }
+            Frame::Chat {
+                social,
+                body,
+                author,
+            } => {
+                let (user_id, name) = self.author(&social);
+                self.state.social.push_chat(ChatMessage {
+                    id: social.id,
+                    user_id,
+                    author: author.unwrap_or(name),
+                    body,
+                    sent_at_ms: social.sent_at_ms.unwrap_or(now),
+                });
+            }
+            Frame::Reaction { social, emoji } => {
+                let (user_id, _) = self.author(&social);
+                self.state.social.push_reaction(ReactionEvent {
+                    id: social.id,
+                    user_id,
+                    emoji,
+                    sent_at_ms: social.sent_at_ms.unwrap_or(now),
+                    expires_at_ms: Some(now.saturating_add(primitive::REACTION_DURATION_MS.into())),
+                });
+            }
+            Frame::State {
+                command,
+                playstate,
+                counters,
+                ping,
+            } => {
+                if !playstate.position.is_finite()
+                    || playstate.position < 0.0
+                    || playstate.position > u32::MAX as f64
+                {
+                    return Err(Error::Frame);
+                }
+                let position_ms = (playstate.position * 1000.0).round() as u64;
+                let sender = playstate
+                    .author
+                    .as_deref()
+                    .and_then(identity)
+                    .map(|(_, d)| d)
+                    .or(playstate.author)
+                    .unwrap_or_else(|| "server".into());
+                let prev = self.state.syncplay.snapshot();
+                // Legacy servers use counters without command IDs. Acknowledge
+                // server ticks with client=0, never relay them as local seeks.
+                if command.is_none()
+                    || counters.as_ref().and_then(|c| c.server).unwrap_or_default() > 0
+                {
+                    let mut ping = ping.unwrap_or_else(|| json!({}));
+                    if !ping.is_object() {
+                        return Err(Error::Frame);
+                    }
+                    ping["clientLatencyCalculation"] = json!(now as f64 / 1000.0);
+                    self.send(json!({"State":{"playstate":{"position":playstate.position,"paused":playstate.paused,"doSeek":false},
+                        "ignoringOnTheFly":{"client":0,"server":counters.and_then(|c|c.server).unwrap_or_default()},"ping":ping}}))?;
+                }
+                let command_id = command.unwrap_or_else(|| prev.command_id.saturating_add(1));
+                let projected = self.state.syncplay.projected_position_ms(now);
+                let outcome = self.state.syncplay.apply(SyncplayEvent::RemoteState {
+                    now_ms: now,
+                    command_id,
+                    from_device_id: sender,
+                    paused: playstate.paused,
+                    position_ms,
+                });
+                if outcome.accepted {
+                    self.state.last_drift_ms =
+                        (position_ms as i64).saturating_sub(projected as i64);
+                    return Ok(Some(outcome));
+                }
+            }
+        }
+        Ok(None)
+    }
+    fn author(&self, social: &Social) -> (u64, String) {
+        let name = social.username.as_deref().unwrap_or("Viewer");
+        let id = social
+            .user_id
+            .or_else(|| identity(name).map(|p| p.0))
+            .unwrap_or_default();
+        let author = self
+            .state
+            .participants
+            .iter()
+            .find(|p| p.plex_user_id == id)
+            .map_or(name, |p| &p.display_name);
+        (id, author.into())
+    }
+}
+impl Drop for Syncplay {
+    fn drop(&mut self) {
+        let _ = self.ws.close(None);
+    }
+}

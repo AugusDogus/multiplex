@@ -1,0 +1,65 @@
+package gg.multiplex.android.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import gg.multiplex.android.SignInStep
+import gg.multiplex.android.ui.theme.Multiplex
+
+@Composable
+private fun Centered(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(Multiplex.spacing.gutter),
+        verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) { content() }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LoadingScreen(message: String) = Centered {
+    ContainedLoadingIndicator()
+    Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
+}
+
+/** Client-direct PIN sign-in: the user types the short code at plex.tv/link on any device. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun SignInScreen(step: SignInStep, onStart: () -> Unit) = Centered {
+    val palette = Multiplex.palette
+    Text("Multiplex", style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
+    when (step) {
+        SignInStep.Idle -> {
+            Text("Sign in with your Plex account. Nothing is stored on a Multiplex server.", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, textAlign = TextAlign.Center)
+            Button(onClick = onStart) { Text("Get a sign-in code") }
+        }
+        SignInStep.Requesting -> ContainedLoadingIndicator()
+        is SignInStep.Code -> {
+            Text("Go to ${step.linkUrl.removePrefix("https://")} and enter", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary)
+            Text(step.code, style = MaterialTheme.typography.displayLarge, color = palette.accent)
+            Text("Waiting for Plex to confirm…", style = MaterialTheme.typography.bodyMedium, color = palette.textTertiary)
+        }
+    }
+}
+
+@Composable
+fun ErrorScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) = Centered {
+    Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
+    Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
+        Button(onClick = onRetry) { Text("Retry") }
+        OutlinedButton(onClick = onSignOut) { Text("Sign out") }
+    }
+}

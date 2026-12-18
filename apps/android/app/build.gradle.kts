@@ -1,0 +1,103 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+/**
+ * Compiles `packages/tokens/generated/MultiplexTokens.kt` straight into the app. Only that one
+ * generated file is copied into the build directory, so tokens are never hand-edited here.
+ */
+abstract class SyncMultiplexTokens : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val tokens: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun sync() {
+        val target = outputDir.get().dir("gg/multiplex/tokens").asFile
+        target.deleteRecursively()
+        target.mkdirs()
+        tokens.get().asFile.copyTo(target.resolve("MultiplexTokens.kt"), overwrite = true)
+    }
+}
+
+val syncMultiplexTokens = tasks.register<SyncMultiplexTokens>("syncMultiplexTokens") {
+    tokens.set(rootProject.layout.projectDirectory.file("../../packages/tokens/generated/MultiplexTokens.kt"))
+}
+
+android {
+    namespace = "gg.multiplex.android"
+    // Current AndroidX, Compose 1.13, Coil 3.7 and Haze 2.3 AARs require compileSdk 37.1.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
+
+    defaultConfig {
+        applicationId = "gg.multiplex.android"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = "2.0.0"
+        // Empty means live plex.tv. Set to e.g. "http://10.0.2.2:7357" to target `bun run emulate` from the Android Emulator.
+        buildConfigField("String", "MULTIPLEX_EMULATOR_ORIGIN", "\"${providers.gradleProperty("multiplex.emulatorOrigin").getOrElse("")}\"")
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.kotlin?.addGeneratedSourceDirectory(syncMultiplexTokens, SyncMultiplexTokens::outputDir)
+    }
+}
+
+// Strong Skipping Mode is always on with the Kotlin 2.4 Compose compiler; the opt-in flag is a
+// deprecation error there, so it is intentionally not declared.
+composeCompiler {
+    includeSourceInformation.set(true)
+}
+
+dependencies {
+    implementation(project(":core"))
+
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.material.icons.extended)
+    implementation(libs.compose.ui.tooling.preview)
+    debugImplementation(libs.compose.ui.tooling)
+    implementation(libs.activity.compose)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.kotlinx.coroutines.android)
+
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.session)
+    implementation(libs.media3.ui.compose)
+
+    implementation(libs.haze)
+    implementation(libs.haze.blur)
+    implementation(libs.haze.blur.materials)
+
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+
+    testImplementation(libs.junit)
+}

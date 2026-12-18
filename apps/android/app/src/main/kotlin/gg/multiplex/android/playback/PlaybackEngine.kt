@@ -1,0 +1,71 @@
+package gg.multiplex.android.playback
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.syncplay.SyncplayAction
+import gg.multiplex.core.syncplay.SyncplayStep
+import kotlinx.coroutines.flow.StateFlow
+
+/** What is loaded, for the transport, mini-player and media notification. */
+data class NowPlaying(
+    val ratingKey: String,
+    val title: String,
+    val subtitle: String?,
+    val artworkUrl: String?,
+    val track: MediaTrack,
+    val live: Boolean,
+)
+
+data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying)
+
+sealed interface PlaybackStatus {
+    data object Idle : PlaybackStatus
+    data class Active(
+        val nowPlaying: NowPlaying,
+        val positionMs: Long,
+        val durationMs: Long?,
+        val paused: Boolean,
+        val buffering: Boolean,
+        val rate: Float,
+        val hasNext: Boolean,
+    ) : PlaybackStatus
+    data class Failed(val message: String) : PlaybackStatus
+}
+
+enum class PlaybackBackend { ExoPlayer, Mpv }
+
+/** One playback backend. ExoPlayer is the default; libmpv is an opt-in alternative. */
+interface PlaybackEngine {
+    val backend: PlaybackBackend
+    val status: StateFlow<PlaybackStatus>
+
+    fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean)
+    fun play()
+    fun pause()
+    fun seekTo(positionMs: Long)
+    fun setRate(rate: Double)
+    fun skipNext()
+    fun skipPrevious()
+    fun stop()
+
+    /** Video output. ExoPlayer renders into a `SurfaceView` for HDR and secure-path playback. */
+    @Composable
+    fun VideoSurface(modifier: Modifier)
+
+    /** Executes an accepted SyncPlay arbitration step against this player. */
+    fun apply(step: SyncplayStep) {
+        if (!step.accepted) return
+        when (val action = step.action) {
+            is SyncplayAction.HardSeek -> {
+                seekTo(action.targetPositionMs)
+                if (action.paused) pause() else play()
+                setRate(1.0)
+            }
+            is SyncplayAction.SoftNudge -> setRate(action.playbackRate)
+            SyncplayAction.None -> setRate(step.machine.playbackRate)
+            is SyncplayAction.Broadcast -> Unit
+        }
+    }
+}

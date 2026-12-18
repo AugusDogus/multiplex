@@ -17,19 +17,23 @@ Client-direct Plex and Watch Together platform built from first principles for a
 
 Run from the workspace root:
 
-| Task                                 | Command                 |
-| ------------------------------------ | ----------------------- |
-| Install JS deps                      | `bun install`           |
-| Lint + format + typecheck            | `bun run check`         |
-| Dead code check                      | `bun run knip`          |
-| Build Multiplex design tokens        | `bun run tokens:build`  |
-| TypeScript + Tear tests              | `bun run test`          |
-| Rust workspace tests                 | `bun run test:rust`     |
-| C11 core tests (ASan/UBSan)          | `bun run test:c`        |
-| Full offline suite                   | `bun run test:all`      |
-| Start local Plex + SyncPlay emulator | `bun run emulate`       |
-| Run capability CLI                   | `bun run cli -- --help` |
-| Web dev server (portless HTTPS)      | `bun run dev:web`       |
+| Task                                 | Command                                                                               |
+| ------------------------------------ | ------------------------------------------------------------------------------------- |
+| Install JS deps                      | `bun install`                                                                         |
+| Lint + format + typecheck            | `bun run check`                                                                       |
+| Dead code check                      | `bun run knip`                                                                        |
+| Build Multiplex design tokens        | `bun run tokens:build`                                                                |
+| TypeScript + Tear tests              | `bun run test`                                                                        |
+| Rust workspace tests                 | `bun run test:rust`                                                                   |
+| C11 core tests (ASan/UBSan)          | `bun run test:c`                                                                      |
+| Full offline suite                   | `bun run test:all`                                                                    |
+| Start local Plex + SyncPlay emulator | `bun run emulate`                                                                     |
+| Run capability CLI                   | `bun run cli -- --help`                                                               |
+| Web dev server (portless HTTPS)      | `bun run dev:web`                                                                     |
+| Rune desktop app (local emulator)    | `cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32499`                       |
+| Console 480i/1080p visual oracle     | `make -C apps/consoles/host-sim run`                                                  |
+| Android JVM tests + debug APK        | `(cd apps/android && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug)` |
+| Apple core tests (Linux Swift 6)     | `podman run --rm -v "$PWD":/w -w /w/apps/apple swift:6.2 swift test`                  |
 
 ## Code & Guardrails
 

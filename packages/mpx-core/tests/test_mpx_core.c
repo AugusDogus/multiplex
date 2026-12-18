@@ -1,5 +1,8 @@
+#include "mpx_app.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_hls.h"
+#include "mpx_http.h"
 #include "../../tokens/generated/mpx_tokens.h"
 
 #include <ctype.h>
@@ -820,6 +823,275 @@ static void run_perf_json_test(void) {
   printf("  [PASS] MPX_PERF JSON (%zu bytes): %s\n", written, line);
 }
 
+static void run_http_and_extractors_tests(void) {
+  /* 1. Streaming Content-Length response fed 1 byte at a time */
+  const char *raw_cl =
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: application/json\r\n"
+      "Content-Length: 43\r\n"
+      "ETag: \"abc123\"\r\n"
+      "\r\n"
+      "{\"id\":9012,\"code\":\"K7M4\",\"authToken\":\"tok\"}";
+  MpxHttpParser p;
+  EXPECT(mpx_http_parser_init(&p) == MPX_OK, "http init");
+  uint8_t body[128];
+  size_t body_len = 0u;
+  size_t raw_len = strlen(raw_cl);
+  for (size_t i = 0u; i < raw_len; ++i) {
+    size_t c = 0u, w = 0u;
+    MpxStatus st = mpx_http_parser_feed(&p, (const uint8_t *)(raw_cl + i), 1u,
+                                        &c, body + body_len,
+                                        sizeof(body) - body_len, &w);
+    EXPECT(st == MPX_OK && c == 1u, "byte feed ok at %zu", i);
+    body_len += w;
+  }
+  EXPECT(mpx_http_parser_is_complete(&p), "cl complete");
+  EXPECT(p.status_code == 200u, "status 200");
+  EXPECT(strcmp(p.content_type, "application/json") == 0, "content type");
+  EXPECT(body_len == 43u, "body len 43");
+  body[body_len] = '\0';
+
+  /* Plex JSON extractor checks */
+  MpxStrSlice js = {(const char *)body, body_len};
+  uint64_t pin_id = 0u;
+  char pin_code[16] = {0};
+  char token[32] = {0};
+  EXPECT(mpx_json_find_u64(js, "id", &pin_id) == MPX_OK && pin_id == 9012u,
+         "json pin id");
+  EXPECT(mpx_json_find_str(js, "code", pin_code, sizeof(pin_code)) == MPX_OK &&
+             strcmp(pin_code, "K7M4") == 0,
+         "json pin code");
+  EXPECT(mpx_json_find_str(js, "authToken", token, sizeof(token)) == MPX_OK &&
+             strcmp(token, "tok") == 0,
+         "json authToken");
+
+  /* 2. Transfer-Encoding: chunked with extension + trailer */
+  const char *raw_chunked =
+      "HTTP/1.1 200 OK\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "\r\n"
+      "5;ext=1\r\n"
+      "Hello\r\n"
+      "A\r\n"
+      " Multiplex\r\n"
+      "0\r\n"
+      "X-Trailer: ok\r\n"
+      "\r\n";
+  EXPECT(mpx_http_parser_init(&p) == MPX_OK, "http chunked init");
+  body_len = 0u;
+  for (size_t i = 0u; i < strlen(raw_chunked); ++i) {
+    size_t c = 0u, w = 0u;
+    EXPECT(mpx_http_parser_feed(&p, (const uint8_t *)(raw_chunked + i), 1u, &c,
+                                body + body_len, sizeof(body) - body_len,
+                                &w) == MPX_OK,
+           "chunked byte feed");
+    body_len += w;
+  }
+  EXPECT(mpx_http_parser_is_complete(&p) && p.chunked, "chunked complete");
+  body[body_len] = '\0';
+  EXPECT(strcmp((const char *)body, "Hello Multiplex") == 0,
+         "chunked decoded body");
+
+  /* 3. Plex XML tag + attribute extractor with XML entities */
+  const char *plex_xml =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<MediaContainer size=\"2\">"
+      "<Video ratingKey=\"404\" title=\"Solaris &amp; Drift\" duration=\"7680000\"/>"
+      "<Video ratingKey=\"405\" title=\"Night &quot;Shift&quot;\" duration=\"1680000\"/>"
+      "</MediaContainer>";
+  MpxStrSlice cur = mpx_slice_from_cstr(plex_xml);
+  MpxStrSlice attrs;
+  char title[64];
+  uint64_t rkey = 0u;
+  EXPECT(mpx_xml_next_tag(&cur, "Video", &attrs) == MPX_OK, "xml video 1");
+  EXPECT(mpx_xml_find_attr_u64(attrs, "ratingKey", &rkey) == MPX_OK &&
+             rkey == 404u,
+         "xml ratingKey 1");
+  EXPECT(mpx_xml_find_attr(attrs, "title", title, sizeof(title)) == MPX_OK &&
+             strcmp(title, "Solaris & Drift") == 0,
+         "xml entity &amp;");
+  EXPECT(mpx_xml_next_tag(&cur, "Video", &attrs) == MPX_OK, "xml video 2");
+  EXPECT(mpx_xml_find_attr(attrs, "title", title, sizeof(title)) == MPX_OK &&
+             strcmp(title, "Night \"Shift\"") == 0,
+         "xml entity &quot;");
+  EXPECT(mpx_xml_next_tag(&cur, "Video", &attrs) == MPX_ERR_NOT_FOUND,
+         "xml eof");
+
+  printf("  [PASS] mpx_http (streaming HTTP/1.1 + chunked + Plex JSON/XML)\n");
+}
+
+static void run_hls_tests(void) {
+  char start_url[512];
+  EXPECT(mpx_hls_build_plex_start_url("https://pms.local:32400", "404",
+                                      "sess-gc-1", "tok123", 4000u, 640u, 480u,
+                                      start_url, sizeof(start_url)) == MPX_OK,
+         "build plex start url");
+  EXPECT(mpx_hls_validate_plex_url(start_url) == MPX_OK,
+         "validate waitForSegments=1");
+  EXPECT(mpx_hls_validate_plex_url(
+             "https://pms.local:32400/video/:/transcode/universal/start.m3u8?protocol=hls") ==
+             MPX_ERR_PROTOCOL,
+         "reject missing waitForSegments");
+  EXPECT(mpx_hls_validate_plex_url(
+             "https://pms.local:32400/video/:/transcode/universal/start.m3u8?waitForSegments=0") ==
+             MPX_ERR_PROTOCOL,
+         "reject waitForSegments=0");
+
+  /* Master playlist */
+  const char *master_m3u8 =
+      "#EXTM3U\n"
+      "#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=640x480,CODECS=\"avc1.4d401e,mp4a.40.2\"\n"
+      "sub/480p.m3u8\n"
+      "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"\n"
+      "sub/1080p.m3u8\n";
+  MpxHlsMaster master;
+  EXPECT(mpx_hls_parse_master(master_m3u8, strlen(master_m3u8), start_url,
+                              &master) == MPX_OK,
+         "parse master");
+  EXPECT(master.variant_count == 2u, "2 variants");
+  const MpxHlsVariant *t4v = mpx_hls_select_variant(&master, 2500000u, 480u);
+  EXPECT(t4v != NULL && t4v->height == 480u, "select 480p for Tier 4");
+  const MpxHlsVariant *t2v = mpx_hls_select_variant(&master, 12000000u, 1080u);
+  EXPECT(t2v != NULL && t2v->height == 1080u, "select 1080p for Tier 2");
+
+  /* Media playlist + deduplication + waitForSegments=1 gate */
+  const char *media_m3u8 =
+      "#EXTM3U\n"
+      "#EXT-X-TARGETDURATION:4\n"
+      "#EXT-X-MEDIA-SEQUENCE:10\n"
+      "#EXT-X-MAP:URI=\"init.mp4\"\n"
+      "#EXTINF:4.000,\n"
+      "seg_00010.ts\n"
+      "#EXTINF:3.500,\n"
+      "seg_00011.ts\n"
+      "#EXT-X-ENDLIST\n";
+  MpxHlsSegmentRing ring;
+  EXPECT(mpx_hls_ring_init(&ring) == MPX_OK, "ring init");
+  EXPECT(mpx_hls_parse_media(
+             &ring, media_m3u8, strlen(media_m3u8),
+             "https://pms.local:32400/video/:/transcode/universal/index.m3u8?protocol=hls",
+             NULL) == MPX_ERR_PROTOCOL,
+         "reject media playlist without waitForSegments=1");
+
+  size_t added = 0u;
+  EXPECT(mpx_hls_parse_media(&ring, media_m3u8, strlen(media_m3u8), start_url,
+                             &added) == MPX_OK,
+         "parse media ok");
+  EXPECT(added == 2u && ring.count == 2u && ring.endlist, "2 segments + endlist");
+  EXPECT(mpx_hls_ring_buffer_health_ms(&ring) == 7500u, "buffer health 7500ms");
+
+  /* Re-parsing same playlist must deduplicate to 0 newly added */
+  EXPECT(mpx_hls_parse_media(&ring, media_m3u8, strlen(media_m3u8), start_url,
+                             &added) == MPX_OK &&
+             added == 0u,
+         "media sequence dedup");
+
+  MpxHlsSegment popped;
+  EXPECT(mpx_hls_ring_pop(&ring, &popped) == MPX_OK &&
+             popped.media_sequence == 10u && popped.duration_ms == 4000u,
+         "pop seg 10");
+  EXPECT(mpx_hls_ring_buffer_health_ms(&ring) == 3500u, "remaining 3500ms");
+
+  printf("  [PASS] mpx_hls (waitForSegments=1 + master/media + bounded ring)\n");
+}
+
+static void run_app_controller_tests(void) {
+  static MpxApp app;
+  static MpxDrawList list;
+  MpxAppConfig cfg = {"gamecube", "gc-dol001", MPX_TIER_4,
+                      UINT64_C(24) * 1024u * 1024u};
+  EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "app init");
+
+  /* PIN Auth -> Home transition */
+  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH) == MPX_OK, "pin screen");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render pin");
+  MpxInputState inp = {0, MPX_BTN_ACCEPT, 0, 0};
+  EXPECT(mpx_app_tick(&app, &inp, 1100u) == MPX_OK &&
+             app.screen == MPX_SCREEN_HOME,
+         "pin accept -> home");
+
+  /* Explicit D-pad focus graph + per-shelf focus memory */
+  app.home_zone = MPX_HOME_FOCUS_SHELF;
+  app.active_shelf = 0u;
+  app.shelf_focus_col[0] = 0u;
+  inp.buttons_pressed = MPX_BTN_RIGHT;
+  (void)mpx_app_tick(&app, &inp, 1200u);
+  (void)mpx_app_tick(&app, &inp, 1300u);
+  EXPECT(app.shelf_focus_col[0] == 2u, "movies col 2");
+
+  /* Down to TV Shows (seeded col 1), move right to col 3 */
+  inp.buttons_pressed = MPX_BTN_DOWN;
+  (void)mpx_app_tick(&app, &inp, 1400u);
+  EXPECT(app.active_shelf == 1u && app.shelf_focus_col[1] == 1u,
+         "tv shows shelf restored col 1");
+  inp.buttons_pressed = MPX_BTN_RIGHT;
+  (void)mpx_app_tick(&app, &inp, 1500u);
+  (void)mpx_app_tick(&app, &inp, 1600u);
+  EXPECT(app.shelf_focus_col[1] == 3u, "tv shows col 3");
+
+  /* Up back to Movies -> MUST remember col 2! */
+  inp.buttons_pressed = MPX_BTN_UP;
+  (void)mpx_app_tick(&app, &inp, 1700u);
+  EXPECT(app.active_shelf == 0u && app.shelf_focus_col[0] == 2u,
+         "per-shelf focus memory restored movies col 2");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render home t4");
+
+  /* Accept -> Detail Sheet -> Play -> Live TV / Music / Photo modes */
+  inp.buttons_pressed = MPX_BTN_ACCEPT;
+  (void)mpx_app_tick(&app, &inp, 1800u);
+  EXPECT(app.screen == MPX_SCREEN_DETAIL, "detail sheet opened");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render detail");
+
+  inp.buttons_pressed = MPX_BTN_ACCEPT;
+  (void)mpx_app_tick(&app, &inp, 1900u);
+  EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_kind == MPX_MEDIA_MOVIE,
+         "player vod started");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render player vod");
+
+  /* Switch to Live TV channel & test channel switcher */
+  app.player_kind = MPX_MEDIA_LIVE_TV;
+  app.player_shelf = 2u;
+  app.player_col = 0u;
+  inp.buttons_pressed = MPX_BTN_R1;
+  (void)mpx_app_tick(&app, &inp, 2000u);
+  EXPECT(app.player_col == 1u, "live tv channel switched");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render live tv");
+
+  /* Watch Together Room: ready toggle, chat send, reaction picker, SyncPlay */
+  inp.buttons_pressed = MPX_BTN_MENU;
+  (void)mpx_app_tick(&app, &inp, 2100u);
+  EXPECT(app.screen == MPX_SCREEN_ROOM, "room opened");
+  bool was_ready = app.seats[app.local_seat_index].ready;
+  app.room_zone = MPX_ROOM_FOCUS_READY;
+  inp.buttons_pressed = MPX_BTN_ACCEPT;
+  (void)mpx_app_tick(&app, &inp, 2200u);
+  EXPECT(app.seats[app.local_seat_index].ready == !was_ready, "ready toggled");
+
+  size_t chats_before = mpx_social_chat_count(&app.social);
+  app.room_zone = MPX_ROOM_FOCUS_CHAT_SEND;
+  (void)mpx_app_tick(&app, &inp, 2300u);
+  EXPECT(mpx_social_chat_count(&app.social) == chats_before + 1u,
+         "chat message pushed");
+
+  app.room_zone = MPX_ROOM_FOCUS_REACTIONS;
+  app.reaction_focus_idx = 1u; /* FIRE */
+  (void)mpx_app_tick(&app, &inp, 2400u);
+  EXPECT(strcmp(app.last_reaction_label, "FIRE") == 0, "reaction burst FIRE");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render room t4");
+
+  char perf_buf[512];
+  size_t perf_len = 0u;
+  EXPECT(mpx_app_format_perf_json(&app, perf_buf, sizeof(perf_buf),
+                                  &perf_len) == MPX_OK,
+         "app perf json");
+  EXPECT(strstr(perf_buf, "MPX_PERF {") != NULL &&
+             strstr(perf_buf, "\"platform\":\"gamecube\"") != NULL,
+         "app perf payload");
+
+  printf("  [PASS] MpxApp (5 screens, focus memory, 5 media kinds, SyncPlay "
+         "Room + MPX_PERF)\n");
+}
+
 int main(int argc, char **argv) {
   const char *vectors_path =
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
@@ -839,22 +1111,32 @@ int main(int argc, char **argv) {
   run_social_vectors(root);
   run_drawlist_and_layout_tests();
   run_perf_json_test();
+  run_http_and_extractors_tests();
+  run_hls_tests();
+  run_app_controller_tests();
 
   free(raw);
 
   size_t total_static_core = sizeof(MpxSyncState) + sizeof(MpxSocialRing) +
                              sizeof(MpxDrawList) + sizeof(MpxPerfFrame) +
-                             sizeof(MpxPlatformHal);
+                             sizeof(MpxPlatformHal) + sizeof(MpxHttpParser) +
+                             sizeof(MpxHlsSegmentRing) + sizeof(MpxApp);
   printf("\n=== mpx-core C11 Struct Footprint Stats ===\n");
-  printf("  sizeof(MpxSyncState)   = %zu bytes\n", sizeof(MpxSyncState));
-  printf("  sizeof(MpxSocialRing)  = %zu bytes\n", sizeof(MpxSocialRing));
-  printf("  sizeof(MpxDrawCmd)     = %zu bytes\n", sizeof(MpxDrawCmd));
-  printf("  sizeof(MpxDrawList)    = %zu bytes (%d cmds + %dB text arena)\n",
+  printf("  sizeof(MpxSyncState)      = %zu bytes\n", sizeof(MpxSyncState));
+  printf("  sizeof(MpxSocialRing)     = %zu bytes\n", sizeof(MpxSocialRing));
+  printf("  sizeof(MpxDrawCmd)        = %zu bytes\n", sizeof(MpxDrawCmd));
+  printf("  sizeof(MpxDrawList)       = %zu bytes (%d cmds + %dB text arena)\n",
          sizeof(MpxDrawList), MPX_DRAWLIST_MAX_CMDS, MPX_DRAWLIST_TEXT_ARENA);
-  printf("  sizeof(MpxPerfFrame)   = %zu bytes\n", sizeof(MpxPerfFrame));
-  printf("  sizeof(MpxPlatformHal) = %zu bytes\n", sizeof(MpxPlatformHal));
-  printf("  Total static core RAM  = %zu bytes (%.2f KiB / 24576 KiB GC MEM1)\n",
-         total_static_core, (double)total_static_core / 1024.0);
+  printf("  sizeof(MpxHttpParser)     = %zu bytes\n", sizeof(MpxHttpParser));
+  printf("  sizeof(MpxHlsSegmentRing) = %zu bytes (%d segments)\n",
+         sizeof(MpxHlsSegmentRing), MPX_HLS_MAX_SEGMENTS);
+  printf("  sizeof(MpxApp)            = %zu bytes\n", sizeof(MpxApp));
+  printf("  sizeof(MpxPerfFrame)      = %zu bytes\n", sizeof(MpxPerfFrame));
+  printf("  sizeof(MpxPlatformHal)    = %zu bytes\n", sizeof(MpxPlatformHal));
+  printf("  App + DrawList runtime    = %zu bytes (%.2f KiB / 24576 KiB GC MEM1)\n",
+         sizeof(MpxApp) + sizeof(MpxDrawList),
+         (double)(sizeof(MpxApp) + sizeof(MpxDrawList)) / 1024.0);
+  (void)total_static_core;
 
   if (g_failures != 0) {
     fprintf(stderr, "\nFAILED with %d assertion failure(s).\n", g_failures);

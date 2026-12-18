@@ -1,0 +1,126 @@
+#ifndef MPX_HTTP_H
+#define MPX_HTTP_H
+
+#include "mpx_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * Zero-Malloc Streaming HTTP/1.1 Response Parser & Plex JSON/XML Extractors
+ * ============================================================================ */
+
+enum {
+  MPX_HTTP_LINE_MAX = 512,
+  MPX_HTTP_CONTENT_TYPE_MAX = 64,
+  MPX_HTTP_LOCATION_MAX = 256,
+  MPX_HTTP_ETAG_MAX = 64,
+  MPX_JSON_MAX_DEPTH = 16
+};
+
+typedef enum MpxHttpState {
+  MPX_HTTP_STATE_STATUS_LINE = 0,
+  MPX_HTTP_STATE_HEADERS = 1,
+  MPX_HTTP_STATE_BODY_IDENTITY = 2,
+  MPX_HTTP_STATE_BODY_CHUNK_SIZE = 3,
+  MPX_HTTP_STATE_BODY_CHUNK_DATA = 4,
+  MPX_HTTP_STATE_BODY_CHUNK_CRLF = 5,
+  MPX_HTTP_STATE_BODY_TRAILERS = 6,
+  MPX_HTTP_STATE_BODY_EOF = 7,
+  MPX_HTTP_STATE_COMPLETE = 8,
+  MPX_HTTP_STATE_ERROR = 9
+} MpxHttpState;
+
+typedef struct MpxHttpParser {
+  MpxHttpState state;
+  uint8_t http_major;
+  uint8_t http_minor;
+  uint16_t status_code;
+  bool headers_complete;
+  bool has_content_length;
+  bool chunked;
+  bool connection_close;
+  uint64_t content_length;
+  uint64_t body_bytes_received;
+  uint64_t chunk_remaining;
+  uint8_t crlf_stage;
+  char content_type[MPX_HTTP_CONTENT_TYPE_MAX];
+  char location[MPX_HTTP_LOCATION_MAX];
+  char etag[MPX_HTTP_ETAG_MAX];
+  char line_buf[MPX_HTTP_LINE_MAX];
+  size_t line_len;
+} MpxHttpParser;
+
+MpxStatus mpx_http_parser_init(MpxHttpParser *parser);
+
+/*
+ * Feeds raw socket bytes into the HTTP/1.1 streaming parser.
+ * Decoded body bytes (including de-chunked Transfer-Encoding: chunked) are
+ * written into body_out[0..body_cap). If body_out fills before in_data is
+ * exhausted, *out_consumed reports exact input bytes consumed so the caller
+ * can drain body_out and call feed() again with the remaining input slice.
+ */
+MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
+                               size_t in_len, size_t *out_consumed,
+                               uint8_t *body_out, size_t body_cap,
+                               size_t *out_body_written);
+
+/* Signals remote TCP FIN/EOF for close-delimited responses. */
+MpxStatus mpx_http_parser_finish_eof(MpxHttpParser *parser);
+
+bool mpx_http_parser_is_complete(const MpxHttpParser *parser);
+
+/* ============================================================================
+ * Non-Owning Slice & Bounded Plex JSON Extractor (Zero Malloc)
+ * ============================================================================ */
+
+typedef struct MpxStrSlice {
+  const char *ptr;
+  size_t len;
+} MpxStrSlice;
+
+MpxStrSlice mpx_slice_from_cstr(const char *s);
+
+MpxStatus mpx_json_find_value(MpxStrSlice obj, const char *key,
+                              MpxStrSlice *out_val);
+
+MpxStatus mpx_json_find_str(MpxStrSlice obj, const char *key, char *out,
+                            size_t out_cap);
+
+MpxStatus mpx_json_find_i64(MpxStrSlice obj, const char *key, int64_t *out);
+
+MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out);
+
+MpxStatus mpx_json_find_bool(MpxStrSlice obj, const char *key, bool *out);
+
+MpxStatus mpx_json_array_next(MpxStrSlice *arr_cursor, bool *is_first,
+                              MpxStrSlice *out_item);
+
+/* ============================================================================
+ * Bounded Plex XML Tag & Attribute Extractor (Zero Malloc)
+ * ============================================================================ */
+
+/*
+ * Advances *cursor to the next opening or self-closing <tag_name ...> tag.
+ * If tag_name is NULL, matches the next element tag of any name.
+ * Writes the attribute body slice into *out_attrs.
+ */
+MpxStatus mpx_xml_next_tag(MpxStrSlice *cursor, const char *tag_name,
+                           MpxStrSlice *out_attrs);
+
+/*
+ * Finds an attribute value inside a tag's attribute slice, unescaping standard
+ * XML entities (&amp;, &lt;, &gt;, &quot;, &apos;) into out[0..out_cap).
+ */
+MpxStatus mpx_xml_find_attr(MpxStrSlice attrs, const char *attr_name, char *out,
+                            size_t out_cap);
+
+MpxStatus mpx_xml_find_attr_u64(MpxStrSlice attrs, const char *attr_name,
+                                uint64_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MPX_HTTP_H */

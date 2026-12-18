@@ -1,0 +1,215 @@
+#if os(iOS) || os(tvOS)
+import Foundation
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import MultiplexMedia
+import Observation
+
+/// Watch Together: `together.plex.tv` room plus a SyncPlay 1.6.4 session. Arbitrated
+/// playback outcomes drive the local engine; transport actions go through the arbiter.
+@MainActor
+@Observable
+public final class RoomModel {
+    public private(set) var room: Room?
+    public private(set) var rooms: [Room] = []
+    public private(set) var seats: [MultiplexRoom.Seat] = []
+    public private(set) var messages: [MultiplexRoom.Message] = []
+    public private(set) var bursts: [MultiplexRoom.Burst] = []
+    public private(set) var sync: MultiplexSyncState = .solo
+    public private(set) var error: PlexError?
+    public private(set) var isConnecting = false
+
+    @ObservationIgnored var session: PlexSession?
+    @ObservationIgnored var server: VerifiedServer?
+    @ObservationIgnored weak var player: PlayerModel?
+    @ObservationIgnored private let context: PlexContext
+    @ObservationIgnored private var syncPlay: SyncPlaySession?
+    @ObservationIgnored private var events: Task<Void, Never>?
+
+    init(context: PlexContext) {
+        self.context = context
+    }
+
+    func clearError() { error = nil }
+
+    public var isActive: Bool { room != nil && syncPlay != nil }
+
+    public func refreshRooms() async {
+        guard let session else { return }
+        do throws(PlexError) {
+            rooms = try await Together.list(context, session: session)
+        } catch {
+            self.error = error
+        }
+    }
+
+    /// Creates a room for `item` on the verified server, joins SyncPlay and starts playback.
+    public func start(watching item: MediaItem) async {
+        guard let session, let server else { return }
+        await run { () async throws(PlexError) -> Room in
+            try await Together.create(
+                context, session: session, title: item.title,
+                source: SourceURI(machineIdentifier: server.machineIdentifier, key: item.key)
+            )
+        }
+    }
+
+    public func join(_ id: String) async {
+        guard let session else { return }
+        await run { () async throws(PlexError) -> Room in try await Together.join(context, session: session, id: id) }
+    }
+
+    private func run(_ obtain: () async throws(PlexError) -> Room) async {
+        guard let session else { return }
+        isConnecting = true
+        defer { isConnecting = false }
+        do throws(PlexError) {
+            let room = try await obtain()
+            let syncPlay = SyncPlaySession(options: .init(
+                url: context.endpoints.syncPlay,
+                token: session.token,
+                room: room.id,
+                username: session.user.username,
+                maxMessages: MultiplexTokens.Primitive.chatMaxMessages,
+                maxReactions: MultiplexTokens.Primitive.reactionMaxConcurrent
+            ))
+            listen(to: syncPlay)
+            try await syncPlay.connect()
+            self.room = room
+            self.syncPlay = syncPlay
+            error = nil
+            if let key = room.source?.key, let player, player.current?.key != key,
+               let item = await itemForRoom(key: key) {
+                player.play(item)
+            }
+        } catch {
+            self.error = error
+            leave()
+        }
+    }
+
+    private func itemForRoom(key: String) async -> MediaItem? {
+        guard let server else { return nil }
+        do throws(PlexError) {
+            return try await LibraryClient.item(context, server, key: key)
+        } catch {
+            self.error = error
+            return nil
+        }
+    }
+
+    public func leave() {
+        events?.cancel()
+        events = nil
+        let leaving = (syncPlay, room, session)
+        syncPlay = nil
+        room = nil
+        seats = []
+        messages = []
+        bursts = []
+        sync = .solo
+        Task {
+            await leaving.0?.close()
+            if let room = leaving.1, let session = leaving.2 {
+                do throws(PlexError) {
+                    try await Together.leave(context, session: session, id: room.id)
+                } catch {
+                    self.error = error
+                }
+            }
+        }
+    }
+
+    // MARK: Transport through the arbiter
+
+    func requestPause(_ paused: Bool, at positionMs: UInt64) {
+        perform { try await $0.setPaused(paused, at: positionMs) }
+    }
+
+    func requestSeek(to positionMs: UInt64) {
+        perform { try await $0.seek(to: positionMs) }
+    }
+
+    public func sendChat(_ body: String) {
+        perform { try await $0.sendChat(body) }
+    }
+
+    public func react(_ reaction: String) {
+        perform { try await $0.react(reaction) }
+    }
+
+    public func setReady(_ ready: Bool) {
+        perform { try await $0.setReady(ready) }
+    }
+
+    private func perform(_ action: @escaping @Sendable (SyncPlaySession) async throws(PlexError) -> Void) {
+        guard let syncPlay else { return }
+        Task {
+            do throws(PlexError) {
+                try await action(syncPlay)
+            } catch {
+                self.error = error
+            }
+        }
+    }
+
+    // MARK: Inbound
+
+    private func listen(to syncPlay: SyncPlaySession) {
+        events?.cancel()
+        let username = session?.user.username
+        events = Task { [weak self] in
+            for await event in syncPlay.events {
+                guard let self else { return }
+                self.handle(event, me: username)
+            }
+        }
+    }
+
+    private func handle(_ event: SyncPlaySession.Event, me: String?) {
+        switch event {
+        case .welcome:
+            break
+        case let .seats(list):
+            let host = room?.users.first?.title
+            seats = list.map { .init(id: $0.username, name: $0.username, isReady: $0.isReady, isHost: $0.username == host) }
+        case let .playback(outcome, _):
+            apply(outcome.action)
+        case let .chat(message):
+            messages.append(.init(id: message.id, author: message.author, body: message.body, isMine: message.author == me))
+            messages = Array(messages.suffix(MultiplexTokens.Primitive.chatMaxMessages))
+        case let .reaction(reaction):
+            bursts.append(.init(id: reaction.id, reaction: reaction.emoji))
+            bursts = Array(bursts.suffix(MultiplexTokens.Primitive.reactionMaxConcurrent))
+        case let .protocolError(message):
+            error = .syncPlay(.undecodableFrame(reason: message))
+        case let .closed(reason):
+            if room != nil { error = .syncPlay(.connectFailed(room: room?.id ?? "", reason: reason)) }
+        }
+    }
+
+    /// Applies an arbitrated action to the local engine: rate nudge for small drift,
+    /// hard seek for large drift or play/pause changes. Broadcasts are already local.
+    private func apply(_ action: SyncplayAction) {
+        guard let controller = player?.controller else { return }
+        switch action {
+        case .none:
+            if case .correcting = sync { controller.setRate(1) }
+            sync = .inSync
+        case let .softNudge(rate, _):
+            controller.setRate(rate)
+            sync = .correcting(rate: rate)
+        case let .hardSeek(target, paused):
+            controller.setRate(1)
+            controller.seek(toMs: target)
+            if paused { controller.pause() } else { controller.play() }
+            sync = .inSync
+        case let .broadcast(_, paused, positionMs):
+            controller.seek(toMs: positionMs)
+            if paused { controller.pause() } else { controller.play() }
+            sync = .inSync
+        }
+    }
+}
+#endif

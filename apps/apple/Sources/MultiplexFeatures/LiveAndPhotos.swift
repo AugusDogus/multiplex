@@ -1,0 +1,175 @@
+#if os(iOS) || os(tvOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Live TV guide: channel column plus `epgSlotMinutes` slots with a now line.
+public struct LiveTVView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    public init() {}
+
+    public var body: some View {
+        NavigationStack {
+            Group {
+                if app.channels.isEmpty {
+                    Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
+                        .font(theme.font(.body))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .padding(theme.edgeInset)
+                } else {
+                    TimelineView(.everyMinute) { context in
+                        guide(now: context.date)
+                    }
+                }
+            }
+            .navigationTitle(MediaKind.liveTV.label)
+            .refreshable { await app.refreshGuide() }
+        }
+    }
+
+    private func guide(now: Date) -> some View {
+        let slotMinutes = MultiplexTokens.Primitive.epgSlotMinutes
+        let start = EpgGuide.windowStart(containing: now, slotMinutes: slotMinutes)
+        let rowHeight = theme.vh(MultiplexTokens.Primitive.epgRowHeightVh)
+        return GeometryReader { proxy in
+            let channelWidth = proxy.size.width * CGFloat(MultiplexTokens.Primitive.epgChannelColumnPct / 100)
+            let slotWidth = (proxy.size.width - channelWidth) / CGFloat(AppModel.guideSlots)
+            let nowOffset = CGFloat(now.timeIntervalSince(start) / TimeInterval(slotMinutes * 60)) * slotWidth
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: theme.gap / 4) {
+                    ForEach(app.channels) { channel in
+                        HStack(spacing: 0) {
+                            Text([channel.vcn, channel.callSign ?? channel.title].compactMap(\.self).joined(separator: " "))
+                                .font(theme.font(.caption))
+                                .lineLimit(2)
+                                .frame(width: channelWidth, height: rowHeight, alignment: .leading)
+                            ZStack(alignment: .leading) {
+                                ForEach(EpgGuide.row(app.guide, channel: channel.id, start: start, slots: AppModel.guideSlots, slotMinutes: slotMinutes), id: \.airing.id) { cell in
+                                    Button { app.play(cell.airing.item) } label: {
+                                        Text(cell.airing.title)
+                                            .font(theme.font(.caption))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, theme.gap / 3)
+                                            .frame(width: max(0, cell.spanSlots * slotWidth - theme.gap / 4), height: rowHeight, alignment: .leading)
+                                            .background(
+                                                cell.airing.onAir ? theme.palette.surface3.color : theme.palette.surface2.color,
+                                                in: RoundedRectangle(cornerRadius: theme.tileRadius)
+                                            )
+                                    }
+                                    .multiplexTileStyle()
+                                    .offset(x: cell.startSlot * slotWidth)
+                                    .disabled(!cell.airing.onAir)
+                                }
+                                Rectangle()
+                                    .fill(theme.palette.live.color)
+                                    .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx), height: rowHeight)
+                                    .offset(x: nowOffset)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(width: proxy.size.width - channelWidth, height: rowHeight, alignment: .leading)
+                            .clipped()
+                        }
+                        #if os(tvOS)
+                        .focusSection()
+                        #endif
+                    }
+                }
+                .padding(.horizontal, theme.edgeInset)
+            }
+        }
+    }
+}
+
+/// Photo grid with drill-in albums and a full-screen lightbox.
+public struct PhotosView: View {
+    @State private var path: [MediaItem] = []
+    @State private var lightbox: MediaItem?
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    public init() {}
+
+    public var body: some View {
+        NavigationStack(path: $path) {
+            PhotoGrid(items: app.libraries(of: .photos).flatMap(\.items), reveal: { reveal($0) })
+                .navigationTitle(MediaKind.photos.label)
+                .navigationDestination(for: MediaItem.self) { album in
+                    AlbumGrid(album: album, reveal: { reveal($0) })
+                }
+        }
+        .fullScreenCover(item: $lightbox) { photo in
+            Lightbox(photo: photo) { lightbox = nil }
+        }
+    }
+
+    private func reveal(_ item: MediaItem) {
+        if item.playable == .image { lightbox = item } else { path.append(item) }
+    }
+}
+
+private struct AlbumGrid: View {
+    let album: MediaItem
+    let reveal: (MediaItem) -> Void
+    @State private var items: [MediaItem] = []
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        PhotoGrid(items: items, reveal: reveal)
+            .navigationTitle(album.title)
+            .task(id: album.ratingKey) { items = await app.children(of: album) }
+    }
+}
+
+private struct PhotoGrid: View {
+    let items: [MediaItem]
+    let reveal: (MediaItem) -> Void
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: MultiplexTile.width(for: .photo, theme: theme) / 2), spacing: theme.gap)], spacing: theme.gap) {
+                ForEach(items) { item in
+                    ItemTile(item: item, shape: .photo) { reveal(item) }
+                }
+            }
+            .padding(theme.edgeInset)
+        }
+    }
+}
+
+private struct Lightbox: View {
+    let photo: MediaItem
+    let close: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        GeometryReader { proxy in
+            let aspect = proxy.size.width >= proxy.size.height
+                ? MultiplexTokens.Primitive.lightboxWide
+                : MultiplexTokens.Primitive.lightboxStandard
+            AsyncImage(url: app.artwork(photo.firstPart?.part.key ?? photo.thumb, width: proxy.size.width * displayScale, aspect: aspect)) { image in
+                image.resizable().scaledToFit()
+            } placeholder: {
+                ProgressView()
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .background(theme.palette.canvas.color.ignoresSafeArea())
+        .overlay(alignment: .topTrailing) {
+            Button("Close", systemImage: "xmark", action: close)
+                .labelStyle(.iconOnly)
+                .multiplexGlassButton()
+                .padding(theme.edgeInset)
+        }
+        .accessibilityLabel(photo.title)
+        #if os(tvOS)
+        .onExitCommand(perform: close)
+        #endif
+    }
+}
+#endif

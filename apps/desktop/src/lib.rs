@@ -1,15 +1,14 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-//! Multiplex v2 Rune desktop client spike.
-//!
-//! Wires compiled DTCG Multiplex tokens (`mpx-tokens`), shared deterministic client
-//! state machines (`mpx-core-rs`, `mpx-protocol`), a zero-copy `VideoSurface` /
-//! `PlaybackBackend` abstraction (`MockVideoSurface` + feature-gated `MpvPlaybackBackend`),
-//! and headless PNG + element-tree verification via Rune.
+//! Client-direct Plex desktop app with Rune headless verification.
 
+pub mod catalog;
 pub mod headless;
+mod live;
+pub mod net;
 pub mod playback;
 pub mod state;
+pub mod syncplay_ws;
 pub mod tokens;
 pub mod view;
 
@@ -18,7 +17,10 @@ use rune::{App, AppSpec, Env, KeyEvent, Runtime, Tx};
 use crate::state::{DesktopState, FocusTarget};
 
 /// Default desktop window size in logical points.
-pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (1280.0, 720.0);
+pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (
+    mpx_tokens::TIER1.logical_width as f32 * 2.0 / 3.0,
+    mpx_tokens::TIER1.logical_height as f32 * 2.0 / 3.0,
+);
 
 fn on_key(state: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     state.handle_key(&ev.key)
@@ -29,6 +31,8 @@ fn on_key(state: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 pub fn build_app_spec() -> AppSpec<DesktopState> {
     AppSpec {
         on_key: Some(on_key),
+        setup: Some(DesktopState::setup),
+        poll: Some(|state, _, _| state.poll_live()),
         scenes: &[
             ("home", |s: &mut DesktopState| {
                 s.show_room_panel = false;

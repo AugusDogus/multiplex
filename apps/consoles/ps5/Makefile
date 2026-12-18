@@ -1,0 +1,36 @@
+# PlayStation 5 (ps5-payload-dev/sdk + FreeBSD POSIX + libSceVideodec2)
+PS5_PAYLOAD_SDK ?= /opt/ps5-payload-sdk
+CC := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
+
+ROOT_DIR := $(abspath $(CURDIR)/../../..)
+CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+BUILD_DIR := $(CURDIR)/build
+
+CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__PROSPERO__ \
+	-I$(CORE_DIR)/include -I$(CURDIR)
+LIBS := -lm
+
+SRCS := \
+	$(CURDIR)/main.c \
+	$(CURDIR)/ps5_hal.c \
+	$(CORE_DIR)/src/mpx_syncplay.c \
+	$(CORE_DIR)/src/mpx_social.c \
+	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_http.c \
+	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_app.c
+
+.PHONY: all clean podman-build
+
+all: $(BUILD_DIR)/multiplex-ps5.elf
+
+$(BUILD_DIR)/multiplex-ps5.elf: $(SRCS)
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(SRCS) $(LIBS) -o $@
+
+podman-build:
+	podman build -f $(CURDIR)/Containerfile -t multiplex-ps5sdk $(ROOT_DIR)
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-ps5sdk make -C apps/consoles/ps5
+
+clean:
+	rm -rf $(BUILD_DIR)

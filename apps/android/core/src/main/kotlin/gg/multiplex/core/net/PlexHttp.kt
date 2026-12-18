@@ -1,0 +1,143 @@
+package gg.multiplex.core.net
+
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/** Lenient JSON for Plex payloads: unknown keys are ignored, required keys still fail decoding. */
+val PlexJson: Json = Json {
+    ignoreUnknownKeys = true
+    explicitNulls = false
+    encodeDefaults = true
+}
+
+enum class HttpMethod { GET, POST, DELETE }
+
+/** Thin typed HTTP boundary over OkHttp. Every response is decoded here or rejected as a value. */
+class PlexHttp(
+    private val client: OkHttpClient,
+    private val identity: ClientIdentity,
+) {
+    suspend fun <T> json(
+        operation: String,
+        url: HttpUrl,
+        decoder: DeserializationStrategy<T>,
+        token: String? = null,
+        method: HttpMethod = HttpMethod.GET,
+        body: String? = null,
+        timeoutMs: Long? = null,
+    ): PlexResult<T> = when (val raw = execute(operation, url, token, method, body, timeoutMs)) {
+        is PlexResult.Err -> raw
+        is PlexResult.Ok -> try {
+            PlexResult.ok(PlexJson.decodeFromString(decoder, raw.value))
+        } catch (e: SerializationException) {
+            PlexResult.err(
+                PlexError.Decode(
+                    operation,
+                    redact(url),
+                    "$operation returned a response Multiplex could not read (${e.message}). Nothing was changed; " +
+                        "the server may be running an unsupported version.",
+                ),
+            )
+        } catch (e: IllegalArgumentException) {
+            PlexResult.err(PlexError.Decode(operation, redact(url), "$operation returned malformed JSON (${e.message})."))
+        }
+    }
+
+    suspend fun empty(
+        operation: String,
+        url: HttpUrl,
+        token: String? = null,
+        method: HttpMethod = HttpMethod.POST,
+    ): PlexResult<Unit> = execute(operation, url, token, method, null, null).map { }
+
+    private suspend fun execute(
+        operation: String,
+        url: HttpUrl,
+        token: String?,
+        method: HttpMethod,
+        body: String?,
+        timeoutMs: Long?,
+    ): PlexResult<String> {
+        val builder = Request.Builder().url(url).header("Accept", "application/json")
+        identity.headers.forEach { (name, value) -> builder.header(name, value) }
+        if (token != null) builder.header("X-Plex-Token", token)
+        val requestBody = (body ?: "").toRequestBody("application/json".toMediaType())
+        when (method) {
+            HttpMethod.GET -> builder.get()
+            HttpMethod.POST -> builder.post(requestBody)
+            HttpMethod.DELETE -> builder.delete()
+        }
+        val callClient = if (timeoutMs == null) client else client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        val call = callClient.newCall(builder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resume(
+                        PlexResult.err(
+                            PlexError.Network(
+                                operation,
+                                redact(url),
+                                "$operation could not reach ${url.host} (${e.message ?: e.javaClass.simpleName}). " +
+                                    "Check the network connection, then retry.",
+                            ),
+                        ),
+                    )
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { continuation.resume(read(operation, url, it)) }
+                }
+            })
+        }
+    }
+
+    private fun read(operation: String, url: HttpUrl, response: Response): PlexResult<String> {
+        val text = response.body.string()
+        if (response.isSuccessful) return PlexResult.ok(text)
+        val hint = when (response.code) {
+            401 -> "The Plex token was rejected; sign in again."
+            404 -> "The resource no longer exists on the server."
+            else -> "Retry shortly; if it keeps failing, check the server logs."
+        }
+        return PlexResult.err(
+            PlexError.Http(operation, redact(url), response.code, "$operation failed with HTTP ${response.code}. $hint"),
+        )
+    }
+
+    companion object {
+        /** Never leak `X-Plex-Token` into logs or error messages. */
+        fun redact(url: HttpUrl): String =
+            if (url.queryParameter("X-Plex-Token") == null) {
+                url.toString()
+            } else {
+                url.newBuilder().setQueryParameter("X-Plex-Token", "redacted").build().toString()
+            }
+    }
+}
+
+/** Resolves [path] against [base], rejecting malformed bases as a value instead of throwing. */
+fun resolveUrl(operation: String, base: String, path: String): PlexResult<HttpUrl> {
+    val resolved = base.toHttpUrlOrNull()?.resolve(path)
+    return if (resolved == null) {
+        PlexResult.err(
+            PlexError.Network(operation, base, "$operation has an invalid address ($base$path). Nothing was sent; sign in again to refresh server addresses."),
+        )
+    } else {
+        PlexResult.ok(resolved)
+    }
+}

@@ -1,0 +1,38 @@
+# Xbox 360 (libxenon + Xenos xe GPU + lwIP/Mbed TLS)
+DEVKITXENON ?= /usr/local/xenon
+CC := $(DEVKITXENON)/bin/xenon-gcc
+
+ROOT_DIR := $(abspath $(CURDIR)/../../..)
+CORE_DIR := $(ROOT_DIR)/packages/mpx-core
+BUILD_DIR := $(CURDIR)/build
+
+CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__XENON__ \
+	-mcpu=cell -mtune=cell -m32 -fno-pic -mpowerpc64 -maltivec \
+	-I$(CORE_DIR)/include -I$(CURDIR) -I$(DEVKITXENON)/usr/include
+LDFLAGS := -L$(DEVKITXENON)/usr/lib -T$(DEVKITXENON)/app.lds
+LIBS := -lxenon -lm
+
+SRCS := \
+	$(CURDIR)/main.c \
+	$(CURDIR)/xbox360_hal.c \
+	$(CORE_DIR)/src/mpx_syncplay.c \
+	$(CORE_DIR)/src/mpx_social.c \
+	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_http.c \
+	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_app.c
+
+.PHONY: all clean podman-build
+
+all: $(BUILD_DIR)/multiplex-xbox360.elf32
+
+$(BUILD_DIR)/multiplex-xbox360.elf32: $(SRCS)
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
+
+podman-build:
+	podman build -f $(CURDIR)/Containerfile -t multiplex-libxenon $(ROOT_DIR)
+	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-libxenon make -C apps/consoles/xbox360
+
+clean:
+	rm -rf $(BUILD_DIR)

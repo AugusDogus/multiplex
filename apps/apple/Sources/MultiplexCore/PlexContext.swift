@@ -1,0 +1,177 @@
+import Foundation
+
+/// Where a client talks to. Live and Emulator share every code path; only base URLs and
+/// the plain-HTTP policy differ. Plain HTTP to a media server is only ever allowed against
+/// the loopback emulator, never silently against live Plex.
+public struct Endpoints: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        case live
+        case emulator(origin: URL)
+    }
+
+    public let kind: Kind
+    public let plexTV: URL
+    public let together: URL
+    public let syncPlay: URL
+    /// Where the user types the PIN code.
+    public let link: URL
+
+    public static let live = Endpoints(
+        kind: .live,
+        plexTV: builtIn("https://plex.tv"),
+        together: builtIn("https://together.plex.tv"),
+        syncPlay: builtIn("wss://syncplay.plex.tv/ws"),
+        link: builtIn("https://plex.tv/link")
+    )
+
+    /// One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together and SyncPlay.
+    public static func emulator(origin: URL) throws(PlexError) -> Endpoints {
+        guard var socket = URLComponents(url: origin, resolvingAgainstBaseURL: false),
+              let scheme = socket.scheme, socket.host != nil
+        else { throw .invalidURL(operation: "Configure emulator endpoints", value: origin.absoluteString) }
+        socket.scheme = scheme == "https" ? "wss" : "ws"
+        socket.path = "/ws"
+        socket.query = nil
+        guard let syncPlay = socket.url, let link = URL(string: "/link", relativeTo: origin)?.absoluteURL else {
+            throw .invalidURL(operation: "Configure emulator endpoints", value: origin.absoluteString)
+        }
+        return Endpoints(kind: .emulator(origin: origin), plexTV: origin, together: origin, syncPlay: syncPlay, link: link)
+    }
+
+    public var allowsPlainHTTPServers: Bool {
+        if case .emulator = kind { return true }
+        return false
+    }
+
+    public var connectionPolicy: ConnectionPolicy {
+        allowsPlainHTTPServers ? .allowExplicitLANHTTP : .httpsOnly
+    }
+}
+
+/// Builds a compile-time constant URL. Only for string literals owned by this module.
+func builtIn(_ literal: StaticString) -> URL {
+    guard let url = URL(string: "\(literal)") else {
+        preconditionFailure("Built-in URL literal '\(literal)' is invalid")
+    }
+    return url
+}
+
+/// Stable client identity sent in `X-Plex-*` headers.
+public struct ClientIdentity: Sendable, Equatable, Codable {
+    public let clientIdentifier: String
+    public let product: String
+    public let version: String
+    public let platform: String
+    public let device: String
+
+    public init(clientIdentifier: String, platform: String, device: String, product: String = "Multiplex", version: String = "2.0.0") {
+        self.clientIdentifier = clientIdentifier
+        self.product = product
+        self.version = version
+        self.platform = platform
+        self.device = device
+    }
+
+    public var headers: [String: String] {
+        [
+            "X-Plex-Client-Identifier": clientIdentifier,
+            "X-Plex-Product": product,
+            "X-Plex-Version": version,
+            "X-Plex-Platform": platform,
+            "X-Plex-Device": device,
+            "X-Plex-Device-Name": "\(product) \(device)",
+        ]
+    }
+}
+
+/// Everything a client call needs: who we are, where we talk to, and how bytes move.
+public struct PlexContext: Sendable {
+    public let endpoints: Endpoints
+    public let identity: ClientIdentity
+    public let transport: any HTTPTransport
+
+    public init(endpoints: Endpoints, identity: ClientIdentity, transport: any HTTPTransport = URLSessionHTTPTransport()) {
+        self.endpoints = endpoints
+        self.identity = identity
+        self.transport = transport
+    }
+
+    func send(
+        _ operation: String,
+        _ method: HTTPMethod = .get,
+        url: URL,
+        token: String? = nil,
+        body: Data? = nil,
+        timeout: Duration = .seconds(15)
+    ) async throws(PlexError) -> HTTPResponse {
+        var headers = identity.headers
+        headers["Accept"] = "application/json"
+        if let token { headers["X-Plex-Token"] = token }
+        if body != nil { headers["Content-Type"] = "application/json" }
+        let response = try await transport.send(
+            HTTPRequest(method: method, url: url, headers: headers, body: body, timeout: timeout),
+            operation: operation
+        )
+        guard (200..<300).contains(response.status) else {
+            throw .httpStatus(operation: operation, url: url.absoluteString, status: response.status)
+        }
+        return response
+    }
+
+    func json<T: Decodable>(
+        _ operation: String,
+        _ method: HTTPMethod = .get,
+        url: URL,
+        as type: T.Type,
+        token: String? = nil,
+        body: Data? = nil,
+        timeout: Duration = .seconds(15)
+    ) async throws(PlexError) -> T {
+        let response = try await send(operation, method, url: url, token: token, body: body, timeout: timeout)
+        do {
+            return try JSONDecoder().decode(T.self, from: response.body)
+        } catch {
+            throw .decoding(operation: operation, url: url.absoluteString, reason: String(describing: error))
+        }
+    }
+}
+
+/// Deterministic URL construction with strict query encoding (`&`, `=`, `+` and `/` are escaped).
+public enum PlexURL {
+    private static let queryValueAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~")
+        return set
+    }()
+
+    public static func make(
+        _ base: URL,
+        path: String,
+        query: KeyValuePairs<String, String> = [:],
+        operation: String
+    ) throws(PlexError) -> URL {
+        try make(base, path: path, items: query.map { ($0.key, $0.value) }, operation: operation)
+    }
+
+    public static func make(
+        _ base: URL,
+        path: String,
+        items: [(String, String)],
+        operation: String
+    ) throws(PlexError) -> URL {
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: true) else {
+            throw .invalidURL(operation: operation, value: base.absoluteString)
+        }
+        components.percentEncodedPath = path.hasPrefix("/") ? path : "/" + path
+        let encoded = items.map { name, value in "\(encode(name))=\(encode(value))" }
+        components.percentEncodedQuery = encoded.isEmpty ? nil : encoded.joined(separator: "&")
+        guard let url = components.url else {
+            throw .invalidURL(operation: operation, value: "\(base.absoluteString)\(path)")
+        }
+        return url
+    }
+
+    static func encode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? value
+    }
+}

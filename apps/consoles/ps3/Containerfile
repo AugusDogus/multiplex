@@ -1,0 +1,5 @@
+# Cross-compile environment for PlayStation 3 (PSL1GHT / ps3toolchain)
+FROM docker.io/ps3dev/ps3dev:latest
+
+WORKDIR /workspace
+CMD ["make", "-C", "apps/consoles/ps3"]
