@@ -1,0 +1,273 @@
+import type { ServerWebSocket } from "bun";
+import { Result, Schema as S } from "effect";
+
+const text = S.NonEmptyString;
+const count = S.Int.check(S.isGreaterThanOrEqualTo(0));
+const RoomFields = S.Struct({
+  sourceUri: S.optionalKey(text),
+  title: S.optionalKey(text),
+  type: S.optionalKey(text),
+  users: S.optionalKey(S.NullOr(S.Array(count))),
+});
+const roomInput = S.decodeUnknownResult(S.fromJsonString(RoomFields));
+const social = { id: text, userId: S.optionalKey(count), sentAtMs: S.optionalKey(count) };
+const decode = S.decodeUnknownResult(
+  S.fromJsonString(
+    S.Union([
+      S.Struct({
+        Hello: S.Struct({
+          version: S.Literal("1.6.4"),
+          room: S.Struct({ name: text }),
+          username: text,
+        }),
+      }),
+      S.Struct({ List: S.Struct({}) }),
+      S.Struct({
+        Set: S.Struct({
+          ready: S.optionalKey(S.Struct({ isReady: S.NullOr(S.Boolean) })),
+          file: S.optionalKey(S.Struct({ name: S.String })),
+        }),
+      }),
+      S.Struct({ Ping: S.Json }),
+      S.Struct({ Pong: S.Json }),
+      S.Struct({
+        State: S.Struct({
+          commandId: S.optionalKey(count),
+          playstate: S.Struct({
+            paused: S.Boolean,
+            position: S.Finite.check(S.isGreaterThanOrEqualTo(0)),
+            doSeek: S.optionalKey(S.Boolean),
+          }),
+          ignoringOnTheFly: S.optionalKey(
+            S.Struct({ client: S.optionalKey(count), server: S.optionalKey(count) }),
+          ),
+          ping: S.optionalKey(S.Struct({ clientLatencyCalculation: S.optionalKey(S.Finite) })),
+        }),
+      }),
+      S.Struct({ Chat: S.Struct({ ...social, body: text, author: S.optionalKey(text) }) }),
+      S.Struct({ Reaction: S.Struct({ ...social, emoji: text }) }),
+    ]),
+  ),
+);
+const legacyUser = S.decodeUnknownResult(
+  S.fromJsonString(S.Struct({ userID: S.String.check(S.isPattern(/^\d+$/)) })),
+);
+type Socket = ServerWebSocket<{ userId: number | undefined }>;
+type Member = {
+  username: string;
+  userId: number | undefined;
+  isReady: boolean | null;
+  clientTime: number;
+};
+function createRoom(id: string, host: number, url: URL, input: typeof RoomFields.Type) {
+  const users = new Set([host, ...(input.users ?? [])]);
+  const peers = new Map<Socket, Member>();
+  const messages = new Map<string, unknown>();
+  const reactions = new Set<string>();
+  let commandId = 0;
+  let changed = performance.now();
+  let playback: { position: number; paused: boolean; setBy: string | null } = {
+    position: 0,
+    paused: true,
+    setBy: null,
+  };
+  function snapshot() {
+    return {
+      id,
+      title: input.title ?? "Movie Night",
+      type: input.type ?? "movie",
+      sourceUri: input.sourceUri ?? "server://multiplex-local-pms/library/metadata/101",
+      syncplayHost: url.hostname,
+      syncplayPort: Number(url.port),
+      users: Array.from(users, (userId) => ({ id: userId, title: `Viewer ${userId}` })),
+    };
+  }
+  function broadcast(frame: unknown) {
+    const json = JSON.stringify(frame);
+    for (const peer of peers.keys()) peer.send(json);
+  }
+  function position() {
+    return playback.position + (playback.paused ? 0 : (performance.now() - changed) / 1000);
+  }
+  function state(peer: Socket, author?: Socket, ack = 0, doSeek = false) {
+    const mine = author === peer;
+    peer.send(
+      JSON.stringify({
+        State: {
+          commandId,
+          playstate: { ...playback, position: position(), doSeek },
+          ignoringOnTheFly: { client: mine ? ack : 0, server: author && !mine ? commandId : 0 },
+          ping: {
+            serverRtt: 0,
+            latencyCalculation: Date.now() / 1000,
+            clientLatencyCalculation: peers.get(peer)?.clientTime ?? 0,
+          },
+        },
+      }),
+    );
+  }
+  function presence(username: string, event: "joined" | "left") {
+    broadcast({ Set: { user: { [username]: { room: { name: id }, event: { [event]: true } } } } });
+  }
+  function remove(peer: Socket) {
+    const member = peers.get(peer);
+    peers.delete(peer);
+    if (member) presence(member.username, "left");
+  }
+  function disconnect(user?: number) {
+    for (const [peer, member] of peers) {
+      if (user === undefined || member.userId === user) {
+        remove(peer);
+        peer.close(1000, "Left room");
+      }
+    }
+  }
+  function join(peer: Socket, username: string) {
+    const encoded = legacyUser(username);
+    const userId =
+      peer.data.userId ?? (Result.isSuccess(encoded) ? Number(encoded.success.userID) : undefined);
+    if (userId !== undefined && !users.has(userId)) return peer.close(1008, "Join the room first");
+    peers.set(peer, { username, userId, isReady: null, clientTime: 0 });
+    peer.send(JSON.stringify({ Hello: { version: "1.6.4", room: { name: id }, username } }));
+    presence(username, "joined");
+    for (const frame of messages.values()) peer.send(JSON.stringify(frame));
+    state(peer);
+  }
+  function receive(peer: Socket, frame: Exclude<ReturnType<typeof decodeFrame>, undefined>) {
+    const member = peers.get(peer);
+    if (!member) return;
+    if ("Ping" in frame) peer.send(JSON.stringify({ Pong: frame.Ping }));
+    if ("List" in frame) {
+      const list = Array.from(peers.values(), (m) => [
+        m.username,
+        { isReady: m.isReady, position: position() },
+      ]);
+      peer.send(JSON.stringify({ List: { [id]: Object.fromEntries(list) } }));
+    }
+    if ("Set" in frame && frame.Set.ready) {
+      member.isReady = frame.Set.ready.isReady;
+      broadcast({ Set: { ready: { username: member.username, isReady: member.isReady } } });
+    }
+    if ("Chat" in frame || "Reaction" in frame) {
+      const chat = "Chat" in frame;
+      const event = chat ? frame.Chat : frame.Reaction;
+      const data = {
+        ...event,
+        userId: member.userId ?? event.userId,
+        sentAtMs: event.sentAtMs ?? Date.now(),
+        username: member.username,
+      };
+      if (chat) {
+        if (messages.has(event.id)) return;
+        messages.set(event.id, { Chat: data });
+        if (messages.size > 100) messages.delete(messages.keys().next().value ?? "");
+      } else {
+        if (reactions.has(event.id)) return;
+        reactions.add(event.id);
+        if (reactions.size > 100) reactions.delete(reactions.values().next().value ?? "");
+      }
+      broadcast(chat ? { Chat: data } : { Reaction: data });
+    }
+    if ("State" in frame) {
+      const { playstate, ignoringOnTheFly: counters, commandId: claim, ping } = frame.State;
+      member.clientTime = ping?.clientLatencyCalculation ?? 0;
+      // Legacy observers echo server ticks with client=0. Relays must not become new claims.
+      const ack = counters?.client ?? 0;
+      if (claim === undefined && counters && ack === 0) return;
+      if (claim !== undefined && claim <= commandId) {
+        state(peer);
+        return;
+      }
+      commandId = claim ?? commandId + 1;
+      changed = performance.now();
+      playback = { position: playstate.position, paused: playstate.paused, setBy: member.username };
+      for (const other of peers.keys()) state(other, peer, ack, playstate.doSeek);
+    }
+  }
+  return {
+    host,
+    users,
+    peers,
+    snapshot,
+    join,
+    receive,
+    disconnect,
+    remove,
+    tick() {
+      for (const peer of peers.keys()) state(peer);
+    },
+  };
+}
+
+function decodeFrame(message: string) {
+  const result = decode(message);
+  return Result.isSuccess(result) ? result.success : undefined;
+}
+export function rooms() {
+  const all = new Map<string, ReturnType<typeof createRoom>>();
+  const active = new Map<Socket, ReturnType<typeof createRoom>>();
+  let next = 1;
+  async function route(req: Request, url: URL, userId: number) {
+    const { pathname: path } = url;
+    if (path === "/rooms") {
+      if (req.method === "GET")
+        return Response.json({
+          rooms: Array.from(all.values())
+            .filter((r) => r.users.has(userId))
+            .map((r) => r.snapshot()),
+        });
+      if (req.method !== "POST") return;
+      const input = roomInput((await req.text()) || "{}");
+      if (Result.isFailure(input))
+        return Response.json({ error: "Invalid room settings" }, { status: 400 });
+      const id = `room-${next++}`;
+      const room = createRoom(id, userId, url, input.success);
+      all.set(id, room);
+      return Response.json(room.snapshot(), { status: 201 });
+    }
+    const match = /^\/rooms\/([^/]+)(?:\/(join|leave))?$/.exec(path);
+    const id = match?.[1];
+    const room = id ? all.get(id) : undefined;
+    if (!room || !id) return;
+    const action = match?.[2];
+    if (req.method === "POST" && action === "join") room.users.add(userId);
+    else if (req.method === "POST" && action === "leave") {
+      room.users.delete(userId);
+      room.disconnect(userId);
+    } else if (req.method === "DELETE" && !action) {
+      if (room.host !== userId)
+        return Response.json({ error: "Only the host can delete a room" }, { status: 403 });
+      room.disconnect();
+      all.delete(id);
+      return new Response(null, { status: 204 });
+    } else if (req.method !== "GET" || action) return;
+    return Response.json(room.snapshot());
+  }
+  function message(peer: Socket, raw: string) {
+    const frame = decodeFrame(raw);
+    if (!frame) return peer.send(JSON.stringify({ Error: "Invalid SyncPlay 1.6.4 frame" }));
+    const current = active.get(peer);
+    if ("Hello" in frame) {
+      const room = all.get(frame.Hello.room.name);
+      if (!room || current) return peer.close(1008, "Invalid room or duplicate Hello");
+      room.join(peer, frame.Hello.username);
+      if (room.peers.has(peer)) active.set(peer, room);
+    } else if (current) current.receive(peer, frame);
+    else peer.close(1008, "Send Hello first");
+  }
+  return {
+    all,
+    route,
+    message,
+    close(peer: Socket) {
+      active.get(peer)?.remove(peer);
+      active.delete(peer);
+    },
+    reset() {
+      for (const room of all.values()) room.disconnect();
+      all.clear();
+      active.clear();
+      next = 1;
+    },
+  };
+}

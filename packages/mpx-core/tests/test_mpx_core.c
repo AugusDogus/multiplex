@@ -1,0 +1,798 @@
+#include "mpx_core.h"
+#include "mpx_hal.h"
+
+#include <ctype.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ============================================================================
+ * Minimal Self-Contained JSON Slice Reader (Test Harness Only)
+ * ============================================================================ */
+
+typedef struct JsonCursor {
+  const char *p;
+  const char *end;
+} JsonCursor;
+
+static void json_skip_ws(JsonCursor *c) {
+  while (c->p < c->end && isspace((unsigned char)*c->p)) {
+    c->p++;
+  }
+}
+
+static bool json_expect_char(JsonCursor *c, char ch) {
+  json_skip_ws(c);
+  if (c->p >= c->end || *c->p != ch) {
+    return false;
+  }
+  c->p++;
+  return true;
+}
+
+static bool json_parse_string(JsonCursor *c, char *out, size_t out_cap) {
+  json_skip_ws(c);
+  if (c->p >= c->end || *c->p != '"') {
+    return false;
+  }
+  c->p++;
+  size_t len = 0;
+  while (c->p < c->end && *c->p != '"') {
+    char ch = *c->p++;
+    if (ch == '\\' && c->p < c->end) {
+      char esc = *c->p++;
+      switch (esc) {
+      case '"':
+      case '\\':
+      case '/':
+        ch = esc;
+        break;
+      case 'n':
+        ch = '\n';
+        break;
+      case 'r':
+        ch = '\r';
+        break;
+      case 't':
+        ch = '\t';
+        break;
+      default:
+        ch = esc;
+        break;
+      }
+    }
+    if (out != NULL && len + 1 < out_cap) {
+      out[len++] = ch;
+    }
+  }
+  if (c->p >= c->end || *c->p != '"') {
+    return false;
+  }
+  c->p++;
+  if (out != NULL && out_cap > 0) {
+    out[len] = '\0';
+  }
+  return true;
+}
+
+static bool json_parse_u64(JsonCursor *c, uint64_t *out) {
+  json_skip_ws(c);
+  if (c->p >= c->end || !isdigit((unsigned char)*c->p)) {
+    return false;
+  }
+  uint64_t val = 0;
+  while (c->p < c->end && isdigit((unsigned char)*c->p)) {
+    val = val * 10u + (uint64_t)(*c->p - '0');
+    c->p++;
+  }
+  *out = val;
+  return true;
+}
+
+static bool json_parse_double(JsonCursor *c, double *out) {
+  json_skip_ws(c);
+  if (c->p >= c->end) {
+    return false;
+  }
+  char *endptr = NULL;
+  double val = strtod(c->p, &endptr);
+  if (endptr == c->p) {
+    return false;
+  }
+  c->p = endptr;
+  *out = val;
+  return true;
+}
+
+static bool json_parse_bool(JsonCursor *c, bool *out) {
+  json_skip_ws(c);
+  if ((size_t)(c->end - c->p) >= 4 && memcmp(c->p, "true", 4) == 0) {
+    c->p += 4;
+    *out = true;
+    return true;
+  }
+  if ((size_t)(c->end - c->p) >= 5 && memcmp(c->p, "false", 5) == 0) {
+    c->p += 5;
+    *out = false;
+    return true;
+  }
+  return false;
+}
+
+static bool json_skip_value(JsonCursor *c);
+
+static bool json_skip_container(JsonCursor *c, char open_ch, char close_ch) {
+  if (!json_expect_char(c, open_ch)) {
+    return false;
+  }
+  json_skip_ws(c);
+  if (c->p < c->end && *c->p == close_ch) {
+    c->p++;
+    return true;
+  }
+  for (;;) {
+    if (open_ch == '{') {
+      if (!json_parse_string(c, NULL, 0) || !json_expect_char(c, ':')) {
+        return false;
+      }
+    }
+    if (!json_skip_value(c)) {
+      return false;
+    }
+    json_skip_ws(c);
+    if (c->p < c->end && *c->p == ',') {
+      c->p++;
+      continue;
+    }
+    return json_expect_char(c, close_ch);
+  }
+}
+
+static bool json_skip_value(JsonCursor *c) {
+  json_skip_ws(c);
+  if (c->p >= c->end) {
+    return false;
+  }
+  if (*c->p == '{') {
+    return json_skip_container(c, '{', '}');
+  }
+  if (*c->p == '[') {
+    return json_skip_container(c, '[', ']');
+  }
+  if (*c->p == '"') {
+    return json_parse_string(c, NULL, 0);
+  }
+  if (*c->p == 't' || *c->p == 'f') {
+    bool b = false;
+    return json_parse_bool(c, &b);
+  }
+  if ((size_t)(c->end - c->p) >= 4 && memcmp(c->p, "null", 4) == 0) {
+    c->p += 4;
+    return true;
+  }
+  double d = 0.0;
+  return json_parse_double(c, &d);
+}
+
+static bool json_find_field(JsonCursor obj, const char *key,
+                            JsonCursor *out_val) {
+  if (!json_expect_char(&obj, '{')) {
+    return false;
+  }
+  json_skip_ws(&obj);
+  if (obj.p < obj.end && *obj.p == '}') {
+    return false;
+  }
+  char field_name[128];
+  for (;;) {
+    if (!json_parse_string(&obj, field_name, sizeof(field_name)) ||
+        !json_expect_char(&obj, ':')) {
+      return false;
+    }
+    json_skip_ws(&obj);
+    JsonCursor val_start = obj;
+    if (!json_skip_value(&obj)) {
+      return false;
+    }
+    if (strcmp(field_name, key) == 0) {
+      out_val->p = val_start.p;
+      out_val->end = obj.p;
+      return true;
+    }
+    json_skip_ws(&obj);
+    if (obj.p < obj.end && *obj.p == ',') {
+      obj.p++;
+      continue;
+    }
+    return false;
+  }
+}
+
+static bool json_next_array_item(JsonCursor *arr, bool *first,
+                                 JsonCursor *out_item) {
+  if (*first) {
+    if (!json_expect_char(arr, '[')) {
+      return false;
+    }
+    json_skip_ws(arr);
+    if (arr->p < arr->end && *arr->p == ']') {
+      arr->p++;
+      return false;
+    }
+    *first = false;
+  } else {
+    json_skip_ws(arr);
+    if (arr->p >= arr->end || *arr->p == ']') {
+      if (arr->p < arr->end) {
+        arr->p++;
+      }
+      return false;
+    }
+    if (!json_expect_char(arr, ',')) {
+      return false;
+    }
+  }
+  json_skip_ws(arr);
+  JsonCursor start = *arr;
+  if (!json_skip_value(arr)) {
+    return false;
+  }
+  out_item->p = start.p;
+  out_item->end = arr->p;
+  return true;
+}
+
+/* ============================================================================
+ * Assertion Helper & Conformance Test Runners
+ * ============================================================================ */
+
+static int g_failures = 0;
+
+#define EXPECT(cond, ...)                                                      \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      fprintf(stderr, "FAIL [%s:%d]: ", __FILE__, __LINE__);                   \
+      fprintf(stderr, __VA_ARGS__);                                            \
+      fprintf(stderr, "\n");                                                   \
+      g_failures++;                                                            \
+    }                                                                          \
+  } while (0)
+
+static bool read_file_all(const char *path, char **out_buf, size_t *out_len) {
+  FILE *f = fopen(path, "rb");
+  if (f == NULL) {
+    return false;
+  }
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    return false;
+  }
+  long sz = ftell(f);
+  if (sz < 0) {
+    fclose(f);
+    return false;
+  }
+  rewind(f);
+  char *buf = (char *)malloc((size_t)sz + 1u);
+  if (buf == NULL) {
+    fclose(f);
+    return false;
+  }
+  size_t nread = fread(buf, 1, (size_t)sz, f);
+  fclose(f);
+  buf[nread] = '\0';
+  *out_buf = buf;
+  *out_len = nread;
+  return true;
+}
+
+static void run_syncplay_vectors(JsonCursor root) {
+  JsonCursor drift_obj;
+  EXPECT(json_find_field(root, "drift", &drift_obj), "missing drift config");
+
+  MpxDriftConfig drift = mpx_drift_config_default();
+  JsonCursor val;
+  uint64_t uval = 0;
+  double dval = 0.0;
+  if (json_find_field(drift_obj, "softThresholdMs", &val) &&
+      json_parse_u64(&val, &uval)) {
+    drift.soft_threshold_ms = (uint32_t)uval;
+  }
+  if (json_find_field(drift_obj, "hardSeekThresholdMs", &val) &&
+      json_parse_u64(&val, &uval)) {
+    drift.hard_seek_threshold_ms = (uint32_t)uval;
+  }
+  if (json_find_field(drift_obj, "minRate", &val) &&
+      json_parse_double(&val, &dval)) {
+    drift.min_rate_milli = (int32_t)llround(dval * 1000.0);
+  }
+  if (json_find_field(drift_obj, "maxRate", &val) &&
+      json_parse_double(&val, &dval)) {
+    drift.max_rate_milli = (int32_t)llround(dval * 1000.0);
+  }
+
+  JsonCursor arr;
+  EXPECT(json_find_field(root, "syncplayVectors", &arr),
+         "missing syncplayVectors");
+
+  bool first = true;
+  JsonCursor item;
+  size_t count = 0;
+  while (json_next_array_item(&arr, &first, &item)) {
+    count++;
+    char vec_id[64] = {0};
+    if (json_find_field(item, "id", &val)) {
+      json_parse_string(&val, vec_id, sizeof(vec_id));
+    }
+
+    JsonCursor init_obj, evt_obj, exp_obj;
+    EXPECT(json_find_field(item, "initial", &init_obj), "%s missing initial",
+           vec_id);
+    EXPECT(json_find_field(item, "event", &evt_obj), "%s missing event",
+           vec_id);
+    EXPECT(json_find_field(item, "expect", &exp_obj), "%s missing expect",
+           vec_id);
+
+    char local_dev[MPX_DEVICE_ID_MAX] = {0};
+    uint64_t init_cmd = 0, init_pos = 0, init_ts = 0;
+    bool init_paused = false;
+
+    EXPECT(json_find_field(init_obj, "localDeviceId", &val) &&
+               json_parse_string(&val, local_dev, sizeof(local_dev)),
+           "%s localDeviceId", vec_id);
+    EXPECT(json_find_field(init_obj, "commandId", &val) &&
+               json_parse_u64(&val, &init_cmd),
+           "%s commandId", vec_id);
+    EXPECT(json_find_field(init_obj, "paused", &val) &&
+               json_parse_bool(&val, &init_paused),
+           "%s paused", vec_id);
+    EXPECT(json_find_field(init_obj, "positionMs", &val) &&
+               json_parse_u64(&val, &init_pos),
+           "%s positionMs", vec_id);
+    EXPECT(json_find_field(init_obj, "lastUpdateMs", &val) &&
+               json_parse_u64(&val, &init_ts),
+           "%s lastUpdateMs", vec_id);
+
+    MpxSyncState state;
+    EXPECT(mpx_sync_init(&state, local_dev, init_cmd, init_paused, init_pos,
+                         init_ts, drift) == MPX_OK,
+           "%s sync_init", vec_id);
+
+    MpxSyncEvent evt;
+    memset(&evt, 0, sizeof(evt));
+    char kind_str[32] = {0};
+    EXPECT(json_find_field(evt_obj, "kind", &val) &&
+               json_parse_string(&val, kind_str, sizeof(kind_str)),
+           "%s event.kind", vec_id);
+    EXPECT(json_find_field(evt_obj, "nowMs", &val) &&
+               json_parse_u64(&val, &evt.now_ms),
+           "%s event.nowMs", vec_id);
+    EXPECT(json_find_field(evt_obj, "positionMs", &val) &&
+               json_parse_u64(&val, &evt.position_ms),
+           "%s event.positionMs", vec_id);
+
+    if (strcmp(kind_str, "remote_state") == 0) {
+      evt.kind = MPX_SYNC_EVT_REMOTE_STATE;
+      EXPECT(json_find_field(evt_obj, "fromDeviceId", &val) &&
+                 json_parse_string(&val, evt.from_device_id,
+                                   sizeof(evt.from_device_id)),
+             "%s event.fromDeviceId", vec_id);
+      EXPECT(json_find_field(evt_obj, "commandId", &val) &&
+                 json_parse_u64(&val, &evt.command_id),
+             "%s event.commandId", vec_id);
+      EXPECT(json_find_field(evt_obj, "paused", &val) &&
+                 json_parse_bool(&val, &evt.paused),
+             "%s event.paused", vec_id);
+    } else if (strcmp(kind_str, "local_seek") == 0) {
+      evt.kind = MPX_SYNC_EVT_LOCAL_SEEK;
+    } else {
+      EXPECT(false, "%s unknown event kind: %s", vec_id, kind_str);
+    }
+
+    MpxSyncOutcome out = mpx_sync_apply(&state, &evt);
+
+    bool exp_accepted = false, exp_paused = false;
+    uint64_t exp_cmd = 0, exp_pos = 0;
+    char exp_action[32] = {0};
+    EXPECT(json_find_field(exp_obj, "accepted", &val) &&
+               json_parse_bool(&val, &exp_accepted),
+           "%s expect.accepted", vec_id);
+    EXPECT(json_find_field(exp_obj, "commandId", &val) &&
+               json_parse_u64(&val, &exp_cmd),
+           "%s expect.commandId", vec_id);
+    EXPECT(json_find_field(exp_obj, "paused", &val) &&
+               json_parse_bool(&val, &exp_paused),
+           "%s expect.paused", vec_id);
+    EXPECT(json_find_field(exp_obj, "positionMs", &val) &&
+               json_parse_u64(&val, &exp_pos),
+           "%s expect.positionMs", vec_id);
+    EXPECT(json_find_field(exp_obj, "action", &val) &&
+               json_parse_string(&val, exp_action, sizeof(exp_action)),
+           "%s expect.action", vec_id);
+
+    EXPECT(out.accepted == exp_accepted, "%s accepted mismatch", vec_id);
+    EXPECT(out.command_id == exp_cmd, "%s commandId mismatch", vec_id);
+    EXPECT(out.paused == exp_paused, "%s paused mismatch", vec_id);
+    EXPECT(out.position_ms == exp_pos, "%s positionMs mismatch", vec_id);
+    EXPECT(strcmp(mpx_sync_action_name(out.action), exp_action) == 0,
+           "%s action mismatch: got %s expected %s", vec_id,
+           mpx_sync_action_name(out.action), exp_action);
+
+    if (out.action == MPX_SYNC_ACTION_SOFT_NUDGE) {
+      EXPECT(out.rate_milli >= drift.min_rate_milli &&
+                 out.rate_milli <= drift.max_rate_milli,
+             "%s soft_nudge rate %" PRId32 " out of bounds", vec_id,
+             out.rate_milli);
+    }
+  }
+  EXPECT(count > 0u, "expected at least one syncplay vector");
+  printf("  [PASS] syncplayVectors (%zu vectors)\n", count);
+}
+
+static void run_leader_vectors(JsonCursor root) {
+  JsonCursor arr;
+  EXPECT(json_find_field(root, "leaderElectionVectors", &arr),
+         "missing leaderElectionVectors");
+
+  bool first = true;
+  JsonCursor item;
+  size_t count = 0;
+  while (json_next_array_item(&arr, &first, &item)) {
+    count++;
+    char vec_id[64] = {0};
+    JsonCursor val;
+    if (json_find_field(item, "id", &val)) {
+      json_parse_string(&val, vec_id, sizeof(vec_id));
+    }
+
+    JsonCursor parts_arr, exp_arr;
+    EXPECT(json_find_field(item, "participants", &parts_arr),
+           "%s missing participants", vec_id);
+    EXPECT(json_find_field(item, "expectOrder", &exp_arr),
+           "%s missing expectOrder", vec_id);
+
+    MpxParticipant participants[MPX_MAX_PARTICIPANTS];
+    size_t pcount = 0;
+    bool pfirst = true;
+    JsonCursor pitem;
+    while (json_next_array_item(&parts_arr, &pfirst, &pitem)) {
+      EXPECT(pcount < MPX_MAX_PARTICIPANTS, "too many participants");
+      MpxParticipant *p = &participants[pcount++];
+      memset(p, 0, sizeof(*p));
+      EXPECT(json_find_field(pitem, "plexUserId", &val) &&
+                 json_parse_u64(&val, &p->plex_user_id),
+             "%s plexUserId", vec_id);
+      EXPECT(json_find_field(pitem, "deviceId", &val) &&
+                 json_parse_string(&val, p->device_id, sizeof(p->device_id)),
+             "%s deviceId", vec_id);
+      EXPECT(json_find_field(pitem, "canCreateRoom", &val) &&
+                 json_parse_bool(&val, &p->can_create_room),
+             "%s canCreateRoom", vec_id);
+      EXPECT(json_find_field(pitem, "isPresent", &val) &&
+                 json_parse_bool(&val, &p->is_present),
+             "%s isPresent", vec_id);
+    }
+
+    size_t order[MPX_MAX_PARTICIPANTS];
+    size_t elected =
+        mpx_elect_leaders(participants, pcount, order, MPX_MAX_PARTICIPANTS);
+
+    size_t exp_idx = 0;
+    bool efirst = true;
+    JsonCursor eitem;
+    while (json_next_array_item(&exp_arr, &efirst, &eitem)) {
+      char exp_dev[MPX_DEVICE_ID_MAX] = {0};
+      EXPECT(json_parse_string(&eitem, exp_dev, sizeof(exp_dev)),
+             "%s expectOrder[%zu]", vec_id, exp_idx);
+      EXPECT(exp_idx < elected, "%s fewer elected than expected", vec_id);
+      if (exp_idx < elected) {
+        EXPECT(strcmp(participants[order[exp_idx]].device_id, exp_dev) == 0,
+               "%s order[%zu]: got %s expected %s", vec_id, exp_idx,
+               participants[order[exp_idx]].device_id, exp_dev);
+      }
+      exp_idx++;
+    }
+    EXPECT(elected == exp_idx, "%s elected count mismatch: got %zu expected %zu",
+           vec_id, elected, exp_idx);
+  }
+  EXPECT(count > 0u, "expected at least one leader vector");
+  EXPECT(mpx_leader_failover_delay_ms(0, 8000u) == 0u, "rank 0 delay");
+  EXPECT(mpx_leader_failover_delay_ms(1, 8000u) == 8000u, "rank 1 delay");
+  EXPECT(mpx_leader_failover_delay_ms(2, 8000u) == 16000u, "rank 2 delay");
+  printf("  [PASS] leaderElectionVectors (%zu vectors)\n", count);
+}
+
+static void run_social_vectors(JsonCursor root) {
+  JsonCursor arr;
+  EXPECT(json_find_field(root, "socialVectors", &arr), "missing socialVectors");
+
+  bool first = true;
+  JsonCursor item;
+  size_t count = 0;
+  while (json_next_array_item(&arr, &first, &item)) {
+    count++;
+    char vec_id[64] = {0};
+    JsonCursor val;
+    if (json_find_field(item, "id", &val)) {
+      json_parse_string(&val, vec_id, sizeof(vec_id));
+    }
+
+    uint64_t max_msgs = 0;
+    EXPECT(json_find_field(item, "maxMessages", &val) &&
+               json_parse_u64(&val, &max_msgs),
+           "%s maxMessages", vec_id);
+
+    MpxSocialRing ring;
+    EXPECT(mpx_social_init(&ring, (size_t)max_msgs, MPX_SOCIAL_MAX_REACTIONS) ==
+               MPX_OK,
+           "%s social_init", vec_id);
+
+    JsonCursor evts_arr;
+    EXPECT(json_find_field(item, "events", &evts_arr), "%s events", vec_id);
+    bool efirst = true;
+    JsonCursor eitem;
+    while (json_next_array_item(&evts_arr, &efirst, &eitem)) {
+      char kind[32] = {0};
+      EXPECT(json_find_field(eitem, "kind", &val) &&
+                 json_parse_string(&val, kind, sizeof(kind)),
+             "%s event.kind", vec_id);
+      if (strcmp(kind, "chat") == 0) {
+        MpxChatMessage msg;
+        memset(&msg, 0, sizeof(msg));
+        EXPECT(json_find_field(eitem, "id", &val) &&
+                   json_parse_string(&val, msg.id, sizeof(msg.id)),
+               "%s chat.id", vec_id);
+        EXPECT(json_find_field(eitem, "userId", &val) &&
+                   json_parse_u64(&val, &msg.user_id),
+               "%s chat.userId", vec_id);
+        EXPECT(json_find_field(eitem, "author", &val) &&
+                   json_parse_string(&val, msg.author, sizeof(msg.author)),
+               "%s chat.author", vec_id);
+        EXPECT(json_find_field(eitem, "body", &val) &&
+                   json_parse_string(&val, msg.body, sizeof(msg.body)),
+               "%s chat.body", vec_id);
+        EXPECT(json_find_field(eitem, "sentAtMs", &val) &&
+                   json_parse_u64(&val, &msg.sent_at_ms),
+               "%s chat.sentAtMs", vec_id);
+        (void)mpx_social_push_chat(&ring, &msg);
+      } else if (strcmp(kind, "reaction") == 0) {
+        MpxReactionEvent rx;
+        memset(&rx, 0, sizeof(rx));
+        EXPECT(json_find_field(eitem, "id", &val) &&
+                   json_parse_string(&val, rx.id, sizeof(rx.id)),
+               "%s rx.id", vec_id);
+        EXPECT(json_find_field(eitem, "userId", &val) &&
+                   json_parse_u64(&val, &rx.user_id),
+               "%s rx.userId", vec_id);
+        EXPECT(json_find_field(eitem, "emoji", &val) &&
+                   json_parse_string(&val, rx.emoji, sizeof(rx.emoji)),
+               "%s rx.emoji", vec_id);
+        EXPECT(json_find_field(eitem, "sentAtMs", &val) &&
+                   json_parse_u64(&val, &rx.sent_at_ms),
+               "%s rx.sentAtMs", vec_id);
+        (void)mpx_social_push_reaction(&ring, &rx);
+      } else {
+        EXPECT(false, "%s unknown social event kind %s", vec_id, kind);
+      }
+    }
+
+    JsonCursor exp_ids;
+    EXPECT(json_find_field(item, "expectChatIds", &exp_ids),
+           "%s expectChatIds", vec_id);
+    size_t idx = 0;
+    bool ifirst = true;
+    JsonCursor id_item;
+    while (json_next_array_item(&exp_ids, &ifirst, &id_item)) {
+      char exp_id[MPX_MSG_ID_MAX] = {0};
+      EXPECT(json_parse_string(&id_item, exp_id, sizeof(exp_id)),
+             "%s exp_id[%zu]", vec_id, idx);
+      const MpxChatMessage *actual = mpx_social_chat_at(&ring, idx);
+      EXPECT(actual != NULL && strcmp(actual->id, exp_id) == 0,
+             "%s chat[%zu] mismatch: got %s expected %s", vec_id, idx,
+             actual != NULL ? actual->id : "<null>", exp_id);
+      idx++;
+    }
+    EXPECT(mpx_social_chat_count(&ring) == idx, "%s chat count mismatch",
+           vec_id);
+
+    char exp_emoji[MPX_EMOJI_MAX] = {0};
+    EXPECT(json_find_field(item, "expectLastReactionEmoji", &val) &&
+               json_parse_string(&val, exp_emoji, sizeof(exp_emoji)),
+           "%s expectLastReactionEmoji", vec_id);
+    const MpxReactionEvent *last_rx = mpx_social_last_reaction(&ring);
+    EXPECT(last_rx != NULL && strcmp(last_rx->emoji, exp_emoji) == 0,
+           "%s last reaction mismatch", vec_id);
+  }
+  EXPECT(count > 0u, "expected at least one social vector");
+  printf("  [PASS] socialVectors (%zu vectors)\n", count);
+}
+
+static void run_drawlist_and_layout_tests(void) {
+  MpxLayoutMetrics t4 = mpx_layout_for_tier(MPX_TIER_4);
+  EXPECT(t4.viewport.w == 640 && t4.viewport.h == 480, "Tier 4 viewport");
+  EXPECT(t4.safe_rect.x == 24 && t4.safe_rect.y == 18 &&
+             t4.safe_rect.w == 592 && t4.safe_rect.h == 444,
+         "Tier 4 7.5%% title-safe rect 592x444");
+  EXPECT(t4.poster_w == 112 && t4.poster_h == 168, "Tier 4 poster 112x168");
+  EXPECT(t4.posters_visible_tenths == 45u, "Tier 4 4.5 posters per shelf");
+  EXPECT(t4.min_stroke_px >= 2u, "Tier 4 min stroke >= 2px");
+  EXPECT(t4.even_scanlines, "Tier 4 even scanlines enabled");
+
+  /* Fixed-point easing monotonicity */
+  EXPECT(mpx_ease_out_cubic_q16(0) == 0, "ease(0) == 0");
+  EXPECT(mpx_ease_out_cubic_q16(MPX_Q16_ONE) == MPX_Q16_ONE, "ease(1) == 1");
+  mpx_q16_t prev = 0;
+  for (int32_t step = 0; step <= 16; ++step) {
+    mpx_q16_t cur = mpx_ease_out_cubic_q16((step * MPX_Q16_ONE) / 16);
+    EXPECT(cur >= prev, "ease monotonic");
+    prev = cur;
+  }
+
+  /* Emit all 6 UI primitives across all 5 media kinds on Tier 4, Tier 3, Tier 2 */
+  static MpxDrawList list;
+  const MpxTier tiers[3] = {MPX_TIER_4, MPX_TIER_3, MPX_TIER_2};
+  const MpxMediaKind kinds[5] = {MPX_MEDIA_MOVIE, MPX_MEDIA_TV,
+                                 MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
+                                 MPX_MEDIA_PHOTO};
+
+  MpxSocialRing social;
+  EXPECT(mpx_social_init(&social, 3, 4) == MPX_OK, "social init");
+  MpxChatMessage m = {"m1", 100u, "Augie", "Ready for Watch Together", 1000u};
+  MpxReactionEvent r = {"r1", 200u, "popcorn", 1200u};
+  EXPECT(mpx_social_push_chat(&social, &m), "push chat");
+  EXPECT(mpx_social_push_reaction(&social, &r), "push rx");
+
+  MpxParticipant parts[2] = {
+      {100u, "gc-livingroom", false, true},
+      {200u, "rune-desk", true, true},
+  };
+
+  size_t total_cmds_validated = 0;
+  for (size_t ti = 0; ti < 3; ++ti) {
+    for (size_t ki = 0; ki < 5; ++ki) {
+      EXPECT(mpx_drawlist_reset(&list, tiers[ti]) == MPX_OK, "reset drawlist");
+
+      MpxHeroSpec hero = {kinds[ki], "Multiplex Feature", "4K HDR | Watch Together",
+                          "Play", 1001u, true};
+      EXPECT(mpx_ui_emit_hero(&list, &hero, 0u) == MPX_OK, "emit hero");
+
+      MpxTileSpec tiles[6] = {
+          {kinds[ki], "Item 1", "2026", 1u, 35u, true},
+          {kinds[ki], "Item 2", "2025", 2u, 0u, false},
+          {kinds[ki], "Item 3", "2024", 3u, 80u, false},
+          {kinds[ki], "Item 4", "2023", 4u, 10u, false},
+          {kinds[ki], "Item 5 (Peek)", "2022", 5u, 50u, false},
+          {kinds[ki], "Item 6 (Off)", "2021", 6u, 0u, false},
+      };
+      MpxShelfSpec shelf = {kinds[ki], "Continue Watching", tiles, 6u, 210, 0,
+                            0, MPX_Q16_ONE};
+      EXPECT(mpx_ui_emit_shelf(&list, &shelf, 4u) == MPX_OK, "emit shelf");
+
+      const char *opts[3] = {"Direct Play", "HLS 8 Mbps", "Subtitles: ASS"};
+      MpxSheetSpec sheet = {kinds[ki], "Playback Options", opts, 3u, 0u};
+      EXPECT(mpx_ui_emit_sheet(&list, &sheet, 10u) == MPX_OK, "emit sheet");
+
+      MpxTransportSpec transport = {kinds[ki], "Now Playing", NULL, 60000u,
+                                    180000u, false, 0u};
+      EXPECT(mpx_ui_emit_transport(&list, &transport, 14u) == MPX_OK,
+             "emit transport");
+
+      MpxRoomSpec room = {kinds[ki], "Watch Together", parts, 2u, &social, 14,
+                          true};
+      EXPECT(mpx_ui_emit_room(&list, &room, 20u) == MPX_OK, "emit room");
+
+      /* Deliberately request a 1px stroke & overscanned rect; engine MUST clamp/promote */
+      MpxRect overscan = {0, 0, 700, 500};
+      EXPECT(mpx_draw_fill_rect(&list, overscan, 0x0B0D12FFu, 0xE5A00DFFu, 1u,
+                                25u) == MPX_OK,
+             "overscan clamped draw");
+
+      EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+             "drawlist safe area / stroke / even scanline validation");
+
+      /* Explicitly assert every command in Tier 4 is strictly inside 592x444 safe rect */
+      if (tiers[ti] == MPX_TIER_4) {
+        for (size_t ci = 0; ci < list.cmd_count; ++ci) {
+          const MpxDrawCmd *c = &list.cmds[ci];
+          if (c->type == (uint8_t)MPX_DRAW_CLIP_POP) {
+            continue;
+          }
+          EXPECT(c->rect.x >= 24 && c->rect.y >= 18 &&
+                     (c->rect.x + c->rect.w) <= (24 + 592) &&
+                     (c->rect.y + c->rect.h) <= (18 + 444),
+                 "Tier 4 cmd %zu out of 592x444 safe rect: (%d,%d,%d,%d)", ci,
+                 c->rect.x, c->rect.y, c->rect.w, c->rect.h);
+          if (c->stroke_px > 0u) {
+            EXPECT(c->stroke_px >= 2u, "Tier 4 cmd %zu stroke < 2px", ci);
+          }
+          EXPECT((c->rect.y & 1) == 0 && (c->rect.h & 1) == 0,
+                 "Tier 4 cmd %zu not on even scanline", ci);
+        }
+      }
+      total_cmds_validated += list.cmd_count;
+    }
+  }
+
+  printf("  [PASS] drawlist + 6 primitives x 5 media kinds x 3 tiers (%zu cmds "
+         "validated)\n",
+         total_cmds_validated);
+}
+
+static void run_perf_json_test(void) {
+  MpxPerfFrame perf;
+  memset(&perf, 0, sizeof(perf));
+  snprintf(perf.platform, sizeof(perf.platform), "%s", "gamecube");
+  perf.tier = MPX_TIER_4;
+  perf.frame_index = 420u;
+  perf.timestamp_ms = 7000u;
+  perf.fps_milli = 59940u;
+  perf.frame_time_us = 16683u;
+  perf.draw_cmd_count = 64u;
+  perf.mem_used_bytes = sizeof(MpxDrawList) + sizeof(MpxSyncState) +
+                        sizeof(MpxSocialRing);
+  perf.mem_budget_bytes = 24u * 1024u * 1024u;
+  perf.drift_ms = -8;
+  perf.buffer_health_ms = 5200u;
+  perf.dropped_frames = 0u;
+  perf.active_media_kind = MPX_MEDIA_LIVE_TV;
+
+  char line[512];
+  size_t written = 0;
+  EXPECT(mpx_perf_format_json(&perf, line, sizeof(line), &written) == MPX_OK,
+         "mpx_perf_format_json");
+  EXPECT(strncmp(line, "MPX_PERF {", 10) == 0, "MPX_PERF prefix");
+  EXPECT(strchr(line, '\n') == NULL, "single-line JSON");
+  EXPECT(strstr(line, "\"platform\":\"gamecube\"") != NULL, "platform key");
+  EXPECT(strstr(line, "\"activeMediaKind\":\"live_tv\"") != NULL,
+         "media kind key");
+  EXPECT(written == strlen(line), "written length");
+  printf("  [PASS] MPX_PERF JSON (%zu bytes): %s\n", written, line);
+}
+
+int main(int argc, char **argv) {
+  const char *vectors_path =
+      argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
+
+  char *raw = NULL;
+  size_t raw_len = 0;
+  if (!read_file_all(vectors_path, &raw, &raw_len)) {
+    fprintf(stderr, "FATAL: failed to read %s\n", vectors_path);
+    return 1;
+  }
+
+  printf("Running mpx-core C11 conformance & draw-list suite (%s)\n",
+         vectors_path);
+  JsonCursor root = {raw, raw + raw_len};
+  run_syncplay_vectors(root);
+  run_leader_vectors(root);
+  run_social_vectors(root);
+  run_drawlist_and_layout_tests();
+  run_perf_json_test();
+
+  free(raw);
+
+  size_t total_static_core = sizeof(MpxSyncState) + sizeof(MpxSocialRing) +
+                             sizeof(MpxDrawList) + sizeof(MpxPerfFrame) +
+                             sizeof(MpxPlatformHal);
+  printf("\n=== mpx-core C11 Struct Footprint Stats ===\n");
+  printf("  sizeof(MpxSyncState)   = %zu bytes\n", sizeof(MpxSyncState));
+  printf("  sizeof(MpxSocialRing)  = %zu bytes\n", sizeof(MpxSocialRing));
+  printf("  sizeof(MpxDrawCmd)     = %zu bytes\n", sizeof(MpxDrawCmd));
+  printf("  sizeof(MpxDrawList)    = %zu bytes (%d cmds + %dB text arena)\n",
+         sizeof(MpxDrawList), MPX_DRAWLIST_MAX_CMDS, MPX_DRAWLIST_TEXT_ARENA);
+  printf("  sizeof(MpxPerfFrame)   = %zu bytes\n", sizeof(MpxPerfFrame));
+  printf("  sizeof(MpxPlatformHal) = %zu bytes\n", sizeof(MpxPlatformHal));
+  printf("  Total static core RAM  = %zu bytes (%.2f KiB / 24576 KiB GC MEM1)\n",
+         total_static_core, (double)total_static_core / 1024.0);
+
+  if (g_failures != 0) {
+    fprintf(stderr, "\nFAILED with %d assertion failure(s).\n", g_failures);
+    return 1;
+  }
+  printf("\nALL mpx-core C11 TESTS PASSED.\n");
+  return 0;
+}

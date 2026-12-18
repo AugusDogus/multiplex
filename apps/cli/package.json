@@ -1,0 +1,17 @@
+{
+  "name": "@multiplex/cli",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc -p tsconfig.json",
+    "cli": "bun src/main.ts"
+  },
+  "dependencies": {
+    "@multiplex/capability": "workspace:*",
+    "@multiplex/emulate": "workspace:*",
+    "@multiplex/tear": "workspace:*",
+    "effect": "catalog:"
+  }
+}

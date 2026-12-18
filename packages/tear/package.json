@@ -1,0 +1,14 @@
+{
+  "name": "@multiplex/tear",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@anomaly/tear": "^0.4.0",
+    "effect": "catalog:"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@multiplex/emulate",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc -p tsconfig.json",
+    "start": "bun src/main.ts"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  }
+}

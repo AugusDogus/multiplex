@@ -1,0 +1,290 @@
+use mpx_protocol::{DriftConfig, SyncplayState};
+use serde::{Deserialize, Serialize};
+
+/// Reason a remote SyncPlay event was rejected without mutating playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectReason {
+    StaleCommand,
+    SelfEcho,
+}
+
+/// Deterministic input events fed into [`SyncplayMachine`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SyncplayEvent {
+    RemoteState {
+        now_ms: u64,
+        from_device_id: String,
+        command_id: u64,
+        paused: bool,
+        position_ms: u64,
+    },
+    LocalSeek {
+        now_ms: u64,
+        position_ms: u64,
+    },
+    LocalPause {
+        now_ms: u64,
+        position_ms: u64,
+    },
+    LocalPlay {
+        now_ms: u64,
+        position_ms: u64,
+    },
+}
+
+/// Corrective or outbound action emitted by [`SyncplayMachine::apply`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SyncplayAction {
+    None,
+    SoftNudge {
+        playback_rate: f64,
+        drift_ms: i64,
+    },
+    HardSeek {
+        target_position_ms: u64,
+        paused: bool,
+    },
+    Broadcast {
+        command_id: u64,
+        paused: bool,
+        position_ms: u64,
+    },
+}
+
+impl SyncplayAction {
+    /// Canonical action tag matching `spec/conformance/syncplay.vectors.json`.
+    #[must_use]
+    pub const fn tag(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::SoftNudge { .. } => "soft_nudge",
+            Self::HardSeek { .. } => "hard_seek",
+            Self::Broadcast { .. } => "broadcast",
+        }
+    }
+}
+
+/// Output produced by [`SyncplayMachine::apply`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncplayOutcome {
+    pub accepted: bool,
+    pub reject_reason: Option<RejectReason>,
+    pub command_id: u64,
+    pub paused: bool,
+    pub position_ms: u64,
+    pub playback_rate: f64,
+    pub action: SyncplayAction,
+}
+
+/// Deterministic SyncPlay command arbiter and drift reconciler.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncplayMachine {
+    local_device_id: String,
+    command_id: u64,
+    paused: bool,
+    position_ms: u64,
+    last_update_ms: u64,
+    playback_rate: f64,
+    last_sender_device_id: Option<String>,
+    drift: DriftConfig,
+}
+
+impl SyncplayMachine {
+    #[must_use]
+    pub fn new(
+        local_device_id: impl Into<String>,
+        command_id: u64,
+        paused: bool,
+        position_ms: u64,
+        last_update_ms: u64,
+        drift: DriftConfig,
+    ) -> Self {
+        Self {
+            local_device_id: local_device_id.into(),
+            command_id,
+            paused,
+            position_ms,
+            last_update_ms,
+            playback_rate: 1.0,
+            last_sender_device_id: None,
+            drift,
+        }
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> SyncplayState {
+        SyncplayState {
+            command_id: self.command_id,
+            paused: self.paused,
+            position_ms: self.position_ms,
+            playback_rate: self.playback_rate,
+            last_update_ms: self.last_update_ms,
+            last_sender_device_id: self.last_sender_device_id.clone(),
+        }
+    }
+
+    /// Projects the local playback head at `now_ms` without mutating state.
+    #[must_use]
+    pub fn projected_position_ms(&self, now_ms: u64) -> u64 {
+        if self.paused {
+            self.position_ms
+        } else {
+            let elapsed = now_ms.saturating_sub(self.last_update_ms);
+            self.position_ms.saturating_add(elapsed)
+        }
+    }
+
+    /// Applies one SyncPlay event and returns the resulting action and state.
+    pub fn apply(&mut self, event: SyncplayEvent) -> SyncplayOutcome {
+        match event {
+            SyncplayEvent::RemoteState {
+                now_ms,
+                from_device_id,
+                command_id,
+                paused,
+                position_ms,
+            } => self.apply_remote(now_ms, &from_device_id, command_id, paused, position_ms),
+            SyncplayEvent::LocalSeek {
+                now_ms,
+                position_ms,
+            } => self.apply_local(now_ms, self.paused, position_ms),
+            SyncplayEvent::LocalPause {
+                now_ms,
+                position_ms,
+            } => self.apply_local(now_ms, true, position_ms),
+            SyncplayEvent::LocalPlay {
+                now_ms,
+                position_ms,
+            } => self.apply_local(now_ms, false, position_ms),
+        }
+    }
+
+    fn apply_remote(
+        &mut self,
+        now_ms: u64,
+        from_device_id: &str,
+        command_id: u64,
+        paused: bool,
+        position_ms: u64,
+    ) -> SyncplayOutcome {
+        if from_device_id == self.local_device_id && command_id <= self.command_id {
+            return self.rejected(RejectReason::SelfEcho);
+        }
+        if command_id <= self.command_id {
+            return self.rejected(RejectReason::StaleCommand);
+        }
+
+        let projected = self.projected_position_ms(now_ms);
+        let raw_drift = i128::from(position_ms) - i128::from(projected);
+        let drift_ms = raw_drift.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        let abs_drift = drift_ms.unsigned_abs();
+
+        let (action, next_rate) = if self.paused != paused {
+            (
+                SyncplayAction::HardSeek {
+                    target_position_ms: position_ms,
+                    paused,
+                },
+                1.0,
+            )
+        } else if paused {
+            if abs_drift > 0 {
+                (
+                    SyncplayAction::HardSeek {
+                        target_position_ms: position_ms,
+                        paused: true,
+                    },
+                    1.0,
+                )
+            } else {
+                (SyncplayAction::None, 1.0)
+            }
+        } else if abs_drift > self.drift.hard_seek_threshold_ms {
+            (
+                SyncplayAction::HardSeek {
+                    target_position_ms: position_ms,
+                    paused: false,
+                },
+                1.0,
+            )
+        } else if abs_drift > self.drift.soft_threshold_ms {
+            let rate = self.compute_nudge_rate(drift_ms, abs_drift);
+            (
+                SyncplayAction::SoftNudge {
+                    playback_rate: rate,
+                    drift_ms,
+                },
+                rate,
+            )
+        } else {
+            (SyncplayAction::None, 1.0)
+        };
+
+        self.command_id = command_id;
+        self.paused = paused;
+        self.position_ms = position_ms;
+        self.last_update_ms = now_ms;
+        self.playback_rate = next_rate;
+        self.last_sender_device_id = Some(from_device_id.to_owned());
+
+        SyncplayOutcome {
+            accepted: true,
+            reject_reason: None,
+            command_id: self.command_id,
+            paused: self.paused,
+            position_ms: self.position_ms,
+            playback_rate: self.playback_rate,
+            action,
+        }
+    }
+
+    fn apply_local(&mut self, now_ms: u64, paused: bool, position_ms: u64) -> SyncplayOutcome {
+        self.command_id = self.command_id.saturating_add(1);
+        self.paused = paused;
+        self.position_ms = position_ms;
+        self.last_update_ms = now_ms;
+        self.playback_rate = 1.0;
+        self.last_sender_device_id = Some(self.local_device_id.clone());
+
+        SyncplayOutcome {
+            accepted: true,
+            reject_reason: None,
+            command_id: self.command_id,
+            paused: self.paused,
+            position_ms: self.position_ms,
+            playback_rate: self.playback_rate,
+            action: SyncplayAction::Broadcast {
+                command_id: self.command_id,
+                paused: self.paused,
+                position_ms: self.position_ms,
+            },
+        }
+    }
+
+    fn rejected(&self, reason: RejectReason) -> SyncplayOutcome {
+        SyncplayOutcome {
+            accepted: false,
+            reject_reason: Some(reason),
+            command_id: self.command_id,
+            paused: self.paused,
+            position_ms: self.position_ms,
+            playback_rate: self.playback_rate,
+            action: SyncplayAction::None,
+        }
+    }
+
+    fn compute_nudge_rate(&self, drift_ms: i64, abs_drift: u64) -> f64 {
+        let span = (self.drift.hard_seek_threshold_ms.max(1)) as f64;
+        let ratio = (abs_drift as f64 / span).clamp(0.0, 1.0);
+        let candidate = if drift_ms >= 0 {
+            1.0 + (self.drift.max_rate - 1.0) * ratio
+        } else {
+            1.0 - (1.0 - self.drift.min_rate) * ratio
+        };
+        candidate.clamp(self.drift.min_rate, self.drift.max_rate)
+    }
+}
