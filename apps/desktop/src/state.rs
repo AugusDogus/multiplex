@@ -274,6 +274,8 @@ pub struct DesktopState {
     pub active_subtitle: String,
     pub active_kind: MediaKind,
     pub key_events_handled: u64,
+    /// Lazily painted procedural artwork for hero backdrops and shelf tiles.
+    pub art: crate::artwork::ArtworkCache,
 }
 
 impl DesktopState {
@@ -300,6 +302,7 @@ impl DesktopState {
             active_subtitle: String::from("4K HDR10 | Direct Play | SyncPlay Active"),
             active_kind: MediaKind::Movie,
             key_events_handled: 0,
+            art: crate::artwork::ArtworkCache::default(),
         })
     }
 
@@ -390,6 +393,20 @@ impl DesktopState {
         self.guide = catalog.guide;
         self.status.clear();
         self.browse(0, 0);
+    }
+
+    /// Catalog item driving the hero: the live selection, or the demo title matching the hero.
+    #[must_use]
+    pub fn featured_item(&self) -> Option<&MediaItem> {
+        if self.is_live() {
+            let (tab, index) = self.selection;
+            return self.shelves.get(tab).and_then(|s| s.items.get(index));
+        }
+        let mut items = self.shelves.iter().flat_map(|s| s.items.iter());
+        items
+            .clone()
+            .find(|item| media_item_title(item) == self.active_title)
+            .or_else(|| items.next())
     }
 
     pub fn is_live(&self) -> bool {

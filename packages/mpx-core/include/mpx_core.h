@@ -22,7 +22,7 @@ enum {
   MPX_AUTHOR_MAX = 32,
   MPX_BODY_MAX = 160,
   MPX_EMOJI_MAX = 24,
-  MPX_DRAWLIST_MAX_CMDS = 256,
+  MPX_DRAWLIST_MAX_CMDS = 384,
   MPX_DRAWLIST_TEXT_ARENA = 4096,
   MPX_MAX_CLIP_DEPTH = 8,
   MPX_Q16_ONE = 65536
@@ -262,8 +262,24 @@ typedef enum MpxDrawCmdType {
   MPX_DRAW_GLYPH_RUN = 3,
   MPX_DRAW_VIDEO_PLANE = 4,
   MPX_DRAW_CLIP_PUSH = 5,
-  MPX_DRAW_CLIP_POP = 6
+  MPX_DRAW_CLIP_POP = 6,
+  MPX_DRAW_GRADIENT_QUAD = 7,
+  MPX_DRAW_SHADOW_RECT = 8
 } MpxDrawCmdType;
+
+enum {
+  MPX_DRAW_FLAG_NONE = 0u,
+  /* Non-interactive backdrop texture or gradient scrim allowed to bleed to viewport edges */
+  MPX_DRAW_FLAG_FULL_BLEED = 1u
+};
+
+enum {
+  MPX_CORNER_TL = 1u << 0,
+  MPX_CORNER_TR = 1u << 1,
+  MPX_CORNER_BR = 1u << 2,
+  MPX_CORNER_BL = 1u << 3,
+  MPX_CORNER_ALL = 0x0Fu
+};
 
 typedef enum MpxTextAlign {
   MPX_ALIGN_LEFT = 0,
@@ -293,6 +309,8 @@ typedef struct MpxDrawCmd {
       uint16_t v0_q12;
       uint16_t u1_q12;
       uint16_t v1_q12;
+      uint16_t radius_px;
+      uint8_t corner_mask;
     } texture_quad;
     struct {
       uint16_t text_offset;
@@ -304,8 +322,23 @@ typedef struct MpxDrawCmd {
       uint16_t plane_id;
       uint16_t aspect_num;
       uint16_t aspect_den;
+      uint16_t radius_px;
       MpxColor letterbox_color;
     } video_plane;
+    struct {
+      MpxColor color_tl;
+      MpxColor color_tr;
+      MpxColor color_bl;
+      MpxColor color_br;
+      uint16_t radius_px;
+      uint8_t corner_mask;
+    } gradient_quad;
+    struct {
+      uint16_t radius_px;
+      uint16_t spread_px;
+      int8_t offset_x;
+      int8_t offset_y;
+    } shadow_rect;
   } data;
 } MpxDrawCmd;
 
@@ -332,7 +365,28 @@ MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
                                 uint32_t texture_id, MpxColor tint,
                                 uint8_t layer);
 
+MpxStatus mpx_draw_texture_quad_rounded(MpxDrawList *list, MpxRect rect,
+                                        uint32_t texture_id, MpxColor tint,
+                                        uint16_t radius_px, uint8_t layer);
+
+MpxStatus mpx_draw_texture_quad_full_bleed(MpxDrawList *list, MpxRect rect,
+                                           uint32_t texture_id, MpxColor tint,
+                                           uint8_t layer);
+
+MpxStatus mpx_draw_gradient_quad(MpxDrawList *list, MpxRect rect,
+                                 MpxColor color_tl, MpxColor color_tr,
+                                 MpxColor color_bl, MpxColor color_br,
+                                 uint16_t radius_px, uint8_t corner_mask,
+                                 uint8_t flags, uint8_t layer);
+
+MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
+                               uint16_t radius_px, uint16_t spread_px,
+                               int8_t offset_x, int8_t offset_y, uint8_t layer);
+
 uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px);
+
+int32_t mpx_measure_text_px(MpxTier tier, const char *text,
+                            uint8_t font_size_px);
 
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
                              MpxColor color, uint8_t font_size_px,
@@ -347,6 +401,12 @@ MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
                                uint16_t plane_id, uint16_t aspect_num,
                                uint16_t aspect_den, MpxColor letterbox_color,
                                uint8_t layer);
+
+MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
+                                       uint16_t plane_id, uint16_t aspect_num,
+                                       uint16_t aspect_den,
+                                       MpxColor letterbox_color,
+                                       uint16_t radius_px, uint8_t layer);
 
 MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer);
 

@@ -57,6 +57,42 @@ static uint32_t pack_s16_xy(int16_t x, int16_t y) {
   return ((uint32_t)(uint16_t)x) | ((uint32_t)(uint16_t)y << 16);
 }
 
+static void nv2a_emit_gradient_quad(MpxXboxContext *ctx, MpxRect r, MpxColor tl,
+                                    MpxColor tr, MpxColor bl, MpxColor br) {
+  if (ctx->pushbuf_used + 20u > MPX_XBOX_PUSHBUF_DWORDS) {
+    return;
+  }
+  int16_t x0 = r.x;
+  int16_t y0 = r.y;
+  int16_t x1 = (int16_t)(r.x + r.w);
+  int16_t y1 = (int16_t)(r.y + r.h);
+
+  /* NV097_SET_BEGIN_END (0x00041808) -> QUADS */
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
+  nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_QUADS);
+  /* 4 per-vertex diffuse colors + corners (TL -> TR -> BR -> BL) */
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
+  nv2a_push(ctx, rgba8_to_abgr8(tl));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x0, y0));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
+  nv2a_push(ctx, rgba8_to_abgr8(tr));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x1, y0));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
+  nv2a_push(ctx, rgba8_to_abgr8(br));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x1, y1));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA4UB_CLR0, 1u));
+  nv2a_push(ctx, rgba8_to_abgr8(bl));
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_VERTEX_DATA2S, 1u));
+  nv2a_push(ctx, pack_s16_xy(x0, y1));
+  /* NV097_SET_BEGIN_END (0x00041808) -> END */
+  nv2a_push(ctx, nv2a_method_hdr(MPX_NV097_SET_BEGIN_END, 1u));
+  nv2a_push(ctx, MPX_NV097_SET_BEGIN_END_END);
+  ctx->submitted_quads += 1u;
+}
+
 static void nv2a_emit_quad(MpxXboxContext *ctx, MpxRect r, MpxColor rgba) {
   if (ctx->pushbuf_used + 14u > MPX_XBOX_PUSHBUF_DWORDS) {
     return;
@@ -139,9 +175,16 @@ static MpxStatus xbox_submit_drawlist(void *vctx, const MpxDrawList *list) {
     switch ((MpxDrawCmdType)c->type) {
     case MPX_DRAW_FILL_RECT:
     case MPX_DRAW_ROUND_RECT_9SLICE:
+    case MPX_DRAW_SHADOW_RECT:
     case MPX_DRAW_TEXTURE_QUAD:
     case MPX_DRAW_GLYPH_RUN:
       nv2a_emit_quad(ctx, c->rect, c->color);
+      break;
+    case MPX_DRAW_GRADIENT_QUAD:
+      nv2a_emit_gradient_quad(ctx, c->rect, c->data.gradient_quad.color_tl,
+                              c->data.gradient_quad.color_tr,
+                              c->data.gradient_quad.color_bl,
+                              c->data.gradient_quad.color_br);
       break;
     case MPX_DRAW_VIDEO_PLANE:
       nv2a_configure_yuv_combiner(ctx);

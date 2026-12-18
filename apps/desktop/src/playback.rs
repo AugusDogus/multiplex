@@ -137,8 +137,8 @@ pub trait PlaybackBackend {
 
 /// Deterministic software frame generator for headless agent PNG verification and CI.
 ///
-/// Generates repeatable dark-cinema BGRA frames using compiled `mpx-tokens` colors,
-/// an accent media-kind bar, and a moving scanline playhead marker so PNG captures
+/// Generates repeatable BGRA frames from the loaded title's procedural artwork plus an
+/// accent media-kind progress line, so PNG captures
 /// prove live video surface compositing with zero external codecs or display server.
 #[derive(Clone)]
 pub struct MockVideoSurface {
@@ -152,6 +152,7 @@ pub struct MockVideoSurface {
     duration_ms: u64,
     playback_rate: f64,
     presented_frames: u64,
+    base_frame: Vec<u8>,
 }
 
 impl MockVideoSurface {
@@ -171,7 +172,9 @@ impl MockVideoSurface {
             duration_ms: 9_780_000,
             playback_rate: 1.0,
             presented_frames: 0,
+            base_frame: Vec::new(),
         };
+        this.paint_base_frame();
         this.push_deterministic_frame()?;
         Ok(this)
     }
@@ -187,41 +190,35 @@ impl MockVideoSurface {
         [c.r, c.g, c.b]
     }
 
-    /// Generates and pushes one deterministic BGRA cinema test frame to `self.surface`.
+    /// Paints the loaded title's procedural artwork as the BGRA base frame.
+    fn paint_base_frame(&mut self) {
+        let art = crate::artwork::Artwork::new(&self.media_key, self.media_kind);
+        let mut bytes = art.paint_rgba(self.width, self.height);
+        // Rune Format::Bgra expects memory order B, G, R, A.
+        for px in bytes.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        self.base_frame = bytes;
+    }
+
+    /// Generates and pushes one deterministic BGRA cinema frame to `self.surface`: the title's
+    /// artwork with a thin key-colored progress line along the bottom edge.
     pub fn push_deterministic_frame(&mut self) -> Result<(), PlaybackError> {
         let w = self.width as usize;
         let h = self.height as usize;
         let stride = w * 4;
-        let mut bytes = vec![0u8; stride * h];
+        let mut bytes = self.base_frame.clone();
         let [ar, ag, ab] = Self::accent_for_kind(self.media_kind);
         let progress_x = (self.position_ms.min(self.duration_ms) * (w as u64))
             .checked_div(self.duration_ms)
             .map_or(w / 2, |px| px as usize);
-        let frame_phase = (self.presented_frames % 32) as usize;
-        let band_start = (h * 3) / 4;
-        let marker_x = (progress_x + frame_phase * 2) % w.max(1);
-
-        for y in 0..h {
-            let row_off = y * stride;
-            let grad = ((y * 28) / h.max(1)) as u8;
-            for x in 0..w {
-                let px = row_off + x * 4;
-                let on_progress_band = y >= band_start && y < band_start + 6 && x <= progress_x;
-                let on_playhead = x.abs_diff(marker_x) <= 2 && y > h / 6 && y < (h * 5) / 6;
-                let (r, g, b) = if on_progress_band || on_playhead {
-                    (ar, ag, ab)
-                } else {
-                    let h_grad = ((x * 22) / w.max(1)) as u8;
-                    let base_r = DARK.surface1.r.saturating_add(grad / 2);
-                    let base_g = DARK.surface1.g.saturating_add(h_grad / 2);
-                    let base_b = DARK.surface2.b.saturating_add(grad);
-                    (base_r, base_g, base_b)
-                };
-                // Rune Format::Bgra expects memory order B, G, R, A.
-                bytes[px] = b;
-                bytes[px + 1] = g;
-                bytes[px + 2] = r;
-                bytes[px + 3] = 0xFF;
+        let band = (h / 60).max(2);
+        for y in h - band..h {
+            for x in 0..progress_x.min(w) {
+                let px = y * stride + x * 4;
+                bytes[px] = ab;
+                bytes[px + 1] = ag;
+                bytes[px + 2] = ar;
             }
         }
 
@@ -272,6 +269,7 @@ impl PlaybackBackend for MockVideoSurface {
         self.duration_ms = duration_ms.max(1);
         self.position_ms = 0;
         self.state = TransportState::Playing;
+        self.paint_base_frame();
         self.push_deterministic_frame()
     }
 

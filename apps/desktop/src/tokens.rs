@@ -41,11 +41,63 @@ pub const fn desktop_caps() -> TierCapabilities {
 #[must_use]
 pub fn text_style(role: TypeRole, viewport_h: f32, weight_boost: f32) -> TextStyle {
     let min_px = typography::min_text_px(Tier::Tier1) as f32;
-    let raw_px = (typography::size_vh(role) * viewport_h / 100.0).round();
-    // Keep desktop typography crisp while honoring the compiled token scale ratio.
-    let size = (raw_px * 0.65).max(min_px);
-    let weight = (f32::from(typography::weight(Tier::Tier1)) + weight_boost).min(700.0);
+    // Desktop sits closer than a TV, so the 10-foot vh scale is tightened uniformly. This keeps
+    // the token ratios between roles (Display > Title > Body > Caption) intact.
+    let size = (typography::size_vh(role) * viewport_h / 100.0 * DESKTOP_TYPE_DENSITY)
+        .round()
+        .max(min_px);
+    let weight = (f32::from(typography::weight(Tier::Tier1)) + weight_boost).min(800.0);
     TextStyle::new(size, weight)
+}
+
+/// Uniform desktop tightening applied to the token type scale (see [`text_style`]).
+const DESKTOP_TYPE_DENSITY: f32 = 0.85;
+
+/// Blends two palette tokens in sRGB space (`t = 0` is `a`, `t = 1` is `b`).
+#[must_use]
+pub fn mix(a: Rgba8, b: Rgba8, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color::srgba_u8(
+        lerp(a.r, b.r),
+        lerp(a.g, b.g),
+        lerp(a.b, b.b),
+        lerp(a.a, b.a),
+    )
+}
+
+/// Spacing scale derived from compiled tile, sheet, scrubber, and poster-gap tokens.
+pub mod space {
+    use mpx_tokens::{TIER1, primitive};
+
+    /// Hairline stroke.
+    pub const LINE: f32 = TIER1.min_stroke_px as f32;
+    pub const XS: f32 = primitive::TRANSPORT_SCRUBBER_HEIGHT_PX as f32;
+    pub const SM: f32 = primitive::TILE_RADIUS_PX as f32;
+    pub const MD: f32 = TIER1.poster_gap_px as f32 / 2.0;
+    pub const LG: f32 = primitive::SHEET_RADIUS_PX as f32;
+    pub const XL: f32 = TIER1.poster_gap_px as f32;
+    /// Window safe margin.
+    pub const GUTTER: f32 = XL + LG;
+}
+
+/// Translucency ladder derived from the compiled sheet and hero scrim opacities, so every veil,
+/// hairline, and glass surface scales with the token source.
+pub mod veil {
+    use mpx_tokens::primitive;
+
+    /// Hairline separators and resting glass edges.
+    pub const FAINT: f32 = primitive::SHEET_SCRIM_OPACITY / 10.0;
+    /// Resting fills for rows, bubbles, and ghost controls.
+    pub const SOFT: f32 = primitive::SHEET_SCRIM_OPACITY / 6.0;
+    /// Active frosted pills and hovered rows.
+    pub const RAISED: f32 = primitive::SHEET_SCRIM_OPACITY / 4.0;
+    /// Translucent progress tracks.
+    pub const TRACK: f32 = primitive::SHEET_SCRIM_OPACITY / 2.5;
+    /// Glass panels over artwork.
+    pub const GLASS: f32 = primitive::SHEET_SCRIM_OPACITY;
+    /// Dense scrims that carry text over artwork.
+    pub const SCRIM: f32 = primitive::HERO_SCRIM_OPACITY;
 }
 
 /// Spring curve derived directly from `mpx_tokens::motion`.

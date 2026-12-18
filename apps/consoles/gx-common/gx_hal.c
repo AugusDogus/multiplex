@@ -25,12 +25,8 @@ static void *g_xfb[2] = {NULL, NULL};
 static uint8_t g_xfb_idx = 0u;
 static GXRModeObj *g_rmode = NULL;
 
-static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
-  uint8_t cr = (uint8_t)((rgba >> 24) & 0xFFu);
-  uint8_t cg = (uint8_t)((rgba >> 16) & 0xFFu);
-  uint8_t cb = (uint8_t)((rgba >> 8) & 0xFFu);
-  uint8_t ca = (uint8_t)(rgba & 0xFFu);
-
+static void gx_emit_gradient_quad(MpxRect r, MpxColor tl, MpxColor tr,
+                                  MpxColor bl, MpxColor br) {
   GX_SetNumChans(1);
   GX_SetNumTexGens(0);
   GX_SetNumTevStages(1);
@@ -42,14 +38,22 @@ static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
 
   GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
   GX_Position2s16(r.x, r.y);
-  GX_Color4u8(cr, cg, cb, ca);
+  GX_Color4u8((uint8_t)((tl >> 24) & 0xFFu), (uint8_t)((tl >> 16) & 0xFFu),
+              (uint8_t)((tl >> 8) & 0xFFu), (uint8_t)(tl & 0xFFu));
   GX_Position2s16((int16_t)(r.x + r.w), r.y);
-  GX_Color4u8(cr, cg, cb, ca);
+  GX_Color4u8((uint8_t)((tr >> 24) & 0xFFu), (uint8_t)((tr >> 16) & 0xFFu),
+              (uint8_t)((tr >> 8) & 0xFFu), (uint8_t)(tr & 0xFFu));
   GX_Position2s16((int16_t)(r.x + r.w), (int16_t)(r.y + r.h));
-  GX_Color4u8(cr, cg, cb, ca);
+  GX_Color4u8((uint8_t)((br >> 24) & 0xFFu), (uint8_t)((br >> 16) & 0xFFu),
+              (uint8_t)((br >> 8) & 0xFFu), (uint8_t)(br & 0xFFu));
   GX_Position2s16(r.x, (int16_t)(r.y + r.h));
-  GX_Color4u8(cr, cg, cb, ca);
+  GX_Color4u8((uint8_t)((bl >> 24) & 0xFFu), (uint8_t)((bl >> 16) & 0xFFu),
+              (uint8_t)((bl >> 8) & 0xFFu), (uint8_t)(bl & 0xFFu));
   GX_End();
+}
+
+static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
+  gx_emit_gradient_quad(r, rgba, rgba, rgba, rgba);
 }
 
 /*
@@ -194,8 +198,18 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
     switch ((MpxDrawCmdType)c->type) {
     case MPX_DRAW_FILL_RECT:
     case MPX_DRAW_ROUND_RECT_9SLICE:
+    case MPX_DRAW_SHADOW_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
       gx_emit_solid_quad(c->rect, c->color);
+#endif
+      ctx->submitted_quads += 1u;
+      break;
+    case MPX_DRAW_GRADIENT_QUAD:
+#if defined(__GAMECUBE__) || defined(__WII__)
+      gx_emit_gradient_quad(c->rect, c->data.gradient_quad.color_tl,
+                            c->data.gradient_quad.color_tr,
+                            c->data.gradient_quad.color_bl,
+                            c->data.gradient_quad.color_br);
 #endif
       ctx->submitted_quads += 1u;
       break;

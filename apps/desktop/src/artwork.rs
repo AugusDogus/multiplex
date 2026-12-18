@@ -1,0 +1,725 @@
+//! Procedural painterly artwork for offline Multiplex surfaces.
+//!
+//! Every pixel is derived from compiled `mpx-tokens` palette colors plus a per-title key color
+//! pair ([`KeyColors`]), so snapshots, the hero backdrop, shelf tiles, and the mock video surface
+//! all show distinct cinema art without network artwork or raw hex values.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use mpx_protocol::{MediaItem, MediaKind};
+use mpx_tokens::{Aspect, DARK, Rgba8, primitive};
+use rune::Pixels;
+
+/// Scene family painted for a title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motif {
+    /// Amber-noir skyline drowned in fog.
+    NoirCity,
+    /// Layered desert ridges under a pale sun.
+    DuneSun,
+    /// Radial speed-line burst over a neon skyline.
+    NeoBurst,
+    /// Sterile one-point-perspective office corridor.
+    Corridor,
+    /// News studio with bokeh, globe grid, and lower third.
+    Broadcast,
+    /// Concentric waveform rings for album covers.
+    SonicRing,
+    /// Dusk pagoda over hazy ridges and still water.
+    DuskPagoda,
+}
+
+/// Per-title key colors, always derived from palette tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyColors {
+    /// Dominant hue of the artwork, used for UI washes and focus glows.
+    pub key: Rgba8,
+    /// Secondary highlight hue.
+    pub glow: Rgba8,
+}
+
+/// Deterministic artwork description for one title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Artwork {
+    pub motif: Motif,
+    pub keys: KeyColors,
+    seed: u32,
+}
+
+/// Texture role, which fixes the aspect ratio and resolution of a generated buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArtSlot {
+    /// Full-bleed 16:9 hero backdrop.
+    Backdrop,
+    /// Shelf tile at the media kind's native aspect ratio.
+    Tile,
+}
+
+const HUES: [Rgba8; 5] = [
+    DARK.accent,
+    DARK.warning,
+    DARK.live,
+    DARK.host,
+    DARK.sync_active,
+];
+
+impl Artwork {
+    /// Resolves the motif and key colors for a rating key of the given media kind.
+    #[must_use]
+    pub fn new(key: &str, kind: MediaKind) -> Self {
+        let seed = fnv1a(key);
+        let pick = |offset: u32| HUES[((seed >> offset) % HUES.len() as u32) as usize];
+        let keyed = |motif, key, glow| Self {
+            motif,
+            keys: KeyColors { key, glow },
+            seed,
+        };
+        let lower = key.to_ascii_lowercase();
+        match kind {
+            MediaKind::Movie if lower.contains("blade-runner") => {
+                keyed(Motif::NoirCity, DARK.accent, DARK.warning)
+            }
+            MediaKind::Movie if lower.contains("dune") => {
+                keyed(Motif::DuneSun, DARK.warning, DARK.accent)
+            }
+            MediaKind::Movie if lower.contains("akira") => {
+                keyed(Motif::NeoBurst, DARK.live, DARK.host)
+            }
+            MediaKind::Movie => {
+                let motif = [Motif::NoirCity, Motif::DuneSun, Motif::NeoBurst][(seed % 3) as usize];
+                keyed(motif, pick(3), pick(9))
+            }
+            MediaKind::Tv => keyed(Motif::Corridor, DARK.sync_active, DARK.host),
+            MediaKind::LiveTv => keyed(Motif::Broadcast, DARK.live, DARK.host),
+            MediaKind::Music if seed.is_multiple_of(2) => {
+                keyed(Motif::SonicRing, DARK.sync_active, DARK.host)
+            }
+            MediaKind::Music => keyed(Motif::SonicRing, pick(5), pick(11)),
+            MediaKind::Photo => keyed(Motif::DuskPagoda, DARK.warning, DARK.host),
+        }
+    }
+
+    /// Resolves artwork for a catalog item.
+    #[must_use]
+    pub fn for_item(item: &MediaItem) -> Self {
+        Self::new(item.key(), item.media_kind())
+    }
+
+    /// Native tile aspect ratio for a media kind, from `mpx_tokens::primitive`.
+    #[must_use]
+    pub const fn tile_aspect(kind: MediaKind) -> Aspect {
+        match kind {
+            MediaKind::Movie => primitive::TILE_POSTER,
+            MediaKind::Tv => primitive::TILE_STILL,
+            MediaKind::LiveTv => primitive::TILE_CHANNEL,
+            MediaKind::Music => primitive::TILE_ALBUM,
+            MediaKind::Photo => primitive::TILE_PHOTO,
+        }
+    }
+
+    /// Paints the artwork into a tightly packed RGBA8 buffer of `width * height * 4` bytes.
+    #[must_use]
+    pub fn paint_rgba(&self, width: u32, height: u32) -> Vec<u8> {
+        let (w, h) = (width.max(1) as usize, height.max(1) as usize);
+        let ar = w as f32 / h as f32;
+        let mut out = vec![0u8; w * h * 4];
+        let canvas = rgb(DARK.canvas);
+        for y in 0..h {
+            let v = (y as f32 + 0.5) / h as f32;
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / w as f32;
+                let mut c = self.shade(u * ar, v, ar);
+                // Film grain and a soft optical vignette.
+                let grain = (hash2(x as u32, y as u32, self.seed ^ 0x9E37) - 0.5) * 0.035;
+                let du = u - 0.5;
+                let dv = v - 0.5;
+                let vig = 1.0 - 0.55 * (du * du + dv * dv);
+                c = mix(canvas, c, vig.clamp(0.0, 1.0));
+                let px = (y * w + x) * 4;
+                for (i, ch) in c.iter().enumerate() {
+                    out[px + i] = to_u8(ch + grain);
+                }
+                out[px + 3] = 0xFF;
+            }
+        }
+        out
+    }
+
+    /// Paints the artwork as a Rune [`Pixels`] image.
+    #[must_use]
+    pub fn pixels(&self, width: u32, height: u32) -> Pixels {
+        Pixels::from_rgba(width, height, self.paint_rgba(width, height))
+    }
+
+    /// Pixel dimensions generated for a slot and media kind.
+    #[must_use]
+    pub const fn slot_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
+        match slot {
+            ArtSlot::Backdrop => (
+                primitive::HERO_BACKDROP.w * 64,
+                primitive::HERO_BACKDROP.h * 64,
+            ),
+            ArtSlot::Tile => {
+                let a = Self::tile_aspect(kind);
+                let unit = 384 / if a.w > a.h { a.w } else { a.h };
+                (a.w * unit, a.h * unit)
+            }
+        }
+    }
+
+    fn shade(&self, x: f32, v: f32, ar: f32) -> V3 {
+        match self.motif {
+            Motif::NoirCity => self.noir_city(x, v, ar),
+            Motif::DuneSun => self.dune_sun(x, v, ar),
+            Motif::NeoBurst => self.neo_burst(x, v, ar),
+            Motif::Corridor => self.corridor(x, v, ar),
+            Motif::Broadcast => self.broadcast(x, v, ar),
+            Motif::SonicRing => self.sonic_ring(x, v, ar),
+            Motif::DuskPagoda => self.dusk_pagoda(x, v, ar),
+        }
+    }
+
+    fn noir_city(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let horizon = 0.66;
+        // Rust-dark zenith to a burning amber horizon.
+        let t = smoothstep(0.0, horizon, v);
+        let mut sky = mix(mix(canvas, glow, 0.22), mix(key, glow, 0.35), t * t);
+        // Giant diffuse sodium glow behind the towers.
+        let gx = ar * 0.68;
+        let d = ((x - gx).powi(2) + (v - 0.52).powi(2) * 1.6).sqrt();
+        sky = add(sky, scale(key, 0.55 * (-d * 3.2).exp()));
+        // Crepuscular shafts fanning out of the glow.
+        let ray = fbm((v - 0.52).atan2(x - gx) * 9.0, 0.5, s ^ 3, 2);
+        sky = add(
+            sky,
+            scale(key, 0.12 * smoothstep(0.45, 0.8, ray) * (-d * 1.4).exp()),
+        );
+        // Drifting fog bands.
+        let fog = fbm(x * 2.2, v * 7.0, s, 4);
+        sky = mix(sky, mix(key, rgb(DARK.text_primary), 0.15), 0.18 * fog * t);
+
+        let mut c = sky;
+        // Three skyline layers, hazier toward the back.
+        for layer in 0..3u32 {
+            let depth = layer as f32 / 2.0;
+            let density = 7.0 + layer as f32 * 5.0;
+            let col = (x * density + layer as f32 * 3.7).floor();
+            let ci = col as i32 as u32;
+            let hgt = 0.12 + 0.34 * hash2(ci, layer, s) * (1.0 - depth * 0.45);
+            let spire = hash2(ci, layer + 17, s) > 0.82;
+            let fx = (x * density + layer as f32 * 3.7).fract();
+            let base = horizon + 0.05 + depth * 0.1;
+            let mut top = base - hgt;
+            if spire && (fx - 0.5).abs() < 0.08 {
+                top -= 0.08;
+            }
+            if v > top {
+                let haze = 0.62 - depth * 0.42;
+                let silhouette = mix(canvas, mix(key, glow, 0.5), 0.10 + 0.08 * (1.0 - depth));
+                c = mix(silhouette, sky, haze.clamp(0.0, 1.0));
+                // Lit windows on the nearer layers.
+                if layer > 0 {
+                    let wy = ((v - top) * 120.0).floor() as i32 as u32;
+                    let wx = (fx * 6.0).floor() as u32;
+                    let odds = if layer == 1 { 0.95 } else { 0.92 };
+                    let lit = hash2(ci * 7 + wx, wy, s ^ layer) > odds;
+                    let in_cell = ((v - top) * 120.0).fract() < 0.45 && (fx * 6.0).fract() < 0.45;
+                    if lit && in_cell && fx > 0.08 && fx < 0.92 {
+                        c = mix(c, mix(key, rgb(DARK.text_primary), 0.3), 0.75 - depth * 0.3);
+                    }
+                }
+            }
+        }
+        // Wet street reflecting the glow.
+        if v > 0.9 {
+            let r = (v - 0.9) / 0.1;
+            c = mix(
+                c,
+                mix(canvas, key, 0.12 + 0.1 * fbm(x * 30.0, v * 4.0, s, 2)),
+                r,
+            );
+        }
+        // Lone figure in a long coat, lit from behind.
+        let fx = ar * 0.33;
+        let head = ((x - fx).powi(2) + (v - 0.815).powi(2)).sqrt() < 0.011;
+        let coat_w = 0.012 + (v - 0.83).max(0.0) * 0.25;
+        let coat = v > 0.826 && v < 0.905 && (x - fx).abs() < coat_w;
+        if head || coat {
+            c = mix(canvas, c, 0.08);
+        }
+        // Low ground mist over everything.
+        let mist = smoothstep(0.7, 0.98, v) * fbm(x * 3.0 + 9.0, v * 10.0, s ^ 7, 3);
+        mix(c, mix(key, rgb(DARK.text_primary), 0.2), 0.22 * mist)
+    }
+
+    fn dune_sun(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let pale = mix(glow, rgb(DARK.text_primary), 0.45);
+        let t = smoothstep(0.0, 0.6, v);
+        let mut c = mix(mix(canvas, key, 0.35), mix(key, pale, 0.55), t);
+        // Pale sun with a wide halo.
+        let (sx, sy) = (ar * 0.62, 0.34);
+        let d = ((x - sx).powi(2) + (v - sy).powi(2)).sqrt();
+        c = add(c, scale(pale, 0.35 * (-d * 5.0).exp()));
+        if d < 0.11 {
+            c = mix(
+                c,
+                mix(pale, rgb(DARK.text_primary), 0.4),
+                smoothstep(0.11, 0.1, d),
+            );
+        }
+        // Dust haze.
+        c = mix(c, pale, 0.1 * fbm(x * 1.5, v * 5.0, s, 3));
+        for layer in 0..4u32 {
+            let depth = 1.0 - layer as f32 / 3.0;
+            let f = 2.2 + layer as f32 * 1.4;
+            let ph = hash2(layer, 3, s) * std::f32::consts::TAU;
+            let ridge = 0.56
+                + layer as f32 * 0.1
+                + 0.05 * (x * f + ph).sin()
+                + 0.04 * fbm(x * f * 0.8, layer as f32, s, 3);
+            if v > ridge {
+                let slope = (x * f + ph).cos();
+                let lit = 0.5 + 0.5 * slope;
+                let near = mix(mix(canvas, key, 0.55), mix(key, pale, 0.25), lit);
+                let far = mix(c, near, 0.35);
+                let tone = mix(near, far, depth * 0.7);
+                let ripples =
+                    0.04 * ((v * 220.0 + x * 40.0 + fbm(x * 6.0, v * 6.0, s, 2) * 8.0).sin());
+                c = add(tone, [ripples; 3]);
+                // Shadowed crest line.
+                if v - ridge < 0.006 {
+                    c = mix(c, canvas, 0.25 * (1.0 - depth));
+                }
+            }
+        }
+        c
+    }
+
+    fn neo_burst(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let white = rgb(DARK.text_primary);
+        let (cx, cy) = (ar * 0.5, 0.42);
+        let (dx, dy) = (x - cx, v - cy);
+        let r = (dx * dx + dy * dy).sqrt();
+        let ang = dy.atan2(dx);
+        let mut c = mix(mix(canvas, key, 0.55), canvas, smoothstep(0.0, 0.9, r));
+        // Radial speed lines.
+        let bin = ((ang + std::f32::consts::PI) * 36.0).floor() as u32;
+        let streak = hash2(bin, 1, s);
+        if streak > 0.55 {
+            let fade = (-r * 2.2).exp() * (streak - 0.55) * 2.2;
+            c = add(c, scale(mix(key, white, 0.3), fade));
+        }
+        // White-hot core.
+        c = add(c, scale(mix(key, white, 0.7), (-r * 9.0).exp()));
+        if r < 0.07 {
+            c = mix(c, white, smoothstep(0.07, 0.05, r));
+        }
+        // Shockwave ring.
+        c = add(c, scale(glow, 0.5 * (-(r - 0.22).abs() * 60.0).exp()));
+        // Neon skyline.
+        let col = (x * 16.0).floor() as u32;
+        let top = 0.74 - 0.16 * hash2(col, 9, s);
+        if v > top {
+            c = mix(canvas, key, 0.06);
+            let wy = ((v - top) * 120.0).floor() as u32;
+            let wx = ((x * 16.0).fract() * 6.0).floor() as u32;
+            if hash2(col * 13 + wx, wy, s) > 0.95 {
+                c = mix(c, if wx.is_multiple_of(2) { key } else { glow }, 0.8);
+            }
+        }
+        // Tail-light trail across the street.
+        let trail = (-(v - 0.86).abs() * 160.0).exp() * smoothstep(0.1 * ar, 0.75 * ar, x);
+        add(c, scale(mix(key, white, 0.2), trail))
+    }
+
+    fn corridor(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let white = rgb(DARK.text_primary);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let wall_tone = mix(white, glow, 0.08);
+        let (dx, dy) = (x - ar * 0.5, v - 0.46);
+        let (hw, hh) = (0.55, 0.42);
+        let side = dx.abs() / hw > dy.abs() / hh;
+        let z = if side {
+            hw / dx.abs().max(1e-4)
+        } else {
+            hh / dy.abs().max(1e-4)
+        };
+        let far = 9.0;
+        let mut c = if z > far {
+            // Lit doorway at the vanishing point.
+            mix(white, glow, 0.12)
+        } else if side {
+            let panel = (z * 1.3).fract() < 0.04;
+            let base = mix(wall_tone, canvas, 0.15);
+            if panel { mix(base, canvas, 0.25) } else { base }
+        } else if dy > 0.0 {
+            // Green carpet with subtle pile noise.
+            let carpet = mix(mix(canvas, key, 0.55), key, 0.15);
+            add(carpet, [0.05 * (fbm(dx * z * 6.0, z * 3.0, s, 2) - 0.5); 3])
+        } else {
+            let strip = (z * 1.3 + 0.5).fract() < 0.12 && (dx * z).abs() < 0.3;
+            if strip {
+                white
+            } else {
+                mix(wall_tone, canvas, 0.08)
+            }
+        };
+        // Depth fog toward the bright far end, darkening near the lens.
+        let fog = smoothstep(1.0, far, z);
+        c = mix(c, mix(white, glow, 0.1), fog * 0.65);
+        c = mix(mix(canvas, key, 0.2), c, smoothstep(0.6, 2.2, z).max(0.35));
+        // Small figure in the distance.
+        let fz = 4.6;
+        let (fx, fy) = (0.0, hh / fz);
+        let fh = 0.32 / fz;
+        let in_fig = (dx - fx).abs() < 0.018 && dy < fy && dy > fy - fh;
+        let fig_head = ((dx - fx).powi(2) + (dy - (fy - fh - 0.012)).powi(2)).sqrt() < 0.012;
+        if in_fig || fig_head {
+            c = mix(canvas, c, 0.25);
+        }
+        c
+    }
+
+    fn broadcast(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let white = rgb(DARK.text_primary);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let diag = (x / ar * 0.6 + v * 0.4).clamp(0.0, 1.0);
+        let mut c = mix(mix(canvas, glow, 0.45), mix(canvas, key, 0.35), diag);
+        // Bokeh city lights.
+        for i in 0..14u32 {
+            let bx = hash2(i, 1, s) * ar;
+            let by = hash2(i, 2, s) * 0.6;
+            let br = 0.03 + 0.05 * hash2(i, 3, s);
+            let d = ((x - bx).powi(2) + (v - by).powi(2)).sqrt();
+            let tint = if i % 3 == 0 {
+                key
+            } else if i % 3 == 1 {
+                glow
+            } else {
+                white
+            };
+            c = add(c, scale(tint, 0.18 * smoothstep(br, br * 0.7, d)));
+        }
+        // Glowing globe grid.
+        let (gx, gy, gr) = (ar * 0.72, 0.42, 0.3);
+        let (dx, dy) = (x - gx, v - gy);
+        let d = (dx * dx + dy * dy).sqrt();
+        if d < gr {
+            let lat = (dy / gr).asin();
+            let lon = (dx / (gr * lat.cos().max(0.05))).clamp(-1.0, 1.0).asin();
+            let grid = ((lat * 6.0).sin().abs() < 0.06) || ((lon * 6.0).sin().abs() < 0.06);
+            c = add(c, scale(glow, 0.12));
+            if grid {
+                c = add(c, scale(mix(glow, white, 0.4), 0.35));
+            }
+        }
+        c = add(c, scale(glow, 0.3 * (-(d - gr).abs() * 50.0).exp()));
+        // Lower third.
+        if v > 0.7 && v < 0.79 && x < ar * 0.62 {
+            c = mix(key, mix(key, canvas, 0.2), (v - 0.7) / 0.09);
+            if x < ar * 0.04 {
+                c = white;
+            }
+        } else if (0.79..0.83).contains(&v) && x < ar * 0.62 {
+            c = mix(white, canvas, 0.12);
+        }
+        // Anchor desk.
+        if v > 0.86 {
+            let edge = (-(v - 0.86) * 90.0).exp();
+            c = add(
+                mix(canvas, glow, 0.12),
+                scale(mix(glow, white, 0.5), 0.5 * edge),
+            );
+        }
+        c
+    }
+
+    fn sonic_ring(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let white = rgb(DARK.text_primary);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let (dx, dy) = (x - ar * 0.5, v - 0.5);
+        let r = (dx * dx + dy * dy).sqrt();
+        let ang = dy.atan2(dx);
+        let mut c = mix(mix(canvas, glow, 0.35), canvas, smoothstep(0.0, 0.75, r));
+        // Vinyl grooves.
+        c = add(c, [0.025 * (r * 420.0).sin(); 3]);
+        for ring in 0..3u32 {
+            let base = 0.2 + ring as f32 * 0.085;
+            let wave = 0.018
+                * (ang * (6.0 + ring as f32 * 5.0) + hash2(ring, 0, s) * std::f32::consts::TAU)
+                    .sin()
+                * fbm(ang * 2.0, ring as f32, s, 2);
+            let e = (-(r - base - wave).abs() * 140.0).exp();
+            let tint = match ring {
+                0 => mix(key, white, 0.4),
+                1 => key,
+                _ => glow,
+            };
+            c = add(c, scale(tint, 0.9 * e));
+        }
+        // Center label.
+        if r < 0.1 {
+            c = mix(c, mix(key, canvas, 0.25), smoothstep(0.1, 0.095, r));
+            if r < 0.012 {
+                c = canvas;
+            }
+        }
+        c
+    }
+
+    fn dusk_pagoda(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let s = self.seed;
+        let canvas = rgb(DARK.canvas);
+        let white = rgb(DARK.text_primary);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let horizon = 0.68;
+        let t = smoothstep(0.0, horizon, v);
+        let top = mix(canvas, glow, 0.4);
+        let mid = mix(glow, key, 0.6);
+        let low = mix(key, white, 0.35);
+        let mut c = if t < 0.6 {
+            mix(top, mid, t / 0.6)
+        } else {
+            mix(mid, low, (t - 0.6) / 0.4)
+        };
+        // Setting sun.
+        let d = ((x - ar * 0.3).powi(2) + (v - 0.6).powi(2)).sqrt();
+        c = add(c, scale(low, 0.4 * (-d * 6.0).exp()));
+        // Hazy ridges.
+        for layer in 0..2u32 {
+            let ridge =
+                0.5 + layer as f32 * 0.08 + 0.08 * fbm(x * 2.5 + layer as f32 * 5.0, 1.0, s, 4);
+            if v > ridge && v < horizon {
+                c = mix(c, mix(canvas, glow, 0.35), 0.35 + layer as f32 * 0.2);
+            }
+        }
+        // Five-tier pagoda silhouette.
+        let px = ar * 0.68;
+        let dxp = (x - px).abs();
+        let mut pagoda = dxp < 0.004 && v > 0.16 && v < 0.24;
+        for tier in 0..5u32 {
+            let ty = 0.24 + tier as f32 * 0.088;
+            let roof_w = 0.06 + tier as f32 * 0.016;
+            let body_w = roof_w * 0.55;
+            let in_roof = v > ty && v < ty + 0.022 && dxp < roof_w + (v - ty) * 0.5;
+            let lift = v > ty - 0.012 && v < ty && dxp > roof_w - 0.012 && dxp < roof_w + 0.004;
+            let in_body = v >= ty + 0.022 && v < ty + 0.088 && dxp < body_w;
+            pagoda |= in_roof || lift || in_body;
+        }
+        if pagoda && v < horizon {
+            c = mix(canvas, glow, 0.08);
+        }
+        // Tree line.
+        let trees = horizon - 0.04 - 0.05 * fbm(x * 14.0, 2.0, s, 3);
+        if v > trees && v < horizon {
+            c = mix(canvas, glow, 0.06);
+        }
+        // Mirrored water with ripples.
+        if v >= horizon {
+            let mv = horizon - (v - horizon) * 1.2;
+            let ripple = 0.006 * (v * 260.0 + fbm(x * 8.0, v * 30.0, s, 2) * 6.0).sin();
+            let refl = self.dusk_sky_only(x + ripple, mv.max(0.0), ar);
+            c = mix(refl, canvas, 0.35 + 0.4 * (v - horizon) / (1.0 - horizon));
+        }
+        c
+    }
+
+    fn dusk_sky_only(&self, x: f32, v: f32, ar: f32) -> V3 {
+        let canvas = rgb(DARK.canvas);
+        let white = rgb(DARK.text_primary);
+        let key = rgb(self.keys.key);
+        let glow = rgb(self.keys.glow);
+        let t = smoothstep(0.0, 0.68, v);
+        let top = mix(canvas, glow, 0.4);
+        let mid = mix(glow, key, 0.6);
+        let low = mix(key, white, 0.35);
+        let c = if t < 0.6 {
+            mix(top, mid, t / 0.6)
+        } else {
+            mix(mid, low, (t - 0.6) / 0.4)
+        };
+        let d = ((x - ar * 0.3).powi(2) + (v - 0.6).powi(2)).sqrt();
+        add(c, scale(low, 0.4 * (-d * 6.0).exp()))
+    }
+}
+
+/// Lazily painted, per-session artwork cache keyed by rating key and slot.
+#[derive(Default)]
+pub struct ArtworkCache {
+    images: RefCell<HashMap<(String, ArtSlot), Pixels>>,
+}
+
+impl ArtworkCache {
+    /// Returns (painting on first use) the artwork image for `item` in `slot`.
+    pub fn pixels(&self, item: &MediaItem, slot: ArtSlot) -> Pixels {
+        let cache_key = (item.key().to_owned(), slot);
+        if let Some(found) = self.images.borrow().get(&cache_key) {
+            return found.clone();
+        }
+        let (w, h) = Artwork::slot_size(slot, item.media_kind());
+        let image = Artwork::for_item(item).pixels(w, h);
+        self.images.borrow_mut().insert(cache_key, image.clone());
+        image
+    }
+}
+
+type V3 = [f32; 3];
+
+fn rgb(c: Rgba8) -> V3 {
+    [
+        f32::from(c.r) / 255.0,
+        f32::from(c.g) / 255.0,
+        f32::from(c.b) / 255.0,
+    ]
+}
+
+fn mix(a: V3, b: V3, t: f32) -> V3 {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(a: V3, k: f32) -> V3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn to_u8(x: f32) -> u8 {
+    (x.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fnv1a(s: &str) -> u32 {
+    s.bytes().fold(0x811C_9DC5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+fn hash2(x: u32, y: u32, seed: u32) -> f32 {
+    let mut h = x
+        .wrapping_mul(0x8DA6_B343)
+        .wrapping_add(y.wrapping_mul(0xD816_3841))
+        .wrapping_add(seed.wrapping_mul(0xCB1A_B31F));
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5BD1_E995);
+    h ^= h >> 15;
+    (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
+    let (xf, yf) = (x.floor(), y.floor());
+    let (xi, yi) = (xf as i32 as u32, yf as i32 as u32);
+    let (tx, ty) = (x - xf, y - yf);
+    let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+    let a = hash2(xi, yi, seed);
+    let b = hash2(xi.wrapping_add(1), yi, seed);
+    let c = hash2(xi, yi.wrapping_add(1), seed);
+    let d = hash2(xi.wrapping_add(1), yi.wrapping_add(1), seed);
+    let top = a + (b - a) * sx;
+    let bottom = c + (d - c) * sx;
+    top + (bottom - top) * sy
+}
+
+fn fbm(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
+    let (mut sum, mut amp, mut freq, mut norm) = (0.0, 0.5, 1.0, 0.0);
+    for o in 0..octaves {
+        sum += amp * value_noise(x * freq, y * freq, seed.wrapping_add(o * 101));
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    sum / norm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_titles_resolve_distinct_token_keyed_motifs() {
+        let br = Artwork::new("movie-blade-runner-2049", MediaKind::Movie);
+        assert_eq!(br.motif, Motif::NoirCity);
+        assert_eq!(br.keys.key, DARK.accent);
+        assert_eq!(
+            Artwork::new("movie-dune-part-two", MediaKind::Movie).motif,
+            Motif::DuneSun
+        );
+        assert_eq!(
+            Artwork::new("movie-akira", MediaKind::Movie).motif,
+            Motif::NeoBurst
+        );
+        assert_eq!(
+            Artwork::new("live-ch-4-1", MediaKind::LiveTv).motif,
+            Motif::Broadcast
+        );
+    }
+
+    #[test]
+    fn painted_art_is_opaque_varied_and_deterministic() {
+        let art = Artwork::new("photo-kyoto-dusk", MediaKind::Photo);
+        let a = art.paint_rgba(64, 48);
+        assert_eq!(a.len(), 64 * 48 * 4);
+        assert!(a.as_chunks::<4>().0.iter().all(|px| px[3] == 0xFF));
+        let distinct: std::collections::HashSet<_> = a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| (px[0], px[1], px[2]))
+            .collect();
+        assert!(
+            distinct.len() > 200,
+            "expected painterly variance, got {}",
+            distinct.len()
+        );
+        assert_eq!(a, art.paint_rgba(64, 48));
+    }
+
+    #[test]
+    fn tile_slots_follow_token_aspect_ratios() {
+        assert_eq!(
+            Artwork::slot_size(ArtSlot::Tile, MediaKind::Movie),
+            (256, 384)
+        );
+        assert_eq!(Artwork::slot_size(ArtSlot::Tile, MediaKind::Tv), (384, 216));
+        assert_eq!(
+            Artwork::slot_size(ArtSlot::Tile, MediaKind::Music),
+            (384, 384)
+        );
+        assert_eq!(
+            Artwork::slot_size(ArtSlot::Backdrop, MediaKind::Movie),
+            (1024, 576)
+        );
+    }
+}

@@ -814,24 +814,47 @@ static void run_drawlist_and_layout_tests(void) {
                                 MPX_FOCUS_OUTLINE_RGBA8, 1u, 25u) == MPX_OK,
              "overscan clamped draw");
 
+      /* Exercise hardware depth primitives: gradient quad + feathered shadow */
+      MpxRect grad_r = {40, 40, 200, 80};
+      EXPECT(mpx_draw_gradient_quad(&list, grad_r, MPX_COLOR_CANVAS_RGBA8,
+                                    MPX_COLOR_CANVAS_RGBA8,
+                                    MPX_COLOR_SURFACE2_RGBA8,
+                                    MPX_COLOR_SURFACE2_RGBA8, 8u,
+                                    MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE,
+                                    26u) == MPX_OK,
+             "gradient quad draw");
+      EXPECT(mpx_draw_shadow_rect(&list, grad_r, MPX_COLOR_CANVAS_RGBA8, 8u, 8u,
+                                  0, 2, 25u) == MPX_OK,
+             "shadow rect draw");
+
       EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
              "drawlist safe area / stroke / even scanline validation");
 
-      /* Explicitly assert every command in Tier 4 is strictly inside 592x444 safe rect */
+      /* Explicitly assert every UI command in Tier 4 is strictly inside 592x444 safe rect */
       if (tiers[ti] == MPX_TIER_4) {
         for (size_t ci = 0; ci < list.cmd_count; ++ci) {
           const MpxDrawCmd *c = &list.cmds[ci];
           if (c->type == (uint8_t)MPX_DRAW_CLIP_POP) {
             continue;
           }
-          EXPECT(c->rect.x >= (int16_t)MPX_TIER4_SAFE_X &&
-                     c->rect.y >= (int16_t)MPX_TIER4_SAFE_Y &&
-                     (c->rect.x + c->rect.w) <=
-                         (int16_t)(MPX_TIER4_SAFE_X + MPX_TIER4_SAFE_W) &&
-                     (c->rect.y + c->rect.h) <=
-                         (int16_t)(MPX_TIER4_SAFE_Y + MPX_TIER4_SAFE_H),
-                 "Tier 4 cmd %zu out of 592x444 safe rect: (%d,%d,%d,%d)", ci,
-                 c->rect.x, c->rect.y, c->rect.w, c->rect.h);
+          if ((c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u) {
+            EXPECT(c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD ||
+                       c->type == (uint8_t)MPX_DRAW_GRADIENT_QUAD,
+                   "Tier 4 full-bleed only allowed on backdrop texture/gradient");
+            EXPECT(c->rect.x >= 0 && c->rect.y >= 0 &&
+                       (c->rect.x + c->rect.w) <= (int16_t)MPX_TIER4_LOGICAL_W &&
+                       (c->rect.y + c->rect.h) <= (int16_t)MPX_TIER4_LOGICAL_H,
+                   "Tier 4 full-bleed cmd %zu out of 640x480 viewport", ci);
+          } else {
+            EXPECT(c->rect.x >= (int16_t)MPX_TIER4_SAFE_X &&
+                       c->rect.y >= (int16_t)MPX_TIER4_SAFE_Y &&
+                       (c->rect.x + c->rect.w) <=
+                           (int16_t)(MPX_TIER4_SAFE_X + MPX_TIER4_SAFE_W) &&
+                       (c->rect.y + c->rect.h) <=
+                           (int16_t)(MPX_TIER4_SAFE_Y + MPX_TIER4_SAFE_H),
+                   "Tier 4 cmd %zu out of 592x444 safe rect: (%d,%d,%d,%d)", ci,
+                   c->rect.x, c->rect.y, c->rect.w, c->rect.h);
+          }
           if (c->stroke_px > 0u) {
             EXPECT(c->stroke_px >= MPX_TIER4_MIN_STROKE_PX,
                    "Tier 4 cmd %zu stroke < 2px", ci);
@@ -1210,9 +1233,9 @@ static void run_app_controller_tests(void) {
              app.seat_count == 4u,
          "seed demo populates catalog and room");
 
-  /* Verify Tier 4 Home measured-width ellipsis: ZERO clipped characters! */
+  /* Verify Tier 4 Home proportional Inter measurement: ZERO clipped glyph runs! */
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render seeded home t4");
-  bool saw_ellipsized_solaris = false;
+  bool saw_solaris = false;
   bool saw_compact_meta = false;
   for (size_t i = 0u; i < list.cmd_count; ++i) {
     const MpxDrawCmd *c = &list.cmds[i];
@@ -1220,20 +1243,38 @@ static void run_app_controller_tests(void) {
       continue;
     }
     const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
-    uint8_t adv = mpx_glyph_advance_px(MPX_TIER_4, c->data.glyph_run.font_size_px);
-    int32_t px_w = (int32_t)c->data.glyph_run.text_len * (int32_t)adv;
+    int32_t px_w =
+        mpx_measure_text_px(MPX_TIER_4, txt, c->data.glyph_run.font_size_px);
     EXPECT(px_w <= (int32_t)c->rect.w,
            "Tier 4 glyph run '%s' (%dpx) clips inside rect width %dpx", txt,
            px_w, (int)c->rect.w);
-    if (strcmp(txt, "Solaris D...") == 0) {
-      saw_ellipsized_solaris = true;
+    if (strcmp(txt, "Solaris Drift") == 0) {
+      saw_solaris = true;
     }
-    if (strcmp(txt, "2026 | 2h08m") == 0) {
+    if (strstr(txt, "2026") != NULL && strstr(txt, "2h 08m") != NULL) {
       saw_compact_meta = true;
     }
   }
-  EXPECT(saw_ellipsized_solaris, "Tier 4 focused card title ellipsized with ...");
-  EXPECT(saw_compact_meta, "Tier 4 compact metadata 2026 | 2h08m fits unclipped");
+  EXPECT(saw_solaris, "Tier 4 focused title Solaris Drift fits cleanly with Inter");
+  EXPECT(saw_compact_meta, "Tier 4 cinema metadata 2026 · 2h 08m fits unclipped");
+
+  /* Explicitly verify proportional ellipsizer truncates an overlong string cleanly */
+  static MpxDrawList ellip_list;
+  EXPECT(mpx_drawlist_reset(&ellip_list, MPX_TIER_4) == MPX_OK, "ellip reset");
+  MpxRect narrow_r = {40, 40, 72, 20};
+  EXPECT(mpx_draw_glyph_run_ellipsized(&ellip_list, narrow_r,
+                                       "A Very Long Cinema Title That Overflows",
+                                       MPX_COLOR_TEXT_PRIMARY_RGBA8, 14u,
+                                       MPX_ALIGN_LEFT, 0u) == MPX_OK,
+         "ellip emit");
+  EXPECT(ellip_list.cmd_count == 1u, "ellip emitted 1 cmd");
+  if (ellip_list.cmd_count == 1u) {
+    const char *et = &ellip_list.text_arena[ellip_list.cmds[0].data.glyph_run.text_offset];
+    int32_t ew = mpx_measure_text_px(MPX_TIER_4, et, 14u);
+    EXPECT(ew <= narrow_r.w && strstr(et, "\xE2\x80\xA6") != NULL,
+           "proportional ellipsizer truncated cleanly to '%s' (%dpx <= %dpx)",
+           et, ew, (int)narrow_r.w);
+  }
 
   /* PIN Auth -> Home transition */
   EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH) == MPX_OK, "pin screen");

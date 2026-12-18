@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""
+Generate packages/mpx-core/include/mpx_font_atlas.h from system Inter fonts.
+
+Rasterizes Inter Display / Inter into compact 8-bit alpha (I8) tight-packed
+bitmaps with proportional glyph metrics, clean baselines, and descenders.
+Fits easily in GameCube's 24 MiB MEM1 (~120 KiB total in .rodata).
+
+Usage:
+  python3 packages/mpx-core/scripts/generate-font-atlas.py
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+from pathlib import Path
+from typing import List, Tuple
+
+from PIL import Image, ImageDraw, ImageFont
+
+FONT_TTC_PATH = "/usr/share/fonts/inter/Inter.ttc"
+
+# Face definitions: (c_name, ttc_index, px_size, deflicker_480i)
+# TTC indices verified on /usr/share/fonts/inter/Inter.ttc:
+#   10: Inter Medium
+#   12: Inter SemiBold
+#   30: Inter Display SemiBold
+#   32: Inter Display Bold
+FACES: List[Tuple[str, int, int, bool]] = [
+    ("inter_13_sb", 12, 13, True),   # Tier 4 Caption / Metadata / Badges (crisp open counters)
+    ("inter_14_md", 10, 14, True),   # Tier 4 Body / Tabs / Buttons / Card Titles
+    ("inter_18_sb", 30, 18, True),   # Tier 4 Section Headings / Wordmark / Tier 2 Caption
+    ("inter_24_md", 10, 24, False),  # Tier 2/3 Body / Tabs / Buttons / Card Titles
+    ("inter_28_bd", 32, 28, True),   # Tier 4 Hero Display / Tier 2 Section Headings
+    ("inter_40_bd", 32, 40, False),  # Tier 3 Hero Display / Tier 2 Hero Display (1.45x)
+]
+
+# Character set:
+#   0..94 : ASCII 0x20..0x7E
+#   95    : U+00B7 middle dot '·'
+#   96    : U+2026 ellipsis '…'
+#   97    : U+2022 bullet '•'
+#   98    : U+25B6 geometric play triangle '▶' (synthesized cleanly at supersample)
+SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6]
+GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS)
+
+
+def deflicker_480i_column(
+    bitmap: List[List[int]], max_peak_delta: int = 16, lift_dot: bool = False
+) -> List[List[int]]:
+    """
+    Guarantee zero 1-scanline isolated vertical peaks or valleys exceeding
+    max_peak_delta for CRT 480i interlace safety, while preserving clean Inter
+    letterforms and open dots on i/j.
+    """
+    h = len(bitmap)
+    if h == 0:
+        return bitmap
+    w = len(bitmap[0])
+    # Pad top/bottom by 2 rows so strokes/dots can expand outward without clipping
+    out = [[0] * w for _ in range(2)] + [row[:] for row in bitmap] + [[0] * w for _ in range(2)]
+    ph = len(out)
+
+    # Pass 0 (dotted glyphs only): expand narrow 1px gap under the dot of i/j by
+    # shifting the entire dot upward 1px uniformly rather than filling the gap.
+    if lift_dot:
+        gap_y = -1
+        for y in range(3, ph - 3):
+            row_max = max(out[y])
+            above_max = max(out[y - 1])
+            below_max = max(out[y + 1])
+            if row_max < 60 and above_max > 100 and below_max > 100:
+                gap_y = y
+                break
+        if gap_y >= 3:
+            for k in range(1, gap_y):
+                out[k - 1] = out[k][:]
+            out[gap_y - 1] = [0] * w
+
+    # Convergent vertical peak & valley relaxation (strictly <= max_peak_delta)
+    for _ in range(48):
+        changed = False
+        for x in range(w):
+            for y in range(1, ph - 1):
+                c = out[y][x]
+                u = out[y - 1][x]
+                d = out[y + 1][x]
+
+                if c - u > max_peak_delta and c - d > max_peak_delta:
+                    target = c - max_peak_delta
+                    if u > d:
+                        out[y - 1][x] = target
+                    elif d > u:
+                        out[y + 1][x] = target
+                    else:
+                        if y < ph // 2:
+                            out[y - 1][x] = target
+                        else:
+                            out[y + 1][x] = target
+                    changed = True
+
+                c = out[y][x]
+                u = out[y - 1][x]
+                d = out[y + 1][x]
+                if u - c > max_peak_delta and d - c > max_peak_delta:
+                    target = min(u, d) - max_peak_delta
+                    if target > out[y][x]:
+                        out[y][x] = target
+                        changed = True
+        if not changed:
+            break
+
+    # Verify strict 480i convergence (zero isolated 1px peaks/valleys > max_peak_delta)
+    for x in range(w):
+        for y in range(1, ph - 1):
+            c = out[y][x]
+            u = out[y - 1][x]
+            d = out[y + 1][x]
+            assert not (c - u > max_peak_delta and c - d > max_peak_delta), (x, y, u, c, d)
+            assert not (u - c > max_peak_delta and d - c > max_peak_delta), (x, y, u, c, d)
+
+    return out
+
+
+def rasterize_play_triangle(px_size: int, deflicker: bool) -> Tuple[int, int, int, int, int, bytes]:
+    """Synthesize a razor-sharp supersampled Apple TV play triangle glyph."""
+    ss = 4
+    tri_h = max(6, int(round(px_size * 0.62)))
+    if deflicker and (tri_h & 1) == 1:
+        tri_h += 1
+    tri_w = max(5, int(round(tri_h * 0.85)))
+    pad = 1
+    cw = tri_w + pad * 2
+    ch = tri_h + pad * 2
+
+    img = Image.new("L", (cw * ss, ch * ss), 0)
+    draw = ImageDraw.Draw(img)
+    x0 = pad * ss + ss * 0.4
+    y0 = pad * ss + ss * 0.2
+    y1 = (pad + tri_h) * ss - ss * 0.2
+    x1 = (pad + tri_w) * ss - ss * 0.3
+    ym = (y0 + y1) * 0.5
+    draw.polygon([(x0, y0), (x1, ym), (x0, y1)], fill=255)
+    small = img.resize((cw, ch), Image.Resampling.LANCZOS)
+
+    rows = [[small.getpixel((x, y)) for x in range(cw)] for y in range(ch)]
+    if deflicker:
+        rows = deflicker_480i_column(rows, max_peak_delta=20)
+
+    # Trim empty borders
+    min_x, min_y = cw, ch
+    max_x, max_y = -1, -1
+    for y in range(ch):
+        for x in range(cw):
+            if rows[y][x] > 4:
+                min_x = min(min_x, x)
+                min_y = min(min_y, y)
+                max_x = max(max_x, x)
+                max_y = max(max_y, y)
+    if max_x < min_x:
+        return (0, 0, 0, 0, tri_w + 2, b"")
+
+    w = max_x - min_x + 1
+    h = max_y - min_y + 1
+    data = bytearray()
+    for y in range(min_y, max_y + 1):
+        for x in range(min_x, max_x + 1):
+            data.append(rows[y][x])
+
+    # Place vertically centered on cap height
+    bearing_x = 0
+    bearing_y = -int(round(px_size * 0.36 + h * 0.5))
+    advance = w + max(2, px_size // 6)
+    return (w, h, bearing_x, bearing_y, advance, bytes(data))
+
+
+def rasterize_glyph(
+    font: ImageFont.FreeTypeFont,
+    codepoint: int,
+    px_size: int,
+    ascent: int,
+    deflicker: bool,
+) -> Tuple[int, int, int, int, int, bytes]:
+    if codepoint == 0x25B6:
+        return rasterize_play_triangle(px_size, deflicker)
+
+    ch = chr(codepoint)
+    advance = int(round(font.getlength(ch)))
+    if codepoint == 0x20:
+        return (0, 0, 0, 0, max(2, advance), b"")
+
+    # Render onto a generous canvas anchored at baseline (anchor='ls')
+    margin = max(8, px_size // 2)
+    cw = px_size * 3 + margin * 2
+    ch_px = px_size * 3 + margin * 2
+    base_x = margin + px_size // 2
+    base_y = margin + ascent + px_size // 2
+
+    img = Image.new("L", (cw, ch_px), 0)
+    draw = ImageDraw.Draw(img)
+    draw.text((base_x, base_y), ch, fill=255, font=font, anchor="ls")
+
+    bbox = img.getbbox()
+    if bbox is None:
+        return (0, 0, 0, 0, max(1, advance), b"")
+
+    # Include 1px top/bottom margin before deflicker so expansion doesn't clip
+    x0 = max(0, bbox[0] - 1)
+    y0 = max(0, bbox[1] - 1)
+    x1 = min(cw, bbox[2] + 1)
+    y1 = min(ch_px, bbox[3] + 1)
+
+    rows = [[img.getpixel((x, y)) for x in range(x0, x1)] for y in range(y0, y1)]
+    y_pad = 0
+    if deflicker:
+        lift_dot = codepoint in (ord("i"), ord("j"))
+        rows = deflicker_480i_column(rows, max_peak_delta=16, lift_dot=lift_dot)
+        y_pad = 2
+
+    # Re-trim fully zero rows/cols
+    rh = len(rows)
+    rw = len(rows[0]) if rh > 0 else 0
+    min_x, min_y = rw, rh
+    max_x, max_y = -1, -1
+    for y in range(rh):
+        for x in range(rw):
+            if rows[y][x] > 2:
+                min_x = min(min_x, x)
+                min_y = min(min_y, y)
+                max_x = max(max_x, x)
+                max_y = max(max_y, y)
+    if max_x < min_x:
+        return (0, 0, 0, 0, max(1, advance), b"")
+
+    w = max_x - min_x + 1
+    h = max_y - min_y + 1
+    bearing_x = (x0 + min_x) - base_x
+    bearing_y = (y0 - y_pad + min_y) - base_y  # negative = above baseline
+    data = bytearray()
+    for y in range(min_y, max_y + 1):
+        for x in range(min_x, max_x + 1):
+            data.append(rows[y][x])
+
+    if deflicker:
+        # Prevent cross-glyph horizontal overlap on 480i (e.g. 'r' arm colliding with 'i' dot)
+        advance = max(advance, bearing_x + w)
+    return (w, h, bearing_x, bearing_y, max(1, advance), bytes(data))
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parents[3]
+    out_path = repo_root / "packages" / "mpx-core" / "include" / "mpx_font_atlas.h"
+
+    if not os.path.exists(FONT_TTC_PATH):
+        print(f"ERROR: font not found at {FONT_TTC_PATH}", file=sys.stderr)
+        return 1
+
+    codepoints = list(range(32, 127)) + SPECIAL_CODEPOINTS
+    assert len(codepoints) == GLYPH_COUNT
+
+    alpha_blob = bytearray()
+    face_records = []
+
+    for c_name, ttc_idx, px_size, deflicker in FACES:
+        font = ImageFont.truetype(FONT_TTC_PATH, px_size, index=ttc_idx)
+        ascent, descent = font.getmetrics()
+        # Measure cap height on 'H' for optical vertical centering
+        h_bbox = font.getbbox("H", anchor="ls")
+        cap_height = max(1, -h_bbox[1]) if h_bbox else max(1, int(px_size * 0.72))
+
+        glyphs = []
+        face_start = len(alpha_blob)
+        for cp in codepoints:
+            w, h, bx, by, adv, pixels = rasterize_glyph(
+                font, cp, px_size, ascent, deflicker
+            )
+            offset = len(alpha_blob)
+            alpha_blob.extend(pixels)
+            glyphs.append((offset, w, h, bx, by, adv))
+
+        face_bytes = len(alpha_blob) - face_start
+        face_records.append(
+            {
+                "name": c_name,
+                "px_size": px_size,
+                "ascent": ascent,
+                "descent": descent,
+                "cap_height": cap_height,
+                "line_height": ascent + descent,
+                "deflicker": deflicker,
+                "glyphs": glyphs,
+                "bytes": face_bytes,
+            }
+        )
+        print(
+            f"  Rasterized {c_name:14s} ({px_size:2d}px, deflicker={int(deflicker)}): "
+            f"{face_bytes:6d} B ({face_bytes / 1024.0:5.1f} KiB)"
+        )
+
+    total_kb = len(alpha_blob) / 1024.0
+    print(f"  TOTAL alpha atlas: {len(alpha_blob)} bytes ({total_kb:.1f} KiB)")
+
+    lines: List[str] = []
+    lines.append("/* GENERATED by packages/mpx-core/scripts/generate-font-atlas.py. DO NOT EDIT. */")
+    lines.append("/*")
+    lines.append(" * Multiplex Inter Display / Inter 8-bit Alpha (I8) Font Atlas")
+    lines.append(" * Pure C11, zero-malloc, static const .rodata for console GPUs (GX/GS/NV2A/DX12).")
+    lines.append(" * Define MPX_FONT_ATLAS_IMPLEMENTATION in exactly one translation unit (mpx_drawlist.c).")
+    lines.append(" */")
+    lines.append("#ifndef MPX_FONT_ATLAS_H")
+    lines.append("#define MPX_FONT_ATLAS_H")
+    lines.append("")
+    lines.append("#include <stddef.h>")
+    lines.append("#include <stdint.h>")
+    lines.append("")
+    lines.append("#ifdef __cplusplus")
+    lines.append('extern "C" {')
+    lines.append("#endif")
+    lines.append("")
+    lines.append("enum {")
+    lines.append(f"  MPX_FONT_FACE_COUNT = {len(face_records)},")
+    lines.append(f"  MPX_FONT_GLYPH_COUNT = {GLYPH_COUNT},")
+    lines.append(f"  MPX_FONT_ATLAS_BYTES = {len(alpha_blob)}")
+    lines.append("};")
+    lines.append("")
+    lines.append("typedef struct MpxFontGlyph {")
+    lines.append("  uint32_t offset;")
+    lines.append("  uint8_t width;")
+    lines.append("  uint8_t height;")
+    lines.append("  int8_t bearing_x;")
+    lines.append("  int8_t bearing_y;")
+    lines.append("  uint8_t advance_px;")
+    lines.append("} MpxFontGlyph;")
+    lines.append("")
+    lines.append("typedef struct MpxFontFace {")
+    lines.append("  uint8_t px_size;")
+    lines.append("  uint8_t ascent;")
+    lines.append("  uint8_t descent;")
+    lines.append("  uint8_t cap_height;")
+    lines.append("  uint8_t line_height;")
+    lines.append("  uint8_t deflicker_480i;")
+    lines.append("  const MpxFontGlyph *glyphs;")
+    lines.append("} MpxFontFace;")
+    lines.append("")
+    lines.append("/* Maps a Unicode codepoint to a glyph slot [0..MPX_FONT_GLYPH_COUNT-1]. */")
+    lines.append("size_t mpx_font_atlas_slot(uint32_t codepoint);")
+    lines.append("")
+    lines.append("/* Decodes one UTF-8 codepoint, advancing *p up to end. */")
+    lines.append("uint32_t mpx_utf8_next(const char **p, const char *end);")
+    lines.append("")
+    lines.append("/* Selects the crispest face and optional Q8.8 scale (256 = 1.0x). */")
+    lines.append("const MpxFontFace *mpx_font_atlas_select(uint8_t requested_px,")
+    lines.append("                                         uint8_t is_tier4,")
+    lines.append("                                         uint16_t *out_scale_q8);")
+    lines.append("")
+    lines.append("/* Returns the packed 8-bit alpha (I8) bitmap buffer in .rodata. */")
+    lines.append("const uint8_t *mpx_font_atlas_pixels(void);")
+    lines.append("")
+    lines.append("/* Measures proportional pixel width of a UTF-8 string at requested_px. */")
+    lines.append("int32_t mpx_font_measure_text_px(const char *text, size_t len,")
+    lines.append("                                 uint8_t requested_px, uint8_t is_tier4);")
+    lines.append("")
+    lines.append("#ifdef MPX_FONT_ATLAS_IMPLEMENTATION")
+    lines.append("")
+
+    # Emit glyph tables per face
+    for fr in face_records:
+        lines.append(f"static const MpxFontGlyph mpx_glyphs_{fr['name']}[MPX_FONT_GLYPH_COUNT] = {{")
+        for off, w, h, bx, by, adv in fr["glyphs"]:
+            lines.append(f"  {{{off}u, {w}u, {h}u, {bx}, {by}, {adv}u}},")
+        lines.append("};")
+        lines.append("")
+
+    lines.append("static const MpxFontFace mpx_font_faces[MPX_FONT_FACE_COUNT] = {")
+    for fr in face_records:
+        lines.append(
+            f"  {{{fr['px_size']}u, {fr['ascent']}u, {fr['descent']}u, "
+            f"{fr['cap_height']}u, {fr['line_height']}u, "
+            f"{1 if fr['deflicker'] else 0}u, mpx_glyphs_{fr['name']}}},"
+        )
+    lines.append("};")
+    lines.append("")
+
+    lines.append("static const uint8_t mpx_font_alpha_pixels[MPX_FONT_ATLAS_BYTES] = {")
+    chunk_size = 16
+    for i in range(0, len(alpha_blob), chunk_size):
+        chunk = alpha_blob[i : i + chunk_size]
+        hex_vals = ",".join(f"0x{b:02X}u" for b in chunk)
+        lines.append(f"  {hex_vals},")
+    lines.append("};")
+    lines.append("")
+
+    lines.append("""size_t mpx_font_atlas_slot(uint32_t codepoint) {
+  if (codepoint >= 32u && codepoint <= 126u) {
+    return (size_t)(codepoint - 32u);
+  }
+  if (codepoint == 0x00B7u) {
+    return 95u;
+  }
+  if (codepoint == 0x2026u) {
+    return 96u;
+  }
+  if (codepoint == 0x2022u) {
+    return 97u;
+  }
+  if (codepoint == 0x25B6u) {
+    return 98u;
+  }
+  return (size_t)('?' - 32);
+}
+
+uint32_t mpx_utf8_next(const char **p, const char *end) {
+  if (p == NULL || *p == NULL || *p >= end) {
+    return 0u;
+  }
+  unsigned char b0 = (unsigned char)**p;
+  (*p)++;
+  if (b0 < 0x80u) {
+    return (uint32_t)b0;
+  }
+  if ((b0 & 0xE0u) == 0xC0u && *p < end) {
+    unsigned char b1 = (unsigned char)**p;
+    (*p)++;
+    return (((uint32_t)(b0 & 0x1Fu)) << 6) | (uint32_t)(b1 & 0x3Fu);
+  }
+  if ((b0 & 0xF0u) == 0xE0u && (*p + 1) < end) {
+    unsigned char b1 = (unsigned char)(*p)[0];
+    unsigned char b2 = (unsigned char)(*p)[1];
+    (*p) += 2;
+    return (((uint32_t)(b0 & 0x0Fu)) << 12) |
+           (((uint32_t)(b1 & 0x3Fu)) << 6) | (uint32_t)(b2 & 0x3Fu);
+  }
+  return (uint32_t)'?';
+}
+
+const MpxFontFace *mpx_font_atlas_select(uint8_t requested_px,
+                                         uint8_t is_tier4,
+                                         uint16_t *out_scale_q8) {
+  size_t idx = 1u; /* default 14px */
+  uint16_t scale_q8 = 256u;
+
+  if (is_tier4) {
+    if (requested_px <= 13u) {
+      idx = 0u; /* 13px SemiBold */
+    } else if (requested_px <= 15u) {
+      idx = 1u; /* 14px Medium */
+    } else if (requested_px <= 22u) {
+      idx = 2u; /* 18px Display SemiBold */
+    } else {
+      idx = 4u; /* 28px Display Bold */
+    }
+  } else {
+    if (requested_px <= 13u) {
+      idx = 0u; /* 13px */
+    } else if (requested_px <= 16u) {
+      idx = 1u; /* 14px */
+    } else if (requested_px <= 20u) {
+      idx = 2u; /* 18px */
+    } else if (requested_px <= 26u) {
+      idx = 3u; /* 24px Medium */
+    } else if (requested_px <= 33u) {
+      idx = 4u; /* 28px Display Bold */
+      if (requested_px >= 31u) {
+        scale_q8 = (uint16_t)(((uint32_t)requested_px * 256u) / 28u);
+      }
+    } else {
+      idx = 5u; /* 40px Display Bold */
+      if (requested_px > 42u) {
+        scale_q8 = (uint16_t)(((uint32_t)requested_px * 256u) / 40u);
+      }
+    }
+  }
+
+  if (out_scale_q8 != NULL) {
+    *out_scale_q8 = scale_q8;
+  }
+  return &mpx_font_faces[idx];
+}
+
+const uint8_t *mpx_font_atlas_pixels(void) {
+  return mpx_font_alpha_pixels;
+}
+
+int32_t mpx_font_measure_text_px(const char *text, size_t len,
+                                 uint8_t requested_px, uint8_t is_tier4) {
+  if (text == NULL || len == 0u) {
+    return 0;
+  }
+  uint16_t scale_q8 = 256u;
+  const MpxFontFace *face =
+      mpx_font_atlas_select(requested_px, is_tier4, &scale_q8);
+  const char *p = text;
+  const char *end = text + len;
+  int32_t total_q8 = 0;
+  while (p < end) {
+    uint32_t cp = mpx_utf8_next(&p, end);
+    const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(cp)];
+    total_q8 += (int32_t)g->advance_px * (int32_t)scale_q8;
+  }
+  return (total_q8 + 128) >> 8;
+}
+""")
+
+    lines.append("#endif /* MPX_FONT_ATLAS_IMPLEMENTATION */")
+    lines.append("")
+    lines.append("#ifdef __cplusplus")
+    lines.append("}")
+    lines.append("#endif")
+    lines.append("")
+    lines.append("#endif /* MPX_FONT_ATLAS_H */")
+    lines.append("")
+
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Wrote {out_path} ({out_path.stat().st_size / 1024.0:.1f} KiB header)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

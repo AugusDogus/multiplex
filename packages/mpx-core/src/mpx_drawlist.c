@@ -1,5 +1,7 @@
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#define MPX_FONT_ATLAS_IMPLEMENTATION
+#include "mpx_font_atlas.h"
 #include "../../tokens/generated/mpx_tokens.h"
 
 #include <inttypes.h>
@@ -165,12 +167,12 @@ static int16_t snap_even_down(int16_t v) {
   return (int16_t)(v & ~1);
 }
 
-static bool clamp_rect_to_safe(MpxRect in, const MpxLayoutMetrics *layout,
-                               MpxRect *out) {
-  int32_t sx0 = layout->safe_rect.x;
-  int32_t sy0 = layout->safe_rect.y;
-  int32_t sx1 = sx0 + layout->safe_rect.w;
-  int32_t sy1 = sy0 + layout->safe_rect.h;
+static bool clamp_rect_to_bounds(MpxRect in, MpxRect bounds,
+                                 bool even_scanlines, MpxRect *out) {
+  int32_t sx0 = bounds.x;
+  int32_t sy0 = bounds.y;
+  int32_t sx1 = sx0 + bounds.w;
+  int32_t sy1 = sy0 + bounds.h;
 
   int32_t x0 = in.x;
   int32_t y0 = in.y;
@@ -190,7 +192,7 @@ static bool clamp_rect_to_safe(MpxRect in, const MpxLayoutMetrics *layout,
     y1 = sy1;
   }
 
-  if (layout->even_scanlines) {
+  if (even_scanlines) {
     y0 = snap_even_up((int16_t)y0);
     y1 = snap_even_down((int16_t)y1);
   }
@@ -204,6 +206,12 @@ static bool clamp_rect_to_safe(MpxRect in, const MpxLayoutMetrics *layout,
   out->w = (int16_t)(x1 - x0);
   out->h = (int16_t)(y1 - y0);
   return true;
+}
+
+static bool clamp_rect_to_safe(MpxRect in, const MpxLayoutMetrics *layout,
+                               MpxRect *out) {
+  return clamp_rect_to_bounds(in, layout->safe_rect, layout->even_scanlines,
+                              out);
 }
 
 static uint8_t normalize_stroke(uint8_t requested,
@@ -289,52 +297,189 @@ MpxStatus mpx_draw_round_rect(MpxDrawList *list, MpxRect rect, MpxColor fill,
   return push_cmd(list, &cmd);
 }
 
-MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
-                                uint32_t texture_id, MpxColor tint,
-                                uint8_t layer) {
+static MpxStatus emit_texture_quad_internal(MpxDrawList *list, MpxRect rect,
+                                            uint32_t texture_id, MpxColor tint,
+                                            uint16_t radius_px, uint8_t flags,
+                                            uint8_t layer) {
   if (list == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
+  const bool full_bleed = (flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
+  MpxRect bounds = full_bleed ? list->layout.viewport : list->layout.safe_rect;
   MpxRect clipped;
-  if (!clamp_rect_to_safe(rect, &list->layout, &clipped)) {
+  if (!clamp_rect_to_bounds(rect, bounds, list->layout.even_scanlines,
+                            &clipped)) {
     return MPX_OK;
   }
 
-  /* Adjust UV right edge proportionally if horizontal clip occurred (e.g. 0.5 peek tile). */
+  /* Adjust UV edges proportionally if clipping occurred (e.g. 0.5 peek tile). */
   uint16_t u0 = 0u;
   uint16_t u1 = 4096u;
+  uint16_t v0 = 0u;
+  uint16_t v1 = 4096u;
+  uint8_t corner_mask = (uint8_t)MPX_CORNER_ALL;
   if (rect.w > 0) {
     int32_t left_cut = (int32_t)clipped.x - (int32_t)rect.x;
     int32_t right_end = left_cut + (int32_t)clipped.w;
     u0 = (uint16_t)((left_cut * 4096) / rect.w);
     u1 = (uint16_t)((right_end * 4096) / rect.w);
+    if (left_cut > 0) {
+      corner_mask &= (uint8_t)~(MPX_CORNER_TL | MPX_CORNER_BL);
+    }
+    if (right_end < rect.w) {
+      corner_mask &= (uint8_t)~(MPX_CORNER_TR | MPX_CORNER_BR);
+    }
+  }
+  if (rect.h > 0) {
+    int32_t top_cut = (int32_t)clipped.y - (int32_t)rect.y;
+    int32_t bot_end = top_cut + (int32_t)clipped.h;
+    v0 = (uint16_t)((top_cut * 4096) / rect.h);
+    v1 = (uint16_t)((bot_end * 4096) / rect.h);
+    if (top_cut > 0) {
+      corner_mask &= (uint8_t)~(MPX_CORNER_TL | MPX_CORNER_TR);
+    }
+    if (bot_end < rect.h) {
+      corner_mask &= (uint8_t)~(MPX_CORNER_BL | MPX_CORNER_BR);
+    }
   }
 
   MpxDrawCmd cmd;
   memset(&cmd, 0, sizeof(cmd));
   cmd.type = (uint8_t)MPX_DRAW_TEXTURE_QUAD;
   cmd.layer = layer;
+  cmd.flags = full_bleed ? (uint8_t)MPX_DRAW_FLAG_FULL_BLEED
+                         : (uint8_t)MPX_DRAW_FLAG_NONE;
   cmd.rect = clipped;
   cmd.color = tint;
   cmd.data.texture_quad.texture_id = texture_id;
   cmd.data.texture_quad.u0_q12 = u0;
-  cmd.data.texture_quad.v0_q12 = 0u;
+  cmd.data.texture_quad.v0_q12 = v0;
   cmd.data.texture_quad.u1_q12 = u1;
-  cmd.data.texture_quad.v1_q12 = 4096u;
+  cmd.data.texture_quad.v1_q12 = v1;
+  cmd.data.texture_quad.radius_px = radius_px;
+  cmd.data.texture_quad.corner_mask = corner_mask;
+  return push_cmd(list, &cmd);
+}
+
+MpxStatus mpx_draw_texture_quad(MpxDrawList *list, MpxRect rect,
+                                uint32_t texture_id, MpxColor tint,
+                                uint8_t layer) {
+  return emit_texture_quad_internal(list, rect, texture_id, tint, 0u,
+                                    (uint8_t)MPX_DRAW_FLAG_NONE, layer);
+}
+
+MpxStatus mpx_draw_texture_quad_rounded(MpxDrawList *list, MpxRect rect,
+                                        uint32_t texture_id, MpxColor tint,
+                                        uint16_t radius_px, uint8_t layer) {
+  return emit_texture_quad_internal(list, rect, texture_id, tint, radius_px,
+                                    (uint8_t)MPX_DRAW_FLAG_NONE, layer);
+}
+
+MpxStatus mpx_draw_texture_quad_full_bleed(MpxDrawList *list, MpxRect rect,
+                                           uint32_t texture_id, MpxColor tint,
+                                           uint8_t layer) {
+  return emit_texture_quad_internal(list, rect, texture_id, tint, 0u,
+                                    (uint8_t)MPX_DRAW_FLAG_FULL_BLEED, layer);
+}
+
+MpxStatus mpx_draw_gradient_quad(MpxDrawList *list, MpxRect rect,
+                                 MpxColor color_tl, MpxColor color_tr,
+                                 MpxColor color_bl, MpxColor color_br,
+                                 uint16_t radius_px, uint8_t corner_mask,
+                                 uint8_t flags, uint8_t layer) {
+  if (list == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  const bool full_bleed = (flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
+  MpxRect bounds = full_bleed ? list->layout.viewport : list->layout.safe_rect;
+  MpxRect clipped;
+  if (!clamp_rect_to_bounds(rect, bounds, list->layout.even_scanlines,
+                            &clipped)) {
+    return MPX_OK;
+  }
+
+  uint8_t eff_mask = corner_mask == 0u ? (uint8_t)MPX_CORNER_ALL : corner_mask;
+  if (clipped.x > rect.x) {
+    eff_mask &= (uint8_t)~(MPX_CORNER_TL | MPX_CORNER_BL);
+  }
+  if ((int32_t)clipped.x + (int32_t)clipped.w < (int32_t)rect.x + (int32_t)rect.w) {
+    eff_mask &= (uint8_t)~(MPX_CORNER_TR | MPX_CORNER_BR);
+  }
+  if (clipped.y > rect.y) {
+    eff_mask &= (uint8_t)~(MPX_CORNER_TL | MPX_CORNER_TR);
+  }
+  if ((int32_t)clipped.y + (int32_t)clipped.h < (int32_t)rect.y + (int32_t)rect.h) {
+    eff_mask &= (uint8_t)~(MPX_CORNER_BL | MPX_CORNER_BR);
+  }
+
+  MpxDrawCmd cmd;
+  memset(&cmd, 0, sizeof(cmd));
+  cmd.type = (uint8_t)MPX_DRAW_GRADIENT_QUAD;
+  cmd.layer = layer;
+  cmd.flags = full_bleed ? (uint8_t)MPX_DRAW_FLAG_FULL_BLEED
+                         : (uint8_t)MPX_DRAW_FLAG_NONE;
+  cmd.rect = clipped;
+  cmd.color = color_tl;
+  cmd.data.gradient_quad.color_tl = color_tl;
+  cmd.data.gradient_quad.color_tr = color_tr;
+  cmd.data.gradient_quad.color_bl = color_bl;
+  cmd.data.gradient_quad.color_br = color_br;
+  cmd.data.gradient_quad.radius_px = radius_px;
+  cmd.data.gradient_quad.corner_mask = eff_mask;
+  return push_cmd(list, &cmd);
+}
+
+MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
+                               uint16_t radius_px, uint16_t spread_px,
+                               int8_t offset_x, int8_t offset_y,
+                               uint8_t layer) {
+  if (list == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  int32_t sp = (int32_t)spread_px;
+  MpxRect expanded;
+  expanded.x = (int16_t)((int32_t)rect.x - sp + (int32_t)offset_x);
+  expanded.y = (int16_t)((int32_t)rect.y - sp + (int32_t)offset_y);
+  expanded.w = (int16_t)((int32_t)rect.w + sp * 2);
+  expanded.h = (int16_t)((int32_t)rect.h + sp * 2);
+
+  MpxRect clipped;
+  if (!clamp_rect_to_safe(expanded, &list->layout, &clipped)) {
+    return MPX_OK;
+  }
+  MpxDrawCmd cmd;
+  memset(&cmd, 0, sizeof(cmd));
+  cmd.type = (uint8_t)MPX_DRAW_SHADOW_RECT;
+  cmd.layer = layer;
+  cmd.flags = (uint8_t)MPX_DRAW_FLAG_NONE;
+  cmd.rect = clipped;
+  cmd.color = color;
+  cmd.data.shadow_rect.radius_px = radius_px;
+  cmd.data.shadow_rect.spread_px = spread_px;
+  cmd.data.shadow_rect.offset_x = offset_x;
+  cmd.data.shadow_rect.offset_y = offset_y;
   return push_cmd(list, &cmd);
 }
 
 uint8_t mpx_glyph_advance_px(MpxTier tier, uint8_t font_size_px) {
-  if (tier == MPX_TIER_4) {
-    return font_size_px >= 28u ? 16u : 8u;
+  int32_t adv = mpx_font_measure_text_px("n", 1u, font_size_px,
+                                         tier == MPX_TIER_4 ? 1u : 0u);
+  if (adv < 4) {
+    adv = 4;
   }
-  if (font_size_px >= 56u) {
-    return 32u;
+  if (adv > 64) {
+    adv = 64;
   }
-  if (font_size_px >= 34u) {
-    return 24u;
+  return (uint8_t)adv;
+}
+
+int32_t mpx_measure_text_px(MpxTier tier, const char *text,
+                            uint8_t font_size_px) {
+  if (text == NULL) {
+    return 0;
   }
-  return 16u;
+  return mpx_font_measure_text_px(text, strlen(text), font_size_px,
+                                  tier == MPX_TIER_4 ? 1u : 0u);
 }
 
 MpxStatus mpx_draw_glyph_run(MpxDrawList *list, MpxRect rect, const char *text,
@@ -389,48 +534,75 @@ MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
   if (len == 0u) {
     return MPX_OK;
   }
-  uint8_t adv = mpx_glyph_advance_px(list->layout.tier, font_size_px);
-  if (adv == 0u || clipped.w < (int16_t)adv) {
-    return MPX_OK;
-  }
-  size_t max_chars = (size_t)(clipped.w / (int16_t)adv);
-  if (len <= max_chars) {
+
+  const uint8_t is_t4 = list->layout.tier == MPX_TIER_4 ? 1u : 0u;
+  int32_t full_w = mpx_font_measure_text_px(text, len, font_size_px, is_t4);
+  if (full_w <= (int32_t)clipped.w) {
     return mpx_draw_glyph_run(list, rect, text, color, font_size_px, align,
                               layer);
   }
 
-  char buf[MPX_BODY_MAX + 1];
-  if (max_chars > MPX_BODY_MAX) {
-    max_chars = MPX_BODY_MAX;
+  /* Measure single Unicode ellipsis glyph '…' (UTF-8: 0xE2 0x80 0xA6) */
+  static const char k_ellip[4] = "\xE2\x80\xA6";
+  int32_t ellip_w = mpx_font_measure_text_px(k_ellip, 3u, font_size_px, is_t4);
+  if (ellip_w > (int32_t)clipped.w) {
+    return MPX_OK;
   }
-  if (max_chars <= 3u) {
-    for (size_t i = 0u; i < max_chars; ++i) {
-      buf[i] = '.';
+
+  int32_t budget = (int32_t)clipped.w - ellip_w;
+  uint16_t scale_q8 = 256u;
+  const MpxFontFace *face =
+      mpx_font_atlas_select(font_size_px, is_t4, &scale_q8);
+
+  const char *p = text;
+  const char *end = text + len;
+  size_t keep_bytes = 0u;
+  int32_t acc_q8 = 0;
+  while (p < end) {
+    const char *prev = p;
+    uint32_t cp = mpx_utf8_next(&p, end);
+    const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(cp)];
+    int32_t next_q8 = acc_q8 + (int32_t)g->advance_px * (int32_t)scale_q8;
+    int32_t next_px = (next_q8 + 128) >> 8;
+    if (next_px > budget) {
+      break;
     }
-    buf[max_chars] = '\0';
-  } else {
-    size_t keep = max_chars - 3u;
-    if (keep > len) {
-      keep = len;
-    }
-    while (keep > 1u &&
-           (text[keep - 1u] == ' ' || text[keep - 1u] == '|' ||
-            text[keep - 1u] == '-')) {
-      keep--;
-    }
-    memcpy(buf, text, keep);
-    buf[keep + 0u] = '.';
-    buf[keep + 1u] = '.';
-    buf[keep + 2u] = '.';
-    buf[keep + 3u] = '\0';
+    acc_q8 = next_q8;
+    keep_bytes = (size_t)(p - text);
+    (void)prev;
   }
+
+  while (keep_bytes > 0u &&
+         (text[keep_bytes - 1u] == ' ' || text[keep_bytes - 1u] == '|' ||
+          text[keep_bytes - 1u] == '-')) {
+    keep_bytes--;
+  }
+  /* Also avoid dangling UTF-8 middle dot (0xC2 0xB7) before ellipsis */
+  if (keep_bytes >= 2u && (unsigned char)text[keep_bytes - 2u] == 0xC2u &&
+      (unsigned char)text[keep_bytes - 1u] == 0xB7u) {
+    keep_bytes -= 2u;
+    while (keep_bytes > 0u && text[keep_bytes - 1u] == ' ') {
+      keep_bytes--;
+    }
+  }
+
+  char buf[MPX_BODY_MAX + 4];
+  if (keep_bytes > MPX_BODY_MAX) {
+    keep_bytes = MPX_BODY_MAX;
+  }
+  if (keep_bytes > 0u) {
+    memcpy(buf, text, keep_bytes);
+  }
+  memcpy(buf + keep_bytes, k_ellip, 3u);
+  buf[keep_bytes + 3u] = '\0';
   return mpx_draw_glyph_run(list, rect, buf, color, font_size_px, align, layer);
 }
 
-MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
-                               uint16_t plane_id, uint16_t aspect_num,
-                               uint16_t aspect_den, MpxColor letterbox_color,
-                               uint8_t layer) {
+MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
+                                       uint16_t plane_id, uint16_t aspect_num,
+                                       uint16_t aspect_den,
+                                       MpxColor letterbox_color,
+                                       uint16_t radius_px, uint8_t layer) {
   if (list == NULL || aspect_den == 0u) {
     return MPX_ERR_INVALID_ARG;
   }
@@ -447,8 +619,17 @@ MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
   cmd.data.video_plane.plane_id = plane_id;
   cmd.data.video_plane.aspect_num = aspect_num;
   cmd.data.video_plane.aspect_den = aspect_den;
+  cmd.data.video_plane.radius_px = radius_px;
   cmd.data.video_plane.letterbox_color = letterbox_color;
   return push_cmd(list, &cmd);
+}
+
+MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
+                               uint16_t plane_id, uint16_t aspect_num,
+                               uint16_t aspect_den, MpxColor letterbox_color,
+                               uint8_t layer) {
+  return mpx_draw_video_plane_rounded(list, rect, plane_id, aspect_num,
+                                      aspect_den, letterbox_color, 0u, layer);
 }
 
 MpxStatus mpx_draw_clip_push(MpxDrawList *list, MpxRect rect, uint8_t layer) {
@@ -502,10 +683,7 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
   }
 
   const MpxRect safe = list->layout.safe_rect;
-  int32_t sx0 = safe.x;
-  int32_t sy0 = safe.y;
-  int32_t sx1 = sx0 + safe.w;
-  int32_t sy1 = sy0 + safe.h;
+  const MpxRect vp = list->layout.viewport;
 
   for (size_t i = 0; i < list->cmd_count; ++i) {
     const MpxDrawCmd *c = &list->cmds[i];
@@ -513,13 +691,26 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
       continue;
     }
 
+    const bool full_bleed = (c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
+    if (full_bleed &&
+        c->type != (uint8_t)MPX_DRAW_TEXTURE_QUAD &&
+        c->type != (uint8_t)MPX_DRAW_GRADIENT_QUAD) {
+      return MPX_ERR_OUT_OF_SAFE_AREA;
+    }
+
+    const MpxRect limit = full_bleed ? vp : safe;
+    int32_t lx0 = limit.x;
+    int32_t ly0 = limit.y;
+    int32_t lx1 = lx0 + limit.w;
+    int32_t ly1 = ly0 + limit.h;
+
     int32_t x0 = c->rect.x;
     int32_t y0 = c->rect.y;
     int32_t x1 = x0 + c->rect.w;
     int32_t y1 = y0 + c->rect.h;
 
-    if (c->rect.w <= 0 || c->rect.h <= 0 || x0 < sx0 || y0 < sy0 || x1 > sx1 ||
-        y1 > sy1) {
+    if (c->rect.w <= 0 || c->rect.h <= 0 || x0 < lx0 || y0 < ly0 || x1 > lx1 ||
+        y1 > ly1) {
       return MPX_ERR_OUT_OF_SAFE_AREA;
     }
     if (c->stroke_px > 0u && c->stroke_px < list->layout.min_stroke_px) {

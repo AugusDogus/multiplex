@@ -1,56 +1,136 @@
 //! Multiplex dark-cinema Rune UI shell (`Hero`, `Shelf`/`Tile`, `Room`, and `Transport`).
 //!
-//! Zero raw visual tokens: every color, corner radius, focus ring width, scale factor,
-//! and motion spring is sourced from `mpx-tokens` via `crate::tokens`.
+//! Zero raw visual tokens: every color, corner radius, spacing step, translucency, focus metric,
+//! and motion spring is sourced from `mpx-tokens` via `crate::tokens`, and artwork hues come
+//! from the per-title key colors in `crate::artwork`.
 
-use mpx_protocol::{MediaItem, MediaKind};
-use mpx_tokens::{DARK, TypeRole, focus, primitive};
-use rune::{Color, Cx, El, SurfaceFit, col, el, row, text};
+use std::f32::consts::{FRAC_PI_2, PI};
 
+use mpx_protocol::{MediaItem, MediaKind, Participant};
+use mpx_tokens::{Palette, Rgba8, TIER1, TypeRole, focus, primitive};
+use rune::{Color, Cx, El, SurfaceFit, TextStyle, col, el, row, text};
+
+use crate::artwork::{ArtSlot, Artwork};
 use crate::playback::{PlaybackBackend, TransportState, VideoSurface};
 use crate::state::{
     DesktopState, FocusTarget, TransportControl, media_item_progress_pct, media_item_subtitle,
     media_item_title, media_kind_badge,
 };
-use crate::tokens;
+use crate::tokens::{self, space, veil};
 
-const VIEWPORT_H: f32 = crate::DEFAULT_WINDOW_SIZE.1;
-const GAP: f32 = mpx_tokens::TIER1.poster_gap_px as f32 / 2.0;
-const PAD: f32 = primitive::SHEET_RADIUS_PX as f32;
-const SMALL: f32 = primitive::TILE_RADIUS_PX as f32;
-const LINE: f32 = mpx_tokens::TIER1.min_stroke_px as f32;
-const BAR: f32 = primitive::TRANSPORT_SCRUBBER_HEIGHT_PX as f32;
-const CARD: f32 = mpx_tokens::TIER1.poster_width as f32;
-const TRACK: f32 = CARD - 2.0 * GAP;
+const P: Palette = tokens::desktop_palette(false);
+const VIEW_W: f32 = crate::DEFAULT_WINDOW_SIZE.0;
+const VIEW_H: f32 = crate::DEFAULT_WINDOW_SIZE.1;
+/// Full-bleed backdrop height from `primitive::HERO_HEIGHT_VH`.
+const HERO_H: f32 = VIEW_H * primitive::HERO_HEIGHT_VH / 100.0;
+const HEADER_H: f32 = space::XL + space::LG;
+/// Tier 1 poster height rescaled to the desktop window, tightened like the type scale.
+const POSTER_H: f32 =
+    TIER1.poster_height as f32 * VIEW_H / TIER1.logical_height as f32 * SHELF_DENSITY;
+const SHELF_DENSITY: f32 = 0.72;
+/// Landscape shelves (stills, channels, albums, photos) share one row height.
+const LANDSCAPE_H: f32 = POSTER_H * 5.0 / 8.0;
+const AVATAR: f32 = VIEW_H * primitive::ROOM_AVATAR_VH / 100.0 * SHELF_DENSITY;
+const DOCK_THUMB_H: f32 = space::XL + space::LG + space::XS;
+const PILL: f32 = VIEW_H;
 
-fn kind_color(kind: MediaKind) -> Color {
-    match kind {
-        MediaKind::Movie => tokens::rgba(DARK.accent),
-        MediaKind::Tv => tokens::rgba(DARK.host),
-        MediaKind::LiveTv => tokens::rgba(DARK.live),
-        MediaKind::Music => tokens::rgba(DARK.sync_active),
-        MediaKind::Photo => tokens::rgba(DARK.warning),
-    }
+fn c(token: Rgba8) -> Color {
+    tokens::rgba(token)
+}
+
+fn a(token: Rgba8, opacity: f32) -> Color {
+    tokens::rgba_with_opacity(token, opacity)
+}
+
+fn font(role: TypeRole, boost: f32) -> TextStyle {
+    tokens::text_style(role, VIEW_H, boost)
 }
 
 fn format_mmss(ms: u64) -> String {
     let total_secs = ms / 1000;
-    let mins = total_secs / 60;
+    let hours = total_secs / 3600;
+    let mins = (total_secs / 60) % 60;
     let secs = total_secs % 60;
-    format!("{mins:02}:{secs:02}")
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+fn tab_label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie => "Movies",
+        MediaKind::Tv => "TV Shows",
+        MediaKind::LiveTv => "Live TV",
+        MediaKind::Music => "Music",
+        MediaKind::Photo => "Photos",
+    }
+}
+
+fn seat_color(index: usize) -> Rgba8 {
+    [P.host, P.sync_active, P.accent, P.warning, P.live][index % 5]
+}
+
+fn initials(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+fn author_color(s: &DesktopState, user_id: u64) -> Rgba8 {
+    s.room
+        .participants
+        .iter()
+        .position(|pt| pt.plex_user_id == user_id)
+        .map_or(P.offline, seat_color)
+}
+
+/// Circular avatar badge with initials over a soft key-colored gradient.
+fn avatar(name: &str, tint: Rgba8, size: f32) -> El {
+    let style = TextStyle::new((size * 0.38).round(), 700.0);
+    el().size(size, size)
+        .radius(size / 2.0)
+        .fill(c(tint))
+        .linear_gradient(
+            PI,
+            [
+                (0.0, a(P.text_primary, veil::RAISED)),
+                (1.0, a(P.canvas, veil::SOFT)),
+            ],
+        )
+        .center()
+        .child(text(initials(name)).font(style).color(c(P.on_state)))
+}
+
+/// Translucent frosted glass surface over artwork.
+fn glass(e: El, radius: f32) -> El {
+    e.radius(radius)
+        .fill(a(P.surface1, veil::GLASS))
+        .backdrop_blur(space::XL)
+        .border(space::LINE, a(P.text_primary, veil::FAINT))
+}
+
+fn lift_focus(e: El, glow: Rgba8) -> El {
+    e.scale(focus::SCALE)
+        .outline(
+            space::LINE * 2.0,
+            space::LINE * 2.0,
+            a(P.text_primary, veil::SCRIM),
+        )
+        .shadow(0.0, tokens::focus_glow_radius() * 2.0, a(glow, veil::GLASS))
+        .shadow(space::LG, space::XL * 2.0, a(P.canvas, veil::SCRIM))
 }
 
 /// Root Multiplex desktop view driven by [`DesktopState`].
 pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
-    let pal = tokens::desktop_palette(false);
-    let bg_canvas = tokens::rgba(pal.canvas);
-
-    let header = header_bar(s);
     let catalog_column = col()
         .key("multiplex-catalog")
         .grow(1.0)
         .min_w(0.0)
-        .gap(PAD)
+        .gap(space::MD + space::XS)
         .child(hero_section(s))
         .child(shelves_section(s));
 
@@ -59,113 +139,241 @@ pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(PAD)
+        .gap(space::XL)
         .child(catalog_column);
-
     if s.show_room_panel {
         body = body.child(room_panel(s));
     }
 
-    let mut root = col()
+    let mut content = col()
+        .key("multiplex-content")
+        .w_full()
+        .h_full()
+        .px(space::GUTTER)
+        .pt(space::MD)
+        .pb(space::LG)
+        .gap(space::MD)
+        .child(header_bar(s))
+        .child(body);
+
+    if s.is_live() {
+        let prompt = s.prompt();
+        content = content.child(
+            text(prompt.clone())
+                .key("live-status")
+                .role("status")
+                .label(prompt)
+                .font(font(TypeRole::Caption, 100.0))
+                .color(c(P.text_secondary))
+                .truncate(),
+        );
+    }
+    if s.show_transport_overlay {
+        content = content.child(transport_overlay(s));
+    }
+
+    col()
         .key("multiplex-root")
         .role("main")
         .label("Multiplex Desktop")
         .w_full()
         .h_full()
-        .padding(PAD)
-        .gap(PAD)
-        .fill(bg_canvas)
-        .child(header)
-        .child(body);
+        .fill(c(P.canvas))
+        .child(hero_backdrop(s))
+        .child(content)
+}
 
-    if s.is_live() {
-        let prompt = s.prompt();
-        root = root.child(
-            text(prompt.clone())
-                .key("live-status")
-                .role("status")
-                .label(prompt)
-                .font(tokens::text_style(TypeRole::Body, VIEWPORT_H, 0.0))
-                .color(tokens::rgba(pal.accent))
-                .truncate(),
-        );
-    }
-    if s.show_transport_overlay {
-        root = root.child(transport_overlay(s));
-    }
-
-    root
+fn hero_backdrop(s: &DesktopState) -> El {
+    let Some(item) = s.featured_item() else {
+        return el()
+            .key("hero-backdrop")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h(HERO_H);
+    };
+    let art = Artwork::for_item(item);
+    let key = art.keys.key;
+    let full = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    el().key("hero-backdrop")
+        .role("img")
+        .label(format!("Featured artwork: {}", media_item_title(item)))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h(HERO_H)
+        .pixels_fit(&s.art.pixels(item, ArtSlot::Backdrop), SurfaceFit::Fill)
+        // Left-to-right scrim keeps the title legible over bright skies.
+        .child(full(el()).linear_gradient(
+            FRAC_PI_2,
+            [
+                (0.0, a(P.canvas, veil::SCRIM)),
+                (0.3, a(P.canvas, veil::GLASS)),
+                (0.62, a(P.canvas, veil::FAINT)),
+                (1.0, a(P.canvas, 0.0)),
+            ],
+        ))
+        // Soft key-color wash pooled behind the copy.
+        .child(full(el()).radial_gradient(
+            [0.18, 0.72],
+            [VIEW_W * 0.55, HERO_H * 0.75],
+            [(0.0, a(key, veil::RAISED)), (1.0, a(key, 0.0))],
+        ))
+        // Top veil for the header and an eased fade into the canvas below.
+        .child(full(el()).linear_gradient(
+            PI,
+            [
+                (0.0, a(P.canvas, veil::GLASS)),
+                (0.16, a(P.canvas, 0.0)),
+                (0.5, a(P.canvas, veil::FAINT)),
+                (0.74, a(P.canvas, veil::GLASS)),
+                (0.9, a(P.canvas, veil::SCRIM)),
+                (1.0, c(P.canvas)),
+            ],
+        ))
 }
 
 fn header_bar(s: &DesktopState) -> El {
-    let pal = tokens::desktop_palette(false);
-    let title_style = tokens::text_style(TypeRole::Body, VIEWPORT_H, 200.0);
-    let meta_style = tokens::text_style(TypeRole::Overline, VIEWPORT_H, 100.0);
-    let sync_snap = s.room.syncplay.snapshot();
-
     let brand = row()
         .key("multiplex-brand")
+        .grow(1.0)
+        .flex_basis(0.0)
         .items_center()
-        .gap(GAP)
+        .gap(space::SM + space::XS / 2.0)
         .child(
-            el().key("multiplex-brand-dot")
-                .size(GAP, GAP)
-                .radius(GAP / 2.0)
-                .fill(tokens::rgba(pal.accent)),
+            el().key("multiplex-brand-mark")
+                .size(space::XL, space::XL)
+                .radius(space::SM)
+                .fill(c(P.accent))
+                .linear_gradient(PI * 0.75, [(0.0, c(P.accent)), (1.0, c(P.warning))])
+                .shadow(space::XS, space::LG, a(P.accent, veil::TRACK))
+                .center()
+                .child(
+                    el().size(space::SM, space::SM)
+                        .radius(space::XS)
+                        .fill(c(P.on_accent)),
+                ),
         )
         .child(
-            text("MULTIPLEX")
-                .font(title_style)
-                .color(tokens::rgba(pal.text_primary)),
+            text("Multiplex")
+                .font(font(TypeRole::Body, 300.0))
+                .color(c(P.text_primary)),
         );
 
-    let kind_pills = row().key("multiplex-kind-pills").gap(SMALL).children(
-        crate::catalog::TABS
-            .into_iter()
-            .enumerate()
-            .map(|(index, (kind, label))| {
-                let active = s.active_kind == kind;
-                el().key(format!("kind-pill-{}", media_kind_badge(kind)))
-                    .role("tab")
-                    .label(label)
-                    .on_press(move |state: &mut DesktopState| state.browse(index, 0))
-                    .px(GAP)
-                    .py(BAR)
-                    .radius(tokens::tile_radius())
-                    .fill(if active {
-                        kind_color(kind)
-                    } else {
-                        tokens::rgba(pal.surface2)
-                    })
-                    .child(text(label).font(meta_style).color(if active {
-                        tokens::rgba(pal.on_accent)
-                    } else {
-                        tokens::rgba(pal.text_secondary)
-                    }))
-            }),
-    );
-
-    let sync_badge = row()
-        .key("header-sync-status")
+    let kind_pills = row()
+        .key("multiplex-kind-pills")
         .items_center()
-        .gap(SMALL)
-        .px(GAP)
-        .py(GAP / 2.0)
-        .radius(tokens::tile_radius())
-        .fill(tokens::rgba(pal.surface2))
-        .border(LINE, tokens::rgba(pal.sync_active))
+        .gap(space::XS)
+        .padding(space::XS)
+        .radius(PILL)
+        .fill(a(P.canvas, veil::TRACK))
+        .backdrop_blur(space::XL)
+        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .children(
+            crate::catalog::TABS
+                .into_iter()
+                .enumerate()
+                .map(|(index, (kind, _))| {
+                    let active = s.active_kind == kind;
+                    let label = tab_label(kind);
+                    let mut pill = el()
+                        .key(format!("kind-pill-{}", media_kind_badge(kind)))
+                        .role("tab")
+                        .label(label)
+                        .on_press(move |state: &mut DesktopState| state.browse(index, 0))
+                        .px(space::LG)
+                        .py(space::XS + space::XS / 2.0)
+                        .radius(PILL)
+                        .child(
+                            text(label)
+                                .font(font(TypeRole::Caption, if active { 200.0 } else { 100.0 }))
+                                .color(if active {
+                                    c(P.text_primary)
+                                } else {
+                                    c(P.text_tertiary)
+                                }),
+                        );
+                    if active {
+                        pill = pill
+                            .fill(a(P.text_primary, veil::RAISED))
+                            .border(space::LINE, a(P.text_primary, veil::SOFT));
+                    }
+                    pill
+                }),
+        );
+
+    let sync_snap = s.room.syncplay.snapshot();
+    let in_room = !s.room.room_id.is_empty();
+    let avatars =
+        row()
+            .items_center()
+            .children(
+                s.room
+                    .participants
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                    .map(|(idx, pt)| {
+                        let mut badge = el()
+                            .radius(PILL)
+                            .border(space::LINE * 2.0, c(P.surface1))
+                            .child(avatar(&pt.display_name, seat_color(idx), space::XL));
+                        if idx > 0 {
+                            badge = badge.ml(-space::XS);
+                        }
+                        badge
+                    }),
+            );
+    let (headline, detail) = if in_room {
+        (
+            s.room.room_title.clone(),
+            format!("In sync  ·  {} ms", s.room.last_drift_ms.abs()),
+        )
+    } else {
+        (String::from("Watch Together"), String::from("Press R"))
+    };
+    let presence = row()
+        .key("header-sync-status")
+        .role("button")
+        .label(format!(
+            "Watch Together: {headline}, sync #{}",
+            sync_snap.command_id
+        ))
+        .on_press(|s: &mut DesktopState| s.show_room_panel = !s.show_room_panel)
+        .items_center()
+        .gap(space::SM + space::XS / 2.0)
+        .pl(space::XS + space::XS / 2.0)
+        .pr(space::LG)
+        .py(space::XS + space::XS / 2.0)
+        .radius(PILL)
+        .fill(a(P.canvas, veil::TRACK))
+        .backdrop_blur(space::XL)
+        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .child(avatars)
         .child(
-            text(if s.is_live() && s.room.room_id.is_empty() {
-                "Watch Together   R".to_owned()
-            } else {
-                format!(
-                    "{}   |   Sync #{}   |   {} ms",
-                    s.room.room_id, sync_snap.command_id, s.room.last_drift_ms
+            col()
+                .gap(space::LINE)
+                .child(
+                    text(headline)
+                        .font(font(TypeRole::Overline, 200.0))
+                        .color(c(P.text_primary)),
                 )
-            })
-            .on_press(|s: &mut DesktopState| s.show_room_panel = !s.show_room_panel)
-            .font(meta_style)
-            .color(tokens::rgba(pal.sync_active)),
+                .child(
+                    row()
+                        .items_center()
+                        .gap(space::XS + space::LINE)
+                        .child(
+                            el().size(space::XS + space::LINE * 2.0, space::XS + space::LINE * 2.0)
+                                .radius(PILL)
+                                .fill(c(if in_room { P.sync_active } else { P.offline }))
+                                .shadow(0.0, space::SM, a(P.sync_active, veil::GLASS)),
+                        )
+                        .child(text(detail).font(font(TypeRole::Overline, 0.0)).color(c(
+                            if in_room {
+                                P.sync_active
+                            } else {
+                                P.text_tertiary
+                            },
+                        ))),
+                ),
         );
 
     row()
@@ -173,18 +381,22 @@ fn header_bar(s: &DesktopState) -> El {
         .role("banner")
         .label("Multiplex Navigation Header")
         .w_full()
+        .h(HEADER_H)
         .items_center()
-        .justify_between()
         .child(brand)
         .child(kind_pills)
-        .child(sync_badge)
+        .child(
+            row()
+                .grow(1.0)
+                .flex_basis(0.0)
+                .justify_end()
+                .child(presence),
+        )
 }
 
 fn hero_section(s: &DesktopState) -> El {
-    let pal = tokens::desktop_palette(false);
-    let display_style = tokens::text_style(TypeRole::Title, VIEWPORT_H, 200.0);
-    let body_style = tokens::text_style(TypeRole::Caption, VIEWPORT_H, 0.0);
-    let overline_style = tokens::text_style(TypeRole::Overline, VIEWPORT_H, 100.0);
+    let featured = s.featured_item();
+    let key = featured.map_or(P.accent, |item| Artwork::for_item(item).keys.key);
     let cta_focused = s.focus == FocusTarget::HeroCta;
 
     let action = if !s.is_live() {
@@ -194,85 +406,125 @@ fn hero_section(s: &DesktopState) -> El {
     } else {
         "Play"
     };
-    let mut cta = el()
+    let mut cta = row()
         .key("hero-cta")
         .role("button")
         .label(action)
         .focusable(true)
-        .px(PAD)
-        .py(GAP)
-        .radius(tokens::tile_radius())
-        .fill(tokens::rgba(pal.accent))
+        .items_center()
+        .gap(space::SM)
+        .px(space::XL)
+        .py(space::SM + space::XS / 2.0)
+        .radius(PILL)
+        .fill(c(P.text_primary))
         .motion(tokens::lift_spring())
         .hover_scale(focus::HOVER_SCALE)
+        .shadow(space::SM, space::XL, a(P.canvas, veil::GLASS))
         .on_press(|state: &mut DesktopState| state.play_selected())
         .child(
+            text("\u{25B6}")
+                .font(font(TypeRole::Overline, 0.0))
+                .color(c(P.on_accent)),
+        )
+        .child(
             text(action)
-                .font(body_style)
-                .color(tokens::rgba(pal.on_accent)),
+                .font(font(TypeRole::Caption, 300.0))
+                .color(c(P.on_accent)),
         );
-
     if cta_focused {
         cta = cta
             .scale(focus::SCALE)
-            .border(
+            .outline(
                 tokens::focus_outline_width(),
-                tokens::rgba(focus::OUTLINE_COLOR),
+                space::XS / 2.0,
+                c(focus::OUTLINE_COLOR),
             )
-            .shadow(
-                0.0,
-                tokens::focus_glow_radius(),
-                tokens::rgba(focus::GLOW_COLOR),
-            );
+            .shadow(0.0, tokens::focus_glow_radius() * 2.0, c(focus::GLOW_COLOR));
     }
 
-    let scrim_fill = tokens::rgba_with_opacity(pal.surface1, primitive::HERO_SCRIM_OPACITY);
+    let room_button = el()
+        .key("hero-room")
+        .role("button")
+        .label("Toggle Watch Together Room")
+        .on_press(|state: &mut DesktopState| state.show_room_panel = !state.show_room_panel)
+        .px(space::XL)
+        .py(space::SM + space::XS / 2.0)
+        .radius(PILL)
+        .fill(a(P.text_primary, veil::RAISED))
+        .backdrop_blur(space::XL)
+        .border(space::LINE, a(P.text_primary, veil::SOFT))
+        .child(
+            text(if s.show_room_panel {
+                "Hide Room"
+            } else {
+                "Watch Together"
+            })
+            .font(font(TypeRole::Caption, 200.0))
+            .color(c(P.text_primary)),
+        );
+
+    let overline = if !s.is_live() {
+        "FEATURED IN WATCH TOGETHER"
+    } else if s.details {
+        "DETAILS    ·    ENTER TO PLAY    ·    ESC TO RETURN"
+    } else {
+        "LIBRARY    ·    ENTER FOR DETAILS"
+    };
+    let meta = s.active_subtitle.replace(" | ", "   ·   ");
+    let synopsis = match featured {
+        Some(MediaItem::Movie(m)) => m.summary.clone(),
+        _ => None,
+    };
+
+    let mut copy = col()
+        .gap(space::XS + space::XS / 2.0)
+        .max_w(VIEW_W * primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.0 * 1.4)
+        .child(
+            text(overline)
+                .font(font(TypeRole::Overline, 300.0))
+                .color(c(key)),
+        )
+        .child(
+            text(s.active_title.as_str())
+                .truncate()
+                .font(font(TypeRole::Display, 400.0))
+                .color(c(P.text_primary))
+                .text_shadow(0.0, space::XS / 2.0, space::LG, a(P.canvas, veil::GLASS)),
+        )
+        .child(
+            text(meta)
+                .truncate()
+                .font(font(TypeRole::Caption, 100.0))
+                .color(c(P.text_secondary)),
+        );
+    if let Some(summary) = synopsis
+        && summary != s.active_subtitle
+    {
+        copy = copy.child(
+            text(summary)
+                .truncate()
+                .font(font(TypeRole::Caption, 0.0))
+                .color(c(P.text_tertiary)),
+        );
+    }
 
     col()
         .key("multiplex-hero")
         .role("region")
         .label("Featured Hero")
         .w_full()
-        .h(VIEWPORT_H * primitive::TRANSPORT_BAR_HEIGHT_VH / 50.0)
-        .padding(PAD)
-        .justify_between()
-        .radius(tokens::sheet_radius())
-        .fill(scrim_fill)
-        .border(LINE, tokens::rgba(pal.surface4))
+        .gap(space::MD)
+        .child(copy)
         .child(
-            col()
-                .gap(GAP / 2.0)
-                .child(
-                    text(if !s.is_live() {
-                        "FEATURED IN WATCH TOGETHER"
-                    } else if s.details {
-                        "DETAILS    /    ENTER TO PLAY    /    ESC TO RETURN"
-                    } else {
-                        "LIBRARY    /    ENTER FOR DETAILS"
-                    })
-                    .font(overline_style)
-                    .color(tokens::rgba(pal.accent)),
-                )
-                .child(
-                    text(s.active_title.as_str())
-                        .truncate()
-                        .font(display_style)
-                        .color(tokens::rgba(pal.text_primary)),
-                )
-                .child(
-                    text(s.active_subtitle.as_str())
-                        .truncate()
-                        .font(body_style)
-                        .color(tokens::rgba(pal.text_secondary)),
-                ),
+            row()
+                .items_center()
+                .gap(space::MD)
+                .child(cta)
+                .child(room_button),
         )
-        .child(row().items_center().gap(GAP).child(cta))
 }
 
 fn shelves_section(s: &DesktopState) -> El {
-    let pal = tokens::desktop_palette(false);
-    let heading_style = tokens::text_style(TypeRole::Caption, VIEWPORT_H, 200.0);
-
     col()
         .key("multiplex-shelves")
         .role("region")
@@ -280,38 +532,46 @@ fn shelves_section(s: &DesktopState) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(PAD)
+        .gap(space::MD)
         .children(
             s.shelves
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| !s.is_live() || *i == s.selection.0)
                 .map(|(shelf_idx, shelf)| {
-                    let count = if s.show_room_panel { 4 } else { 5 };
+                    let count = if s.show_room_panel { 4 } else { 6 };
                     let start = if s.is_live() {
                         s.selection.1.saturating_sub(count - 1)
                     } else {
                         0
+                    };
+                    let row_h = if shelf.kind == MediaKind::Movie {
+                        POSTER_H
+                    } else {
+                        LANDSCAPE_H
                     };
                     col()
                         .key(format!("shelf-{}", shelf.shelf_id))
                         .role("group")
                         .label(shelf.title.clone())
                         .w_full()
-                        .gap(SMALL)
+                        .gap(space::SM)
                         .child(
                             text(shelf.title.as_str())
-                                .font(heading_style)
-                                .color(tokens::rgba(pal.text_primary)),
+                                .font(font(TypeRole::Caption, 400.0))
+                                .color(c(P.text_primary)),
                         )
                         .child(
                             row()
                                 .key(format!("shelf-row-{shelf_idx}"))
                                 .w_full()
-                                .gap(GAP)
+                                .items_start()
+                                .gap(space::LG)
                                 .children(
                                     shelf.items.iter().enumerate().skip(start).take(count).map(
-                                        |(tile_idx, item)| tile_card(s, shelf_idx, tile_idx, item),
+                                        |(tile_idx, item)| {
+                                            tile_card(s, shelf_idx, tile_idx, item, row_h)
+                                        },
                                     ),
                                 ),
                         )
@@ -319,54 +579,95 @@ fn shelves_section(s: &DesktopState) -> El {
         )
 }
 
-fn tile_card(s: &DesktopState, shelf_idx: usize, tile_idx: usize, item: &MediaItem) -> El {
-    let pal = tokens::desktop_palette(false);
-    let title_style = tokens::text_style(TypeRole::Caption, VIEWPORT_H, 200.0);
-    let sub_style = tokens::text_style(TypeRole::Overline, VIEWPORT_H, 0.0);
+fn tile_card(
+    s: &DesktopState,
+    shelf_idx: usize,
+    tile_idx: usize,
+    item: &MediaItem,
+    row_h: f32,
+) -> El {
     let kind = item.media_kind();
-    let accent = kind_color(kind);
+    let art = Artwork::for_item(item);
+    let aspect = Artwork::tile_aspect(kind);
+    let art_w = (row_h * aspect.w as f32 / aspect.h as f32).round();
     let focused = s.focus
         == FocusTarget::ShelfTile {
             shelf_idx,
             tile_idx,
         };
     let title = media_item_title(item);
-    let subtitle = media_item_subtitle(item);
     let progress = media_item_progress_pct(item);
 
-    let poster_strip = el()
+    let mut poster = el()
         .key(format!("tile-art-{shelf_idx}-{tile_idx}"))
-        .w_full()
-        .h(VIEWPORT_H * primitive::EPG_ROW_HEIGHT_VH / 100.0)
-        .px(SMALL)
-        .py(GAP / 2.0)
+        .role("img")
+        .label(format!("{title} artwork"))
+        .size(art_w, row_h)
         .radius(tokens::tile_radius())
-        .fill(tokens::rgba(pal.surface3))
-        .child(
-            el().px(GAP / 2.0)
-                .py(BAR / 2.0)
-                .h(PAD)
-                .radius(BAR)
-                .fill(accent)
+        .pixels_fit(&s.art.pixels(item, ArtSlot::Tile), SurfaceFit::Fill)
+        .clip_rounded(tokens::tile_radius())
+        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .motion(tokens::lift_spring())
+        .hover_scale(focus::HOVER_SCALE);
+
+    if kind == MediaKind::LiveTv {
+        poster = poster.child(
+            row()
+                .pin(Some(space::SM), Some(space::SM), None, None)
+                .items_center()
+                .gap(space::XS)
+                .px(space::SM - space::XS / 2.0)
+                .py(space::LINE * 2.0)
+                .radius(space::XS)
+                .fill(c(P.live))
+                .child(
+                    el().size(space::XS + space::LINE, space::XS + space::LINE)
+                        .radius(PILL)
+                        .fill(c(P.text_primary)),
+                )
                 .child(
                     text(media_kind_badge(kind))
-                        .font(sub_style)
-                        .color(tokens::rgba(pal.on_state)),
+                        .font(font(TypeRole::Overline, 400.0))
+                        .color(c(P.text_primary)),
                 ),
         );
+    } else if progress > 0 {
+        poster = poster.child(
+            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(space::XL + space::SM)
+                .linear_gradient(
+                    PI,
+                    [(0.0, a(P.canvas, 0.0)), (1.0, a(P.canvas, veil::SCRIM))],
+                )
+                .child(
+                    el().pin(Some(space::SM), None, Some(space::SM), Some(space::SM))
+                        .h(space::XS - space::LINE)
+                        .radius(PILL)
+                        .fill(a(P.text_primary, veil::TRACK))
+                        .child(
+                            el().w_frac(f32::from(progress) / 100.0)
+                                .h_full()
+                                .radius(PILL)
+                                .fill(c(art.keys.key))
+                                .shadow(0.0, space::SM, a(art.keys.key, veil::GLASS)),
+                        ),
+                ),
+        );
+    }
 
-    let mut card = col()
+    poster = if focused {
+        lift_focus(poster, focus::GLOW_COLOR)
+    } else {
+        poster.shadow(space::XS, space::MD, a(P.canvas, veil::GLASS))
+    };
+
+    col()
         .key(format!("tile-{shelf_idx}-{tile_idx}"))
         .role("button")
         .label(format!("{}: {title}", media_kind_badge(kind)))
         .focusable(true)
-        .w(CARD)
-        .padding(GAP)
-        .gap(GAP / 2.0)
-        .radius(tokens::tile_radius())
-        .fill(tokens::rgba(pal.surface2))
-        .motion(tokens::lift_spring())
-        .hover_scale(focus::HOVER_SCALE)
+        .w(art_w)
+        .gap(space::XS)
         .on_press(move |state: &mut DesktopState| {
             state.focus = FocusTarget::ShelfTile {
                 shelf_idx,
@@ -374,153 +675,177 @@ fn tile_card(s: &DesktopState, shelf_idx: usize, tile_idx: usize, item: &MediaIt
             };
             state.select_tile(shelf_idx, tile_idx);
         })
-        .child(poster_strip)
+        .child(poster)
         .child(
             text(title)
-                .font(title_style)
-                .color(tokens::rgba(pal.text_primary))
+                .mt(if focused { space::SM } else { space::XS })
+                .font(font(TypeRole::Caption, 200.0))
+                .color(c(if focused {
+                    P.text_primary
+                } else {
+                    P.text_secondary
+                }))
                 .truncate(),
         )
         .child(
-            text(subtitle)
-                .font(sub_style)
-                .color(tokens::rgba(pal.text_secondary))
+            text(media_item_subtitle(item))
+                .font(font(TypeRole::Overline, 0.0))
+                .color(c(P.text_tertiary))
                 .truncate(),
+        )
+}
+
+fn status_pill(label: &'static str, tint: Rgba8) -> El {
+    el().px(space::SM)
+        .py(space::LINE * 2.0)
+        .radius(PILL)
+        .fill(a(tint, veil::RAISED))
+        .child(
+            text(label)
+                .font(font(TypeRole::Overline, 300.0))
+                .color(c(tint)),
+        )
+}
+
+fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
+    let focused = s.focus == FocusTarget::RoomSeat { seat_idx: idx };
+    let (status, tint) = if !pt.is_present {
+        ("AWAY", P.offline)
+    } else if !pt.is_ready {
+        ("WAITING", P.warning)
+    } else if pt.is_host {
+        ("HOST", P.host)
+    } else {
+        ("READY", P.sync_active)
+    };
+
+    let badge = el()
+        .child(avatar(&pt.display_name, seat_color(idx), AVATAR.round()))
+        .child(
+            el().pin(None, None, Some(-space::LINE), Some(-space::LINE))
+                .size(space::MD, space::MD)
+                .radius(PILL)
+                .fill(c(if pt.is_present {
+                    P.sync_active
+                } else {
+                    P.offline
+                }))
+                .border(space::LINE * 2.0, c(P.surface1)),
         );
 
-    if progress > 0 {
-        let bar_w = (TRACK * f32::from(progress) / 100.0).max(BAR);
-        card = card.child(
-            el().w(TRACK)
-                .h(primitive::TRANSPORT_SCRUBBER_HEIGHT_PX as f32)
-                .radius(BAR / 2.0)
-                .fill(tokens::rgba(pal.surface4))
+    let mut seat = row()
+        .key(format!("room-seat-{idx}"))
+        .role("listitem")
+        .label(format!("Seat {}", pt.display_name))
+        .focusable(true)
+        .w_full()
+        .px(space::SM + space::XS / 2.0)
+        .py(space::SM)
+        .gap(space::MD)
+        .items_center()
+        .radius(tokens::tile_radius() + space::XS)
+        .fill(a(
+            P.text_primary,
+            if focused {
+                veil::SOFT
+            } else {
+                veil::FAINT / 1.5
+            },
+        ))
+        .motion(tokens::lift_spring())
+        .on_press(move |state: &mut DesktopState| {
+            state.focus = FocusTarget::RoomSeat { seat_idx: idx };
+            state.react("HEART");
+        })
+        .child(badge)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(space::LINE)
                 .child(
-                    el().w(bar_w)
-                        .h(primitive::TRANSPORT_SCRUBBER_HEIGHT_PX as f32)
-                        .radius(BAR / 2.0)
-                        .fill(accent),
+                    text(pt.display_name.as_str())
+                        .font(font(TypeRole::Caption, 200.0))
+                        .color(c(P.text_primary)),
+                )
+                .child(
+                    text(pt.device_id.as_str())
+                        .truncate()
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(c(P.text_tertiary)),
                 ),
-        );
-    }
+        )
+        .child(status_pill(status, tint));
 
     if focused {
-        card = card
-            .scale(focus::SCALE)
-            .border(
-                tokens::focus_outline_width(),
-                tokens::rgba(focus::OUTLINE_COLOR),
-            )
+        seat = seat
+            .border(space::LINE, a(P.text_primary, veil::TRACK))
             .shadow(
                 0.0,
-                tokens::focus_glow_radius(),
-                tokens::rgba(focus::GLOW_COLOR),
+                tokens::focus_glow_radius() * 2.0,
+                a(seat_color(idx), veil::TRACK),
             );
-    } else {
-        card = card.border(LINE, tokens::rgba(pal.surface4));
     }
+    seat
+}
 
-    card
+fn reaction_label(raw: &str) -> String {
+    let mut chars = raw.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first
+            .to_uppercase()
+            .chain(chars.flat_map(char::to_lowercase))
+            .collect()
+    })
 }
 
 fn room_panel(s: &DesktopState) -> El {
-    let pal = tokens::desktop_palette(false);
-    let title_style = tokens::text_style(TypeRole::Body, VIEWPORT_H, 200.0);
-    let caption_style = tokens::text_style(TypeRole::Caption, VIEWPORT_H, 0.0);
-    let overline_style = tokens::text_style(TypeRole::Overline, VIEWPORT_H, 100.0);
-
-    let lobby_status = if s.room.room_id.is_empty() {
-        "N  Create    J  Join"
+    let snap = s.room.syncplay.snapshot();
+    let (lobby_status, lobby_tint) = if s.room.room_id.is_empty() {
+        ("N  CREATE    J  JOIN", P.text_tertiary)
     } else if s.room.lobby.can_start_playback() {
-        "LOBBY READY"
+        ("LOBBY READY", P.sync_active)
     } else {
-        "WAITING FOR SEATS"
+        ("WAITING FOR SEATS", P.warning)
     };
+
+    let header = col()
+        .w_full()
+        .gap(space::XS)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    text("WATCH TOGETHER")
+                        .font(font(TypeRole::Overline, 300.0))
+                        .color(c(P.text_tertiary)),
+                )
+                .child(status_pill(lobby_status, lobby_tint)),
+        )
+        .child(
+            text(s.room.room_title.as_str())
+                .truncate()
+                .font(font(TypeRole::Title, 300.0))
+                .color(c(P.text_primary)),
+        );
 
     let seats = col()
         .key("room-seats")
         .role("list")
         .label("Watch Together Seats")
         .w_full()
-        .gap(SMALL)
-        .children(s.room.participants.iter().enumerate().map(|(idx, pt)| {
-            let focused = s.focus == FocusTarget::RoomSeat { seat_idx: idx };
-            let status_color = if pt.is_host {
-                tokens::rgba(pal.host)
-            } else if pt.is_present {
-                tokens::rgba(pal.sync_active)
-            } else {
-                tokens::rgba(pal.offline)
-            };
+        .gap(space::XS + space::XS / 2.0)
+        .children(
+            s.room
+                .participants
+                .iter()
+                .enumerate()
+                .map(|(idx, pt)| seat_row(s, idx, pt)),
+        );
 
-            let mut seat = row()
-                .key(format!("room-seat-{idx}"))
-                .role("listitem")
-                .label(format!("Seat {}", pt.display_name))
-                .focusable(true)
-                .w_full()
-                .px(GAP)
-                .py(SMALL)
-                .items_center()
-                .justify_between()
-                .radius(tokens::tile_radius())
-                .fill(tokens::rgba(pal.surface2))
-                .on_press(move |state: &mut DesktopState| {
-                    state.focus = FocusTarget::RoomSeat { seat_idx: idx };
-                    state.react("HEART");
-                })
-                .child(
-                    row()
-                        .items_center()
-                        .gap(SMALL)
-                        .child(el().size(GAP, GAP).radius(GAP / 2.0).fill(status_color))
-                        .child(
-                            col()
-                                .gap(BAR / 2.0)
-                                .child(
-                                    text(pt.display_name.as_str())
-                                        .font(caption_style)
-                                        .color(tokens::rgba(pal.text_primary)),
-                                )
-                                .child(
-                                    text(pt.device_id.chars().take(16).collect::<String>())
-                                        .font(overline_style)
-                                        .color(tokens::rgba(pal.text_tertiary)),
-                                ),
-                        ),
-                )
-                .child(
-                    text(if !pt.is_present {
-                        "AWAY"
-                    } else if !pt.is_ready {
-                        "WAITING"
-                    } else if pt.is_host {
-                        "HOST"
-                    } else {
-                        "READY"
-                    })
-                    .font(overline_style)
-                    .color(status_color),
-                );
-
-            if focused {
-                seat = seat
-                    .border(
-                        tokens::focus_outline_width(),
-                        tokens::rgba(focus::OUTLINE_COLOR),
-                    )
-                    .shadow(
-                        0.0,
-                        tokens::focus_glow_radius(),
-                        tokens::rgba(focus::GLOW_COLOR),
-                    );
-            } else {
-                seat = seat.border(LINE, tokens::rgba(pal.surface4));
-            }
-
-            seat
-        }));
-
+    let messages = s.room.social.messages();
     let chat_feed = col()
         .key("room-chat")
         .role("log")
@@ -528,34 +853,52 @@ fn room_panel(s: &DesktopState) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(GAP / 2.0)
+        .gap(space::MD)
+        .child(
+            text("CHAT")
+                .font(font(TypeRole::Overline, 300.0))
+                .color(c(P.text_tertiary)),
+        )
         .children(
-            s.room
-                .social
-                .messages()
+            messages
                 .iter()
-                .skip(s.room.social.messages().len().saturating_sub(3))
+                .skip(messages.len().saturating_sub(3))
                 .map(|msg| {
-                    col()
+                    let tint = author_color(s, msg.user_id);
+                    row()
                         .key(format!("chat-{}", msg.id))
                         .w_full()
-                        .px(GAP)
-                        .py(GAP / 2.0)
-                        .radius(tokens::tile_radius())
-                        .fill(tokens::rgba(pal.surface2))
-                        .gap(BAR / 2.0)
+                        .items_start()
+                        .gap(space::SM)
+                        .child(avatar(&msg.author, tint, space::XL))
                         .child(
-                            text(msg.author.as_str())
-                                .font(overline_style)
-                                .color(tokens::rgba(pal.accent)),
-                        )
-                        .child(
-                            text(msg.body.as_str())
-                                .role("note")
-                                .label(msg.body.clone())
-                                .font(overline_style)
-                                .color(tokens::rgba(pal.text_secondary))
-                                .wrap(),
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(space::XS)
+                                .child(
+                                    text(msg.author.as_str())
+                                        .font(font(TypeRole::Overline, 300.0))
+                                        .color(c(tint)),
+                                )
+                                .child(
+                                    col()
+                                        .w_full()
+                                        .px(space::MD)
+                                        .py(space::SM)
+                                        .corners([space::XS, space::LG, space::LG, space::LG])
+                                        .fill(a(P.text_primary, veil::SOFT))
+                                        .border(space::LINE, a(P.text_primary, veil::FAINT))
+                                        .child(
+                                            text(msg.body.as_str())
+                                                .role("note")
+                                                .label(msg.body.clone())
+                                                .font(font(TypeRole::Caption, 0.0))
+                                                .color(c(P.text_primary))
+                                                .w_full()
+                                                .wrap(),
+                                        ),
+                                ),
                         )
                 }),
         );
@@ -565,222 +908,263 @@ fn room_panel(s: &DesktopState) -> El {
         .role("group")
         .label("Room Reactions")
         .w_full()
-        .gap(GAP / 2.0)
+        .flex_wrap()
+        .gap(space::SM)
         .children(s.room.social.reactions().iter().map(|rx| {
-            el().key(format!("reaction-{}", rx.id))
-                .px(SMALL)
-                .py(BAR)
-                .radius(tokens::tile_radius())
-                .fill(tokens::rgba(pal.surface3))
-                .border(LINE, tokens::rgba(pal.host))
+            let tint = author_color(s, rx.user_id);
+            row()
+                .key(format!("reaction-{}", rx.id))
+                .items_center()
+                .gap(space::XS + space::XS / 2.0)
+                .pl(space::XS)
+                .pr(space::MD)
+                .py(space::XS)
+                .radius(PILL)
+                .fill(a(tint, veil::SOFT))
+                .border(space::LINE, a(tint, veil::TRACK))
                 .child(
-                    text(rx.emoji.as_str())
+                    el().size(space::SM, space::SM)
+                        .ml(space::XS)
+                        .radius(PILL)
+                        .fill(c(tint))
+                        .shadow(0.0, space::SM, a(tint, veil::GLASS)),
+                )
+                .child(
+                    text(reaction_label(&rx.emoji))
                         .role("note")
                         .label(rx.emoji.clone())
-                        .font(overline_style)
-                        .color(tokens::rgba(pal.text_primary)),
+                        .font(font(TypeRole::Overline, 200.0))
+                        .color(c(P.text_primary)),
                 )
         }));
 
-    col()
-        .key("multiplex-room")
-        .role("region")
-        .label("Watch Together Room")
-        .w(crate::DEFAULT_WINDOW_SIZE.0 * primitive::CHAT_DRAWER_WIDTH_PCT / 100.0)
-        .h_full()
-        .padding(PAD)
-        .gap(GAP)
-        .radius(tokens::sheet_radius())
-        .fill(tokens::rgba(pal.surface1))
-        .border(LINE, tokens::rgba(pal.surface4))
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(
-                    text(s.room.room_title.as_str())
-                        .truncate()
-                        .font(title_style)
-                        .color(tokens::rgba(pal.text_primary)),
-                )
-                .child(
-                    text(lobby_status)
-                        .font(overline_style)
-                        .color(tokens::rgba(pal.sync_active)),
-                ),
+    let footnote = text(if s.room.room_id.is_empty() {
+        String::from("Not in a room")
+    } else {
+        format!(
+            "{}  ·  sync #{}  ·  {} ms drift",
+            s.room.room_id, snap.command_id, s.room.last_drift_ms
         )
-        .child(seats)
-        .child(chat_feed)
-        .child(reaction_bar)
+    })
+    .truncate()
+    .font(font(TypeRole::Overline, 0.0))
+    .color(c(P.text_tertiary));
+
+    glass(
+        col()
+            .key("multiplex-room")
+            .role("region")
+            .label("Watch Together Room")
+            .w(VIEW_W * primitive::CHAT_DRAWER_WIDTH_PCT / 100.0)
+            .h_full()
+            .padding(space::LG + space::XS)
+            .gap(space::LG)
+            .shadow(space::LG, space::XL * 2.0, a(P.canvas, veil::GLASS)),
+        tokens::sheet_radius() + space::XS,
+    )
+    .child(header)
+    .child(seats)
+    .child(
+        el().w_full()
+            .h(space::LINE)
+            .fill(a(P.text_primary, veil::FAINT)),
+    )
+    .child(chat_feed)
+    .child(reaction_bar)
+    .child(footnote)
 }
 
 fn transport_overlay(s: &DesktopState) -> El {
-    let pal = tokens::desktop_palette(false);
-    let title_style = tokens::text_style(TypeRole::Caption, VIEWPORT_H, 200.0);
-    let overline_style = tokens::text_style(TypeRole::Overline, VIEWPORT_H, 100.0);
     let (playing, tel) = s
         .player
         .clone()
         .unwrap_or_else(|| (s.active_title.clone(), s.video.telemetry()));
-    let accent = kind_color(tel.media_kind);
+    let featured = s.featured_item();
+    let key = featured.map_or(P.accent, |item| Artwork::for_item(item).keys.key);
+    let thumb_w = DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32;
 
-    let video_preview = if s.player.is_some() {
-        text("mpv").font(title_style).color(accent)
-    } else {
-        el().key("video-surface")
+    let thumb = match (s.player.is_some(), featured) {
+        (true, Some(item)) => el()
+            .key("transport-artwork")
+            .role("img")
+            .label("Now Playing Artwork")
+            .pixels_fit(&s.art.pixels(item, ArtSlot::Tile), SurfaceFit::Fill),
+        (true, None) => el().key("transport-artwork").fill(c(P.surface3)),
+        (false, _) => el()
+            .key("video-surface")
             .role("img")
             .label("Active Video Surface")
-            .size(
-                GAP * primitive::TILE_STILL.w as f32,
-                GAP * primitive::TILE_STILL.h as f32,
-            )
-            .radius(tokens::tile_radius())
-            .border(LINE, accent)
-            .native_surface(s.video.native_surface(), SurfaceFit::Fit)
-    };
+            .native_surface(s.video.native_surface(), SurfaceFit::Fill),
+    }
+    .size(thumb_w, DOCK_THUMB_H)
+    .radius(tokens::tile_radius())
+    .clip_rounded(tokens::tile_radius())
+    .border(space::LINE, a(P.text_primary, veil::FAINT))
+    .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS));
 
     let frac = if tel.duration_ms > 0 {
         (tel.position_ms.min(tel.duration_ms) as f32) / (tel.duration_ms as f32)
     } else {
         0.0
     };
-    let track_w = CARD * 2.0;
-    let fill_w = (track_w * frac).max(BAR);
-
+    let knob = space::MD - space::XS / 2.0;
     let scrubber = row()
+        .w_full()
         .items_center()
-        .gap(GAP)
+        .gap(space::MD)
         .child(
             text(format_mmss(tel.position_ms))
-                .font(overline_style)
-                .color(tokens::rgba(pal.text_secondary)),
+                .font(font(TypeRole::Overline, 100.0))
+                .color(c(P.text_secondary)),
         )
         .child(
-            el().key("transport-scrubber")
-                .w(track_w)
-                .h(primitive::TRANSPORT_SCRUBBER_HEIGHT_PX as f32)
-                .radius(BAR / 2.0)
-                .fill(tokens::rgba(pal.surface4))
+            row()
+                .key("transport-scrubber")
+                .grow(1.0)
+                .h(space::XS - space::LINE)
+                .radius(PILL)
+                .fill(a(P.text_primary, veil::RAISED))
                 .child(
-                    el().w(fill_w)
-                        .h(primitive::TRANSPORT_SCRUBBER_HEIGHT_PX as f32)
-                        .radius(BAR / 2.0)
-                        .fill(accent),
+                    row()
+                        .w_frac(frac.max(0.01))
+                        .h_full()
+                        .radius(PILL)
+                        .fill(c(key))
+                        .shadow(0.0, space::MD, a(key, veil::GLASS))
+                        .items_center()
+                        .justify_end()
+                        .child(
+                            el().size(knob, knob)
+                                .mr(-knob / 2.0)
+                                .radius(PILL)
+                                .fill(c(P.text_primary))
+                                .shadow(0.0, space::SM, a(key, veil::SCRIM)),
+                        ),
                 ),
         )
         .child(
-            text(format_mmss(tel.duration_ms))
-                .font(overline_style)
-                .color(tokens::rgba(pal.text_tertiary)),
+            text(format!(
+                "-{}",
+                format_mmss(tel.duration_ms.saturating_sub(tel.position_ms))
+            ))
+            .font(font(TypeRole::Overline, 100.0))
+            .color(c(P.text_tertiary)),
         );
 
-    let controls =
-        row()
-            .key("transport-controls")
-            .gap(SMALL)
-            .children(TransportControl::ALL.into_iter().map(|ctrl| {
-                let focused = s.focus == FocusTarget::Transport(ctrl);
-                let caption = match ctrl {
-                    TransportControl::PlayPause => {
-                        if tel.state == TransportState::Paused {
-                            "Play"
-                        } else {
-                            "Pause"
-                        }
+    let controls = row()
+        .key("transport-controls")
+        .items_center()
+        .gap(space::XS + space::XS / 2.0)
+        .children(TransportControl::ALL.into_iter().map(|ctrl| {
+            let focused = s.focus == FocusTarget::Transport(ctrl);
+            let primary = ctrl == TransportControl::PlayPause;
+            let caption = match ctrl {
+                TransportControl::PlayPause => {
+                    if tel.state == TransportState::Paused {
+                        "Play"
+                    } else {
+                        "Pause"
                     }
-                    TransportControl::SeekBack => "-15s",
-                    TransportControl::SeekForward => "+15s",
-                    TransportControl::ToggleRoom => {
-                        if s.show_room_panel {
-                            "Hide Room"
-                        } else {
-                            "Show Room"
-                        }
-                    }
-                };
-
-                let mut btn = el()
-                    .key(ctrl.key())
-                    .role("button")
-                    .label(ctrl.label())
-                    .focusable(true)
-                    .px(GAP)
-                    .py(GAP / 2.0)
-                    .radius(tokens::tile_radius())
-                    .fill(tokens::rgba(pal.surface3))
-                    .on_press(move |state: &mut DesktopState| {
-                        state.focus = FocusTarget::Transport(ctrl);
-                        state.activate_focused();
-                    })
-                    .child(
-                        text(caption)
-                            .font(overline_style)
-                            .color(tokens::rgba(pal.text_primary)),
-                    );
-
-                if focused {
-                    btn = btn
-                        .border(
-                            tokens::focus_outline_width(),
-                            tokens::rgba(focus::OUTLINE_COLOR),
-                        )
-                        .shadow(
-                            0.0,
-                            tokens::focus_glow_radius(),
-                            tokens::rgba(focus::GLOW_COLOR),
-                        );
-                } else {
-                    btn = btn.border(LINE, tokens::rgba(pal.surface4));
                 }
+                TransportControl::SeekBack => "-15s",
+                TransportControl::SeekForward => "+15s",
+                TransportControl::ToggleRoom => {
+                    if s.show_room_panel {
+                        "Hide Room"
+                    } else {
+                        "Room"
+                    }
+                }
+            };
 
-                btn
-            }));
+            let mut btn = el()
+                .key(ctrl.key())
+                .role("button")
+                .label(ctrl.label())
+                .focusable(true)
+                .px(space::MD + space::XS)
+                .py(space::XS + space::XS / 2.0)
+                .radius(PILL)
+                .fill(if primary {
+                    c(P.text_primary)
+                } else {
+                    a(P.text_primary, veil::SOFT)
+                })
+                .motion(tokens::lift_spring())
+                .hover_scale(focus::HOVER_SCALE)
+                .on_press(move |state: &mut DesktopState| {
+                    state.focus = FocusTarget::Transport(ctrl);
+                    state.activate_focused();
+                })
+                .child(
+                    text(caption)
+                        .font(font(TypeRole::Overline, 300.0))
+                        .color(c(if primary { P.on_accent } else { P.text_primary })),
+                );
+
+            if focused {
+                btn = btn
+                    .scale(focus::SCALE)
+                    .outline(
+                        tokens::focus_outline_width() - space::LINE,
+                        space::XS / 2.0,
+                        c(focus::OUTLINE_COLOR),
+                    )
+                    .shadow(0.0, tokens::focus_glow_radius() * 2.0, c(focus::GLOW_COLOR));
+            }
+            btn
+        }));
+
+    let detail = if s.player.is_some() {
+        format!(
+            "mpv  ·  {:.2}x  ·  A audio  ·  S subtitles",
+            tel.playback_rate
+        )
+    } else {
+        format!(
+            "{}  ·  {:.2}x  ·  frame {}",
+            tel.backend_name, tel.playback_rate, tel.presented_frames
+        )
+    };
 
     let info_col = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(SMALL)
+        .gap(space::SM)
         .child(
             row()
                 .w_full()
                 .items_center()
-                .justify_between()
+                .gap(space::SM)
                 .child(
-                    text(format!("Now Playing: {playing}"))
-                        .font(title_style)
-                        .color(tokens::rgba(pal.text_primary)),
+                    text(playing)
+                        .truncate()
+                        .font(font(TypeRole::Caption, 300.0))
+                        .color(c(P.text_primary)),
                 )
                 .child(
-                    text(if s.player.is_some() {
-                        format!(
-                            "mpv   |   {:.2}x   |   A  Audio    S  Subtitles",
-                            tel.playback_rate
-                        )
-                    } else {
-                        format!(
-                            "{} | {:.2}x | Frame #{}",
-                            tel.backend_name, tel.playback_rate, tel.presented_frames
-                        )
-                    })
-                    .font(overline_style)
-                    .color(accent),
+                    text(detail)
+                        .truncate()
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(c(P.text_tertiary)),
                 ),
         )
-        .child(scrubber)
-        .child(controls);
+        .child(scrubber);
 
-    row()
-        .key("multiplex-transport")
-        .role("region")
-        .label("Transport Player")
-        .w_full()
-        .padding(GAP)
-        .gap(PAD)
-        .items_center()
-        .radius(tokens::sheet_radius())
-        .fill(tokens::rgba(pal.surface1))
-        .border(LINE, tokens::rgba(pal.surface4))
-        .child(video_preview)
-        .child(info_col)
+    glass(
+        row()
+            .key("multiplex-transport")
+            .role("region")
+            .label("Transport Player")
+            .w_full()
+            .padding(space::SM + space::XS / 2.0)
+            .pr(space::LG)
+            .gap(space::LG)
+            .items_center()
+            .shadow(space::LG, space::XL * 2.0, a(P.canvas, veil::SCRIM)),
+        tokens::sheet_radius() + space::XS,
+    )
+    .child(thumb)
+    .child(info_col)
+    .child(controls)
 }

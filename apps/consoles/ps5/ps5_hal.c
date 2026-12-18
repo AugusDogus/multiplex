@@ -48,6 +48,8 @@ static MpxStatus ps5_submit_drawlist(void *vctx, const MpxDrawList *list) {
     switch ((MpxDrawCmdType)c->type) {
     case MPX_DRAW_FILL_RECT:
     case MPX_DRAW_ROUND_RECT_9SLICE:
+    case MPX_DRAW_GRADIENT_QUAD:
+    case MPX_DRAW_SHADOW_RECT:
     case MPX_DRAW_GLYPH_RUN:
       ps5_push_quad(ctx, c->rect, c->color, 0u);
       break;

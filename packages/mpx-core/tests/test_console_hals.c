@@ -219,8 +219,9 @@ static void verify_xbox_nv097_invariants(const MpxXboxContext *xb_ctx) {
 
   CHECK(begin_quads == xb_ctx->submitted_quads && begin_quads == end_quads,
         "xbox NV097 0x00041808 BEGIN/END balanced with submitted_quads");
-  CHECK(diffuse_cmds == xb_ctx->submitted_quads,
-        "xbox NV097 diffuse header emitted per quad");
+  CHECK(diffuse_cmds >= xb_ctx->submitted_quads &&
+            diffuse_cmds <= xb_ctx->submitted_quads * 4u,
+        "xbox NV097 diffuse header emitted per solid or gradient quad");
   CHECK(vtx2s_cmds == xb_ctx->submitted_quads * 4u,
         "xbox NV097 4 vertex headers emitted per quad");
 }

@@ -119,6 +119,8 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
     switch ((MpxDrawCmdType)c->type) {
     case MPX_DRAW_FILL_RECT:
     case MPX_DRAW_ROUND_RECT_9SLICE:
+    case MPX_DRAW_GRADIENT_QUAD:
+    case MPX_DRAW_SHADOW_RECT:
     case MPX_DRAW_TEXTURE_QUAD:
     case MPX_DRAW_GLYPH_RUN:
       ps2_emit_gs_sprite(ctx, c->rect, c->color, c->layer);
