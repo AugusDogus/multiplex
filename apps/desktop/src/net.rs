@@ -177,7 +177,14 @@ impl Client {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("{base}{path}"))
-            .header("Accept", "application/json")
+            .header(
+                "Accept",
+                if path.starts_with("/photo/:/transcode?") {
+                    "image/jpeg, image/png, image/webp"
+                } else {
+                    "application/json"
+                },
+            )
             .header("Content-Type", "application/json")
             .header("X-Plex-Product", "Multiplex")
             .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
@@ -196,8 +203,7 @@ impl Client {
             request
                 .with_agent(&self.agent)
                 .configure()
-                .timeout_connect(Some(Duration::from_secs(1)))
-                .timeout_global(Some(Duration::from_secs(2)))
+                .timeout_global(Some(Duration::from_secs(3)))
                 .run()
         } else {
             self.agent.run(request)
@@ -250,16 +256,21 @@ impl Client {
         let Some(token) = response.auth_token.filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
+        self.connect_with_token(&token).map(Some)
+    }
+
+    pub fn connect_with_token(&self, token: &str) -> Result<Session> {
         let user = self.get(
             self.base("https://clients.plex.tv"),
             "/api/v2/user",
-            Some(&token),
+            Some(token),
         )?;
-        let resources: Vec<Resource> = self.get(
-            plex,
+        let mut resources: Vec<Resource> = self.get(
+            self.base("https://plex.tv"),
             "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
-            Some(&token),
+            Some(token),
         )?;
+        resources.sort_by_key(|resource| !resource.owned);
         let policy = if self.emulator.is_some() {
             ConnectionSchemePolicy::AllowExplicitLanHttp
         } else {
@@ -312,13 +323,13 @@ impl Client {
                     start.elapsed().as_millis() as u32,
                     now_ms(),
                 ) {
-                    return Ok(Some(Session {
+                    return Ok(Session {
                         client: self.clone(),
                         user,
                         endpoint,
-                        server_token: server.access_token.unwrap_or_else(|| token.clone()),
-                        account_token: token,
-                    }));
+                        server_token: server.access_token.unwrap_or_else(|| token.to_owned()),
+                        account_token: token.to_owned(),
+                    });
                 }
             }
         }
@@ -328,6 +339,13 @@ impl Client {
     pub fn is_emulator(&self) -> bool {
         self.emulator.is_some()
     }
+}
+
+fn syncplay_host_allowed(host: &str) -> bool {
+    (host.ends_with(".plex.tv") || host.ends_with(".syncplay.plex.services"))
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
 }
 
 impl Session {
@@ -352,11 +370,7 @@ impl Session {
             ));
         }
         let host = room.syncplay_host.as_deref().unwrap_or("syncplay.plex.tv");
-        if !host.ends_with(".plex.tv")
-            || !host
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
-        {
+        if !syncplay_host_allowed(host) {
             return Err(Error::Socket);
         }
         Ok((
@@ -364,9 +378,9 @@ impl Session {
             None,
         ))
     }
-    pub(crate) fn stream(&self, key: &str) -> Result<Url> {
+    fn media_url(&self, key: &str) -> Result<Url> {
         let base = Url::parse(&self.endpoint.connection.uri).map_err(|_| Error::Media)?;
-        let mut url = base.join(key).map_err(|_| Error::Media)?;
+        let url = base.join(key).map_err(|_| Error::Media)?;
         if !key.starts_with('/')
             || key.starts_with("//")
             || url.origin() != base.origin()
@@ -374,6 +388,37 @@ impl Session {
         {
             return Err(Error::Media);
         }
+        Ok(url)
+    }
+
+    pub fn fetch_image(&self, path: &str, width: u32, height: u32) -> Result<Vec<u8>> {
+        let source = self.media_url(path)?;
+        if source
+            .query_pairs()
+            .any(|(key, _)| key.eq_ignore_ascii_case("X-Plex-Token"))
+        {
+            return Err(Error::Media);
+        }
+        let encoded = url::form_urlencoded::byte_serialize(path.as_bytes()).collect::<String>();
+        let transcode = format!(
+            "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={encoded}"
+        );
+        self.client
+            .request(
+                "GET",
+                &self.endpoint.connection.uri,
+                &transcode,
+                Some(&self.server_token),
+                None,
+            )?
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| Error::Invalid("artwork".into()))
+    }
+
+    pub(crate) fn stream(&self, key: &str) -> Result<Url> {
+        let mut url = self.media_url(key)?;
         let params: Vec<_> = url
             .query_pairs()
             .filter(|(name, _)| {
@@ -465,6 +510,21 @@ fn room_path(id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syncplay_only_accepts_plex_hosts() {
+        assert!(syncplay_host_allowed("pop-atl00.syncplay.plex.services"));
+        assert!(syncplay_host_allowed("syncplay.plex.tv"));
+        for host in [
+            "evil.plex.services",
+            "syncplay.plex.services.evil.example",
+            "evil.example/path.syncplay.plex.services",
+            "evil.example#.plex.tv",
+        ] {
+            assert!(!syncplay_host_allowed(host));
+        }
+    }
+
     #[test]
     fn room_sources_match_only_library_items_on_the_verified_server() -> Result<()> {
         for uri in [

@@ -241,7 +241,7 @@ impl WatchTogetherState {
 
 enum Mode {
     Demo,
-    Starting(Client),
+    Starting(Client, Option<String>),
     Online(Controller),
     Snapshot,
 }
@@ -260,6 +260,8 @@ pub struct DesktopState {
     mode: Mode,
     input: Input,
     pub status: String,
+    pub server_name: Option<String>,
+    pub user_name: Option<String>,
     pub guide: Vec<mpx_protocol::EpgAiring>,
     pub selection: (usize, usize),
     pub details: bool,
@@ -274,7 +276,7 @@ pub struct DesktopState {
     pub active_subtitle: String,
     pub active_kind: MediaKind,
     pub key_events_handled: u64,
-    /// Lazily painted procedural artwork for hero backdrops and shelf tiles.
+    /// Server artwork and procedural fallbacks for hero backdrops and shelf tiles.
     pub art: crate::artwork::ArtworkCache,
 }
 
@@ -288,6 +290,8 @@ impl DesktopState {
             mode: Mode::Demo,
             input: Input::Browse,
             status: String::new(),
+            server_name: None,
+            user_name: None,
             guide: vec![],
             selection: (0, 0),
             details: false,
@@ -320,21 +324,30 @@ impl DesktopState {
     }
 
     pub fn interactive(client: Client) -> Self {
+        Self::interactive_with_token(client, None)
+    }
+
+    pub fn interactive_with_token(client: Client, token: Option<String>) -> Self {
         let mut state = Self::demo();
-        state.mode = Mode::Starting(client);
+        state.status = if token.is_some() {
+            "Connecting to Plex"
+        } else {
+            "Requesting Plex PIN"
+        }
+        .into();
+        state.mode = Mode::Starting(client, token);
         state.shelves.clear();
         state.room = WatchTogetherState::empty("", &[]);
         state.active_title = "Multiplex".into();
         state.active_subtitle.clear();
-        state.status = "Requesting Plex PIN".into();
         state.show_room_panel = false;
         state.show_transport_overlay = false;
         state
     }
 
     pub(crate) fn setup(&mut self, wake: rune::Waker) {
-        if let Mode::Starting(client) = &self.mode {
-            self.mode = Mode::Online(Controller::start(client.clone(), wake));
+        if let Mode::Starting(client, token) = &mut self.mode {
+            self.mode = Mode::Online(Controller::start(client.clone(), token.take(), wake));
         }
     }
 
@@ -347,7 +360,7 @@ impl DesktopState {
         for update in updates {
             match update {
                 Update::Status(message) => self.status = message,
-                Update::Library(catalog) => self.install(catalog),
+                Update::Library(catalog, art) => self.install(catalog, art),
                 Update::Room(room) => self.room = *room,
                 Update::Stopped => {
                     self.show_transport_overlay = false;
@@ -368,9 +381,13 @@ impl DesktopState {
     pub fn hydrate(&mut self, catalog: Catalog, room: WatchTogetherState) {
         self.mode = Mode::Snapshot;
         self.room = room;
-        self.install(catalog);
+        self.install(catalog, crate::artwork::take_staged());
         let snap = self.room.syncplay.snapshot();
-        if let Some(item) = self.shelves.first().and_then(|s| s.items.first()) {
+        if let Some(item) = self
+            .shelves
+            .get(self.selection.0)
+            .and_then(|s| s.items.first())
+        {
             let result = self
                 .video
                 .load(item.key(), item.media_kind(), media_item_duration_ms(item))
@@ -388,11 +405,19 @@ impl DesktopState {
         }
     }
 
-    fn install(&mut self, catalog: Catalog) {
+    fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
+        self.art = art;
+        self.server_name = catalog.server_name;
+        self.user_name = catalog.user_name;
         self.shelves = catalog.shelves;
         self.guide = catalog.guide;
         self.status.clear();
-        self.browse(0, 0);
+        let first = self
+            .shelves
+            .iter()
+            .position(|s| !s.items.is_empty())
+            .unwrap_or(0);
+        self.browse(first, 0);
     }
 
     /// Catalog item driving the hero: the live selection, or the demo title matching the hero.
@@ -412,6 +437,10 @@ impl DesktopState {
     pub fn is_live(&self) -> bool {
         !matches!(self.mode, Mode::Demo)
     }
+    pub fn has_active_prompt(&self) -> bool {
+        !self.status.is_empty() || !matches!(self.input, Input::Browse)
+    }
+
     pub fn prompt(&self) -> String {
         match &self.input {
             Input::Invite(id) => format!("Invite Plex user ID  {id}_"),

@@ -137,6 +137,41 @@ public struct LiveChannel: Codable, Sendable, Equatable, Identifiable {
     public let callSign: String?
     public let vcn: String?
     public let thumb: String?
+
+    public init(id: String, title: String, callSign: String? = nil, vcn: String? = nil, thumb: String? = nil) {
+        self.id = id
+        self.title = title
+        self.callSign = callSign
+        self.vcn = vcn
+        self.thumb = thumb
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, key, identifier, title, callSign, vcn, channelVcn, thumb
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let title = try c.decode(String.self, forKey: .title)
+        self.title = title
+        self.id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? c.decodeIfPresent(String.self, forKey: .key)
+            ?? c.decodeIfPresent(String.self, forKey: .identifier)
+            ?? title
+        self.callSign = try c.decodeIfPresent(String.self, forKey: .callSign)
+        self.vcn = try c.decodeIfPresent(String.self, forKey: .vcn)
+            ?? c.decodeIfPresent(String.self, forKey: .channelVcn)
+        self.thumb = try c.decodeIfPresent(String.self, forKey: .thumb)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(callSign, forKey: .callSign)
+        try c.encodeIfPresent(vcn, forKey: .vcn)
+        try c.encodeIfPresent(thumb, forKey: .thumb)
+    }
 }
 
 /// Tuner device attached to a DVR.
@@ -371,11 +406,12 @@ public enum LibraryClient {
         try await get(ctx, server, "List DVRs", path: "/livetv/dvrs", as: DVRs.self).MediaContainer.Dvr ?? []
     }
 
-    /// Channels through the DVR lineup, the same path Plex clients use.
+    /// Channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint.
     public static func channels(_ ctx: PlexContext, _ server: VerifiedServer, dvr: DVR) async throws(PlexError) -> [LiveChannel] {
         try await get(
             ctx, server, "List channels for DVR \(dvr.key)",
-            path: "/\(PlexURL.encode(dvr.epgIdentifier))/lineups/\(PlexURL.encode(dvr.lineup))/channels",
+            path: "/livetv/epg/channels",
+            query: [("lineup", dvr.lineup)],
             as: Channels.self
         ).MediaContainer.Channel ?? []
     }

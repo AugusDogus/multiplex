@@ -142,15 +142,27 @@ describe("Watch Together wire format", () => {
       syncplayPort: 8443,
     };
     expect(Together.syncplayUrl(ctx, room)).toEqual(Result.succeed("wss://sp2.plex.tv:8443/ws"));
+    expect(
+      Together.syncplayUrl(ctx, {
+        ...room,
+        syncplayHost: "pop-atl00.syncplay.plex.services",
+        syncplayPort: 7776,
+      }),
+    ).toEqual(Result.succeed("wss://pop-atl00.syncplay.plex.services:7776/ws"));
   });
 
-  test.each(["evil.example", "plex.tv.evil.example", "evilplex.tv", "sp.plex.tv/x", "a b.plex.tv"])(
-    "live SyncPlay refuses advertised host %p",
-    (syncplayHost) => {
-      const result = Together.syncplayUrl(ctx, { id: "r", title: "t", users: [], syncplayHost });
-      expect(Result.isFailure(result) && result.failure.reason).toBe("UnsafeEndpoint");
-    },
-  );
+  test.each([
+    "evil.example",
+    "plex.tv.evil.example",
+    "syncplay.plex.services.evil.example",
+    "evilsyncplay.plex.services",
+    "evilplex.tv",
+    "sp.plex.tv/x",
+    "a b.plex.tv",
+  ])("live SyncPlay refuses advertised host %p", (syncplayHost) => {
+    const result = Together.syncplayUrl(ctx, { id: "r", title: "t", users: [], syncplayHost });
+    expect(Result.isFailure(result) && result.failure.reason).toBe("UnsafeEndpoint");
+  });
 
   test("emulator SyncPlay must stay on the configured emulator origin", () => {
     const emu = { ...ctx, endpoints: Endpoints.emulator("http://127.0.0.1:32401") };

@@ -468,6 +468,7 @@ impl MpvIpcBackend {
             std::path::PathBuf::from(format!(r"\\.\pipe\multiplex-{}", uuid::Uuid::new_v4()));
         let mut process = PlayerProcess(
             command
+                .env_remove("MPX_PLEX_TOKEN")
                 .args([
                     "--no-config",
                     "--idle=yes",

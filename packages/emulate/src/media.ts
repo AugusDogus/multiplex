@@ -138,7 +138,11 @@ function guide(path: string, url: URL) {
     };
     return Response.json({ MediaContainer: { size: 1, Dvr: [dvr] } });
   }
-  if (path === `/${epg}/lineups/dvr/channels` || path === "/livetv/channels")
+  if (
+    path === `/${epg}/lineups/dvr/channels` ||
+    path === "/livetv/channels" ||
+    path === "/livetv/epg/channels"
+  )
     return Response.json({ MediaContainer: { size: 1, Channel: [channel] } });
   if (path === `/${epg}/grid` || path === "/livetv/epg") {
     const beginsAt = Math.floor(Date.now() / 1800000) * 1800;

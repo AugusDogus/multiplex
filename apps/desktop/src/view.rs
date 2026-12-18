@@ -163,7 +163,7 @@ pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         .child(header_bar(s))
         .child(body);
 
-    if s.is_live() {
+    if s.is_live() && s.has_active_prompt() {
         let prompt = s.prompt();
         content = content.child(
             text(prompt.clone())
@@ -327,6 +327,11 @@ fn header_bar(s: &DesktopState) -> El {
             s.room.room_title.clone(),
             format!("In sync  ·  {} ms", s.room.last_drift_ms.abs()),
         )
+    } else if let Some(server) = &s.server_name {
+        (
+            server.clone(),
+            s.user_name.clone().unwrap_or_else(|| "Connected".into()),
+        )
     } else {
         (String::from("Watch Together"), String::from("Press R"))
     };
@@ -363,7 +368,11 @@ fn header_bar(s: &DesktopState) -> El {
                         .child(
                             el().size(space::XS + space::LINE * 2.0, space::XS + space::LINE * 2.0)
                                 .radius(PILL)
-                                .fill(c(if in_room { P.sync_active } else { P.offline }))
+                                .fill(c(if in_room || s.server_name.is_some() {
+                                    P.sync_active
+                                } else {
+                                    P.offline
+                                }))
                                 .shadow(0.0, space::SM, a(P.sync_active, veil::GLASS)),
                         )
                         .child(text(detail).font(font(TypeRole::Overline, 0.0)).color(c(
@@ -463,11 +472,13 @@ fn hero_section(s: &DesktopState) -> El {
         );
 
     let overline = if !s.is_live() {
-        "FEATURED IN WATCH TOGETHER"
+        "FEATURED IN WATCH TOGETHER".to_owned()
     } else if s.details {
-        "DETAILS    ·    ENTER TO PLAY    ·    ESC TO RETURN"
+        "DETAILS    ·    ENTER TO PLAY    ·    ESC TO RETURN".to_owned()
+    } else if let Some(server) = &s.server_name {
+        format!("ON {}    ·    ENTER FOR DETAILS", server.to_uppercase())
     } else {
-        "LIBRARY    ·    ENTER FOR DETAILS"
+        "LIBRARY    ·    ENTER FOR DETAILS".to_owned()
     };
     let meta = s.active_subtitle.replace(" | ", "   ·   ");
     let synopsis = match featured {
@@ -524,6 +535,26 @@ fn hero_section(s: &DesktopState) -> El {
 }
 
 fn shelves_section(s: &DesktopState) -> El {
+    let visible: Vec<(usize, &mpx_protocol::LibraryShelf)> = if s.is_live() {
+        let mut out = Vec::new();
+        if let Some(active) = s.shelves.get(s.selection.0)
+            && !active.items.is_empty()
+        {
+            out.push((s.selection.0, active));
+        }
+        for (i, shelf) in s.shelves.iter().enumerate() {
+            if out.len() >= 2 {
+                break;
+            }
+            if i != s.selection.0 && !shelf.items.is_empty() {
+                out.push((i, shelf));
+            }
+        }
+        out
+    } else {
+        s.shelves.iter().enumerate().collect()
+    };
+
     col()
         .key("multiplex-shelves")
         .role("region")
@@ -532,50 +563,54 @@ fn shelves_section(s: &DesktopState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(space::MD)
-        .children(
-            s.shelves
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !s.is_live() || *i == s.selection.0)
-                .map(|(shelf_idx, shelf)| {
-                    let count = if s.show_room_panel { 4 } else { 6 };
-                    let start = if s.is_live() {
-                        s.selection.1.saturating_sub(count - 1)
-                    } else {
-                        0
-                    };
-                    let row_h = if shelf.kind == MediaKind::Movie {
-                        POSTER_H
-                    } else {
-                        LANDSCAPE_H
-                    };
-                    col()
-                        .key(format!("shelf-{}", shelf.shelf_id))
-                        .role("group")
-                        .label(shelf.title.clone())
+        .children(visible.into_iter().map(|(shelf_idx, shelf)| {
+            let count = if s.show_room_panel {
+                4
+            } else if shelf.kind == MediaKind::Movie {
+                9
+            } else {
+                6
+            };
+            let start = if s.is_live() && shelf_idx == s.selection.0 {
+                s.selection.1.saturating_sub(count - 1)
+            } else {
+                0
+            };
+            let row_h = if shelf.kind == MediaKind::Movie {
+                POSTER_H
+            } else {
+                LANDSCAPE_H
+            };
+            col()
+                .key(format!("shelf-{}", shelf.shelf_id))
+                .role("group")
+                .label(shelf.title.clone())
+                .w_full()
+                .gap(space::SM)
+                .child(
+                    text(shelf.title.as_str())
+                        .font(font(TypeRole::Caption, 400.0))
+                        .color(c(P.text_primary)),
+                )
+                .child(
+                    row()
+                        .key(format!("shelf-row-{shelf_idx}"))
                         .w_full()
-                        .gap(space::SM)
-                        .child(
-                            text(shelf.title.as_str())
-                                .font(font(TypeRole::Caption, 400.0))
-                                .color(c(P.text_primary)),
-                        )
-                        .child(
-                            row()
-                                .key(format!("shelf-row-{shelf_idx}"))
-                                .w_full()
-                                .items_start()
-                                .gap(space::LG)
-                                .children(
-                                    shelf.items.iter().enumerate().skip(start).take(count).map(
-                                        |(tile_idx, item)| {
-                                            tile_card(s, shelf_idx, tile_idx, item, row_h)
-                                        },
-                                    ),
-                                ),
-                        )
-                }),
-        )
+                        .items_start()
+                        .gap(space::LG)
+                        .children(
+                            shelf
+                                .items
+                                .iter()
+                                .enumerate()
+                                .skip(start)
+                                .take(count)
+                                .map(|(tile_idx, item)| {
+                                    tile_card(s, shelf_idx, tile_idx, item, row_h)
+                                }),
+                        ),
+                )
+        }))
 }
 
 fn tile_card(
@@ -980,7 +1015,7 @@ fn transport_overlay(s: &DesktopState) -> El {
     let featured = s.featured_item();
     let thumb_w = DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32;
 
-    let thumb = match (s.player.is_some(), featured) {
+    let thumb = match (s.is_live(), featured) {
         (true, Some(item)) => el()
             .key("transport-artwork")
             .role("img")
@@ -1114,9 +1149,12 @@ fn transport_overlay(s: &DesktopState) -> El {
 
     let detail = if s.player.is_some() {
         format!(
-            "mpv  ·  {:.2}x  ·  A audio  ·  S subtitles",
+            "{}  ·  {:.2}x  ·  A audio  ·  S subtitles",
+            s.server_name.as_deref().unwrap_or("mpv"),
             tel.playback_rate
         )
+    } else if let Some(server) = &s.server_name {
+        format!("On {server}")
     } else {
         String::from("4K HDR10  ·  Direct Play")
     };

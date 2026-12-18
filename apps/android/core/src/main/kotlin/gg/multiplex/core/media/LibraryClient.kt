@@ -31,7 +31,27 @@ private data class SectionsBody(@SerialName("Directory") val directory: List<Sec
 private data class DvrBody(@SerialName("Dvr") val dvrs: List<Dvr> = emptyList())
 
 @Serializable
-private data class ChannelBody(@SerialName("Channel") val channels: List<Channel> = emptyList())
+private data class RawChannel(
+    val id: String? = null,
+    val key: String? = null,
+    val identifier: String? = null,
+    val title: String,
+    val callSign: String? = null,
+    val vcn: String? = null,
+    val channelVcn: String? = null,
+    val thumb: String? = null,
+) {
+    fun toChannel(): Channel = Channel(
+        id = id ?: key ?: identifier ?: title,
+        title = title,
+        callSign = callSign,
+        vcn = vcn ?: channelVcn,
+        thumb = thumb,
+    )
+}
+
+@Serializable
+private data class ChannelBody(@SerialName("Channel") val channels: List<RawChannel> = emptyList())
 
 /** Direct Plex Media Server browsing for all five media kinds. */
 class LibraryClient(private val http: PlexHttp) {
@@ -73,10 +93,10 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun dvrs(server: VerifiedServer): PlexResult<List<Dvr>> =
         pms(server, "List DVRs", "/livetv/dvrs", DvrBody.serializer()).map { it.dvrs }
 
-    /** Live TV channels through the DVR lineup, the same path Plex clients use. */
+    /** Live TV channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint. */
     suspend fun channels(server: VerifiedServer, dvr: Dvr): PlexResult<List<Channel>> =
-        pms(server, "List channels for DVR ${dvr.key}", "/${dvr.epgIdentifier}/lineups/${encode(dvr.lineup)}/channels", ChannelBody.serializer())
-            .map { it.channels }
+        pms(server, "List channels for DVR ${dvr.key}", "/livetv/epg/channels?lineup=${encode(dvr.lineup)}", ChannelBody.serializer())
+            .map { body -> body.channels.map { it.toChannel() } }
 
     /** EPG airings between [beginsAtMs] and [endsAtMs]. */
     suspend fun guide(server: VerifiedServer, dvr: Dvr, beginsAtMs: Long, endsAtMs: Long): PlexResult<List<EpgAiring>> =

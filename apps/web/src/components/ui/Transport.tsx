@@ -125,6 +125,13 @@ export function Transport(props: TransportProps) {
             recovered.network = false;
             recovered.media = false;
           });
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (!latest.current)
+              el.play().then(
+                () => setBlocked(false),
+                () => setBlocked(true),
+              );
+          });
           hls.loadSource(intent.url);
           hls.attachMedia(el);
           engine = hls;
@@ -140,6 +147,11 @@ export function Transport(props: TransportProps) {
     const live = intent.kind === "Hls" && intent.live;
     const start = () => {
       if (startAtSeconds > 0 && !live) el.currentTime = startAtSeconds;
+      if (!latest.current)
+        el.play().then(
+          () => setBlocked(false),
+          () => setBlocked(true),
+        );
     };
     el.src = intent.url;
     el.addEventListener("loadedmetadata", start, { once: true });

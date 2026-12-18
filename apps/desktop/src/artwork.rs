@@ -1,13 +1,15 @@
-//! Procedural painterly artwork for offline Multiplex surfaces.
+//! Plex artwork with procedural fallbacks for offline Multiplex surfaces.
 //!
-//! Every pixel is derived from compiled `mpx-tokens` palette colors plus a per-title key color
+//! Fallback pixels use compiled `mpx-tokens` palette colors plus a per-title key color
 //! pair ([`KeyColors`]), so snapshots, the hero backdrop, shelf tiles, and the mock video surface
 //! all show distinct cinema art without network artwork or raw hex values.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Cursor;
 
-use mpx_protocol::{MediaItem, MediaKind};
+use crate::{catalog::Catalog, net::Session};
+use mpx_protocol::{ArtworkRef, MediaItem, MediaKind};
 use mpx_tokens::{Aspect, DARK, Rgba8, primitive};
 use rune::Pixels;
 
@@ -577,13 +579,34 @@ impl Artwork {
     }
 }
 
-/// Lazily painted, per-session artwork cache keyed by rating key and slot.
+/// Per-session artwork cache keyed by rating key and slot.
 #[derive(Default)]
 pub struct ArtworkCache {
     images: RefCell<HashMap<(String, ArtSlot), Pixels>>,
 }
 
 impl ArtworkCache {
+    fn insert_encoded(&self, item_key: &str, slot: ArtSlot, bytes: &[u8]) -> bool {
+        let Ok(mut reader) = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()
+        else {
+            return false;
+        };
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let Ok(decoded) = reader.decode() else {
+            return false;
+        };
+        let rgba = decoded.into_rgba8();
+        let pixels = Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw());
+        self.images
+            .borrow_mut()
+            .insert((item_key.to_owned(), slot), pixels);
+        true
+    }
+
     /// Returns (painting on first use) the artwork image for `item` in `slot`.
     pub fn pixels(&self, item: &MediaItem, slot: ArtSlot) -> Pixels {
         let cache_key = (item.key().to_owned(), slot);
@@ -594,6 +617,76 @@ impl ArtworkCache {
         let image = Artwork::for_item(item).pixels(w, h);
         self.images.borrow_mut().insert(cache_key, image.clone());
         image
+    }
+}
+
+// Each loader stages its own images, then hands the entire cache to the Rune state.
+thread_local! {
+    static STAGED: ArtworkCache = ArtworkCache::default();
+}
+
+pub fn insert_encoded(item_key: &str, slot: ArtSlot, bytes: &[u8]) -> bool {
+    STAGED.with(|cache| cache.insert_encoded(item_key, slot, bytes))
+}
+
+pub fn pixels_for(item: &MediaItem, slot: ArtSlot) -> Pixels {
+    STAGED.with(|cache| cache.pixels(item, slot))
+}
+
+pub(crate) fn take_staged() -> ArtworkCache {
+    STAGED.with(|cache| ArtworkCache {
+        images: RefCell::new(cache.images.take()),
+    })
+}
+
+fn references(item: &MediaItem) -> &ArtworkRef {
+    match item {
+        MediaItem::Movie(m) => &m.artwork,
+        MediaItem::Tv(t) => &t.artwork,
+        MediaItem::LiveTv(c) => &c.artwork,
+        MediaItem::Music(m) => &m.artwork,
+        MediaItem::Photo(p) => &p.artwork,
+    }
+}
+
+pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
+    let mut items = catalog
+        .shelves
+        .iter()
+        .flat_map(|s| s.items.iter().take(10))
+        .peekable();
+    let mut requests = Vec::new();
+    if let Some(&hero) = items.peek() {
+        let art = references(hero);
+        if let Some(path) = art.art.as_ref().or(art.thumb.as_ref()) {
+            requests.push((hero, ArtSlot::Backdrop, path));
+        }
+    }
+    for item in items {
+        if let Some(path) = &references(item).thumb {
+            requests.push((item, ArtSlot::Tile, path));
+        }
+    }
+    // Keep connections and buffered responses bounded even for large libraries.
+    for batch in requests.chunks(4) {
+        std::thread::scope(|scope| {
+            let downloads: Vec<_> = batch
+                .iter()
+                .map(|&(item, slot, path)| {
+                    let (w, h) = Artwork::slot_size(slot, item.media_kind());
+                    (
+                        item,
+                        slot,
+                        scope.spawn(move || session.fetch_image(path, w, h)),
+                    )
+                })
+                .collect();
+            for (item, slot, download) in downloads {
+                if let Ok(Ok(bytes)) = download.join() {
+                    insert_encoded(item.key(), slot, &bytes);
+                }
+            }
+        });
     }
 }
 
@@ -677,6 +770,28 @@ fn fbm(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plex_images_replace_fallbacks_and_survive_bad_responses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = crate::state::DesktopState::demo();
+        let item = state.featured_item().ok_or("missing demo item")?;
+        assert_eq!(pixels_for(item, ArtSlot::Tile).size(), (256, 384));
+        for (width, format) in [
+            (1, image::ImageFormat::Jpeg),
+            (2, image::ImageFormat::Png),
+            (3, image::ImageFormat::WebP),
+        ] {
+            let mut bytes = Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(width, 2).write_to(&mut bytes, format)?;
+            assert!(insert_encoded(item.key(), ArtSlot::Tile, bytes.get_ref()));
+            assert!(!insert_encoded(item.key(), ArtSlot::Tile, b"invalid"));
+            let pixels = pixels_for(item, ArtSlot::Tile);
+            assert_eq!(pixels.size(), (width, 2));
+            assert_eq!(pixels.rgba().len(), width as usize * 2 * 4);
+        }
+        Ok(())
+    }
 
     #[test]
     fn demo_titles_resolve_distinct_token_keyed_motifs() {

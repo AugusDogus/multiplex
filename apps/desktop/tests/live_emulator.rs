@@ -1,9 +1,10 @@
 mod support;
 use mpx_desktop::{
     DEFAULT_WINDOW_SIZE,
+    artwork::{ArtSlot, prefetch_artwork},
     headless::{accessibility_json_string, render_headless_png},
     headless_runtime,
-    net::{Client, Session},
+    net::{Client, Error, Session},
     syncplay_ws::Syncplay,
 };
 use mpx_protocol::MediaKind;
@@ -19,11 +20,29 @@ fn sign_in(origin: &str) -> TestResult<Session> {
     Ok(client.poll(&pin)?.ok_or("PIN was not approved")?)
 }
 
-fn exercise(origin: &str) -> TestResult {
+fn exercise(origin: &str, scripted: bool) -> TestResult {
     let host = sign_in(origin)?;
     let guest = sign_in(origin)?;
     assert_eq!(host.endpoint.machine_identifier, "multiplex-local-pms");
     let catalog = host.catalog()?;
+    if scripted {
+        assert_eq!(host.endpoint.server_name, "Local");
+        assert_eq!(catalog.shelves[1].items.len(), 120);
+        let mpx_protocol::MediaItem::LiveTv(channel) = &catalog.shelves[2].items[2] else {
+            return Err("expected live channel".into());
+        };
+        assert_eq!(channel.channel_key, "303");
+        assert_eq!(channel.number, "5.2");
+        assert_eq!(catalog.shelves[2].items[3].key(), "304");
+        for path in [
+            "https://example.org/image",
+            "//example.org/image",
+            "/\\example.org/image",
+        ] {
+            assert!(matches!(host.fetch_image(path, 2, 3), Err(Error::Media)));
+        }
+        prefetch_artwork(&host, &catalog);
+    }
     for (shelf, kind) in catalog.shelves.iter().zip([
         MediaKind::Movie,
         MediaKind::Tv,
@@ -94,6 +113,18 @@ fn exercise(origin: &str) -> TestResult {
     );
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
     rt.state.hydrate(catalog, b.state.clone());
+    if scripted {
+        let items = &rt.state.shelves[0].items;
+        assert_eq!(
+            rt.state.art.pixels(&items[0], ArtSlot::Backdrop).size(),
+            (16, 9)
+        );
+        assert_eq!(rt.state.art.pixels(&items[0], ArtSlot::Tile).size(), (2, 3));
+        assert_eq!(
+            rt.state.art.pixels(&items[1], ArtSlot::Tile).size(),
+            (256, 384)
+        );
+    }
     let dir = tempfile::tempdir()?;
     let report = render_headless_png(&mut rt, 1280, 720, &dir.path().join("live.png"))?;
     assert!(report.png_bytes > 4096 && report.distinct_rgb_samples >= 8);
@@ -131,12 +162,42 @@ fn exercise(origin: &str) -> TestResult {
 #[test]
 fn plex_and_syncplay_over_loopback() -> TestResult {
     if let Ok(origin) = std::env::var("MPX_TEST_EMULATOR") {
-        return exercise(&origin);
+        return exercise(&origin, false);
     }
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
     let server = std::thread::spawn(move || support::serve(listener));
-    exercise(&origin)?;
+    exercise(&origin, true)?;
+    server
+        .join()
+        .map_err(|_| "fixture thread panicked")?
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn token_login_installs_the_verified_library_and_artwork_on_the_ui_thread() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = std::thread::spawn(move || support::serve(listener));
+    let client = Client::new(Some(&origin))?;
+    let mut state = DesktopState::interactive_with_token(client.clone(), Some("account".into()));
+    build_app_spec().setup.ok_or("missing setup")?(&mut state, std::sync::Arc::new(|| {}));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while state.shelves.is_empty() {
+        assert!(Instant::now() < deadline, "library did not arrive");
+        std::thread::sleep(Duration::from_millis(10));
+        state.poll_live();
+    }
+    assert_eq!(state.server_name.as_deref(), Some("Local"));
+    assert_eq!(state.user_name.as_deref(), Some("Viewer 0"));
+    assert!(state.room.room_id.is_empty());
+    let hero = state.featured_item().ok_or("missing hero")?;
+    assert_eq!(state.art.pixels(hero, ArtSlot::Backdrop).size(), (16, 9));
+    assert_eq!(state.art.pixels(hero, ArtSlot::Tile).size(), (2, 3));
+    drop(state);
+    client.connect_with_token("account")?.delete("room-1")?;
     server
         .join()
         .map_err(|_| "fixture thread panicked")?

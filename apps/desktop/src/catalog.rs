@@ -42,10 +42,13 @@ struct Dvr {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Channel {
-    id: String,
+    id: Option<String>,
+    key: Option<String>,
+    identifier: Option<String>,
     title: String,
     grid_key: Option<String>,
     vcn: Option<String>,
+    channel_vcn: Option<String>,
     call_sign: Option<String>,
     thumb: Option<String>,
 }
@@ -57,6 +60,7 @@ struct Item {
     kind: String,
     title: String,
     thumb: Option<String>,
+    art: Option<String>,
     year: Option<u16>,
     summary: Option<String>,
     content_rating: Option<String>,
@@ -105,6 +109,8 @@ pub const TABS: [(MediaKind, &str); 5] = [
 
 #[derive(Clone)]
 pub struct Catalog {
+    pub server_name: Option<String>,
+    pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
     pub guide: Vec<EpgAiring>,
     channels: HashMap<String, String>,
@@ -137,12 +143,13 @@ impl Session {
                 .key
                 .parse::<u64>()
                 .map_err(|_| Error::Invalid("section key".into()))?;
-            const PAGE_SIZE: usize = 200;
+            const SECTION_LIMIT: usize = 120;
             let mut start = 0;
             let mut previous_first = None;
-            loop {
+            while start < SECTION_LIMIT {
+                let remaining = SECTION_LIMIT - start;
                 let path = format!(
-                    "/library/sections/{key}/all?type={filter}&X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}"
+                    "/library/sections/{key}/all?type={filter}&sort=addedAt:desc&X-Plex-Container-Start={start}&X-Plex-Container-Size={remaining}"
                 );
                 let page = self.pms::<Response>(&path)?.data;
                 let count = page.metadata.len();
@@ -156,7 +163,7 @@ impl Session {
                     return Err(Error::Invalid(path));
                 }
                 previous_first = Some(first.rating_key.clone());
-                for item in page.metadata {
+                for item in page.metadata.into_iter().take(remaining) {
                     if item.kind == "channel" {
                         if let Some(part) = item.media.first().and_then(Media::part) {
                             channels.insert(item.rating_key, part.to_owned());
@@ -168,10 +175,7 @@ impl Session {
                     }
                 }
                 start += count;
-                if page
-                    .total_size
-                    .map_or(count < PAGE_SIZE, |total| start >= total)
-                {
+                if page.total_size.is_none_or(|total| start >= total) {
                     break;
                 }
             }
@@ -186,18 +190,29 @@ impl Session {
             let epg = dvr.epg_identifier;
             let lineup =
                 url::form_urlencoded::byte_serialize(dvr.lineup.as_bytes()).collect::<String>();
-            let path = format!("/{epg}/lineups/{lineup}/channels");
+            let lineup_channels =
+                match self.pms::<Response>(&format!("/livetv/epg/channels?lineup={lineup}")) {
+                    Err(Error::Status(_, 404)) => {
+                        self.pms(&format!("/{epg}/lineups/{lineup}/channels"))?
+                    }
+                    response => response?,
+                };
             let now = now_ms() / 1000;
             let mut channel_ids = HashMap::new();
-            for ch in self.pms::<Response>(&path)?.data.channel {
-                let channel = &ch.id;
+            for ch in lineup_channels.data.channel {
+                let Some(channel) = ch.id.or(ch.key).or_else(|| ch.identifier.clone()) else {
+                    continue;
+                };
+                if let Some(identifier) = ch.identifier {
+                    channel_ids.insert(identifier, channel.clone());
+                }
                 if let Some(grid_key) = ch.grid_key {
                     channel_ids.insert(grid_key, channel.clone());
                 }
                 channel_ids.insert(channel.clone(), channel.clone());
                 shelves[2].items.push(MediaItem::LiveTv(LiveTvChannel {
-                    number: ch.vcn.unwrap_or_else(|| ch.id.clone()),
-                    channel_key: channel.clone(),
+                    number: ch.vcn.or(ch.channel_vcn).unwrap_or_else(|| channel.clone()),
+                    channel_key: channel,
                     call_sign: ch.call_sign.unwrap_or_else(|| ch.title.clone()),
                     title: ch.title,
                     is_hd: false,
@@ -247,6 +262,8 @@ impl Session {
             }
         }
         Ok(Catalog {
+            server_name: Some(self.endpoint.server_name.clone()),
+            user_name: Some(self.user.name().to_owned()),
             shelves,
             guide,
             channels,
@@ -274,6 +291,7 @@ impl Item {
         let title = self.title;
         let artwork = ArtworkRef {
             thumb: self.thumb,
+            art: self.art,
             ..Default::default()
         };
         let duration_ms = self.duration.unwrap_or_default();

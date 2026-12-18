@@ -126,8 +126,8 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
         val resolved = url.host?.lowercase() ?: return refuse("is not a valid host")
         return when (val endpoints = context.endpoints) {
             Endpoints.Live ->
-                if (resolved == "syncplay.plex.tv" || resolved.endsWith(".plex.tv")) PlexResult.ok(url.toString())
-                else refuse("is not a plex.tv host")
+                if (resolved == "syncplay.plex.tv" || resolved.endsWith(".plex.tv") || resolved.endsWith(".syncplay.plex.services")) PlexResult.ok(url.toString())
+                else refuse("is not a Plex SyncPlay host")
             is Endpoints.Emulator -> {
                 val origin = try {
                     URI(endpoints.origin)

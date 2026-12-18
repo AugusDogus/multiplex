@@ -127,7 +127,7 @@ public enum Together {
         let resolved = host.lowercased()
         switch ctx.endpoints.kind {
         case .live:
-            guard resolved == "syncplay.plex.tv" || resolved.hasSuffix(".plex.tv") else { throw refuse("is not a plex.tv host") }
+            guard resolved == "syncplay.plex.tv" || resolved.hasSuffix(".plex.tv") || resolved.hasSuffix(".syncplay.plex.services") else { throw refuse("is not a Plex SyncPlay host") }
         case let .emulator(origin):
             let expected = URLComponents(url: origin, resolvingAgainstBaseURL: true)
             guard resolved == expected?.host?.lowercased(), port == expected?.port else {

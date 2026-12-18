@@ -116,13 +116,16 @@ pub fn serve(listener: TcpListener) -> Result {
         let mut body = vec![0; header("content-length:").unwrap_or("0").parse()?];
         reader.read_exact(&mut body)?;
         assert!(header("x-plex-client-identifier:").is_some());
-        if path.starts_with("/library/") || path == "/livetv/dvrs" {
-            assert_eq!(header("x-plex-token:"), Some("pms"));
+        if path.starts_with("/library/")
+            || path.starts_with("/livetv/")
+            || path == "/photo/:/transcode"
+        {
+            assert!(header("x-plex-token:") == Some("pms"));
         } else if path.starts_with("/rooms")
             || path == "/api/v2/user"
             || path == "/api/v2/resources"
         {
-            assert_eq!(header("x-plex-token:"), Some("account"));
+            assert!(header("x-plex-token:") == Some("account"));
         }
         let value = match (method, path) {
             ("POST", "/api/v2/pins") => {
@@ -143,11 +146,16 @@ pub fn serve(listener: TcpListener) -> Result {
                     json!({"name":"Local","provides":"server","clientIdentifier":id,"accessToken":"pms",
                 "connections":[{"uri":format!("http://{addr}"),"protocol":"http","address":"127.0.0.1","port":addr.port(),"local":true,"relay":false}]})
                 };
-                // Only the second advertised ID matches the server behind this origin.
-                json!([resource("stale-pms"), resource("multiplex-local-pms")])
+                let mut shared = resource("multiplex-local-pms");
+                shared["name"] = json!("Shared");
+                let mut stale = resource("stale-pms");
+                stale["owned"] = json!(true);
+                let mut local = resource("multiplex-local-pms");
+                local["owned"] = json!(true);
+                json!([shared, stale, local])
             }
             ("GET", "/identity") => {
-                assert_eq!(header("x-plex-token:"), None);
+                assert!(header("x-plex-token:").is_none());
                 json!({"MediaContainer":{"machineIdentifier":"multiplex-local-pms"}})
             }
             ("GET", "/library/sections") => {
@@ -157,7 +165,8 @@ pub fn serve(listener: TcpListener) -> Result {
                 assert_eq!(
                     query,
                     format!(
-                        "type=1&X-Plex-Container-Start={movie_pages}&X-Plex-Container-Size=200"
+                        "type=1&sort=addedAt:desc&X-Plex-Container-Start={movie_pages}&X-Plex-Container-Size={}",
+                        120 - movie_pages
                     )
                 );
                 // Simulate a server-side page cap below the requested size.
@@ -168,14 +177,65 @@ pub fn serve(listener: TcpListener) -> Result {
                 };
                 page["MediaContainer"]["totalSize"] = json!(2);
                 page["MediaContainer"]["offset"] = json!(movie_pages);
+                page["MediaContainer"]["Metadata"][0]["thumb"] =
+                    json!(format!("/thumb/{movie_pages}"));
+                page["MediaContainer"]["Metadata"][0]["art"] = json!("/art/0");
                 movie_pages += 1;
                 page
             }
-            ("GET", "/library/sections/2/all") => playable("203", "episode", "Orbit", "/tv.m3u8"),
+            ("GET", "/library/sections/2/all") => {
+                assert!(query.contains("X-Plex-Container-Start=0"));
+                let mut page = playable("203", "episode", "Orbit", "/tv.m3u8");
+                let episode = &page["MediaContainer"]["Metadata"][0];
+                let episodes: Vec<_> = (0..121)
+                    .map(|index| {
+                        let mut item = episode.clone();
+                        item["ratingKey"] = json!(format!("episode-{index}"));
+                        item
+                    })
+                    .collect();
+                page["MediaContainer"]["Metadata"] = json!(episodes);
+                page["MediaContainer"]["totalSize"] = json!(1001);
+                page
+            }
             ("GET", "/library/sections/4/all") => playable("403", "track", "Track", "/tone.mp3"),
             ("GET", "/library/sections/5/all") => playable("502", "photo", "Photo", "/still.png"),
+            ("GET", "/photo/:/transcode") => {
+                let (width, height) = match query {
+                    "width=1024&height=576&minSize=1&upscale=1&url=%2Fart%2F0" => (16, 9),
+                    "width=256&height=384&minSize=1&upscale=1&url=%2Fthumb%2F0" => (2, 3),
+                    "width=256&height=384&minSize=1&upscale=1&url=%2Fthumb%2F1" => {
+                        write!(
+                            stream,
+                            "HTTP/1.1 302 Found\r\nLocation: /unexpected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )?;
+                        continue;
+                    }
+                    _ => return Err("unexpected transcode parameters".into()),
+                };
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::new_rgb8(width, height)
+                    .write_to(&mut bytes, image::ImageFormat::Png)?;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n",
+                    bytes.get_ref().len()
+                )?;
+                stream.write_all(bytes.get_ref())?;
+                continue;
+            }
             ("GET", "/livetv/dvrs") => {
-                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"}]}})
+                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"},{"lineup":"other","epgIdentifier":"guide"}]}})
+            }
+            ("GET", "/livetv/epg/channels") if query == "lineup=dvr" => {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )?;
+                continue;
+            }
+            ("GET", "/livetv/epg/channels") if query == "lineup=other" => {
+                json!({"MediaContainer":{"Channel":[{"key":"303","identifier":"station","title":"Weather","channelVcn":"5.2"},{"identifier":"304","title":"Sports","vcn":"7"}]}})
             }
             ("GET", "/guide/lineups/dvr/channels") => {
                 json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"},{"id":"302","title":"News"}]}})
@@ -188,7 +248,7 @@ pub fn serve(listener: TcpListener) -> Result {
             }
             ("POST", "/rooms") => {
                 assert_eq!(movie_pages, 2);
-                assert_eq!(grids, 1);
+                assert_eq!(grids, 2);
                 let request: Value = serde_json::from_slice(&body)?;
                 assert_eq!(request["sourceUri"], room["sourceUri"]);
                 assert_eq!(request["users"], json!([2]));

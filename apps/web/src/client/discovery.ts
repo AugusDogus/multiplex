@@ -105,37 +105,61 @@ export const Discovery = {
     }).pipe(Effect.map((all) => all.filter((r) => r.provides.split(",").includes("server"))));
   },
 
-  /** Try each candidate in order until one proves it is the advertised machine. */
+  /** Probe candidates concurrently and pick the highest-ranked one that verifies. */
   connect: (ctx: PlexContext, resource: Resource, token: string) =>
     Effect.gen(function* () {
-      const attempts: ConnectionAttempt[] = [];
-      for (const candidate of candidates(resource, ctx.endpoints)) {
-        if (candidate.kind === "Refused") {
-          attempts.push({ uri: candidate.uri, outcome: candidate.outcome });
-          continue;
-        }
-        const { connection } = candidate;
-        const result = yield* verify(ctx, resource, connection);
-        if (Result.isFailure(result)) {
-          attempts.push({ uri: connection.uri, outcome: `unreachable: ${result.failure.message}` });
-          continue;
-        }
-        if (result.success !== resource.clientIdentifier) {
-          attempts.push({
-            uri: connection.uri,
-            outcome: `machine ID mismatch: expected ${resource.clientIdentifier}, got ${result.success}`,
-          });
-          continue;
-        }
-        return {
-          name: resource.name,
-          machineIdentifier: resource.clientIdentifier,
-          uri: new URL(connection.uri).origin,
-          accessToken: resource.accessToken ?? token,
-          local: connection.local,
-          relay: connection.relay,
-        } satisfies VerifiedServer;
-      }
+      type ProbeOutcome =
+        | { readonly ok: true; readonly server: VerifiedServer }
+        | { readonly ok: false; readonly attempt: ConnectionAttempt };
+      const ordered = candidates(resource, ctx.endpoints);
+      const probed = yield* Effect.forEach(
+        ordered,
+        (candidate): Effect.Effect<ProbeOutcome> => {
+          if (candidate.kind === "Refused")
+            return Effect.succeed({
+              ok: false,
+              attempt: { uri: candidate.uri, outcome: candidate.outcome },
+            });
+          const { connection } = candidate;
+          return verify(ctx, resource, connection).pipe(
+            Effect.map((result): ProbeOutcome => {
+              if (Result.isFailure(result))
+                return {
+                  ok: false,
+                  attempt: {
+                    uri: connection.uri,
+                    outcome: `unreachable: ${result.failure.message}`,
+                  },
+                };
+              if (result.success !== resource.clientIdentifier)
+                return {
+                  ok: false,
+                  attempt: {
+                    uri: connection.uri,
+                    outcome: `machine ID mismatch: expected ${resource.clientIdentifier}, got ${result.success}`,
+                  },
+                };
+              return {
+                ok: true,
+                server: {
+                  name: resource.name,
+                  machineIdentifier: resource.clientIdentifier,
+                  uri: new URL(connection.uri).origin,
+                  accessToken: resource.accessToken ?? token,
+                  local: connection.local,
+                  relay: connection.relay,
+                },
+              };
+            }),
+          );
+        },
+        { concurrency: 6 },
+      );
+      const winner = probed.find((entry) => entry.ok);
+      if (winner) return winner.server;
+      const attempts: ConnectionAttempt[] = probed.flatMap((entry) =>
+        entry.ok ? [] : [entry.attempt],
+      );
       return yield* new ServerUnreachable({
         name: resource.name,
         machineIdentifier: resource.clientIdentifier,

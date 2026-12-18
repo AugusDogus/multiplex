@@ -121,7 +121,7 @@ export function Home(props: {
           <Shelf
             key={library.section.key}
             id={`shelf-${library.section.key}`}
-            title={MediaKind.label(library.kind)}
+            title={library.section.title || MediaKind.label(library.kind)}
             items={items}
             itemKey={(i) => i.ratingKey}
             renderTile={(item, nav) => (
@@ -136,6 +136,24 @@ export function Home(props: {
           />
         );
       })}
+      {channels.length > 0 && !libraries.some((l) => l.kind === "liveTv" && l.items.length > 0) ? (
+        <Shelf
+          id="shelf-live-tv"
+          title="Live TV"
+          items={channels}
+          itemKey={(ch) => ch.id}
+          renderTile={(ch, nav) => (
+            <Tile
+              shape={{ kind: "channel", badge: ch.vcn ?? ch.callSign ?? "TV", live: true }}
+              title={ch.title}
+              {...(ch.callSign && ch.callSign !== ch.title ? { subtitle: ch.callSign } : {})}
+              {...(ch.thumb ? { imageUrl: Library.imageUrl(server, ch.thumb, 640, 360) } : {})}
+              onSelect={() => {}}
+              {...nav}
+            />
+          )}
+        />
+      ) : null}
     </main>
   );
 }

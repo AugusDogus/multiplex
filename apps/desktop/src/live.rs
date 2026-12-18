@@ -1,6 +1,7 @@
 //! One worker owns the blocking TLS, WebSocket and player handles. Rune only
 //! consumes snapshots and sends intent, including while a PIN is being linked.
 use crate::{
+    artwork::{ArtworkCache, prefetch_artwork, take_staged},
     catalog::Catalog,
     net::{Client, Error, Result, Room, Session, room_rating_key},
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, TransportState},
@@ -30,7 +31,7 @@ pub(crate) enum Command {
 }
 pub(crate) enum Update {
     Status(String),
-    Library(Catalog),
+    Library(Catalog, ArtworkCache),
     Room(Box<WatchTogetherState>),
     Player(String, PlaybackTelemetry),
     Stopped,
@@ -42,7 +43,7 @@ pub(crate) struct Controller {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Controller {
-    pub fn start(client: Client, wake: Waker) -> Self {
+    pub fn start(client: Client, token: Option<String>, wake: Waker) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, updates) = mpsc::channel();
         let worker = thread::spawn(move || {
@@ -51,7 +52,7 @@ impl Controller {
                     wake()
                 }
             };
-            if let Err(e) = run(client, &rx, &send) {
+            if let Err(e) = run(client, token, &rx, &send) {
                 send(Update::Status(e.to_string()));
             }
         });
@@ -71,7 +72,11 @@ impl Drop for Controller {
     }
 }
 
-fn run(client: Client, rx: &Receiver<Command>, send: &dyn Fn(Update)) -> Result<()> {
+fn link_pin(
+    client: &Client,
+    rx: &Receiver<Command>,
+    send: &dyn Fn(Update),
+) -> Result<Option<Session>> {
     let pin = client.pin()?;
     if client.is_emulator() {
         client.approve_local(&pin)?;
@@ -81,21 +86,37 @@ fn run(client: Client, rx: &Receiver<Command>, send: &dyn Fn(Update)) -> Result<
             pin.code
         )));
     }
-    let session = loop {
+    loop {
         if let Some(session) = client.poll(&pin)? {
-            break session;
+            return Ok(Some(session));
         }
         match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
             _ => continue,
         }
+    }
+}
+
+fn run(
+    client: Client,
+    token: Option<String>,
+    rx: &Receiver<Command>,
+    send: &dyn Fn(Update),
+) -> Result<()> {
+    let session = if let Some(token) = token {
+        client.connect_with_token(&token)?
+    } else if let Some(session) = link_pin(&client, rx, send)? {
+        session
+    } else {
+        return Ok(());
     };
     send(Update::Status(format!(
         "Loading {}",
         session.endpoint.server_name
     )));
     let catalog = session.catalog()?;
-    send(Update::Library(catalog.clone()));
+    prefetch_artwork(&session, &catalog);
+    send(Update::Library(catalog.clone(), take_staged()));
     let mut worker = Worker {
         session,
         catalog,

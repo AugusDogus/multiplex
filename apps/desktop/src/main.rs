@@ -1,6 +1,11 @@
 //! Interactive Plex client by default. Rune tooling flags keep snapshots offline
-//! unless an explicit loopback emulator was supplied.
-use mpx_desktop::{build_app_spec, net::Client, state::DesktopState};
+//! unless an explicit loopback emulator or Plex token was supplied.
+use mpx_desktop::{
+    artwork::prefetch_artwork,
+    build_app_spec,
+    net::Client,
+    state::{DesktopState, WatchTogetherState},
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
@@ -21,23 +26,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let spec = build_app_spec();
     let client = Client::new(emulator.as_deref())?;
-    let mut state = if tooling {
-        DesktopState::demo()
+    // Never forward a live account credential to a loopback emulator.
+    let token = std::env::var("MPX_PLEX_TOKEN")
+        .ok()
+        .filter(|t| !client.is_emulator() && !t.trim().is_empty());
+    let state = if tooling {
+        let mut state = DesktopState::demo();
+        let session = if let Some(token) = token {
+            Some(client.connect_with_token(&token)?)
+        } else if client.is_emulator() {
+            let pin = client.pin()?;
+            client.approve_local(&pin)?;
+            Some(
+                client
+                    .poll(&pin)?
+                    .ok_or("Emulator did not approve the PIN")?,
+            )
+        } else {
+            None
+        };
+        if let Some(session) = session {
+            let catalog = session.catalog()?;
+            prefetch_artwork(&session, &catalog);
+            state.hydrate(catalog, WatchTogetherState::empty(session.device(), &[]));
+            state.show_room_panel = false;
+        }
+        state
     } else {
-        DesktopState::interactive(client.clone())
+        DesktopState::interactive_with_token(client, token)
     };
-    if tooling && client.is_emulator() {
-        let pin = client.pin()?;
-        client.approve_local(&pin)?;
-        let session = client
-            .poll(&pin)?
-            .ok_or("Emulator did not approve the PIN")?;
-        state.hydrate(
-            session.catalog()?,
-            mpx_desktop::state::WatchTogetherState::empty(session.device(), &[]),
-        );
-        state.show_room_panel = false;
-    }
     spec.with_state(state).args(args).try_run()?;
     Ok(())
 }

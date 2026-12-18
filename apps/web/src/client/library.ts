@@ -72,14 +72,23 @@ const Sections = S.Struct({
   MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(Section)) }),
 });
 
-export const Channel = S.Struct({
-  id: S.String,
+const RawChannel = S.Struct({
+  id: S.optionalKey(S.String),
+  key: S.optionalKey(S.String),
+  identifier: S.optionalKey(S.String),
   title: S.String,
   callSign: S.optionalKey(S.String),
   vcn: S.optionalKey(S.String),
+  channelVcn: S.optionalKey(S.String),
   thumb: S.optionalKey(S.String),
 });
-export type Channel = typeof Channel.Type;
+export type Channel = {
+  readonly id: string;
+  readonly title: string;
+  readonly callSign?: string;
+  readonly vcn?: string;
+  readonly thumb?: string;
+};
 
 const Dvrs = S.Struct({
   MediaContainer: S.Struct({
@@ -89,8 +98,19 @@ const Dvrs = S.Struct({
   }),
 });
 const Channels = S.Struct({
-  MediaContainer: S.Struct({ Channel: S.optionalKey(S.Array(Channel)) }),
+  MediaContainer: S.Struct({ Channel: S.optionalKey(S.Array(RawChannel)) }),
 });
+
+function normalizeChannel(raw: typeof RawChannel.Type): Channel {
+  const vcn = raw.vcn ?? raw.channelVcn;
+  return {
+    id: raw.id ?? raw.key ?? raw.identifier ?? raw.title,
+    title: raw.title,
+    ...(raw.callSign !== undefined ? { callSign: raw.callSign } : {}),
+    ...(vcn !== undefined ? { vcn } : {}),
+    ...(raw.thumb !== undefined ? { thumb: raw.thumb } : {}),
+  };
+}
 
 export type Library = {
   readonly kind: MediaKind;
@@ -132,7 +152,7 @@ export const Library = {
       ctx,
       server,
       `List library section ${sectionKey}`,
-      `/library/sections/${encodeURIComponent(sectionKey)}/all`,
+      `/library/sections/${encodeURIComponent(sectionKey)}/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=24`,
       Metadata,
     ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
 
@@ -179,7 +199,7 @@ export const Library = {
       ),
     ),
 
-  /** Live TV channels through the DVR lineup, the same path Plex clients use. */
+  /** Live TV channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint. */
   channels: (ctx: PlexContext, server: VerifiedServer) =>
     pms(ctx, server, "List DVRs", "/livetv/dvrs", Dvrs).pipe(
       Effect.flatMap((r) =>
@@ -188,9 +208,9 @@ export const Library = {
             ctx,
             server,
             `List channels for DVR ${dvr.key}`,
-            `/${dvr.epgIdentifier}/lineups/${encodeURIComponent(dvr.lineup)}/channels`,
+            `/livetv/epg/channels?lineup=${encodeURIComponent(dvr.lineup)}`,
             Channels,
-          ).pipe(Effect.map((c) => c.MediaContainer.Channel ?? [])),
+          ).pipe(Effect.map((c) => (c.MediaContainer.Channel ?? []).map(normalizeChannel))),
         ),
       ),
       Effect.map((lists) => lists.flat()),

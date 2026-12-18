@@ -11,6 +11,9 @@
 #include "mpx_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -284,7 +287,7 @@ typedef struct SimTexture {
   uint32_t *pixels;
 } SimTexture;
 
-enum { SIM_TEX_CACHE_MAX = 48 };
+enum { SIM_TEX_CACHE_MAX = 64 };
 
 typedef struct RgbF {
   double r;
@@ -321,8 +324,10 @@ static RgbF rgb_add_glow(RgbF base, RgbF glow, double strength) {
 }
 
 static double hash2d(int32_t x, int32_t y, uint32_t seed) {
-  uint32_t n = (uint32_t)(x * 374761393 + y * 668265263) ^ (seed * 2246822519u);
-  n = (n ^ (n >> 13)) * 1274126177u;
+  uint32_t n = ((uint32_t)x * UINT32_C(374761393) +
+                (uint32_t)y * UINT32_C(668265263)) ^
+               (seed * UINT32_C(2246822519));
+  n = (n ^ (n >> 13)) * UINT32_C(1274126177);
   n ^= (n >> 16);
   return (double)(n & 0xFFFFu) / 65535.0;
 }
@@ -770,6 +775,627 @@ static uint32_t *generate_cinema_texture(uint32_t tex_id, bool is_video,
 }
 
 /* ============================================================================
+ * Live Plex Bundle Loader (Strictly Bounded TSV + Binary RGBA8888 Textures)
+ * ============================================================================ */
+
+enum {
+  LIVE_BUNDLE_PATH_MAX = 512,
+  LIVE_BUNDLE_LINE_MAX = 1024,
+  LIVE_BUNDLE_MAX_TEX_DIM = 4096,
+  LIVE_BUNDLE_MAX_LINKS = MPX_APP_SHELF_COUNT * MPX_APP_MAX_ITEMS_PER_SHELF
+};
+
+typedef struct LiveBackdropLink {
+  uint32_t poster_tex_id;
+  uint32_t backdrop_tex_id;
+} LiveBackdropLink;
+
+typedef struct LiveBundle {
+  bool loaded;
+  char bundle_dir[LIVE_BUNDLE_PATH_MAX];
+  char server_name[64];
+  char user_name[64];
+  bool has_room;
+  char room_code[MPX_APP_ROOM_CODE_MAX];
+  char room_title[MPX_APP_TITLE_MAX];
+  int32_t room_drift_ms;
+
+  char shelf_headings[MPX_APP_SHELF_COUNT][32];
+  bool shelf_heading_set[MPX_APP_SHELF_COUNT];
+  MpxCatalogItem items[MPX_APP_SHELF_COUNT][MPX_APP_MAX_ITEMS_PER_SHELF];
+  uint32_t item_backdrop_ids[MPX_APP_SHELF_COUNT][MPX_APP_MAX_ITEMS_PER_SHELF];
+  size_t item_counts[MPX_APP_SHELF_COUNT];
+
+  LiveBackdropLink backdrop_links[LIVE_BUNDLE_MAX_LINKS];
+  size_t backdrop_link_count;
+  uint32_t featured_backdrop_tex_id;
+} LiveBundle;
+
+static void copy_str_bounded(char *dst, size_t cap, const char *src) {
+  if (dst == NULL || cap == 0u) {
+    return;
+  }
+  if (src == NULL) {
+    dst[0] = '\0';
+    return;
+  }
+  size_t i = 0u;
+  for (; i + 1u < cap && src[i] != '\0'; ++i) {
+    dst[i] = src[i];
+  }
+  dst[i] = '\0';
+}
+
+static bool parse_u32_strict(const char *s, uint32_t *out) {
+  if (s == NULL || s[0] == '\0' || s[0] == '-') {
+    return false;
+  }
+  errno = 0;
+  char *end = NULL;
+  unsigned long val = strtoul(s, &end, 10);
+  if (errno != 0 || end == s || *end != '\0' || val > UINT32_MAX) {
+    return false;
+  }
+  *out = (uint32_t)val;
+  return true;
+}
+
+static bool parse_i32_strict(const char *s, int32_t *out) {
+  if (s == NULL || s[0] == '\0') {
+    return false;
+  }
+  errno = 0;
+  char *end = NULL;
+  long val = strtol(s, &end, 10);
+  if (errno != 0 || end == s || *end != '\0' || val < INT32_MIN ||
+      val > INT32_MAX) {
+    return false;
+  }
+  *out = (int32_t)val;
+  return true;
+}
+
+static size_t split_tsv_line(char *line, char **cols, size_t max_cols) {
+  size_t count = 0u;
+  if (max_cols == 0u) {
+    return 0u;
+  }
+  char *p = line;
+  cols[count++] = p;
+  while (*p != '\0' && count < max_cols) {
+    if (*p == '\t') {
+      *p = '\0';
+      cols[count++] = p + 1;
+    }
+    ++p;
+  }
+  return count;
+}
+
+static uint32_t default_duration_for_kind(MpxMediaKind kind) {
+  switch (kind) {
+  case MPX_MEDIA_MOVIE:
+    return 7200000u;
+  case MPX_MEDIA_TV:
+    return 2700000u;
+  case MPX_MEDIA_LIVE_TV:
+    return 3600000u;
+  case MPX_MEDIA_MUSIC:
+    return 240000u;
+  case MPX_MEDIA_PHOTO:
+  default:
+    return 6000u;
+  }
+}
+
+static uint16_t parse_channel_tenths(const char *text, uint16_t fallback) {
+  if (text == NULL) {
+    return fallback;
+  }
+  const char *p = text;
+  while (*p != '\0' && (*p < '0' || *p > '9')) {
+    ++p;
+  }
+  if (*p == '\0') {
+    return fallback;
+  }
+  uint32_t major = 0u;
+  while (*p >= '0' && *p <= '9' && major < 999u) {
+    major = major * 10u + (uint32_t)(*p - '0');
+    ++p;
+  }
+  uint32_t minor = 0u;
+  if (*p == '.' && p[1] >= '0' && p[1] <= '9') {
+    minor = (uint32_t)(p[1] - '0');
+  }
+  uint32_t tenths = major * 10u + minor;
+  if (tenths == 0u || tenths > 65535u) {
+    return fallback;
+  }
+  return (uint16_t)tenths;
+}
+
+static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
+  static const MpxMediaKind k_shelf_kinds[MPX_APP_SHELF_COUNT] = {
+      MPX_MEDIA_MOVIE, MPX_MEDIA_TV, MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
+      MPX_MEDIA_PHOTO};
+
+  memset(b, 0, sizeof(*b));
+  if (bundle_dir == NULL || bundle_dir[0] == '\0') {
+    fprintf(stderr, "ERROR: --live-bundle requires a non-empty directory\n");
+    return false;
+  }
+  if (strlen(bundle_dir) >= sizeof(b->bundle_dir)) {
+    fprintf(stderr, "ERROR: --live-bundle path exceeds %zu bytes\n",
+            sizeof(b->bundle_dir) - 1u);
+    return false;
+  }
+  copy_str_bounded(b->bundle_dir, sizeof(b->bundle_dir), bundle_dir);
+
+  char manifest_path[LIVE_BUNDLE_PATH_MAX + 32];
+  int n = snprintf(manifest_path, sizeof(manifest_path), "%s/manifest.tsv",
+                   b->bundle_dir);
+  if (n < 0 || (size_t)n >= sizeof(manifest_path)) {
+    fprintf(stderr, "ERROR: manifest path too long\n");
+    return false;
+  }
+
+  FILE *f = fopen(manifest_path, "rb");
+  if (f == NULL) {
+    fprintf(stderr, "ERROR: unable to open live bundle manifest: %s\n",
+            manifest_path);
+    return false;
+  }
+
+  char line[LIVE_BUNDLE_LINE_MAX];
+  while (fgets(line, (int)sizeof(line), f) != NULL) {
+    size_t len = strlen(line);
+    if (len > 0u && line[len - 1u] != '\n' && !feof(f)) {
+      /* Drain remainder of overlong line without unbounded allocation */
+      int ch = 0;
+      while ((ch = fgetc(f)) != EOF && ch != '\n') {
+      }
+    }
+    while (len > 0u && (line[len - 1u] == '\n' || line[len - 1u] == '\r')) {
+      line[--len] = '\0';
+    }
+    if (len == 0u || line[0] == '#') {
+      continue;
+    }
+
+    char *cols[12];
+    size_t ncols = split_tsv_line(line, cols, 12u);
+    if (ncols == 0u) {
+      continue;
+    }
+
+    if (strcmp(cols[0], "SERVER") == 0) {
+      if (ncols >= 2u) {
+        copy_str_bounded(b->server_name, sizeof(b->server_name), cols[1]);
+      }
+      if (ncols >= 3u) {
+        copy_str_bounded(b->user_name, sizeof(b->user_name), cols[2]);
+      }
+    } else if (strcmp(cols[0], "SHELF") == 0) {
+      uint32_t sidx = 0u;
+      if (ncols >= 3u && parse_u32_strict(cols[1], &sidx) &&
+          sidx < MPX_APP_SHELF_COUNT) {
+        copy_str_bounded(b->shelf_headings[sidx],
+                         sizeof(b->shelf_headings[sidx]), cols[2]);
+        b->shelf_heading_set[sidx] = true;
+      }
+    } else if (strcmp(cols[0], "ITEM") == 0) {
+      uint32_t sidx = 0u;
+      uint32_t progress = 0u;
+      uint32_t poster_id = 0u;
+      uint32_t backdrop_id = 0u;
+      if (ncols < 9u || !parse_u32_strict(cols[1], &sidx) ||
+          sidx >= MPX_APP_SHELF_COUNT) {
+        continue;
+      }
+      if (!parse_u32_strict(cols[6], &progress) ||
+          !parse_u32_strict(cols[7], &poster_id) ||
+          !parse_u32_strict(cols[8], &backdrop_id)) {
+        continue;
+      }
+      size_t slot = b->item_counts[sidx];
+      if (slot >= MPX_APP_MAX_ITEMS_PER_SHELF) {
+        continue;
+      }
+      if (progress > 100u) {
+        progress = 100u;
+      }
+
+      MpxCatalogItem *it = &b->items[sidx][slot];
+      memset(it, 0, sizeof(*it));
+      it->kind = k_shelf_kinds[sidx];
+      it->texture_id = poster_id;
+      it->duration_ms = default_duration_for_kind(it->kind);
+      it->progress_pct = (uint8_t)progress;
+      if (it->kind == MPX_MEDIA_LIVE_TV) {
+        it->channel_number =
+            parse_channel_tenths(cols[2], (uint16_t)(10u + slot));
+      }
+      copy_str_bounded(it->title, sizeof(it->title), cols[2]);
+      copy_str_bounded(it->subtitle, sizeof(it->subtitle), cols[3]);
+      if (cols[4][0] != '\0') {
+        copy_str_bounded(it->metadata, sizeof(it->metadata), cols[4]);
+      } else {
+        copy_str_bounded(it->metadata, sizeof(it->metadata), cols[5]);
+      }
+      b->item_backdrop_ids[sidx][slot] = backdrop_id;
+      b->item_counts[sidx]++;
+
+      if (backdrop_id > 0u && b->backdrop_link_count < LIVE_BUNDLE_MAX_LINKS) {
+        b->backdrop_links[b->backdrop_link_count].poster_tex_id = poster_id;
+        b->backdrop_links[b->backdrop_link_count].backdrop_tex_id = backdrop_id;
+        b->backdrop_link_count++;
+      }
+    } else if (strcmp(cols[0], "ROOM") == 0) {
+      if (ncols >= 4u) {
+        int32_t drift = 0;
+        copy_str_bounded(b->room_code, sizeof(b->room_code), cols[1]);
+        copy_str_bounded(b->room_title, sizeof(b->room_title), cols[2]);
+        if (parse_i32_strict(cols[3], &drift)) {
+          b->room_drift_ms = drift;
+        }
+        b->has_room = true;
+      }
+    }
+  }
+  fclose(f);
+
+  /* Pick featured backdrop texture ID (prefer ROOM title match, else first populated item) */
+  bool room_matched = false;
+  if (b->has_room && b->room_title[0] != '\0') {
+    for (size_t s = 0u; s < MPX_APP_SHELF_COUNT && !room_matched; ++s) {
+      for (size_t i = 0u; i < b->item_counts[s]; ++i) {
+        if (strcmp(b->items[s][i].title, b->room_title) == 0) {
+          b->featured_backdrop_tex_id = b->item_backdrop_ids[s][i] > 0u
+                                            ? b->item_backdrop_ids[s][i]
+                                            : (b->items[s][i].texture_id + 1000u);
+          room_matched = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!room_matched) {
+    for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
+      if (b->item_counts[s] > 0u) {
+        b->featured_backdrop_tex_id = b->item_backdrop_ids[s][0] > 0u
+                                          ? b->item_backdrop_ids[s][0]
+                                          : (b->items[s][0].texture_id + 1000u);
+        break;
+      }
+    }
+  }
+  b->loaded = true;
+  return true;
+}
+
+static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
+                                     const char *local_dev) {
+  static const MpxMediaKind k_shelf_kinds[MPX_APP_SHELF_COUNT] = {
+      MPX_MEDIA_MOVIE, MPX_MEDIA_TV, MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
+      MPX_MEDIA_PHOTO};
+
+  app->screen = MPX_SCREEN_HOME;
+  app->prev_screen = MPX_SCREEN_HOME;
+  copy_str_bounded(app->pin_code, sizeof(app->pin_code), "LIVE");
+  app->pin_expires_sec = 300u;
+  app->authenticated = true;
+  app->home_zone = MPX_HOME_FOCUS_SHELF;
+
+  uint8_t first_populated = 0u;
+  bool found_populated = false;
+  for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
+    app->shelves[s].kind = k_shelf_kinds[s];
+    if (b->shelf_heading_set[s] && b->shelf_headings[s][0] != '\0') {
+      copy_str_bounded(app->shelves[s].heading, sizeof(app->shelves[s].heading),
+                       b->shelf_headings[s]);
+    }
+    app->shelves[s].item_count = b->item_counts[s];
+    for (size_t i = 0u; i < b->item_counts[s]; ++i) {
+      app->shelves[s].items[i] = b->items[s][i];
+    }
+    app->shelf_focus_col[s] = 0u;
+    if (!found_populated && b->item_counts[s] > 0u) {
+      first_populated = (uint8_t)s;
+      found_populated = true;
+    }
+  }
+  app->active_shelf = first_populated;
+  app->detail_shelf = first_populated;
+  app->detail_col = 0u;
+
+  /* Pick featured movie/item for player & Watch Together room */
+  uint8_t room_shelf = first_populated;
+  uint8_t room_col = 0u;
+  if (b->has_room && b->room_title[0] != '\0') {
+    bool matched = false;
+    for (size_t s = 0u; s < MPX_APP_SHELF_COUNT && !matched; ++s) {
+      for (size_t i = 0u; i < app->shelves[s].item_count; ++i) {
+        if (strcmp(app->shelves[s].items[i].title, b->room_title) == 0) {
+          room_shelf = (uint8_t)s;
+          room_col = (uint8_t)i;
+          matched = true;
+          break;
+        }
+      }
+    }
+  }
+
+  app->player_shelf = room_shelf;
+  app->player_col = room_col;
+  if (app->shelves[room_shelf].item_count > 0u) {
+    const MpxCatalogItem *feat = &app->shelves[room_shelf].items[room_col];
+    app->player_kind = feat->kind;
+    app->player_dur_ms = feat->duration_ms;
+    app->player_pos_ms =
+        ((uint64_t)feat->duration_ms *
+         (feat->progress_pct > 0u ? feat->progress_pct : 38u)) /
+        100u;
+  } else {
+    app->player_kind = MPX_MEDIA_MOVIE;
+    app->player_dur_ms = 7200000u;
+    app->player_pos_ms = 1420000u;
+  }
+  app->player_paused = false;
+
+  /* Watch Together room wired to real server, user, and featured movie */
+  copy_str_bounded(
+      app->room_code, sizeof(app->room_code),
+      (b->has_room && b->room_code[0] != '\0') ? b->room_code : "MPX-LIVE");
+  int32_t drift_ms = b->has_room ? b->room_drift_ms : 8;
+  (void)mpx_sync_init(&app->sync, local_dev, 12u, false, app->player_pos_ms,
+                      app->now_ms, mpx_drift_config_default());
+  app->last_drift_ms = drift_ms;
+  app->sync_ok = (drift_ms >= -250 && drift_ms <= 250);
+
+  memset(&app->seats, 0, sizeof(app->seats));
+  app->seat_count = 2u;
+  app->local_seat_index = 0u;
+
+  app->seats[0].participant.plex_user_id = 101u;
+  copy_str_bounded(app->seats[0].participant.device_id,
+                   sizeof(app->seats[0].participant.device_id), local_dev);
+  app->seats[0].participant.can_create_room = false;
+  app->seats[0].participant.is_present = true;
+  if (b->user_name[0] != '\0') {
+    snprintf(app->seats[0].display_name, sizeof(app->seats[0].display_name),
+             "%s \xC2\xB7 Console", b->user_name);
+  } else {
+    copy_str_bounded(app->seats[0].display_name,
+                     sizeof(app->seats[0].display_name), "You \xC2\xB7 Console");
+  }
+  app->seats[0].ready = true;
+
+  app->seats[1].participant.plex_user_id = 100u;
+  copy_str_bounded(app->seats[1].participant.device_id,
+                   sizeof(app->seats[1].participant.device_id), "plex-pms-host");
+  app->seats[1].participant.can_create_room = true;
+  app->seats[1].participant.is_present = true;
+  copy_str_bounded(app->seats[1].display_name,
+                   sizeof(app->seats[1].display_name),
+                   b->server_name[0] != '\0' ? b->server_name : "Plex Host");
+  app->seats[1].ready = true;
+
+  (void)mpx_social_init(&app->social, 16u, 8u);
+  MpxChatMessage c1;
+  memset(&c1, 0, sizeof(c1));
+  copy_str_bounded(c1.id, sizeof(c1.id), "live-c1");
+  c1.user_id = 100u;
+  copy_str_bounded(c1.author, sizeof(c1.author),
+                   b->server_name[0] != '\0' ? b->server_name : "Plex");
+  snprintf(c1.body, sizeof(c1.body), "Direct stream synced (%+" PRId32 "ms)",
+           drift_ms);
+  c1.sent_at_ms = app->now_ms;
+  (void)mpx_social_push_chat(&app->social, &c1);
+
+  MpxChatMessage c2;
+  memset(&c2, 0, sizeof(c2));
+  copy_str_bounded(c2.id, sizeof(c2.id), "live-c2");
+  c2.user_id = 101u;
+  copy_str_bounded(c2.author, sizeof(c2.author),
+                   b->user_name[0] != '\0' ? b->user_name : "You");
+  copy_str_bounded(c2.body, sizeof(c2.body), "Live Plex catalog ready!");
+  c2.sent_at_ms = app->now_ms;
+  (void)mpx_social_push_chat(&app->social, &c2);
+
+  MpxReactionEvent rx = {"live-r1", 101u, "POPCORN", app->now_ms};
+  (void)mpx_social_push_reaction(&app->social, &rx);
+  app->last_reaction_burst_ms = app->now_ms;
+  copy_str_bounded(app->last_reaction_label, sizeof(app->last_reaction_label),
+                   "POPCORN");
+}
+
+/* Vertical [1, 2, 1]/4 CRT 480i deflicker filter (preserves horizontal detail) */
+static void deflicker_vertical_pass(uint32_t *px, uint32_t *tmp, uint32_t w,
+                                    uint32_t h, uint32_t stride) {
+  for (uint32_t y = 0u; y < h; ++y) {
+    uint32_t yu = y >= stride ? (y - stride) : 0u;
+    uint32_t yd = (y + stride < h) ? (y + stride) : (h - 1u);
+    const uint32_t *ru = px + (size_t)yu * w;
+    const uint32_t *rc = px + (size_t)y * w;
+    const uint32_t *rd = px + (size_t)yd * w;
+    uint32_t *dst = tmp + (size_t)y * w;
+    for (uint32_t x = 0u; x < w; ++x) {
+      uint32_t cu = ru[x];
+      uint32_t cc = rc[x];
+      uint32_t cd = rd[x];
+      uint32_t r = (((cu >> 24) & 0xFFu) + 2u * ((cc >> 24) & 0xFFu) +
+                    ((cd >> 24) & 0xFFu) + 2u) >>
+                   2;
+      uint32_t g = (((cu >> 16) & 0xFFu) + 2u * ((cc >> 16) & 0xFFu) +
+                    ((cd >> 16) & 0xFFu) + 2u) >>
+                   2;
+      uint32_t b = (((cu >> 8) & 0xFFu) + 2u * ((cc >> 8) & 0xFFu) +
+                    ((cd >> 8) & 0xFFu) + 2u) >>
+                   2;
+      dst[x] = (r << 24) | (g << 16) | (b << 8) | 0xFFu;
+    }
+  }
+  memcpy(px, tmp, (size_t)w * (size_t)h * sizeof(uint32_t));
+}
+
+static void deflicker_texture_480i(uint32_t *px, uint32_t w, uint32_t h) {
+  if (px == NULL || w == 0u || h < 2u) {
+    return;
+  }
+  uint32_t *tmp = (uint32_t *)malloc((size_t)w * (size_t)h * sizeof(uint32_t));
+  if (tmp == NULL) {
+    return;
+  }
+  uint32_t step = (h + 159u) / 160u;
+  if (step < 1u) {
+    step = 1u;
+  }
+  /* 4-pass binomial vertical deflicker matches GX/CRT copy filter */
+  for (int p = 0; p < 4; ++p) {
+    deflicker_vertical_pass(px, tmp, w, h, step);
+  }
+  if (step > 1u) {
+    deflicker_vertical_pass(px, tmp, w, h, 1u);
+    deflicker_vertical_pass(px, tmp, w, h, 1u);
+  }
+  /* Soften the top/bottom 3 texel rows slightly toward dark canvas so bright
+   * poster edges never produce 1px interlace spikes against #0A0A0A on 480i. */
+  uint32_t edge_rows = (h / 45u);
+  if (edge_rows < 3u) {
+    edge_rows = 3u;
+  }
+  if (edge_rows > h / 4u) {
+    edge_rows = h / 4u;
+  }
+  for (uint32_t row = 0u; row < edge_rows; ++row) {
+    double k = 0.45 + 0.55 * ((double)row / (double)edge_rows);
+    uint32_t ys[2] = {row, h - 1u - row};
+    for (int side = 0; side < 2; ++side) {
+      uint32_t *line = px + (size_t)ys[side] * w;
+      for (uint32_t x = 0u; x < w; ++x) {
+        uint32_t c = line[x];
+        uint32_t r = (uint32_t)((double)((c >> 24) & 0xFFu) * k + 10.0 * (1.0 - k));
+        uint32_t g = (uint32_t)((double)((c >> 16) & 0xFFu) * k + 10.0 * (1.0 - k));
+        uint32_t b = (uint32_t)((double)((c >> 8) & 0xFFu) * k + 10.0 * (1.0 - k));
+        line[x] = (r << 24) | (g << 16) | (b << 8) | 0xFFu;
+      }
+    }
+  }
+  free(tmp);
+}
+
+/* Cinema bokeh + editorial top/left exposure grade so real Plex art meets WCAG */
+static void grade_live_backdrop(uint32_t *px, uint32_t w, uint32_t h) {
+  if (px == NULL || w == 0u || h == 0u) {
+    return;
+  }
+  int32_t blur_rad = (int32_t)(w / 128u);
+  if (blur_rad < 2) {
+    blur_rad = 2;
+  }
+  if (blur_rad > 6) {
+    blur_rad = 6;
+  }
+  blur_texture(px, w, h, blur_rad, 2);
+
+  for (uint32_t y = 0u; y < h; ++y) {
+    double v = ((double)y + 0.5) / (double)h;
+    double top_gain = 0.26 + 0.62 * smoothstep(0.0, 0.42, v);
+    for (uint32_t x = 0u; x < w; ++x) {
+      double u = ((double)x + 0.5) / (double)w;
+      double left_gain = 0.26 + 0.62 * smoothstep(0.0, 0.78, u);
+      double gain = top_gain < left_gain ? top_gain : left_gain;
+      uint32_t c = px[(size_t)y * w + x];
+      uint32_t r = (uint32_t)((double)((c >> 24) & 0xFFu) * gain + 0.5);
+      uint32_t g = (uint32_t)((double)((c >> 16) & 0xFFu) * gain + 0.5);
+      uint32_t b = (uint32_t)((double)((c >> 8) & 0xFFu) * gain + 0.5);
+      px[(size_t)y * w + x] = (r << 24) | (g << 16) | (b << 8) | 0xFFu;
+    }
+  }
+}
+
+/* Gentle bottom HUD vignette on live video frames for guaranteed text legibility */
+static void grade_live_video(uint32_t *px, uint32_t w, uint32_t h) {
+  if (px == NULL || w == 0u || h == 0u) {
+    return;
+  }
+  for (uint32_t y = 0u; y < h; ++y) {
+    double v = ((double)y + 0.5) / (double)h;
+    double gain = 1.0 - 0.62 * smoothstep(0.55, 0.95, v);
+    for (uint32_t x = 0u; x < w; ++x) {
+      uint32_t c = px[(size_t)y * w + x];
+      uint32_t r = (uint32_t)((double)((c >> 24) & 0xFFu) * gain + 0.5);
+      uint32_t g = (uint32_t)((double)((c >> 16) & 0xFFu) * gain + 0.5);
+      uint32_t b = (uint32_t)((double)((c >> 8) & 0xFFu) * gain + 0.5);
+      px[(size_t)y * w + x] = (r << 24) | (g << 16) | (b << 8) | 0xFFu;
+    }
+  }
+}
+
+static uint32_t *load_rgba_texture(const char *bundle_dir, uint32_t file_tex_id,
+                                   uint32_t *out_w, uint32_t *out_h) {
+  char path[LIVE_BUNDLE_PATH_MAX + 48];
+  int n = snprintf(path, sizeof(path), "%s/tex_%u.rgba", bundle_dir,
+                   (unsigned int)file_tex_id);
+  if (n < 0 || (size_t)n >= sizeof(path)) {
+    return NULL;
+  }
+  FILE *f = fopen(path, "rb");
+  if (f == NULL) {
+    return NULL;
+  }
+
+  uint8_t hdr[8];
+  if (fread(hdr, 1u, 8u, f) != 8u) {
+    fclose(f);
+    return NULL;
+  }
+  uint32_t w = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) |
+               ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+  uint32_t h = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
+               ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+  if (w == 0u || h == 0u || w > LIVE_BUNDLE_MAX_TEX_DIM ||
+      h > LIVE_BUNDLE_MAX_TEX_DIM) {
+    fclose(f);
+    return NULL;
+  }
+
+  size_t total_px = (size_t)w * (size_t)h;
+  uint32_t *buf = (uint32_t *)malloc(total_px * sizeof(uint32_t));
+  if (buf == NULL) {
+    fclose(f);
+    return NULL;
+  }
+
+  uint8_t chunk[4096];
+  size_t filled = 0u;
+  while (filled < total_px) {
+    size_t want_px = total_px - filled;
+    if (want_px > sizeof(chunk) / 4u) {
+      want_px = sizeof(chunk) / 4u;
+    }
+    size_t want_bytes = want_px * 4u;
+    if (fread(chunk, 1u, want_bytes, f) != want_bytes) {
+      free(buf);
+      fclose(f);
+      return NULL;
+    }
+    for (size_t i = 0u; i < want_px; ++i) {
+      const uint8_t *p = chunk + i * 4u;
+      buf[filled + i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                        ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    }
+    filled += want_px;
+  }
+
+  fclose(f);
+  *out_w = w;
+  *out_h = h;
+  return buf;
+}
+
+/* ============================================================================
  * Host Reference Software Oracle (Implements MpxGfxHal)
  * ============================================================================ */
 
@@ -777,6 +1403,7 @@ typedef struct SimRaster {
   uint32_t w;
   uint32_t h;
   bool even_scanlines;
+  const LiveBundle *live_bundle;
   uint32_t *fb;
   uint8_t *ui_mask; /* 1 where non-full-bleed UI commands draw */
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
@@ -853,6 +1480,60 @@ static const SimTexture *sim_get_texture(SimRaster *r, uint32_t tex_id,
   if (r->tex_count >= SIM_TEX_CACHE_MAX) {
     return &r->tex_cache[0];
   }
+
+  /* Live bundle texture lookup before falling back to procedural cinema art */
+  if (r->live_bundle != NULL && r->live_bundle->loaded) {
+    const LiveBundle *b = r->live_bundle;
+    uint32_t primary_id = tex_id;
+    uint32_t fallback_id = tex_id;
+    bool is_backdrop_req = (!is_video && tex_id >= 1000u);
+
+    if (is_video) {
+      if (b->featured_backdrop_tex_id > 0u) {
+        primary_id = b->featured_backdrop_tex_id;
+      }
+    } else {
+      bool mapped = false;
+      for (size_t i = 0u; i < b->backdrop_link_count; ++i) {
+        if (b->backdrop_links[i].poster_tex_id + 1000u == tex_id &&
+            b->backdrop_links[i].backdrop_tex_id > 0u) {
+          primary_id = b->backdrop_links[i].backdrop_tex_id;
+          is_backdrop_req = true;
+          mapped = true;
+          break;
+        }
+      }
+      if (!mapped && tex_id == 1101u && b->featured_backdrop_tex_id > 0u) {
+        primary_id = b->featured_backdrop_tex_id;
+        is_backdrop_req = true;
+      }
+    }
+
+    uint32_t tw = 0u;
+    uint32_t th = 0u;
+    uint32_t *px = load_rgba_texture(b->bundle_dir, primary_id, &tw, &th);
+    if (px == NULL && fallback_id != primary_id) {
+      px = load_rgba_texture(b->bundle_dir, fallback_id, &tw, &th);
+    }
+    if (px != NULL) {
+      if (is_backdrop_req) {
+        grade_live_backdrop(px, tw, th);
+      } else if (is_video) {
+        grade_live_video(px, tw, th);
+      }
+      if (r->even_scanlines) {
+        deflicker_texture_480i(px, tw, th);
+      }
+      SimTexture *slot = &r->tex_cache[r->tex_count++];
+      slot->tex_id = tex_id;
+      slot->is_video = is_video;
+      slot->w = tw;
+      slot->h = th;
+      slot->pixels = px;
+      return slot;
+    }
+  }
+
   bool is_backdrop = (!is_video && tex_id >= 1000u);
   uint32_t tw = (is_backdrop || is_video) ? 320u : 180u;
   uint32_t th = (is_backdrop || is_video) ? 180u : 270u;
@@ -1451,23 +2132,69 @@ static bool render_scene(MpxApp *app, MpxDrawList *list, SimRaster *raster,
 }
 
 int main(int argc, char **argv) {
-  const char *out_dir = argc > 1 ? argv[1] : "apps/consoles/host-sim/out";
+  const char *out_dir = "apps/consoles/host-sim/out";
+  const char *live_bundle_dir = NULL;
+  bool out_dir_set = false;
+
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--live-bundle") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "ERROR: --live-bundle requires a directory path\n");
+        return 1;
+      }
+      live_bundle_dir = argv[++i];
+    } else if (argv[i][0] == '-') {
+      fprintf(stderr,
+              "Usage: %s [out_dir] [--live-bundle <bundle_dir>]\n", argv[0]);
+      return 1;
+    } else if (!out_dir_set) {
+      out_dir = argv[i];
+      out_dir_set = true;
+    } else {
+      fprintf(stderr,
+              "Usage: %s [out_dir] [--live-bundle <bundle_dir>]\n", argv[0]);
+      return 1;
+    }
+  }
+
+  static LiveBundle live_bundle;
+  const LiveBundle *active_bundle = NULL;
+  if (live_bundle_dir != NULL) {
+    if (!live_bundle_load(&live_bundle, live_bundle_dir)) {
+      return 1;
+    }
+    active_bundle = &live_bundle;
+  }
+
   char path_buf[512];
   static MpxApp app;
   static MpxDrawList list;
   bool all_ok = true;
 
   printf("=== Multiplex Host Reference Presenter & Tier 4 480i Gate ===\n");
+  if (active_bundle != NULL) {
+    printf("  [LIVE BUNDLE] server=%s user=%s dir=%s\n",
+           active_bundle->server_name[0] != '\0' ? active_bundle->server_name
+                                                 : "(unknown)",
+           active_bundle->user_name[0] != '\0' ? active_bundle->user_name
+                                               : "(unknown)",
+           active_bundle->bundle_dir);
+  }
 
   /* 1. Tier 4 (640x480) - GameCube / Wii / PS2 / Original Xbox */
   SimRaster r_t4;
   if (!sim_init(&r_t4, MPX_TIER4_LOGICAL_W, MPX_TIER4_LOGICAL_H, true)) {
     return 1;
   }
+  r_t4.live_bundle = active_bundle;
   MpxAppConfig cfg_t4 = {"gamecube-host-sim", "gc-livingroom", MPX_TIER_4,
                          UINT64_C(24) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t4, 1000u);
-  (void)mpx_app_seed_demo(&app);
+  if (active_bundle != NULL) {
+    apply_live_bundle_to_app(&app, active_bundle, cfg_t4.local_device_id);
+  } else {
+    (void)mpx_app_seed_demo(&app);
+  }
 
   /* Home screen (Tier 4 -> tier4-home.png) */
   snprintf(path_buf, sizeof(path_buf), "%s/tier4-home.png", out_dir);
@@ -1504,10 +2231,15 @@ int main(int argc, char **argv) {
   if (!sim_init(&r_t3, MPX_TIER3_LOGICAL_W, MPX_TIER3_LOGICAL_H, false)) {
     return 1;
   }
+  r_t3.live_bundle = active_bundle;
   MpxAppConfig cfg_t3 = {"ps3-host-sim", "ps3-livingroom", MPX_TIER_3,
                          UINT64_C(256) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t3, 2000u);
-  (void)mpx_app_seed_demo(&app);
+  if (active_bundle != NULL) {
+    apply_live_bundle_to_app(&app, active_bundle, cfg_t3.local_device_id);
+  } else {
+    (void)mpx_app_seed_demo(&app);
+  }
   if (!render_scene(&app, &list, &r_t3, NULL, false, "tier3-home")) {
     all_ok = false;
   }
@@ -1518,10 +2250,15 @@ int main(int argc, char **argv) {
   if (!sim_init(&r_t2, MPX_TIER2_LOGICAL_W, MPX_TIER2_LOGICAL_H, false)) {
     return 1;
   }
+  r_t2.live_bundle = active_bundle;
   MpxAppConfig cfg_t2 = {"ps5-host-sim", "ps5-theater", MPX_TIER_2,
                          UINT64_C(4096) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t2, 3000u);
-  (void)mpx_app_seed_demo(&app);
+  if (active_bundle != NULL) {
+    apply_live_bundle_to_app(&app, active_bundle, cfg_t2.local_device_id);
+  } else {
+    (void)mpx_app_seed_demo(&app);
+  }
   snprintf(path_buf, sizeof(path_buf), "%s/tier2-home.png", out_dir);
   if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-home")) {
     all_ok = false;

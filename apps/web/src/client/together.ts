@@ -85,7 +85,8 @@ export const Together = {
 
   /**
    * SyncPlay endpoint for a room, honoring its advertised `syncplayHost` / `syncplayPort` only
-   * when they stay on `*.plex.tv` (live) or on the configured emulator origin.
+   * when they stay on `*.plex.tv` or `*.syncplay.plex.services` (live) or on the configured
+   * emulator origin.
    */
   syncplayUrl: (ctx: PlexContext, room: Room): Result.Result<string, SyncPlayError> => {
     const endpoint = new URL(ctx.endpoints.syncplay);
@@ -104,9 +105,11 @@ export const Together = {
     endpoint.port = port;
     if (endpoint.hostname !== host.toLowerCase()) return refuse("is not a valid host");
     if (ctx.endpoints.kind === "Live")
-      return endpoint.hostname === "syncplay.plex.tv" || endpoint.hostname.endsWith(".plex.tv")
+      return endpoint.hostname === "syncplay.plex.tv" ||
+        endpoint.hostname.endsWith(".plex.tv") ||
+        endpoint.hostname.endsWith(".syncplay.plex.services")
         ? Result.succeed(endpoint.href)
-        : refuse("is not a plex.tv host");
+        : refuse("is not a Plex SyncPlay host");
     const origin = new URL(ctx.endpoints.origin);
     return endpoint.hostname === origin.hostname && endpoint.port === origin.port
       ? Result.succeed(endpoint.href)
