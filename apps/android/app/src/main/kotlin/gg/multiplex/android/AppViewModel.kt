@@ -66,7 +66,7 @@ sealed interface Phase {
 
 sealed interface TogetherState {
     data class Lobby(val rooms: List<Room>, val loading: Boolean) : TogetherState
-    data class InRoom(val room: Room, val session: SyncPlaySession) : TogetherState
+    data class InRoom(val room: Room, val session: SyncPlaySession, val itemRatingKey: String? = null) : TogetherState
 }
 
 data class Lightbox(val photos: List<MediaItem>, val index: Int)
@@ -256,11 +256,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Transport, routed through SyncPlay when in a room so every seat follows.
+    private fun isPlayingRoomMedia(room: TogetherState.InRoom): Boolean {
+        val key = room.itemRatingKey ?: return false
+        return (engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.ratingKey == key
+    }
+
+    // Transport, routed through SyncPlay when playing the room's bound item so unrelated media never leaks.
 
     fun setPaused(paused: Boolean, positionMs: Long) {
         val room = _together.value as? TogetherState.InRoom
-        if (room != null) {
+        if (room != null && isPlayingRoomMedia(room)) {
             val sent = room.session.setPaused(paused, positionMs)
             if (sent is PlexResult.Err) _notice.value = sent.error.message
         }
@@ -269,7 +274,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seek(positionMs: Long) {
         val room = _together.value as? TogetherState.InRoom
-        if (room != null) {
+        if (room != null && isPlayingRoomMedia(room)) {
             val sent = room.session.seek(positionMs)
             if (sent is PlexResult.Err) _notice.value = sent.error.message
         }
@@ -341,16 +346,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ),
             graph.syncPlayTransport,
             // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
-            localPositionMs = { (engine.status.value as? PlaybackStatus.Active)?.positionAt(SystemClock.elapsedRealtime()) },
+            localPositionMs = {
+                val active = engine.status.value as? PlaybackStatus.Active
+                if (item != null && active?.nowPlaying?.ratingKey == item.ratingKey) {
+                    active.positionAt(SystemClock.elapsedRealtime())
+                } else {
+                    null
+                }
+            },
         )
-        _together.value = TogetherState.InRoom(room, session)
+        val inRoom = TogetherState.InRoom(room, session, item?.ratingKey)
+        _together.value = inRoom
         roomJob = viewModelScope.launch {
             session.events.collect { event ->
                 when (event) {
                     // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.
                     is SyncPlayEvent.Playback -> {
-                        engine.apply(event.step)
-                        resetNudge(event.step.action)
+                        if (isPlayingRoomMedia(inRoom)) {
+                            engine.apply(event.step)
+                            resetNudge(event.step.action)
+                        }
                     }
                     is SyncPlayEvent.ProtocolError -> _notice.value = event.message
                     else -> Unit
@@ -389,6 +404,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         roomJob?.cancel()
         nudgeReset?.cancel()
         current.session.close()
+        if (isPlayingRoomMedia(current)) engine.stop()
         _together.value = TogetherState.Lobby(emptyList(), loading = false)
         home?.let { h -> viewModelScope.launch { graph.together.leave(h.session, current.room.id) } }
     }

@@ -117,7 +117,7 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
                 "Room ${room.id} advertised SyncPlay at $host:$port, which $why. Nothing was sent; ask the host to recreate the room.",
             ),
         )
-        if (!HOST.matches(host) || port !in -1..65_535) return refuse("is not a valid host and port")
+        if (!HOST.matches(host) || (port != -1 && port !in 1..65_535)) return refuse("is not a valid host and port")
         val url = try {
             URI(base.scheme, null, host, port, base.path, base.query, null)
         } catch (e: URISyntaxException) {

@@ -234,7 +234,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     }),
   );
 
-  function send(frame: string) {
+  function send(frame: string): Effect.Effect<void, SyncPlayError> {
     if (link.kind !== "Open" || link.socket.readyState !== WebSocket.OPEN)
       return Effect.fail(
         new SyncPlayError({
@@ -246,18 +246,27 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     return Effect.void;
   }
 
-  function command(step: ArbiterStep) {
+  function command(step: ArbiterStep): Effect.Effect<void, SyncPlayError> {
+    const action = step.action;
+    if (action.kind === "broadcast") {
+      return send(Frames.state(action.commandId, action.paused, action.positionMs, true)).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            state = step.state;
+            emit({ kind: "Playback", step, setBy: options.username });
+          }),
+        ),
+      );
+    }
     state = step.state;
     emit({ kind: "Playback", step, setBy: options.username });
-    const action = step.action;
-    return action.kind === "broadcast"
-      ? send(Frames.state(action.commandId, action.paused, action.positionMs, true))
-      : Effect.void;
+    return Effect.void;
   }
 
   function disconnect(reason: string) {
     if (link.kind === "Open") link.socket.close(1000, reason);
     link = { kind: "Closed" };
+    if (state.authority.kind === "Claimed") state = { ...state, authority: { kind: "Confirmed" } };
   }
 
   const session = {

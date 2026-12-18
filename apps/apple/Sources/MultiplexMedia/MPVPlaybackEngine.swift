@@ -128,7 +128,7 @@ public final class MPVPlaybackEngine: PlaybackController {
         var wid = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
         mpv_set_option(created, "wid", MPV_FORMAT_INT64, &wid)
         guard mpv_initialize(created) >= 0 else {
-            mpv_terminate_destroy(created)
+            withExtendedLifetime(layer) { mpv_terminate_destroy(created) }
             return nil
         }
         self.layer = layer

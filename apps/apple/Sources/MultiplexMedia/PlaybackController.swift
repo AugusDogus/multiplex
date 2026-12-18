@@ -34,7 +34,7 @@ public struct PlaybackState: Sendable, Equatable {
 
     /// `positionMs` projected to `nowMs` while playing, so a 250ms sample never reads as drift.
     public func positionMs(at nowMs: UInt64) -> UInt64 {
-        guard status == .playing, nowMs > sampledAtMs else { return positionMs }
+        guard status == .playing, sampledAtMs > 0, nowMs > sampledAtMs else { return positionMs }
         return positionMs + UInt64(Double(nowMs - sampledAtMs) * max(0, rate))
     }
 }

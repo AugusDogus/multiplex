@@ -39,9 +39,14 @@ fun interface SyncPlayTransport {
     fun open(url: String, listener: SyncPlaySocketListener): SyncPlaySocket
 }
 
-class OkHttpSyncPlayTransport(private val client: OkHttpClient) : SyncPlayTransport {
+class OkHttpSyncPlayTransport(client: OkHttpClient) : SyncPlayTransport {
+    private val socketClient: OkHttpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     override fun open(url: String, listener: SyncPlaySocketListener): SyncPlaySocket {
-        val socket = client.newWebSocket(
+        val socket = socketClient.newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) = listener.onOpen()
@@ -133,7 +138,12 @@ class SyncPlaySession(
     suspend fun connect(timeoutMs: Long = 8_000): PlexResult<Unit> {
         val ready = CompletableDeferred<PlexResult<Unit>>()
         pending.set(ready)
-        _state.update { it.copy(link = LinkState.Connecting) }
+        _state.update {
+            it.copy(
+                machine = if (it.machine.authority == Authority.Claimed) it.machine.copy(authority = Authority.Confirmed) else it.machine,
+                link = LinkState.Connecting,
+            )
+        }
         val separator = if ('?' in options.url) '&' else '?'
         val url = options.token?.let { "${options.url}${separator}X-Plex-Token=${URLEncoder.encode(it, Charsets.UTF_8)}" } ?: options.url
         socket.getAndSet(transport.open(url, Listener()))?.close(1000, "Reconnecting")
@@ -183,15 +193,19 @@ class SyncPlaySession(
     }
 
     private fun command(event: SyncplayEvent): PlexResult<SyncplayStep> {
-        var step: SyncplayStep? = null
-        _state.update { snapshot -> snapshot.machine.step(event).also { step = it }.let { snapshot.copy(machine = it.machine) } }
-        val applied = step ?: return PlexResult.err(PlexError.SyncPlay(SyncPlayFailure.NotConnected, "Local command was not applied."))
-        _events.tryEmit(SyncPlayEvent.Playback(applied, options.username))
-        val action = applied.action
+        val preview = _state.value.machine.step(event)
+        val action = preview.action
         if (action is SyncplayAction.Broadcast) {
             val sent = send(Frames.state(action.commandId, action.paused, action.positionMs, doSeek = true, nowMs = clock()))
             if (sent is PlexResult.Err) return sent
         }
+        var step: SyncplayStep? = null
+        _state.update { snapshot ->
+            step = null
+            snapshot.machine.step(event).also { step = it }.let { snapshot.copy(machine = it.machine) }
+        }
+        val applied = step ?: return PlexResult.err(PlexError.SyncPlay(SyncPlayFailure.NotConnected, "Local command was not applied."))
+        _events.tryEmit(SyncPlayEvent.Playback(applied, options.username))
         return PlexResult.ok(applied)
     }
 

@@ -206,6 +206,7 @@ public actor SyncPlaySession {
     private func disconnect() async {
         receiveTask?.cancel()
         receiveTask = nil
+        machine.abandonClaim()
         if case let .open(connection) = link { await connection.close() }
         link = .closed
     }

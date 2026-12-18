@@ -115,7 +115,7 @@ public protocol WebSocketTransport: Sendable {
 public struct URLSessionWebSocketTransport: WebSocketTransport {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = URLSessionHTTPTransport.guarded) {
         self.session = session
     }
 

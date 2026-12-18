@@ -126,6 +126,11 @@ public struct SyncplayMachine: Sendable, Equatable {
         return positionMs.addingReportingOverflow(elapsed).overflow ? .max : positionMs + elapsed
     }
 
+    /// Clears an unacknowledged local claim when a socket drops so reconnect adopts server state.
+    public mutating func abandonClaim() {
+        if authority == .claimed { authority = .confirmed }
+    }
+
     public mutating func apply(_ event: SyncplayEvent) -> SyncplayOutcome {
         switch event {
         case let .remoteState(nowMs, from, commandID, paused, positionMs, localPositionMs):
