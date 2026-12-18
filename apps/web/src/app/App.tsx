@@ -1,0 +1,557 @@
+import { Effect, Result } from "effect";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { Auth, type Pin, type Session } from "../client/auth";
+import { ClientIdentity, Endpoints } from "../client/config";
+import { createWebClient, type WebClient } from "../client/index";
+import type { MediaItem } from "../client/library";
+import type { SyncPlaySession } from "../client/syncplay/session";
+import { type Room as RoomData, Together } from "../client/together";
+import { MarqueeLimits, Sheet } from "../components/marquee";
+import { type Catalog, Details, Home } from "./Home";
+import { describe, runCancellable, runResult } from "./run";
+import { Storage } from "./storage";
+import { type Planned, type PositionProbe, planFor, SoloPlayer, TogetherSession } from "./Watch";
+
+type Ready = { readonly client: WebClient; readonly session: Session; readonly catalog: Catalog };
+
+type Screen =
+  | { readonly kind: "Connect"; readonly error: string | null }
+  | { readonly kind: "Linking"; readonly client: WebClient; readonly pin: Pin }
+  | { readonly kind: "Loading"; readonly label: string }
+  | { readonly kind: "Ready"; readonly ready: Ready };
+
+type Joined = {
+  readonly room: RoomData;
+  readonly sync: SyncPlaySession;
+  readonly item: MediaItem;
+  readonly probe: PositionProbe;
+};
+
+type Overlay =
+  | { readonly kind: "None" }
+  | { readonly kind: "Details"; readonly item: MediaItem }
+  | { readonly kind: "Rooms" }
+  | { readonly kind: "Settings" }
+  | { readonly kind: "Playing"; readonly planned: Planned }
+  | { readonly kind: "Together"; readonly joined: Joined };
+
+const defaultEmulator = "http://127.0.0.1:32401";
+const none: Overlay = { kind: "None" };
+
+function makeClient(endpoints: Endpoints) {
+  return createWebClient({ endpoints, identity: ClientIdentity.make(Storage.clientIdentifier()) });
+}
+
+function load(client: WebClient, token: string) {
+  return Effect.gen(function* () {
+    const session = yield* client.signIn(token);
+    const server = yield* client.discover(session);
+    const [libraries, channels] = yield* Effect.all(
+      [client.libraries(server), Effect.result(client.channels(server))],
+      { concurrency: 2 },
+    );
+    return {
+      ready: {
+        client,
+        session,
+        catalog: { server, libraries, channels: Result.getOrElse(channels, () => []) },
+      },
+      // Live TV is optional on a server; say so instead of failing the whole sign-in.
+      notice: Result.isFailure(channels)
+        ? `Live TV guide unavailable: ${describe(channels.failure)}`
+        : null,
+    };
+  });
+}
+
+function save(endpoints: Endpoints, token: string) {
+  Storage.saveSession(
+    endpoints.kind === "Live"
+      ? { mode: "Live", token }
+      : { mode: "Emulator", origin: endpoints.origin, token },
+  );
+}
+
+export function App() {
+  const [screen, setScreen] = useState<Screen>({ kind: "Connect", error: null });
+  const [overlay, setOverlay] = useState<Overlay>(none);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
+
+  const finish = useCallback(async (client: WebClient, token: string) => {
+    setScreen({ kind: "Loading", label: "Signing in and finding your server…" });
+    const result = await runResult(load(client, token));
+    if (Result.isFailure(result)) {
+      setScreen({ kind: "Connect", error: describe(result.failure) });
+      return;
+    }
+    save(client.ctx.endpoints, token);
+    setNotice(result.success.notice);
+    setScreen({ kind: "Ready", ready: result.success.ready });
+  }, []);
+
+  useEffect(() => {
+    const saved = Storage.session();
+    if (!saved) return;
+    const endpoints = saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
+    finish(makeClient(endpoints), saved.token);
+  }, [finish]);
+
+  async function link(endpoints: Endpoints) {
+    const client = makeClient(endpoints);
+    setScreen({ kind: "Loading", label: "Requesting a PIN from Plex…" });
+    const pin = await runResult(client.createPin());
+    if (Result.isFailure(pin)) {
+      setScreen({ kind: "Connect", error: describe(pin.failure) });
+      return;
+    }
+    const abort = new AbortController();
+    setLinkAbort(abort);
+    setScreen({ kind: "Linking", client, pin: pin.success });
+    const token = await runCancellable(client.waitForToken(pin.success.id), abort.signal);
+    setLinkAbort(null);
+    if (token === undefined) return;
+    if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
+    else await finish(client, token.success);
+  }
+
+  function signOut() {
+    if (overlay.kind === "Together") overlay.joined.sync.close();
+    Storage.saveSession(null);
+    setOverlay(none);
+    setNotice(null);
+    setScreen({ kind: "Connect", error: null });
+  }
+
+  if (screen.kind === "Connect")
+    return (
+      <Connect
+        error={screen.error}
+        onLive={() => link(Endpoints.live())}
+        onEmulator={(o) => link(Endpoints.emulator(o))}
+      />
+    );
+
+  if (screen.kind === "Loading")
+    return (
+      <main className="web-center">
+        <p className="web-muted" role="status">
+          {screen.label}
+        </p>
+      </main>
+    );
+
+  if (screen.kind === "Linking") {
+    const { client, pin } = screen;
+    const endpoints = client.ctx.endpoints;
+    return (
+      <main className="web-center">
+        <section className="web-card">
+          <p className="web-overline">Link this browser</p>
+          <p className="web-pin" aria-label={`PIN ${pin.code.split("").join(" ")}`}>
+            {pin.code}
+          </p>
+          {endpoints.kind === "Live" ? (
+            <p className="web-muted">
+              Go to{" "}
+              <a href={endpoints.linkUrl} target="_blank" rel="noreferrer">
+                plex.tv/link
+              </a>{" "}
+              and enter this code. This page continues on its own.
+            </p>
+          ) : (
+            <>
+              <p className="web-muted">
+                Local emulator: approve the PIN to stand in for plex.tv/link.
+              </p>
+              <button
+                type="button"
+                className="mpx-button"
+                data-variant="primary"
+                onClick={async () => {
+                  const result = await runResult(
+                    Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
+                  );
+                  if (Result.isFailure(result)) setNotice(describe(result.failure));
+                }}
+              >
+                Approve PIN
+              </button>
+            </>
+          )}
+          {notice ? (
+            <p className="web-notice" role="alert">
+              {notice}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="mpx-button"
+            data-variant="ghost"
+            onClick={() => {
+              linkAbort?.abort();
+              setScreen({ kind: "Connect", error: null });
+            }}
+          >
+            Cancel
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  const { ready } = screen;
+  const { client, session, catalog } = ready;
+
+  async function play(item: MediaItem) {
+    const result = await runResult(planFor(client, catalog.server, item));
+    if (Result.isFailure(result)) setNotice(describe(result.failure));
+    else setOverlay({ kind: "Playing", planned: { item, intent: result.success } });
+  }
+
+  async function enter(room: RoomData, item: MediaItem) {
+    const probe: PositionProbe = { current: () => undefined };
+    const sync = await runResult(
+      client.syncplay(session, room, {
+        chatMax: MarqueeLimits.chatMaxMessages,
+        localPositionMs: () => probe.current(),
+      }),
+    );
+    if (Result.isFailure(sync)) setNotice(describe(sync.failure));
+    else setOverlay({ kind: "Together", joined: { room, sync: sync.success, item, probe } });
+  }
+
+  async function watchTogether(item: MediaItem) {
+    const room = await runResult(
+      client.rooms.create(session, {
+        title: item.title,
+        sourceUri: Together.sourceUri(catalog.server.machineIdentifier, item.key),
+      }),
+    );
+    if (Result.isFailure(room)) setNotice(describe(room.failure));
+    else await enter(room.success, item);
+  }
+
+  async function join(id: string) {
+    const room = await runResult(client.rooms.join(session, id));
+    if (Result.isFailure(room)) return setNotice(describe(room.failure));
+    const source = room.success.sourceUri
+      ? Together.parseSourceUri(room.success.sourceUri)
+      : undefined;
+    if (!source || source.machineIdentifier !== catalog.server.machineIdentifier)
+      return setNotice(
+        `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
+      );
+    const item = await runResult(client.item(catalog.server, source.key));
+    if (Result.isFailure(item)) return setNotice(describe(item.failure));
+    await enter(room.success, item.success);
+  }
+
+  async function leave(joined: Joined) {
+    joined.sync.close();
+    setOverlay(none);
+    const isHost = joined.room.users[0]?.id === session.user.id;
+    const result = await runResult(
+      isHost
+        ? client.rooms.remove(session, joined.room.id)
+        : client.rooms.leave(session, joined.room.id),
+    );
+    if (Result.isFailure(result)) setNotice(describe(result.failure));
+  }
+
+  return (
+    <div className="web-shell">
+      <header className="web-header">
+        <span className="web-brand">Multiplex</span>
+        <span className="web-muted">{catalog.server.name}</span>
+        <span className="web-spacer" />
+        <button
+          type="button"
+          className="mpx-button"
+          data-variant="secondary"
+          onClick={() => setOverlay({ kind: "Rooms" })}
+        >
+          Rooms
+        </button>
+        <button
+          type="button"
+          className="mpx-button"
+          data-variant="ghost"
+          onClick={() => setOverlay({ kind: "Settings" })}
+        >
+          {session.user.title}
+        </button>
+      </header>
+      {notice ? (
+        <p className="web-notice web-notice--page" role="alert">
+          {notice}{" "}
+          <button
+            type="button"
+            className="mpx-button"
+            data-variant="ghost"
+            onClick={() => setNotice(null)}
+          >
+            Dismiss
+          </button>
+        </p>
+      ) : null}
+      <Home
+        catalog={catalog}
+        onSelect={(item) => setOverlay({ kind: "Details", item })}
+        onPlay={play}
+        onWatchTogether={watchTogether}
+      />
+      <Sheet
+        open={overlay.kind === "Details"}
+        title={overlay.kind === "Details" ? overlay.item.title : ""}
+        placement="bottom"
+        onClose={() => setOverlay(none)}
+      >
+        {overlay.kind === "Details" ? (
+          <Details
+            client={client}
+            catalog={catalog}
+            item={overlay.item}
+            onSelect={(item) => setOverlay({ kind: "Details", item })}
+            onPlay={play}
+            onWatchTogether={watchTogether}
+          />
+        ) : null}
+      </Sheet>
+      <Sheet
+        open={overlay.kind === "Rooms"}
+        title="Watch Together rooms"
+        placement="side"
+        onClose={() => setOverlay(none)}
+      >
+        {overlay.kind === "Rooms" ? (
+          <Rooms client={client} session={session} onJoin={join} />
+        ) : null}
+      </Sheet>
+      <Sheet
+        open={overlay.kind === "Settings"}
+        title="Settings"
+        placement="side"
+        onClose={() => setOverlay(none)}
+      >
+        {overlay.kind === "Settings" ? <Settings ready={ready} onSignOut={signOut} /> : null}
+      </Sheet>
+      {overlay.kind === "Playing" ? (
+        <SoloPlayer
+          server={catalog.server}
+          planned={overlay.planned}
+          onClose={() => setOverlay(none)}
+        />
+      ) : null}
+      {overlay.kind === "Together" ? (
+        <TogetherSession
+          key={overlay.joined.room.id}
+          client={client}
+          server={catalog.server}
+          session={session}
+          room={overlay.joined.room}
+          sync={overlay.joined.sync}
+          item={overlay.joined.item}
+          probe={overlay.joined.probe}
+          onLeave={() => leave(overlay.joined)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function Connect(props: {
+  readonly error: string | null;
+  readonly onLive: () => void;
+  readonly onEmulator: (origin: string) => void;
+}) {
+  const [origin, setOrigin] = useState(defaultEmulator);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!URL.canParse(origin))
+      return setInvalid(`"${origin}" is not a URL. Use the form ${defaultEmulator}.`);
+    setInvalid(null);
+    props.onEmulator(origin);
+  }
+  return (
+    <main className="web-center">
+      <section className="web-card">
+        <p className="web-overline">Multiplex</p>
+        <h1 className="web-title">Watch together, straight from Plex.</h1>
+        <p className="web-muted">
+          This browser talks to plex.tv, your media server and Watch Together directly. No Multiplex
+          account or backend is involved.
+        </p>
+        {props.error ? (
+          <p className="web-notice" role="alert">
+            {props.error}
+          </p>
+        ) : null}
+        <button type="button" className="mpx-button" data-variant="primary" onClick={props.onLive}>
+          Sign in with Plex
+        </button>
+      </section>
+      <form className="web-card" onSubmit={submit}>
+        <p className="web-overline">Developer</p>
+        <h2 className="web-subtitle">Connect to Local Emulator</h2>
+        <p className="web-muted">
+          Run <code>bun run emulate</code>, then connect. Same code paths, synthetic data.
+        </p>
+        <label className="web-field">
+          <span>Emulator origin</span>
+          <input
+            className="mpx-input"
+            value={origin}
+            onChange={(e) => setOrigin(e.target.value)}
+            inputMode="url"
+          />
+        </label>
+        {invalid ? (
+          <p className="web-notice" role="alert">
+            {invalid}
+          </p>
+        ) : null}
+        <button type="submit" className="mpx-button" data-variant="secondary">
+          Connect to Local Emulator
+        </button>
+      </form>
+    </main>
+  );
+}
+
+function Rooms(props: {
+  readonly client: WebClient;
+  readonly session: Session;
+  readonly onJoin: (id: string) => void;
+}) {
+  const { client, session } = props;
+  const [rooms, setRooms] = useState<readonly RoomData[] | string | null>(null);
+  const [id, setId] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    runResult(client.rooms.list(session)).then((result) => {
+      if (!cancelled)
+        setRooms(Result.isSuccess(result) ? result.success : describe(result.failure));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, session]);
+  return (
+    <>
+      <form
+        className="web-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (id.trim()) props.onJoin(id.trim());
+        }}
+      >
+        <input
+          className="mpx-input"
+          value={id}
+          onChange={(e) => setId(e.target.value)}
+          placeholder="Room ID"
+          aria-label="Room ID"
+        />
+        <button type="submit" className="mpx-button" data-variant="primary" disabled={!id.trim()}>
+          Join
+        </button>
+      </form>
+      {typeof rooms === "string" ? (
+        <p className="web-notice" role="alert">
+          {rooms}
+        </p>
+      ) : rooms === null ? (
+        <p className="web-muted">Loading rooms…</p>
+      ) : rooms.length === 0 ? (
+        <p className="web-muted">
+          No rooms you are invited to. Start one from any movie or episode.
+        </p>
+      ) : (
+        <ul className="web-list">
+          {rooms.map((room) => (
+            <li key={room.id} className="web-row">
+              <span>
+                <strong>{room.title}</strong>
+                <span className="web-muted"> · {room.users.length} invited</span>
+              </span>
+              <button
+                type="button"
+                className="mpx-button"
+                data-variant="secondary"
+                onClick={() => props.onJoin(room.id)}
+              >
+                Join
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+type Theme = "system" | "light" | "dark";
+
+function Settings(props: { readonly ready: Ready; readonly onSignOut: () => void }) {
+  const { session, catalog, client } = props.ready;
+  const [theme, setTheme] = useState<Theme>(() => {
+    const current = document.documentElement.dataset.mpxTheme;
+    return current === "light" || current === "dark" ? current : "system";
+  });
+  function choose(next: Theme) {
+    setTheme(next);
+    if (next === "system") delete document.documentElement.dataset.mpxTheme;
+    else document.documentElement.dataset.mpxTheme = next;
+  }
+  return (
+    <>
+      <dl className="web-facts">
+        <dt>Account</dt>
+        <dd>{session.user.title}</dd>
+        <dt>Server</dt>
+        <dd>
+          {catalog.server.name} (
+          {catalog.server.local ? "local" : catalog.server.relay ? "relay" : "remote"})
+        </dd>
+        <dt>Machine ID</dt>
+        <dd>
+          <code>{catalog.server.machineIdentifier}</code> · verified
+        </dd>
+        <dt>Mode</dt>
+        <dd>
+          {client.ctx.endpoints.kind === "Live"
+            ? "Live Plex"
+            : `Local emulator (${client.ctx.endpoints.origin})`}
+        </dd>
+      </dl>
+      <fieldset className="web-field">
+        <legend>Appearance</legend>
+        <div className="web-row">
+          {(["system", "light", "dark"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              className="mpx-button"
+              data-variant={theme === option ? "primary" : "secondary"}
+              aria-pressed={theme === option}
+              onClick={() => choose(option)}
+            >
+              {option[0]?.toUpperCase()}
+              {option.slice(1)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <button
+        type="button"
+        className="mpx-button"
+        data-variant="secondary"
+        onClick={props.onSignOut}
+      >
+        Sign out
+      </button>
+    </>
+  );
+}

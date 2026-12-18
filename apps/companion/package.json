@@ -1,0 +1,17 @@
+{
+  "name": "@multiplex/companion",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@multiplex/capability": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@multiplex/emulate": "workspace:*"
+  }
+}

@@ -1,5 +1,6 @@
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "../../tokens/generated/mpx_tokens.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -612,21 +613,83 @@ static void run_social_vectors(JsonCursor root) {
 }
 
 static void run_drawlist_and_layout_tests(void) {
+  /* Verify compiled DTCG Marquee tokens are wired directly into palette & tiers */
+  MpxMarqueePalette pal = mpx_marquee_palette();
+  EXPECT(pal.bg_canvas == MPX_COLOR_CANVAS_RGBA8, "canvas token match");
+  EXPECT(pal.surface_card == MPX_COLOR_SURFACE2_RGBA8, "surface2 token match");
+  EXPECT(pal.surface_elevated == MPX_COLOR_SURFACE3_RGBA8,
+         "surface3 token match");
+  EXPECT(pal.text_primary == MPX_COLOR_TEXT_PRIMARY_RGBA8,
+         "text_primary token match");
+  EXPECT(pal.text_muted == MPX_COLOR_TEXT_SECONDARY_RGBA8,
+         "text_secondary token match");
+  EXPECT(pal.accent_focus == MPX_FOCUS_OUTLINE_RGBA8, "focus accent match");
+
+  MpxLayoutMetrics t2 = mpx_layout_for_tier(MPX_TIER_2);
+  EXPECT(t2.viewport.w == (int16_t)mpx_tier2_caps.logical.w &&
+             t2.viewport.h == (int16_t)mpx_tier2_caps.logical.h,
+         "Tier 2 viewport from mpx_tokens.h");
+  EXPECT(t2.safe_rect.x == (int16_t)mpx_tier2_caps.safe.x &&
+             t2.safe_rect.y == (int16_t)mpx_tier2_caps.safe.y &&
+             t2.safe_rect.w == (int16_t)mpx_tier2_caps.safe.w &&
+             t2.safe_rect.h == (int16_t)mpx_tier2_caps.safe.h,
+         "Tier 2 5%% title-safe rect from mpx_tokens.h");
+  EXPECT(t2.poster_w == (int16_t)mpx_tier2_caps.poster_w &&
+             t2.poster_h == (int16_t)mpx_tier2_caps.poster_h &&
+             t2.poster_gap == (int16_t)mpx_tier2_caps.poster_gap,
+         "Tier 2 poster dims from mpx_tokens.h");
+  EXPECT(t2.min_stroke_px == mpx_tier2_caps.min_stroke_px,
+         "Tier 2 min stroke from mpx_tokens.h");
+
+  MpxLayoutMetrics t3 = mpx_layout_for_tier(MPX_TIER_3);
+  EXPECT(t3.viewport.w == (int16_t)mpx_tier3_caps.logical.w &&
+             t3.viewport.h == (int16_t)mpx_tier3_caps.logical.h,
+         "Tier 3 viewport from mpx_tokens.h");
+  EXPECT(t3.safe_rect.x == (int16_t)mpx_tier3_caps.safe.x &&
+             t3.safe_rect.y == (int16_t)mpx_tier3_caps.safe.y &&
+             t3.safe_rect.w == (int16_t)mpx_tier3_caps.safe.w &&
+             t3.safe_rect.h == (int16_t)mpx_tier3_caps.safe.h,
+         "Tier 3 5%% title-safe rect from mpx_tokens.h");
+  EXPECT(t3.poster_w == (int16_t)mpx_tier3_caps.poster_w &&
+             t3.poster_h == (int16_t)mpx_tier3_caps.poster_h &&
+             t3.poster_gap == (int16_t)mpx_tier3_caps.poster_gap,
+         "Tier 3 poster dims from mpx_tokens.h");
+
   MpxLayoutMetrics t4 = mpx_layout_for_tier(MPX_TIER_4);
-  EXPECT(t4.viewport.w == 640 && t4.viewport.h == 480, "Tier 4 viewport");
-  EXPECT(t4.safe_rect.x == 24 && t4.safe_rect.y == 18 &&
-             t4.safe_rect.w == 592 && t4.safe_rect.h == 444,
+  EXPECT(t4.viewport.w == (int16_t)mpx_tier4_caps.logical.w &&
+             t4.viewport.h == (int16_t)mpx_tier4_caps.logical.h,
+         "Tier 4 viewport from mpx_tokens.h");
+  EXPECT(t4.safe_rect.x == (int16_t)mpx_tier4_caps.safe.x &&
+             t4.safe_rect.y == (int16_t)mpx_tier4_caps.safe.y &&
+             t4.safe_rect.w == (int16_t)mpx_tier4_caps.safe.w &&
+             t4.safe_rect.h == (int16_t)mpx_tier4_caps.safe.h,
          "Tier 4 7.5%% title-safe rect 592x444");
-  EXPECT(t4.poster_w == 112 && t4.poster_h == 168, "Tier 4 poster 112x168");
-  EXPECT(t4.posters_visible_tenths == 45u, "Tier 4 4.5 posters per shelf");
-  EXPECT(t4.min_stroke_px >= 2u, "Tier 4 min stroke >= 2px");
+  EXPECT(t4.poster_w == (int16_t)mpx_tier4_caps.poster_w &&
+             t4.poster_h == (int16_t)mpx_tier4_caps.poster_h &&
+             t4.poster_gap == (int16_t)mpx_tier4_caps.poster_gap,
+         "Tier 4 poster dims from mpx_tokens.h");
+  EXPECT(t4.posters_visible_tenths ==
+             (uint8_t)(mpx_tier4_caps.posters_per_shelf_x2 * 5u),
+         "Tier 4 4.5 posters per shelf");
+  EXPECT(t4.min_stroke_px == mpx_tier4_caps.min_stroke_px &&
+             t4.min_stroke_px >= 2u,
+         "Tier 4 min stroke >= 2px");
   EXPECT(t4.even_scanlines, "Tier 4 even scanlines enabled");
 
-  /* Fixed-point easing monotonicity */
+  /* 256-entry DTCG mpx_ease_sample LUT and Q16.16 wrapper monotonicity */
+  EXPECT(mpx_ease_sample(0u) == 0u, "lut ease(0) == 0");
+  EXPECT(mpx_ease_sample(MPX_EASE_ONE) == MPX_EASE_ONE,
+         "lut ease(65535) == 65535");
   EXPECT(mpx_ease_out_cubic_q16(0) == 0, "ease(0) == 0");
   EXPECT(mpx_ease_out_cubic_q16(MPX_Q16_ONE) == MPX_Q16_ONE, "ease(1) == 1");
   mpx_q16_t prev = 0;
+  uint16_t prev_lut = 0u;
   for (int32_t step = 0; step <= 16; ++step) {
+    uint16_t t16 = (uint16_t)(((uint32_t)step * (uint32_t)MPX_EASE_ONE) / 16u);
+    uint16_t cur_lut = mpx_ease_sample(t16);
+    EXPECT(cur_lut >= prev_lut, "mpx_ease_sample monotonic");
+    prev_lut = cur_lut;
+
     mpx_q16_t cur = mpx_ease_out_cubic_q16((step * MPX_Q16_ONE) / 16);
     EXPECT(cur >= prev, "ease monotonic");
     prev = cur;
@@ -687,8 +750,8 @@ static void run_drawlist_and_layout_tests(void) {
 
       /* Deliberately request a 1px stroke & overscanned rect; engine MUST clamp/promote */
       MpxRect overscan = {0, 0, 700, 500};
-      EXPECT(mpx_draw_fill_rect(&list, overscan, 0x0B0D12FFu, 0xE5A00DFFu, 1u,
-                                25u) == MPX_OK,
+      EXPECT(mpx_draw_fill_rect(&list, overscan, MPX_COLOR_CANVAS_RGBA8,
+                                MPX_FOCUS_OUTLINE_RGBA8, 1u, 25u) == MPX_OK,
              "overscan clamped draw");
 
       EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
@@ -701,13 +764,17 @@ static void run_drawlist_and_layout_tests(void) {
           if (c->type == (uint8_t)MPX_DRAW_CLIP_POP) {
             continue;
           }
-          EXPECT(c->rect.x >= 24 && c->rect.y >= 18 &&
-                     (c->rect.x + c->rect.w) <= (24 + 592) &&
-                     (c->rect.y + c->rect.h) <= (18 + 444),
+          EXPECT(c->rect.x >= (int16_t)MPX_TIER4_SAFE_X &&
+                     c->rect.y >= (int16_t)MPX_TIER4_SAFE_Y &&
+                     (c->rect.x + c->rect.w) <=
+                         (int16_t)(MPX_TIER4_SAFE_X + MPX_TIER4_SAFE_W) &&
+                     (c->rect.y + c->rect.h) <=
+                         (int16_t)(MPX_TIER4_SAFE_Y + MPX_TIER4_SAFE_H),
                  "Tier 4 cmd %zu out of 592x444 safe rect: (%d,%d,%d,%d)", ci,
                  c->rect.x, c->rect.y, c->rect.w, c->rect.h);
           if (c->stroke_px > 0u) {
-            EXPECT(c->stroke_px >= 2u, "Tier 4 cmd %zu stroke < 2px", ci);
+            EXPECT(c->stroke_px >= MPX_TIER4_MIN_STROKE_PX,
+                   "Tier 4 cmd %zu stroke < 2px", ci);
           }
           EXPECT((c->rect.y & 1) == 0 && (c->rect.h & 1) == 0,
                  "Tier 4 cmd %zu not on even scanline", ci);

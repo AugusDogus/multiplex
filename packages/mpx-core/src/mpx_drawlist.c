@@ -1,29 +1,32 @@
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "../../tokens/generated/mpx_tokens.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
 /* ============================================================================
- * Marquee Semantic Token Palette (Compiled Reference Tokens)
+ * Marquee Semantic Token Palette (Compiled DTCG Tokens via mpx_tokens.h)
  * ============================================================================ */
 
 MpxMarqueePalette mpx_marquee_palette(void) {
   MpxMarqueePalette p;
-  p.bg_canvas = 0x0B0D12FFu;
-  p.surface_card = 0x161B26FFu;
-  p.surface_elevated = 0x202736FFu;
-  p.scrim_overlay = 0x07090EDDu;
-  p.text_primary = 0xF5F7FAFFu;
-  p.text_muted = 0xA8B3C7FFu;
-  p.accent_focus = 0xE5A00DFFu;
-  p.accent_movie = 0xE5A00DFFu;
-  p.accent_tv = 0x38BDF8FFu;
-  p.accent_live_tv = 0xEF4444FFu;
-  p.accent_music = 0xA855F7FFu;
-  p.accent_photo = 0x22C55EFFu;
-  p.border_subtle = 0x334155FFu;
+  uint32_t scrim_alpha = (uint32_t)((MPX_HERO_SCRIM_OPACITY_Q16 * 255u) >> 16);
+  p.bg_canvas = MPX_COLOR_CANVAS_RGBA8;
+  p.surface_card = MPX_COLOR_SURFACE2_RGBA8;
+  p.surface_elevated = MPX_COLOR_SURFACE3_RGBA8;
+  p.scrim_overlay =
+      (MPX_COLOR_CANVAS_RGBA8 & UINT32_C(0xFFFFFF00)) | (scrim_alpha & 0xFFu);
+  p.text_primary = MPX_COLOR_TEXT_PRIMARY_RGBA8;
+  p.text_muted = MPX_COLOR_TEXT_SECONDARY_RGBA8;
+  p.accent_focus = MPX_FOCUS_OUTLINE_RGBA8;
+  p.accent_movie = MPX_COLOR_ACCENT_RGBA8;
+  p.accent_tv = MPX_COLOR_HOST_RGBA8;
+  p.accent_live_tv = MPX_COLOR_LIVE_RGBA8;
+  p.accent_music = MPX_COLOR_SYNC_ACTIVE_RGBA8;
+  p.accent_photo = MPX_COLOR_WARNING_RGBA8;
+  p.border_subtle = MPX_COLOR_SURFACE4_RGBA8;
   return p;
 }
 
@@ -63,7 +66,7 @@ const char *mpx_media_kind_label(MpxMediaKind kind) {
 }
 
 /* ============================================================================
- * Fixed-Point Q16.16 Easing & Interpolation
+ * Fixed-Point Q16.16 Easing & Interpolation (256-entry DTCG mpx_ease_sample)
  * ============================================================================ */
 
 mpx_q16_t mpx_ease_out_cubic_q16(mpx_q16_t t_q16) {
@@ -73,10 +76,11 @@ mpx_q16_t mpx_ease_out_cubic_q16(mpx_q16_t t_q16) {
   if (t_q16 >= MPX_Q16_ONE) {
     return MPX_Q16_ONE;
   }
-  int64_t inv = (int64_t)(MPX_Q16_ONE - t_q16);
-  int64_t inv2 = (inv * inv) >> 16;
-  int64_t inv3 = (inv2 * inv) >> 16;
-  return (mpx_q16_t)(MPX_Q16_ONE - inv3);
+  uint16_t t16 =
+      (uint16_t)(((uint32_t)t_q16 * (uint32_t)MPX_EASE_ONE) / (uint32_t)MPX_Q16_ONE);
+  uint16_t eased = mpx_ease_sample(t16);
+  return (mpx_q16_t)(((uint32_t)eased * (uint32_t)MPX_Q16_ONE + 32767u) /
+                     (uint32_t)MPX_EASE_ONE);
 }
 
 int32_t mpx_lerp_i32_q16(int32_t a, int32_t b, mpx_q16_t t_q16) {
@@ -89,61 +93,62 @@ int32_t mpx_lerp_i32_q16(int32_t a, int32_t b, mpx_q16_t t_q16) {
  * Marquee Tier 2 / Tier 3 / Tier 4 Safe-Area Layout Calculator
  * ============================================================================ */
 
+static MpxRect mpx_rect_from_token(mpx_rect r) {
+  MpxRect out;
+  out.x = (int16_t)r.x;
+  out.y = (int16_t)r.y;
+  out.w = (int16_t)r.w;
+  out.h = (int16_t)r.h;
+  return out;
+}
+
 MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
   MpxLayoutMetrics m;
   memset(&m, 0, sizeof(m));
   m.tier = tier;
 
+  const mpx_tier_caps *caps = &mpx_tier2_caps;
+  uint8_t title_px = (uint8_t)MPX_TIER2_FONT_PX_TITLE;
+  uint8_t body_px = (uint8_t)MPX_TIER2_FONT_PX_BODY;
+  bool even_scanlines = false;
+
   switch (tier) {
   case MPX_TIER_4:
-    /* SD 480i/480p (GameCube, Wii, PS2, Original Xbox)
-     * 7.5% title-safe margin: 640x480 -> 592x444 at (24, 18).
-     * 4.5 posters per shelf: 4*(112+22) + 56 = 592px exact! */
-    m.viewport = (MpxRect){0, 0, 640, 480};
-    m.safe_rect = (MpxRect){24, 18, 592, 444};
-    m.poster_w = 112;
-    m.poster_h = 168;
-    m.poster_gap = 22;
-    m.posters_visible_tenths = 45;
-    m.min_stroke_px = 2;
-    m.radius_px = 6;
-    m.font_title_px = 20;
-    m.font_body_px = 14;
-    m.even_scanlines = true;
+    /* SD 480i/480p (GameCube, Wii, PS2, Original Xbox) - 7.5% title-safe */
+    caps = &mpx_tier4_caps;
+    title_px = (uint8_t)MPX_TIER4_FONT_PX_TITLE;
+    body_px = (uint8_t)MPX_TIER4_FONT_PX_BODY;
+    even_scanlines = true;
     break;
 
   case MPX_TIER_3:
     /* 720p HD (PS3, Xbox 360, Switch handheld) - 5% title-safe */
-    m.viewport = (MpxRect){0, 0, 1280, 720};
-    m.safe_rect = (MpxRect){32, 18, 1216, 684};
-    m.poster_w = 176;
-    m.poster_h = 264;
-    m.poster_gap = 24;
-    m.posters_visible_tenths = 60;
-    m.min_stroke_px = 2;
-    m.radius_px = 8;
-    m.font_title_px = 26;
-    m.font_body_px = 16;
-    m.even_scanlines = false;
+    caps = &mpx_tier3_caps;
+    title_px = (uint8_t)MPX_TIER3_FONT_PX_TITLE;
+    body_px = (uint8_t)MPX_TIER3_FONT_PX_BODY;
     break;
 
   case MPX_TIER_2:
   case MPX_TIER_1:
   default:
-    /* 1080p/4K60 logical canvas (PS4, PS5, Xbox One/X, Desktop) - 3.5% safe */
-    m.viewport = (MpxRect){0, 0, 1920, 1080};
-    m.safe_rect = (MpxRect){34, 20, 1852, 1040};
-    m.poster_w = 236;
-    m.poster_h = 354;
-    m.poster_gap = 28;
-    m.posters_visible_tenths = 70;
-    m.min_stroke_px = 2;
-    m.radius_px = 10;
-    m.font_title_px = 34;
-    m.font_body_px = 20;
-    m.even_scanlines = false;
+    /* 1080p/4K60 logical canvas (PS4, PS5, Xbox One/X, Desktop) - 5% safe */
+    caps = &mpx_tier2_caps;
+    title_px = (uint8_t)MPX_TIER2_FONT_PX_TITLE;
+    body_px = (uint8_t)MPX_TIER2_FONT_PX_BODY;
     break;
   }
+
+  m.viewport = mpx_rect_from_token(caps->logical);
+  m.safe_rect = mpx_rect_from_token(caps->safe);
+  m.poster_w = (int16_t)caps->poster_w;
+  m.poster_h = (int16_t)caps->poster_h;
+  m.poster_gap = (int16_t)caps->poster_gap;
+  m.posters_visible_tenths = (uint8_t)(caps->posters_per_shelf_x2 * 5u);
+  m.min_stroke_px = caps->min_stroke_px;
+  m.radius_px = (uint8_t)MPX_TILE_RADIUS_PX;
+  m.font_title_px = title_px;
+  m.font_body_px = body_px;
+  m.even_scanlines = even_scanlines;
 
   return m;
 }
@@ -470,7 +475,7 @@ MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
   MpxMarqueePalette p = mpx_marquee_palette();
   MpxColor accent = mpx_media_kind_accent(tile->media_kind);
   MpxColor border = tile->focused ? p.accent_focus : p.border_subtle;
-  uint8_t stroke = tile->focused ? (uint8_t)(list->layout.min_stroke_px + 2u)
+  uint8_t stroke = tile->focused ? (uint8_t)MPX_FOCUS_OUTLINE_WIDTH_PX
                                  : list->layout.min_stroke_px;
 
   MpxStatus st = mpx_draw_round_rect(list, bounds, p.surface_card, border,
@@ -482,7 +487,8 @@ MpxStatus mpx_ui_emit_tile(MpxDrawList *list, MpxRect bounds,
   int16_t art_h = (int16_t)((bounds.h * 3) / 4);
   MpxRect art_rect = {(int16_t)(bounds.x + 2), (int16_t)(bounds.y + 2),
                       (int16_t)(bounds.w - 4), (int16_t)(art_h - 4)};
-  st = mpx_draw_texture_quad(list, art_rect, tile->texture_id, 0xFFFFFFFFu,
+  st = mpx_draw_texture_quad(list, art_rect, tile->texture_id,
+                             MPX_COLOR_TEXT_PRIMARY_RGBA8,
                              (uint8_t)(layer + 1u));
   if (st != MPX_OK) {
     return st;
@@ -601,7 +607,7 @@ MpxStatus mpx_ui_emit_hero(MpxDrawList *list, const MpxHeroSpec *hero,
 
   MpxStatus st =
       mpx_draw_texture_quad(list, hero_rect, hero->backdrop_texture_id,
-                            0xFFFFFFFFu, layer);
+                            MPX_COLOR_TEXT_PRIMARY_RGBA8, layer);
   if (st != MPX_OK) {
     return st;
   }
@@ -671,7 +677,7 @@ MpxStatus mpx_ui_emit_sheet(MpxDrawList *list, const MpxSheetSpec *sheet,
   MpxStatus st = mpx_draw_round_rect(
       list, panel, p.surface_elevated,
       mpx_media_kind_accent(sheet->media_kind), list->layout.min_stroke_px,
-      list->layout.radius_px, 8u, layer);
+      (uint16_t)MPX_SHEET_RADIUS_PX, 8u, layer);
   if (st != MPX_OK) {
     return st;
   }
@@ -769,7 +775,8 @@ MpxStatus mpx_ui_emit_transport(MpxDrawList *list,
 
   /* Scrubber track + progress fill (stroke >= 2px) */
   MpxRect track = {(int16_t)(hud.x + 12), (int16_t)(hud.y + 44),
-                   (int16_t)(hud.w - 24), 10};
+                   (int16_t)(hud.w - 24),
+                   (int16_t)(MPX_TRANSPORT_SCRUBBER_HEIGHT_PX + 6u)};
   st = mpx_draw_fill_rect(list, track, p.surface_card, p.border_subtle,
                           list->layout.min_stroke_px, (uint8_t)(layer + 2u));
   if (st != MPX_OK) {

@@ -2,7 +2,7 @@
 resolver = "3"
 # Rust core crates live in crates/. Rune desktop lives in apps/desktop when added.
 # Web, CLI, emulator, and companion live under Bun workspaces; Apple/Android/consoles live under apps/.
-members = ["crates/*"]
+members = ["crates/*", "apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"

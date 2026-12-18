@@ -1,0 +1,173 @@
+import { expect, test } from "bun:test";
+import { Effect, Result } from "effect";
+import { ClientIdentity, Endpoints } from "./config";
+import { PlaybackUnsupported } from "./errors";
+import { candidates, type Resource, type VerifiedServer } from "./discovery";
+import type { MediaItem } from "./library";
+import { type MediaEnvironment, planPlayback } from "./playback";
+
+const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("planner-test") };
+const server: VerifiedServer = {
+  name: "Home",
+  machineIdentifier: "abc",
+  uri: "https://10-0-0-2.abc.plex.direct:32400",
+  accessToken: "server-token",
+  local: true,
+  relay: false,
+};
+const viewport = { width: 1920, height: 1080 };
+
+function env(
+  supported: boolean,
+  overrides: Partial<MediaEnvironment> = {},
+): MediaEnvironment & {
+  readonly asked: MediaDecodingConfiguration[];
+} {
+  const asked: MediaDecodingConfiguration[] = [];
+  return {
+    asked,
+    decodingInfo: (config) => {
+      asked.push(config);
+      return Promise.resolve({ supported, smooth: supported });
+    },
+    canPlayNativeHls: false,
+    mseSupported: true,
+    ...overrides,
+  };
+}
+
+const movie: MediaItem = {
+  ratingKey: "9",
+  key: "/library/metadata/9",
+  type: "movie",
+  title: "Film",
+  duration: 6_000_000,
+  Media: [
+    {
+      container: "mp4",
+      videoCodec: "h264",
+      audioCodec: "aac",
+      width: 1920,
+      height: 1080,
+      bitrate: 6000,
+      Part: [{ key: "/library/parts/9/file.mp4", container: "mp4" }],
+    },
+  ],
+};
+
+const plan = (item: MediaItem, e: MediaEnvironment, offsetSeconds = 0) =>
+  Effect.runPromise(Effect.result(planPlayback(ctx, server, item, e, { offsetSeconds, viewport })));
+
+test("direct play when MediaCapabilities says the file decodes smoothly", async () => {
+  const e = env(true);
+  const result = await plan(movie, e);
+  expect(Result.getOrThrow(result)).toMatchObject({
+    kind: "Direct",
+    media: "video",
+    mimeType: "video/mp4",
+  });
+  expect(e.asked).toEqual([
+    {
+      type: "file",
+      video: {
+        contentType: 'video/mp4; codecs="avc1.640028, mp4a.40.2"',
+        width: 1920,
+        height: 1080,
+        bitrate: 6_000_000,
+        framerate: 24,
+      },
+    },
+  ]);
+});
+
+test("falls back to universal HLS with waitForSegments=1 and the resume offset", async () => {
+  const intent = Result.getOrThrow(await plan(movie, env(false), 42));
+  expect(intent).toMatchObject({ kind: "Hls", engine: "hls.js", live: false, startSeconds: 42 });
+  if (intent.kind !== "Hls") return;
+  const url = new URL(intent.url);
+  expect(url.pathname).toBe("/video/:/transcode/universal/start.m3u8");
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({
+    path: "/library/metadata/9",
+    offset: "42",
+    waitForSegments: "1",
+    "X-Plex-Token": "server-token",
+    "X-Plex-Client-Identifier": "planner-test",
+  });
+});
+
+test("Safari-style native HLS is used only without MSE", async () => {
+  const intent = Result.getOrThrow(
+    await plan(movie, env(false, { mseSupported: false, canPlayNativeHls: true })),
+  );
+  expect(intent).toMatchObject({ kind: "Hls", engine: "native" });
+});
+
+test("no HLS engine and no direct path is a typed failure", async () => {
+  const result = await plan(movie, env(false, { mseSupported: false }));
+  expect(Result.isFailure(result) && result.failure).toBeInstanceOf(PlaybackUnsupported);
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ ratingKey: "9" });
+});
+
+test("photos become sized image transcodes", async () => {
+  const photo: MediaItem = {
+    ratingKey: "5",
+    key: "/library/metadata/5",
+    type: "photo",
+    title: "Pic",
+    Media: [{ Part: [{ key: "/library/parts/5/pic.jpg" }] }],
+  };
+  const intent = Result.getOrThrow(await plan(photo, env(true)));
+  expect(intent.kind).toBe("Image");
+  if (intent.kind !== "Image") return;
+  expect(new URL(intent.url).searchParams.get("width")).toBe("1920");
+});
+
+test("discovery tries https first and never falls back to plain HTTP against live Plex", () => {
+  const plain = {
+    protocol: "http",
+    address: "10.0.0.2",
+    port: 32400,
+    uri: "http://10.0.0.2:32400",
+    local: true,
+    relay: false,
+  };
+  const relay = {
+    protocol: "https",
+    address: "relay",
+    port: 443,
+    uri: "https://relay.plex.direct",
+    local: false,
+    relay: true,
+  };
+  const direct = {
+    protocol: "https",
+    address: "10.0.0.2",
+    port: 32400,
+    uri: "https://10-0-0-2.abc.plex.direct:32400",
+    local: true,
+    relay: false,
+  };
+  const resource: Resource = {
+    name: "Home",
+    product: "Plex Media Server",
+    provides: "server",
+    clientIdentifier: "abc",
+    connections: [plain, relay, direct],
+  };
+  expect(candidates(resource, Endpoints.live())).toEqual([
+    { kind: "Try", connection: direct },
+    { kind: "Try", connection: relay },
+    {
+      kind: "Refused",
+      uri: "http://10.0.0.2:32400",
+      outcome: "refused: plain HTTP is only allowed against the local emulator",
+    },
+  ]);
+  const local = Endpoints.emulator("http://127.0.0.1:32401");
+  expect(candidates(resource, local).map((c) => c.kind)).toEqual(["Try", "Try", "Try"]);
+  expect(candidates({ ...resource, httpsRequired: true }, local).map((c) => c.kind)).toEqual([
+    "Try",
+    "Try",
+    "Refused",
+  ]);
+});

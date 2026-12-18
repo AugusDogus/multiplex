@@ -1,0 +1,63 @@
+import { Schema as S } from "effect";
+
+/** fetch() rejected before any HTTP status arrived (DNS, TLS, CORS, refused, aborted). */
+export class NetworkError extends S.TaggedError<NetworkError>()("NetworkError", {
+  operation: S.String,
+  url: S.String,
+  message: S.String,
+}) {}
+
+/** The server answered, but not with a 2xx status. */
+export class HttpStatusError extends S.TaggedError<HttpStatusError>()("HttpStatusError", {
+  operation: S.String,
+  url: S.String,
+  status: S.Int,
+  message: S.String,
+}) {}
+
+/** The server answered 2xx, but the body did not match the expected Plex shape. */
+export class DecodeError extends S.TaggedError<DecodeError>()("DecodeError", {
+  operation: S.String,
+  url: S.String,
+  message: S.String,
+}) {}
+
+export class PinExpired extends S.TaggedError<PinExpired>()("PinExpired", {
+  pinId: S.Int,
+  message: S.String,
+}) {}
+
+export class NoServerFound extends S.TaggedError<NoServerFound>()("NoServerFound", {
+  message: S.String,
+}) {}
+
+export const ConnectionAttempt = S.Struct({ uri: S.String, outcome: S.String });
+export type ConnectionAttempt = typeof ConnectionAttempt.Type;
+
+/** Every advertised connection for a server failed, was refused, or answered with another machine ID. */
+export class ServerUnreachable extends S.TaggedError<ServerUnreachable>()("ServerUnreachable", {
+  name: S.String,
+  machineIdentifier: S.String,
+  attempts: S.Array(ConnectionAttempt),
+  message: S.String,
+}) {}
+
+export class ItemNotFound extends S.TaggedError<ItemNotFound>()("ItemNotFound", {
+  key: S.String,
+  message: S.String,
+}) {}
+
+export class SyncPlayError extends S.TaggedError<SyncPlayError>()("SyncPlayError", {
+  reason: S.Literals(["ConnectFailed", "Closed", "Timeout", "NotConnected"]),
+  message: S.String,
+}) {}
+
+export class PlaybackUnsupported extends S.TaggedError<PlaybackUnsupported>()(
+  "PlaybackUnsupported",
+  {
+    ratingKey: S.String,
+    message: S.String,
+  },
+) {}
+
+export type RequestError = NetworkError | HttpStatusError | DecodeError;

@@ -1,0 +1,76 @@
+import type { ReactNode, Ref } from "react";
+
+/** Each shape maps to one Marquee aspect token; only channels carry a badge. */
+export type TileShape =
+  | { readonly kind: "poster" }
+  | { readonly kind: "still" }
+  | { readonly kind: "square" }
+  | { readonly kind: "photo" }
+  | { readonly kind: "channel"; readonly badge: string; readonly live: boolean };
+
+export type TileProps = {
+  readonly shape: TileShape;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly imageUrl?: string;
+  /** Watched fraction, 0..1. Hidden when absent or zero. */
+  readonly progress?: number;
+  /** Seat dots for Watch Together rooms playing this item. */
+  readonly seats?: ReactNode;
+  readonly onSelect: () => void;
+  readonly onFocus?: () => void;
+  readonly tabIndex?: number;
+  readonly index?: number;
+  readonly ref?: Ref<HTMLButtonElement>;
+};
+
+export function Tile(props: TileProps) {
+  const { shape, progress } = props;
+  const shown = progress !== undefined && progress > 0 ? Math.min(1, progress) : undefined;
+  return (
+    <button
+      type="button"
+      className="mpx-tile"
+      data-shape={shape.kind}
+      data-index={props.index}
+      tabIndex={props.tabIndex}
+      ref={props.ref}
+      onClick={props.onSelect}
+      onFocus={props.onFocus}
+      aria-label={props.subtitle ? `${props.title}, ${props.subtitle}` : props.title}
+    >
+      <span className="mpx-tile__art">
+        {props.imageUrl ? (
+          <img src={props.imageUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+        ) : (
+          <span className="mpx-tile__placeholder" aria-hidden="true">
+            {props.title.slice(0, 1)}
+          </span>
+        )}
+        {shape.kind === "channel" ? (
+          <span className="mpx-tile__badge" data-live={shape.live}>
+            {shape.live ? <span className="mpx-live-dot" aria-hidden="true" /> : null}
+            {shape.badge}
+          </span>
+        ) : null}
+        {props.seats ? <span className="mpx-tile__seats">{props.seats}</span> : null}
+        {shown !== undefined ? (
+          <span
+            className="mpx-tile__progress"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(shown * 100)}
+            aria-label="Watched"
+          >
+            <span style={{ inlineSize: `${shown * 100}%` }} />
+          </span>
+        ) : null}
+      </span>
+      <span className="mpx-tile__caption" aria-hidden="true">
+        <span className="mpx-tile__title">{props.title}</span>
+        {props.subtitle ? <span className="mpx-tile__subtitle">{props.subtitle}</span> : null}
+      </span>
+    </button>
+  );
+}

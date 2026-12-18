@@ -1,0 +1,23 @@
+[package]
+name = "mpx-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Multiplex v2 Rune desktop client spike with headless verification and zero-copy libmpv surface architecture."
+
+[features]
+default = []
+# Opt-in native libmpv FFI render-context backend (builds cleanly without libmpv-dev when disabled).
+mpv = []
+
+[lints]
+workspace = true
+
+[dependencies]
+mpx-core-rs = { path = "../../crates/mpx-core-rs" }
+mpx-protocol = { path = "../../crates/mpx-protocol" }
+mpx-tokens = { path = "../../crates/mpx-tokens" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4d2daae0d6980bb6e8554fdf6c902ae875ad85f6" }
+thiserror = "2"

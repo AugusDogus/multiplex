@@ -1,0 +1,777 @@
+//! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
+
+use mpx_core_rs::{LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
+use mpx_protocol::{
+    ArtworkRef, AudioCodec, ChatMessage, ClientCapabilities, DriftConfig, LibraryShelf,
+    LiveTvChannel, LobbyStartPolicy, MediaItem, MediaKind, MovieItem, MusicTrack, Participant,
+    PhotoItem, ReactionEvent, TierProfile, TvEpisode,
+};
+use mpx_tokens::primitive;
+use rune::Key;
+
+use crate::playback::{MockVideoSurface, PlaybackBackend, PlaybackError, TransportState};
+
+/// Focusable controls in the bottom Transport overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportControl {
+    PlayPause,
+    SeekBack,
+    SeekForward,
+    ToggleRoom,
+}
+
+impl TransportControl {
+    pub const ALL: [Self; 4] = [
+        Self::PlayPause,
+        Self::SeekBack,
+        Self::SeekForward,
+        Self::ToggleRoom,
+    ];
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::PlayPause => "transport-play-pause",
+            Self::SeekBack => "transport-seek-back",
+            Self::SeekForward => "transport-seek-forward",
+            Self::ToggleRoom => "transport-toggle-room",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PlayPause => "Play or Pause",
+            Self::SeekBack => "Seek Back 15s",
+            Self::SeekForward => "Seek Forward 15s",
+            Self::ToggleRoom => "Toggle Watch Together Room",
+        }
+    }
+}
+
+/// Discriminated focus target across Marquee desktop regions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTarget {
+    HeroCta,
+    ShelfTile { shelf_idx: usize, tile_idx: usize },
+    RoomSeat { seat_idx: usize },
+    Transport(TransportControl),
+}
+
+/// Live Watch Together session state backed by `mpx-core-rs` state machines.
+pub struct WatchTogetherState {
+    pub room_id: String,
+    pub room_title: String,
+    pub participants: Vec<Participant>,
+    pub syncplay: SyncplayMachine,
+    pub lobby: LobbyMachine,
+    pub social: SocialLog,
+    pub last_drift_ms: i64,
+    pub clock_ms: u64,
+    next_msg_seq: u64,
+}
+
+impl WatchTogetherState {
+    #[must_use]
+    pub fn demo() -> Self {
+        let participants = vec![
+            Participant {
+                plex_user_id: 1001,
+                display_name: String::from("Augie"),
+                device_id: String::from("rune-desktop-linux"),
+                is_host: true,
+                is_present: true,
+                is_ready: true,
+                capabilities: ClientCapabilities {
+                    tier: TierProfile::Tier1,
+                    ..ClientCapabilities::default()
+                },
+                reported_position_ms: 1_845_000,
+                paused: false,
+            },
+            Participant {
+                plex_user_id: 1002,
+                display_name: String::from("Maya"),
+                device_id: String::from("apple-tv-4k"),
+                is_host: false,
+                is_present: true,
+                is_ready: true,
+                capabilities: ClientCapabilities {
+                    tier: TierProfile::Tier2,
+                    ..ClientCapabilities::default()
+                },
+                reported_position_ms: 1_845_014,
+                paused: false,
+            },
+            Participant {
+                plex_user_id: 1003,
+                display_name: String::from("Kenji"),
+                device_id: String::from("gc-livingroom"),
+                is_host: false,
+                is_present: true,
+                is_ready: true,
+                capabilities: ClientCapabilities {
+                    can_create_room: false,
+                    can_host_control: false,
+                    can_send_chat: false,
+                    can_send_reactions: true,
+                    supports_episode_rotation: true,
+                    tier: TierProfile::Tier4,
+                },
+                reported_position_ms: 1_844_992,
+                paused: false,
+            },
+        ];
+
+        let mut lobby = LobbyMachine::new(
+            LobbyStartPolicy::AllInvitedPresent,
+            1001,
+            [1001, 1002, 1003],
+        );
+        lobby.set_presence(1001, true, 10_000);
+        lobby.set_presence(1002, true, 10_400);
+        lobby.set_presence(1003, true, 10_800);
+
+        let syncplay = SyncplayMachine::new(
+            "rune-desktop-linux",
+            12,
+            false,
+            1_845_000,
+            12_000,
+            DriftConfig::default(),
+        );
+
+        let mut social = SocialLog::new(
+            primitive::CHAT_MAX_MESSAGES as usize,
+            primitive::REACTION_MAX_CONCURRENT as usize,
+        );
+        social.push_chat(ChatMessage {
+            id: String::from("msg-1"),
+            user_id: 1001,
+            author: String::from("Augie"),
+            body: String::from("4K Direct Play locked, zero drift across tiers."),
+            sent_at_ms: 11_200,
+        });
+        social.push_chat(ChatMessage {
+            id: String::from("msg-2"),
+            user_id: 1002,
+            author: String::from("Maya"),
+            body: String::from("Soundtrack sounds incredible on Apple TV!"),
+            sent_at_ms: 11_600,
+        });
+        social.push_reaction(ReactionEvent {
+            id: String::from("rx-1"),
+            user_id: 1003,
+            emoji: String::from("POPCORN"),
+            sent_at_ms: 11_900,
+            expires_at_ms: Some(25_000),
+        });
+        social.push_reaction(ReactionEvent {
+            id: String::from("rx-2"),
+            user_id: 1002,
+            emoji: String::from("FIRE"),
+            sent_at_ms: 11_950,
+            expires_at_ms: Some(25_000),
+        });
+
+        Self {
+            room_id: String::from("wt-marquee-cinema-01"),
+            room_title: String::from("Friday Night Cinema"),
+            participants,
+            syncplay,
+            lobby,
+            social,
+            last_drift_ms: 14,
+            clock_ms: 12_000,
+            next_msg_seq: 3,
+        }
+    }
+
+    /// Triggers a Watch Together reaction burst from the local desktop seat.
+    pub fn send_reaction(&mut self, emoji: &str) {
+        self.clock_ms = self.clock_ms.saturating_add(250);
+        let id = format!("rx-{}", self.next_msg_seq);
+        self.next_msg_seq = self.next_msg_seq.saturating_add(1);
+        self.social.push_reaction(ReactionEvent {
+            id,
+            user_id: 1001,
+            emoji: emoji.to_owned(),
+            sent_at_ms: self.clock_ms,
+            expires_at_ms: Some(self.clock_ms.saturating_add(u64::from(primitive::REACTION_DURATION_MS))),
+        });
+    }
+
+    /// Applies a local play/pause toggle through [`SyncplayMachine`].
+    pub fn toggle_play_pause(&mut self, position_ms: u64) -> SyncplayOutcome {
+        self.clock_ms = self.clock_ms.saturating_add(100);
+        let paused = self.syncplay.snapshot().paused;
+        let event = if paused {
+            SyncplayEvent::LocalPlay {
+                now_ms: self.clock_ms,
+                position_ms,
+            }
+        } else {
+            SyncplayEvent::LocalPause {
+                now_ms: self.clock_ms,
+                position_ms,
+            }
+        };
+        self.syncplay.apply(event)
+    }
+
+    /// Applies a local seek through [`SyncplayMachine`].
+    pub fn local_seek(&mut self, position_ms: u64) -> SyncplayOutcome {
+        self.clock_ms = self.clock_ms.saturating_add(100);
+        self.syncplay.apply(SyncplayEvent::LocalSeek {
+            now_ms: self.clock_ms,
+            position_ms,
+        })
+    }
+}
+
+/// Complete desktop client state for the Rune spike.
+pub struct DesktopState {
+    pub shelves: Vec<LibraryShelf>,
+    pub room: WatchTogetherState,
+    pub video: MockVideoSurface,
+    pub focus: FocusTarget,
+    pub show_room_panel: bool,
+    pub show_transport_overlay: bool,
+    pub active_title: String,
+    pub active_subtitle: String,
+    pub active_kind: MediaKind,
+    pub key_events_handled: u64,
+}
+
+impl DesktopState {
+    /// Builds the seeded Marquee desktop state spanning all 5 media kinds + Watch Together room.
+    pub fn new() -> Result<Self, PlaybackError> {
+        let shelves = demo_shelves();
+        let video = MockVideoSurface::new(320, 180)?;
+        let room = WatchTogetherState::demo();
+        Ok(Self {
+            shelves,
+            room,
+            video,
+            focus: FocusTarget::HeroCta,
+            show_room_panel: true,
+            show_transport_overlay: true,
+            active_title: String::from("Blade Runner 2049"),
+            active_subtitle: String::from("4K HDR10 | Direct Play | SyncPlay Active"),
+            active_kind: MediaKind::Movie,
+            key_events_handled: 0,
+        })
+    }
+
+    /// Creates a seeded state suitable for `AppSpec::init` (falls back to minimal 16x16 only if
+    /// default dimensions ever fail, which cannot happen for 320x180).
+    #[must_use]
+    pub fn demo() -> Self {
+        match Self::new() {
+            Ok(state) => state,
+            Err(_) => {
+                // 320x180 is guaranteed valid non-zero even dimensions; fallback keeps init infallible.
+                unreachable!("320x180 MockVideoSurface dimensions are statically valid")
+            }
+        }
+    }
+
+    /// Returns a concise human-readable description of the active focus target.
+    #[must_use]
+    pub fn focus_label(&self) -> String {
+        match self.focus {
+            FocusTarget::HeroCta => String::from("Hero CTA: Play Featured"),
+            FocusTarget::ShelfTile {
+                shelf_idx,
+                tile_idx,
+            } => self
+                .shelves
+                .get(shelf_idx)
+                .and_then(|s| s.items.get(tile_idx))
+                .map(|item| format!("Tile: {}", media_item_title(item)))
+                .unwrap_or_else(|| String::from("Shelf Tile")),
+            FocusTarget::RoomSeat { seat_idx } => self
+                .room
+                .participants
+                .get(seat_idx)
+                .map(|p| format!("Room Seat: {}", p.display_name))
+                .unwrap_or_else(|| String::from("Room Seat")),
+            FocusTarget::Transport(ctrl) => format!("Transport: {}", ctrl.label()),
+        }
+    }
+
+    /// Loads the selected media item into the playback surface and broadcasts a SyncPlay seek.
+    pub fn select_tile(&mut self, shelf_idx: usize, tile_idx: usize) {
+        let Some(item) = self
+            .shelves
+            .get(shelf_idx)
+            .and_then(|shelf| shelf.items.get(tile_idx))
+            .cloned()
+        else {
+            return;
+        };
+        let duration = media_item_duration_ms(&item);
+        let kind = item.media_kind();
+        self.active_title = media_item_title(&item);
+        self.active_subtitle = media_item_subtitle(&item);
+        self.active_kind = kind;
+        self.show_transport_overlay = true;
+        let _ = self.video.load(item.key(), kind, duration);
+        let _ = self.room.local_seek(0);
+    }
+
+    /// Toggles playback through both `SyncplayMachine` and `MockVideoSurface`.
+    pub fn toggle_playback(&mut self) {
+        let pos = self.video.telemetry().position_ms;
+        let outcome = self.room.toggle_play_pause(pos);
+        if outcome.paused {
+            let _ = self.video.pause();
+        } else {
+            let _ = self.video.play();
+        }
+    }
+
+    /// Seeks playback relative to the current position and broadcasts via `SyncplayMachine`.
+    pub fn seek_relative_ms(&mut self, delta_ms: i64) {
+        let tel = self.video.telemetry();
+        let next = if delta_ms >= 0 {
+            tel.position_ms
+                .saturating_add(delta_ms as u64)
+                .min(tel.duration_ms)
+        } else {
+            tel.position_ms.saturating_sub(delta_ms.unsigned_abs())
+        };
+        let _ = self.video.seek_ms(next);
+        let _ = self.room.local_seek(next);
+    }
+
+    /// Activates whichever UI target currently holds D-pad / keyboard focus.
+    pub fn activate_focused(&mut self) {
+        match self.focus {
+            FocusTarget::HeroCta => {
+                self.select_tile(0, 0);
+            }
+            FocusTarget::ShelfTile {
+                shelf_idx,
+                tile_idx,
+            } => {
+                self.select_tile(shelf_idx, tile_idx);
+            }
+            FocusTarget::RoomSeat { .. } => {
+                self.room.send_reaction("CLAP");
+            }
+            FocusTarget::Transport(ctrl) => match ctrl {
+                TransportControl::PlayPause => self.toggle_playback(),
+                TransportControl::SeekBack => self.seek_relative_ms(-15_000),
+                TransportControl::SeekForward => self.seek_relative_ms(15_000),
+                TransportControl::ToggleRoom => {
+                    self.show_room_panel = !self.show_room_panel;
+                }
+            },
+        }
+    }
+
+    /// Handles scripted and live keyboard / D-pad navigation. Returns `true` when consumed.
+    pub fn handle_key(&mut self, key: &Key) -> bool {
+        let consumed = match key {
+            Key::Down => {
+                self.move_vertical(1);
+                true
+            }
+            Key::Up => {
+                self.move_vertical(-1);
+                true
+            }
+            Key::Right => {
+                self.move_horizontal(1);
+                true
+            }
+            Key::Left => {
+                self.move_horizontal(-1);
+                true
+            }
+            Key::Tab => {
+                self.cycle_region();
+                true
+            }
+            Key::Enter => {
+                self.activate_focused();
+                true
+            }
+            Key::Text(txt) => match txt.as_str() {
+                " " => {
+                    self.toggle_playback();
+                    true
+                }
+                "r" | "R" => {
+                    self.show_room_panel = !self.show_room_panel;
+                    true
+                }
+                "p" | "P" => {
+                    self.show_transport_overlay = !self.show_transport_overlay;
+                    true
+                }
+                "1" | "2" | "3" | "4" | "5" => {
+                    if let Ok(idx) = txt.parse::<usize>()
+                        && idx >= 1
+                        && idx <= self.shelves.len()
+                    {
+                        self.focus = FocusTarget::ShelfTile {
+                            shelf_idx: idx - 1,
+                            tile_idx: 0,
+                        };
+                        return true;
+                    }
+                    false
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if consumed {
+            self.key_events_handled = self.key_events_handled.saturating_add(1);
+            let _ = self.video.tick(16);
+        }
+        consumed
+    }
+
+    fn move_vertical(&mut self, dir: i32) {
+        match self.focus {
+            FocusTarget::HeroCta => {
+                if dir > 0 && !self.shelves.is_empty() {
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx: 0,
+                        tile_idx: 0,
+                    };
+                }
+            }
+            FocusTarget::ShelfTile {
+                shelf_idx,
+                tile_idx,
+            } => {
+                if dir < 0 {
+                    if shelf_idx == 0 {
+                        self.focus = FocusTarget::HeroCta;
+                    } else {
+                        let next_shelf = shelf_idx - 1;
+                        let max_tile = self.shelves[next_shelf].items.len().saturating_sub(1);
+                        self.focus = FocusTarget::ShelfTile {
+                            shelf_idx: next_shelf,
+                            tile_idx: tile_idx.min(max_tile),
+                        };
+                    }
+                } else if shelf_idx + 1 < self.shelves.len() {
+                    let next_shelf = shelf_idx + 1;
+                    let max_tile = self.shelves[next_shelf].items.len().saturating_sub(1);
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx: next_shelf,
+                        tile_idx: tile_idx.min(max_tile),
+                    };
+                } else if self.show_transport_overlay {
+                    self.focus = FocusTarget::Transport(TransportControl::PlayPause);
+                }
+            }
+            FocusTarget::RoomSeat { seat_idx } => {
+                let count = self.room.participants.len();
+                if count == 0 {
+                    self.focus = FocusTarget::HeroCta;
+                } else if dir < 0 {
+                    self.focus = FocusTarget::RoomSeat {
+                        seat_idx: seat_idx.saturating_sub(1),
+                    };
+                } else if seat_idx + 1 < count {
+                    self.focus = FocusTarget::RoomSeat {
+                        seat_idx: seat_idx + 1,
+                    };
+                } else if self.show_transport_overlay {
+                    self.focus = FocusTarget::Transport(TransportControl::PlayPause);
+                }
+            }
+            FocusTarget::Transport(_) => {
+                if dir < 0 && !self.shelves.is_empty() {
+                    let last_shelf = self.shelves.len() - 1;
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx: last_shelf,
+                        tile_idx: 0,
+                    };
+                }
+            }
+        }
+    }
+
+    fn move_horizontal(&mut self, dir: i32) {
+        match self.focus {
+            FocusTarget::HeroCta => {
+                if dir > 0 && self.show_room_panel && !self.room.participants.is_empty() {
+                    self.focus = FocusTarget::RoomSeat { seat_idx: 0 };
+                }
+            }
+            FocusTarget::ShelfTile {
+                shelf_idx,
+                tile_idx,
+            } => {
+                let len = self
+                    .shelves
+                    .get(shelf_idx)
+                    .map_or(0, |shelf| shelf.items.len());
+                if len == 0 {
+                    return;
+                }
+                if dir < 0 {
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx,
+                        tile_idx: tile_idx.saturating_sub(1),
+                    };
+                } else if tile_idx + 1 < len {
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx,
+                        tile_idx: tile_idx + 1,
+                    };
+                } else if self.show_room_panel && !self.room.participants.is_empty() {
+                    self.focus = FocusTarget::RoomSeat { seat_idx: 0 };
+                }
+            }
+            FocusTarget::RoomSeat { .. } => {
+                if dir < 0 && !self.shelves.is_empty() {
+                    self.focus = FocusTarget::ShelfTile {
+                        shelf_idx: 0,
+                        tile_idx: 0,
+                    };
+                }
+            }
+            FocusTarget::Transport(ctrl) => {
+                let idx = TransportControl::ALL
+                    .iter()
+                    .position(|c| *c == ctrl)
+                    .unwrap_or(0);
+                let next_idx = if dir < 0 {
+                    idx.saturating_sub(1)
+                } else {
+                    (idx + 1).min(TransportControl::ALL.len() - 1)
+                };
+                self.focus = FocusTarget::Transport(TransportControl::ALL[next_idx]);
+            }
+        }
+    }
+
+    fn cycle_region(&mut self) {
+        self.focus = match self.focus {
+            FocusTarget::HeroCta => FocusTarget::ShelfTile {
+                shelf_idx: 0,
+                tile_idx: 0,
+            },
+            FocusTarget::ShelfTile { .. } => {
+                if self.show_room_panel && !self.room.participants.is_empty() {
+                    FocusTarget::RoomSeat { seat_idx: 0 }
+                } else if self.show_transport_overlay {
+                    FocusTarget::Transport(TransportControl::PlayPause)
+                } else {
+                    FocusTarget::HeroCta
+                }
+            }
+            FocusTarget::RoomSeat { .. } => {
+                if self.show_transport_overlay {
+                    FocusTarget::Transport(TransportControl::PlayPause)
+                } else {
+                    FocusTarget::HeroCta
+                }
+            }
+            FocusTarget::Transport(_) => FocusTarget::HeroCta,
+        };
+    }
+
+    /// Returns whether playback is currently paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.video.telemetry().state == TransportState::Paused
+    }
+}
+
+/// Human-readable display title for any [`MediaItem`].
+#[must_use]
+pub fn media_item_title(item: &MediaItem) -> String {
+    match item {
+        MediaItem::Movie(m) => m.title.clone(),
+        MediaItem::Tv(ep) => format!("{} S{:02}E{:02}", ep.series_title, ep.season_index, ep.episode_index),
+        MediaItem::LiveTv(ch) => format!("{} {}", ch.number, ch.call_sign),
+        MediaItem::Music(tr) => tr.title.clone(),
+        MediaItem::Photo(ph) => ph.title.clone(),
+    }
+}
+
+/// Human-readable subtitle metadata for any [`MediaItem`].
+#[must_use]
+pub fn media_item_subtitle(item: &MediaItem) -> String {
+    match item {
+        MediaItem::Movie(m) => format!(
+            "{} | {}",
+            m.year.map_or_else(|| String::from("Movie"), |y| y.to_string()),
+            m.content_rating.as_deref().unwrap_or("4K")
+        ),
+        MediaItem::Tv(ep) => ep.title.clone(),
+        MediaItem::LiveTv(ch) => format!("{} | {}", ch.title, if ch.is_hd { "LIVE HD" } else { "LIVE" }),
+        MediaItem::Music(tr) => format!("{} - {}", tr.artist_name, tr.album_title),
+        MediaItem::Photo(ph) => format!("{}x{} {}", ph.width, ph.height, ph.camera_model.as_deref().unwrap_or("RAW")),
+    }
+}
+
+/// Returns completion progress percentage `0..=100` for progress bars on tiles.
+#[must_use]
+pub fn media_item_progress_pct(item: &MediaItem) -> u8 {
+    match item {
+        MediaItem::Movie(m) if m.duration_ms > 0 => {
+            ((m.view_offset_ms.min(m.duration_ms) * 100) / m.duration_ms) as u8
+        }
+        MediaItem::Tv(ep) if ep.duration_ms > 0 => {
+            ((ep.view_offset_ms.min(ep.duration_ms) * 100) / ep.duration_ms) as u8
+        }
+        MediaItem::LiveTv(_) => 100,
+        _ => 0,
+    }
+}
+
+/// Duration in milliseconds for transport timeline display.
+#[must_use]
+pub fn media_item_duration_ms(item: &MediaItem) -> u64 {
+    match item {
+        MediaItem::Movie(m) => m.duration_ms,
+        MediaItem::Tv(ep) => ep.duration_ms,
+        MediaItem::LiveTv(_) => 3_600_000,
+        MediaItem::Music(tr) => tr.duration_ms,
+        MediaItem::Photo(_) => 10_000,
+    }
+}
+
+/// Short uppercase media kind badge label.
+#[must_use]
+pub const fn media_kind_badge(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie => "MOVIE",
+        MediaKind::Tv => "TV",
+        MediaKind::LiveTv => "LIVE",
+        MediaKind::Music => "MUSIC",
+        MediaKind::Photo => "PHOTO",
+    }
+}
+
+fn demo_shelves() -> Vec<LibraryShelf> {
+    let server = String::from("pms-home-theater-01");
+    vec![
+        LibraryShelf {
+            shelf_id: String::from("shelf-movies"),
+            title: String::from("Movies & Cinema"),
+            kind: MediaKind::Movie,
+            items: vec![
+                MediaItem::Movie(MovieItem {
+                    rating_key: String::from("movie-blade-runner-2049"),
+                    server_machine_id: server.clone(),
+                    title: String::from("Blade Runner 2049"),
+                    original_title: None,
+                    year: Some(2017),
+                    duration_ms: 9_780_000,
+                    view_offset_ms: 1_845_000,
+                    summary: Some(String::from("Officer K uncovers a long-buried secret.")),
+                    content_rating: Some(String::from("R")),
+                    genres: vec![String::from("Sci-Fi")],
+                    part_key: String::from("/library/parts/101/file.mkv"),
+                    streams: Vec::new(),
+                    artwork: ArtworkRef::default(),
+                }),
+                MediaItem::Movie(MovieItem {
+                    rating_key: String::from("movie-dune-part-two"),
+                    server_machine_id: server.clone(),
+                    title: String::from("Dune: Part Two"),
+                    original_title: None,
+                    year: Some(2024),
+                    duration_ms: 9_960_000,
+                    view_offset_ms: 4_120_000,
+                    summary: Some(String::from("Paul Atreides unites with the Fremen.")),
+                    content_rating: Some(String::from("PG-13")),
+                    genres: vec![String::from("Sci-Fi")],
+                    part_key: String::from("/library/parts/102/file.mkv"),
+                    streams: Vec::new(),
+                    artwork: ArtworkRef::default(),
+                }),
+                MediaItem::Movie(MovieItem {
+                    rating_key: String::from("movie-akira"),
+                    server_machine_id: server.clone(),
+                    title: String::from("Akira"),
+                    original_title: None,
+                    year: Some(1988),
+                    duration_ms: 7_440_000,
+                    view_offset_ms: 0,
+                    summary: Some(String::from("Neo-Tokyo in 2019.")),
+                    content_rating: Some(String::from("R")),
+                    genres: vec![String::from("Animation")],
+                    part_key: String::from("/library/parts/103/file.mkv"),
+                    streams: Vec::new(),
+                    artwork: ArtworkRef::default(),
+                }),
+            ],
+        },
+        LibraryShelf {
+            shelf_id: String::from("shelf-tv-live"),
+            title: String::from("TV, Live TV, Music & Photos"),
+            kind: MediaKind::Tv,
+            items: vec![
+                MediaItem::Tv(TvEpisode {
+                    rating_key: String::from("tv-severance-s02e01"),
+                    server_machine_id: server.clone(),
+                    series_rating_key: String::from("series-severance"),
+                    season_rating_key: String::from("season-severance-2"),
+                    series_title: String::from("Severance"),
+                    season_index: 2,
+                    episode_index: 1,
+                    title: String::from("Hello, Ms. Cobel"),
+                    duration_ms: 3_120_000,
+                    view_offset_ms: 1_560_000,
+                    next_episode_rating_key: Some(String::from("tv-severance-s02e02")),
+                    part_key: String::from("/library/parts/201/file.mkv"),
+                    streams: Vec::new(),
+                    artwork: ArtworkRef::default(),
+                }),
+                MediaItem::LiveTv(LiveTvChannel {
+                    channel_key: String::from("live-ch-4-1"),
+                    server_machine_id: server.clone(),
+                    number: String::from("4.1"),
+                    call_sign: String::from("KRON-HD"),
+                    title: String::from("Evening News Live"),
+                    is_hd: true,
+                    artwork: ArtworkRef::default(),
+                }),
+                MediaItem::Music(MusicTrack {
+                    rating_key: String::from("music-time-hans-zimmer"),
+                    server_machine_id: server.clone(),
+                    artist_rating_key: String::from("artist-zimmer"),
+                    album_rating_key: String::from("album-inception"),
+                    artist_name: String::from("Hans Zimmer"),
+                    album_title: String::from("Inception OST"),
+                    title: String::from("Time (FLAC 24-bit)"),
+                    disc_number: 1,
+                    track_number: 12,
+                    duration_ms: 275_000,
+                    codec: AudioCodec::Flac,
+                    lossless: true,
+                    sample_rate_hz: Some(96_000),
+                    bit_depth: Some(24),
+                    part_key: String::from("/library/parts/301/file.flac"),
+                    artwork: ArtworkRef::default(),
+                }),
+                MediaItem::Photo(PhotoItem {
+                    rating_key: String::from("photo-kyoto-dusk"),
+                    server_machine_id: server,
+                    album_rating_key: Some(String::from("album-japan-2026")),
+                    title: String::from("Kyoto Dusk"),
+                    width: 6000,
+                    height: 4000,
+                    captured_at_ms: Some(1_760_000_000_000),
+                    camera_make: Some(String::from("Leica")),
+                    camera_model: Some(String::from("Q3")),
+                    mime_type: String::from("image/jpeg"),
+                    part_key: String::from("/library/parts/401/photo.jpg"),
+                    artwork: ArtworkRef::default(),
+                }),
+            ],
+        },
+    ]
+}

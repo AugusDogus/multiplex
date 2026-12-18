@@ -1,0 +1,180 @@
+/* App layout. Same rule as the primitives: Marquee tokens and --web-* derivatives only. */
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: var(--mpx-color-canvas);
+  color: var(--mpx-color-text-primary);
+  font-family: var(--mpx-font-text);
+  font-size: var(--mpx-font-size-body);
+  font-weight: var(--mpx-font-weight);
+  -webkit-font-smoothing: antialiased;
+}
+a {
+  color: var(--mpx-color-accent);
+}
+code {
+  font-size: inherit;
+  padding: 0 var(--web-space-1);
+  border-radius: var(--mpx-tile-radius);
+  background: var(--mpx-color-surface2);
+}
+:focus-visible {
+  outline: var(--web-focus-ring);
+  outline-offset: var(--mpx-min-stroke);
+}
+
+.web-shell {
+  min-block-size: 100dvh;
+  padding-block-end: var(--web-space-5);
+}
+.web-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--web-space-3);
+  padding: var(--web-space-3) var(--web-gutter);
+  background: color-mix(in srgb, var(--mpx-color-canvas) 88%, transparent);
+  backdrop-filter: blur(var(--mpx-focus-glow-radius));
+}
+.web-brand {
+  font-family: var(--mpx-font-display);
+  font-size: var(--mpx-font-size-title);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--mpx-color-accent);
+}
+.web-spacer {
+  flex: 1;
+}
+
+.web-center {
+  min-block-size: 100dvh;
+  display: grid;
+  place-content: center;
+  gap: var(--web-space-4);
+  padding: var(--web-space-4) var(--web-gutter);
+}
+.web-card {
+  display: grid;
+  gap: var(--web-space-3);
+  inline-size: min(100%, calc(var(--mpx-poster-width) * 2.75));
+  padding: var(--web-space-4);
+  border-radius: var(--mpx-sheet-radius);
+  background: var(--mpx-color-surface1);
+  border: var(--web-hairline);
+}
+.web-overline {
+  margin: 0;
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mpx-color-accent);
+}
+.web-title,
+.web-subtitle {
+  margin: 0;
+  font-family: var(--mpx-font-display);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+.web-title {
+  font-size: var(--mpx-font-size-display);
+}
+.web-subtitle {
+  font-size: var(--mpx-font-size-title);
+}
+.web-muted {
+  margin: 0;
+  color: var(--mpx-color-text-secondary);
+  font-size: var(--mpx-font-size-caption);
+}
+.web-notice {
+  margin: 0;
+  padding: var(--web-space-2) var(--web-space-3);
+  border-radius: var(--web-radius-control);
+  background: color-mix(in srgb, var(--mpx-color-warning) 16%, var(--mpx-color-surface2));
+  font-size: var(--mpx-font-size-caption);
+}
+.web-notice--page {
+  margin: var(--web-space-3) var(--web-gutter) 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--web-space-3);
+}
+.mpx-transport .web-notice {
+  position: absolute;
+  inset-block-start: var(--web-space-3);
+  inset-inline-start: var(--web-space-3);
+  z-index: 1;
+  pointer-events: auto;
+}
+.web-pin {
+  margin: 0;
+  font-family: var(--mpx-font-display);
+  font-size: var(--mpx-font-size-display);
+  font-weight: 800;
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
+  color: var(--mpx-color-accent);
+}
+.web-field {
+  display: grid;
+  gap: var(--web-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--mpx-font-size-caption);
+  color: var(--mpx-color-text-secondary);
+}
+.web-field legend {
+  padding: 0;
+  margin-block-end: var(--web-space-2);
+}
+.web-row,
+.web-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--web-space-3);
+}
+.web-actions {
+  justify-content: flex-start;
+}
+.web-row > .mpx-input {
+  flex: 1;
+}
+.web-list {
+  display: grid;
+  gap: var(--web-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.web-list > li {
+  padding: var(--web-space-3);
+  border-radius: var(--web-radius-control);
+  background: var(--mpx-color-surface2);
+}
+.web-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--web-space-2) var(--web-space-4);
+  margin: 0;
+  font-size: var(--mpx-font-size-caption);
+}
+.web-facts dt {
+  color: var(--mpx-color-text-tertiary);
+}
+.web-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

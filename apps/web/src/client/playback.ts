@@ -1,0 +1,217 @@
+import { Effect } from "effect";
+import { ClientIdentity, type PlexContext } from "./config";
+import type { VerifiedServer } from "./discovery";
+import { PlaybackUnsupported } from "./errors";
+import { Library, type MediaItem } from "./library";
+
+/** What the browser can do, injected so planning stays testable outside a DOM. */
+export type MediaEnvironment = {
+  readonly decodingInfo: (
+    config: MediaDecodingConfiguration,
+  ) => Promise<{ readonly supported: boolean; readonly smooth: boolean }>;
+  readonly canPlayNativeHls: boolean;
+  readonly mseSupported: boolean;
+};
+
+export type HlsEngine = "native" | "hls.js";
+
+export type PlaybackIntent =
+  | {
+      readonly kind: "Hls";
+      readonly engine: HlsEngine;
+      readonly media: "video" | "audio";
+      readonly url: string;
+      readonly live: boolean;
+      readonly startSeconds: number;
+    }
+  | {
+      readonly kind: "Direct";
+      readonly media: "video" | "audio";
+      readonly url: string;
+      readonly mimeType: string;
+    }
+  | { readonly kind: "Image"; readonly url: string };
+
+const videoCodecs: Record<string, string> = {
+  h264: "avc1.640028",
+  hevc: "hvc1.1.6.L120.90",
+  vp9: "vp09.00.10.08",
+  av1: "av01.0.08M.08",
+};
+const audioCodecs: Record<string, string> = {
+  aac: "mp4a.40.2",
+  mp3: "mp3",
+  opus: "opus",
+  flac: "flac",
+};
+const audioMime: Record<string, string> = {
+  mp3: "audio/mpeg",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  aac: "audio/mp4",
+  ogg: "audio/ogg",
+};
+const videoMime: Record<string, string> = {
+  mp4: "video/mp4",
+  mov: "video/mp4",
+  webm: "video/webm",
+};
+
+function hlsEngine(env: MediaEnvironment): HlsEngine | undefined {
+  if (env.mseSupported) return "hls.js";
+  if (env.canPlayNativeHls) return "native";
+  return undefined;
+}
+
+function sessionParams(url: URL, ctx: PlexContext, server: VerifiedServer) {
+  for (const [name, value] of Object.entries(ClientIdentity.headers(ctx.identity)))
+    url.searchParams.set(name, value);
+  url.searchParams.set("X-Plex-Token", server.accessToken);
+}
+
+/**
+ * Universal transcode request. `waitForSegments=1` makes PMS hold the playlist until
+ * the first segments exist, so the player never stalls on an empty manifest.
+ */
+export function transcodeUrl(
+  ctx: PlexContext,
+  server: VerifiedServer,
+  item: MediaItem,
+  media: "video" | "audio",
+  offsetSeconds: number,
+) {
+  const path =
+    media === "video"
+      ? "/video/:/transcode/universal/start.m3u8"
+      : "/music/:/transcode/universal/start.m3u8";
+  const url = new URL(path, server.uri);
+  url.searchParams.set("path", item.key);
+  url.searchParams.set("protocol", "hls");
+  url.searchParams.set("directStream", "1");
+  url.searchParams.set("offset", String(offsetSeconds));
+  url.searchParams.set("waitForSegments", "1");
+  sessionParams(url, ctx, server);
+  return url.href;
+}
+
+function hlsFromPart(
+  ctx: PlexContext,
+  server: VerifiedServer,
+  partKey: string,
+  live: boolean,
+  offsetSeconds: number,
+) {
+  const url = new URL(partKey, server.uri);
+  if (!live) {
+    url.searchParams.set("offset", String(offsetSeconds));
+    url.searchParams.set("waitForSegments", "1");
+  }
+  sessionParams(url, ctx, server);
+  return url.href;
+}
+
+function directUrl(server: VerifiedServer, partKey: string) {
+  const url = new URL(partKey, server.uri);
+  url.searchParams.set("X-Plex-Token", server.accessToken);
+  return url.href;
+}
+
+const unsupported = (item: MediaItem, why: string) =>
+  new PlaybackUnsupported({
+    ratingKey: item.ratingKey,
+    message: `Cannot play "${item.title}": ${why}. Try another browser, or ask the server owner to enable transcoding.`,
+  });
+
+/**
+ * Decide how this browser plays an item: direct when `navigator.mediaCapabilities`
+ * says the file decodes smoothly, HLS (native or hls.js) otherwise, images for photos.
+ */
+export function planPlayback(
+  ctx: PlexContext,
+  server: VerifiedServer,
+  item: MediaItem,
+  env: MediaEnvironment,
+  options: {
+    readonly offsetSeconds: number;
+    readonly viewport: { readonly width: number; readonly height: number };
+  },
+): Effect.Effect<PlaybackIntent, PlaybackUnsupported> {
+  return Effect.gen(function* () {
+    const media = item.Media?.[0];
+    const part = media?.Part[0];
+    if (!media || !part) return yield* unsupported(item, "it has no playable media part");
+    const container = (part.container ?? media.container ?? "").toLowerCase();
+
+    if (item.type === "photo")
+      return {
+        kind: "Image",
+        url: Library.imageUrl(server, part.key, options.viewport.width, options.viewport.height),
+      } satisfies PlaybackIntent;
+
+    const isAudio = item.type === "track";
+    const kind = isAudio ? "audio" : "video";
+    const live = item.type === "channel" || (container === "m3u8" && !item.duration);
+    const offsetSeconds = live ? 0 : Math.max(0, options.offsetSeconds);
+
+    if (container === "m3u8") {
+      const engine = hlsEngine(env);
+      if (!engine)
+        return yield* unsupported(item, "this browser supports neither MSE nor native HLS");
+      return {
+        kind: "Hls",
+        engine,
+        media: kind,
+        url: hlsFromPart(ctx, server, part.key, live, offsetSeconds),
+        live,
+        startSeconds: offsetSeconds,
+      } satisfies PlaybackIntent;
+    }
+
+    const mime = isAudio ? audioMime[container] : videoMime[container];
+    const videoCodec = media.videoCodec ? videoCodecs[media.videoCodec] : undefined;
+    const audioCodec = media.audioCodec ? audioCodecs[media.audioCodec] : undefined;
+    const config: MediaDecodingConfiguration | undefined = !mime
+      ? undefined
+      : isAudio
+        ? { type: "file", audio: { contentType: mime } }
+        : videoCodec
+          ? {
+              type: "file",
+              video: {
+                contentType: `${mime}; codecs="${[videoCodec, audioCodec].filter(Boolean).join(", ")}"`,
+                width: media.width ?? 1920,
+                height: media.height ?? 1080,
+                bitrate: (media.bitrate ?? 8000) * 1000,
+                framerate: 24,
+              },
+            }
+          : undefined;
+    if (config && mime) {
+      const info = yield* Effect.promise(() =>
+        env.decodingInfo(config).catch(() => ({ supported: false, smooth: false })),
+      );
+      if (info.supported && (isAudio || info.smooth))
+        return {
+          kind: "Direct",
+          media: kind,
+          url: directUrl(server, part.key),
+          mimeType: mime,
+        } satisfies PlaybackIntent;
+    }
+
+    const engine = hlsEngine(env);
+    if (!engine)
+      return yield* unsupported(
+        item,
+        "the file needs transcoding and this browser cannot play HLS",
+      );
+    return {
+      kind: "Hls",
+      engine,
+      media: kind,
+      url: transcodeUrl(ctx, server, item, kind, offsetSeconds),
+      live: false,
+      startSeconds: offsetSeconds,
+    } satisfies PlaybackIntent;
+  });
+}
