@@ -62,6 +62,9 @@ sealed interface PlaybackIntent {
 /** What the device decoders can handle. The Android app answers from `MediaCodecList`; tests inject fakes. */
 fun interface DecoderSupport {
     fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo): Boolean
+
+    /** Simple test doubles accept all mapped codecs. Devices also check for an installed decoder. */
+    fun supportsAudio(codec: String): Boolean = AudioMime.of(codec) != null
 }
 
 data class Viewport(val width: Float, val height: Float)
@@ -167,7 +170,9 @@ object PlaybackPlanner {
         // The media summary can describe a different track. Only use it when PMS lists no audio.
         val audioId = StreamSelection.of(part).audioStreamId
         val audioCodec = if (audioId == null) media.audioCodec else part.streams(StreamKind.Audio).firstOrNull { it.id == audioId }?.codec
-        val needsAudio = transcodeAudio || ((audioId != null || audioCodec != null) && AudioMime.of(audioCodec) == null)
+        // A listed stream with no codec is unsafe to copy. An item with no audio needs no conversion.
+        val audioSupported = audioCodec?.let(decoders::supportsAudio) ?: (audioId == null)
+        val needsAudio = transcodeAudio || !audioSupported
         if (cap == null && !burnAtOriginal && !needsAudio && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()

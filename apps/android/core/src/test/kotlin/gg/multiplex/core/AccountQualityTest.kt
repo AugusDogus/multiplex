@@ -43,6 +43,10 @@ class AccountQualityTest {
     private val identity = ClientIdentity("client-1")
     private val server = VerifiedServer("Den", "machine-1", "https://lan.plex.direct:32400", "secret", local = true, relay = false)
     private val canDirectPlay = DecoderSupport { _, _, _ -> true }
+    private val aacOnly = object : DecoderSupport {
+        override fun supportsAudio(codec: String) = codec == "aac"
+        override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo) = media.audioCodec == "aac"
+    }
     private val session = Session(PlexUser(1, "uuid-1", "owner", "Owner"), "owner-token")
 
     private fun <T> ok(result: PlexResult<T>): T = when (result) {
@@ -91,9 +95,36 @@ class AccountQualityTest {
             }
             assertTrue(plan(source.withSelection(StreamSelection(5, null))) is PlaybackIntent.Direct)
         }
-        val aacOnly = DecoderSupport { _, _, media -> media.audioCodec == "aac" }
         assertTrue(plan(item(english, french.copy(codec = "eac3")), aacOnly) is PlaybackIntent.Hls)
         assertTrue(plan(item(), aacOnly) is PlaybackIntent.Direct)
+    }
+
+    @Test
+    fun `an AAC-only device transcodes selected EAC3 and passes through AAC at every quality`() {
+        val aac = Stream(id = 5, streamType = 2, codec = "aac")
+        val eac3 = Stream(id = 7, streamType = 2, codec = "eac3")
+        val source = movie(listOf(aac, eac3))
+        val item = source.copy(media = listOf(source.media.single().copy(audioCodec = "aac")))
+        fun plan(audio: Stream, quality: PlaybackQuality): PlaybackIntent {
+            val selected = item.withSelection(StreamSelection(audio.id, null))
+            return ok(PlaybackPlanner.plan(identity, server, selected, aacOnly, 0, Viewport(1f, 1f), quality))
+        }
+
+        for (quality in PlaybackQuality.entries) {
+            val hls = plan(eac3, quality) as? PlaybackIntent.Hls ?: throw AssertionError("Expected EAC3 transcode at $quality")
+            val query = hls.url.toHttpUrl()
+            assertEquals("0", query.queryParameter("directPlay"))
+            assertEquals(if (quality == PlaybackQuality.Original) "1" else "0", query.queryParameter("directStream"))
+            assertEquals(listOf("0"), query.queryParameterValues("directStreamAudio"))
+
+            val supported = plan(aac, quality)
+            if (quality == PlaybackQuality.Original) {
+                assertTrue(supported is PlaybackIntent.Direct)
+            } else {
+                val capped = supported as? PlaybackIntent.Hls ?: throw AssertionError("Expected capped HLS at $quality")
+                assertEquals(listOf("1"), capped.url.toHttpUrl().queryParameterValues("directStreamAudio"))
+            }
+        }
     }
 
     @Test

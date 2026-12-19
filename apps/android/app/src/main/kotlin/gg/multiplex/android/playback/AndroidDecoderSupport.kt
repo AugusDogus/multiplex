@@ -7,24 +7,28 @@ import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.MediaTrack
 
 /** Answers direct-play questions from the device's `MediaCodecList` and ExoPlayer's extractors. */
-class AndroidDecoderSupport(private val codecs: MediaCodecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)) : DecoderSupport {
+class AndroidDecoderSupport : DecoderSupport {
+    private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filterNot { it.isEncoder } }
+    private val decoderTypes by lazy { decoders.flatMap { info -> info.supportedTypes.map { it.lowercase() } }.toSet() }
+
+    override fun supportsAudio(codec: String): Boolean {
+        val mime = AudioMime.of(codec) ?: return false
+        return mime in decoderTypes
+    }
+
     override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo): Boolean {
         val containers = if (track == MediaTrack.Audio) AUDIO_CONTAINERS else VIDEO_CONTAINERS
         if (container !in containers) return false
-        val audioOk = media.audioCodec?.let { codec -> AudioMime.of(codec)?.let(::hasDecoder) ?: false } ?: true
-        if (track == MediaTrack.Audio) return audioOk
+        if (media.audioCodec?.let(::supportsAudio) == false) return false
+        if (track == MediaTrack.Audio) return true
         val videoMime = media.videoCodec?.let { VIDEO_MIME[it] } ?: return false
         val width = media.width ?: 0
         val height = media.height ?: 0
-        val videoOk = codecs.codecInfos.any { info ->
-            !info.isEncoder && info.supportedTypes.any { it.equals(videoMime, ignoreCase = true) } &&
+        return decoders.any { info ->
+            info.supportedTypes.any { it.equals(videoMime, ignoreCase = true) } &&
                 (width == 0 || height == 0 || info.getCapabilitiesForType(videoMime).videoCapabilities?.isSizeSupported(width, height) == true)
         }
-        return videoOk && audioOk
     }
-
-    private fun hasDecoder(mime: String): Boolean =
-        codecs.codecInfos.any { info -> !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
 
     private companion object {
         val VIDEO_CONTAINERS = setOf("mp4", "mov", "m4v", "mkv", "webm", "ts", "mpegts")

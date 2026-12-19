@@ -155,7 +155,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MultiplexApplication).graph
     private val exo = ExoPlayerEngine(application)
     val engine: PlaybackEngine = exo
-    private val decoders by lazy { AndroidDecoderSupport() }
+    private val decoders = AndroidDecoderSupport()
 
     /** Audio, subtitle and quality switches of the playing on-demand video. */
     private val switcher = TrackSwitcher(
@@ -163,7 +163,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         graph.library,
         graph.transcodes,
         exo,
-        { track, container, media -> decoders.canDirectPlay(track, container, media) },
+        decoders,
         viewModelScope,
         onNotice = ::notify,
         isOnline = { graph.network.online.value },

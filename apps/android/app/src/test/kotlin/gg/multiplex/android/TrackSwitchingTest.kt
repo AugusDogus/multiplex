@@ -328,7 +328,6 @@ private class FakeEngine : PlaybackEngine {
 @OptIn(ExperimentalCoroutinesApi::class)
 class TrackSwitcherTest {
     private val identity = ClientIdentity("client")
-    private val decoders = DecoderSupport { _, _, _ -> true }
     private val nowPlaying = NowPlaying("1", "Heat", null, null, MediaTrack.Video, live = false)
 
     private class Rig(val server: VerifiedServer, val engine: FakeEngine, val sessions: TranscodeSessions, val switcher: TrackSwitcher)
@@ -346,6 +345,7 @@ class TrackSwitcherTest {
         planDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
         onNotice: (String) -> Unit = { error("Unexpected playback notice: $it") },
         online: () -> Boolean = { true },
+        decoders: DecoderSupport = DecoderSupport { _, _, _ -> true },
         body: suspend Rig.() -> Unit,
     ) {
         val test = this
@@ -382,9 +382,42 @@ class TrackSwitcherTest {
         val query = hls.url.toHttpUrl()
         assertEquals("0", query.queryParameter("directPlay"))
         assertEquals("1", query.queryParameter("directStream"))
-        assertEquals("0", query.queryParameter("directStreamAudio"))
+        assertEquals(listOf("0"), query.queryParameterValues("directStreamAudio"))
         assertNull(query.queryParameter("maxVideoBitrate"))
         assertEquals(600_000L, startMs)
+    }
+
+    @Test
+    fun `an AAC-only device keeps transcoding EAC3 through quality changes and subtitle burn until AAC is selected`() = runTest {
+        val aacOnly = object : DecoderSupport {
+            override fun supportsAudio(codec: String) = codec == "aac"
+            override fun canDirectPlay(track: MediaTrack, container: String, media: MediaInfo) = media.audioCodec == "aac"
+        }
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(8)
+            rig(pms, movie(), PlaybackQuality.Original, decoders = aacOnly) {
+                assertEquals(Transport.Transcode(null), switcher.video.value?.transport)
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                val capped = engine.loads.single().hls.url.toHttpUrl()
+                assertEquals("0", capped.queryParameter("directPlay"))
+                assertEquals(listOf("0"), capped.queryParameterValues("directStreamAudio"))
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                engine.loads.last().assertAudioTranscode()
+
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true))
+                val burned = engine.loads.last().hls.url.toHttpUrl()
+                assertEquals("burn", burned.queryParameter("subtitles"))
+                assertEquals(listOf("0"), burned.queryParameterValues("directStreamAudio"))
+
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = true))
+                assertEquals(listOf("1"), engine.loads.last().hls.url.toHttpUrl().queryParameterValues("directStreamAudio"))
+                assertNull(switcher.select(TrackRequest.SubtitlesOff, online = true))
+                assertTrue(engine.loads.last().entry.intent is PlaybackIntent.Direct)
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertEquals(listOf("1"), engine.loads.last().hls.url.toHttpUrl().queryParameterValues("directStreamAudio"))
+            }
+        }
     }
 
     @Test
