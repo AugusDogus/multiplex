@@ -198,37 +198,64 @@ public enum Discovery {
         let MediaContainer: Container
     }
 
-    /// Tries each candidate in order until one proves it is the advertised machine.
+    /// Probes every eligible candidate concurrently and picks the highest-priority verified endpoint.
     public static func connect(_ ctx: PlexContext, resource: ServerResource, token: String) async throws(PlexError) -> VerifiedServer {
         let policy = ctx.endpoints.connectionPolicy
-        var attempts: [ConnectionAttempt] = []
-        for candidate in candidates(for: resource, policy: policy) {
-            switch candidate {
-            case let .refused(uri, reason):
-                attempts.append(ConnectionAttempt(uri: uri, outcome: reason))
-            case let .attempt(connection):
-                do throws(PlexError) {
-                    guard let base = URL(string: connection.uri) else {
-                        throw PlexError.invalidURL(operation: "Verify Plex Media Server identity", value: connection.uri)
+        let ordered = candidates(for: resource, policy: policy)
+
+        enum CandidateOutcome: Sendable {
+            case verified(VerifiedServer)
+            case attempt(ConnectionAttempt)
+            case cancelled(String)
+        }
+
+        let results = await withTaskGroup(of: (Int, CandidateOutcome).self) { group in
+            for (index, candidate) in ordered.enumerated() {
+                group.addTask {
+                    switch candidate {
+                    case let .refused(uri, reason):
+                        return (index, .attempt(ConnectionAttempt(uri: uri, outcome: reason)))
+                    case let .attempt(connection):
+                        do throws(PlexError) {
+                            guard let base = URL(string: connection.uri) else {
+                                throw PlexError.invalidURL(operation: "Verify Plex Media Server identity", value: connection.uri)
+                            }
+                            let op = "Verify Plex Media Server identity"
+                            // Unauthenticated: no token goes anywhere until the machine ID is verified.
+                            let url = try PlexURL.make(base, path: "/identity", operation: op)
+                            let identity = try await ctx.json(op, url: url, as: Identity.self, timeout: .seconds(4))
+                            let verified = try verify(
+                                resource: resource,
+                                connection: connection,
+                                observedMachineIdentifier: identity.MediaContainer.machineIdentifier,
+                                policy: policy,
+                                fallbackToken: token
+                            )
+                            return (index, .verified(verified))
+                        } catch .cancelled(let operation) {
+                            return (index, .cancelled(operation))
+                        } catch let .machineIdentifierMismatch(expected, actual) {
+                            return (index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "machine ID mismatch: expected \(expected), got \(actual)")))
+                        } catch {
+                            return (index, .attempt(ConnectionAttempt(uri: connection.uri, outcome: "unreachable: \(error.description)")))
+                        }
                     }
-                    let op = "Verify Plex Media Server identity"
-                    // Unauthenticated: no token goes anywhere until the machine ID is verified.
-                    let url = try PlexURL.make(base, path: "/identity", operation: op)
-                    let identity = try await ctx.json(op, url: url, as: Identity.self, timeout: .seconds(4))
-                    return try verify(
-                        resource: resource,
-                        connection: connection,
-                        observedMachineIdentifier: identity.MediaContainer.machineIdentifier,
-                        policy: policy,
-                        fallbackToken: token
-                    )
-                } catch .cancelled(let operation) {
-                    throw .cancelled(operation: operation)
-                } catch let .machineIdentifierMismatch(expected, actual) {
-                    attempts.append(ConnectionAttempt(uri: connection.uri, outcome: "machine ID mismatch: expected \(expected), got \(actual)"))
-                } catch {
-                    attempts.append(ConnectionAttempt(uri: connection.uri, outcome: "unreachable: \(error.description)"))
                 }
+            }
+            var collected: [(Int, CandidateOutcome)] = []
+            for await entry in group { collected.append(entry) }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+
+        var attempts: [ConnectionAttempt] = []
+        for outcome in results {
+            switch outcome {
+            case let .verified(server):
+                return server
+            case let .attempt(attempt):
+                attempts.append(attempt)
+            case let .cancelled(op):
+                throw .cancelled(operation: op)
             }
         }
         throw .serverUnreachable(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts)

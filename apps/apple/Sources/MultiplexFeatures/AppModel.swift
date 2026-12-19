@@ -63,7 +63,12 @@ public final class AppModel {
         }
         self.startupError = startupError
         #if DEBUG
-        let rawDebugToken = environment["MPX_DEBUG_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let envDebugToken = environment["MPX_DEBUG_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultsDebugToken = UserDefaults.standard.string(forKey: "mpx_debug_token")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if defaultsDebugToken != nil {
+            UserDefaults.standard.removeObject(forKey: "mpx_debug_token")
+        }
+        let rawDebugToken = (envDebugToken?.isEmpty == false) ? envDebugToken : defaultsDebugToken
         debugToken = (rawDebugToken?.isEmpty == false) ? rawDebugToken : nil
         #endif
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
@@ -228,6 +233,8 @@ public final class AppModel {
         let end = start.addingTimeInterval(TimeInterval(slotMinutes * 60 * Self.guideSlots))
         do throws(PlexError) {
             guide = try await LibraryClient.guide(context, server, dvr: dvr, from: start, to: end)
+        } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
+            guide = []
         } catch {
             notice = error.description
         }

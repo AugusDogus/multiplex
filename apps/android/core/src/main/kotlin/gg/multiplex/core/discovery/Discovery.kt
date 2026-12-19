@@ -124,41 +124,54 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
             .map { all -> all.filter(Resource::isServer) }
 
     suspend fun connect(resource: Resource, token: String): PlexResult<VerifiedServer> {
-        val attempts = mutableListOf<ConnectionAttempt>()
         val accessToken = resource.accessToken ?: token
-        for (candidate in ConnectionRanking.candidates(resource, ConnectionRanking.policyFor(context, resource))) {
-            when (candidate) {
-                is Candidate.Refused -> attempts += ConnectionAttempt(candidate.uri, candidate.reason)
-                is Candidate.Try -> {
-                    val uri = candidate.connection.uri
-                    // Probe unauthenticated: no token goes anywhere until the machine ID is verified.
-                    val identity = resolveUrl("Verify Plex Media Server identity", uri, "/identity").flatMap {
-                        http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = 4_000)
-                    }
-                    when (identity) {
-                        is PlexResult.Err -> attempts += ConnectionAttempt(uri, "unreachable: ${identity.error.message}")
-                        is PlexResult.Ok -> {
-                            val observed = identity.value.container.machineIdentifier
-                            if (!ConnectionRanking.verify(resource.clientIdentifier, observed)) {
-                                attempts += ConnectionAttempt(uri, "machine ID mismatch: expected ${resource.clientIdentifier}, got $observed")
-                            } else {
-                                return PlexResult.ok(
-                                    VerifiedServer(
-                                        resource.name,
-                                        resource.clientIdentifier,
-                                        uri,
-                                        accessToken,
-                                        candidate.connection.local,
-                                        candidate.connection.relay,
-                                        resource.owned,
-                                    ),
+        val ordered = ConnectionRanking.candidates(resource, ConnectionRanking.policyFor(context, resource))
+        val outcomes = coroutineScope {
+            ordered.map { candidate ->
+                async {
+                    when (candidate) {
+                        is Candidate.Refused -> PlexResult.err(
+                            PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(candidate.uri, candidate.reason)), candidate.reason),
+                        )
+                        is Candidate.Try -> {
+                            val uri = candidate.connection.uri
+                            // Probe unauthenticated: no token goes anywhere until the machine ID is verified.
+                            val identity = resolveUrl("Verify Plex Media Server identity", uri, "/identity").flatMap {
+                                http.json("Verify Plex Media Server identity", it, IdentityContainer.serializer(), timeoutMs = 4_000)
+                            }
+                            when (identity) {
+                                is PlexResult.Err -> PlexResult.err(
+                                    PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(uri, "unreachable: ${identity.error.message}")), identity.error.message),
                                 )
+                                is PlexResult.Ok -> {
+                                    val observed = identity.value.container.machineIdentifier
+                                    if (!ConnectionRanking.verify(resource.clientIdentifier, observed)) {
+                                        val msg = "machine ID mismatch: expected ${resource.clientIdentifier}, got $observed"
+                                        PlexResult.err(
+                                            PlexError.ServerUnreachable(resource.name, resource.clientIdentifier, listOf(ConnectionAttempt(uri, msg)), msg),
+                                        )
+                                    } else {
+                                        PlexResult.ok(
+                                            VerifiedServer(
+                                                resource.name,
+                                                resource.clientIdentifier,
+                                                uri,
+                                                accessToken,
+                                                candidate.connection.local,
+                                                candidate.connection.relay,
+                                                resource.owned,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
+            }.awaitAll()
         }
+        outcomes.firstNotNullOfOrNull { it.valueOrNull() }?.let { return PlexResult.ok(it) }
+        val attempts = outcomes.flatMap { (it.errorOrNull() as? PlexError.ServerUnreachable)?.attempts.orEmpty() }
         return PlexResult.err(
             PlexError.ServerUnreachable(
                 resource.name,

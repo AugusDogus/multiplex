@@ -169,23 +169,33 @@ public final class RoomModel {
     // MARK: Transport through the arbiter
 
     func requestPause(_ paused: Bool, at positionMs: UInt64) {
-        perform { try await $0.setPaused(paused, at: positionMs) }
+        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
+            try await syncPlay.setPaused(paused, at: positionMs)
+        }
     }
 
     func requestSeek(to positionMs: UInt64) {
-        perform { try await $0.seek(to: positionMs) }
+        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
+            try await syncPlay.seek(to: positionMs)
+        }
     }
 
     public func sendChat(_ body: String) {
-        perform { try await $0.sendChat(body) }
+        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
+            try await syncPlay.sendChat(body)
+        }
     }
 
     public func react(_ reaction: String) {
-        perform { try await $0.react(reaction) }
+        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
+            try await syncPlay.react(reaction)
+        }
     }
 
     public func setReady(_ ready: Bool) {
-        perform { try await $0.setReady(ready) }
+        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
+            try await syncPlay.setReady(ready)
+        }
     }
 
     private func perform(_ action: @escaping @Sendable (SyncPlaySession) async throws(PlexError) -> Void) {

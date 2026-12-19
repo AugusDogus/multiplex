@@ -88,8 +88,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                state.status = .ended
-                onEnded?()
+                self.state.status = .ended
+                self.onEnded?()
             }
         }
         if !source.isLive {

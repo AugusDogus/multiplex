@@ -46,9 +46,15 @@ private struct MultiplexGlassButton: ViewModifier {
     func body(content: Content) -> some View {
         let glass = MultiplexGlass<Capsule>.usesGlass(tier: theme.tier, backdrop: backdrop, reduceTransparency: reduceTransparency)
         switch (glass, prominent) {
-        case (true, true): content.buttonStyle(.glassProminent)
+        case (true, true):
+            content
+                .foregroundStyle(theme.palette.onAccent.color)
+                .buttonStyle(.glassProminent)
         case (true, false): content.buttonStyle(.glass)
-        case (false, true): content.buttonStyle(.borderedProminent)
+        case (false, true):
+            content
+                .foregroundStyle(theme.palette.onAccent.color)
+                .buttonStyle(.borderedProminent)
         case (false, false): content.buttonStyle(.bordered)
         }
     }

@@ -22,9 +22,9 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ShortNavigationBar
-import androidx.compose.material3.ShortNavigationBarDefaults
-import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -98,7 +98,7 @@ enum class Destination(val label: String, val icon: ImageVector, val kind: Media
     Live("Live", Icons.Default.LiveTv, MediaKind.LiveTv),
     Music("Music", Icons.Default.MusicNote, MediaKind.Music),
     Photos("Photos", Icons.Default.PhotoLibrary, MediaKind.Photos),
-    Together("Together", Icons.Default.Groups, null),
+    Together("Rooms", Icons.Default.Groups, null),
 }
 
 /** Full-screen browsing layered over the tabs: a show's seasons, or any other item's details sheet. */
@@ -209,19 +209,26 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     verticalArrangement = Arrangement.spacedBy(spacing.quarter),
                 ) {
                     MiniPlayerSlot(viewModel, onOpen = { playerOpen = true })
-                    // Material 3 Expressive floating short navigation bar over Haze glass.
-                    ShortNavigationBar(
+                    // Floating monochrome navigation bar over Haze glass with all 6 destinations visible.
+                    NavigationBar(
                         modifier = Modifier.fillMaxWidth().clip(Multiplex.sheetShape).multiplexGlass(haze),
                         containerColor = Color.Transparent,
                         windowInsets = WindowInsets(0),
-                        arrangement = ShortNavigationBarDefaults.arrangement,
                     ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Multiplex.palette.textPrimary,
+                            selectedTextColor = Multiplex.palette.textPrimary,
+                            indicatorColor = Multiplex.palette.surface3,
+                            unselectedIconColor = Multiplex.palette.textSecondary,
+                            unselectedTextColor = Multiplex.palette.textSecondary,
+                        )
                         Destination.entries.forEach { d ->
-                            ShortNavigationBarItem(
+                            NavigationBarItem(
                                 selected = destination == d,
                                 onClick = { destination = d },
-                                icon = { Icon(d.icon, contentDescription = null) },
-                                label = { Text(d.label) },
+                                icon = { Icon(d.icon, contentDescription = d.label) },
+                                label = { Text(d.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip) },
+                                colors = navColors,
                             )
                         }
                     }
