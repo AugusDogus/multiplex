@@ -18,6 +18,12 @@ public struct PlayerScreen: View {
     @State private var chromeVisible = true
     @State private var roomVisible = false
     @State private var tracksVisible = false
+    @State private var doubleTapIndicator: DoubleTapSkip?
+
+    private enum DoubleTapSkip: Equatable {
+        case back
+        case forward
+    }
 
     /// Idle time before playback chrome hides. Behavioural, not a motion token.
     static let chromeIdle = Duration.seconds(4)
@@ -29,7 +35,7 @@ public struct PlayerScreen: View {
         let state = controller.state
         let resolvedDurationMs = state.durationMs ?? app.player.current?.duration.map { UInt64(max(0, $0)) }
         let isLive = resolvedDurationMs == nil && app.player.current?.playable == .live
-        ZStack(alignment: .bottom) {
+        ZStack {
             theme.palette.canvas.color.ignoresSafeArea()
             PlayerSurface(controller: controller)
                 .ignoresSafeArea()
@@ -39,6 +45,45 @@ public struct PlayerScreen: View {
                         videoPictureSubtitleOverlay(text: subtitleText, aspectRatio: resolvedVideoAspectRatio)
                     }
                 }
+                #if os(iOS)
+                .overlay {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { location in
+                                guard !isLive, let duration = resolvedDurationMs, duration > 0 else { return }
+                                let isBack = location.x < proxy.size.width / 2
+                                let currentMs = controller.state.positionMs
+                                let step = MultiplexTransport<EmptyView>.skipMs
+                                let target = isBack
+                                    ? (currentMs > step ? currentMs - step : 0)
+                                    : min(duration, currentMs + step)
+                                app.seek(to: target)
+                                doubleTapIndicator = isBack ? .back : .forward
+                            }
+                            .onTapGesture(count: 1) {
+                                chromeVisible.toggle()
+                            }
+                    }
+                    .ignoresSafeArea()
+                }
+                #endif
+
+            if let skipDir = doubleTapIndicator {
+                HStack {
+                    if skipDir == .forward { Spacer() }
+                    Label(skipDir == .back ? "−10s" : "+10s", systemImage: skipDir == .back ? "gobackward.10" : "goforward.10")
+                        .font(theme.font(.body).weight(.semibold).monospacedDigit())
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .padding(.horizontal, theme.gap)
+                        .padding(.vertical, theme.gap * 0.5)
+                        .multiplexGlass(in: Capsule())
+                        .padding(.horizontal, theme.edgeInset * 2)
+                    if skipDir == .back { Spacer() }
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
 
             if case let .failed(message) = state.status {
                 playbackErrorOverlay(message: PlexError.sanitizeUserMessage(message))
@@ -46,71 +91,63 @@ public struct PlayerScreen: View {
                 playbackErrorOverlay(message: err.userFacingMessage)
             }
 
-            VStack(alignment: .trailing, spacing: theme.gap / 2) {
-                if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
-                    UpNextCard(
-                        episode: next,
-                        countdownSeconds: app.player.upNextCountdownSeconds,
-                        onPlay: { app.player.playUpNext() },
-                        onDismiss: { app.player.dismissUpNext() }
-                    )
-                    .padding(.horizontal, theme.edgeInset)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-
-                if let marker = app.player.activeMarker {
-                    SkipMarkerPill(marker: marker) {
-                        app.skipActiveMarker()
-                    }
-                    .padding(.horizontal, theme.edgeInset)
-                    .padding(.bottom, chromeVisible ? 0 : theme.edgeInset)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
+            VStack(spacing: 0) {
                 if chromeVisible {
-                    MultiplexTransport(
-                        title: app.player.current?.title ?? "",
-                        positionMs: state.positionMs,
-                        durationMs: resolvedDurationMs,
-                        isPlaying: state.status == .playing,
-                        sync: app.room.isActive ? app.room.sync : .solo,
-                        onTogglePlay: { app.togglePlay() },
-                        onSeek: { app.seek(to: $0) }
-                    ) {
-                        if !isLive && app.player.hasMatchingPlaybackServer {
-                            qualityControl
-                        }
-                        if !app.room.isActive && !isLive {
-                            speedControl
-                        }
-                        if hasSelectableTracks || (!isLive && app.player.hasMatchingPlaybackServer) {
-                            Button("Audio, Subtitles & Quality", systemImage: "captions.bubble") {
-                                tracksVisible = true
-                            }
-                            .labelStyle(.iconOnly)
-                        }
-                        #if os(iOS)
-                        if AVPictureInPictureController.isPictureInPictureSupported() {
-                            Button(
-                                state.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture",
-                                systemImage: state.isPictureInPictureActive ? "pip.exit" : "pip.enter"
-                            ) {
-                                controller.togglePictureInPicture()
-                            }
-                            .labelStyle(.iconOnly)
-                            .disabled(!state.isPictureInPicturePossible && !state.isPictureInPictureActive)
-                        }
-                        AirPlayButton()
-                            .frame(width: theme.size(.title), height: theme.size(.title))
-                        #endif
-                        if app.player.hasMatchingPlaybackServer {
-                            Button("Watch Together", systemImage: "person.2.fill") { roomVisible.toggle() }
-                                .labelStyle(.iconOnly)
-                        }
-                        Button("Close", systemImage: "xmark") { app.player.stop() }
-                            .labelStyle(.iconOnly)
+                    topChromeOverlay(state: state, controller: controller)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                Spacer(minLength: 0)
+
+                VStack(alignment: .trailing, spacing: theme.gap / 2) {
+                    if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
+                        UpNextCard(
+                            episode: next,
+                            countdownSeconds: app.player.upNextCountdownSeconds,
+                            onPlay: { app.player.playUpNext() },
+                            onDismiss: { app.player.dismissUpNext() }
+                        )
+                        .padding(.horizontal, theme.edgeInset)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                    if let marker = app.player.activeMarker {
+                        SkipMarkerPill(marker: marker) {
+                            app.skipActiveMarker()
+                        }
+                        .padding(.horizontal, theme.edgeInset)
+                        .padding(.bottom, chromeVisible ? 0 : theme.edgeInset)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    if chromeVisible {
+                        MultiplexTransport(
+                            title: app.player.current?.title ?? "",
+                            positionMs: state.positionMs,
+                            durationMs: resolvedDurationMs,
+                            isPlaying: state.status == .playing,
+                            sync: app.room.isActive ? app.room.sync : .solo,
+                            onTogglePlay: { app.togglePlay() },
+                            onSeek: { app.seek(to: $0) }
+                        ) {
+                            if hasSelectableTracks || (!isLive && app.player.hasMatchingPlaybackServer) {
+                                Button {
+                                    tracksVisible = true
+                                } label: {
+                                    MultiplexDeckChipLabel("Subtitles", systemImage: "captions.bubble")
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Audio, Subtitles & Quality")
+                            }
+                            if !isLive && app.player.hasMatchingPlaybackServer {
+                                qualityControl
+                            }
+                            if !app.room.isActive && !isLive {
+                                speedControl
+                            }
+                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
         }
@@ -130,8 +167,14 @@ public struct PlayerScreen: View {
         .environment(\.chromeBackdrop, state.isHDR ? .hdrVideo : .sdrVideo)
         .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: chromeVisible)
         .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: roomVisible)
+        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: doubleTapIndicator)
         .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.activeMarker?.id)
         .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.shouldShowUpNext)
+        .task(id: doubleTapIndicator) {
+            guard doubleTapIndicator != nil else { return }
+            try? await Task.sleep(for: .milliseconds(650))
+            if !Task.isCancelled { doubleTapIndicator = nil }
+        }
         .task(id: chromeVisible) {
             // Chrome fades after a few seconds of playback; any interaction brings it back.
             guard chromeVisible, state.status == .playing else { return }
@@ -139,7 +182,6 @@ public struct PlayerScreen: View {
             if !Task.isCancelled && !tracksVisible && !roomVisible { chromeVisible = false }
         }
         #if os(iOS)
-        .onTapGesture { chromeVisible.toggle() }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden(!chromeVisible)
         #else
@@ -147,6 +189,101 @@ public struct PlayerScreen: View {
         .onExitCommand { if chromeVisible { app.player.stop() } else { chromeVisible = true } }
         .onMoveCommand { _ in chromeVisible = true }
         #endif
+    }
+
+    private func topChromeOverlay(state: PlaybackState, controller: PlaybackController) -> some View {
+        VStack(alignment: .leading, spacing: theme.gap * 0.85) {
+            HStack(spacing: theme.gap * 0.5) {
+                Button {
+                    app.player.stop()
+                } label: {
+                    MultiplexDeckCircleIcon(systemImage: "xmark")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+
+                #if os(iOS)
+                if AVPictureInPictureController.isPictureInPictureSupported() {
+                    Button {
+                        controller.togglePictureInPicture()
+                    } label: {
+                        MultiplexDeckCircleIcon(systemImage: state.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(state.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
+                    .disabled(!state.isPictureInPicturePossible && !state.isPictureInPictureActive)
+                    .opacity((!state.isPictureInPicturePossible && !state.isPictureInPictureActive) ? 0.45 : 1)
+                }
+                #endif
+
+                Spacer(minLength: 0)
+
+                #if os(iOS)
+                AirPlayButton()
+                    .frame(width: 44, height: 44)
+                    .multiplexGlass(in: Circle(), interactive: true)
+                    .accessibilityLabel("AirPlay")
+                #endif
+
+                if app.player.hasMatchingPlaybackServer {
+                    Button {
+                        roomVisible.toggle()
+                    } label: {
+                        MultiplexDeckCircleIcon(systemImage: "person.2.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Watch Together")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: theme.gap * 0.5) {
+                    if let subtitle = app.player.current?.heroMetadataLine {
+                        Text(subtitle)
+                            .font(theme.font(.caption).weight(.medium))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                            .lineLimit(1)
+                    }
+                    if app.room.isActive {
+                        syncHeaderBadge(app.room.sync)
+                    }
+                }
+                if let title = app.player.current?.title, !title.isEmpty {
+                    Text(title)
+                        .font(theme.font(.title).weight(.semibold))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .shadow(color: theme.palette.canvas.color.opacity(0.6), radius: 6, y: 1)
+        }
+        .padding(.horizontal, theme.edgeInset)
+        .padding(.top, theme.gap * 0.5)
+        .padding(.bottom, theme.gap * 1.5)
+        .background(
+            LinearGradient(
+                colors: [theme.palette.canvas.color.opacity(0.75), theme.palette.canvas.color.opacity(0)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+        )
+    }
+
+    @ViewBuilder private func syncHeaderBadge(_ sync: MultiplexSyncState) -> some View {
+        switch sync {
+        case .solo:
+            EmptyView()
+        case .inSync:
+            Label("In sync", systemImage: "person.2.fill")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.syncActive.color)
+        case let .correcting(rate):
+            Label(rate >= 1 ? "Catching up" : "Easing back", systemImage: "arrow.triangle.2.circlepath")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.warning.color)
+        }
     }
 
     private var resolvedVideoAspectRatio: CGFloat {
@@ -258,9 +395,9 @@ public struct PlayerScreen: View {
                 }
             }
         } label: {
-            Text(app.player.quality.shortLabel)
-                .font(theme.font(.caption).monospacedDigit())
+            MultiplexDeckChipLabel(app.player.quality.shortLabel, systemImage: "slider.horizontal.3")
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Video quality \(app.player.quality.label)")
     }
 
@@ -278,9 +415,9 @@ public struct PlayerScreen: View {
                 }
             }
         } label: {
-            Text(Self.speedLabel(app.player.playbackSpeed))
-                .font(theme.font(.caption).monospacedDigit())
+            MultiplexDeckChipLabel(Self.speedLabel(app.player.playbackSpeed), systemImage: "gauge.with.needle")
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Playback speed \(Self.speedLabel(app.player.playbackSpeed))")
     }
 

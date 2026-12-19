@@ -2,15 +2,20 @@
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Watch Together sync indicator shown in the transport.
+/// Watch Together sync indicator shown in the transport header.
 public enum MultiplexSyncState: Sendable, Equatable {
     case solo
     case inSync
     case correcting(rate: Double)
 }
 
-/// Player transport: scrubber, play/pause, skip and a trailing accessory (AirPlay, Watch
-/// Together). Floats on glass, which withdraws over HDR video via `chromeBackdrop`.
+/// Cinema player deck inspired by Crucible's docked/floating Liquid Glass layout:
+/// - In portrait (docked below the video), controls float directly on the pure-black canvas with
+///   no enclosing box: sleek custom scrubber with elapsed / remaining digits, a prominent white
+///   Play/Pause hero circle flanked by Liquid Glass ±10s circles, and an equal-width row of Liquid
+///   Glass control capsules.
+/// - In landscape (compact height), the deck condenses into a floating Liquid Glass panel over the
+///   foot of the picture (automatically withdrawing glass over HDR via `chromeBackdrop`).
 public struct MultiplexTransport<Accessory: View>: View {
     public typealias SyncState = MultiplexSyncState
 
@@ -26,14 +31,14 @@ public struct MultiplexTransport<Accessory: View>: View {
     @State private var scrubFraction: Double = 0
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
 
     /// Skip interval for the back/forward buttons and tvOS left/right presses.
     public static var skipMs: UInt64 { 10_000 }
 
     public init(
-        title: String,
+        title: String = "",
         positionMs: UInt64,
         durationMs: UInt64?,
         isPlaying: Bool,
@@ -53,84 +58,66 @@ public struct MultiplexTransport<Accessory: View>: View {
     }
 
     private var isLive: Bool { durationMs == nil }
+
+    private var isFloating: Bool {
+        #if os(iOS)
+        return verticalSizeClass == .compact
+        #else
+        return true
+        #endif
+    }
+
     private var fraction: Double {
         guard let durationMs, durationMs > 0 else { return 0 }
         return min(1, Double(positionMs) / Double(durationMs))
     }
+
+    private var displayedFraction: Double {
+        isScrubbing ? scrubFraction : fraction
+    }
+
     private var displayedPositionMs: UInt64 {
         guard isScrubbing, let durationMs, durationMs > 0 else { return positionMs }
         return UInt64((min(1, max(0, scrubFraction)) * Double(durationMs)).rounded())
     }
 
-    public var body: some View {
-        let isCompact: Bool = {
-            #if os(iOS)
-            return horizontalSizeClass == .compact
-            #else
-            return false
-            #endif
-        }()
-        VStack(alignment: .leading, spacing: theme.gap / 2) {
-            HStack(spacing: theme.gap / 2) {
-                Text(title).font(theme.font(.title)).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: theme.gap / 2)
-                if isCompact {
-                    Text(isLive ? "LIVE" : "\(Self.clock(displayedPositionMs)) / \(Self.clock(durationMs ?? 0))")
-                        .font(theme.font(.caption).monospacedDigit())
-                        .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
-                        .lineLimit(1)
-                }
-                syncBadge
-            }
-            scrubber
-            if isCompact {
-                HStack(spacing: theme.gap) {
-                    Spacer(minLength: 0)
-                    Button { skip(back: true) } label: { Image(systemName: "gobackward.10") }
-                        .accessibilityLabel("Back 10 seconds")
-                        .disabled(isLive)
-                    Button(action: onTogglePlay) { Image(systemName: isPlaying ? "pause.fill" : "play.fill") }
-                        .accessibilityLabel(isPlaying ? "Pause" : "Play")
-                    Button { skip(back: false) } label: { Image(systemName: "goforward.10") }
-                        .accessibilityLabel("Forward 10 seconds")
-                        .disabled(isLive)
-                    Spacer(minLength: 0)
-                }
-                .font(theme.font(.title))
-                .multiplexGlassButton()
+    private var remainingMs: UInt64 {
+        guard let durationMs, durationMs > displayedPositionMs else { return 0 }
+        return durationMs - displayedPositionMs
+    }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: theme.gap / 2) {
-                        accessory
-                    }
-                }
-                .font(theme.font(.body))
-                .multiplexGlassButton()
+    public var body: some View {
+        let playSize: CGFloat = isFloating ? 60 : 72
+        let sideSize: CGFloat = isFloating ? 48 : 56
+        let sectionGap: CGFloat = isFloating ? theme.gap * 0.7 : theme.gap * 1.35
+
+        let deckContent = VStack(spacing: sectionGap) {
+            scrubberBlock
+            transportTrio(playSize: playSize, sideSize: sideSize)
+            HStack(spacing: theme.gap * 0.6) {
+                accessory
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: 620)
+        .frame(maxWidth: .infinity)
+
+        Group {
+            if isFloating {
+                deckContent
+                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.vertical, theme.gap * 0.85)
+                    .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.bottom, theme.gap * 0.5)
             } else {
-                HStack(spacing: theme.gap) {
-                    Button { skip(back: true) } label: { Image(systemName: "gobackward.10") }
-                        .accessibilityLabel("Back 10 seconds")
-                        .disabled(isLive)
-                    Button(action: onTogglePlay) { Image(systemName: isPlaying ? "pause.fill" : "play.fill") }
-                        .accessibilityLabel(isPlaying ? "Pause" : "Play")
-                    Button { skip(back: false) } label: { Image(systemName: "goforward.10") }
-                        .accessibilityLabel("Forward 10 seconds")
-                        .disabled(isLive)
-                    Spacer()
-                    Text(isLive ? "LIVE" : "\(Self.clock(displayedPositionMs)) / \(Self.clock(durationMs ?? 0))")
-                        .font(theme.font(.caption).monospacedDigit())
-                        .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
-                    accessory
-                }
-                .font(theme.font(.title))
-                .multiplexGlassButton()
+                // Docked portrait deck: open pure-black cinema theater canvas with NO enclosing card.
+                deckContent
+                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.top, theme.gap * 0.5)
+                    .padding(.bottom, theme.gap)
             }
         }
-        .padding(theme.gap)
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: theme.vh(MultiplexTokens.Primitive.transportBarHeightVh))
-        .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
-        .padding(theme.edgeInset)
         #if os(tvOS)
         .onMoveCommand { direction in
             if direction == .left { skip(back: true) }
@@ -139,61 +126,129 @@ public struct MultiplexTransport<Accessory: View>: View {
         #endif
     }
 
-    @ViewBuilder private var scrubber: some View {
-        let height = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
-        #if os(iOS)
-        if let durationMs, !isLive {
-            Slider(
-                value: Binding(
-                    get: { isScrubbing ? scrubFraction : fraction },
-                    set: { newValue in
-                        let clamped = min(1, max(0, newValue))
-                        scrubFraction = clamped
-                        if !isScrubbing {
-                            onSeek(UInt64((clamped * Double(durationMs)).rounded()))
-                        }
-                    }
-                ),
-                in: 0...1,
-                onEditingChanged: { editing in
-                    if editing {
-                        scrubFraction = fraction
-                        isScrubbing = true
-                    } else if isScrubbing {
-                        isScrubbing = false
-                        let targetMs = UInt64((min(1, max(0, scrubFraction)) * Double(durationMs)).rounded())
-                        onSeek(targetMs)
-                    }
+    private var scrubberBlock: some View {
+        VStack(spacing: theme.gap * 0.25) {
+            cinemaScrubber
+            HStack {
+                if isLive {
+                    Label("LIVE", systemImage: "dot.radiowaves.left.and.right")
+                        .font(theme.font(.caption).monospacedDigit())
+                        .foregroundStyle(theme.palette.live.color)
+                    Spacer()
+                } else {
+                    Text(Self.clock(displayedPositionMs))
+                        .font(theme.font(.caption).monospacedDigit())
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                    Spacer()
+                    Text(remainingMs > 0 ? "−\(Self.clock(remainingMs))" : Self.clock(0))
+                        .font(theme.font(.caption).monospacedDigit())
+                        .foregroundStyle(theme.palette.textSecondary.color)
                 }
-            )
-            .accessibilityLabel("Playback position")
-        }
-        #else
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule().fill(theme.palette.surface4.color)
-                Capsule().fill(theme.palette.accent.color).frame(width: proxy.size.width * CGFloat(fraction))
             }
-        }
-        .frame(height: height)
-        #endif
-        if isLive {
-            Capsule().fill(theme.palette.live.color).frame(height: height)
+            .lineLimit(1)
         }
     }
 
-    @ViewBuilder private var syncBadge: some View {
-        switch sync {
-        case .solo:
-            EmptyView()
-        case .inSync:
-            Label("In sync", systemImage: "person.2.fill")
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.syncActive.color)
-        case let .correcting(rate):
-            Label(rate >= 1 ? "Catching up" : "Easing back", systemImage: "arrow.triangle.2.circlepath")
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.warning.color)
+    @ViewBuilder private var cinemaScrubber: some View {
+        let trackHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
+        let thumbIdle = max(14, trackHeight * 2.4)
+        let thumbActive = max(18, trackHeight * 3.1)
+        let thumbSize = isScrubbing ? thumbActive : thumbIdle
+
+        if let durationMs, durationMs > 0, !isLive {
+            GeometryReader { proxy in
+                let width = max(1, proxy.size.width)
+                let progress = CGFloat(min(1, max(0, displayedFraction)))
+                let fillWidth = max(0, min(width, width * progress))
+                let thumbX = min(max(thumbSize / 2, fillWidth), width - thumbSize / 2)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(theme.palette.textPrimary.color.opacity(0.24))
+                        .frame(height: isScrubbing ? trackHeight * 1.25 : trackHeight)
+                    Capsule()
+                        .fill(theme.palette.accent.color)
+                        .frame(width: fillWidth, height: isScrubbing ? trackHeight * 1.25 : trackHeight)
+                    Circle()
+                        .fill(theme.palette.accent.color)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .shadow(color: theme.palette.canvas.color.opacity(0.45), radius: 4, y: 1)
+                        .position(x: thumbX, y: proxy.size.height / 2)
+                }
+                .contentShape(Rectangle())
+                #if os(iOS)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let clamped = min(1, max(0, Double(value.location.x / width)))
+                            scrubFraction = clamped
+                            isScrubbing = true
+                        }
+                        .onEnded { value in
+                            let clamped = min(1, max(0, Double(value.location.x / width)))
+                            scrubFraction = clamped
+                            isScrubbing = false
+                            let targetMs = UInt64((clamped * Double(durationMs)).rounded())
+                            onSeek(targetMs)
+                        }
+                )
+                #endif
+            }
+            .frame(height: 36)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(Self.clock(displayedPositionMs)) of \(Self.clock(durationMs))")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: skip(back: false)
+                case .decrement: skip(back: true)
+                @unknown default: break
+                }
+            }
+        } else {
+            Capsule()
+                .fill(isLive ? theme.palette.live.color : theme.palette.surface4.color)
+                .frame(height: trackHeight)
+                .padding(.vertical, theme.gap * 0.5)
+        }
+    }
+
+    private func transportTrio(playSize: CGFloat, sideSize: CGFloat) -> some View {
+        HStack(spacing: theme.gap * 1.4) {
+            Button { skip(back: true) } label: {
+                Image(systemName: "gobackward.10")
+                    .font(.system(size: isFloating ? 18 : 21, weight: .semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .frame(width: sideSize, height: sideSize)
+                    .multiplexGlass(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back 10 seconds")
+            .disabled(isLive)
+            .opacity(isLive ? 0.35 : 1)
+
+            Button(action: onTogglePlay) {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: isFloating ? 26 : 30, weight: .semibold))
+                    .foregroundStyle(theme.palette.onAccent.color)
+                    .frame(width: playSize, height: playSize)
+                    .background(theme.palette.accent.color, in: Circle())
+                    .shadow(color: theme.palette.canvas.color.opacity(0.35), radius: 8, y: 2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? "Pause" : "Play")
+
+            Button { skip(back: false) } label: {
+                Image(systemName: "goforward.10")
+                    .font(.system(size: isFloating ? 18 : 21, weight: .semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .frame(width: sideSize, height: sideSize)
+                    .multiplexGlass(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Forward 10 seconds")
+            .disabled(isLive)
+            .opacity(isLive ? 0.35 : 1)
         }
     }
 
@@ -205,12 +260,68 @@ public struct MultiplexTransport<Accessory: View>: View {
         onSeek(target)
     }
 
-    static func clock(_ ms: UInt64) -> String {
+    public static func clock(_ ms: UInt64) -> String {
         let total = ms / 1000
         let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60)
         let mm = minutes < 10 && hours > 0 ? "0\(minutes)" : "\(minutes)"
         let ss = seconds < 10 ? "0\(seconds)" : "\(seconds)"
         return hours > 0 ? "\(hours):\(mm):\(ss)" : "\(mm):\(ss)"
+    }
+}
+
+/// Evenly sized Liquid Glass deck capsule (icon + crisp label) for secondary player actions.
+public struct MultiplexDeckChipLabel: View {
+    let title: String
+    let systemImage: String
+    @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
+
+    public init(_ title: String, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    private var height: CGFloat {
+        #if os(iOS)
+        return verticalSizeClass == .compact ? 42 : 48
+        #else
+        return 48
+        #endif
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+            Text(title)
+                .font(theme.font(.caption).weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .foregroundStyle(theme.palette.textPrimary.color)
+        .padding(.horizontal, theme.gap * 0.6)
+        .frame(maxWidth: .infinity, minHeight: height)
+        .multiplexGlass(in: Capsule(), interactive: true)
+    }
+}
+
+/// Circular 44pt Liquid Glass top-bar icon button for the cinema player.
+public struct MultiplexDeckCircleIcon: View {
+    let systemImage: String
+    @Environment(\.multiplexTheme) private var theme
+
+    public init(systemImage: String) {
+        self.systemImage = systemImage
+    }
+
+    public var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .frame(width: 44, height: 44)
+            .multiplexGlass(in: Circle(), interactive: true)
     }
 }
 #endif
