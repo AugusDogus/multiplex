@@ -143,7 +143,7 @@ public final class PlayerTrackSession: Sendable {
     ) {
         subtitleFallback.reset()
         pendingQualityState = nil
-        let audioID = item.audioStreams.first(where: \.selected)?.id ?? item.audioStreams.first?.id
+        let audioID = MediaStream.effectiveAudio(in: item.audioStreams)?.id
         let subtitleID = item.subtitleStreams.first(where: \.selected)?.id
         var next = TrackSwitchState(
             selectedAudioID: audioID,
@@ -184,7 +184,7 @@ public final class PlayerTrackSession: Sendable {
     @discardableResult
     public func syncMetadataStreamsIfUnchanged(from item: MediaItem, expectedGeneration: UInt64) -> Bool {
         guard coordinator.generation == expectedGeneration else { return false }
-        let audioID = item.audioStreams.first(where: \.selected)?.id ?? item.audioStreams.first?.id
+        let audioID = MediaStream.effectiveAudio(in: item.audioStreams)?.id
         let subtitleID = item.subtitleStreams.first(where: \.selected)?.id
         coordinator.syncCommitted(audioID: audioID, subtitleID: subtitleID)
         notifyVisibleStateChanged()

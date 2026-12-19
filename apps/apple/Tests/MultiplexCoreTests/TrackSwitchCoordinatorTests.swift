@@ -2474,4 +2474,339 @@ private actor PersistGate {
         #expect(session.quality == .original)
         #expect(session.pendingQuality == nil)
     }
+
+    @Test func effectiveAudioExplicitSelectedBeatsDefaultAndFirstAcrossResetAndMetadataSync() throws {
+        func makeItem(ratingKey: String, partID: Int, streams: [[String: Any]]?) throws -> MediaItem {
+            var part: [String: Any] = [
+                "id": partID,
+                "key": "/library/parts/\(partID)/file",
+                "container": "mp4",
+            ]
+            if let streams {
+                part["Stream"] = streams
+            }
+            let json: [String: Any] = [
+                "ratingKey": ratingKey,
+                "key": "/library/metadata/\(ratingKey)",
+                "type": "movie",
+                "title": "Effective Audio Selected Precedence",
+                "duration": 6_000_000,
+                "Media": [[
+                    "videoCodec": "h264",
+                    "audioCodec": "aac",
+                    "width": 1920,
+                    "height": 1080,
+                    "Part": [part],
+                ]],
+            ]
+            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+
+        let item = try makeItem(ratingKey: "801", partID: 8001, streams: [
+            ["id": 1, "streamType": 1, "codec": "h264", "selected": true, "default": true],
+            ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+            ["id": 6, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "default": true],
+            ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "default": true],
+        ])
+        let summaryItem = try makeItem(ratingKey: "801", partID: 8001, streams: nil)
+
+        // Shared helper ignores non-audio streams and applies selected > isDefault > first precedence.
+        #expect(MediaStream.effectiveAudio(in: item.streams)?.id == 7)
+        #expect(MediaStream.effectiveAudio(in: item.audioStreams)?.id == 7)
+        #expect(MediaStream.effectiveAudio(in: []) == nil)
+        #expect(MediaStream.effectiveAudio(in: item.subtitleStreams) == nil)
+
+        // 1. resetForItem resolves audio 7 (explicit selected beats default 6 and first 5).
+        let resetSession = PlayerTrackSession()
+        var resetVisible = resetSession.visibleState
+        resetSession.onVisibleStateChanged = { resetVisible = $0 }
+        resetSession.resetForItem(item)
+
+        #expect(resetSession.selectedAudioID == 7)
+        #expect(resetSession.selectedSubtitleID == nil)
+        #expect(resetVisible.selectedAudioID == 7)
+        #expect(resetSession.committedState.selectedAudioID == 7)
+        #expect(resetSession.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0)))
+
+        // 2. syncMetadataStreamsIfUnchanged resolves audio 7 after initial summary load without streams.
+        let syncSession = PlayerTrackSession()
+        var syncVisible = syncSession.visibleState
+        syncSession.onVisibleStateChanged = { syncVisible = $0 }
+        syncSession.resetForItem(summaryItem)
+        #expect(syncSession.selectedAudioID == nil)
+
+        let synced = syncSession.syncMetadataStreamsIfUnchanged(from: item, expectedGeneration: syncSession.generation)
+        #expect(synced)
+        #expect(syncSession.selectedAudioID == 7)
+        #expect(syncSession.selectedSubtitleID == nil)
+        #expect(syncVisible.selectedAudioID == 7)
+        #expect(syncSession.committedState.selectedAudioID == 7)
+        #expect(syncSession.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0)))
+    }
+
+    @Test func effectiveAudioDefaultBeatsFirstAndBitmapSubtitlePersistsDefaultAudioAcrossResetAndMetadataSync() async throws {
+        func makeItem(ratingKey: String, partID: Int, streams: [[String: Any]]?) throws -> MediaItem {
+            var part: [String: Any] = [
+                "id": partID,
+                "key": "/library/parts/\(partID)/file",
+                "container": "mp4",
+            ]
+            if let streams {
+                part["Stream"] = streams
+            }
+            let json: [String: Any] = [
+                "ratingKey": ratingKey,
+                "key": "/library/metadata/\(ratingKey)",
+                "type": "movie",
+                "title": "Default Audio Bitmap Subtitle Reproducer",
+                "duration": 6_000_000,
+                "Media": [[
+                    "videoCodec": "h264",
+                    "audioCodec": "aac",
+                    "width": 1920,
+                    "height": 1080,
+                    "Part": [part],
+                ]],
+            ]
+            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+
+        let bitmapSubtitleID = 30
+        let item = try makeItem(ratingKey: "802", partID: 8002, streams: [
+            ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+            ["id": 6, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "default": true],
+            ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
+            ["id": bitmapSubtitleID, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng"],
+        ])
+        let summaryItem = try makeItem(ratingKey: "802", partID: 8002, streams: nil)
+        let nativeAudioTracks = [
+            MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
+            MediaTrackDescriptor(id: "av-audio-1", index: 1, displayName: "Japanese", languageCode: "ja"),
+            MediaTrackDescriptor(id: "av-audio-2", index: 2, displayName: "French", languageCode: "fr"),
+        ]
+
+        #expect(MediaStream.effectiveAudio(in: item.audioStreams)?.id == 6)
+
+        // 1. resetForItem picks default audio 6, matches native AV track for 6, and selecting bitmap subtitle persists (6, 30).
+        let resetSession = PlayerTrackSession()
+        var resetVisible = resetSession.visibleState
+        var resetReloads: [TrackSwitchState] = []
+        resetSession.onVisibleStateChanged = { resetVisible = $0 }
+        resetSession.resetForItem(item)
+
+        #expect(resetSession.selectedAudioID == 6)
+        #expect(resetVisible.selectedAudioID == 6)
+        #expect(resetSession.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 6, subtitleStreamID: 0)))
+
+        let resetSelectedStream = try #require(item.audioStreams.first(where: { $0.id == resetSession.selectedAudioID }))
+        let resetMatchedAV = MediaStreamMatcher.match(
+            stream: resetSelectedStream,
+            in: nativeAudioTracks,
+            plexStreams: item.audioStreams
+        )
+        #expect(resetMatchedAV?.id == "av-audio-1")
+
+        let resetGate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 6, subtitleStreamID: 0))
+        let maybeResetSubTask = resetSession.selectSubtitleStream(
+            bitmapSubtitleID,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 8002,
+            persist: { selection throws(PlexError) in try await resetGate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 15_000, autoplay: true) },
+            onReload: { state, _ in resetReloads.append(state) }
+        )
+        let resetSubTask = try #require(maybeResetSubTask)
+        await resetGate.waitForReceivedCount(1)
+        await resetGate.finishNext(with: .success(()))
+
+        let expectedBurnState = TrackSwitchState(
+            selectedAudioID: 6,
+            selectedSubtitleID: bitmapSubtitleID,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+        #expect(await resetSubTask.value == .reloadRequired(
+            state: expectedBurnState,
+            snapshot: LivePlaybackSnapshot(positionMs: 15_000, autoplay: true)
+        ))
+        #expect(await resetGate.received == [TrackStreamSelection(audioStreamID: 6, subtitleStreamID: bitmapSubtitleID)])
+        #expect(await resetGate.serverSelection == TrackStreamSelection(audioStreamID: 6, subtitleStreamID: bitmapSubtitleID))
+        #expect(resetReloads == [expectedBurnState])
+        #expect(resetVisible.selectedAudioID == 6)
+        #expect(resetVisible.selectedSubtitleID == bitmapSubtitleID)
+        #expect(resetVisible.isBurningSubtitles)
+
+        // 2. syncMetadataStreamsIfUnchanged also picks default audio 6, matches native track av-audio-1, and persists (6, 30).
+        let syncSession = PlayerTrackSession()
+        var syncVisible = syncSession.visibleState
+        var syncReloads: [TrackSwitchState] = []
+        syncSession.onVisibleStateChanged = { syncVisible = $0 }
+        syncSession.resetForItem(summaryItem)
+        #expect(syncSession.selectedAudioID == nil)
+
+        let synced = syncSession.syncMetadataStreamsIfUnchanged(from: item, expectedGeneration: syncSession.generation)
+        #expect(synced)
+        #expect(syncSession.selectedAudioID == 6)
+        #expect(syncVisible.selectedAudioID == 6)
+        #expect(syncSession.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 6, subtitleStreamID: 0)))
+
+        let syncSelectedStream = try #require(item.audioStreams.first(where: { $0.id == syncSession.selectedAudioID }))
+        let syncMatchedAV = MediaStreamMatcher.match(
+            stream: syncSelectedStream,
+            in: nativeAudioTracks,
+            plexStreams: item.audioStreams
+        )
+        #expect(syncMatchedAV?.id == "av-audio-1")
+
+        let syncGate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 6, subtitleStreamID: 0))
+        let maybeSyncSubTask = syncSession.selectSubtitleStream(
+            bitmapSubtitleID,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 8002,
+            persist: { selection throws(PlexError) in try await syncGate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 18_000, autoplay: true) },
+            onReload: { state, _ in syncReloads.append(state) }
+        )
+        let syncSubTask = try #require(maybeSyncSubTask)
+        await syncGate.waitForReceivedCount(1)
+        await syncGate.finishNext(with: .success(()))
+
+        #expect(await syncSubTask.value == .reloadRequired(
+            state: expectedBurnState,
+            snapshot: LivePlaybackSnapshot(positionMs: 18_000, autoplay: true)
+        ))
+        #expect(await syncGate.received == [TrackStreamSelection(audioStreamID: 6, subtitleStreamID: bitmapSubtitleID)])
+        #expect(await syncGate.serverSelection == TrackStreamSelection(audioStreamID: 6, subtitleStreamID: bitmapSubtitleID))
+        #expect(syncReloads == [expectedBurnState])
+        #expect(syncVisible.selectedAudioID == 6)
+        #expect(syncVisible.selectedSubtitleID == bitmapSubtitleID)
+        #expect(syncVisible.isBurningSubtitles)
+    }
+
+    @Test func unflaggedAudioFallsBackToFirstAndReassertsFirstAfterDroppedPutAndQualityChange() async throws {
+        func makeItem(ratingKey: String, partID: Int, streams: [[String: Any]]?) throws -> MediaItem {
+            var part: [String: Any] = [
+                "id": partID,
+                "key": "/library/parts/\(partID)/file",
+                "container": "mp4",
+            ]
+            if let streams {
+                part["Stream"] = streams
+            }
+            let json: [String: Any] = [
+                "ratingKey": ratingKey,
+                "key": "/library/metadata/\(ratingKey)",
+                "type": "movie",
+                "title": "Unflagged Audio Fallback Movie",
+                "duration": 6_000_000,
+                "Media": [[
+                    "videoCodec": "h264",
+                    "audioCodec": "aac",
+                    "width": 1920,
+                    "height": 1080,
+                    "Part": [part],
+                ]],
+            ]
+            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+
+        let item = try makeItem(ratingKey: "803", partID: 8003, streams: [
+            ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+            ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
+        ])
+        let summaryItem = try makeItem(ratingKey: "803", partID: 8003, streams: nil)
+        let nativeAudioTracks = [
+            MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
+            MediaTrackDescriptor(id: "av-audio-1", index: 1, displayName: "French", languageCode: "fr"),
+        ]
+        let dropError = PlexError.transport(
+            operation: "Select media streams for part 8003",
+            url: "https://server.plex.direct/library/parts/8003",
+            reason: "The network connection was lost."
+        )
+
+        #expect(MediaStream.effectiveAudio(in: item.audioStreams)?.id == 5)
+
+        func verifyFallbackAndReassert(viaMetadataSync: Bool) async throws {
+            let session = PlayerTrackSession()
+            var latestVisible = session.visibleState
+            var reloads: [(PlaybackQuality, TrackSwitchState)] = []
+            session.onVisibleStateChanged = { latestVisible = $0 }
+
+            if viaMetadataSync {
+                session.resetForItem(summaryItem)
+                #expect(session.selectedAudioID == nil)
+                let synced = session.syncMetadataStreamsIfUnchanged(from: item, expectedGeneration: session.generation)
+                #expect(synced)
+            } else {
+                session.resetForItem(item)
+            }
+
+            let baseline = TrackSwitchState(selectedAudioID: 5, selectedSubtitleID: nil)
+            #expect(session.selectedAudioID == 5)
+            #expect(latestVisible.selectedAudioID == 5)
+            #expect(session.committedState == baseline)
+            #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0)))
+
+            // Select audio 7, server applies 7, then response drops before reaching the client.
+            let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0))
+            let maybeSwitch = session.selectAudioStream(
+                7,
+                in: item,
+                nativeAudioTracks: nativeAudioTracks,
+                nativeSubtitleTracks: [],
+                serverName: "Home PMS",
+                partID: 8003,
+                persist: { selection throws(PlexError) in try await gate.call(selection) },
+                readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 20_000, autoplay: true) }
+            )
+            let switchTask = try #require(maybeSwitch)
+            await gate.waitForReceivedCount(1)
+            await gate.finishNext(with: .failure(dropError), appliedOnServer: true)
+
+            #expect(await switchTask.value == .failed(rolledBackTo: baseline, error: dropError, restoreError: nil))
+            #expect(session.selectedAudioID == 5)
+            #expect(latestVisible.selectedAudioID == 5)
+            #expect(session.serverPersistence == .unknown)
+            #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0))
+
+            // Quality change barrier must reassert audio 5 on PMS before reloading.
+            let maybeBarrier = session.setQuality(
+                .p720,
+                for: item,
+                isVideoPresentation: true,
+                serverName: "Home PMS",
+                activeItem: { item },
+                reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+                readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 22_000, autoplay: true) },
+                onReload: { state, _ in reloads.append((session.quality, state)) }
+            )
+            let barrier = try #require(maybeBarrier)
+            await gate.waitForReceivedCount(2)
+            #expect(reloads.isEmpty)
+            await gate.finishNext(with: .success(()))
+
+            #expect(await barrier.value == .executed(
+                state: baseline,
+                snapshot: LivePlaybackSnapshot(positionMs: 22_000, autoplay: true)
+            ))
+            #expect(await gate.received == [
+                TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0),
+                TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0),
+            ])
+            #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0))
+            #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0)))
+            #expect(reloads.count == 1)
+            #expect(reloads.first?.0 == .p720)
+            #expect(reloads.first?.1 == baseline)
+        }
+
+        try await verifyFallbackAndReassert(viaMetadataSync: false)
+        try await verifyFallbackAndReassert(viaMetadataSync: true)
+    }
 }

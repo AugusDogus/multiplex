@@ -130,6 +130,15 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         return label
     }
 
+    /// Resolves the effective audio stream using Plex's precedence:
+    /// explicit `selected`, then explicit `isDefault`, then the first audio stream.
+    public static func effectiveAudio(in streams: [MediaStream]) -> MediaStream? {
+        let audio = streams.filter { $0.kind == .audio }
+        return audio.first(where: \.selected)
+            ?? audio.first(where: \.isDefault)
+            ?? audio.first
+    }
+
     /// Disambiguates duplicate stream labels across a track list while suppressing noisy
     /// raw container codec strings like `MOV_TEXT` / `TX3G` unless genuinely needed.
     public static func disambiguatedLabels(for streams: [MediaStream]) -> [Int: String] {
