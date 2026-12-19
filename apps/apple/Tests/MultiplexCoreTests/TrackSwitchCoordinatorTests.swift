@@ -12,8 +12,14 @@ private actor PersistGate {
     private var activeCount = 0
     private(set) var maxConcurrent = 0
     private(set) var received: [TrackStreamSelection] = []
+    /// Simulates PMS's persisted stream pair (updated only when a PUT succeeds).
+    private(set) var serverSelection: TrackStreamSelection?
     private var pending: [Entry] = []
     private var entryWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    init(initialServerSelection: TrackStreamSelection? = nil) {
+        self.serverSelection = initialServerSelection
+    }
 
     func call(_ selection: TrackStreamSelection) async throws(PlexError) {
         activeCount += 1
@@ -26,6 +32,9 @@ private actor PersistGate {
         activeCount -= 1
         switch result {
         case .success:
+            var next = serverSelection ?? TrackStreamSelection()
+            next.merge(selection)
+            serverSelection = next
             return
         case let .failure(error):
             throw error
@@ -411,7 +420,7 @@ private actor PersistGate {
         let movText = MediaStream(id: 20, streamType: 3, codec: "mov_text", language: "English")
         let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: movText.id)
         let coordinator = TrackSwitchCoordinator(initialState: initial)
-        let gate = PersistGate()
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
         let probe = BarrierProbe()
 
         let inFlightProposal = TrackSwitchState(
@@ -427,9 +436,9 @@ private actor PersistGate {
             subtitleDeliveryMode: .burn
         )
 
-        // 1. Start t1 and wait until its PUT is actively in flight on PMS.
+        // 1. Start t1 (full stream pair) and wait until its PUT is actively in flight on PMS.
         let t1 = coordinator.submit(
-            selection: TrackStreamSelection(subtitleStreamID: 10),
+            selection: inFlightProposal.streamSelection,
             proposedState: inFlightProposal,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: probe.positionMs, autoplay: probe.autoplay) },
@@ -441,7 +450,7 @@ private actor PersistGate {
 
         // 2. Queue t2 behind t1, then call setQuality(.p720) barrier while t1 is still open.
         let t2 = coordinator.submit(
-            selection: TrackStreamSelection(subtitleStreamID: 11),
+            selection: queuedProposal.streamSelection,
             proposedState: queuedProposal,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: probe.positionMs, autoplay: probe.autoplay) },
@@ -463,6 +472,9 @@ private actor PersistGate {
                 updated.isBurningSubtitles = (mode == .burn)
                 return updated
             },
+            reconcilePersist: { selection throws(PlexError) in
+                try await gate.call(selection)
+            },
             readLiveSnapshot: {
                 if !probe.putFinished {
                     probe.executedBeforePutFinished = true
@@ -482,12 +494,15 @@ private actor PersistGate {
         await Task.yield()
         #expect(!probe.executedBeforePutFinished)
         #expect(probe.events.isEmpty)
-        #expect(await gate.received == [TrackStreamSelection(subtitleStreamID: 10)])
+        #expect(await gate.received == [TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10)])
 
         // Playback advances while waiting for the in-flight PUT to finish.
         probe.positionMs = 18_750
         probe.autoplay = false
         probe.putFinished = true
+        // Release t1 -> t1 succeeds on PMS (drifting PMS to sub 10), then barrier reconciles PMS back to (1, 20)!
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
         await gate.finishNext(with: .success(()))
 
         let o1 = await t1.value
@@ -510,16 +525,19 @@ private actor PersistGate {
         #expect(probe.events == ["t1:superseded", "t2:superseded", "barrier:executed"])
         #expect(coordinator.committedState == expectedBurnState)
         #expect(coordinator.activeState == expectedBurnState)
+        // Both coordinator committedState and PMS's final persisted stream pair match with ZERO divergence!
+        #expect(coordinator.persistedSelection == expectedBurnState.streamSelection)
+        #expect(await gate.serverSelection == expectedBurnState.streamSelection)
 
         // 3. Subsequent track switch chains strictly after the barrier with zero concurrent PUTs.
         let subsOff = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: nil)
         let t3 = coordinator.submit(
-            selection: TrackStreamSelection(subtitleStreamID: 0),
+            selection: subsOff.streamSelection,
             proposedState: subsOff,
             persist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 19_000, autoplay: false) }
         )
-        await gate.waitForReceivedCount(2)
+        await gate.waitForReceivedCount(3)
         await gate.finishNext(with: .success(()))
 
         #expect(await t3.value == .reloadRequired(
@@ -527,10 +545,151 @@ private actor PersistGate {
             snapshot: LivePlaybackSnapshot(positionMs: 19_000, autoplay: false)
         ))
         #expect(await gate.received == [
-            TrackStreamSelection(subtitleStreamID: 10),
-            TrackStreamSelection(subtitleStreamID: 0),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 0),
+        ])
+        #expect(await gate.serverSelection == subsOff.streamSelection)
+        #expect(coordinator.persistedSelection == subsOff.streamSelection)
+        #expect(await gate.maxConcurrent == 1)
+    }
+
+    @Test func barrierMakesZeroExtraNetworkCallsWhenNoSupersededPutDriftedServer() async {
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let coordinator = TrackSwitchCoordinator(initialState: initial)
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+
+        // Quality barrier without any prior drifted PUT must not touch PMS.
+        let b1 = coordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) }
+        )
+        #expect(await b1.value == .executed(
+            state: initial,
+            snapshot: LivePlaybackSnapshot(positionMs: 5_000, autoplay: true)
+        ))
+        #expect(await gate.received.isEmpty)
+
+        // Normal committed switch followed by barrier: persistedSelection == committedState.streamSelection -> zero extra calls.
+        let sub10 = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 10, isBurningSubtitles: true, subtitleDeliveryMode: .burn)
+        let t1 = coordinator.submit(
+            selection: sub10.streamSelection,
+            proposedState: sub10,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 6_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .success(()))
+        _ = await t1.value
+
+        let b2 = coordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 7_000, autoplay: true) }
+        )
+        #expect(await b2.value == .executed(
+            state: sub10,
+            snapshot: LivePlaybackSnapshot(positionMs: 7_000, autoplay: true)
+        ))
+        #expect(await gate.received == [sub10.streamSelection])
+        #expect(await gate.serverSelection == coordinator.committedState.streamSelection)
+    }
+
+    @Test func failedSaveAfterSupersededWriteReconcilesServerBackToCommittedPair() async {
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let coordinator = TrackSwitchCoordinator(initialState: initial)
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+        let serverError = PlexError.httpStatus(
+            operation: "Select media streams for part 77",
+            url: "https://server.plex.direct/library/parts/77",
+            status: 503
+        )
+
+        let sub10 = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: 10,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+        let sub11 = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: 11,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+
+        // 1. User picks subtitle 10; its PUT hits PMS.
+        let t1 = coordinator.submit(
+            selection: sub10.streamSelection,
+            proposedState: sub10,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(1)
+
+        // 2. While t1 is in flight, user picks subtitle 11 (superseding t1).
+        let t2 = coordinator.submit(
+            selection: sub11.streamSelection,
+            proposedState: sub11,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_500, autoplay: true) }
+        )
+
+        // 3. t1 succeeds on PMS (drifting PMS to sub 10), then t2 fails with 503.
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(serverError))
+
+        // 4. Coordinator must issue a compensating PUT restoring committedState (audio 1, sub 20) BEFORE rolling back!
+        await gate.waitForReceivedCount(3)
+        await gate.finishNext(with: .success(()))
+
+        #expect(await t1.value == .superseded)
+        #expect(await t2.value == .failed(rolledBackTo: initial, error: serverError))
+        #expect(coordinator.committedState == initial)
+        #expect(coordinator.activeState == initial)
+        #expect(coordinator.persistedSelection == initial.streamSelection)
+        #expect(await gate.serverSelection == initial.streamSelection)
+        #expect(await gate.received == [
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 11),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20),
         ])
         #expect(await gate.maxConcurrent == 1)
+    }
+
+    @Test func resetIsolatesPersistedSelectionAcrossItems() async {
+        let itemA = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let coordinator = TrackSwitchCoordinator(initialState: itemA)
+        let gate = PersistGate(initialServerSelection: itemA.streamSelection)
+
+        let itemASwitch = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 10, isBurningSubtitles: true, subtitleDeliveryMode: .burn)
+        let t1 = coordinator.submit(
+            selection: itemASwitch.streamSelection,
+            proposedState: itemASwitch,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 2_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(1)
+
+        // Switch to Item B while Item A's PUT is still in flight.
+        let itemB = TrackSwitchState(selectedAudioID: 50, selectedSubtitleID: nil)
+        coordinator.reset(to: itemB)
+
+        // Item A's PUT completes after reset -> must NOT pollute Item B's persistedSelection.
+        await gate.finishNext(with: .success(()))
+        #expect(await t1.value == .superseded)
+        #expect(coordinator.persistedSelection == nil)
+
+        // A barrier on Item B must NOT issue a bogus reconcile PUT.
+        let barrierB = coordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 1_000, autoplay: true) }
+        )
+        #expect(await barrierB.value == .executed(
+            state: itemB,
+            snapshot: LivePlaybackSnapshot(positionMs: 1_000, autoplay: true)
+        ))
+        #expect(await gate.received == [itemASwitch.streamSelection])
     }
 
     @Test func resetKeepsTailTaskChainedSoSubsequentSwitchNeverOverlapsInFlightPut() async {
@@ -854,5 +1013,81 @@ private actor PersistGate {
         }
         #expect(query(mkvURL)["subtitles"] == "burn")
         #expect(query(mkvURL)["subtitleSize"] == "100")
+    }
+
+    @Test func unmatchedEmbeddedSubtitlePreservesBurnAtOriginalQualityAndShortLabelIsOriginal() throws {
+        func query(_ url: URL) -> [String: String] {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+        }
+
+        // Verify PlaybackQuality.original shortLabel matches cross-platform convention.
+        #expect(PlaybackQuality.original.shortLabel == "Original")
+        #expect(PlaybackQuality.p1080.shortLabel == "1080p")
+        #expect(PlaybackQuality.p720.shortLabel == "720p")
+        #expect(PlaybackQuality.p480.shortLabel == "480p")
+
+        let undecodableEmbeddedASS = MediaStream(id: 42, streamType: 3, codec: "ass", language: "English")
+        let nativeMovText = MediaStream(id: 43, streamType: 3, codec: "mov_text", language: "English")
+        let mp4 = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
+
+        // Returning from 720p -> Original for an embedded subtitle previously found unmatched on Direct Play
+        // (nativeTrackMatched: false) MUST preserve `.burn` so captions never disappear.
+        let modeAt720 = PlaybackPlanner.effectiveSubtitleMode(
+            for: undecodableEmbeddedASS,
+            quality: .p720,
+            nativeTrackMatched: false
+        )
+        let modeBackAtOriginal = PlaybackPlanner.effectiveSubtitleMode(
+            for: undecodableEmbeddedASS,
+            quality: .original,
+            nativeTrackMatched: false
+        )
+        #expect(modeAt720 == .burn)
+        #expect(modeBackAtOriginal == .burn)
+
+        let plannedBurnAtOriginal = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: mp4,
+            decoder: .avFoundation,
+            offsetSeconds: 60,
+            viewport: (1920, 1080),
+            quality: .original,
+            burnSubtitles: modeBackAtOriginal == .burn,
+            subtitleMode: modeBackAtOriginal,
+            selectedSubtitle: undecodableEmbeddedASS
+        )
+        guard case let .hls(burnURL, _, _, _) = plannedBurnAtOriginal else {
+            Issue.record("expected HLS burn for unmatched embedded subtitle on Original, got \(plannedBurnAtOriginal)")
+            return
+        }
+        #expect(query(burnURL)["subtitles"] == "burn")
+        #expect(query(burnURL)["subtitleSize"] == "100")
+        #expect(query(burnURL)["directStream"] == "0")
+
+        // Meanwhile, natively matched embedded mov_text returning from 720p -> Original restores Direct Play.
+        let nativeModeBackAtOriginal = PlaybackPlanner.effectiveSubtitleMode(
+            for: nativeMovText,
+            quality: .original,
+            nativeTrackMatched: true
+        )
+        #expect(nativeModeBackAtOriginal == nil)
+        let plannedDirectAtOriginal = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: mp4,
+            decoder: .avFoundation,
+            offsetSeconds: 60,
+            viewport: (1920, 1080),
+            quality: .original,
+            burnSubtitles: false,
+            subtitleMode: nativeModeBackAtOriginal,
+            selectedSubtitle: nativeMovText
+        )
+        guard case .direct = plannedDirectAtOriginal else {
+            Issue.record("expected Direct Play for matched mov_text returning to Original, got \(plannedDirectAtOriginal)")
+            return
+        }
     }
 }

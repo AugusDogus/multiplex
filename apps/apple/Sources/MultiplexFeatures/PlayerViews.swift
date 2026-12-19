@@ -192,7 +192,13 @@ public struct PlayerScreen: View {
     }
 
     private func topChromeOverlay(state: PlaybackState, controller: PlaybackController) -> some View {
-        VStack(alignment: .leading, spacing: theme.gap * 0.85) {
+        let topButtonSize = MultiplexDeckCircleIcon.diameter(for: theme)
+        let disabledControlOpacity = MultiplexTokens.Primitive.sheetScrimOpacity * 0.75
+        let topScrimOpacity = (MultiplexTokens.Primitive.sheetScrimOpacity + MultiplexTokens.Primitive.heroScrimOpacity) / 2
+        let titleSpacing = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx) * 0.5
+        let titleShadowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx) * 0.5
+
+        return VStack(alignment: .leading, spacing: theme.gap * 0.85) {
             HStack(spacing: theme.gap * 0.5) {
                 Button {
                     app.player.stop()
@@ -212,7 +218,7 @@ public struct PlayerScreen: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(state.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
                     .disabled(!state.isPictureInPicturePossible && !state.isPictureInPictureActive)
-                    .opacity((!state.isPictureInPicturePossible && !state.isPictureInPictureActive) ? 0.45 : 1)
+                    .opacity((!state.isPictureInPicturePossible && !state.isPictureInPictureActive) ? disabledControlOpacity : 1)
                 }
                 #endif
 
@@ -220,7 +226,7 @@ public struct PlayerScreen: View {
 
                 #if os(iOS)
                 AirPlayButton()
-                    .frame(width: 44, height: 44)
+                    .frame(width: topButtonSize, height: topButtonSize)
                     .multiplexGlass(in: Circle(), interactive: true)
                     .accessibilityLabel("AirPlay")
                 #endif
@@ -236,7 +242,7 @@ public struct PlayerScreen: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: titleSpacing) {
                 HStack(spacing: theme.gap * 0.5) {
                     if let subtitle = app.player.current?.heroMetadataLine {
                         Text(subtitle)
@@ -256,14 +262,18 @@ public struct PlayerScreen: View {
                         .truncationMode(.tail)
                 }
             }
-            .shadow(color: theme.palette.canvas.color.opacity(0.6), radius: 6, y: 1)
+            .shadow(
+                color: theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                radius: titleShadowRadius,
+                y: CGFloat(theme.capabilities.minStrokePx)
+            )
         }
         .padding(.horizontal, theme.edgeInset)
         .padding(.top, theme.gap * 0.5)
         .padding(.bottom, theme.gap * 1.5)
         .background(
             LinearGradient(
-                colors: [theme.palette.canvas.color.opacity(0.75), theme.palette.canvas.color.opacity(0)],
+                colors: [theme.palette.canvas.color.opacity(topScrimOpacity), theme.palette.canvas.color.opacity(0)],
                 startPoint: .top,
                 endPoint: .bottom
             )

@@ -60,7 +60,7 @@ public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable
 
     public var shortLabel: String {
         switch self {
-        case .original: "Auto"
+        case .original: "Original"
         case .p1080: "1080p"
         case .p720: "720p"
         case .p480: "480p"

@@ -21,6 +21,14 @@ public struct TrackSwitchState: Sendable, Equatable {
         self.subtitleDeliveryMode = subtitleDeliveryMode
         self.forceHLSAudioRemux = forceHLSAudioRemux
     }
+
+    /// Full desired stream pair to persist on PMS (`subtitleStreamID: 0` represents subtitles Off).
+    public var streamSelection: TrackStreamSelection {
+        TrackStreamSelection(
+            audioStreamID: selectedAudioID,
+            subtitleStreamID: selectedSubtitleID ?? 0
+        )
+    }
 }
 
 /// Live playback position and autoplay state sampled immediately before reloading a stream.
@@ -92,7 +100,11 @@ public final class TrackSwitchCoordinator: Sendable {
     public private(set) var generation: UInt64 = 0
     public private(set) var committedState: TrackSwitchState
     public private(set) var activeState: TrackSwitchState
+    /// Last stream pair known to have succeeded on PMS during the active item session,
+    /// including any superseded `PUT` that landed on the server.
+    public private(set) var persistedSelection: TrackStreamSelection?
 
+    private var sessionID: UInt64 = 0
     private var pendingSelection = TrackStreamSelection()
     private var tailTask: Task<Void, Never>?
     private var tailToken: UInt64 = 0
@@ -100,6 +112,13 @@ public final class TrackSwitchCoordinator: Sendable {
     public init(initialState: TrackSwitchState = TrackSwitchState()) {
         self.committedState = initialState
         self.activeState = initialState
+    }
+
+    private func recordPersisted(_ payload: TrackStreamSelection, session: UInt64) {
+        guard sessionID == session else { return }
+        var next = persistedSelection ?? committedState.streamSelection
+        next.merge(payload)
+        persistedSelection = next
     }
 
     /// Returns whether moving from `committed` to `proposed` requires reloading the media stream.
@@ -120,10 +139,12 @@ public final class TrackSwitchCoordinator: Sendable {
     /// without dropping `tailTask`, so any in-flight `PUT /library/parts/{id}` still drains
     /// strictly before a subsequent switch or barrier begins.
     public func reset(to state: TrackSwitchState = TrackSwitchState()) {
+        sessionID &+= 1
         generation &+= 1
         committedState = state
         activeState = state
         pendingSelection = TrackStreamSelection()
+        persistedSelection = nil
     }
 
     /// Updates committed/active Plex stream IDs when item metadata finishes enriching without an intervening switch.
@@ -132,6 +153,7 @@ public final class TrackSwitchCoordinator: Sendable {
         committedState.selectedSubtitleID = subtitleID
         activeState.selectedAudioID = audioID
         activeState.selectedSubtitleID = subtitleID
+        persistedSelection = nil
     }
 
     /// Aligns committed/active subtitle delivery flags when playback planning forces a transcode
@@ -155,16 +177,21 @@ public final class TrackSwitchCoordinator: Sendable {
     /// 1. Advances `generation` immediately to supersede queued (not-yet-started) switches and suppress
     ///    stale reloads from any currently in-flight `PUT`.
     /// 2. Awaits any currently in-flight `tailTask` before reading live playback state or mutating state.
-    /// 3. Chains onto `tailTask` so any subsequent `submit` or barrier runs strictly after this barrier.
+    /// 3. If a superseded `PUT` drifted PMS away from `committedState.streamSelection`, runs a
+    ///    compensating `reconcilePersist` with `committedState`'s full pair before completing.
+    /// 4. Chains onto `tailTask` so any subsequent `submit` or barrier runs strictly after this barrier.
     @discardableResult
     public func enqueueBarrier(
         transformState: @escaping @MainActor (TrackSwitchState) -> TrackSwitchState = { $0 },
         isContextValid: @escaping @MainActor () -> Bool = { true },
+        reconcilePersist: (@Sendable (TrackStreamSelection) async throws(PlexError) -> Void)? = nil,
+        onReconcileError: (@MainActor (PlexError) -> Void)? = nil,
         readLiveSnapshot: @escaping @MainActor () -> LivePlaybackSnapshot,
         onComplete: @escaping @MainActor (TrackSwitchBarrierOutcome) -> Void = { _ in }
     ) -> Task<TrackSwitchBarrierOutcome, Never> {
         generation &+= 1
         let ticket = generation
+        let mySession = sessionID
         activeState = committedState
         pendingSelection = TrackStreamSelection()
         let previousTask = tailTask
@@ -189,6 +216,24 @@ public final class TrackSwitchCoordinator: Sendable {
             guard self.generation == ticket, isContextValid() else {
                 onComplete(.superseded)
                 return .superseded
+            }
+
+            let expectedSelection = self.committedState.streamSelection
+            if let reconcilePersist,
+               let persisted = self.persistedSelection,
+               persisted != expectedSelection {
+                do throws(PlexError) {
+                    try await reconcilePersist(expectedSelection)
+                    self.recordPersisted(expectedSelection, session: mySession)
+                } catch {
+                    if self.generation == ticket, isContextValid() {
+                        onReconcileError?(error)
+                    }
+                }
+                guard self.generation == ticket, isContextValid() else {
+                    onComplete(.superseded)
+                    return .superseded
+                }
             }
 
             let nextState = transformState(self.committedState)
@@ -222,6 +267,7 @@ public final class TrackSwitchCoordinator: Sendable {
     ) -> Task<TrackSwitchOutcome, Never> {
         generation &+= 1
         let ticket = generation
+        let mySession = sessionID
         activeState = proposedState
         pendingSelection.merge(selection)
         let previousTask = tailTask
@@ -251,15 +297,31 @@ public final class TrackSwitchCoordinator: Sendable {
             let payload = self.pendingSelection
             do throws(PlexError) {
                 try await persist(payload)
-            } catch {
+                self.recordPersisted(payload, session: mySession)
+            } catch let persistError {
                 guard self.generation == ticket, isContextValid() else {
                     onComplete(.superseded)
                     return .superseded
                 }
+                self.pendingSelection = TrackStreamSelection()
+                let expectedSelection = self.committedState.streamSelection
+                if let persisted = self.persistedSelection, persisted != expectedSelection {
+                    do throws(PlexError) {
+                        try await persist(expectedSelection)
+                        self.recordPersisted(expectedSelection, session: mySession)
+                    } catch {
+                        // Best-effort compensating persist failed; leave `persistedSelection`
+                        // at the drifted value so a later barrier or switch reconciles PMS.
+                    }
+                    guard self.generation == ticket, isContextValid() else {
+                        onComplete(.superseded)
+                        return .superseded
+                    }
+                }
                 let rolledBack = self.committedState
                 self.activeState = rolledBack
                 self.pendingSelection = TrackStreamSelection()
-                let outcome: TrackSwitchOutcome = .failed(rolledBackTo: rolledBack, error: error)
+                let outcome: TrackSwitchOutcome = .failed(rolledBackTo: rolledBack, error: persistError)
                 onComplete(outcome)
                 return outcome
             }

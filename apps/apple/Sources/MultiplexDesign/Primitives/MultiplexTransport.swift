@@ -87,8 +87,13 @@ public struct MultiplexTransport<Accessory: View>: View {
     }
 
     public var body: some View {
-        let playSize: CGFloat = isFloating ? 60 : 72
-        let sideSize: CGFloat = isFloating ? 48 : 56
+        let glowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx)
+        let playSize: CGFloat = isFloating
+            ? max(theme.size(.display) * 1.1, glowRadius * 5)
+            : max(theme.size(.display) * 1.35, glowRadius * 6)
+        let sideSize: CGFloat = isFloating
+            ? max(theme.size(.title) * 1.5, glowRadius * 4)
+            : max(theme.size(.title) * 1.75, theme.tileRadius * 7)
         let sectionGap: CGFloat = isFloating ? theme.gap * 0.7 : theme.gap * 1.35
 
         let deckContent = VStack(spacing: sectionGap) {
@@ -99,7 +104,7 @@ public struct MultiplexTransport<Accessory: View>: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: 620)
+        .frame(maxWidth: CGFloat(theme.capabilities.posterWidth) * 3.1)
         .frame(maxWidth: .infinity)
 
         Group {
@@ -151,9 +156,12 @@ public struct MultiplexTransport<Accessory: View>: View {
 
     @ViewBuilder private var cinemaScrubber: some View {
         let trackHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
-        let thumbIdle = max(14, trackHeight * 2.4)
-        let thumbActive = max(18, trackHeight * 3.1)
+        let glowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx)
+        let thumbIdle = trackHeight * 3.5
+        let thumbActive = trackHeight * 4.5
         let thumbSize = isScrubbing ? thumbActive : thumbIdle
+        let trackScrimOpacity = MultiplexTokens.Primitive.sheetScrimOpacity * 0.4
+        let thumbShadowOpacity = MultiplexTokens.Primitive.sheetScrimOpacity * 0.75
 
         if let durationMs, durationMs > 0, !isLive {
             GeometryReader { proxy in
@@ -164,7 +172,7 @@ public struct MultiplexTransport<Accessory: View>: View {
 
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(theme.palette.textPrimary.color.opacity(0.24))
+                        .fill(theme.palette.textPrimary.color.opacity(trackScrimOpacity))
                         .frame(height: isScrubbing ? trackHeight * 1.25 : trackHeight)
                     Capsule()
                         .fill(theme.palette.accent.color)
@@ -172,7 +180,11 @@ public struct MultiplexTransport<Accessory: View>: View {
                     Circle()
                         .fill(theme.palette.accent.color)
                         .frame(width: thumbSize, height: thumbSize)
-                        .shadow(color: theme.palette.canvas.color.opacity(0.45), radius: 4, y: 1)
+                        .shadow(
+                            color: theme.palette.canvas.color.opacity(thumbShadowOpacity),
+                            radius: trackHeight,
+                            y: CGFloat(theme.capabilities.minStrokePx)
+                        )
                         .position(x: thumbX, y: proxy.size.height / 2)
                 }
                 .contentShape(Rectangle())
@@ -194,7 +206,7 @@ public struct MultiplexTransport<Accessory: View>: View {
                 )
                 #endif
             }
-            .frame(height: 36)
+            .frame(height: glowRadius * 3)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback position")
             .accessibilityValue("\(Self.clock(displayedPositionMs)) of \(Self.clock(durationMs))")
@@ -214,10 +226,15 @@ public struct MultiplexTransport<Accessory: View>: View {
     }
 
     private func transportTrio(playSize: CGFloat, sideSize: CGFloat) -> some View {
-        HStack(spacing: theme.gap * 1.4) {
+        let sideIconSize = sideSize * 0.375
+        let playIconSize = playSize * 0.425
+        let disabledOpacity = MultiplexTokens.Focus.glowColor.alpha
+        let trackHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
+
+        return HStack(spacing: theme.gap * 1.4) {
             Button { skip(back: true) } label: {
                 Image(systemName: "gobackward.10")
-                    .font(.system(size: isFloating ? 18 : 21, weight: .semibold))
+                    .font(.system(size: sideIconSize, weight: .semibold))
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .frame(width: sideSize, height: sideSize)
                     .multiplexGlass(in: Circle(), interactive: true)
@@ -225,22 +242,26 @@ public struct MultiplexTransport<Accessory: View>: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Back 10 seconds")
             .disabled(isLive)
-            .opacity(isLive ? 0.35 : 1)
+            .opacity(isLive ? disabledOpacity : 1)
 
             Button(action: onTogglePlay) {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: isFloating ? 26 : 30, weight: .semibold))
+                    .font(.system(size: playIconSize, weight: .semibold))
                     .foregroundStyle(theme.palette.onAccent.color)
                     .frame(width: playSize, height: playSize)
                     .background(theme.palette.accent.color, in: Circle())
-                    .shadow(color: theme.palette.canvas.color.opacity(0.35), radius: 8, y: 2)
+                    .shadow(
+                        color: theme.palette.canvas.color.opacity(disabledOpacity),
+                        radius: theme.tileRadius,
+                        y: trackHeight * 0.5
+                    )
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPlaying ? "Pause" : "Play")
 
             Button { skip(back: false) } label: {
                 Image(systemName: "goforward.10")
-                    .font(.system(size: isFloating ? 18 : 21, weight: .semibold))
+                    .font(.system(size: sideIconSize, weight: .semibold))
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .frame(width: sideSize, height: sideSize)
                     .multiplexGlass(in: Circle(), interactive: true)
@@ -248,7 +269,7 @@ public struct MultiplexTransport<Accessory: View>: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Forward 10 seconds")
             .disabled(isLive)
-            .opacity(isLive ? 0.35 : 1)
+            .opacity(isLive ? disabledOpacity : 1)
         }
     }
 
@@ -284,17 +305,22 @@ public struct MultiplexDeckChipLabel: View {
     }
 
     private var height: CGFloat {
+        let glowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx)
         #if os(iOS)
-        return verticalSizeClass == .compact ? 42 : 48
+        return verticalSizeClass == .compact
+            ? max(theme.size(.body) * 1.75, glowRadius * 3.5)
+            : max(theme.size(.body) * 2, glowRadius * 4)
         #else
-        return 48
+        return max(theme.size(.body) * 2, glowRadius * 4)
         #endif
     }
 
     public var body: some View {
-        HStack(spacing: 6) {
+        let iconSize = max(theme.size(.overline), CGFloat(MultiplexTokens.Focus.glowRadiusPx) * 1.25)
+        let spacing = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx) * 1.5
+        HStack(spacing: spacing) {
             Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: iconSize, weight: .semibold))
             Text(title)
                 .font(theme.font(.caption).weight(.semibold).monospacedDigit())
                 .lineLimit(1)
@@ -307,7 +333,7 @@ public struct MultiplexDeckChipLabel: View {
     }
 }
 
-/// Circular 44pt Liquid Glass top-bar icon button for the cinema player.
+/// Circular Liquid Glass top-bar icon button for the cinema player.
 public struct MultiplexDeckCircleIcon: View {
     let systemImage: String
     @Environment(\.multiplexTheme) private var theme
@@ -316,11 +342,16 @@ public struct MultiplexDeckCircleIcon: View {
         self.systemImage = systemImage
     }
 
+    nonisolated public static func diameter(for theme: MultiplexTheme) -> CGFloat {
+        max(theme.size(.body) * 1.9, theme.sheetRadius * 2.75)
+    }
+
     public var body: some View {
+        let size = Self.diameter(for: theme)
         Image(systemName: systemImage)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: max(theme.size(.overline), theme.sheetRadius), weight: .semibold))
             .foregroundStyle(theme.palette.textPrimary.color)
-            .frame(width: 44, height: 44)
+            .frame(width: size, height: size)
             .multiplexGlass(in: Circle(), interactive: true)
     }
 }
