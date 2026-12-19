@@ -1,7 +1,8 @@
 import { Effect, Result } from "effect";
 import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { PlaybackUnsupported } from "./errors";
+import { HttpStatusError, NetworkError, PlaybackUnsupported } from "./errors";
+import { redact } from "./http";
 import { Library, type MediaItem } from "./library";
 import { ServerPath } from "./serverPath";
 
@@ -87,6 +88,11 @@ export type PlaybackIntent =
       readonly startSeconds: number;
       /** `sidecar`: the playlist carries a WebVTT subtitle rendition the player should show. */
       readonly textTracks: "none" | "sidecar";
+      /**
+       * The universal transcode session behind this playlist, stopped with
+       * `Playback.stopTranscode` once playback moves off it. Absent for server-native HLS.
+       */
+      readonly session?: string;
     }
   | {
       readonly kind: "Direct";
@@ -135,7 +141,8 @@ function sessionParams(url: URL, ctx: PlexContext, server: VerifiedServer) {
 
 /**
  * Universal transcode request. `waitForSegments=1` makes PMS hold the playlist until
- * the first segments exist, so the player never stalls on an empty manifest.
+ * the first segments exist, so the player never stalls on an empty manifest. Every call mints a
+ * fresh `session`, so a re-plan (audio, subtitles, quality) never rejoins a stale PMS session.
  */
 export function transcodeUrl(
   ctx: PlexContext,
@@ -144,12 +151,14 @@ export function transcodeUrl(
   media: "video" | "audio",
   offsetSeconds: number,
   options: { readonly quality?: Quality; readonly tracks?: TrackDelivery } = {},
-) {
+): { readonly url: string; readonly session: string } {
   const path =
     media === "video"
       ? "/video/:/transcode/universal/start.m3u8"
       : "/music/:/transcode/universal/start.m3u8";
+  const session = crypto.randomUUID();
   const url = new URL(path, server.uri);
+  url.searchParams.set("session", session);
   url.searchParams.set("path", item.key);
   url.searchParams.set("protocol", "hls");
   url.searchParams.set("directStream", "1");
@@ -178,8 +187,60 @@ export function transcodeUrl(
     }
   }
   sessionParams(url, ctx, server);
-  return url.href;
+  return { url: url.href, session };
 }
+
+type StopFailure = NetworkError | HttpStatusError;
+
+export const Playback = {
+  /**
+   * End a universal transcode session so PMS frees the transcoder at once instead of after its
+   * idle timeout. `fetch` starts synchronously; with `keepalive` (page exit) the request outlives
+   * the page, and the client headers and token travel as query parameters so it stays a simple
+   * request: an unloading page cannot wait for a CORS preflight. Redirects are never followed.
+   */
+  stopTranscode: (
+    server: VerifiedServer,
+    identity: ClientIdentity,
+    sessionId: string,
+    options: { readonly keepalive?: boolean } = {},
+  ): Promise<Result.Result<void, StopFailure>> => {
+    const op = `Stop transcode session ${sessionId} on ${server.name}`;
+    const url = new URL("/video/:/transcode/universal/stop", server.uri);
+    url.searchParams.set("session", sessionId);
+    const plex = { ...ClientIdentity.headers(identity), "X-Plex-Token": server.accessToken };
+    const keepalive = options.keepalive === true;
+    if (keepalive)
+      for (const [name, value] of Object.entries(plex)) url.searchParams.set(name, value);
+    const outcome = "PMS ends it after its idle timeout; playback is unaffected.";
+    return fetch(url, {
+      method: "GET",
+      redirect: "error",
+      credentials: "omit",
+      ...(keepalive ? { keepalive: true } : { headers: { Accept: "application/json", ...plex } }),
+    }).then(
+      (response): Result.Result<void, StopFailure> =>
+        response.ok
+          ? Result.void
+          : Result.fail(
+              new HttpStatusError({
+                operation: op,
+                url: redact(url),
+                status: response.status,
+                message: `${op} failed with HTTP ${response.status}; ${outcome}`,
+              }),
+            ),
+      (cause: unknown) =>
+        Result.fail(
+          new NetworkError({
+            operation: op,
+            url: redact(url),
+            message: `${op} could not reach ${url.origin}: ${String(cause)}. ${outcome}`,
+          }),
+        ),
+    );
+  },
+} as const;
 
 function hlsFromPart(
   ctx: PlexContext,
@@ -302,11 +363,13 @@ export function planPlayback(
         item,
         "the file needs transcoding and this browser cannot play HLS",
       );
+    const transcode = transcodeUrl(ctx, server, item, kind, offsetSeconds, transcodeOptions);
     return {
       kind: "Hls",
       engine,
       media: kind,
-      url: transcodeUrl(ctx, server, item, kind, offsetSeconds, transcodeOptions),
+      url: transcode.url,
+      session: transcode.session,
       live: false,
       startSeconds: offsetSeconds,
       textTracks:

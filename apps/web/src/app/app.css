@@ -13,6 +13,21 @@ body {
   font-weight: var(--mpx-font-weight);
   -webkit-font-smoothing: antialiased;
 }
+/* The page scrollbar matches the panels' thin monochrome bar (ui.css, Scrollbars). */
+html {
+  scrollbar-color: var(--web-scrollbar-thumb) var(--mpx-color-canvas);
+}
+html::-webkit-scrollbar {
+  inline-size: var(--web-space-2);
+  background: var(--mpx-color-canvas);
+}
+html::-webkit-scrollbar-thumb {
+  border-radius: var(--web-radius-pill);
+  background: var(--web-scrollbar-thumb);
+}
+html::-webkit-scrollbar-thumb:hover {
+  background: var(--web-scrollbar-thumb-hover);
+}
 a {
   color: var(--mpx-color-accent);
 }

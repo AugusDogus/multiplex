@@ -360,6 +360,43 @@ describe("track labels", () => {
     ]);
     expect(new Set(labels).size).toBe(labels.length);
   });
+
+  test("raw codec tokens like MOV_TEXT never reach the picker", () => {
+    const labels = Streams.choices([
+      stream(1, { displayTitle: "English (MOV_TEXT)", codec: "mov_text" }),
+      stream(2, { displayTitle: "Spanish (MOV_TEXT)", codec: "mov_text", forced: true }),
+      stream(3, { displayTitle: "Spanish (MOV_TEXT)", codec: "mov_text", hearingImpaired: true }),
+      stream(4, { displayTitle: "French (TX3G)", codec: "tx3g" }),
+      stream(5, { displayTitle: "French", codec: "hdmv_pgs_subtitle" }),
+      stream(6, { displayTitle: "German (SUBRIP)", codec: "subrip" }),
+      stream(7, { displayTitle: "German (DVD_SUBTITLE)", codec: "dvd_subtitle" }),
+      stream(8, { displayTitle: "Italian (SSA External)", codec: "ssa", key: "/s/8" }),
+      stream(9, { displayTitle: "Chinese (MOV_TEXT)", title: "Simplified", codec: "mov_text" }),
+      stream(10, { displayTitle: "Chinese (MOV_TEXT)", title: "Traditional", codec: "mov_text" }),
+      stream(11, { displayTitle: "Dutch (MOV_TEXT)", codec: "mov_text" }),
+      stream(12, { displayTitle: "Dutch (MOV_TEXT)", codec: "mov_text" }),
+      stream(13, { displayTitle: "Japanese (HDMV_PGS_SUBTITLE)", codec: "hdmv_pgs_subtitle" }),
+    ]).map((c) => c.label);
+    expect(labels).toEqual([
+      "English",
+      "Spanish · Forced",
+      "Spanish · SDH",
+      "French · Text",
+      "French · PGS",
+      "German (SRT)",
+      "German (VobSub)",
+      "Italian (ASS External)",
+      "Chinese · Simplified",
+      "Chinese · Traditional",
+      "Dutch #1",
+      "Dutch #2",
+      "Japanese (PGS)",
+    ]);
+    expect(labels.join(" ")).not.toMatch(/MOV_TEXT|TX3G|HDMV|SUBRIP|DVD_SUBTITLE/i);
+    expect(
+      Streams.label(stream(14, { extendedDisplayTitle: "(MOV_TEXT)", language: "Polski" })),
+    ).toBe("Polski");
+  });
 });
 
 const episode = (ratingKey: string, season: number, index: number): MediaItem => ({

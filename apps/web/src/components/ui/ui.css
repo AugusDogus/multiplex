@@ -28,6 +28,38 @@
     var(--mpx-color-canvas) calc(var(--mpx-sheet-scrim-opacity) * 100%),
     transparent
   );
+  /* Scrollbars stay monochrome and quiet against glass panels; hover lifts the thumb. */
+  --web-scrollbar-thumb: var(--mpx-color-surface4);
+  --web-scrollbar-thumb-hover: var(--mpx-color-text-tertiary);
+}
+
+/* ---------- Scrollbars ---------- */
+
+/*
+ * Every scroller inside a sheet (Details, Search, rooms), the player settings and chat gets a
+ * thin token-coloured bar, never the bright native one. `scrollbar-color` inherits; Safari's
+ * WebKit pseudo-elements do not, so they are matched on every descendant.
+ */
+.mpx-sheet,
+.mpx-settings,
+.mpx-chat {
+  scrollbar-width: thin;
+  scrollbar-color: var(--web-scrollbar-thumb) transparent;
+}
+:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar {
+  inline-size: var(--web-space-1);
+  block-size: var(--web-space-1);
+}
+:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-thumb {
+  border-radius: var(--web-radius-pill);
+  background: var(--web-scrollbar-thumb);
+}
+:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-thumb:hover {
+  background: var(--web-scrollbar-thumb-hover);
+}
+:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-track,
+:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .mpx-visually-hidden {
@@ -946,23 +978,11 @@
   outline: var(--web-focus-ring);
   outline-offset: 0;
 }
-/* Only the open tab's choices scroll, with a thin monochrome bar. */
+/* Only the open tab's choices scroll, with the shared thin monochrome bar (see Scrollbars). */
 .mpx-settings__panel {
   min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--mpx-color-text-tertiary) transparent;
-}
-.mpx-settings__panel::-webkit-scrollbar {
-  inline-size: var(--web-space-1);
-}
-.mpx-settings__panel::-webkit-scrollbar-thumb {
-  border-radius: var(--web-radius-pill);
-  background: var(--mpx-color-text-tertiary);
-}
-.mpx-settings__panel::-webkit-scrollbar-track {
-  background: transparent;
 }
 .mpx-settings__panel [role="radiogroup"] {
   display: grid;

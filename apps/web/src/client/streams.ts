@@ -6,17 +6,68 @@ const present = (value: string | undefined) =>
 
 const mentions = (label: string, word: string) => label.toLowerCase().includes(word.toLowerCase());
 
+/** Whole-word match, so `ASS` is not found inside `Bass`. */
+const hasWord = (label: string, word: string) =>
+  label
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}-]+/u)
+    .includes(word.toLowerCase());
+
+/**
+ * Viewer-facing names for codec tokens Plex reports raw (`MOV_TEXT`, `HDMV_PGS_SUBTITLE`). An
+ * empty name means the token says nothing a viewer needs: MP4 timed text is plain text.
+ */
+const codecNames: ReadonlyMap<string, string> = new Map([
+  ["mov_text", ""],
+  ["tx3g", ""],
+  ["subrip", "SRT"],
+  ["srt", "SRT"],
+  ["ass", "ASS"],
+  ["ssa", "ASS"],
+  ["pgs", "PGS"],
+  ["hdmv_pgs_subtitle", "PGS"],
+  ["vobsub", "VobSub"],
+  ["dvd_subtitle", "VobSub"],
+  ["webvtt", "WebVTT"],
+  ["vtt", "WebVTT"],
+  ["dca", "DTS"],
+  ["truehd", "TrueHD"],
+]);
+
+/** A codec as a disambiguating tag; plain-text formats read `Text` rather than vanishing. */
+const plainText = "Text";
+const codecTag = (codec: string) => {
+  const name = codecNames.get(codec.toLowerCase());
+  return name === undefined ? codec.toUpperCase() : name === "" ? plainText : name;
+};
+
+/** Rewrite raw codec tokens in Plex's parenthesised details: `English (MOV_TEXT)` to `English`. */
+const readable = (title: string) =>
+  title
+    .replace(/\s*\(([^)]*)\)/g, (_match, inner: string) => {
+      const words = inner
+        .split(/\s+/)
+        .map((word) => codecNames.get(word.toLowerCase()) ?? word)
+        .filter((word) => word !== "");
+      return words.length > 0 ? ` (${words.join(" ")})` : "";
+    })
+    .trim();
+
 /** Facts that tell two same-language tracks apart, in the order a viewer cares about them. */
-function distinctions(stream: Stream, label: string): readonly string[] {
+function distinctions(stream: Stream, label: string, peers: readonly Stream[]): readonly string[] {
   const title = present(stream.title);
+  const tag = stream.codec === undefined ? undefined : codecTag(stream.codec);
+  // `Text` only earns a place when a same-named peer is in another format.
+  const tagged =
+    tag !== undefined &&
+    !hasWord(label, tag) &&
+    (tag !== plainText || peers.some((p) => p.codec === undefined || codecTag(p.codec) !== tag));
   return [
     ...(title !== undefined && !mentions(label, title) ? [title] : []),
     ...(stream.forced === true && !mentions(label, "forced") ? ["Forced"] : []),
     ...(stream.hearingImpaired === true && !mentions(label, "sdh") ? ["SDH"] : []),
     ...(stream.key !== undefined && !mentions(label, "external") ? ["External"] : []),
-    ...(stream.codec !== undefined && !mentions(label, stream.codec)
-      ? [stream.codec.toUpperCase()]
-      : []),
+    ...(tagged ? [tag] : []),
   ];
 }
 
@@ -36,13 +87,15 @@ export const Streams = {
     streams.find((s) => s.selected === true) ?? streams.find((s) => s.default === true),
   /** The subtitle Plex has selected for the part; subtitles are off when none is. */
   selectedSubtitle: (item: MediaItem) => Streams.subtitles(item).find((s) => s.selected === true),
-  /** Plex's richest name first: `extendedDisplayTitle`, then `displayTitle`, then the language. */
-  label: (stream: Stream) =>
-    present(stream.extendedDisplayTitle) ??
-    present(stream.displayTitle) ??
-    present(stream.language) ??
-    present(stream.title) ??
-    `Track ${stream.id}`,
+  /**
+   * Plex's richest name first: `extendedDisplayTitle`, then `displayTitle`, then the language.
+   * Raw codec tokens are rewritten for viewers (`MOV_TEXT` dropped, `SUBRIP` read as `SRT`).
+   */
+  label: (stream: Stream) => {
+    const title = present(stream.extendedDisplayTitle) ?? present(stream.displayTitle);
+    const named = title === undefined ? undefined : present(readable(title));
+    return named ?? present(stream.language) ?? present(stream.title) ?? `Track ${stream.id}`;
+  },
   /**
    * Picker labels that never repeat: tracks sharing a label (two "Chinese (SRT)" files, say) gain
    * their title, Forced, SDH, External or codec, and finally a position if still identical.
@@ -52,7 +105,11 @@ export const Streams = {
     const refined = streams.map((stream, i) => {
       const label = base[i] ?? Streams.label(stream);
       if (count(label, base) < 2) return label;
-      const extra = distinctions(stream, label);
+      const extra = distinctions(
+        stream,
+        label,
+        streams.filter((_peer, j) => j !== i && base[j] === label),
+      );
       return extra.length > 0 ? `${label} · ${extra.join(" · ")}` : label;
     });
     return streams.map((stream, i) => {

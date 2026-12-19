@@ -25,6 +25,8 @@ import {
 } from "../components/ui";
 import { onPageExit } from "./pageExit";
 import { describe, runResult } from "./run";
+import { TrackSelection } from "./trackSelection";
+import { TranscodeSessions } from "./transcodeSessions";
 import { useRoom } from "./useRoom";
 
 /** The viewer's quality ceiling and track delivery; changing either re-plans playback. */
@@ -48,10 +50,6 @@ const initialPrefs = (item: MediaItem): Prefs => ({
   quality: Quality.original,
   tracks: Subtitles.delivery(Subtitles.plan(Streams.selectedSubtitle(item)), false),
 });
-
-const sameTracks = (a: TrackDelivery, b: TrackDelivery) =>
-  a.kind === b.kind &&
-  (a.kind === "ServerDefault" || (b.kind === "Transcoded" && a.subtitles === b.subtitles));
 
 const viewport = () => ({
   width: window.innerWidth * devicePixelRatio,
@@ -210,6 +208,55 @@ function useProgress(
 
 type ClientPlan = Extract<SubtitlePlan, { readonly kind: "Client" }>;
 
+/**
+ * Stops the transcode behind the playing intent whenever playback moves off it: a re-plan
+ * (quality, audio, subtitles) replaces it, closing the player or switching episodes unmounts it,
+ * and `pagehide` ends it as the page goes. A page restored from the back/forward cache re-plans
+ * at the playhead, because its old session was stopped.
+ */
+function useTranscodeSession(args: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly planned: Planned | null;
+  readonly handle: RefObject<TransportHandle | null>;
+  readonly onReplanned: (planned: Planned, atSeconds: number) => void;
+  readonly onError: (message: string) => void;
+}) {
+  const latest = useRef(args);
+  latest.current = args;
+  const [sessions] = useState(() =>
+    TranscodeSessions.make((sessionId, options) => {
+      const { client, server, onError } = latest.current;
+      void client.stopTranscode(server, sessionId, options).then((result) => {
+        // On page exit there is no one left to show the outcome to.
+        if (Result.isFailure(result) && !options.keepalive) onError(describe(result.failure));
+      });
+    }),
+  );
+
+  useEffect(
+    () =>
+      TranscodeSessions.onPageExit(window, sessions, () => {
+        const { client, server, planned, handle, onReplanned, onError } = latest.current;
+        if (!planned) return;
+        const atSeconds = (handle.current?.positionMs() ?? 0) / 1000;
+        void runResult(planFor(client, server, planned.item, planned.prefs)).then((result) => {
+          if (Result.isFailure(result)) onError(describe(result.failure));
+          else onReplanned({ ...planned, intent: result.success }, atSeconds);
+        });
+      }),
+    [sessions],
+  );
+
+  const intent = args.planned?.intent;
+  const session = intent?.kind === "Hls" ? intent.session : undefined;
+  useEffect(() => {
+    if (session === undefined) return;
+    sessions.attach(session);
+    return () => sessions.detach(session);
+  }, [sessions, session]);
+}
+
 /** Settings popover groups plus the client-rendered subtitle track, if one is showing. */
 type TrackSettings = {
   readonly groups: readonly SettingsGroup[];
@@ -352,8 +399,13 @@ function useTrackSettings(args: {
           request.current++;
           setClientTrack(null);
         }
-        // Client-rendered and Off keep the current stream when no transcode is involved.
-        if (sameTracks(tracks, prefs.tracks)) void persist(streams);
+        // Client-rendered and Off keep the current stream when no transcode is involved; a new
+        // server-rendered subtitle (sidecar or burned in) always re-plans onto a fresh session.
+        const unchanged = TrackSelection.same(
+          { delivery: prefs.tracks, audioId: audioSelected, subtitleId: subtitleSelected },
+          { delivery: tracks, audioId: audioSelected, subtitleId: id },
+        );
+        if (unchanged) void persist(streams);
         else void replan({ ...prefs, tracks }, streams);
       },
     });
@@ -398,17 +450,19 @@ export function SoloPlayer(props: {
   const handle = useRef<TransportHandle>(null);
   const { item, intent } = planned;
   const progress = useProgress(client, server, item, setNotice);
+  const onReplanned = (replanned: Planned, atSeconds: number) => {
+    setPlanned(replanned);
+    setStartAt(atSeconds);
+  };
   const settings = useTrackSettings({
     client,
     server,
     planned,
     handle,
-    onReplanned: (replanned, atSeconds) => {
-      setPlanned(replanned);
-      setStartAt(atSeconds);
-    },
+    onReplanned,
     onError: setNotice,
   });
+  useTranscodeSession({ client, server, planned, handle, onReplanned, onError: setNotice });
 
   useEffect(() => {
     if (item.type !== "episode") return;
@@ -488,17 +542,19 @@ export function TogetherSession(props: {
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, setNotice);
+  const onReplanned = (replanned: Planned, atSeconds: number) => {
+    setPlanned(replanned);
+    setStartAt(atSeconds);
+  };
   const settings = useTrackSettings({
     client,
     server,
     planned,
     handle,
-    onReplanned: (replanned, atSeconds) => {
-      setPlanned(replanned);
-      setStartAt(atSeconds);
-    },
+    onReplanned,
     onError: setNotice,
   });
+  useTranscodeSession({ client, server, planned, handle, onReplanned, onError: setNotice });
 
   useEffect(() => {
     probe.current = () => handle.current?.positionMs();
