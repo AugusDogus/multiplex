@@ -25,7 +25,7 @@ import {
 } from "../components/ui";
 import { onPageExit } from "./pageExit";
 import { describe, runResult } from "./run";
-import type { TrackSelection } from "./trackSelection";
+import { TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
 import { useRoom } from "./useRoom";
@@ -42,6 +42,15 @@ export type Planned = {
 
 /** Mutable hook the SyncPlay session reads to measure real player drift. */
 export type PositionProbe = { current: () => number | undefined };
+
+/** Where a replacement stream starts, and whether it plays or stays paused as the old one was. */
+type Resume = { readonly atSeconds: number; readonly autoplay: boolean };
+
+/** Captured as a re-plan swaps streams, so a paused viewer stays paused at the same spot. */
+const resumeFrom = (handle: RefObject<TransportHandle | null>): Resume => ({
+  atSeconds: (handle.current?.positionMs() ?? 0) / 1000,
+  autoplay: handle.current?.playing() ?? true,
+});
 
 /**
  * Start how Plex says: a selected embedded subtitle is burned in over HLS. External SRT/ASS/VTT
@@ -220,7 +229,7 @@ function useTranscodeSession(args: {
   readonly server: VerifiedServer;
   readonly planned: Planned | null;
   readonly handle: RefObject<TransportHandle | null>;
-  readonly onReplanned: (planned: Planned, atSeconds: number) => void;
+  readonly onReplanned: (planned: Planned, resume: Resume) => void;
   readonly onError: (message: string) => void;
 }) {
   const latest = useRef(args);
@@ -240,10 +249,10 @@ function useTranscodeSession(args: {
       TranscodeSessions.onPageExit(window, sessions, () => {
         const { client, server, planned, handle, onReplanned, onError } = latest.current;
         if (!planned) return;
-        const atSeconds = (handle.current?.positionMs() ?? 0) / 1000;
+        const resume = resumeFrom(handle);
         void runResult(planFor(client, server, planned.item, planned.prefs)).then((result) => {
           if (Result.isFailure(result)) onError(describe(result.failure));
-          else onReplanned({ ...planned, intent: result.success }, atSeconds);
+          else onReplanned({ ...planned, intent: result.success }, resume);
         });
       }),
     [sessions],
@@ -280,7 +289,7 @@ function useTrackSettings(args: {
   readonly server: VerifiedServer;
   readonly planned: Planned | null;
   readonly handle: RefObject<TransportHandle | null>;
-  readonly onReplanned: (planned: Planned, atSeconds: number) => void;
+  readonly onReplanned: (planned: Planned, resume: Resume) => void;
   readonly onError: (message: string) => void;
 }): TrackSettings {
   const { client, server, planned, handle } = args;
@@ -357,11 +366,6 @@ function useTrackSettings(args: {
     audioId: audioSelected,
     subtitleId: subtitleSelected,
   };
-  /** The streams that play now, re-saved on the server when a switch's re-plan fails. */
-  const playingStreams = {
-    ...(audioSelected === "" ? {} : { audioStreamID: Number(audioSelected) }),
-    subtitleStreamID: subtitleStream(subtitleSelected)?.stream.id ?? 0,
-  };
 
   /** A transcode a newer pick made stale was never attached: stop it now. */
   const discard = (stale: PlaybackIntent) => {
@@ -374,26 +378,26 @@ function useTrackSettings(args: {
   /**
    * Move playback to `to` (planned with `next`). `commit` records the pick only once the server
    * streams it and no newer pick has started; a failure keeps the playing tracks selected.
+   *
+   * Every switch, quality included, saves the complete audio and subtitle pair of `to` through
+   * the switcher's queue: the server then holds exactly what Web shows whichever write lands
+   * last, and no re-plan starts while an earlier write is in flight.
    */
-  function switchTo(
-    to: TrackSelection,
-    next: Prefs,
-    replan: Replan,
-    streams: { readonly audioStreamID?: number; readonly subtitleStreamID?: number } | undefined,
-    commit: () => void,
-  ) {
+  function switchTo(to: TrackSelection, next: Prefs, replan: Replan, commit: () => void) {
     // `selectStreams` and planning fail differently; both carry a reader-facing message.
     void switcher
       .run<PlaybackIntent, { readonly message: string }>({
         from: playing,
         to,
         replan,
-        ...(streams === undefined || partId === undefined
+        ...(partId === undefined
           ? {}
           : {
               persist: {
-                save: () => runResult(client.selectStreams(server, partId, streams)),
-                restore: () => runResult(client.selectStreams(server, partId, playingStreams)),
+                save: () =>
+                  runResult(client.selectStreams(server, partId, TrackSelection.streams(to))),
+                restore: () =>
+                  runResult(client.selectStreams(server, partId, TrackSelection.streams(playing))),
               },
             }),
         plan: () => runResult(planFor(client, server, item, next)),
@@ -410,11 +414,9 @@ function useTrackSettings(args: {
                 : `${describe(outcome.error)} The current audio and subtitles keep playing, but the server could not restore them (${describe(outcome.restoreError)}), so a later quality change may show the failed pick; pick again to retry.`,
             );
           case "Replanned":
-            // The player kept going while the new stream was planned: resume from where it is now.
-            args.onReplanned(
-              { item, intent: outcome.planned, prefs: next },
-              (handle.current?.positionMs() ?? 0) / 1000,
-            );
+            // The player kept going (or stayed paused) while the new stream was planned: resume
+            // from where it is now, in the same play state.
+            args.onReplanned({ item, intent: outcome.planned, prefs: next }, resumeFrom(handle));
             return commit();
           case "Kept":
             return commit();
@@ -436,7 +438,6 @@ function useTrackSettings(args: {
           { ...playing, delivery: tracks, audioId: id },
           { ...prefs, tracks },
           "IfChanged",
-          { audioStreamID: Number(id) },
           () => setChosen((c) => ({ ...c, audio: id })),
         );
       },
@@ -460,7 +461,6 @@ function useTrackSettings(args: {
           { ...playing, delivery: tracks, subtitleId: id },
           { ...prefs, tracks },
           "IfChanged",
-          { subtitleStreamID: choice?.stream.id ?? 0 },
           () => {
             setChosen((c) => ({ ...c, subtitle: id }));
             if (plan.kind === "Client" && choice) void showClient(plan, choice.label);
@@ -479,7 +479,7 @@ function useTrackSettings(args: {
     selected: Quality.id(prefs.quality),
     onSelect: (id) => {
       const quality = Quality.presets.find((q) => Quality.id(q) === id);
-      if (quality) switchTo(playing, { ...prefs, quality }, "Always", undefined, () => {});
+      if (quality) switchTo(playing, { ...prefs, quality }, "Always", () => {});
     },
   });
   return { groups, textTrack };
@@ -507,15 +507,19 @@ export function SoloPlayer(props: {
 }) {
   const { client, server } = props;
   const [planned, setPlanned] = useState(props.planned);
-  const [startAt, setStartAt] = useState((props.planned.item.viewOffset ?? 0) / 1000);
+  // Opening an item plays it from its resume point.
+  const [start, setStart] = useState<Resume>({
+    atSeconds: (props.planned.item.viewOffset ?? 0) / 1000,
+    autoplay: true,
+  });
   const [notice, setNotice] = useState<string | null>(null);
   const [next, setNext] = useState<MediaItem | undefined>(undefined);
   const handle = useRef<TransportHandle>(null);
   const { item, intent } = planned;
   const progress = useProgress(client, server, item, setNotice);
-  const onReplanned = (replanned: Planned, atSeconds: number) => {
+  const onReplanned = (replanned: Planned, resume: Resume) => {
     setPlanned(replanned);
-    setStartAt(atSeconds);
+    setStart(resume);
   };
   const settings = useTrackSettings({
     client,
@@ -567,7 +571,8 @@ export function SoloPlayer(props: {
       title={item.title}
       meta={meta(item)}
       {...(art ? { artworkUrl: art } : {})}
-      startAtSeconds={startAt}
+      startAtSeconds={start.atSeconds}
+      autoplay={start.autoplay}
       drift={{ kind: "Solo" }}
       handle={handle}
       settings={settings.groups}
@@ -599,15 +604,15 @@ export function TogetherSession(props: {
   const view = useRoom(sync, props.room, props.session);
   const handle = useRef<TransportHandle>(null);
   const [planned, setPlanned] = useState<Planned | null>(null);
-  const [startAt, setStartAt] = useState(0);
+  const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: true });
   const [notice, setNotice] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, setNotice);
-  const onReplanned = (replanned: Planned, atSeconds: number) => {
+  const onReplanned = (replanned: Planned, resume: Resume) => {
     setPlanned(replanned);
-    setStartAt(atSeconds);
+    setStart(resume);
   };
   const settings = useTrackSettings({
     client,
@@ -689,7 +694,8 @@ export function TogetherSession(props: {
       meta={meta(item)}
       subtitle={`Watching together · ${view.seats.length} in room`}
       {...(art ? { artworkUrl: art } : {})}
-      startAtSeconds={startAt}
+      startAtSeconds={start.atSeconds}
+      autoplay={start.autoplay}
       {...(view.command ? { command: view.command } : {})}
       drift={view.drift}
       seats={view.seats}

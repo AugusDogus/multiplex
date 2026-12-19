@@ -292,6 +292,67 @@ function fakePart() {
   return { state, requests, land, request };
 }
 
+type SavedStreams = ReturnType<typeof TrackSelection.streams>;
+
+/**
+ * A media part on a fake PMS that saves an audio and subtitle pair. Like `PUT /library/parts/{id}`,
+ * a write updates only the streams it names. Writes land in order when the test delivers them.
+ * Requests carry `TrackSelection.streams`, as Watch sends them.
+ */
+function fakePairPart(initial: TrackSelection) {
+  const state: { saved: SavedStreams; plans: number } = {
+    saved: TrackSelection.streams(initial),
+    plans: 0,
+  };
+  const requests: SavedStreams[] = [];
+  const pending: (() => void)[] = [];
+  const put = (streams: SavedStreams) => {
+    requests.push(streams);
+    const landed = Promise.withResolvers<Result.Result<void, Fail>>();
+    pending.push(() => {
+      state.saved = { ...state.saved, ...streams };
+      landed.resolve(Result.void);
+    });
+    return landed.promise;
+  };
+  /** Delivers the oldest PUT still on the wire; false when none is. */
+  const land = () => {
+    const deliver = pending.shift();
+    deliver?.();
+    return deliver !== undefined;
+  };
+  const request = (
+    from: TrackSelection,
+    to: TrackSelection,
+    replan: SwitchRequest<string, Fail>["replan"] = "IfChanged",
+  ): SwitchRequest<string, Fail> => ({
+    from,
+    to,
+    replan,
+    persist: {
+      save: () => put(TrackSelection.streams(to)),
+      restore: () => put(TrackSelection.streams(from)),
+    },
+    plan: () => {
+      state.plans++;
+      return Promise.resolve(Result.succeed(`session-${to.audioId}-${to.subtitleId}`));
+    },
+    discard: () => {},
+  });
+  return { state, requests, land, request };
+}
+
+/** What Web shows: a pick only once its switch applies; failed and stale switches change nothing. */
+function webPicker(initial: TrackSelection) {
+  const shown = { selection: initial };
+  const show = (outcome: Awaited<ReturnType<TrackSwitch["run"]>>) => {
+    if (outcome.kind === "Kept" || outcome.kind === "Replanned")
+      shown.selection = outcome.selection;
+    return outcome;
+  };
+  return { shown, show };
+}
+
 describe("track switch ordering and rollback", () => {
   test("a failed selectStreams keeps the playing selection and the same pick retries", async () => {
     const switcher = TrackSwitch.make();
@@ -502,6 +563,95 @@ describe("track switch ordering and rollback", () => {
     slow.resolve(Result.fail({ message: "transcoder busy" }));
     expect(await olderOutcome).toEqual({ kind: "Superseded" });
     expect(older.counts.restore).toBe(0);
+  });
+
+  test("a delayed subtitle PUT never mixes into a later audio pick: Web and PMS agree", async () => {
+    // (audio=2, sub=4) plays; the viewer picks sub=5, then audio=3 before PUT sub=5 lands.
+    const initial = pick(delivery("burn"), "4", "2");
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const web = webPicker(initial);
+
+    const sub5 = switcher
+      .run(part.request(initial, { ...initial, subtitleId: "5" }))
+      .then(web.show);
+    await settle();
+    // sub=5 is not applied yet, so the audio pick starts from what still plays: (2, 4).
+    const audio3 = switcher.run(part.request(initial, { ...initial, audioId: "3" })).then(web.show);
+    await settle();
+
+    expect(part.land()).toBe(true);
+    expect(part.state.saved).toEqual({ audioStreamID: 2, subtitleStreamID: 5 });
+    await settle();
+    expect(part.land()).toBe(true);
+
+    expect(await sub5).toEqual({ kind: "Superseded" });
+    expect(await audio3).toMatchObject({ kind: "Replanned", planned: "session-3-4" });
+    // Each PUT names both axes, so the late sub=5 write cannot survive the audio=3 write.
+    expect(part.requests).toEqual([
+      { audioStreamID: 2, subtitleStreamID: 5 },
+      { audioStreamID: 3, subtitleStreamID: 4 },
+    ]);
+    expect(web.shown.selection).toMatchObject({ audioId: "3", subtitleId: "4" });
+    expect(part.state.saved).toEqual({ audioStreamID: 3, subtitleStreamID: 4 });
+    expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+  });
+
+  test("a quality change waits for an in-flight track PUT and re-saves what plays", async () => {
+    const initial = pick(delivery("burn"), "4", "2");
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const web = webPicker(initial);
+
+    const sub5 = switcher
+      .run(part.request(initial, { ...initial, subtitleId: "5" }))
+      .then(web.show);
+    await settle();
+    const quality = switcher.run(part.request(initial, initial, "Always")).then(web.show);
+    await settle();
+    // No transcode starts while PUT sub=5 is on the wire.
+    expect(part.state.plans).toBe(0);
+    expect(part.requests).toHaveLength(1);
+
+    expect(part.land()).toBe(true);
+    await settle();
+    // The quality switch first puts back the pair that plays, then plans.
+    expect(part.state.plans).toBe(0);
+    expect(part.land()).toBe(true);
+
+    expect(await sub5).toEqual({ kind: "Superseded" });
+    expect(await quality).toMatchObject({ kind: "Replanned", selection: initial });
+    expect(part.state.plans).toBe(1);
+    expect(part.requests).toEqual([
+      { audioStreamID: 2, subtitleStreamID: 5 },
+      { audioStreamID: 2, subtitleStreamID: 4 },
+    ]);
+    expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+  });
+
+  test("a re-plan with nothing to save still waits for an earlier write to land", async () => {
+    const switcher = TrackSwitch.make();
+    const part = fakePart();
+    const outcome22 = switcher.run(part.request(burn22));
+    await settle();
+    let plans = 0;
+    const quality = switcher.run<string, Fail>({
+      from: playing,
+      to: playing,
+      replan: "Always",
+      plan: () => {
+        plans++;
+        return Promise.resolve(Result.succeed("session-quality"));
+      },
+      discard: () => {},
+    });
+    await settle();
+    expect(plans).toBe(0);
+
+    expect(part.land("22")).toBe(true);
+    expect(await outcome22).toEqual({ kind: "Superseded" });
+    expect(await quality).toMatchObject({ kind: "Replanned", planned: "session-quality" });
+    expect(plans).toBe(1);
   });
 });
 

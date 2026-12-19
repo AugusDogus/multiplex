@@ -123,7 +123,40 @@ export const ScrollLock = {
 } as const;
 
 /** Measured player position for drift correction, exposed to the Watch Together layer. */
-export type TransportHandle = { readonly positionMs: () => number | undefined };
+export type TransportHandle = {
+  readonly positionMs: () => number | undefined;
+  /** Whether media is playing now (not paused or ended); unset before the element mounts. */
+  readonly playing: () => boolean | undefined;
+};
+
+/** The part of a media element a freshly attached stream starts on. */
+type Startable = { currentTime: number; readonly play: () => Promise<void> };
+
+/**
+ * - `Playing`: `play()` started playback.
+ * - `Blocked`: the browser refused `play()` (autoplay policy); the viewer must press play.
+ * - `Paused`: autoplay was off, so the stream stays paused at its start point.
+ */
+type StreamStartOutcome = "Playing" | "Blocked" | "Paused";
+
+export const StreamStart = {
+  /**
+   * Seeks a freshly loaded stream to `atSeconds` (when given) and plays it only when `autoplay`
+   * holds. A re-plan of paused playback passes `autoplay: false`, so the replacement stream
+   * loads at the same spot and stays paused instead of resuming on its own.
+   */
+  begin: (
+    el: Startable,
+    start: { readonly atSeconds?: number; readonly autoplay: boolean },
+  ): Promise<StreamStartOutcome> => {
+    if (start.atSeconds !== undefined) el.currentTime = start.atSeconds;
+    if (!start.autoplay) return Promise.resolve("Paused");
+    return el.play().then(
+      () => "Playing" as const,
+      () => "Blocked" as const,
+    );
+  },
+} as const;
 
 export type TransportProps = {
   readonly intent: PlaybackIntent;
@@ -134,6 +167,11 @@ export type TransportProps = {
   readonly artworkUrl?: string;
   /** Resume point in seconds; HLS timelines start at zero so this is a seek, not a URL offset. */
   readonly startAtSeconds: number;
+  /**
+   * Whether a newly loaded stream starts playing. False when a re-plan replaces a paused stream,
+   * so it stays paused at `startAtSeconds`. A room `command` decides play state instead.
+   */
+  readonly autoplay: boolean;
   readonly command?: SyncCommand;
   readonly drift: DriftStatus;
   readonly seats?: readonly SeatView[];
@@ -183,7 +221,7 @@ function bufferedEnd(el: HTMLMediaElement) {
 }
 
 export function Transport(props: TransportProps) {
-  const { intent, command, startAtSeconds } = props;
+  const { intent, command, startAtSeconds, autoplay } = props;
   const root = useRef<HTMLElement>(null);
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const [time, setTime] = useState<Clock>({ current: 0, duration: 0, buffered: 0, paused: true });
@@ -206,6 +244,7 @@ export function Transport(props: TransportProps) {
 
   useImperativeHandle(props.handle, () => ({
     positionMs: () => (media.current ? media.current.currentTime * 1000 : undefined),
+    playing: () => (media.current ? !media.current.paused : undefined),
   }));
 
   // The player is full-bleed: the page behind it must not show (or scroll) its own scrollbar.
@@ -216,6 +255,14 @@ export function Transport(props: TransportProps) {
     if (!el || intent.kind === "Image") return;
     setFailure(null);
     setEnded(false);
+    // A room command, when present, decides play state once metadata loads (`apply`).
+    const begin = (atSeconds: number | undefined) =>
+      StreamStart.begin(el, {
+        ...(atSeconds === undefined ? {} : { atSeconds }),
+        autoplay: autoplay && !latest.current,
+      }).then((outcome) => {
+        if (outcome !== "Paused") setBlocked(outcome === "Blocked");
+      });
     if (intent.kind === "Hls" && intent.engine === "hls.js") {
       let cancelled = false;
       let engine: { readonly destroy: () => void } | undefined;
@@ -249,11 +296,8 @@ export function Transport(props: TransportProps) {
             recovered.media = false;
           });
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (!latest.current)
-              el.play().then(
-                () => setBlocked(false),
-                () => setBlocked(true),
-              );
+            // `startPosition` already seeks.
+            void begin(undefined);
           });
           hls.loadSource(intent.url);
           hls.attachMedia(el);
@@ -269,12 +313,7 @@ export function Transport(props: TransportProps) {
     }
     const live = intent.kind === "Hls" && intent.live;
     const start = () => {
-      if (startAtSeconds > 0 && !live) el.currentTime = startAtSeconds;
-      if (!latest.current)
-        el.play().then(
-          () => setBlocked(false),
-          () => setBlocked(true),
-        );
+      void begin(startAtSeconds > 0 && !live ? startAtSeconds : undefined);
     };
     el.src = intent.url;
     el.addEventListener("loadedmetadata", start, { once: true });
@@ -283,7 +322,7 @@ export function Transport(props: TransportProps) {
       el.removeAttribute("src");
       el.load();
     };
-  }, [intent, startAtSeconds]);
+  }, [intent, startAtSeconds, autoplay]);
 
   const trackElement = useRef<HTMLTrackElement>(null);
   const textTrackUrl = props.textTrack?.url;

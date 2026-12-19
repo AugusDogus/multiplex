@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
 import { FocusMemory, ShelfNav } from "./focus";
 import { activeGroup, type SettingsGroup } from "./PlayerSettings";
-import { ScrollLock } from "./Transport";
+import { ScrollLock, StreamStart } from "./Transport";
 import {
   DriftStatus,
   Hero,
@@ -150,6 +150,7 @@ describe("Transport", () => {
   const base: Omit<TransportProps, "intent"> = {
     title: "Multiplex TV",
     startAtSeconds: 0,
+    autoplay: true,
     drift: { kind: "Nudging", driftMs: 180 },
     seats,
     onSeek: noop,
@@ -193,6 +194,7 @@ describe("Transport", () => {
         title="Wild Strawberries"
         meta={["1957", "91 min"]}
         startAtSeconds={0}
+        autoplay
         drift={{ kind: "Solo" }}
         onSeek={noop}
         onPlayPause={noop}
@@ -262,6 +264,7 @@ describe("Player settings, skips and up next", () => {
   const solo = {
     title: "Orbit 1",
     startAtSeconds: 0,
+    autoplay: true,
     drift: { kind: "Solo" },
     onSeek: noop,
     onPlayPause: noop,
@@ -379,6 +382,34 @@ describe("Player settings, skips and up next", () => {
     expect(style.overflow).toBe("hidden");
     release();
     expect(style.overflow).toBe("auto");
+  });
+
+  test("a re-plan of paused playback seeks the new stream and stays paused", async () => {
+    let plays = 0;
+    const element = (play: () => Promise<void>) => ({
+      currentTime: 0,
+      play: () => {
+        plays++;
+        return play();
+      },
+    });
+
+    // Replanned while paused at 12:34: the replacement loads there and never plays on its own.
+    const paused = element(() => Promise.resolve());
+    expect(await StreamStart.begin(paused, { atSeconds: 754, autoplay: false })).toBe("Paused");
+    expect(paused.currentTime).toBe(754);
+    expect(plays).toBe(0);
+
+    // Replanned while playing (or first opened): the replacement resumes playback.
+    const playing = element(() => Promise.resolve());
+    expect(await StreamStart.begin(playing, { atSeconds: 754, autoplay: true })).toBe("Playing");
+    expect(playing.currentTime).toBe(754);
+    expect(plays).toBe(1);
+
+    // The browser's autoplay policy refusing play() surfaces as Blocked, not a thrown error.
+    const refused = element(() => Promise.reject(new DOMException("denied", "NotAllowedError")));
+    expect(await StreamStart.begin(refused, { autoplay: true })).toBe("Blocked");
+    expect(refused.currentTime).toBe(0);
   });
 
   test("client-rendered subtitles attach to the video as a default native track", () => {

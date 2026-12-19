@@ -27,4 +27,13 @@ export const TrackSelection = {
     a.audioId === b.audioId &&
     serverSubtitle(a) === serverSubtitle(b) &&
     sameDelivery(a.delivery, b.delivery),
+  /**
+   * The complete audio and subtitle pair `selectStreams` saves for `s`; `subtitleStreamID: 0`
+   * turns subtitles off. Every write carries both, so the server never keeps one axis of an
+   * older pick. Audio is omitted only when the part reports no audio stream.
+   */
+  streams: (s: TrackSelection) => ({
+    ...(s.audioId === "" ? {} : { audioStreamID: Number(s.audioId) }),
+    subtitleStreamID: s.subtitleId === "off" ? 0 : Number(s.subtitleId),
+  }),
 } as const;
