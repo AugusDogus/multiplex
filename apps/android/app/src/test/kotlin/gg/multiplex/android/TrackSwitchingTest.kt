@@ -40,10 +40,15 @@ import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.Skip
 import gg.multiplex.core.playback.Viewport
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -59,6 +64,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 private val english = Stream(id = 11, streamType = 2, codec = "eac3", languageCode = "eng")
@@ -250,9 +256,11 @@ private class FakeEngine : PlaybackEngine {
     override val status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
     override val tracks = MutableStateFlow(PlayerTracks.None)
     val loads = mutableListOf<Load>()
+    var rejectLoad = false
     val actions = mutableListOf<PlayerTrackAction>()
 
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
+        check(!rejectLoad) { "Player unavailable" }
         loads += Load(queue[startIndex], startMs, autoPlay)
         tracks.value = PlayerTracks.None
     }
@@ -289,7 +297,15 @@ class TrackSwitcherTest {
      * Plays [item] at [quality] from 10:00 (paused unless [playing]) with session `s-1`, then runs
      * [body]; later plans get `s-2`, `s-3`... Transcode stops finish before the rig is torn down.
      */
-    private suspend fun TestScope.rig(pms: MockWebServer, item: MediaItem, quality: PlaybackQuality, burn: Boolean = false, playing: Boolean = true, body: suspend Rig.() -> Unit) {
+    private suspend fun TestScope.rig(
+        pms: MockWebServer,
+        item: MediaItem,
+        quality: PlaybackQuality,
+        burn: Boolean = false,
+        playing: Boolean = true,
+        planDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        body: suspend Rig.() -> Unit,
+    ) {
         val test = this
         val server = VerifiedServer("Den", "a", pms.url("/").toString().trimEnd('/'), "token-a", local = true, relay = false)
         val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
@@ -297,7 +313,10 @@ class TrackSwitcherTest {
             val sessions = TranscodeSessions(library, this)
             val ids = generateSequence(1) { it + 1 }.map { "s-$it" }.iterator()
             val engine = FakeEngine()
-            val switcher = TrackSwitcher(identity, library, sessions, engine, decoders, test.backgroundScope, newSession = { ids.next() }, clock = { 0L })
+            val switcher = TrackSwitcher(
+                identity, library, sessions, engine, decoders, test.backgroundScope,
+                newSession = { ids.next() }, clock = { 0L }, planDispatcher = planDispatcher,
+            )
             val intent = when (val planned = PlaybackPlanner.plan(identity, server, item, decoders, 0, Viewport(1f, 1f), quality, burn, newSession = { ids.next() })) {
                 is PlexResult.Ok -> planned.value
                 is PlexResult.Err -> throw AssertionError("expected a plan, got ${planned.error}")
@@ -388,7 +407,7 @@ class TrackSwitcherTest {
     }
 
     @Test
-    fun `a decodable track on direct play switches in the player at once and is saved without a reload`() = runTest {
+    fun `a decodable track on direct play is saved and switches in the player without a reload`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
             pms.ok(1)
@@ -446,14 +465,227 @@ class TrackSwitcherTest {
         }
     }
 
+    private fun MockWebServer.respond(vararg codes: Int) {
+        codes.forEach { enqueue(MockResponse.Builder().code(it).build()) }
+    }
+
+    private fun MockWebServer.writes() = List(requestCount) { next() }.filter { it.method == "PUT" }.map {
+        it.url.queryParameter("audioStreamID") to it.url.queryParameter("subtitleStreamID")
+    }
+
+    @Test
+    fun `a superseded save lands, a queued pick is skipped and a failed newer save restores both playing tracks`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(200, 500, 200)
+            rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
+                // Enter the PUT before the test scheduler can deliver its response.
+                val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.SubtitlesOff, true) }
+                val skipped = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.Subtitle(embeddedPgs.id), true) }
+                val failure = switcher.select(TrackRequest.Audio(commentary.id), true)
+                assertNull(first.await())
+                assertNull(skipped.await())
+                assertTrue(failure.orEmpty().contains("HTTP 500"))
+                assertEquals(StreamSelection(english.id, embeddedText.id), switcher.video.value?.selection)
+                assertTrue(engine.loads.isEmpty())
+            }
+            assertEquals(listOf("11" to "0", "12" to "21", "11" to "21"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a save superseded during async planning is restored when the next save fails`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(200, 500, 200)
+            val pending = CompletableDeferred<Runnable>()
+            val planner = Executor { pending.complete(it) }.asCoroutineDispatcher()
+            rig(pms, movie(), PlaybackQuality.P720, planDispatcher = planner) {
+                val first = async { switcher.select(TrackRequest.Subtitle(embeddedPgs.id), true) }
+                val plan = pending.await()
+                val newer = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.Audio(commentary.id), true) }
+                assertEquals(1, pms.requestCount)
+                plan.run()
+                assertNull(first.await())
+                assertTrue(newer.await().orEmpty().contains("HTTP 500"))
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+                assertTrue(engine.loads.isEmpty())
+            }
+            assertEquals(listOf("11" to "22", "12" to "0", "11" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a failed direct play plan restores the burned track without replacing its session`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(2)
+            val item = movie(subtitle = embeddedPgs.id, media = part.copy(key = "invalid"))
+            rig(pms, item, PlaybackQuality.Original, burn = true) {
+                val original = switcher.video.value
+                val failure = switcher.select(TrackRequest.SubtitlesOff, true)
+                assertTrue(failure.orEmpty().contains("not a path"))
+                assertEquals(original, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+            }
+            assertEquals(listOf("11" to "0", "11" to "22"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a rejected reload restores the playing pair and leaves the next quality change in sync`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(3)
+            rig(pms, movie(), PlaybackQuality.P720) {
+                val original = switcher.video.value
+                engine.rejectLoad = true
+                val failure = switcher.select(TrackRequest.Audio(commentary.id), true)
+                assertTrue(failure.orEmpty().contains("player is unavailable"))
+                assertEquals(original, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+                engine.rejectLoad = false
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, true))
+                assertEquals(1, engine.loads.size)
+            }
+            assertEquals(listOf("12" to "0", "11" to "0"), pms.writes())
+            assertEquals(3, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `quality supersedes a pending transcode pick and restores the committed tracks before planning`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(3)
+            val pending = CompletableDeferred<Runnable>()
+            val planner = Executor { pending.complete(it) }.asCoroutineDispatcher()
+            rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720, planDispatcher = planner) {
+                val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.SubtitlesOff, true) }
+                val quality = async(start = CoroutineStart.UNDISPATCHED) { switcher.changeQuality(PlaybackQuality.P480, true) }
+                val plan = pending.await()
+                assertNull(first.await())
+                assertEquals(listOf("11" to "0", "11" to "21"), pms.writes())
+                assertTrue(engine.loads.isEmpty())
+                plan.run()
+                assertNull(quality.await())
+                assertEquals(embeddedText.id, engine.loads.single().hls.burnedSubtitleStreamId)
+                assertEquals(PlaybackQuality.P480, switcher.video.value?.quality)
+            }
+        }
+    }
+
+    @Test
+    fun `a stale write equal to the playing pair needs no restore and includes the default audio`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(200, 500, 200)
+            val media = part.copy(streams = part.streams.map { if (it == commentary) it.copy(default = true) else it })
+            rig(pms, movie(audio = 0, media = media), PlaybackQuality.P720) {
+                val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.SubtitlesOff, true) }
+                val failure = switcher.select(TrackRequest.Audio(english.id), true)
+                assertNull(first.await())
+                assertTrue(failure.orEmpty().contains("HTTP 500"))
+                assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
+                assertTrue(engine.loads.isEmpty())
+            }
+            assertEquals(listOf("12" to "0", "11" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a native audio track disappearing during its save restores the playing pair`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(2)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                engine.actions.clear()
+                val pick = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.Audio(commentary.id), true) }
+                engine.tracks.value = PlayerTracks.None
+                assertTrue(pick.await().orEmpty().contains("cannot decode"))
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+                assertTrue(engine.actions.isEmpty())
+            }
+            assertEquals(listOf("12" to "0", "11" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a rejected native save leaves the player and selection untouched`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(500)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                engine.actions.clear()
+                val failure = switcher.select(TrackRequest.Audio(commentary.id), true)
+                assertTrue(failure.orEmpty().contains("HTTP 500"))
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+                assertTrue(engine.actions.isEmpty())
+            }
+            assertEquals(listOf("12" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `failed restore and quality reconciliation preserve playback until retry and a synced barrier writes nothing`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(200, 500, 502, 503, 200, 200, 200)
+            rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
+                val original = switcher.video.value
+                val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.SubtitlesOff, true) }
+                val failedPick = switcher.select(TrackRequest.Audio(commentary.id), true).orEmpty()
+                assertNull(first.await())
+                assertTrue(failedPick.contains("HTTP 500"))
+                assertTrue(failedPick.contains("HTTP 502"))
+                val failedQuality = switcher.changeQuality(PlaybackQuality.P480, true).orEmpty()
+                assertTrue(failedQuality.contains("HTTP 503"))
+                assertTrue(failedQuality.contains("try again", ignoreCase = true))
+                assertEquals(original, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+                assertEquals(4, pms.requestCount)
+                assertNull(switcher.changeQuality(PlaybackQuality.P480, true))
+                assertEquals(PlaybackQuality.P480, switcher.video.value?.quality)
+                assertEquals(embeddedText.id, engine.loads.single().hls.burnedSubtitleStreamId)
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, true))
+                assertEquals(2, engine.loads.size)
+            }
+            assertEquals(listOf("11" to "0", "12" to "21", "11" to "21", "11" to "21", "11" to "21"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a late save and queued quality change cannot leak across playback sessions even with the same rating key`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(4)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.Subtitle(embeddedPgs.id), true) }
+                val stale = async(start = CoroutineStart.UNDISPATCHED) { switcher.changeQuality(PlaybackQuality.P480, true) }
+                val next = movie(audio = commentary.id, media = part.copy(id = 88))
+                switcher.track(checkNotNull(switcher.video.value).copy(item = next))
+                assertNull(first.await())
+                assertNull(stale.await())
+                assertTrue(engine.loads.isEmpty())
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, true))
+                assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
+                assertEquals(1, engine.loads.size)
+            }
+            assertEquals(listOf("11" to "22"), pms.writes())
+        }
+    }
+
     @Test
     fun `only the newest of overlapping picks re-plans`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
             pms.ok(4)
             rig(pms, movie(), PlaybackQuality.P720) {
-                val first = async { switcher.select(TrackRequest.Audio(commentary.id), online = true) }
-                runCurrent()
+                val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.Audio(commentary.id), online = true) }
                 assertNull(switcher.select(TrackRequest.Audio(english.id), online = true))
                 assertNull(first.await())
                 assertEquals(1, engine.loads.size)
@@ -493,7 +725,7 @@ class TrackSwitcherTest {
                 runCurrent()
                 val pick = async { switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true) }
                 runCurrent()
-                // The PGS track switched in the player at once; its save is still on the wire.
+                // The in-place pick is waiting for its save to land.
                 assertEquals("22", pms.next().url.queryParameter("subtitleStreamID"))
                 val lower = async { switcher.changeQuality(PlaybackQuality.P720, online = true) }
                 val lowest = async { switcher.changeQuality(PlaybackQuality.P480, online = true) }

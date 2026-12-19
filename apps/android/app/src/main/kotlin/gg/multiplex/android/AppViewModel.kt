@@ -606,7 +606,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (video != null) switcher.track(VideoPlayback(h.server, full, video, _quality.value))
         _playing.value = PlayingDetails(full, next = null)
         if (full.type == "episode" && graph.network.online.value) {
-            detailsJob = viewModelScope.launch { _playing.value = PlayingDetails(full, nextEpisode(h, full)) }
+            detailsJob = viewModelScope.launch {
+                val next = nextEpisode(h, full)
+                val current = _playing.value ?: return@launch
+                if (current.item.ratingKey == full.ratingKey) _playing.value = current.copy(next = next)
+            }
         }
     }
 
@@ -811,18 +815,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun setQuality(quality: PlaybackQuality) {
         if (_quality.value == quality) return
+        val video = switcher.video.value
+        if (video != null && !video.entry.nowPlaying.local) {
+            openJob?.cancel()
+            openJob = viewModelScope.launch {
+                val failure = switcher.changeQuality(quality, graph.network.online.value)
+                // Superseded switches also return null. Only publish what the player committed.
+                if (failure != null) {
+                    notify(failure)
+                } else if (switcher.video.value?.quality == quality) {
+                    _quality.value = quality
+                }
+            }
+            return
+        }
         _quality.value = quality
         val active = engine.status.value as? PlaybackStatus.Active ?: return
         val details = _playing.value?.takeIf { it.item.ratingKey == active.nowPlaying.ratingKey } ?: return
-        if (active.nowPlaying.live || active.nowPlaying.track != MediaTrack.Video) return
-        if (active.nowPlaying.local) return
+        if (active.nowPlaying.live || active.nowPlaying.track != MediaTrack.Video || active.nowPlaying.local) return
         openJob?.cancel()
-        if (switcher.video.value?.item?.ratingKey == details.item.ratingKey) {
-            val online = graph.network.online.value
-            // Waits for a track save in flight; a newer pick, item or stop cancels it.
-            openJob = viewModelScope.launch { switcher.changeQuality(quality, online)?.let(::notify) }
-            return
-        }
         val position = active.positionAt(SystemClock.elapsedRealtime())
         openJob = viewModelScope.launch {
             play(details.item, listOf(details.item), autoPlay = !active.paused, startMs = position, resolved = details.item)
