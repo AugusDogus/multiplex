@@ -403,6 +403,155 @@ struct PlaybackTests {
         #expect(media == .video && container == "mp4")
     }
 
+    @Test func effectiveAudioCodecOverridesAggregateMediaCodecForDirectPlayPlanning() throws {
+        // Exact reproducer: aggregate media.audioCodec is "aac", English 5 is AAC,
+        // while selected French 7 is DTS (unsupported natively by AVPlayer).
+        let selectedDTSItem = try Fixtures.makeTestItem(
+            ratingKey: "900",
+            partID: 9001,
+            title: "Mixed Audio Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 1, "streamType": 1, "codec": "h264", "selected": true],
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "dts", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+
+        // 1. Default planning uses effective audio stream (selected French DTS 7) -> HLS audio remux (directPlay=0&directStream=1).
+        let dtsIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: selectedDTSItem,
+            decoder: .avFoundation,
+            offsetSeconds: 45,
+            viewport: (1920, 1080)
+        )
+        guard case let .hls(dtsURL, dtsMedia, dtsLive, dtsStart) = dtsIntent else {
+            Issue.record("expected HLS audio remux for selected French DTS 7, got \(dtsIntent)")
+            return
+        }
+        #expect(dtsMedia == .video && !dtsLive && dtsStart == 45)
+        let dtsQuery = query(dtsURL)
+        #expect(dtsQuery["directPlay"] == "0")
+        #expect(dtsQuery["directStream"] == "1")
+        #expect(dtsQuery["subtitles"] == "none")
+
+        // 2. Same reproducer when French DTS 7 is marked default (not selected) -> still plans HLS audio remux.
+        let defaultDTSItem = try Fixtures.makeTestItem(
+            ratingKey: "901",
+            partID: 9002,
+            title: "Default DTS Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "dts", "language": "French", "languageCode": "fra", "default": true],
+            ]
+        )
+        let defaultDTSIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: defaultDTSItem,
+            decoder: .avFoundation,
+            offsetSeconds: 0,
+            viewport: (1920, 1080)
+        )
+        guard case let .hls(defaultDTSURL, _, _, _) = defaultDTSIntent else {
+            Issue.record("expected HLS audio remux for default French DTS 7, got \(defaultDTSIntent)")
+            return
+        }
+        #expect(query(defaultDTSURL)["directPlay"] == "0")
+        #expect(query(defaultDTSURL)["directStream"] == "1")
+
+        // 3. Explicitly selecting English AAC 5 returns cleanly to Direct Play!
+        let englishAAC = try #require(selectedDTSItem.audioStreams.first(where: { $0.id == 5 }))
+        let englishIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: selectedDTSItem,
+            decoder: .avFoundation,
+            offsetSeconds: 45,
+            viewport: (1920, 1080),
+            selectedAudio: englishAAC
+        )
+        guard case let .direct(directURL, directMedia, directContainer) = englishIntent else {
+            Issue.record("expected Direct Play for English AAC 5, got \(englishIntent)")
+            return
+        }
+        #expect(directURL.path == "/library/parts/9001/file")
+        #expect(directMedia == .video && directContainer == "mp4")
+
+        // 4. PCM variants (pcm_s16le) Direct Play on AVFoundation, while unsupported codecs (dca, truehd, opus, vorbis, wmav2) remux.
+        let pcmItem = try Fixtures.makeTestItem(
+            ratingKey: "902",
+            partID: 9003,
+            audioCodec: "aac",
+            streams: [
+                ["id": 8, "streamType": 2, "codec": "pcm_s16le", "language": "English", "languageCode": "eng", "selected": true],
+            ]
+        )
+        let pcmIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: pcmItem,
+            decoder: .avFoundation,
+            offsetSeconds: 0,
+            viewport: (1920, 1080)
+        )
+        var pcmIsDirect = false
+        if case .direct = pcmIntent { pcmIsDirect = true }
+        #expect(pcmIsDirect)
+
+        for unsupportedCodec in ["dca", "truehd", "vorbis", "opus", "wmav2"] {
+            let unsupportedItem = try Fixtures.makeTestItem(
+                ratingKey: "903",
+                partID: 9004,
+                audioCodec: "aac",
+                streams: [
+                    ["id": 9, "streamType": 2, "codec": unsupportedCodec, "language": "French", "languageCode": "fra", "selected": true],
+                ]
+            )
+            let intent = try PlaybackPlanner.plan(
+                identity: Fixtures.identity,
+                server: Fixtures.server,
+                item: unsupportedItem,
+                decoder: .avFoundation,
+                offsetSeconds: 0,
+                viewport: (1920, 1080)
+            )
+            guard case let .hls(url, _, _, _) = intent else {
+                Issue.record("expected HLS audio remux for codec \(unsupportedCodec), got \(intent)")
+                continue
+            }
+            #expect(query(url)["directPlay"] == "0")
+            #expect(query(url)["directStream"] == "1")
+        }
+
+        // 5. Part with NO audio streams falls back to aggregate media.audioCodec.
+        let summaryDTSItem = try Fixtures.makeTestItem(
+            ratingKey: "904",
+            partID: 9005,
+            audioCodec: "dts",
+            streams: [
+                ["id": 1, "streamType": 1, "codec": "h264", "selected": true],
+            ]
+        )
+        let summaryIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: summaryDTSItem,
+            decoder: .avFoundation,
+            offsetSeconds: 0,
+            viewport: (1920, 1080)
+        )
+        guard case let .hls(summaryURL, _, _, _) = summaryIntent else {
+            Issue.record("expected HLS fallback via media.audioCodec when part has no audio streams, got \(summaryIntent)")
+            return
+        }
+        #expect(query(summaryURL)["directPlay"] == "0")
+        #expect(query(summaryURL)["directStream"] == "1")
+    }
+
     @Test func mpvDirectPlaysWhatAVFoundationCannot() throws {
         let item = try Fixtures.item(type: "movie", container: "mkv", videoCodec: "hevc", audioCodec: "truehd", width: 3840)
         let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .mpv, offsetSeconds: 0, viewport: (1920, 1080))

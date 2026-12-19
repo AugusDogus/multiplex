@@ -104,4 +104,41 @@ enum Fixtures {
         let data = try JSONSerialization.data(withJSONObject: json)
         return try JSONDecoder().decode(MediaItem.self, from: data)
     }
+
+    static func makeTestItem(
+        ratingKey: String = "1",
+        partID: Int = 1,
+        title: String = "Test Movie",
+        container: String = "mp4",
+        videoCodec: String = "h264",
+        audioCodec: String = "aac",
+        width: Int = 1920,
+        height: Int = 1080,
+        duration: Double = 6_000_000,
+        streams: [[String: Any]]? = nil
+    ) throws -> MediaItem {
+        var part: [String: Any] = [
+            "id": partID,
+            "key": "/library/parts/\(partID)/file",
+            "container": container,
+        ]
+        if let streams {
+            part["Stream"] = streams
+        }
+        let json: [String: Any] = [
+            "ratingKey": ratingKey,
+            "key": "/library/metadata/\(ratingKey)",
+            "type": "movie",
+            "title": title,
+            "duration": duration,
+            "Media": [[
+                "videoCodec": videoCodec,
+                "audioCodec": audioCodec,
+                "width": width,
+                "height": height,
+                "Part": [part],
+            ]],
+        ]
+        return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
+    }
 }

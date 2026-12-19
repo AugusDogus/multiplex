@@ -110,6 +110,8 @@ public final class PlayerTrackSession: Sendable {
     public var isBurningSubtitles: Bool { coordinator.activeState.isBurningSubtitles }
     public var subtitleDeliveryMode: SubtitleDeliveryMode? { coordinator.activeState.subtitleDeliveryMode }
     public var forceHLSAudioRemux: Bool { coordinator.activeState.forceHLSAudioRemux }
+    public var unmatchedAudioIDs: Set<Int> { subtitleFallback.unmatchedAudioIDs }
+    public var attemptedAudioFallbackIDs: Set<Int> { subtitleFallback.attemptedAudioFallbackIDs }
 
     public var pendingQuality: PlaybackQuality? {
         guard let pending = pendingQualityState,
@@ -205,6 +207,42 @@ public final class PlayerTrackSession: Sendable {
             coordinator.syncSubtitleDelivery(isBurning: mode == .burn, mode: mode)
             notifyVisibleStateChanged()
         }
+    }
+
+    /// Evaluates loaded native audio tracks against the active Plex audio selection.
+    public func evaluateAudioTracks(
+        plexAudioStreams: [MediaStream],
+        nativeAudioTracks: [MediaTrackDescriptor],
+        selectedNativeAudioIDs: Set<String>,
+        hasActiveTranscodeSession: Bool,
+        isLocalFile: Bool = false,
+        canTriggerAudioRemuxFallback: Bool
+    ) -> DirectPlayAudioAction {
+        subtitleFallback.evaluateAudioTracks(
+            selectedAudioID: selectedAudioID,
+            plexAudioStreams: plexAudioStreams,
+            nativeAudioTracks: nativeAudioTracks,
+            selectedNativeAudioIDs: selectedNativeAudioIDs,
+            forceHLSAudioRemux: forceHLSAudioRemux,
+            quality: quality,
+            hasActiveTranscodeSession: hasActiveTranscodeSession,
+            isLocalFile: isLocalFile,
+            canTriggerAudioRemuxFallback: canTriggerAudioRemuxFallback
+        )
+    }
+
+    /// Surfaces a non-fatal notice when the selected audio track cannot play natively
+    /// and server-side HLS audio remux is unavailable (for example offline or local-file playback).
+    public func reportUnavailableNativeAudio(for item: MediaItem, audioID: Int, streamLabel: String) {
+        emitNotice(PlayerTrackNotice(
+            error: .playbackUnsupported(
+                ratingKey: item.ratingKey,
+                title: item.title,
+                reason: "audio track \"\(streamLabel)\" is not available natively"
+            ),
+            key: "audio-unavailable-\(item.ratingKey)-\(audioID)-\(coordinator.generation)",
+            userMessage: "Selected audio track \"\(streamLabel)\" is not available natively on this device and cannot be remuxed right now. Playback continues with the available audio track."
+        ))
     }
 
     /// Evaluates loaded native subtitle tracks against the active Plex subtitle selection.
@@ -399,6 +437,62 @@ public final class PlayerTrackSession: Sendable {
         return task
     }
 
+    /// Upgrades an unmatched Direct Play audio stream to server HLS audio remux behind a serialized barrier.
+    @discardableResult
+    public func triggerOneShotAudioRemuxFallback(
+        for item: MediaItem,
+        audioID: Int,
+        serverName: String,
+        activeItem: @escaping @MainActor () -> MediaItem? = { nil },
+        isContextValid: @escaping @MainActor () -> Bool = { true },
+        reconcilePersist: (@Sendable (TrackStreamSelection) async throws(PlexError) -> Void)? = nil,
+        readLiveSnapshot: @escaping @MainActor () -> LivePlaybackSnapshot,
+        onReload: @escaping @MainActor (TrackSwitchState, LivePlaybackSnapshot) -> Void = { _, _ in }
+    ) -> Task<TrackSwitchBarrierOutcome, Never> {
+        let ratingKey = item.ratingKey
+        let streamLabel = item.audioStreams.first(where: { $0.id == audioID })?.label ?? "Audio track \(audioID)"
+
+        let task = coordinator.enqueueBarrier(
+            transformState: { [weak self] committed in
+                guard let self else { return committed }
+                let currentItem = activeItem() ?? item
+                return self.subtitleFallback.applyAudioRemuxFallback(
+                    to: committed,
+                    audioID: audioID,
+                    for: currentItem,
+                    quality: self.quality
+                )
+            },
+            isContextValid: { [weak self] in
+                guard let self else { return false }
+                return isContextValid()
+                    && self.coordinator.committedState.selectedAudioID == audioID
+                    && !self.coordinator.committedState.forceHLSAudioRemux
+            },
+            reconcilePersist: reconcilePersist,
+            readLiveSnapshot: readLiveSnapshot,
+            onComplete: { [weak self] outcome in
+                guard let self else { return }
+                switch outcome {
+                case let .executed(state, snapshot):
+                    self.notifyVisibleStateChanged(applying: state)
+                    onReload(state, snapshot)
+                case let .reconciliationFailed(rolledBackTo, error):
+                    self.notifyVisibleStateChanged(applying: rolledBackTo)
+                    self.emitNotice(PlayerTrackNotice(
+                        error: error,
+                        key: "streams-reconcile-audio-remux-\(ratingKey)-\(self.coordinator.generation)",
+                        userMessage: "Selected audio track \"\(streamLabel)\" is not available natively and could not be synced with \(serverName) for remux. Existing playback was kept; retry track selection or playback."
+                    ))
+                case .superseded:
+                    break
+                }
+            }
+        )
+        notifyVisibleStateChanged()
+        return task
+    }
+
     /// Persists a Plex audio stream selection (or commits locally when offline) and updates visible picker state.
     @discardableResult
     public func selectAudioStream(
@@ -408,6 +502,7 @@ public final class PlayerTrackSession: Sendable {
         nativeSubtitleTracks: [MediaTrackDescriptor],
         serverName: String?,
         partID: Int?,
+        decoder: DecoderProfile = .avFoundation,
         isTranscoding: @escaping @MainActor () -> Bool = { false },
         isContextValid: @escaping @MainActor () -> Bool = { true },
         persist: (@Sendable (TrackStreamSelection) async throws(PlexError) -> Void)? = nil,
@@ -420,29 +515,60 @@ public final class PlayerTrackSession: Sendable {
         let matchedAVTrack = stream.flatMap {
             MediaStreamMatcher.match(stream: $0, in: nativeAudioTracks, plexStreams: item.audioStreams)
         }
+        let codecSupported: Bool = if let codec = stream?.codec {
+            decoder.supportsAudioCodec(codec)
+        } else {
+            true
+        }
+        let currentlyTranscoding = isTranscoding()
+        let isDirectPlayOriginal = !currentlyTranscoding && quality == .original && !forceHLSAudioRemux
+        let requiresAudioRemux: Bool
+        if !codecSupported {
+            requiresAudioRemux = true
+        } else if currentlyTranscoding || forceHLSAudioRemux {
+            // While transcoding/remuxing, AVPlayer only exposes the single HLS audio track,
+            // not the source file's tracks. Keep remux forced only when this stream was
+            // already proven unmatched on Direct Play.
+            requiresAudioRemux = !subtitleFallback.isNativeAudioMatched(for: streamID)
+        } else {
+            let nativeMatched = subtitleFallback.observeManualAudioSelection(
+                audioID: streamID,
+                matchedNativeTrack: matchedAVTrack != nil,
+                isDirectPlayOriginal: isDirectPlayOriginal
+            )
+            requiresAudioRemux = !nativeMatched
+        }
 
         var proposed = coordinator.activeState
         proposed.selectedAudioID = streamID
-        proposed.forceHLSAudioRemux = matchedAVTrack == nil
+        proposed.forceHLSAudioRemux = requiresAudioRemux
 
         guard let serverName, let partID, let persist else {
-            if let matchedAVTrack {
+            if let matchedAVTrack, codecSupported {
+                proposed.forceHLSAudioRemux = false
                 coordinator.commitLocal(proposed)
                 notifyVisibleStateChanged(applying: proposed)
                 onLocalAudioSelect?(matchedAVTrack.id)
+            } else {
+                let label = stream?.label ?? "Audio track \(streamID)"
+                reportUnavailableNativeAudio(for: item, audioID: streamID, streamLabel: label)
             }
             return nil
         }
 
         if let subID = proposed.selectedSubtitleID,
            let subtitleStream = item.subtitleStreams.first(where: { $0.id == subID }) {
-            let nativeSubMatched = subtitleFallback.isNativeTrackMatched(for: subID)
-                && (!proposed.isBurningSubtitles
-                    || MediaStreamMatcher.match(
-                        stream: subtitleStream,
-                        in: nativeSubtitleTracks,
-                        plexStreams: item.subtitleStreams
-                    ) != nil)
+            let nativeSubMatched: Bool = if currentlyTranscoding || forceHLSAudioRemux {
+                subtitleFallback.isNativeTrackMatched(for: subID)
+            } else {
+                subtitleFallback.isNativeTrackMatched(for: subID)
+                    && (!proposed.isBurningSubtitles
+                        || MediaStreamMatcher.match(
+                            stream: subtitleStream,
+                            in: nativeSubtitleTracks,
+                            plexStreams: item.subtitleStreams
+                        ) != nil)
+            }
             let mode = subtitleFallback.effectiveSubtitleMode(
                 for: subtitleStream,
                 quality: quality,

@@ -67,6 +67,7 @@ public final class PlayerModel {
     @ObservationIgnored private var didAutoScrobble = false
     @ObservationIgnored private var activeTranscodeSession: (id: String, server: VerifiedServer)?
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
+    @ObservationIgnored private var isPlayingLocalFile = false
     @ObservationIgnored private let trackSession = PlayerTrackSession()
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
@@ -309,6 +310,7 @@ public final class PlayerModel {
            let localURL = downloads?.localFileURL(for: key) {
             let mediaKind: PlaybackMedia = item.playable == .audio ? .audio : .video
             let intent = PlaybackIntent.direct(url: localURL, media: mediaKind, container: localURL.pathExtension.lowercased())
+            isPlayingLocalFile = true
             trackSession.markLoaded(quality: .original)
             error = nil
             self.presentation = presentation
@@ -334,6 +336,11 @@ public final class PlayerModel {
             )
             return
         }
+        let selectedAudio: MediaStream? = if preserveTrackSelection {
+            selectedPlexAudioID.flatMap { id in item.audioStreams.first(where: { $0.id == id }) }
+        } else {
+            MediaStream.effectiveAudio(in: item.audioStreams)
+        }
         let selectedSubtitle: MediaStream? = if preserveTrackSelection {
             selectedPlexSubtitleID.flatMap { id in item.subtitleStreams.first(where: { $0.id == id }) }
         } else {
@@ -353,9 +360,11 @@ public final class PlayerModel {
                 quality: quality,
                 burnSubtitles: isBurningSubtitles,
                 subtitleMode: subtitleDeliveryMode,
+                selectedAudio: selectedAudio,
                 selectedSubtitle: selectedSubtitle,
                 forceHLSAudioRemux: forceHLSAudioRemux
             )
+            isPlayingLocalFile = false
             if let sessionID = intent.transcodeSessionID {
                 activeTranscodeSession = (id: sessionID, server: targetServer)
             }
@@ -911,6 +920,7 @@ public final class PlayerModel {
             nativeSubtitleTracks: controller.state.subtitleTracks.map(\.descriptor),
             serverName: targetServer?.name,
             partID: partID,
+            decoder: controller.backend.decoder,
             isTranscoding: { [weak self] in self?.activeTranscodeSession != nil },
             isContextValid: { [weak self] in
                 guard let self else { return false }
@@ -1030,13 +1040,32 @@ public final class PlayerModel {
     private func applyNativeTracksAfterLoad() {
         guard case let .video(item) = presentation else { return }
 
-        if !forceHLSAudioRemux,
-           activeTranscodeSession == nil,
-           let audioID = selectedPlexAudioID,
-           let stream = item.audioStreams.first(where: { $0.id == audioID }),
-           let matchedAV = matchAVTrack(for: stream, in: controller.state.audioTracks, plexStreams: item.audioStreams),
-           !matchedAV.isSelected {
-            controller.selectAudioTrack(id: matchedAV.id)
+        let nativeAudioTracks = controller.state.audioTracks
+        let selectedNativeAudioIDs = Set(nativeAudioTracks.filter(\.isSelected).map(\.id))
+        let audioAction = trackSession.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: nativeAudioTracks.map(\.descriptor),
+            selectedNativeAudioIDs: selectedNativeAudioIDs,
+            hasActiveTranscodeSession: activeTranscodeSession != nil,
+            isLocalFile: isPlayingLocalFile,
+            canTriggerAudioRemuxFallback: targetServerForPlayback != nil && item.playable != .live && !isPlayingLocalFile
+        )
+
+        var triggeredAudioRemuxFallback = false
+        switch audioAction {
+        case .none:
+            break
+        case let .selectNativeAudio(trackID):
+            controller.selectAudioTrack(id: trackID)
+        case let .triggerAudioRemuxFallback(audioID):
+            triggeredAudioRemuxFallback = true
+            triggerOneShotAudioRemuxFallback(for: item, audioID: audioID)
+        case let .unavailableNatively(audioID, streamLabel):
+            trackSession.reportUnavailableNativeAudio(for: item, audioID: audioID, streamLabel: streamLabel)
+        }
+
+        if triggeredAudioRemuxFallback {
+            return
         }
 
         let nativeSubtitleTracks = controller.state.subtitleTracks
@@ -1046,7 +1075,7 @@ public final class PlayerModel {
             nativeSubtitleTracks: nativeSubtitleTracks.map(\.descriptor),
             selectedNativeSubtitleIDs: selectedNativeSubtitleIDs,
             hasActiveTranscodeSession: activeTranscodeSession != nil,
-            canTriggerBurnFallback: targetServerForPlayback != nil && item.playable != .live
+            canTriggerBurnFallback: targetServerForPlayback != nil && item.playable != .live && !isPlayingLocalFile
         )
 
         switch action {
@@ -1059,6 +1088,38 @@ public final class PlayerModel {
         case let .triggerBurnFallback(subtitleID):
             triggerOneShotBurnFallback(for: item, subtitleID: subtitleID)
         }
+    }
+
+    private func triggerOneShotAudioRemuxFallback(for item: MediaItem, audioID: Int) {
+        guard let targetServer = targetServerForPlayback,
+              case .video = presentation,
+              item.playable != .live,
+              !isPlayingLocalFile
+        else { return }
+
+        let ratingKey = item.ratingKey
+        let serverID = targetServer.machineIdentifier
+        let reconcile = makeReconcilePersist(for: item, server: targetServer)
+
+        trackSession.triggerOneShotAudioRemuxFallback(
+            for: item,
+            audioID: audioID,
+            serverName: targetServer.name,
+            activeItem: { [weak self] in self?.current },
+            isContextValid: { [weak self] in
+                guard let self else { return false }
+                return self.current?.ratingKey == ratingKey
+                    && self.targetServerForPlayback?.machineIdentifier == serverID
+            },
+            reconcilePersist: reconcile,
+            readLiveSnapshot: { [weak self] in
+                self?.livePlaybackSnapshot() ?? LivePlaybackSnapshot(positionMs: 0, autoplay: false)
+            },
+            onReload: { [weak self] state, snapshot in
+                guard let self else { return }
+                self.reloadAfterBarrier(for: item, state: state, snapshot: snapshot)
+            }
+        )
     }
 
     private func triggerOneShotBurnFallback(for item: MediaItem, subtitleID: Int) {
@@ -1263,6 +1324,7 @@ public final class PlayerModel {
         resetTrackSwitchState()
         sidecarSubtitles = nil
         activeDownloadKey = nil
+        isPlayingLocalFile = false
         didAutoScrobble = false
         isFullScreen = false
     }

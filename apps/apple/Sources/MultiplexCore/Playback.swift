@@ -16,6 +16,16 @@ public struct DecoderProfile: Sendable, Equatable {
         self.maxHeight = maxHeight
     }
 
+    /// Returns whether `codec` can be decoded natively by this profile
+    /// (including `pcm_*` variants when `"pcm"` is supported).
+    public func supportsAudioCodec(_ codec: String) -> Bool {
+        let normalized = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return true }
+        if audioCodecs.contains(normalized) { return true }
+        if audioCodecs.contains("pcm"), normalized.hasPrefix("pcm") { return true }
+        return false
+    }
+
     /// AVFoundation + VideoToolbox.
     public static let avFoundation = DecoderProfile(
         containers: ["mp4", "mov", "m4v", "m4a", "mp3", "aac", "flac", "wav"],
@@ -211,6 +221,7 @@ public enum PlaybackPlanner {
         quality: PlaybackQuality = .original,
         burnSubtitles: Bool = false,
         subtitleMode: SubtitleDeliveryMode? = nil,
+        selectedAudio: MediaStream? = nil,
         selectedSubtitle: MediaStream? = nil,
         forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
@@ -233,7 +244,14 @@ public enum PlaybackPlanner {
         case .video, .audio:
             let kind: PlaybackMedia = playable == .audio ? .audio : .video
             let offset = max(0, offsetSeconds)
-            let canDirect = canDirectPlay(media: media, container: container, kind: kind, decoder: decoder)
+            let canDirect = canDirectPlay(
+                media: media,
+                part: part,
+                container: container,
+                kind: kind,
+                decoder: decoder,
+                selectedAudio: selectedAudio
+            )
             let explicitSubtitleMode: SubtitleDeliveryMode? = kind == .video ? (subtitleMode ?? (burnSubtitles ? .burn : nil)) : nil
             let resolvedStreamSubtitleMode: SubtitleDeliveryMode? = if kind == .video, let selectedSubtitle {
                 effectiveSubtitleMode(
@@ -277,9 +295,36 @@ public enum PlaybackPlanner {
         }
     }
 
-    static func canDirectPlay(media: MediaInfo, container: String, kind: PlaybackMedia, decoder: DecoderProfile) -> Bool {
+    /// Resolves the effective audio codec for a media part.
+    /// Uses `selectedAudio.codec` when passed, otherwise `MediaStream.effectiveAudio(in: part.streams)?.codec`,
+    /// falling back to aggregate `media.audioCodec` only when the part lists no audio streams.
+    static func effectiveAudioCodec(
+        selectedAudio: MediaStream?,
+        part: MediaPart,
+        media: MediaInfo
+    ) -> String? {
+        if let selectedAudio, selectedAudio.kind == .audio {
+            return selectedAudio.codec
+        }
+        if let effective = MediaStream.effectiveAudio(in: part.streams ?? []) {
+            return effective.codec
+        }
+        return media.audioCodec
+    }
+
+    static func canDirectPlay(
+        media: MediaInfo,
+        part: MediaPart,
+        container: String,
+        kind: PlaybackMedia,
+        decoder: DecoderProfile,
+        selectedAudio: MediaStream? = nil
+    ) -> Bool {
         guard decoder.containers.contains(container) else { return false }
-        if let audio = media.audioCodec?.lowercased(), !decoder.audioCodecs.contains(audio) { return false }
+        if let audio = effectiveAudioCodec(selectedAudio: selectedAudio, part: part, media: media),
+           !decoder.supportsAudioCodec(audio) {
+            return false
+        }
         guard kind == .video else { return true }
         guard let video = media.videoCodec?.lowercased(), decoder.videoCodecs.contains(video) else { return false }
         return (media.width ?? 0) <= decoder.maxWidth && (media.height ?? 0) <= decoder.maxHeight

@@ -2476,40 +2476,24 @@ private actor PersistGate {
     }
 
     @Test func effectiveAudioExplicitSelectedBeatsDefaultAndFirstAcrossResetAndMetadataSync() throws {
-        func makeItem(ratingKey: String, partID: Int, streams: [[String: Any]]?) throws -> MediaItem {
-            var part: [String: Any] = [
-                "id": partID,
-                "key": "/library/parts/\(partID)/file",
-                "container": "mp4",
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "801",
+            partID: 8001,
+            title: "Effective Audio Selected Precedence",
+            streams: [
+                ["id": 1, "streamType": 1, "codec": "h264", "selected": true, "default": true],
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 6, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "default": true],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+                ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "default": true],
             ]
-            if let streams {
-                part["Stream"] = streams
-            }
-            let json: [String: Any] = [
-                "ratingKey": ratingKey,
-                "key": "/library/metadata/\(ratingKey)",
-                "type": "movie",
-                "title": "Effective Audio Selected Precedence",
-                "duration": 6_000_000,
-                "Media": [[
-                    "videoCodec": "h264",
-                    "audioCodec": "aac",
-                    "width": 1920,
-                    "height": 1080,
-                    "Part": [part],
-                ]],
-            ]
-            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
-        }
-
-        let item = try makeItem(ratingKey: "801", partID: 8001, streams: [
-            ["id": 1, "streamType": 1, "codec": "h264", "selected": true, "default": true],
-            ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
-            ["id": 6, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "default": true],
-            ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
-            ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "default": true],
-        ])
-        let summaryItem = try makeItem(ratingKey: "801", partID: 8001, streams: nil)
+        )
+        let summaryItem = try Fixtures.makeTestItem(
+            ratingKey: "801",
+            partID: 8001,
+            title: "Effective Audio Selected Precedence",
+            streams: nil
+        )
 
         // Shared helper ignores non-audio streams and applies selected > isDefault > first precedence.
         #expect(MediaStream.effectiveAudio(in: item.streams)?.id == 7)
@@ -2546,40 +2530,24 @@ private actor PersistGate {
     }
 
     @Test func effectiveAudioDefaultBeatsFirstAndBitmapSubtitlePersistsDefaultAudioAcrossResetAndMetadataSync() async throws {
-        func makeItem(ratingKey: String, partID: Int, streams: [[String: Any]]?) throws -> MediaItem {
-            var part: [String: Any] = [
-                "id": partID,
-                "key": "/library/parts/\(partID)/file",
-                "container": "mp4",
-            ]
-            if let streams {
-                part["Stream"] = streams
-            }
-            let json: [String: Any] = [
-                "ratingKey": ratingKey,
-                "key": "/library/metadata/\(ratingKey)",
-                "type": "movie",
-                "title": "Default Audio Bitmap Subtitle Reproducer",
-                "duration": 6_000_000,
-                "Media": [[
-                    "videoCodec": "h264",
-                    "audioCodec": "aac",
-                    "width": 1920,
-                    "height": 1080,
-                    "Part": [part],
-                ]],
-            ]
-            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
-        }
-
         let bitmapSubtitleID = 30
-        let item = try makeItem(ratingKey: "802", partID: 8002, streams: [
-            ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
-            ["id": 6, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "default": true],
-            ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
-            ["id": bitmapSubtitleID, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng"],
-        ])
-        let summaryItem = try makeItem(ratingKey: "802", partID: 8002, streams: nil)
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "802",
+            partID: 8002,
+            title: "Default Audio Bitmap Subtitle Reproducer",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 6, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "default": true],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
+                ["id": bitmapSubtitleID, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng"],
+            ]
+        )
+        let summaryItem = try Fixtures.makeTestItem(
+            ratingKey: "802",
+            partID: 8002,
+            title: "Default Audio Bitmap Subtitle Reproducer",
+            streams: nil
+        )
         let nativeAudioTracks = [
             MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
             MediaTrackDescriptor(id: "av-audio-1", index: 1, displayName: "Japanese", languageCode: "ja"),
@@ -2689,37 +2657,21 @@ private actor PersistGate {
     }
 
     @Test func unflaggedAudioFallsBackToFirstAndReassertsFirstAfterDroppedPutAndQualityChange() async throws {
-        func makeItem(ratingKey: String, partID: Int, streams: [[String: Any]]?) throws -> MediaItem {
-            var part: [String: Any] = [
-                "id": partID,
-                "key": "/library/parts/\(partID)/file",
-                "container": "mp4",
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "803",
+            partID: 8003,
+            title: "Unflagged Audio Fallback Movie",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
             ]
-            if let streams {
-                part["Stream"] = streams
-            }
-            let json: [String: Any] = [
-                "ratingKey": ratingKey,
-                "key": "/library/metadata/\(ratingKey)",
-                "type": "movie",
-                "title": "Unflagged Audio Fallback Movie",
-                "duration": 6_000_000,
-                "Media": [[
-                    "videoCodec": "h264",
-                    "audioCodec": "aac",
-                    "width": 1920,
-                    "height": 1080,
-                    "Part": [part],
-                ]],
-            ]
-            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
-        }
-
-        let item = try makeItem(ratingKey: "803", partID: 8003, streams: [
-            ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
-            ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
-        ])
-        let summaryItem = try makeItem(ratingKey: "803", partID: 8003, streams: nil)
+        )
+        let summaryItem = try Fixtures.makeTestItem(
+            ratingKey: "803",
+            partID: 8003,
+            title: "Unflagged Audio Fallback Movie",
+            streams: nil
+        )
         let nativeAudioTracks = [
             MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
             MediaTrackDescriptor(id: "av-audio-1", index: 1, displayName: "French", languageCode: "fr"),
@@ -2808,5 +2760,432 @@ private actor PersistGate {
 
         try await verifyFallbackAndReassert(viaMetadataSync: false)
         try await verifyFallbackAndReassert(viaMetadataSync: true)
+    }
+
+    @Test func switchingFromDTSAudioRemuxBackToSupportedAACRestoresDirectPlay() async throws {
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "910",
+            partID: 9101,
+            title: "DTS To AAC Restore Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "dts", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        let englishAAC = try #require(item.audioStreams.first(where: { $0.id == 5 }))
+        let frenchDTS = try #require(item.audioStreams.first(where: { $0.id == 7 }))
+
+        // 1. Initial plan starts HLS audio remux for selected French DTS 7 even though aggregate audioCodec == "aac".
+        let initialIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 0,
+            viewport: (1920, 1080),
+            selectedAudio: frenchDTS
+        )
+        #expect(initialIntent.transcodeSessionID != nil)
+
+        let session = PlayerTrackSession(quality: .original)
+        session.resetForItem(item, hasActiveTranscodeSession: true)
+        #expect(session.selectedAudioID == 7)
+
+        // 2. While transcoding HLS, AVPlayer only exposes the single transcoded French track (not English 5).
+        // Selecting English AAC 5 must clear forceHLSAudioRemux and reload back to Direct Play!
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0))
+        var reloadedStates: [TrackSwitchState] = []
+        let maybeSwitch = session.selectAudioStream(
+            5,
+            in: item,
+            nativeAudioTracks: [
+                MediaTrackDescriptor(id: "hls-audio-0", index: 0, displayName: "French", languageCode: "fr"),
+            ],
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 9101,
+            decoder: .avFoundation,
+            isTranscoding: { true },
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 25_000, autoplay: true) },
+            onReload: { state, _ in reloadedStates.append(state) }
+        )
+        let switchTask = try #require(maybeSwitch)
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .success(()))
+
+        let expectedDirectState = TrackSwitchState(
+            selectedAudioID: 5,
+            selectedSubtitleID: nil,
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            forceHLSAudioRemux: false
+        )
+        #expect(await switchTask.value == .reloadRequired(
+            state: expectedDirectState,
+            snapshot: LivePlaybackSnapshot(positionMs: 25_000, autoplay: true)
+        ))
+        #expect(reloadedStates == [expectedDirectState])
+        #expect(!session.forceHLSAudioRemux)
+
+        let restoredIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 25,
+            viewport: (1920, 1080),
+            quality: session.quality,
+            burnSubtitles: session.isBurningSubtitles,
+            subtitleMode: session.subtitleDeliveryMode,
+            selectedAudio: englishAAC,
+            forceHLSAudioRemux: session.forceHLSAudioRemux
+        )
+        guard case let .direct(url, media, container) = restoredIntent else {
+            Issue.record("expected Direct Play after switching back to English AAC 5, got \(restoredIntent)")
+            return
+        }
+        #expect(url.path == "/library/parts/9101/file")
+        #expect(media == .video && container == "mp4")
+    }
+
+    @Test func directPlayUnmatchedAudioFallbackFiresOncePersistsAcrossQualityReloadAndResetsOnNewItem() async throws {
+        func query(_ url: URL) -> [String: String] {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+        }
+
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "911",
+            partID: 9102,
+            title: "Unmatched Direct Play Audio Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        let frenchStream = try #require(item.audioStreams.first(where: { $0.id == 7 }))
+        let onlyEnglishAV = [
+            MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
+        ]
+
+        let session = PlayerTrackSession(quality: .original)
+        var latestVisible = session.visibleState
+        var reloads: [(PlaybackQuality, TrackSwitchState)] = []
+        session.onVisibleStateChanged = { latestVisible = $0 }
+        session.resetForItem(item)
+        session.beginLoad()
+
+        // 1. Before tracks finish loading, evaluateAudioTracks must NOT trigger fallback or populate unmatched sets.
+        let preLoad = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(preLoad == .none)
+        #expect(session.unmatchedAudioIDs.isEmpty)
+        #expect(session.attemptedAudioFallbackIDs.isEmpty)
+
+        // 2. onTracksLoaded fires with only English (av-audio-0) while selected Plex audio is French 7 -> one-shot fallback!
+        session.markTracksLoaded()
+        let firstAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(firstAction == .triggerAudioRemuxFallback(audioID: 7))
+        #expect(session.unmatchedAudioIDs == [7])
+        #expect(session.attemptedAudioFallbackIDs == [7])
+
+        // 3. Firing onTracksLoaded again MUST NOT loop (guarded by attemptedAudioFallbackIDs).
+        let repeatedAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(repeatedAction == .none)
+
+        // 4. Execute one-shot HLS audio-remux barrier -> sets forceHLSAudioRemux = true and reloads into HLS directStream=1.
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0))
+        let fallbackTask = session.triggerOneShotAudioRemuxFallback(
+            for: item,
+            audioID: 7,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) },
+            onReload: { state, _ in reloads.append((session.quality, state)) }
+        )
+        let expectedRemuxState = TrackSwitchState(
+            selectedAudioID: 7,
+            selectedSubtitleID: nil,
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            forceHLSAudioRemux: true
+        )
+        #expect(await fallbackTask.value == .executed(
+            state: expectedRemuxState,
+            snapshot: LivePlaybackSnapshot(positionMs: 12_000, autoplay: true)
+        ))
+        #expect(session.forceHLSAudioRemux)
+        #expect(latestVisible.forceHLSAudioRemux)
+        #expect(reloads.count == 1)
+
+        let remuxIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 12,
+            viewport: (1920, 1080),
+            quality: session.quality,
+            selectedAudio: frenchStream,
+            forceHLSAudioRemux: session.forceHLSAudioRemux
+        )
+        guard case let .hls(remuxURL, _, _, _) = remuxIntent else {
+            Issue.record("expected HLS audio remux after fallback, got \(remuxIntent)")
+            return
+        }
+        #expect(query(remuxURL)["directPlay"] == "0")
+        #expect(query(remuxURL)["directStream"] == "1")
+        #expect(query(remuxURL)["subtitles"] == "none")
+
+        // 5. Quality reload Original -> 720p -> Original preserves unmatchedAudioIDs and keeps forceHLSAudioRemux = true!
+        session.beginLoad()
+        let maybe720 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 15_000, autoplay: true) },
+            onReload: { state, _ in reloads.append((session.quality, state)) }
+        )
+        let barrier720 = try #require(maybe720)
+        #expect(await barrier720.value == .executed(
+            state: expectedRemuxState,
+            snapshot: LivePlaybackSnapshot(positionMs: 15_000, autoplay: true)
+        ))
+        session.beginLoad()
+
+        let maybeOriginal = session.setQuality(
+            .original,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 18_000, autoplay: true) },
+            onReload: { state, _ in reloads.append((session.quality, state)) }
+        )
+        let barrierOriginal = try #require(maybeOriginal)
+        #expect(await barrierOriginal.value == .executed(
+            state: expectedRemuxState,
+            snapshot: LivePlaybackSnapshot(positionMs: 18_000, autoplay: true)
+        ))
+        #expect(session.forceHLSAudioRemux)
+        #expect(session.unmatchedAudioIDs == [7])
+
+        let originalIntentAfter720 = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 18,
+            viewport: (1920, 1080),
+            quality: .original,
+            selectedAudio: frenchStream,
+            forceHLSAudioRemux: session.forceHLSAudioRemux
+        )
+        guard case let .hls(preservedURL, _, _, _) = originalIntentAfter720 else {
+            Issue.record("expected HLS audio remux preserved across 720p -> Original, got \(originalIntentAfter720)")
+            return
+        }
+        #expect(query(preservedURL)["directPlay"] == "0")
+        #expect(query(preservedURL)["directStream"] == "1")
+
+        // 6. Resetting for a new item clears unmatchedAudioIDs, attemptedAudioFallbackIDs, and forceHLSAudioRemux.
+        let newItem = try Fixtures.makeTestItem(
+            ratingKey: "912",
+            partID: 9103,
+            title: "Next Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        session.resetForItem(newItem)
+        #expect(session.unmatchedAudioIDs.isEmpty)
+        #expect(session.attemptedAudioFallbackIDs.isEmpty)
+        #expect(!session.forceHLSAudioRemux)
+
+        session.beginLoad()
+        session.markTracksLoaded()
+        let freshAction = session.evaluateAudioTracks(
+            plexAudioStreams: newItem.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(freshAction == .triggerAudioRemuxFallback(audioID: 7))
+
+        // 7. Offline / local file playback never loops or attempts server fallback; emits unavailableNatively notice once.
+        let offlineSession = PlayerTrackSession(quality: .original)
+        var capturedNotice: PlayerTrackNotice?
+        offlineSession.onNotice = { capturedNotice = $0 }
+        offlineSession.resetForItem(item, isLocalFile: true)
+        offlineSession.beginLoad()
+        offlineSession.markTracksLoaded()
+
+        let localAction1 = offlineSession.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: true,
+            canTriggerAudioRemuxFallback: false
+        )
+        guard case let .unavailableNatively(unavailableID, unavailableLabel) = localAction1 else {
+            Issue.record("expected .unavailableNatively for local file with missing audio, got \(localAction1)")
+            return
+        }
+        #expect(unavailableID == 7)
+        #expect(unavailableLabel.contains("French"))
+        #expect(offlineSession.attemptedAudioFallbackIDs.isEmpty)
+
+        offlineSession.reportUnavailableNativeAudio(for: item, audioID: unavailableID, streamLabel: unavailableLabel)
+        #expect(capturedNotice?.userMessage.contains("not available natively") == true)
+
+        let localAction2 = offlineSession.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: true,
+            canTriggerAudioRemuxFallback: false
+        )
+        #expect(localAction2 == .none)
+    }
+
+    @Test func failedBarrierReconciliationOnAudioFallbackPreservesPlaybackEmitsNoticeAndNeverLoops() async throws {
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "913",
+            partID: 9104,
+            title: "Audio Fallback Reconcile Failure Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        let onlyEnglishAV = [
+            MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
+        ]
+        let reconcileError = PlexError.httpStatus(
+            operation: "Select media streams for part 9104",
+            url: "https://server.plex.direct/library/parts/9104",
+            status: 503
+        )
+        let dropError = PlexError.transport(
+            operation: "Select media streams for part 9104",
+            url: "https://server.plex.direct/library/parts/9104",
+            reason: "The network connection was lost."
+        )
+
+        let session = PlayerTrackSession(quality: .original)
+        var latestVisible = session.visibleState
+        var notices: [PlayerTrackNotice] = []
+        var reloadCount = 0
+        session.onVisibleStateChanged = { latestVisible = $0 }
+        session.onNotice = { notices.append($0) }
+        session.resetForItem(item)
+        session.beginLoad()
+        session.markTracksLoaded()
+
+        let baseline = TrackSwitchState(selectedAudioID: 7, selectedSubtitleID: nil)
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0))
+
+        // 1. Simulate a dropped audio switch to 5 so serverPersistence becomes .unknown (forcing barrier reconciliation).
+        let maybeDroppedSwitch = session.selectAudioStream(
+            5,
+            in: item,
+            nativeAudioTracks: onlyEnglishAV,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 9104,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let droppedSwitch = try #require(maybeDroppedSwitch)
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .failure(dropError), appliedOnServer: true)
+        #expect(await droppedSwitch.value == .failed(rolledBackTo: baseline, error: dropError, restoreError: nil))
+        #expect(session.serverPersistence == .unknown)
+        #expect(reloadCount == 0)
+
+        // 2. Direct Play tracks load with only English exposed -> triggers one-shot audio remux fallback for French 7.
+        let action = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(action == .triggerAudioRemuxFallback(audioID: 7))
+        #expect(session.attemptedAudioFallbackIDs == [7])
+
+        // 3. Barrier reconciliation PUT(7, 0) fails -> preserves playback (0 reloads), rolls back visible state, emits notice.
+        let fallbackBarrier = session.triggerOneShotAudioRemuxFallback(
+            for: item,
+            audioID: 7,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(reconcileError))
+
+        #expect(await fallbackBarrier.value == .reconciliationFailed(rolledBackTo: baseline, error: reconcileError))
+        #expect(reloadCount == 0)
+        #expect(!session.forceHLSAudioRemux)
+        #expect(session.committedState == baseline)
+        #expect(latestVisible == PlayerVisibleTrackState(trackState: baseline, quality: .original, pendingQuality: nil))
+        #expect(notices.last?.error == reconcileError)
+        #expect(notices.last?.userMessage.contains("not available natively") == true)
+        #expect(notices.last?.userMessage.contains("Existing playback was kept") == true)
+
+        // 4. Subsequent onTracksLoaded evaluation for audio 7 must NOT loop.
+        let afterFailureAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(afterFailureAction == .none)
+        #expect(await gate.received == [
+            TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0),
+            TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0),
+        ])
     }
 }
