@@ -116,6 +116,8 @@ pub struct Stream {
     #[serde(default, deserialize_with = "stream_flag")]
     pub selected: bool,
     #[serde(default, deserialize_with = "stream_flag")]
+    pub default: bool,
+    #[serde(default, deserialize_with = "stream_flag")]
     forced: bool,
     #[serde(default, deserialize_with = "stream_flag")]
     hearing_impaired: bool,
@@ -142,6 +144,7 @@ impl Stream {
             id,
             stream_type,
             selected,
+            default: false,
             display_title: Some(label),
             extended_display_title: None,
             language: None,
@@ -228,7 +231,9 @@ impl PlaybackDetails {
             .find(|s| s.stream_type == kind && s.selected)
     }
     pub(crate) fn effective_audio(&self) -> Option<&Stream> {
-        self.selected(2).or_else(|| self.embedded(2).next())
+        self.selected(2)
+            .or_else(|| self.embedded(2).find(|s| s.default))
+            .or_else(|| self.embedded(2).next())
     }
     pub(crate) fn embedded(&self, kind: u8) -> impl Iterator<Item = &Stream> {
         self.streams

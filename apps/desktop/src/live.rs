@@ -387,30 +387,18 @@ impl Scrobble {
     }
 }
 
-/// The part selection PMS holds, as far as this client knows.
+/// A failed PUT may have reached PMS. Only the tracks it included need recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ServerTracks {
-    /// `subtitle` tracks only burned subtitles. A saved text sidecar needs no PMS change.
-    Confirmed {
-        audio: Option<u64>,
-        subtitle: Option<u64>,
-    },
-    /// A selection PUT failed, and PMS may have applied it before the response was lost.
+enum ServerTrack {
+    Confirmed(Option<u64>),
     Unknown,
 }
 
-/// A track switch whose stream is still prerolling. `details` stays on the
-/// committed selection until the player reports ready.
-struct PendingTrackSwitch {
-    candidate: PlaybackDetails,
-    setting: Setting,
-}
-
-/// Whether a track switch took effect now or waits for the stream to preroll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrackCommit {
-    Applied,
-    Pending,
+struct ServerTracks {
+    audio: ServerTrack,
+    /// Only burned subtitles. A saved text sidecar needs no PMS change.
+    subtitle: ServerTrack,
 }
 
 /// The audio and burned subtitle PMS must hold to transcode `details`.
@@ -427,7 +415,10 @@ fn plex_selection(details: &PlaybackDetails) -> (Option<u64>, Option<u64>) {
 impl ServerTracks {
     fn from_details(details: &PlaybackDetails) -> Self {
         let (audio, subtitle) = plex_selection(details);
-        Self::Confirmed { audio, subtitle }
+        Self {
+            audio: ServerTrack::Confirmed(audio),
+            subtitle: ServerTrack::Confirmed(subtitle),
+        }
     }
 }
 
@@ -441,7 +432,8 @@ fn select(details: &mut PlaybackDetails, kind: u8, id: u64) {
 
 struct Worker {
     details: PlaybackDetails,
-    pending_switch: Option<PendingTrackSwitch>,
+    // Only the stream selection commits once the player finishes preroll.
+    pending_switch: Option<PlaybackDetails>,
     direct: Option<url::Url>,
     fallback: bool,
     transcode: Option<uuid::Uuid>,
@@ -482,9 +474,9 @@ impl Worker {
             fallback: false,
             transcode: None,
             missing_audio: None,
-            server_tracks: ServerTracks::Confirmed {
-                audio: None,
-                subtitle: None,
+            server_tracks: ServerTracks {
+                audio: ServerTrack::Confirmed(None),
+                subtitle: ServerTrack::Confirmed(None),
             },
             quality: Quality::Original,
             apply_tracks: false,
@@ -512,11 +504,9 @@ impl Worker {
         }
         if self.player.as_ref().is_some_and(|p| p.ready())
             && let Some(pending) = self.pending_switch.take()
+            && let Err(error) = self.commit_reload(pending)
         {
-            match self.commit_reload(pending.candidate, pending.setting) {
-                Ok(()) => (self.send)(Update::Setting(pending.setting)),
-                Err(error) => (self.send)(Update::Status(error.to_string())),
-            }
+            (self.send)(Update::Status(error.to_string()));
         }
         if self.apply_tracks && self.player.as_ref().is_some_and(|p| p.ready()) {
             self.apply_tracks = false;
@@ -570,29 +560,35 @@ impl Worker {
     }
 
     // Direct Play changes tracks locally. PMS transcodes the selections saved on the part.
-    // Subtitle 0 turns subtitles off. A confirmed selection skips redundant PUTs; an
-    // unknown one reasserts both tracks.
+    // Subtitle 0 turns subtitles off. Never clear a saved sidecar on audio-only recovery.
     fn persist_streams(&mut self, audio: Option<u64>, subtitle: Option<u64>) -> Result<()> {
-        let (send_audio, send_subtitle) = match self.server_tracks {
-            ServerTracks::Confirmed {
-                audio: server_audio,
-                subtitle: server_subtitle,
-            } => (
-                audio.filter(|id| Some(*id) != server_audio),
-                (subtitle != server_subtitle).then_some(subtitle.unwrap_or(0)),
-            ),
-            ServerTracks::Unknown => (audio, Some(subtitle.unwrap_or(0))),
-        };
+        let send_subtitle = (self.server_tracks.subtitle != ServerTrack::Confirmed(subtitle))
+            .then_some(subtitle.unwrap_or(0));
+        // Include a prerolling audio change in the replacement subtitle selection.
+        let pending_audio = send_subtitle.is_some()
+            && self.pending_switch.is_some()
+            && self.details.effective_audio().map(|s| s.id) != audio;
+        let send_audio = audio
+            .filter(|_| pending_audio || self.server_tracks.audio != ServerTrack::Confirmed(audio));
         if send_audio.is_none() && send_subtitle.is_none() {
             return Ok(());
         }
         let part = self.details.part_id.ok_or(Error::Media)?;
-        if let Err(error) = self.session.select_streams(part, send_audio, send_subtitle) {
-            self.server_tracks = ServerTracks::Unknown;
-            return Err(error);
+        let result = self.session.select_streams(part, send_audio, send_subtitle);
+        let after_put = |id| {
+            if result.is_ok() {
+                ServerTrack::Confirmed(id)
+            } else {
+                ServerTrack::Unknown
+            }
+        };
+        if send_audio.is_some() {
+            self.server_tracks.audio = after_put(audio);
         }
-        self.server_tracks = ServerTracks::Confirmed { audio, subtitle };
-        Ok(())
+        if send_subtitle.is_some() {
+            self.server_tracks.subtitle = after_put(subtitle);
+        }
+        result
     }
 
     // Plans `details`, which a track switch commits only after its stream loads.
@@ -628,7 +624,7 @@ impl Worker {
     }
 
     fn change_quality(&mut self, quality: Quality, force_hls: bool) -> Result<()> {
-        let details = self.details.clone();
+        let details = self.active_details().clone();
         self.replan(&details, quality, force_hls)
     }
 
@@ -646,8 +642,6 @@ impl Worker {
             tel.position_ms = ms;
         }
         let url = self.plan(details, quality, force_hls)?;
-        // The new stream replaces any pick still prerolling.
-        self.pending_switch = None;
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut reload = || -> Result<()> {
             player.configure(Setting::Subtitle(None))?;
@@ -686,25 +680,41 @@ impl Worker {
 
     // A ready HLS stream already contains the new audio, but a text sidecar
     // still has to load. On failure the unburned video can keep playing.
-    fn commit_reload(&mut self, mut candidate: PlaybackDetails, setting: Setting) -> Result<()> {
+    fn commit_reload(&mut self, mut candidate: PlaybackDetails) -> Result<()> {
+        let mut result = Ok(());
         if self.transcode.is_some() {
             self.apply_tracks = false;
             if let Some(stream) = candidate.selected(3)
                 && stream.key.is_some()
                 && !stream.bitmap()
-                && let Err(error) = self.local_track(Setting::External(stream.id))
             {
-                select(&mut candidate, 3, 0);
-                self.details = candidate;
-                if matches!(setting, Setting::Audio(_)) {
-                    (self.send)(Update::Setting(setting));
+                result = self.local_track(Setting::External(stream.id));
+                if result.is_err() {
+                    select(&mut candidate, 3, 0);
                 }
-                (self.send)(Update::Setting(Setting::Subtitle(None)));
-                return Err(error);
             }
         }
-        self.details = candidate;
-        Ok(())
+        self.commit_streams(candidate);
+        result
+    }
+
+    fn commit_streams(&mut self, candidate: PlaybackDetails) {
+        let audio = self.details.selected_index(2);
+        let subtitle = self.details.selected(3).map(|s| s.id);
+        self.details.streams = candidate.streams;
+        if let Some(index) = self.details.selected_index(2)
+            && Some(index) != audio
+        {
+            (self.send)(Update::Setting(Setting::Audio(index)));
+        }
+        let selected = self.details.selected(3);
+        if selected.map(|s| s.id) != subtitle {
+            let setting = match selected {
+                Some(stream) if stream.key.is_some() => Setting::External(stream.id),
+                _ => Setting::Subtitle(self.details.selected_index(3)),
+            };
+            (self.send)(Update::Setting(setting));
+        }
     }
 
     fn restore_tracks(&mut self) -> Result<()> {
@@ -736,7 +746,7 @@ impl Worker {
         Ok(())
     }
 
-    fn switch_track(&mut self, setting: Setting) -> Result<TrackCommit> {
+    fn switch_track(&mut self, setting: Setting) -> Result<()> {
         let (kind, id) = match setting {
             Setting::Subtitle(None) => (3, 0),
             Setting::External(id)
@@ -784,15 +794,14 @@ impl Worker {
                 }
                 Err(error) => return Err(error),
             };
+        let mut next = self.active_details().clone();
         let restore_direct = matches!(setting, Setting::Subtitle(None))
             && self.quality == Quality::Original
             && self.transcode.is_some()
-            && Subtitles::for_details(&self.details) == Subtitles::Burn
-            && self
-                .details
+            && Subtitles::for_details(&next) == Subtitles::Burn
+            && next
                 .effective_audio()
                 .is_none_or(|s| self.missing_audio != Some(s.id));
-        let mut next = self.details.clone();
         select(&mut next, kind, id);
         if replan {
             let (audio, subtitle) = plex_selection(&next);
@@ -802,40 +811,28 @@ impl Worker {
             {
                 return Err(self.abandon_switch(cause));
             }
-        } else if let Some(pending) = &mut self.pending_switch {
-            // A local pick on the prerolling stream must survive its commit.
-            select(&mut pending.candidate, kind, id);
-            if matches!(pending.setting, Setting::Audio(_)) == (kind == 2) {
-                pending.setting = setting;
-                return Ok(TrackCommit::Pending);
-            }
         }
         if kind == 2 && !hls {
             self.missing_audio = replan.then_some(id);
         }
-        if !replan {
-            self.details = next;
+        if !replan && self.pending_switch.is_none() {
+            self.commit_streams(next);
         } else if self.player.as_ref().is_some_and(|p| p.ready()) {
-            self.commit_reload(next, setting)?;
+            self.pending_switch = None;
+            self.commit_reload(next)?;
         } else {
             // Keep the previous selection until the replacement stream plays.
-            self.pending_switch = Some(PendingTrackSwitch {
-                candidate: next,
-                setting,
-            });
-            return Ok(TrackCommit::Pending);
+            self.pending_switch = Some(next);
         }
-        Ok(TrackCommit::Applied)
+        Ok(())
     }
 
     fn active_details(&self) -> &PlaybackDetails {
-        self.pending_switch
-            .as_ref()
-            .map_or(&self.details, |pending| &pending.candidate)
+        self.pending_switch.as_ref().unwrap_or(&self.details)
     }
 
     // Restore the tracks of the surviving pipeline, even if still prerolling. A refusal leaves
-    // `server_tracks` unknown, so the next HLS plan reasserts both before it loads.
+    // the affected tracks unknown, so the next HLS plan reasserts them before it loads.
     fn abandon_switch(&mut self, cause: Error) -> Error {
         let (audio, subtitle) = plex_selection(self.active_details());
         let plex = match self.persist_streams(audio, subtitle) {
@@ -1156,10 +1153,7 @@ impl Worker {
                     Setting::Speed(_) if self.room.is_some() => return Err(Error::RoomSpeed),
                     Setting::Quality(q) => self.change_quality(q, false)?,
                     Setting::External(_) | Setting::Audio(_) | Setting::Subtitle(_) => {
-                        if self.switch_track(setting)? == TrackCommit::Pending {
-                            // Reported once the new stream plays.
-                            return Ok(());
-                        }
+                        return self.switch_track(setting);
                     }
                     _ => self
                         .player
@@ -1398,9 +1392,9 @@ mod tests {
     }
 
     fn confirmed(audio: u64, subtitle: Option<u64>) -> ServerTracks {
-        ServerTracks::Confirmed {
-            audio: Some(audio),
-            subtitle,
+        ServerTracks {
+            audio: ServerTrack::Confirmed(Some(audio)),
+            subtitle: ServerTrack::Confirmed(subtitle),
         }
     }
 
@@ -1413,6 +1407,56 @@ mod tests {
         Ok(format!(
             "/video/:/transcode/universal/stop?session={session}"
         ))
+    }
+
+    #[test]
+    fn default_audio_flag_wins_over_first_track_for_picker_and_recovery() -> TestResult {
+        with_fixture(|worker, fx| {
+            worker.details.streams = serde_json::from_value(serde_json::json!([
+                {"id":5,"streamType":2},{"id":6,"streamType":2,"default":true},{"id":7,"streamType":2}
+            ]))?;
+            worker.server_tracks = ServerTracks::from_details(&worker.details);
+            assert_eq!(worker.details.selected_index(2), Some(1));
+            assert_eq!(worker.server_tracks, confirmed(6, None));
+            worker.change_quality(Quality::P720, false)?;
+            fx.puts.send(support::PutReply::Drop)?;
+            assert!(matches!(
+                worker.switch_track(Setting::Audio(2)),
+                Err(Error::TrackSwitch {
+                    plex: PlexTracks::Committed,
+                    ..
+                })
+            ));
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(worker.details.selected_index(2), Some(1));
+            worker.switch_track(Setting::Audio(2))?;
+            assert_eq!(worker.details.selected_index(2), Some(2));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn ambiguous_audio_put_preserves_saved_external_subtitle_on_recovery() -> TestResult {
+        with_fixture(|worker, fx| {
+            select(&mut worker.details, 3, 10);
+            worker.server_tracks = ServerTracks::from_details(&worker.details);
+            worker.change_quality(Quality::P720, false)?;
+            fx.puts.send(support::PutReply::Drop)?;
+            assert!(matches!(
+                worker.switch_track(Setting::Audio(2)),
+                Err(Error::TrackSwitch {
+                    plex: PlexTracks::Committed,
+                    ..
+                })
+            ));
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert!(fx.requests.try_recv().is_err());
+            assert_eq!(worker.server_tracks, confirmed(6, None));
+            assert_eq!(worker.details.selected(3).map(|s| s.id), Some(10));
+            Ok(())
+        })
     }
 
     #[test]
@@ -1434,12 +1478,15 @@ mod tests {
                     Err(Error::TrackSwitch { .. })
                 ));
                 assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
-                let restore = "/library/parts/42?audioStreamID=5&subtitleStreamID=0";
+                let restore = "/library/parts/42?audioStreamID=5";
                 assert_eq!(fx.requests.try_recv()?, restore);
                 assert_eq!(
                     worker.server_tracks,
                     if refused {
-                        ServerTracks::Unknown
+                        ServerTracks {
+                            audio: ServerTrack::Unknown,
+                            subtitle: ServerTrack::Confirmed(None),
+                        }
                     } else {
                         confirmed(5, None)
                     }
@@ -1478,19 +1525,19 @@ mod tests {
             assert!(matches!(*cause, Error::Transport(_)));
             assert_eq!((playback, plex), (TrackPlayback::Kept, PlexTracks::Drifted));
             assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
             assert_eq!(
-                fx.requests.try_recv()?,
-                "/library/parts/42?audioStreamID=6&subtitleStreamID=0"
+                worker.server_tracks,
+                ServerTracks {
+                    audio: ServerTrack::Unknown,
+                    subtitle: ServerTrack::Confirmed(None)
+                }
             );
-            assert_eq!(worker.server_tracks, ServerTracks::Unknown);
             assert_eq!(audio(worker), Some(6));
 
             let stop = stop_request(worker)?;
             worker.change_quality(Quality::P720, false)?;
-            assert_eq!(
-                fx.requests.try_recv()?,
-                "/library/parts/42?audioStreamID=6&subtitleStreamID=0"
-            );
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
             assert_eq!(fx.requests.try_recv()?, stop);
             assert_eq!(worker.server_tracks, confirmed(6, None));
 
@@ -1522,14 +1569,20 @@ mod tests {
                 fx.requests.try_recv()?,
                 "/library/parts/42?subtitleStreamID=0"
             );
-            assert_eq!(worker.server_tracks, ServerTracks::Unknown);
+            assert_eq!(
+                worker.server_tracks,
+                ServerTracks {
+                    audio: ServerTrack::Confirmed(Some(6)),
+                    subtitle: ServerTrack::Unknown
+                }
+            );
             assert!(worker.details.selected(3).is_none());
 
             worker.direct = saved_direct;
             worker.change_quality(Quality::P720, false)?;
             assert_eq!(
                 fx.requests.try_recv()?,
-                "/library/parts/42?audioStreamID=6&subtitleStreamID=0"
+                "/library/parts/42?subtitleStreamID=0"
             );
             assert_eq!(worker.server_tracks, confirmed(6, None));
 
@@ -1646,6 +1699,93 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_switch_during_audio_preroll_preserves_pending_audio_and_emits_both_settings()
+    -> TestResult {
+        for refused in [false, true] {
+            with_fixture(|worker, fx| {
+                let preroll = pending_audio_switch(worker, fx)?;
+                let stop = stop_request(worker)?;
+                if refused {
+                    fx.puts.send(support::PutReply::Refuse(503))?;
+                }
+                let result = worker.handle(Command::Configure(Setting::Subtitle(Some(0))));
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    "/library/parts/42?audioStreamID=7&subtitleStreamID=8"
+                );
+                if refused {
+                    assert!(matches!(
+                        result,
+                        Err(Error::TrackSwitch {
+                            playback: TrackPlayback::Kept,
+                            plex: PlexTracks::Committed,
+                            ..
+                        })
+                    ));
+                    assert_eq!(
+                        fx.requests.try_recv()?,
+                        "/library/parts/42?audioStreamID=7&subtitleStreamID=0"
+                    );
+                } else {
+                    result?;
+                    assert_eq!(fx.requests.try_recv()?, stop);
+                }
+                assert_eq!(audio(worker), Some(6));
+                assert!(worker.details.selected(3).is_none());
+                assert!(
+                    !fx.updates
+                        .try_iter()
+                        .any(|u| matches!(u, Update::Setting(_)))
+                );
+                preroll.set(Preroll::Ready);
+                worker.tick()?;
+                let subtitle = (!refused).then_some(8);
+                assert_eq!(audio(worker), Some(7));
+                assert_eq!(worker.details.selected(3).map(|s| s.id), subtitle);
+                assert_eq!(worker.server_tracks, confirmed(7, subtitle));
+                let mut settings = fx
+                    .updates
+                    .try_iter()
+                    .filter(|u| matches!(u, Update::Setting(_)));
+                assert!(matches!(
+                    settings.next(),
+                    Some(Update::Setting(Setting::Audio(2)))
+                ));
+                if !refused {
+                    assert!(matches!(
+                        settings.next(),
+                        Some(Update::Setting(Setting::Subtitle(Some(0))))
+                    ));
+                }
+                assert!(settings.next().is_none());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preroll_commit_preserves_up_next_dismissal() -> TestResult {
+        with_fixture(|worker, fx| {
+            let Some(Entry::Playable(item, _)) = worker.session.children("205")?.pop() else {
+                return Err("missing fixture episode".into());
+            };
+            let MediaItem::Tv(episode) = *item else {
+                return Err("expected a TV episode".into());
+            };
+            worker.details.next = Some(Box::new(episode));
+            let preroll = pending_audio_switch(worker, fx)?;
+            worker.handle(Command::Dismiss)?;
+            assert!(worker.details.next.is_none());
+            preroll.set(Preroll::Ready);
+            worker.tick()?;
+            assert_eq!(audio(worker), Some(7));
+            assert!(worker.details.next.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
     fn refused_second_pick_restores_the_prerolling_audio_until_it_resolves() -> TestResult {
         for outcome in [Preroll::Ready, Preroll::Fails] {
             with_fixture(|worker, fx| {
@@ -1661,10 +1801,7 @@ mod tests {
                 };
                 assert!(matches!(*cause, Error::Status(_, 503)));
                 assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=5");
-                assert_eq!(
-                    fx.requests.try_recv()?,
-                    "/library/parts/42?audioStreamID=7&subtitleStreamID=0"
-                );
+                assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=7");
                 assert_eq!(worker.server_tracks, confirmed(7, None));
                 assert_eq!(audio(worker), Some(6));
 
@@ -1692,7 +1829,12 @@ mod tests {
     #[test]
     fn local_subtitle_pick_supersedes_pending_off_on_return_to_direct_play() -> TestResult {
         with_fixture(|worker, fx| {
-            worker.switch_track(Setting::Subtitle(Some(0)))?;
+            worker.handle(Command::Configure(Setting::Subtitle(Some(0))))?;
+            assert!(
+                fx.updates
+                    .try_iter()
+                    .any(|u| matches!(u, Update::Setting(Setting::Subtitle(Some(0)))))
+            );
             let preroll = std::rc::Rc::new(std::cell::Cell::new(Preroll::Ready));
             worker.player = Some(Box::new(AsyncPlayer {
                 surface: MockVideoSurface::new(16, 16)?,
@@ -1751,7 +1893,12 @@ mod tests {
     #[test]
     fn missing_external_subtitle_keeps_the_direct_play_selection() -> TestResult {
         with_fixture(|worker, fx| {
-            worker.switch_track(Setting::Subtitle(Some(1)))?;
+            worker.handle(Command::Configure(Setting::Subtitle(Some(1))))?;
+            assert!(
+                fx.updates
+                    .try_iter()
+                    .any(|u| matches!(u, Update::Setting(Setting::Subtitle(Some(1)))))
+            );
             assert!(matches!(
                 worker.handle(Command::Configure(Setting::External(10))),
                 Err(Error::Status(_, 404))
@@ -1804,20 +1951,29 @@ mod tests {
 
     #[test]
     fn async_track_switch_commits_once_the_stream_plays() -> TestResult {
-        with_fixture(|worker, fx| {
-            let preroll = pending_audio_switch(worker, fx)?;
-            preroll.set(Preroll::Ready);
-            worker.tick()?;
-            assert_eq!(audio(worker), Some(7));
-            assert!(worker.pending_switch.is_none());
-            assert!(
-                fx.updates
-                    .try_iter()
-                    .any(|update| matches!(update, Update::Setting(Setting::Audio(2))))
-            );
-            assert_eq!(worker.server_tracks, confirmed(7, None));
-            Ok(())
-        })
+        for quality in [None, Some(Quality::P480)] {
+            with_fixture(|worker, fx| {
+                let preroll = pending_audio_switch(worker, fx)?;
+                if let Some(quality) = quality {
+                    let stop = stop_request(worker)?;
+                    worker.change_quality(quality, false)?;
+                    assert_eq!(fx.requests.try_recv()?, stop);
+                    assert_eq!(audio(worker), Some(6));
+                }
+                preroll.set(Preroll::Ready);
+                worker.tick()?;
+                assert_eq!(audio(worker), Some(7));
+                assert!(worker.pending_switch.is_none());
+                assert!(
+                    fx.updates
+                        .try_iter()
+                        .any(|update| matches!(update, Update::Setting(Setting::Audio(2))))
+                );
+                assert_eq!(worker.server_tracks, confirmed(7, None));
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -1831,7 +1987,10 @@ mod tests {
             (
                 support::PutReply::Refuse(503),
                 PlexTracks::Drifted,
-                ServerTracks::Unknown,
+                ServerTracks {
+                    audio: ServerTrack::Unknown,
+                    subtitle: ServerTrack::Confirmed(None),
+                },
             ),
         ] {
             with_fixture(|worker, fx| {
