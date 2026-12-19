@@ -42,6 +42,11 @@ Discovery advertises Multiplex Local and Multiplex Archive at one origin.
 Only Local matches `/identity`. The stale resource fault advertises a single
 unreachable Local server.
 
+- List profiles at `/api/v2/home/users`. POST to `/api/v2/home/users/<uuid>/switch`
+  for a profile token. Append `?pin=1234` for the protected fixture.
+  `/api/users` returns friends as XML.
+- Read the live guide at `/tv.plex.providers.epg.xmltv:73/grid` or
+  `/tv.plex.providers.epg.xmltv:73/hubs/onnow/all`. Keep the colon literal.
 - Page section results with `X-Plex-Container-Start` and `X-Plex-Container-Size`
   in headers or query parameters. Sorting, for example `sort=titleSort:asc`
   or `sort=year:desc`, happens before paging.
@@ -55,6 +60,8 @@ unreachable Local server.
   Time and duration are milliseconds. At 90% or later, the item counts as
   watched and its resume position clears. Use `/:/scrobble` or `/:/unscrobble`
   with `identifier=com.plexapp.plugins.library&key=101` to set watched state.
+  Completion counts once per playback. Without `X-Plex-Session-Identifier`,
+  a new `playing` report below 90% starts a rewatch.
   Progress is shared within an emulator instance. Reset restores the seed.
 - An approved token can read active room summaries at `/emulate/rooms`.
   The regular `/rooms` listing still requires membership.

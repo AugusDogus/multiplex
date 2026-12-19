@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.AndroidDecoderSupport
 import gg.multiplex.android.playback.ExoPlayerEngine
 import gg.multiplex.android.playback.NowPlaying
@@ -11,6 +12,9 @@ import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
 import gg.multiplex.android.playback.TrackOption
+import gg.multiplex.core.account.Friend
+import gg.multiplex.core.account.HomePin
+import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.auth.PinStatus
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
@@ -32,6 +36,7 @@ import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
+import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.ProgressAction
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
@@ -96,6 +101,14 @@ sealed interface TogetherState {
 
 data class Lightbox(val photos: List<MediaItem>, val index: Int)
 
+/** A plex.tv list the UI loads on demand (Plex Home profiles, friends). */
+sealed interface Remote<out T> {
+    data object Idle : Remote<Nothing>
+    data object Loading : Remote<Nothing>
+    data class Loaded<out T>(val value: T) : Remote<T>
+    data class Failed(val error: PlexError) : Remote<Nothing>
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MultiplexApplication).graph
     private val exo = ExoPlayerEngine(application)
@@ -124,11 +137,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _progressVersion = MutableStateFlow(0)
     val progressVersion: StateFlow<Int> = _progressVersion.asStateFlow()
 
+    /** Personal video quality; capped steps transcode through the PMS universal transcoder. */
+    private val _quality = MutableStateFlow(PlaybackQuality.Original)
+    val quality: StateFlow<PlaybackQuality> = _quality.asStateFlow()
+
+    private val _profiles = MutableStateFlow<Remote<List<HomeUser>>>(Remote.Idle)
+    val profiles: StateFlow<Remote<List<HomeUser>>> = _profiles.asStateFlow()
+
+    /** The last refused Plex Home PIN, shown inline next to the PIN field. */
+    private val _profilePinError = MutableStateFlow<PlexError.ProfilePin?>(null)
+    val profilePinError: StateFlow<PlexError.ProfilePin?> = _profilePinError.asStateFlow()
+
+    private val _friends = MutableStateFlow<Remote<List<Friend>>>(Remote.Idle)
+    val friends: StateFlow<Remote<List<Friend>>> = _friends.asStateFlow()
+
+    /** Friends invited to the next room this device starts. */
+    private val _invitees = MutableStateFlow<Set<Long>>(emptySet())
+    val invitees: StateFlow<Set<Long>> = _invitees.asStateFlow()
+
+    val downloads: StateFlow<Map<String, DownloadState>> = graph.downloads.states
+
     private var roomJob: Job? = null
     private var nudgeReset: Job? = null
     private var connectJob: Job? = null
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
+    private var openJob: Job? = null
+
+    /** A room link that arrived before sign-in finished; joined as soon as a server is ready. */
+    private var pendingRoomId: String? = null
 
     private var progress: ProgressTracker = ProgressTracker.Idle
     private var playbackServer: VerifiedServer? = null
@@ -145,6 +182,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val token = graph.credentials.token
         if (token == null) _phase.value = Phase.SignIn(SignInStep.Idle) else connect(token)
+        // Each newly failed download is announced once; the details sheet keeps showing the reason.
+        viewModelScope.launch {
+            var announced = emptySet<String>()
+            graph.downloads.states.collect { states ->
+                val failed = states.mapNotNull { (key, state) -> (state as? DownloadState.Failed)?.let { key to it } }
+                failed.filter { (key, _) -> key !in announced }.forEach { (_, state) -> _notice.value = state.error.message }
+                announced = failed.map { it.first }.toSet()
+            }
+        }
     }
 
     override fun onCleared() {
@@ -193,8 +239,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         engine.stop()
         flushProgress()
         clearSearch()
+        resetAccountLists()
         graph.credentials.token = null
         _phase.value = Phase.SignIn(SignInStep.Idle)
+    }
+
+    private fun resetAccountLists() {
+        _profiles.value = Remote.Idle
+        _profilePinError.value = null
+        _friends.value = Remote.Idle
+        _invitees.value = emptySet()
     }
 
     private fun fail(error: PlexError, retry: Retry) {
@@ -234,6 +288,111 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, loadLiveTv(server)))
+        pendingRoomId?.let { id ->
+            pendingRoomId = null
+            joinRoomById(id)
+        }
+    }
+
+    // Deep links
+
+    /** `multiplex://room/<id>` or `https://multiplex.gg/r/<id>`: join now, or once signed in. */
+    fun openRoomDeepLink(roomId: String) {
+        if (home != null) {
+            joinRoomById(roomId)
+        } else {
+            pendingRoomId = roomId
+            if (_phase.value is Phase.SignIn) _notice.value = "Sign in with Plex to join the Watch Together room you opened."
+        }
+    }
+
+    // Plex Home profiles
+
+    fun loadProfiles() {
+        val h = home ?: return
+        _profiles.value = Remote.Loading
+        viewModelScope.launch {
+            _profiles.value = when (val users = graph.plexHome.users(h.session)) {
+                is PlexResult.Ok -> Remote.Loaded(users.value)
+                is PlexResult.Err -> Remote.Failed(users.error)
+            }
+        }
+    }
+
+    /**
+     * Switches the whole app to another Plex Home profile. Protected profiles need their PIN; a
+     * refused PIN keeps the current profile signed in and shows the error next to the PIN field.
+     */
+    fun switchProfile(user: HomeUser, rawPin: String?) {
+        val h = home ?: return
+        if (user.uuid == h.session.user.uuid) return
+        val pin = rawPin?.let(HomePin::parse)
+        if (user.pinProtected && pin == null) {
+            _profilePinError.value = PlexError.ProfilePin(user.uuid, "Enter the 4-digit PIN for ${user.title}. You are still signed in as ${h.session.user.title}.")
+            return
+        }
+        _profilePinError.value = null
+        viewModelScope.launch {
+            when (val switched = graph.plexHome.switch(h.session, user, pin)) {
+                is PlexResult.Err -> when (val error = switched.error) {
+                    is PlexError.ProfilePin -> _profilePinError.value = error
+                    else -> _notice.value = error.message
+                }
+                is PlexResult.Ok -> {
+                    leaveRoom()
+                    engine.stop()
+                    flushProgress()
+                    clearSearch()
+                    resetAccountLists()
+                    signInWithToken(switched.value.token)
+                }
+            }
+        }
+    }
+
+    fun clearProfilePinError() {
+        _profilePinError.value = null
+    }
+
+    // Friends for Watch Together invites
+
+    fun loadFriends() {
+        val h = home ?: return
+        if (_friends.value is Remote.Loading || _friends.value is Remote.Loaded) return
+        _friends.value = Remote.Loading
+        viewModelScope.launch {
+            _friends.value = when (val found = graph.friends.friends(h.session)) {
+                is PlexResult.Ok -> Remote.Loaded(found.value.sortedBy { it.displayName.lowercase() })
+                is PlexResult.Err -> Remote.Failed(found.error)
+            }
+        }
+    }
+
+    fun retryFriends() {
+        _friends.value = Remote.Idle
+        loadFriends()
+    }
+
+    fun toggleInvitee(friend: Friend) {
+        _invitees.value = _invitees.value.let { if (friend.id in it) it - friend.id else it + friend.id }
+    }
+
+    // Offline downloads
+
+    /** Downloads the original file of a movie, episode or track into app storage. */
+    fun download(item: MediaItem) {
+        val h = home ?: return
+        viewModelScope.launch {
+            val full = if (item.firstPart == null) graph.library.metadata(h.server, item.ratingKey).valueOrNull() ?: item else item
+            when (val url = LibraryClient.downloadUrl(h.server, full)) {
+                is PlexResult.Err -> _notice.value = url.error.message
+                is PlexResult.Ok -> graph.downloads.start(full, url.value)
+            }
+        }
+    }
+
+    fun deleteDownload(item: MediaItem) {
+        viewModelScope.launch { graph.downloads.delete(item.ratingKey) }
     }
 
     /** Switches every screen to another verified server; playback and rooms on the old one end first. */
@@ -344,31 +503,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _lightbox.value = Lightbox(photos, maxOf(0, photos.indexOfFirst { it.ratingKey == item.ratingKey }))
             return
         }
-        val h = home ?: return
-        val queue = if (item.type == "track") siblings.filter { it.type == "track" } else listOf(item)
-        val entries = queue.mapNotNull { entry -> plan(h, entry) }
-        val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
-        if (start < 0) return
-        playbackServer = h.server
-        engine.load(entries, start, startMs, autoPlay)
-        loadPlayingDetails(h, item)
+        openJob?.cancel()
+        openJob = viewModelScope.launch { play(item, siblings, autoPlay, startMs) }
     }
 
-    /** Loads streams and markers for the player, and the next episode for Up Next. */
-    private fun loadPlayingDetails(h: Home, item: MediaItem) {
+    /**
+     * Loads full metadata for videos first (streams for sidecar subtitles and track names, markers
+     * for Skip Intro), then plans and plays. Downloaded items play from their local file, and
+     * [resolved] skips the metadata round trip when the caller already has it.
+     */
+    private suspend fun play(item: MediaItem, siblings: List<MediaItem>, autoPlay: Boolean, startMs: Long, resolved: MediaItem? = null) {
         detailsJob?.cancel()
-        _playing.value = PlayingDetails(item, next = null)
-        if (item.type != "movie" && item.type != "episode") return
-        detailsJob = viewModelScope.launch {
-            val full = when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
+        val h = home
+        val local = graph.downloads.local(item.ratingKey)
+        if (h == null && local == null) return
+        val full = resolved ?: if (h != null && local == null && (item.type == "movie" || item.type == "episode")) {
+            when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
                 is PlexResult.Ok -> loaded.value
                 is PlexResult.Err -> {
-                    _notice.value = "Skip Intro and track names are unavailable for \"${item.title}\": ${loaded.error.message}"
+                    _notice.value = "Skip Intro, subtitles and track names are unavailable for \"${item.title}\": ${loaded.error.message}"
                     item
                 }
             }
-            val next = if (full.type == "episode") nextEpisode(h, full) else null
-            _playing.value = PlayingDetails(full, next)
+        } else {
+            item
+        }
+        val queue = if (item.type == "track") siblings.filter { it.type == "track" } else listOf(full)
+        val entries = queue.mapNotNull { entry(h, it) }
+        val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
+        if (start < 0) return
+        playbackServer = h?.server
+        engine.load(entries, start, startMs, autoPlay)
+        _playing.value = PlayingDetails(full, next = null)
+        if (h != null && full.type == "episode") {
+            detailsJob = viewModelScope.launch { _playing.value = PlayingDetails(full, nextEpisode(h, full)) }
         }
     }
 
@@ -450,9 +618,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         open(item)
     }
 
+    private fun entry(h: Home?, item: MediaItem): QueueEntry? {
+        val track = if (item.type == "track") MediaTrack.Audio else MediaTrack.Video
+        graph.downloads.local(item.ratingKey)?.let { local ->
+            return QueueEntry(PlaybackIntent.Direct(track, local.uri, local.container), nowPlaying(h, item, track, live = false))
+        }
+        return h?.let { plan(it, item) }
+    }
+
+    private fun nowPlaying(h: Home?, item: MediaItem, track: MediaTrack, live: Boolean): NowPlaying {
+        val art = h?.let { home -> (item.thumb ?: item.art)?.let { LibraryClient.imageUrl(home.server, it, ART_PX, ART_PX) } }
+        return NowPlaying(item.ratingKey, item.title, item.grandparentTitle ?: item.parentTitle, art, track, live)
+    }
+
     private fun plan(h: Home, item: MediaItem): QueueEntry? {
         // HLS starts at offset 0 so the player timeline is absolute; the engine seeks to the resume point.
-        val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f))
+        val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f), _quality.value)
         return when (planned) {
             is PlexResult.Err -> {
                 _notice.value = planned.error.message
@@ -461,12 +642,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is PlexResult.Ok -> {
                 val intent = planned.value
                 val track = if (item.type == "track") MediaTrack.Audio else MediaTrack.Video
-                val art = (item.thumb ?: item.art)?.let { LibraryClient.imageUrl(h.server, it, ART_PX, ART_PX) }
-                val subtitle = item.grandparentTitle ?: item.parentTitle
-                QueueEntry(intent, NowPlaying(item.ratingKey, item.title, subtitle, art, track, live = intent is PlaybackIntent.Hls && intent.live))
+                QueueEntry(intent, nowPlaying(h, item, track, live = intent is PlaybackIntent.Hls && intent.live))
             }
         }
     }
+
+    // Quality and recovery
+
+    /**
+     * Picks a personal quality and, when an on-demand video is playing, re-plans it through the
+     * universal transcoder at the current position. Downloaded files always play as they are.
+     */
+    fun setQuality(quality: PlaybackQuality) {
+        if (_quality.value == quality) return
+        _quality.value = quality
+        val active = engine.status.value as? PlaybackStatus.Active ?: return
+        val details = _playing.value?.takeIf { it.item.ratingKey == active.nowPlaying.ratingKey } ?: return
+        if (active.nowPlaying.live || active.nowPlaying.track != MediaTrack.Video) return
+        if (graph.downloads.local(details.item.ratingKey) != null) return
+        val position = active.positionAt(SystemClock.elapsedRealtime())
+        openJob?.cancel()
+        openJob = viewModelScope.launch {
+            play(details.item, listOf(details.item), autoPlay = !active.paused, startMs = position, resolved = details.item)
+        }
+    }
+
+    /** The playback error's "pick a lower quality" action: one step down, or 480p at the floor. */
+    fun lowerQuality() = setQuality(_quality.value.lower() ?: PlaybackQuality.P480)
+
+    fun retryPlayback() = engine.retry()
 
     private fun isPlayingRoomMedia(room: TogetherState.InRoom): Boolean {
         val key = room.itemRatingKey ?: return false
@@ -524,7 +728,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startWatchTogether(item: MediaItem) {
         val h = home ?: return
         viewModelScope.launch {
-            val input = RoomInput(item.title, SourceUri(h.server.machineIdentifier, item.key).toString())
+            val input = RoomInput(item.title, SourceUri(h.server.machineIdentifier, item.key).toString(), users = _invitees.value.sorted())
             when (val created = graph.together.create(h.session, input)) {
                 is PlexResult.Err -> _notice.value = created.error.message
                 is PlexResult.Ok -> enter(h, created.value, item)
@@ -532,10 +736,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun joinRoom(room: Room) {
+    fun joinRoom(room: Room) = joinRoomById(room.id)
+
+    private fun joinRoomById(roomId: String) {
         val h = home ?: return
         viewModelScope.launch {
-            val joined = when (val result = graph.together.join(h.session, room.id)) {
+            val joined = when (val result = graph.together.join(h.session, roomId)) {
                 is PlexResult.Err -> return@launch run { _notice.value = result.error.message }
                 is PlexResult.Ok -> result.value
             }
@@ -595,7 +801,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
-        item?.let { open(it, autoPlay = false, startMs = 0) }
+        if (item != null) {
+            openJob?.cancel()
+            play(item, listOf(item), autoPlay = false, startMs = 0)
+        }
         when (val connected = session.connect()) {
             is PlexResult.Err -> _notice.value = connected.error.message
             is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)

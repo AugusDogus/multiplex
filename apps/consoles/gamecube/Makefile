@@ -33,7 +33,9 @@ SRCS := \
 
 all: $(BUILD_DIR)/multiplex-gc.dol
 
-$(BUILD_DIR)/multiplex-gc.elf: $(SRCS)
+include $(GX_DIR)/cinema.mk
+
+$(BUILD_DIR)/multiplex-gc.elf: $(SRCS) $(BUILD_DIR)/gx_cinema.h
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 

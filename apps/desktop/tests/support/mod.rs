@@ -229,19 +229,24 @@ pub fn serve(listener: TcpListener) -> Result {
                 page
             }
             ("GET", "/library/sections/2/all") => {
-                assert!(query.contains("X-Plex-Container-Start=0"));
-                let mut page = playable("203", "episode", "Orbit", "/tv.m3u8");
-                let episode = &page["MediaContainer"]["Metadata"][0];
-                let episodes: Vec<_> = (0..121)
-                    .map(|index| {
-                        let mut item = episode.clone();
-                        item["ratingKey"] = json!(format!("episode-{index}"));
+                assert!(query.starts_with("type=2&"));
+                let params: std::collections::HashMap<_, _> =
+                    url::form_urlencoded::parse(query.as_bytes()).collect();
+                let start = params["X-Plex-Container-Start"].parse::<usize>()?;
+                let limit = params["X-Plex-Container-Size"].parse::<usize>()?;
+                // A mixed library response with one large series and a server-side page cap.
+                let episode = playable("203", "episode", "Orbit", "/tv.m3u8");
+                let items:Vec<_>=(start..241).take(limit.min(80)).map(|index|{
+                    if index<120 {
+                        let mut item=episode["MediaContainer"]["Metadata"][0].clone();
+                        item["ratingKey"]=json!(format!("episode-{index}"));
+                        item["grandparentRatingKey"]=json!("show-120");
                         item
-                    })
-                    .collect();
-                page["MediaContainer"]["Metadata"] = json!(episodes);
-                page["MediaContainer"]["totalSize"] = json!(1001);
-                page
+                    }else{
+                        json!({"type":"show","ratingKey":format!("show-{index}"),"title":format!("Series {index}")})
+                    }
+                }).collect();
+                json!({"MediaContainer":{"Metadata":items,"offset":start,"totalSize":241}})
             }
             ("GET", "/library/sections/4/all") => playable("403", "track", "Track", "/tone.mp3"),
             ("GET", "/library/sections/5/all") => playable("502", "photo", "Photo", "/still.png"),
@@ -270,7 +275,7 @@ pub fn serve(listener: TcpListener) -> Result {
                 continue;
             }
             ("GET", "/livetv/dvrs") => {
-                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"},{"lineup":"other","epgIdentifier":"guide"}]}})
+                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"},{"lineup":"other","epgIdentifier":"tv.plex.providers.epg.xmltv:73"}]}})
             }
             ("GET", "/livetv/epg/channels") if query == "lineup=dvr" => {
                 write!(
@@ -290,6 +295,17 @@ pub fn serve(listener: TcpListener) -> Result {
                 assert!(!query.contains("channelGridKey"));
                 json!({"MediaContainer":{"Metadata":[{"ratingKey":"301","type":"clip","title":"On Air",
                 "Media":[{"channelIdentifier":"301","onAir":true,"beginsAt":0,"endsAt":4102444800u64,"Part":[{"key":"/live.m3u8"}]}]}]}})
+            }
+            ("GET", "/tv.plex.providers.epg.xmltv:73/grid") => {
+                grids += 1;
+                write!(
+                    stream,
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )?;
+                continue;
+            }
+            ("GET", "/tv.plex.providers.epg.xmltv:73/hubs/onnow/all") => {
+                json!({"MediaContainer":{"Hub":[{"Metadata":[{"ratingKey":"303","type":"clip","title":"Weather Now","Media":[{"channelIdentifier":"station","beginsAt":0,"endsAt":4102444800u64,"Part":[{"key":"/weather.m3u8"}]}]}]}]}})
             }
             ("POST", "/rooms") => {
                 assert_eq!(movie_pages, 2);

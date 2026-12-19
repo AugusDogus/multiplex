@@ -4,7 +4,7 @@ import { ClientIdentity, Endpoints } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { HttpStatusError, LiveTvUnavailable } from "./errors";
 import { type Channel, Library, type MediaItem } from "./library";
-import { Markers, nextEpisode, Streams } from "./streams";
+import { Markers, nextEpisode, resolveUpNext, Streams } from "./streams";
 
 const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("library-test") };
 const server: VerifiedServer = {
@@ -316,5 +316,189 @@ describe("live TV", () => {
     const result = await run(Library.liveStream(ctx, server, channel));
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(LiveTvUnavailable);
     expect(Result.isFailure(result) && result.failure.message).toContain("tuner");
+  });
+});
+
+const stream = (id: number, fields: Record<string, unknown>) => ({
+  id,
+  streamType: 3,
+  ...fields,
+});
+
+describe("track labels", () => {
+  test("labels prefer extendedDisplayTitle, then displayTitle, then language", () => {
+    expect(
+      Streams.label(
+        stream(1, { extendedDisplayTitle: "English (SRT External)", displayTitle: "E" }),
+      ),
+    ).toBe("English (SRT External)");
+    expect(Streams.label(stream(2, { extendedDisplayTitle: "", displayTitle: "Español" }))).toBe(
+      "Español",
+    );
+    expect(Streams.label(stream(3, { language: "Deutsch", title: "Sign" }))).toBe("Deutsch");
+    expect(Streams.label(stream(4, {}))).toBe("Track 4");
+  });
+
+  test("duplicate Chinese and Spanish tracks are told apart by title, flags, source and codec", () => {
+    const labels = Streams.choices([
+      stream(1, { displayTitle: "Chinese (SRT)", title: "Simplified", codec: "srt" }),
+      stream(2, { displayTitle: "Chinese (SRT)", title: "Traditional", codec: "srt" }),
+      stream(3, { displayTitle: "Spanish (PGS)", codec: "pgs", forced: true }),
+      stream(4, { displayTitle: "Spanish (PGS)", codec: "pgs", hearingImpaired: true }),
+      stream(5, { displayTitle: "English (SRT)", codec: "srt" }),
+      stream(6, { displayTitle: "Korean", codec: "ass", key: "/library/streams/6" }),
+      stream(7, { displayTitle: "Korean", codec: "ass", key: "/library/streams/7" }),
+    ]).map((c) => c.label);
+    expect(labels).toEqual([
+      "Chinese (SRT) · Simplified",
+      "Chinese (SRT) · Traditional",
+      "Spanish (PGS) · Forced",
+      "Spanish (PGS) · SDH",
+      "English (SRT)",
+      "Korean · External · ASS #1",
+      "Korean · External · ASS #2",
+    ]);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+});
+
+const episode = (ratingKey: string, season: number, index: number): MediaItem => ({
+  ...movie(ratingKey),
+  type: "episode",
+  index,
+  parentIndex: season,
+  parentRatingKey: `season-${season}`,
+  grandparentRatingKey: "show",
+});
+
+const season = (index: number): MediaItem => ({
+  ...movie(`season-${index}`),
+  type: "season",
+  index,
+});
+
+describe("cross-season Up Next", () => {
+  const library: Record<string, readonly MediaItem[]> = {
+    show: [season(2), season(0), season(1)],
+    "season-1": [episode("s1e2", 1, 2), episode("s1e1", 1, 1)],
+    "season-2": [episode("s2e2", 2, 2), episode("s2e1", 2, 1)],
+  };
+  const asked: string[] = [];
+  const children = (key: string) => {
+    asked.push(key);
+    return Effect.succeed(library[key] ?? []);
+  };
+
+  test("within a season it is the next episode, without loading the show", async () => {
+    asked.length = 0;
+    const next = await Effect.runPromise(resolveUpNext(episode("s1e1", 1, 1), children));
+    expect(next?.ratingKey).toBe("s1e2");
+    expect(asked).toEqual(["season-1"]);
+  });
+
+  test("after a season finale it is episode 1 of the next season", async () => {
+    asked.length = 0;
+    const next = await Effect.runPromise(resolveUpNext(episode("s1e2", 1, 2), children));
+    expect(next?.ratingKey).toBe("s2e1");
+    expect(asked).toEqual(["season-1", "show", "season-2"]);
+  });
+
+  test("after the series finale, or for non-episodes, there is nothing next", async () => {
+    expect(await Effect.runPromise(resolveUpNext(episode("s2e2", 2, 2), children))).toBeUndefined();
+    expect(await Effect.runPromise(resolveUpNext(movie("1"), children))).toBeUndefined();
+  });
+});
+
+describe("page exit and downloads", () => {
+  test("the exit report is a keepalive GET sent synchronously, with auth in the query", () => {
+    const calls = stub(() => new Response(null, { status: 200 }));
+    const sent = Library.timelineOnExit(ctx, server, {
+      ratingKey: "9",
+      key: "/library/metadata/9",
+      state: "stopped",
+      timeMs: 61_000,
+      durationMs: 6_000_000,
+    });
+    expect(Result.isSuccess(sent)).toBe(true);
+    // Synchronous: the request exists before any await, as an unloading page requires.
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call?.init?.keepalive).toBe(true);
+    expect(call?.init?.headers).toBeUndefined();
+    expect(call?.url.origin).toBe(server.uri);
+    expect(call?.url.pathname).toBe("/:/timeline");
+    expect(Object.fromEntries(call?.url.searchParams ?? [])).toMatchObject({
+      ratingKey: "9",
+      state: "stopped",
+      time: "61000",
+      "X-Plex-Token": "server-token",
+      "X-Plex-Client-Identifier": "library-test",
+    });
+  });
+
+  test("downloads are the original part with download=1 on the verified server", () => {
+    const item: MediaItem = {
+      ...movie("9"),
+      Media: [{ Part: [{ key: "/library/parts/9/1/file.mkv" }] }],
+    };
+    const url = new URL(Result.getOrThrow(Library.downloadUrl(server, item)));
+    expect(url.origin).toBe(server.uri);
+    expect(url.pathname).toBe("/library/parts/9/1/file.mkv");
+    expect(url.searchParams.get("download")).toBe("1");
+    expect(url.searchParams.get("X-Plex-Token")).toBe("server-token");
+    expect(Library.canDownload({ ...movie("1"), type: "show" })).toBe(false);
+    const hostile: MediaItem = { ...movie("9"), Media: [{ Part: [{ key: "//evil.example/x" }] }] };
+    expect(Result.isFailure(Library.downloadUrl(server, hostile))).toBe(true);
+  });
+});
+
+const onNow = (media: Record<string, unknown>) =>
+  Response.json({
+    MediaContainer: {
+      Hub: [
+        {
+          Metadata: [
+            { title: "News", Media: [{ Part: [{ key: "/livetv/301/news.m3u8" }], ...media }] },
+          ],
+        },
+      ],
+    },
+  });
+
+describe("live TV guide fallbacks", () => {
+  test("an empty grid falls back to the On Now hub, keeping the colon in the EPG path", async () => {
+    const calls = stub((url) =>
+      url.pathname.endsWith("/grid")
+        ? Response.json({ MediaContainer: {} })
+        : onNow({ channelIdentifier: "301", onAir: true }),
+    );
+    const item = Result.getOrThrow(await run(Library.liveStream(ctx, server, channel)));
+    expect(calls.map((c) => c.url.pathname)).toEqual([
+      "/tv.plex.providers.epg.xmltv:71/grid",
+      "/tv.plex.providers.epg.xmltv:71/hubs/onnow/all",
+    ]);
+    expect(calls.every((c) => !c.url.href.includes("%3A"))).toBe(true);
+    expect(item.title).toBe("Multiplex TV · News");
+  });
+
+  test("a 404 from both guide endpoints degrades to LiveTvUnavailable, not an HTTP error", async () => {
+    stub(() => new Response("", { status: 404 }));
+    const result = await run(Library.liveStream(ctx, server, channel));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(LiveTvUnavailable);
+  });
+
+  test("other guide failures are still reported", async () => {
+    stub(() => new Response("", { status: 500 }));
+    const result = await run(Library.liveStream(ctx, server, channel));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
+  });
+
+  test("an unexpected EPG identifier is refused before any request", async () => {
+    const calls = stub(() => new Response(""));
+    const result = await run(
+      Library.liveStream(ctx, server, { ...channel, epgIdentifier: "../../library?x" }),
+    );
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(LiveTvUnavailable);
+    expect(calls).toHaveLength(0);
   });
 });

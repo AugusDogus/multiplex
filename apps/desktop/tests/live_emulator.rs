@@ -28,6 +28,14 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     if scripted {
         assert_eq!(host.endpoint.server_name, "Local");
         assert_eq!(catalog.shelves[1].items.len(), 120);
+        assert_eq!(catalog.shows.len(), 121);
+        assert_eq!(catalog.shows[120].title, "Series 240");
+        assert!(
+            catalog
+                .guide
+                .iter()
+                .any(|a| a.channel_key == "303" && a.title == "Weather Now")
+        );
         let mpx_protocol::MediaItem::LiveTv(channel) = &catalog.shelves[2].items[2] else {
             return Err("expected live channel".into());
         };
@@ -310,6 +318,24 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     assert_eq!(details.intro_end(5000), Some(45000));
     assert_eq!(details.intro_end(45000), None);
     assert_eq!(details.markers[1].kind, "credits");
+    assert_eq!(details.marker_end("credits", 100000), Some(120000));
+    assert_eq!(details.marker_end("credits", 120000), None);
+    use mpx_desktop::quality::Quality;
+    for (quality, bitrate, resolution) in [
+        (Quality::P480, "1500", "720x480"),
+        (Quality::P720, "4000", "1280x720"),
+        (Quality::P1080, "12000", "1920x1080"),
+    ] {
+        let url = session.transcode_url("206", quality)?;
+        assert_eq!(url.path(), "/video/:/transcode/universal/start.m3u8");
+        let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["maxVideoBitrate"], bitrate);
+        assert_eq!(query["videoResolution"], resolution);
+        assert_eq!(query["path"], "/library/metadata/206");
+        assert_eq!(query["protocol"], "hls");
+        assert_eq!(query["waitForSegments"], "1");
+        assert!(query.contains_key("X-Plex-Token"));
+    }
     assert!(session.children("../rooms").is_err());
     session.timeline("101", "paused", 25200, 120000)?;
     let recent = session.continue_watching()?.ok_or("missing recent shelf")?;
@@ -322,5 +348,112 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
         .join()
         .map_err(|_| "fixture thread")?
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+fn profiles_friends_and_season_boundary() -> TestResult {
+    let origin = std::env::var("MPX_TEST_EMULATOR")?;
+    let session = sign_in(&origin)?;
+    let users = session.profiles()?;
+    let profile = users
+        .iter()
+        .find(|p| p.protected)
+        .ok_or("missing protected profile")?;
+    let denied = session
+        .switch_profile(&profile.uuid, Some("4321"))
+        .err()
+        .ok_or("invalid PIN accepted")?;
+    assert!(matches!(denied, Error::Status(_, 403)));
+    assert!(!denied.to_string().contains("4321"));
+    let switched = session.switch_profile(&profile.uuid, Some("1234"))?;
+    assert_eq!(switched.user.name(), profile.title);
+    let users = switched.friends()?;
+    assert_eq!(users[0].name(), "Sam & Jo");
+    let episodes = switched.children("202")?;
+    let mpx_desktop::catalog::Entry::Playable(item, _) = &episodes[1] else {
+        return Err("episode expected".into());
+    };
+    let mpx_protocol::MediaItem::Tv(ep) = item.as_ref() else {
+        return Err("TV expected".into());
+    };
+    assert_eq!(ep.next_episode_rating_key.as_deref(), Some("206"));
+    let next = switched
+        .playback_details("204")?
+        .next
+        .ok_or("missing next season")?;
+    assert_eq!((next.season_index, next.episode_index), (2, 1));
+    assert!(switched.playback_details("207")?.next.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    use mpx_protocol::MediaItem;
+    let origin = std::env::var("MPX_TEST_EMULATOR")?;
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state = DesktopState::interactive(Client::new(Some(&origin))?);
+    build_app_spec().setup.ok_or("startup")?(&mut rt.state, std::sync::Arc::new(|| {}));
+    let wait = |state: &mut DesktopState, predicate: fn(&DesktopState) -> bool| -> TestResult {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !predicate(state) {
+            state.poll_live();
+            if Instant::now() > deadline {
+                return Err(format!("Desktop timed out: {}", state.status).into());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
+    };
+    wait(&mut rt.state, |s| !s.shelves.is_empty())?;
+    rt.state.browse(0, 1);
+    // Audio without video can preroll successfully even when a video decoder
+    // is missing. Only the universal HLS retry can produce video frames here.
+    let MediaItem::Movie(movie) = &mut rt.state.shelves[0].items[1] else {
+        return Err("movie".into());
+    };
+    movie.part_key = "/fixtures/tone.mp3".into();
+    rt.state.play_selected();
+    wait(&mut rt.state, |s| {
+        s.player
+            .as_ref()
+            .is_some_and(|(_, t)| t.presented_frames >= 3)
+    })?;
+    rt.state.toggle_playback();
+    wait(&mut rt.state, |s| s.is_paused())?;
+    rt.state.seek_relative_ms(15000);
+    wait(&mut rt.state, |s| {
+        s.player
+            .as_ref()
+            .is_some_and(|(_, t)| t.position_ms >= 15000)
+    })?;
+    rt.frame(0.);
+    rt.click("player-speed");
+    rt.frame(0.);
+    rt.click("speed-1.5");
+    wait(&mut rt.state, |s| {
+        s.player
+            .as_ref()
+            .is_some_and(|(_, t)| t.playback_rate == 1.5)
+    })?;
+    rt.frame(0.);
+    rt.click("player-settings");
+    rt.frame(0.);
+    rt.click("quality-480");
+    wait(&mut rt.state, |s| {
+        s.player.as_ref().is_some_and(|(_, t)| {
+            t.presented_frames > 0
+                && s.quality() == mpx_desktop::quality::Quality::P480
+                && t.playback_rate == 1.5
+                && t.position_ms >= 15000
+                && s.is_paused()
+        })
+    })?;
+    rt.state.handle_key(&rune::Key::Escape);
+    rt.state.handle_key(&rune::Key::Escape);
+    wait(&mut rt.state, |s| s.player.is_none())?;
     Ok(())
 }

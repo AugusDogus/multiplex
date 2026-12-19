@@ -23,6 +23,9 @@ public struct MultiplexTransport<Accessory: View>: View {
     let onSeek: (UInt64) -> Void
     let accessory: Accessory
     @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     /// Skip interval for the back/forward buttons and tvOS left/right presses.
     public static var skipMs: UInt64 { 10_000 }
@@ -54,32 +57,71 @@ public struct MultiplexTransport<Accessory: View>: View {
     }
 
     public var body: some View {
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
         VStack(alignment: .leading, spacing: theme.gap / 2) {
-            HStack {
-                Text(title).font(theme.font(.title)).lineLimit(1)
-                Spacer()
+            HStack(spacing: theme.gap / 2) {
+                Text(title).font(theme.font(.title)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: theme.gap / 2)
+                if isCompact {
+                    Text(isLive ? "LIVE" : "\(Self.clock(positionMs)) / \(Self.clock(durationMs ?? 0))")
+                        .font(theme.font(.caption).monospacedDigit())
+                        .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
+                        .lineLimit(1)
+                }
                 syncBadge
             }
             scrubber
-            HStack(spacing: theme.gap) {
-                Button { skip(back: true) } label: { Image(systemName: "gobackward.10") }
-                    .accessibilityLabel("Back 10 seconds")
-                    .disabled(isLive)
-                Button(action: onTogglePlay) { Image(systemName: isPlaying ? "pause.fill" : "play.fill") }
-                    .accessibilityLabel(isPlaying ? "Pause" : "Play")
-                Button { skip(back: false) } label: { Image(systemName: "goforward.10") }
-                    .accessibilityLabel("Forward 10 seconds")
-                    .disabled(isLive)
-                Spacer()
-                Text(isLive ? "LIVE" : "\(Self.clock(positionMs)) / \(Self.clock(durationMs ?? 0))")
-                    .font(theme.font(.caption).monospacedDigit())
-                    .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
-                accessory
+            if isCompact {
+                HStack(spacing: theme.gap) {
+                    Spacer(minLength: 0)
+                    Button { skip(back: true) } label: { Image(systemName: "gobackward.10") }
+                        .accessibilityLabel("Back 10 seconds")
+                        .disabled(isLive)
+                    Button(action: onTogglePlay) { Image(systemName: isPlaying ? "pause.fill" : "play.fill") }
+                        .accessibilityLabel(isPlaying ? "Pause" : "Play")
+                    Button { skip(back: false) } label: { Image(systemName: "goforward.10") }
+                        .accessibilityLabel("Forward 10 seconds")
+                        .disabled(isLive)
+                    Spacer(minLength: 0)
+                }
+                .font(theme.font(.title))
+                .multiplexGlassButton()
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: theme.gap / 2) {
+                        accessory
+                    }
+                }
+                .font(theme.font(.body))
+                .multiplexGlassButton()
+            } else {
+                HStack(spacing: theme.gap) {
+                    Button { skip(back: true) } label: { Image(systemName: "gobackward.10") }
+                        .accessibilityLabel("Back 10 seconds")
+                        .disabled(isLive)
+                    Button(action: onTogglePlay) { Image(systemName: isPlaying ? "pause.fill" : "play.fill") }
+                        .accessibilityLabel(isPlaying ? "Pause" : "Play")
+                    Button { skip(back: false) } label: { Image(systemName: "goforward.10") }
+                        .accessibilityLabel("Forward 10 seconds")
+                        .disabled(isLive)
+                    Spacer()
+                    Text(isLive ? "LIVE" : "\(Self.clock(positionMs)) / \(Self.clock(durationMs ?? 0))")
+                        .font(theme.font(.caption).monospacedDigit())
+                        .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
+                    accessory
+                }
+                .font(theme.font(.title))
+                .multiplexGlassButton()
             }
-            .font(theme.font(.title))
-            .multiplexGlassButton()
         }
         .padding(theme.gap)
+        .frame(maxWidth: .infinity)
         .frame(minHeight: theme.vh(MultiplexTokens.Primitive.transportBarHeightVh))
         .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
         .padding(theme.edgeInset)

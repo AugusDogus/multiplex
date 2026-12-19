@@ -198,9 +198,57 @@ struct PlaybackTests {
         #expect(url.path == "/video/:/transcode/universal/start.m3u8")
         #expect(query(url)["waitForSegments"] == "1")
         #expect(query(url)["path"] == "/library/metadata/1")
-        #expect(query(url)["offset"] == "90")
+        #expect(query(url)["offset"] == "0")
         #expect(query(url)["X-Plex-Token"] == "server-token")
         #expect(media == .video && !live && start == 90)
+    }
+
+    @Test func playbackQualityForcesHLSTranscodeWithZeroOffsetAndBitrateCaps() throws {
+        let item = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
+
+        let p720 = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 245,
+            viewport: (1920, 1080),
+            quality: .p720
+        )
+        guard case let .hls(url720, media, live, start) = p720 else {
+            Issue.record("expected HLS transcode for 720p, got \(p720)")
+            return
+        }
+        #expect(media == .video && !live && start == 245)
+        let q720 = query(url720)
+        #expect(q720["offset"] == "0")
+        #expect(q720["directStream"] == "0")
+        #expect(q720["directPlay"] == "0")
+        #expect(q720["maxVideoBitrate"] == "4000")
+        #expect(q720["videoResolution"] == "1280x720")
+        #expect(q720["waitForSegments"] == "1")
+        #expect(q720["subtitles"] == nil)
+
+        let burned = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 60,
+            viewport: (1920, 1080),
+            quality: .p1080,
+            burnSubtitles: true
+        )
+        guard case let .hls(urlBurn, _, _, burnStart) = burned else {
+            Issue.record("expected HLS transcode when burning subtitles, got \(burned)")
+            return
+        }
+        #expect(burnStart == 60)
+        let qBurn = query(urlBurn)
+        #expect(qBurn["offset"] == "0")
+        #expect(qBurn["maxVideoBitrate"] == "12000")
+        #expect(qBurn["videoResolution"] == "1920x1080")
+        #expect(qBurn["subtitles"] == "burn")
     }
 
     @Test func compatibleFileDirectPlays() throws {
@@ -542,6 +590,166 @@ struct DailyDriverLibraryTests {
         let req = try #require(await http.requests.first)
         #expect(req.method == .put)
         #expect(query(req.url) == ["audioStreamID": "3", "subtitleStreamID": "0"])
+    }
+
+    @Test func plexURLPreservesLiteralColonsAndGuideFallsBackToOnNow() async throws {
+        let built = try PlexURL.make(
+            Fixtures.server.uri,
+            path: "/tv.plex.providers.epg.xmltv:73/grid",
+            query: ["type": "1"],
+            operation: "Build EPG URL"
+        )
+        #expect(built.absoluteString.contains("/tv.plex.providers.epg.xmltv:73/grid"))
+        #expect(!built.absoluteString.contains("%3A"))
+
+        let dvr = DVR(key: "1", epgIdentifier: "tv.plex.providers.epg.xmltv:73", lineup: "lineup://test", devices: nil)
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/tv.plex.providers.epg.xmltv:73/grid": FakeHTTP.json(#"{"MediaContainer":{"size":0,"Metadata":[]}}"#),
+            "10-0-0-2.abc.plex.direct/tv.plex.providers.epg.xmltv:73/hubs/onnow/all": FakeHTTP.json(#"""
+            {"MediaContainer":{"Metadata":[
+              {"ratingKey":"901","key":"/livetv/901","type":"clip","title":"Evening News","Media":[{"channelIdentifier":"ch-1","onAir":true,"Part":[{"key":"/livetv/901/live.m3u8"}]}]}
+            ]}}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let start = Date(timeIntervalSince1970: 1_800)
+        let end = Date(timeIntervalSince1970: 3_600)
+        let airings = try await PlexLibrary.guide(ctx, Fixtures.server, dvr: dvr, from: start, to: end)
+        #expect(airings.count == 1)
+        #expect(airings.first?.title == "Evening News")
+        #expect(airings.first?.channelIdentifier == "ch-1")
+        let urls = await http.requests.map(\.url.absoluteString)
+        #expect(urls.allSatisfy { !$0.contains("%3A") })
+        #expect(urls.first?.contains("/tv.plex.providers.epg.xmltv:73/grid") == true)
+        #expect(urls.last?.contains("/tv.plex.providers.epg.xmltv:73/hubs/onnow/all") == true)
+    }
+
+    @Test func streamLabelDisambiguationAndSidecarSubtitleParsing() {
+        let streams = [
+            MediaStream(id: 10, streamType: 3, key: "/library/streams/10", codec: "srt", language: "English", displayTitle: "English"),
+            MediaStream(id: 11, streamType: 3, key: nil, codec: "pgs", language: "English", displayTitle: "English", forced: true),
+            MediaStream(id: 12, streamType: 3, key: "/library/streams/12", codec: "srt", language: "English", displayTitle: "English"),
+        ]
+        #expect(streams[0].isSidecarTextSubtitle)
+        #expect(!streams[0].isImageSubtitle)
+        #expect(streams[1].isImageSubtitle)
+        #expect(!streams[1].isSidecarTextSubtitle)
+
+        let labels = MediaStream.disambiguatedLabels(for: streams)
+        #expect(Set(labels.values).count == 3)
+        #expect(labels[11]?.contains("PGS") == true)
+        #expect(labels[11]?.contains("Forced") == true)
+
+        let srt = """
+        1
+        00:00:01,500 --> 00:00:04,000
+        <i>Hello</i> world!
+
+        2
+        00:00:05,000 --> 00:00:07,250
+        {\\an8}Line one
+        Line two
+        """
+        let cues = SubtitleParser.parse(srt)
+        let track = SubtitleTrack(streamID: 10, cues: cues)
+        #expect(cues.count == 2)
+        #expect(track.activeText(at: 1_000) == nil)
+        #expect(track.activeText(at: 2_000) == "Hello world!")
+        #expect(track.activeText(at: 5_500) == "Line one\nLine two")
+
+        let vtt = """
+        WEBVTT
+
+        00:02.000 --> 00:04.500 align:middle
+        Cue &amp; <b>bold</b>
+        """
+        let vttCues = SubtitleParser.parse(vtt)
+        #expect(vttCues.count == 1)
+        #expect(vttCues.first?.startMs == 2_000)
+        #expect(vttCues.first?.endMs == 4_500)
+        #expect(vttCues.first?.text == "Cue & bold")
+    }
+
+    @Test func userFacingErrorsNeverLeakPlexDirectOrIPAddresses() {
+        let httpErr = PlexError.httpStatus(
+            operation: "Load guide",
+            url: "https://10-0-0-2.abc123.plex.direct:32400/tv.plex.providers.epg.xmltv:73/grid",
+            status: 500
+        )
+        #expect(!httpErr.userFacingMessage.contains("plex.direct"))
+        #expect(!httpErr.userFacingMessage.contains("10-0-0-2"))
+
+        let ipErr = PlexError.transport(
+            operation: "Load library",
+            url: "https://192.168.1.42:32400/library/sections",
+            reason: "Connection refused to 192.168.1.42:32400"
+        )
+        #expect(!ipErr.userFacingMessage.contains("192.168.1.42"))
+    }
+}
+
+@Suite("Deep links, Plex Home, and Friends")
+struct AccountAndDeepLinkTests {
+    @Test func deepLinksParseCustomSchemeAndUniversalLinks() throws {
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "multiplex://room/abc-123"))) == .room(id: "abc-123"))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/r/room-42"))) == .room(id: "room-42"))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://www.multiplex.gg/r/room-99?invite=1"))) == .room(id: "room-99"))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "http://multiplex.gg/r/insecure"))) == nil)
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://evil.example/r/room-1"))) == nil)
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "multiplex://unknown/foo"))) == nil)
+    }
+
+    @Test func plexHomeListsUsersAndSwitchesWithPIN() async throws {
+        let http = FakeHTTP([
+            "plex.tv/api/v2/home/users": FakeHTTP.json(#"""
+            {"id":1,"name":"Haus","users":[
+              {"id":10,"uuid":"uuid-admin","title":"Augie","username":"augie","admin":true,"protected":true,"restricted":false,"guest":false},
+              {"id":11,"uuid":"uuid-kids","title":"Kids","admin":false,"protected":false,"restricted":true,"guest":false}
+            ]}
+            """#),
+            "plex.tv/api/v2/home/users/uuid-admin/switch": FakeHTTP.json(#"""
+            {"id":10,"uuid":"uuid-admin","username":"augie","title":"Augie","thumb":"https://plex.tv/u.png","authToken":"switched-token"}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let users = try await PlexHomeClient.users(ctx, token: "root-token")
+        #expect(users.count == 2)
+        #expect(users[0].uuid == "uuid-admin" && users[0].isAdmin && users[0].isProtected)
+        #expect(users[1].displayName == "Kids" && users[1].isRestricted)
+
+        let switched = try await PlexHomeClient.switchUser(ctx, token: "root-token", userUUID: "uuid-admin", pin: "1234")
+        #expect(switched.token == "switched-token")
+        #expect(switched.user.username == "augie")
+        let req = try #require(await http.requests.last)
+        #expect(req.method == .post)
+        #expect(req.url.path == "/api/v2/home/users/uuid-admin/switch")
+        #expect(req.url.query == "pin=1234")
+        #expect(req.headers["X-Plex-Token"] == "root-token")
+    }
+
+    @Test func friendsClientParsesPlexUsersXML() async throws {
+        let xml = #"""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MediaContainer friendlyName="myPlex" identifier="com.plexapp.plugins.myplex" size="2">
+          <User id="202" title="Sam &amp; Co" username="sammy" thumb="https://plex.tv/users/sam/avatar">
+            <Server id="1" name="Home" />
+          </User>
+          <User id="101" title="Alex" username="alex" thumb="https://plex.tv/users/alex/avatar" />
+          <User id="101" title="Alex Duplicate" username="alex" />
+        </MediaContainer>
+        """#
+        let http = FakeHTTP([
+            "plex.tv/api/users": { _ in HTTPResponse(status: 200, body: Data(xml.utf8)) },
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let friends = try await FriendsClient.list(ctx, token: "user-token")
+        #expect(friends.map(\.id) == [101, 202])
+        #expect(friends.map(\.displayName) == ["Alex", "Sam & Co"])
+        #expect(friends.last?.username == "sammy")
+        #expect(friends.last?.thumb == "https://plex.tv/users/sam/avatar")
+        let req = try #require(await http.requests.first)
+        #expect(req.headers["Accept"]?.contains("xml") == true)
+        #expect(req.headers["X-Plex-Token"] == "user-token")
     }
 }
 

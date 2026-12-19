@@ -34,8 +34,8 @@ function watchHistory() {
           completed = false;
           return;
         }
-        if (completed) return;
       }
+      if (completed) return;
       viewCount++;
       viewOffset = 0;
       completed = true;
@@ -116,7 +116,7 @@ export function simulateTimeline(seed: number) {
   });
   at(75, () => start("desktop", 1, 0).timeline("stopped", duration, 1 + draw(5)));
   at(100, () => start("apple", 1, 0).mark("/:/scrobble", 1 + draw(10), 90 + draw(10)));
-  at(150, () => start("web", 2, 0).mark("/:/unscrobble", 1 + draw(5)));
+  at(150, () => start("web", 1, 0).mark("/:/unscrobble", 1 + draw(5)));
   at(200, () => start("apple", 0, 0).timeline("playing", offset, 1 + draw(10), 40 + draw(10)));
   at(220, () => start("console", 0, offset).mark("/:/unscrobble", 1 + draw(10)));
   at(250, () => start("desktop", 0, 0).timeline("playing", boundary + 1, 1 + draw(10)));

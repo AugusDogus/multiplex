@@ -64,6 +64,53 @@ async function client(username: string, room: string, token: string, commandId =
   expect(await next("State")).toMatchObject({ commandId });
   return { send, next, socket };
 }
+test("Plex Home switches only authorized profiles and friends are Plex XML", async () => {
+  const path = "/api/v2/home/users";
+  expect((await request(path)).status).toBe(401);
+  expect((await request("/api/users")).status).toBe(401);
+  const token = await approve();
+  const profile = S.Struct({ uuid: S.NonEmptyString, protected: S.Boolean, admin: S.Boolean });
+  const {
+    users: [owner, managed],
+  } = S.decodeUnknownSync(
+    S.Struct({ id: S.Int, name: S.String, users: S.Tuple([profile, profile]) }),
+  )(await (await request(path, token)).json());
+  expect(owner).toMatchObject({ admin: true, protected: false });
+  expect(managed).toMatchObject({ admin: false, protected: true });
+  const switchTo = `${path}/${managed.uuid}/switch`;
+  expect((await request(switchTo, token, "POST")).status).toBe(403);
+  expect((await request(switchTo + "?pin=9999", token, "POST")).status).toBe(403);
+  expect((await request(switchTo + "?pin=1234", await approve(), "POST")).status).toBe(404);
+  const { authToken } = S.decodeUnknownSync(S.Struct({ authToken: S.NonEmptyString }))(
+    await (await request(switchTo + "?pin=1234", token, "POST")).json(),
+  );
+  expect(await (await request("/api/v2/user", authToken)).json()).toMatchObject({
+    uuid: managed.uuid,
+    restricted: true,
+    homeAdmin: false,
+  });
+  expect((await request(`${path}/${owner.uuid}/switch`, authToken, "POST")).ok).toBe(true);
+  const friends = await request("/api/users", token);
+  expect(friends.headers.get("content-type")).toContain("application/xml");
+  expect(Bun.XML.parse(await friends.text())).toMatchObject({
+    MediaContainer: { User: [{ "@title": "Sam & Jo" }, { "@title": "Alex" }] },
+  });
+});
+
+test("literal-colon EPG grid and on-now hub include the live program", async () => {
+  const token = await approve();
+  const provider = "/tv.plex.providers.epg.xmltv:73";
+  await Promise.all(
+    ["/grid", "/hubs/onnow/all"].map(async (suffix) => {
+      const response = await request(provider + suffix, token);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        MediaContainer: { Metadata: [{ onAir: true, Media: [{ channelID: 301 }] }] },
+      });
+    }),
+  );
+});
+
 test("SyncPlay requires an approved token and membership even with a claimed user ID", async () => {
   const host = await approve();
   const stranger = await approve();
@@ -322,6 +369,53 @@ test("timeline persists progress, orders recent items and marks watched at 90%",
   });
 });
 
+test("auto-scrobble, explicit scrobble and stop count once per playback", async () => {
+  const token = await approve();
+  const tick = (state: string, time: number) =>
+    request(`/:/timeline?ratingKey=101&state=${state}&time=${time}&duration=100`, token);
+  const mark = () => request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101", token);
+  const movie = async () => (await request("/library/metadata/101", token)).json();
+
+  expect((await tick("playing", 90)).ok).toBe(true);
+  expect((await mark()).ok).toBe(true);
+  expect((await tick("stopped", 100)).ok).toBe(true);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
+  await tick("playing", 95);
+  await tick("paused", 50);
+  await tick("stopped", 1);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
+
+  await tick("playing", 0);
+  await mark();
+  await tick("playing", 92);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
+  });
+});
+
+test("a new Plex session can complete again but seeking in the same session cannot", async () => {
+  const token = await approve();
+  const tick = (id: string, time: number) =>
+    request(
+      `/:/timeline?ratingKey=101&state=playing&time=${time}&duration=100&X-Plex-Session-Identifier=${id}`,
+      token,
+    );
+  await tick("first", 91);
+  await tick("first", 0);
+  await tick("first", 99);
+  expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
+  await tick("next", 90);
+  expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
+  });
+});
+
 test("scrobble and unscrobble handle both verbs and reject malformed updates", async () => {
   const token = await approve();
   const mark = (action: string, method: string) =>
@@ -330,13 +424,16 @@ test("scrobble and unscrobble handle both verbs and reject malformed updates", a
   expect((await mark("scrobble", "GET")).ok).toBe(true);
   expect((await mark("scrobble", "POST")).ok).toBe(true);
   expect(await movie()).toMatchObject({
-    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
   });
   expect((await mark("unscrobble", "POST")).ok).toBe(true);
   expect(await movie()).toMatchObject({
     MediaContainer: { Metadata: [{ viewCount: 0, viewOffset: 0 }] },
   });
   expect((await mark("scrobble", "POST")).ok).toBe(true);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
   expect((await mark("unscrobble", "GET")).ok).toBe(true);
   expect((await request("/:/timeline?ratingKey=101&state=playing&time=2&duration=10")).status).toBe(
     401,

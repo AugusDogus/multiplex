@@ -4,7 +4,17 @@ import MultiplexCore
 import MultiplexDesignTokens
 import MultiplexMedia
 import Observation
+import os
 import Security
+
+/// Primary navigation tabs on iPhone/iPad (4 primary tabs + 1 detached Search tab).
+public enum AppTab: Hashable, Sendable {
+    case home
+    case movies
+    case tv
+    case rooms
+    case search
+}
 
 /// App-wide state shared by the iPhone/iPad and Apple TV shells. All Plex traffic is
 /// client-direct: plex.tv, the verified PMS endpoint, together.plex.tv and SyncPlay.
@@ -29,13 +39,18 @@ public final class AppModel {
     public private(set) var dvr: DVR?
     public private(set) var channels: [LiveChannel] = []
     public private(set) var guide: [EpgAiring] = []
-    /// Non-fatal problem worth showing once (the app keeps working).
+    public private(set) var homeUsers: [HomeUser] = []
+    public private(set) var friends: [PlexFriend] = []
+    public private(set) var pendingDeepLink: MultiplexDeepLink?
+    public var requestedTab: AppTab?
+    /// Non-fatal problem worth showing once (the app keeps working). Always sanitized.
     public private(set) var notice: String?
 
     public let tier: MultiplexTier
     public let context: PlexContext
     public let player: PlayerModel
     public let room: RoomModel
+    public let downloads: DownloadsManager
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     @ObservationIgnored private let startupError: PlexError?
@@ -44,6 +59,7 @@ public final class AppModel {
     #endif
 
     private static let selectedServerDefaultsKey = "gg.multiplex.selectedServerMachineID"
+    private static let log = Logger(subsystem: "gg.multiplex", category: "AppModel")
 
     /// `MULTIPLEX_EMULATOR_ORIGIN` (for example `http://127.0.0.1:8787`) points every client
     /// call at `bun run emulate`; otherwise the app talks to live Plex.
@@ -74,16 +90,46 @@ public final class AppModel {
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
         context = PlexContext(endpoints: endpoints, identity: identity)
         store = TokenStore(scope: endpoints.credentialScope)
+        downloads = DownloadsManager()
         player = PlayerModel(context: context, identity: identity, tier: tier)
         room = RoomModel(context: context)
         room.player = player
+        player.downloads = downloads
         player.onProgressCommitted = { [weak self] in
             guard let self else { return }
             Task { await self.refreshContinueWatching() }
         }
+        player.onNotice = { [weak self] message in
+            self?.presentNotice(message)
+        }
+        player.onSeek = { [weak self] positionMs in
+            self?.seek(to: positionMs)
+        }
     }
 
-    // MARK: Sign-in
+    // MARK: Deep Links & Universal Links
+
+    /// Handles `multiplex://room/<id>` and `https://multiplex.gg/r/<id>`.
+    /// Persists across sign-in and auto-joins once `phase == .ready`.
+    public func handleDeepLink(_ url: URL) {
+        guard let link = MultiplexDeepLink(url: url) else { return }
+        pendingDeepLink = link
+        if phase == .ready {
+            Task { await self.consumePendingDeepLink() }
+        }
+    }
+
+    private func consumePendingDeepLink() async {
+        guard phase == .ready, let link = pendingDeepLink else { return }
+        pendingDeepLink = nil
+        switch link {
+        case let .room(id):
+            requestedTab = .rooms
+            await room.join(id)
+        }
+    }
+
+    // MARK: Sign-in & Plex Home
 
     public func start() async {
         if let startupError {
@@ -135,7 +181,30 @@ public final class AppModel {
         dvr = nil
         channels = []
         guide = []
+        homeUsers = []
+        friends = []
         phase = .signedOut
+    }
+
+    /// Switches the active Plex Home profile (`POST /api/v2/home/users/{uuid}/switch`).
+    @discardableResult
+    public func switchHomeUser(_ user: HomeUser, pin: String?) async -> Bool {
+        guard let session else { return false }
+        do throws(PlexError) {
+            let switched = try await PlexHomeClient.switchUser(
+                context,
+                token: session.token,
+                userUUID: user.uuid,
+                pin: pin
+            )
+            player.stop()
+            room.leave()
+            await finishSignIn(token: switched.token, persist: true)
+            return phase == .ready
+        } catch {
+            presentNotice(error.userFacingMessage)
+            return false
+        }
     }
 
     private func finishSignIn(token: String, persist: Bool) async {
@@ -145,7 +214,7 @@ public final class AppModel {
             if persist {
                 let saved = store.save(token)
                 if saved != errSecSuccess {
-                    notice = "Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch."
+                    presentNotice("Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch.")
                 }
             }
             let discovered = try await Discovery.allServers(context, token: token)
@@ -161,9 +230,30 @@ public final class AppModel {
             room.server = selected
             try await reload()
             phase = .ready
+            await refreshAccountExtras()
+            await consumePendingDeepLink()
         } catch {
             if persist, case .httpStatus(_, _, 401) = error { store.clear() }
             phase = .failed(error)
+        }
+    }
+
+    public func refreshAccountExtras() async {
+        guard let session else { return }
+        do throws(PlexError) {
+            homeUsers = try await PlexHomeClient.users(context, token: session.token)
+        } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
+            homeUsers = []
+        } catch {
+            Self.log.error("Plex Home users unavailable: \(error.description, privacy: .public)")
+        }
+
+        do throws(PlexError) {
+            friends = try await FriendsClient.list(context, token: session.token)
+        } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
+            friends = []
+        } catch {
+            Self.log.error("Plex friends unavailable: \(error.description, privacy: .public)")
         }
     }
 
@@ -200,7 +290,7 @@ public final class AppModel {
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             return
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
             return
         }
         await refreshGuide()
@@ -211,7 +301,7 @@ public final class AppModel {
         do throws(PlexError) {
             try await reload()
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
         }
     }
 
@@ -222,7 +312,7 @@ public final class AppModel {
         } catch let .httpStatus(_, _, status) where status == 404 {
             continueWatching = []
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
         }
     }
 
@@ -236,7 +326,7 @@ public final class AppModel {
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             guide = []
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
         }
     }
 
@@ -252,7 +342,7 @@ public final class AppModel {
         do throws(PlexError) {
             return try await PlexLibrary.search(context, server, query: query)
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
             return []
         }
     }
@@ -262,7 +352,7 @@ public final class AppModel {
         do throws(PlexError) {
             return try await LibraryClient.children(context, server, of: item.ratingKey)
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
             return []
         }
     }
@@ -272,7 +362,7 @@ public final class AppModel {
         do throws(PlexError) {
             return try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
             return nil
         }
     }
@@ -282,7 +372,7 @@ public final class AppModel {
         do throws(PlexError) {
             return try await LibraryClient.item(context, server, key: key)
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
             return nil
         }
     }
@@ -299,16 +389,32 @@ public final class AppModel {
             await refreshContinueWatching()
             return true
         } catch {
-            notice = error.description
+            presentNotice(error.userFacingMessage)
             return false
         }
     }
 
     /// Server image transcode at the tile's pixel size. `nil` renders the tile placeholder.
     public func artwork(_ path: String?, width: CGFloat, aspect: MultiplexAspect) -> URL? {
-        guard let server, let path else { return nil }
-        let w = Int(width.rounded())
-        return try? LibraryClient.imageURL(server, path: path, width: w, height: Int((Double(w) / aspect.ratio).rounded()))
+        guard let server, let path, width > 0 else { return nil }
+        let w = min(3840, max(1, Int(width.rounded())))
+        let h = min(3840, max(1, Int((Double(w) / aspect.ratio).rounded())))
+        return try? LibraryClient.imageURL(server, path: path, width: w, height: h)
+    }
+
+    /// Server image transcode using explicit physical Retina pixel dimensions (e.g. hero backdrops).
+    public func artwork(_ path: String?, pixelWidth: Int, pixelHeight: Int) -> URL? {
+        guard let server, let path, pixelWidth > 0, pixelHeight > 0 else { return nil }
+        let w = min(3840, pixelWidth)
+        let h = min(3840, pixelHeight)
+        return try? LibraryClient.imageURL(server, path: path, width: w, height: h)
+    }
+
+    public func presentNotice(_ message: String) {
+        let sanitized = PlexError.sanitizeUserMessage(message)
+        if !sanitized.isEmpty {
+            notice = sanitized
+        }
     }
 
     public func dismissNotice() {
@@ -344,6 +450,16 @@ public final class AppModel {
             let state: TimelineState = player.controller.state.status == .playing ? .playing : .paused
             player.reportTimelineNow(state: state)
         }
+    }
+
+    /// Skips the active intro or credits marker, routing through Watch Together when a room is active.
+    public func skipActiveMarker() {
+        guard let marker = player.activeMarker else { return }
+        if marker.kind == .credits, marker.isFinal, player.upNextEpisode != nil, !room.isActive {
+            player.playUpNext()
+            return
+        }
+        seek(to: marker.endTimeOffset)
     }
 }
 #endif

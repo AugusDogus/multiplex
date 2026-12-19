@@ -4,11 +4,45 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * In-process bridge for ExoPlayer signals that Media3's MediaController IPC does not relay
+ * (subtitle cue text and native video aspect ratio).
+ */
+internal object PlaybackCueBridge {
+    private val _cues = MutableStateFlow<List<String>>(emptyList())
+    val cues: StateFlow<List<String>> = _cues.asStateFlow()
+
+    private val _videoAspectRatio = MutableStateFlow<Float?>(null)
+    val videoAspectRatio: StateFlow<Float?> = _videoAspectRatio.asStateFlow()
+
+    fun publishCues(lines: List<String>) {
+        _cues.value = lines
+    }
+
+    fun publishVideoSize(size: VideoSize) {
+        if (size.width > 0 && size.height > 0) {
+            val ratio = (size.width * size.pixelWidthHeightRatio) / size.height
+            if (ratio.isFinite() && ratio > 0f) _videoAspectRatio.value = ratio
+        }
+    }
+
+    fun clear() {
+        _cues.value = emptyList()
+        _videoAspectRatio.value = null
+    }
+}
 
 /**
  * Owns the one ExoPlayer and its MediaSession, so Music keeps playing in the background with
@@ -31,6 +65,17 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        player.addListener(object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) {
+                PlaybackCueBridge.publishCues(
+                    cueGroup.cues.mapNotNull { cue -> cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty) },
+                )
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                PlaybackCueBridge.publishVideoSize(videoSize)
+            }
+        })
         session = MediaSession.Builder(this, player).build()
     }
 
@@ -42,6 +87,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        PlaybackCueBridge.clear()
         session?.let {
             it.player.release()
             it.release()

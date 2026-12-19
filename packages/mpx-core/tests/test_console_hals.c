@@ -236,6 +236,24 @@ int main(void) {
   CHECK(gc_ctx.submitted_quads > 0u && gc_ctx.submitted_video_planes == 1u,
         "gc quads + video plane");
   uint8_t dummy_px[16] = {0};
+  uint8_t rgba[5 * 5 * 4] = {0};
+  memcpy(&rgba[4 * (4 * 5 + 4)], (uint8_t[]){11, 22, 33, 44}, 4);
+  CHECK(hal.gfx.upload_texture(hal.gfx.ctx, 42u, 5u, 5u, rgba,
+                               sizeof(rgba) - 1u) == MPX_ERR_INVALID_ARG,
+        "gc rejects truncated RGBA");
+  CHECK(hal.gfx.upload_texture(hal.gfx.ctx, 42u, 5u, 5u, rgba,
+                               sizeof(rgba)) == MPX_OK,
+        "gc pads partial tiles");
+  const uint8_t *tiled = gc_ctx.textures[0].tex_data_32b;
+  CHECK(tiled != NULL && (uintptr_t)tiled % 32 == 0 &&
+            tiled[192] == 44 && tiled[193] == 11 &&
+            tiled[224] == 22 && tiled[225] == 33 && tiled[226] == 0,
+        "gc fourth tile uses aligned AR and GB planes with zero padding");
+  static uint8_t oversized[256 * 129 * 4];
+  CHECK(hal.gfx.upload_texture(hal.gfx.ctx, 42u, 256u, 129u, oversized,
+                               sizeof(oversized)) == MPX_ERR_CAPACITY &&
+            gc_ctx.textures[0].width == 5u,
+        "gc oversized replacement preserves the prior texture");
   CHECK(hal.gfx.upload_texture(hal.gfx.ctx, 42u, 2u, 2u, dummy_px,
                                sizeof(dummy_px)) == MPX_OK,
         "gc texture upload");

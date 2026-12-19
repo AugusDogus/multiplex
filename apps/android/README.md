@@ -4,10 +4,10 @@ Native Tier 1 Android client: Kotlin, Jetpack Compose Material 3 Expressive, `ch
 
 ## Modules
 
-| Module  | Kind                | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `:core` | Pure JVM Kotlin     | `net` (typed `PlexResult`/`PlexError`, OkHttp boundary), `auth` (PIN + `plex.tv/link`), `discovery` (HTTPS-first ranking, no silent downgrade, `/identity` machine-ID check), `media` (Movies, TV, Live TV DVR/channels/EPG grid, Music queue, Photos), `playback` (Direct vs HLS with `waitForSegments=1`), `together` (room CRUD), `syncplay` (arbiter, drift nudge/seek, leader election, bounded social log, frames, WebSocket session). |
-| `:app`  | Android application | Material 3 Expressive shell (floating `ShortNavigationBar` over Haze on phones, `WideNavigationRail` on wide windows), shared primitives (`MultiplexTile`, `MultiplexShelf`, `MultiplexHero`, `MultiplexSheet`, `MultiplexTransport`, `MultiplexMiniPlayer`, `MultiplexRoom`), Media3 `PlaybackService` + `MediaController`, SurfaceView video, opt-in libmpv backend.                                                                       |
+| Module  | Kind                | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `:core` | Pure JVM Kotlin     | `net` (typed `PlexResult`/`PlexError`, OkHttp boundary), `auth` (PIN + `plex.tv/link`), `discovery` (HTTPS-first ranking, no silent downgrade, `/identity` machine-ID check), `media` (Movies, TV, Live TV DVR/channels/EPG grid, Music queue, Photos), `playback` (Direct vs HLS with `waitForSegments=1`, quality caps through the universal transcoder, sidecar subtitles), `account` (Plex Home profiles and PIN switch, friends from `/api/users` XML), `together` (room CRUD), `syncplay` (arbiter, drift nudge/seek, leader election, bounded social log, frames, WebSocket session). |
+| `:app`  | Android application | Material 3 Expressive shell (floating `ShortNavigationBar` over Haze on phones, `WideNavigationRail` on wide windows), shared primitives (`MultiplexTile`, `MultiplexShelf`, `MultiplexHero`, `MultiplexSheet`, `MultiplexTransport`, `MultiplexMiniPlayer`, `MultiplexRoom`), Media3 `PlaybackService` + `MediaController`, SurfaceView video with on-screen subtitles, offline downloads, room deep links.                                                                                                                                                                                 |
 
 `:core` has no Android dependency, so its tests run on any JVM in seconds.
 
@@ -32,7 +32,7 @@ cd apps/android
 ```
 
 - `:core:test` loads `spec/conformance/syncplay.vectors.json` (path passed by Gradle as the `multiplex.vectors` system property) and requires every SyncPlay, leader-election and social vector to pass. It also covers PIN status, HTTPS-only ranking, machine-ID mismatch rejection (MockWebServer), the playback planner, EPG layout and audio queue repeat modes.
-- `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting.
+- `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting, room deep links, track label disambiguation, the five tabs and their Continue Watching filters, and the download manager (MockWebServer).
 - The APK lands in `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Run on the Android Emulator
@@ -51,18 +51,28 @@ Plain HTTP to a media server is allowed only when an emulator origin is configur
 adb shell am start -n gg.multiplex.android/.MainActivity --es mpx_debug_token "$PLEX_TOKEN"
 ```
 
-After that, check the five library tabs, Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from the Together tab).
+After that, check the five tabs (Home with Live TV and Photos chips, Movies, TV, Music, Rooms), Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from the Rooms tab or a link). Room links open the app directly:
+
+```sh
+adb shell am start -a android.intent.action.VIEW -d "multiplex://room/<id>"
+adb shell am start -a android.intent.action.VIEW -d "https://multiplex.gg/r/<id>"
+```
+
+The `https` App Link only opens without a chooser once `multiplex.gg/.well-known/assetlinks.json` lists this app's signing certificate.
 
 ## Playback
 
 - **ExoPlayer (default):** `PlaybackService` owns one ExoPlayer and its `MediaSession`, so Music continues in the background. The UI drives it through a `MediaController`. HLS items are tagged `application/x-mpegURL` so `?waitForSegments=1` URLs still use the HLS source. Video renders through Media3 Compose `PlayerSurface` with `SURFACE_TYPE_SURFACE_VIEW`.
 - **FFmpeg audio:** the renderers factory uses `EXTENSION_RENDERER_MODE_PREFER`, so a locally built `media3-decoder-ffmpeg` module on the classpath is picked up automatically (TrueHD, DTS, and others). It is not published to Maven, so it is not bundled.
-- **libmpv (opt-in):** `MpvPlaybackEngine` runs over the narrow `MpvBridge` interface. Any AAR that wraps libmpv can register an `MpvBridge.Factory` in `META-INF/services`, and `MpvBridge.discover()` will find it. No libmpv binary ships with the app.
+- **Subtitles:** Plex sidecar subtitle files (`Stream.key`: SRT, ASS/SSA, VTT, TTML) are side-loaded as `MediaItem.SubtitleConfiguration`s with authenticated same-origin URLs. Active cues from `Player.Listener.onCues` render in a monochrome `SubtitleOverlay` above the transport. Image subtitles (PGS) are not side-loaded.
+- **Quality:** `PlaybackQuality` (Original, 1080p 8 Mbps, 720p 4 Mbps, 480p 1.5 Mbps) caps the PMS universal transcoder. Picking a step, or Lower quality on a playback error, re-plans the current video at its position.
+- **Downloads:** original files stream into `filesDir/downloads/` (`<key>.<container>.part`, then `<key>.<container>` plus `<key>.json` metadata). Downloaded items play from `file://` URIs and are listed on Home.
 - **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS.
 - **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client.
 
 ## Known gaps
 
 - The plex.tv token is stored in app-private `SharedPreferences` (scoped per environment). Move it to a Keystore-backed store before release.
-- The libmpv bridge and the FFmpeg decoder module are integration points. Neither binary is included.
+- The FFmpeg decoder module is an integration point. Its binary is not included.
+- Offline playback needs a signed-in session; there is no offline-only launcher screen yet.
 - No instrumented (on-device) tests yet. Emulator checks are manual (see above).

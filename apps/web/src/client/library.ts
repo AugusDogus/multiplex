@@ -1,8 +1,14 @@
 import { Effect, Result, Schema as S } from "effect";
-import type { PlexContext } from "./config";
+import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { ItemNotFound, LiveTvUnavailable, UnsafeServerPath } from "./errors";
-import { requestJson, requestVoid } from "./http";
+import {
+  HttpStatusError,
+  ItemNotFound,
+  LiveTvUnavailable,
+  NetworkError,
+  UnsafeServerPath,
+} from "./errors";
+import { redact, requestJson, requestVoid } from "./http";
 import { ServerPath } from "./serverPath";
 
 export type MediaKind = "movies" | "tv" | "liveTv" | "music" | "photos";
@@ -47,6 +53,8 @@ const Stream = S.Struct({
   languageCode: S.optionalKey(S.String),
   selected: S.optionalKey(S.Boolean),
   default: S.optionalKey(S.Boolean),
+  forced: S.optionalKey(S.Boolean),
+  hearingImpaired: S.optionalKey(S.Boolean),
   /** Present for sidecar (external) subtitle files. */
   key: S.optionalKey(S.String),
 });
@@ -195,6 +203,17 @@ const GridProgram = S.Struct({
 const Grid = S.Struct({
   MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(GridProgram)) }),
 });
+/** `/{epg}/hubs/onnow/all`: the guide's "On Now" hub, programs grouped into hubs or listed flat. */
+const OnNow = S.Struct({
+  MediaContainer: S.Struct({
+    Hub: S.optionalKey(S.Array(S.Struct({ Metadata: S.optionalKey(S.Array(GridProgram)) }))),
+    Metadata: S.optionalKey(S.Array(GridProgram)),
+  }),
+});
+type GridProgram = typeof GridProgram.Type;
+
+/** Plex EPG identifiers look like `tv.plex.providers.epg.xmltv:73`; the colon stays literal. */
+const epgIdentifierPattern = /^[A-Za-z0-9._:-]+$/;
 
 function normalizeChannel(raw: typeof RawChannel.Type, epgIdentifier: string): Channel {
   const vcn = raw.vcn ?? raw.channelVcn;
@@ -313,6 +332,39 @@ const query = (params: Record<string, string | number>) =>
 
 const playableTypes = new Set(["movie", "episode", "track", "photo", "channel", "clip"]);
 const leafTypes = new Set(["movie", "episode", "track", "clip"]);
+
+const timelinePath = (report: TimelineReport) =>
+  `/:/timeline?${query({
+    ratingKey: report.ratingKey,
+    key: report.key,
+    state: report.state,
+    time: Math.max(0, Math.round(report.timeMs)),
+    duration: Math.max(0, Math.round(report.durationMs)),
+    identifier: libraryIdentifier,
+  })}`;
+
+/** A missing guide (404) is "nothing on", not a failure to report. */
+const noGuideOn404 = (error: HttpStatusError) =>
+  error.status === 404 ? Effect.succeed<readonly GridProgram[]>([]) : Effect.fail(error);
+
+/** Programs airing now on `channel` that carry a stream part. */
+function airingOn(programs: readonly GridProgram[], channel: Channel, now: number) {
+  return programs.flatMap((program) =>
+    (program.Media ?? []).flatMap((media) => {
+      const onChannel =
+        media.channelIdentifier === channel.id ||
+        (channel.vcn !== undefined && media.channelVcn === channel.vcn);
+      const onAir =
+        media.onAir === true ||
+        (media.beginsAt !== undefined &&
+          media.endsAt !== undefined &&
+          media.beginsAt <= now &&
+          now < media.endsAt);
+      const part = media.Part?.[0];
+      return onChannel && onAir && part ? [{ program, part }] : [];
+    }),
+  );
+}
 
 export const Library = {
   sections: (ctx: PlexContext, server: VerifiedServer) =>
@@ -437,15 +489,61 @@ export const Library = {
       ctx,
       server,
       `Report ${report.state} at ${Math.round(report.timeMs / 1000)}s for ${report.ratingKey}`,
-      `/:/timeline?${query({
-        ratingKey: report.ratingKey,
-        key: report.key,
-        state: report.state,
-        time: Math.max(0, Math.round(report.timeMs)),
-        duration: Math.max(0, Math.round(report.durationMs)),
-        identifier: libraryIdentifier,
-      })}`,
+      timelinePath(report),
     ),
+
+  /**
+   * The last timeline report while the page is torn down (tab close, reload, navigation away).
+   * `fetch` is called synchronously with `keepalive` so the request outlives the page, and the
+   * token and client headers travel as query parameters so it is a simple request: an unloading
+   * page cannot wait for a CORS preflight. Nobody may be left to read the outcome.
+   */
+  timelineOnExit: (
+    ctx: PlexContext,
+    server: VerifiedServer,
+    report: TimelineReport,
+  ): Result.Result<
+    Promise<Result.Result<void, NetworkError | HttpStatusError>>,
+    UnsafeServerPath
+  > => {
+    const op = `Report ${report.state} on page exit for ${report.ratingKey}`;
+    const path = timelinePath(report);
+    const resolved = ServerPath.resolve(server.uri, path);
+    if (Result.isFailure(resolved))
+      return Result.fail(
+        new UnsafeServerPath({
+          key: path,
+          message: `${op} was refused: ${resolved.failure}. Progress since the last report was not saved.`,
+        }),
+      );
+    const url = resolved.success;
+    for (const [name, value] of Object.entries(ClientIdentity.headers(ctx.identity)))
+      url.searchParams.set(name, value);
+    url.searchParams.set("X-Plex-Token", server.accessToken);
+    return Result.succeed(
+      fetch(url, { method: "GET", keepalive: true, credentials: "omit" }).then(
+        (response): Result.Result<void, NetworkError | HttpStatusError> =>
+          response.ok
+            ? Result.void
+            : Result.fail(
+                new HttpStatusError({
+                  operation: op,
+                  url: redact(url),
+                  status: response.status,
+                  message: `${op} failed with HTTP ${response.status}; the resume point may be up to ten seconds behind.`,
+                }),
+              ),
+        (cause: unknown) =>
+          Result.fail(
+            new NetworkError({
+              operation: op,
+              url: redact(url),
+              message: `${op} could not reach ${url.origin}: ${String(cause)}. The resume point may be up to ten seconds behind.`,
+            }),
+          ),
+      ),
+    );
+  },
 
   /** Mark an item (or a whole show/season) watched. */
   scrobble: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
@@ -509,45 +607,66 @@ export const Library = {
     ),
 
   /**
-   * What a channel is airing now, as a playable live item, read from the DVR guide grid.
+   * What a channel is airing now, as a playable live item. Reads the DVR guide grid first and
+   * the guide's "On Now" hub second; a 404 or empty answer from either is treated as no data.
    * Fails with `LiveTvUnavailable` when nothing on air has a stream (no tuner, no guide data).
    */
   liveStream: (ctx: PlexContext, server: VerifiedServer, channel: Channel, nowMs = Date.now()) => {
     const now = Math.floor(nowMs / 1000);
+    const unavailable = (why: string) =>
+      new LiveTvUnavailable({
+        channelId: channel.id,
+        message: `${channel.title} ${why}`,
+      });
+    if (!epgIdentifierPattern.test(channel.epgIdentifier))
+      return Effect.fail(
+        unavailable(
+          `lists an unexpected guide identifier ("${channel.epgIdentifier}"), so its guide was not requested. Re-run the DVR guide setup in Plex settings.`,
+        ),
+      );
+    // Built as a literal path so `tv.plex.providers.epg.xmltv:73` keeps its colon (never `%3A`).
+    const base = `/${channel.epgIdentifier}`;
     const params = new URLSearchParams({ type: "1" });
     if (channel.gridKey !== undefined) params.set("channelGridKey", channel.gridKey);
     params.set("beginsAt<", String(now));
     params.set("endsAt>", String(now));
-    return pms(
+    const grid = pms(
       ctx,
       server,
       `Load the guide for ${channel.title}`,
-      `/${channel.epgIdentifier}/grid?${params}`,
+      `${base}/grid?${params}`,
       Grid,
     ).pipe(
-      Effect.flatMap((grid) => {
-        const airing = (grid.MediaContainer.Metadata ?? []).flatMap((program) =>
-          (program.Media ?? []).flatMap((media) => {
-            const onChannel =
-              media.channelIdentifier === channel.id ||
-              (channel.vcn !== undefined && media.channelVcn === channel.vcn);
-            const onAir =
-              media.onAir === true ||
-              (media.beginsAt !== undefined &&
-                media.endsAt !== undefined &&
-                media.beginsAt <= now &&
-                now < media.endsAt);
-            const part = media.Part?.[0];
-            return onChannel && onAir && part ? [{ program, part }] : [];
-          }),
-        );
+      Effect.map((r): readonly GridProgram[] => r.MediaContainer.Metadata ?? []),
+      Effect.catchTag("HttpStatusError", noGuideOn404),
+    );
+    const onNow = pms(
+      ctx,
+      server,
+      `Load what is on now for ${channel.title}`,
+      `${base}/hubs/onnow/all`,
+      OnNow,
+    ).pipe(
+      Effect.map((r): readonly GridProgram[] => [
+        ...(r.MediaContainer.Hub ?? []).flatMap((hub) => hub.Metadata ?? []),
+        ...(r.MediaContainer.Metadata ?? []),
+      ]),
+      Effect.catchTag("HttpStatusError", noGuideOn404),
+    );
+    return grid.pipe(
+      Effect.flatMap((programs) => {
+        const fromGrid = airingOn(programs, channel, now);
+        return fromGrid.length > 0
+          ? Effect.succeed(fromGrid)
+          : onNow.pipe(Effect.map((more) => airingOn(more, channel, now)));
+      }),
+      Effect.flatMap((airing) => {
         const [first] = airing;
         if (!first)
           return Effect.fail(
-            new LiveTvUnavailable({
-              channelId: channel.id,
-              message: `${channel.title} has nothing streamable on air right now. The DVR may have no free tuner or no guide data for this hour; check the DVR in Plex settings, then try again.`,
-            }),
+            unavailable(
+              "has nothing streamable on air right now. The DVR may have no free tuner or no guide data for this hour; check the DVR in Plex settings, then try again.",
+            ),
           );
         const item: MediaItem = {
           ratingKey: channel.id,
@@ -560,6 +679,25 @@ export const Library = {
         return Effect.succeed(item);
       }),
     );
+  },
+
+  /** Whether the item is a single file the viewer can save: a leaf with a media part. */
+  canDownload: (item: MediaItem) =>
+    leafTypes.has(item.type) && item.Media?.[0]?.Part[0] !== undefined,
+
+  /**
+   * The original file from the verified server, as an attachment (`download=1`). The part key is
+   * resolved against the server origin, so a hostile key can never carry the token elsewhere.
+   */
+  downloadUrl: (server: VerifiedServer, item: MediaItem): Result.Result<string, string> => {
+    const part = item.Media?.[0]?.Part[0];
+    if (!Library.canDownload(item) || !part)
+      return Result.fail(`"${item.title}" has no single file to download`);
+    return Result.map(ServerPath.resolve(server.uri, part.key), (url) => {
+      url.searchParams.set("download", "1");
+      url.searchParams.set("X-Plex-Token", server.accessToken);
+      return url.href;
+    });
   },
 
   isPlayable: (item: MediaItem) =>

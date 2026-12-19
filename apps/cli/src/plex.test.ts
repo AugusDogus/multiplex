@@ -55,6 +55,24 @@ test("discovery lists only verified machines and keeps account and resource cred
   expect(offline.stdout).toContain("NoVerifiedServer");
 });
 
+test("Plex Home and XML friends expose profile details without credentials", async () => {
+  const home = await call("plex.homeUsers");
+  expect(home.exitCode).toBe(0);
+  expect(home.stdout).not.toContain("local-token");
+  expect(S.decodeUnknownSync(S.fromJsonString(S.Json))(home.stdout)).toMatchObject({
+    name: "Multiplex Home",
+    users: [{ admin: true }, { protected: true, restricted: true }],
+  });
+  const friends = await call("plex.friends");
+  expect(friends.exitCode).toBe(0);
+  expect(S.decodeUnknownSync(S.fromJsonString(S.Json))(friends.stdout)).toEqual({
+    friends: [
+      { id: 81, title: "Sam & Jo", username: "samjo", thumb: "/fixtures/still.png" },
+      { id: 82, title: "Alex", username: "alex", thumb: "/fixtures/still.png" },
+    ],
+  });
+});
+
 test("timeline changes are visible through Continue Watching and search across transports", async () => {
   const target = { emulatorOrigin: server.url.origin };
   const list = async () => (await post("plex.continueWatching", target)).json();
@@ -132,6 +150,8 @@ test("active rooms are discoverable through MCP and every operation has an OpenA
     await toHttpHandler(registry)(new Request("http://localhost/openapi.json"))
   ).json();
   for (const name of [
+    "plex.homeUsers",
+    "plex.friends",
     "plex.servers",
     "plex.continueWatching",
     "plex.search",

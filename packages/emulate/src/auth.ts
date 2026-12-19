@@ -1,27 +1,35 @@
 import { machineIdentifier } from "./media";
-export function user(id: number, authToken: string) {
+
+function profile(id: number, admin: boolean) {
   return {
     id,
-    authToken,
     uuid: `user-${id}`,
     username: `viewer${id}`,
     title: `Viewer ${id}`,
     friendlyName: `Viewer ${id}`,
     thumb: "/fixtures/still.png",
+    admin,
+    protected: !admin,
+    restricted: !admin,
+  };
+}
+
+export function user(id: number, authToken: string, admin: boolean) {
+  return {
+    ...profile(id, admin),
+    authToken,
     email: `viewer${id}@example.invalid`,
     locale: "en",
     confirmed: true,
     joinedAt: 1700000000,
     emailOnlyAuth: false,
     hasPassword: false,
-    protected: false,
-    restricted: false,
     anonymous: false,
-    home: false,
+    home: true,
     guest: false,
-    homeSize: 1,
-    homeAdmin: true,
-    maxHomeSize: 1,
+    homeSize: 2,
+    homeAdmin: admin,
+    maxHomeSize: 2,
     rememberExpiresAt: 4102444800,
     adsConsent: null,
     adsConsentSetAt: null,
@@ -115,6 +123,35 @@ export function auth() {
     }
   >();
   const tokens = new Map<string, number>();
+  // Keep each approved account's managed profile separate from other PIN sign-ins.
+  const homes = new Map<number, number>();
+  function account(req: Request, url: URL, id: number, token: string) {
+    const homeId = homes.get(id) ?? id;
+    const path = url.pathname;
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (path === "/api/v2/user") return Response.json(user(id, token, homeId === id));
+      if (path === "/api/users")
+        return new Response(
+          '<MediaContainer size="2"><User id="81" title="Sam &amp; Jo" username="samjo" thumb="/fixtures/still.png" /><User id="82" title="Alex" username="alex" thumb="/fixtures/still.png" /></MediaContainer>',
+          { headers: { "Content-Type": "application/xml; charset=utf-8" } },
+        );
+    }
+    if (!path.startsWith("/api/v2/home/users")) return;
+    const users = [profile(homeId, true), profile(2_000_000_000 - homeId, false)];
+    if (req.method === "GET" && path === "/api/v2/home/users")
+      return Response.json({ id: homeId, name: "Multiplex Home", users });
+    if (req.method !== "POST") return;
+    const uuid = /^\/api\/v2\/home\/users\/([^/]+)\/switch$/.exec(path)?.[1];
+    if (!uuid) return;
+    const selected = users.find((entry) => entry.uuid === uuid);
+    if (!selected) return Response.json({ error: "Unknown home profile." }, { status: 404 });
+    if (selected.protected && url.searchParams.get("pin") !== "1234")
+      return Response.json({ error: "Supply the correct profile PIN." }, { status: 403 });
+    const authToken = `local-token-${selected.id}`;
+    homes.set(selected.id, homeId);
+    tokens.set(authToken, selected.id);
+    return Response.json({ authToken });
+  }
   function pin(req: Request, path: string) {
     if (path === "/api/v2/pins" && req.method === "POST") {
       const id = pins.size + 1;
@@ -144,5 +181,5 @@ export function auth() {
     }
     return Response.json(found);
   }
-  return { pin, tokens };
+  return { pin, tokens, account };
 }

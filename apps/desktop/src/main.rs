@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 //! Interactive Plex client by default. Rune tooling flags keep snapshots offline
 //! unless an explicit loopback emulator or Plex token was supplied.
 use mpx_desktop::{
@@ -7,26 +9,32 @@ use mpx_desktop::{
     state::{DesktopState, WatchTogetherState},
 };
 
+fn option(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(index) = args.iter().position(|arg| arg == name) else {
+        return Ok(None);
+    };
+    args.remove(index);
+    if args
+        .get(index)
+        .is_none_or(|v| v.starts_with("--") || v.is_empty())
+    {
+        return Err(format!("{name} requires a value"));
+    }
+    Ok(Some(args.remove(index)))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
-    let emulator = if let Some(index) = args.iter().position(|a| a == "--emulator") {
-        args.remove(index);
-        if index == args.len() {
-            return Err("--emulator requires a loopback URL".into());
-        }
-        Some(args.remove(index))
-    } else {
-        None
-    };
-    let port = if let Some(i) = args.iter().position(|a| a == "--mcp-port") {
-        args.remove(i);
-        if i == args.len() {
-            return Err("--mcp-port requires a loopback port".into());
-        }
-        Some(args.remove(i))
-    } else {
-        std::env::var("MPX_DESKTOP_MCP_PORT").ok()
-    };
+    let emulator = option(&mut args, "--emulator")?;
+    let room = option(&mut args, "--room-url")?;
+    let player = option(&mut args, "--snap-player")?;
+    let port =
+        option(&mut args, "--mcp-port")?.or_else(|| std::env::var("MPX_DESKTOP_MCP_PORT").ok());
+    if let Some(path) = option(&mut args, "--offline")? {
+        let state = DesktopState::offline(std::path::Path::new(&path))?;
+        build_app_spec().with_state(state).args(args).try_run()?;
+        return Ok(());
+    }
     let tooling = args.iter().any(|a| {
         matches!(
             a.as_str(),
@@ -50,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = std::env::var("MPX_PLEX_TOKEN")
         .ok()
         .filter(|t| !client.is_emulator() && !t.trim().is_empty());
-    let state = if tooling {
+    let state = if tooling || player.is_some() {
         let mut state = DesktopState::demo();
         let session = if let Some(token) = token {
             Some(client.connect_with_token(&token)?)
@@ -65,6 +73,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
+        if let Some(path) = player {
+            let key = option(&mut args, "--rating-key")?;
+            let ms = option(&mut args, "--position-ms")?
+                .map(|s| s.parse::<u64>())
+                .transpose()?
+                .unwrap_or_default();
+            let session = session.ok_or("--snap-player requires --emulator or MPX_PLEX_TOKEN")?;
+            mpx_desktop::headless::snap_player(
+                &session,
+                key.as_deref(),
+                ms,
+                std::path::Path::new(&path),
+            )?;
+            return Ok(());
+        }
         if let Some(session) = session {
             let catalog = session.catalog()?;
             prefetch_artwork(&session, &catalog);
@@ -74,6 +97,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state
     } else {
         let mut state = DesktopState::interactive_with_token(client.with_credentials()?, token);
+        if let Some(url) = room {
+            state.join_on_launch(&url)?;
+        }
         if let Some(value) = port {
             state.enable_mcp(value.parse::<std::num::NonZeroU16>()?.get())?;
         }

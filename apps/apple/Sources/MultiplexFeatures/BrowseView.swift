@@ -7,74 +7,88 @@ import SwiftUI
 /// Hero plus shelves for Movies, TV Shows or Music, with Continue Watching and drill-in details.
 public struct BrowseView: View {
     let kind: MediaKind
+    let embedded: Bool
+    let onReveal: ((MediaItem) -> Void)?
     @State private var path: [MediaItem] = []
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init(kind: MediaKind) {
+    public init(kind: MediaKind, embedded: Bool = false, onReveal: ((MediaItem) -> Void)? = nil) {
         self.kind = kind
+        self.embedded = embedded
+        self.onReveal = onReveal
     }
 
     public var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: theme.gap) {
-                    let libraries = app.libraries(of: kind)
-                    let all = libraries.flatMap(\.items)
-                    if let featured = all.first(where: { $0.art != nil }) ?? all.first {
-                        FeaturedHero(item: featured, reveal: { reveal($0) })
-                    }
-                    let resume = continueWatchingItems(fallbackFrom: all)
-                    if !resume.isEmpty {
-                        MultiplexShelf("Continue Watching", items: resume) { item in
-                            ItemTile(item: item, shape: .still) {
-                                if item.playable != nil {
-                                    app.play(item)
-                                } else {
-                                    reveal(item)
+        if embedded {
+            browseContent
+        } else {
+            NavigationStack(path: $path) {
+                browseContent
+            }
+        }
+    }
+
+    private var browseContent: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: theme.gap) {
+                let libraries = app.libraries(of: kind)
+                let all = libraries.flatMap(\.items)
+                if let featured = all.first(where: { $0.art != nil }) ?? all.first {
+                    FeaturedHero(item: featured, reveal: { reveal($0) })
+                }
+                let resume = continueWatchingItems(fallbackFrom: all)
+                if !resume.isEmpty {
+                    MultiplexShelf("Continue Watching", items: resume) { item in
+                        ItemTile(item: item, shape: .still) {
+                            if item.playable != nil {
+                                app.play(item)
+                            } else {
+                                reveal(item)
+                            }
+                        }
+                        .contextMenu {
+                            Button("Details", systemImage: "info.circle") { reveal(item) }
+                            if item.playable != nil {
+                                Button("Watch Together", systemImage: "person.2.fill") {
+                                    Task { await app.room.start(watching: item) }
                                 }
                             }
-                            .contextMenu {
-                                Button("Details", systemImage: "info.circle") { reveal(item) }
-                                if item.playable != nil {
-                                    Button("Watch Together", systemImage: "person.2.fill") {
-                                        Task { await app.room.start(watching: item) }
-                                    }
-                                }
-                                Button("Mark Watched", systemImage: "checkmark") {
-                                    Task { await app.setWatched(true, for: item) }
-                                }
+                            Button("Mark Watched", systemImage: "checkmark") {
+                                Task { await app.setWatched(true, for: item) }
                             }
                         }
                     }
-                    ForEach(libraries) { library in
-                        shelf(library.section.title, library.items)
-                    }
-                    if libraries.isEmpty {
-                        Text("No \(kind.label) libraries on \(app.server?.name ?? "this server").")
-                            .font(theme.font(.body))
-                            .foregroundStyle(theme.palette.textSecondary.color)
-                            .padding(theme.edgeInset)
-                    }
+                }
+                ForEach(libraries) { library in
+                    shelf(library.section.title, library.items)
+                }
+                if libraries.isEmpty {
+                    Text("No \(kind.label) libraries on \(app.server?.name ?? "this server").")
+                        .font(theme.font(.body))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .padding(theme.edgeInset)
                 }
             }
-            .refreshable { await app.refresh() }
-            .navigationDestination(for: MediaItem.self) { item in DetailView(item: item, reveal: { reveal($0) }) }
-            .navigationTitle(kind.label)
-            #if os(iOS)
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .toolbarTitleDisplayMode(.inlineLarge)
-            .toolbar {
+        }
+        .refreshable { await app.refresh() }
+        .navigationDestination(for: MediaItem.self) { item in DetailView(item: item, reveal: { reveal($0) }) }
+        .navigationTitle(kind.label)
+        #if os(iOS)
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .toolbar {
+            if !embedded {
                 ToolbarItem(placement: .topBarLeading) {
                     MultiplexLogo(size: theme.size(.title))
                         .foregroundStyle(theme.palette.textPrimary.color)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ServerSwitcherMenu()
-                }
             }
-            #endif
+            ToolbarItem(placement: .topBarTrailing) {
+                ServerSwitcherMenu()
+            }
         }
+        #endif
     }
 
     private func continueWatchingItems(fallbackFrom all: [MediaItem]) -> [MediaItem] {
@@ -92,7 +106,11 @@ public struct BrowseView: View {
     }
 
     private func reveal(_ item: MediaItem) {
-        path.append(item)
+        if let onReveal {
+            onReveal(item)
+        } else {
+            path.append(item)
+        }
     }
 
     private func shelf(_ title: String, _ items: [MediaItem]) -> some View {
@@ -105,17 +123,22 @@ public struct BrowseView: View {
 struct FeaturedHero: View {
     let item: MediaItem
     let reveal: (MediaItem) -> Void
+    @State private var containerWidth: CGFloat = 0
+    @State private var inviteSheetVisible = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let height = theme.vh(MultiplexTokens.Primitive.heroHeightVh)
+        let heroHeight = theme.vh(MultiplexTokens.Primitive.heroHeightVh)
         let aspect = MultiplexTokens.Primitive.heroBackdrop
+        let effectiveWidth = containerWidth > 0 ? containerWidth : heroHeight * CGFloat(aspect.ratio)
+        let pixelWidth = Int((effectiveWidth * displayScale).rounded())
+        let pixelHeight = Int((heroHeight * displayScale).rounded())
         MultiplexHero(
             title: item.title,
             summary: item.summary,
-            backdrop: app.artwork(item.art ?? item.thumb, width: height * CGFloat(aspect.ratio) * displayScale, aspect: aspect)
+            backdrop: app.artwork(item.art ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         ) {
             if item.playable != nil {
                 Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {
@@ -123,7 +146,11 @@ struct FeaturedHero: View {
                 }
                 .multiplexGlassButton(prominent: true)
                 Button("Watch Together", systemImage: "person.2.fill") {
-                    Task { await app.room.start(watching: item) }
+                    if app.friends.isEmpty {
+                        Task { await app.room.start(watching: item) }
+                    } else {
+                        inviteSheetVisible = true
+                    }
                 }
                 .multiplexGlassButton()
             }
@@ -132,11 +159,20 @@ struct FeaturedHero: View {
                     .multiplexGlassButton()
             }
         }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth > 0 { containerWidth = newWidth }
+        }
+        .multiplexSheet(isPresented: $inviteSheetVisible) {
+            WatchTogetherInviteSheet(item: item, dismiss: { inviteSheetVisible = false })
+                .environment(app)
+        }
     }
 }
 
 /// Item detail: shows use `ShowDetailView` (season picker + vertical episode list);
-/// artists and albums drill into tracks; movies/episodes expose watched state & metadata.
+/// artists and albums drill into tracks; movies/episodes expose watched state, downloads & metadata.
 struct DetailView: View {
     let item: MediaItem
     let reveal: (MediaItem) -> Void
@@ -186,7 +222,7 @@ struct DetailView: View {
     }
 
     private var metadataBar: some View {
-        HStack(spacing: theme.gap) {
+        HStack(spacing: theme.gap / 2) {
             if let year = activeItem.year {
                 Text(String(year))
                     .font(theme.font(.caption))
@@ -203,6 +239,8 @@ struct DetailView: View {
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
             Spacer()
+            DownloadActionButton(item: activeItem)
+                .font(theme.font(.caption))
             Button(
                 isWatched ? "Mark Unwatched" : "Mark Watched",
                 systemImage: isWatched ? "eye.slash" : "checkmark"

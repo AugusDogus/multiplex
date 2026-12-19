@@ -23,6 +23,7 @@ export {
   Transport,
   type PlaybackSample,
   type SkipPrompt,
+  type TextTrackSource,
   type SyncCommand,
   UpNext,
   type UpNextPrompt,

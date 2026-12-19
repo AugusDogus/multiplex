@@ -62,7 +62,7 @@ public enum Together {
         try PlexURL.make(ctx.endpoints.together, path: path, operation: op)
     }
 
-    private static func roomPath(_ id: String) -> String { "/rooms/\(PlexURL.encode(id))" }
+    private static func roomPath(_ id: String) -> String { "/rooms/\(PlexURL.encodePathSegment(id))" }
 
     public static func create(
         _ ctx: PlexContext,

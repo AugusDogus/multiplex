@@ -25,10 +25,12 @@ public struct MultiplexRootView<Ready: View>: View {
             case let .linking(code, link):
                 LinkCodeView(code: code, link: link)
             case let .failed(error):
-                FailureView(message: error.description)
+                FailureView(message: error.userFacingMessage)
             case .ready:
                 ready()
-                    .overlay(alignment: .top) { NoticeBanner() }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        NoticeBanner()
+                    }
             }
         }
         .task { await app.start() }
@@ -110,17 +112,49 @@ struct NoticeBanner: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
+    private var message: String? {
+        if let raw = app.notice {
+            return PlexError.sanitizeUserMessage(raw)
+        }
+        if let roomError = app.room.error {
+            return roomError.userFacingMessage
+        }
+        if let playerError = app.player.error {
+            return playerError.userFacingMessage
+        }
+        return nil
+    }
+
     var body: some View {
-        if let notice = app.notice ?? app.room.error?.description ?? app.player.error?.description {
+        if let notice = message, !notice.isEmpty {
             HStack(spacing: theme.gap / 2) {
-                Image(systemName: "info.circle.fill").foregroundStyle(theme.palette.warning.color)
-                Text(notice).font(theme.font(.caption)).lineLimit(3)
-                Button("Dismiss", systemImage: "xmark") { app.dismissNotice() }
-                    .labelStyle(.iconOnly)
+                Image(systemName: "info.circle.fill")
+                    .foregroundStyle(theme.palette.warning.color)
+                Text(notice)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Button {
+                    app.dismissNotice()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .padding(theme.gap / 3)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notice")
             }
-            .padding(theme.gap / 2)
-            .multiplexGlass(in: Capsule())
-            .padding(theme.edgeInset)
+            .padding(.horizontal, theme.gap)
+            .padding(.vertical, theme.gap / 2)
+            .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius), interactive: true)
+            .padding(.horizontal, theme.edgeInset)
+            .padding(.top, theme.gap / 3)
+            .padding(.bottom, theme.gap / 4)
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }

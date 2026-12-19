@@ -1,27 +1,38 @@
 package gg.multiplex.android.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.PlayerPrompt
+import gg.multiplex.tokens.MultiplexTokens
 
 /** Personal playback speeds; Watch Together hides the picker because SyncPlay owns the rate. */
 val PlaybackSpeeds: List<Double> = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
@@ -73,6 +84,78 @@ fun SpeedSheet(current: Float, onPick: (Double) -> Unit, onDismiss: () -> Unit) 
         SheetHeading("Playback speed")
         PlaybackSpeeds.forEach { rate -> Choice(speedLabel(rate), current.toDouble() == rate) { onPick(rate); onDismiss() } }
         Spacer(Modifier.height(Multiplex.spacing.gutter))
+    }
+}
+
+/** Short transport label: "Original", or the capped resolution ("720p"). */
+fun qualityLabel(quality: PlaybackQuality): String = quality.cap?.let { "${it.height}p" } ?: "Original"
+
+/** Personal video quality; capped steps make PMS transcode at that bitrate from the current position. */
+@Composable
+fun QualitySheet(current: PlaybackQuality, serverName: String, onPick: (PlaybackQuality) -> Unit, onDismiss: () -> Unit) {
+    MultiplexSheet(onDismiss = onDismiss) {
+        SheetHeading("Quality")
+        Text(
+            "Original direct plays when this device can decode the file. Lower steps ask $serverName to transcode.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Multiplex.palette.textSecondary,
+            modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter),
+        )
+        PlaybackQuality.entries.forEach { quality -> Choice(quality.label, quality == current) { onPick(quality); onDismiss() } }
+        Spacer(Modifier.height(Multiplex.spacing.gutter))
+    }
+}
+
+/**
+ * Active subtitle cues drawn over the video: centered high-contrast monochrome text on a canvas
+ * scrim, so lines stay legible over bright and dark frames alike.
+ */
+@Composable
+fun SubtitleOverlay(lines: List<String>, modifier: Modifier = Modifier) {
+    if (lines.isEmpty()) return
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Column(
+        modifier.padding(horizontal = spacing.gutter),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacing.quarter),
+    ) {
+        lines.forEach { line ->
+            Text(
+                line,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(Multiplex.tileShape)
+                    .background(palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity))
+                    .padding(horizontal = spacing.half, vertical = spacing.quarter),
+            )
+        }
+    }
+}
+
+/** Playback failure over the video, with the two recoveries the message names. */
+@Composable
+fun PlaybackErrorBanner(message: String, canLowerQuality: Boolean, onRetry: () -> Unit, onLowerQuality: () -> Unit, modifier: Modifier = Modifier) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Column(
+        modifier
+            .padding(spacing.gutter)
+            .clip(Multiplex.sheetShape)
+            .background(palette.surface2)
+            .padding(spacing.gutter),
+        verticalArrangement = Arrangement.spacedBy(spacing.half),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.ErrorOutline, null, tint = palette.warning)
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+            Button(onClick = onRetry) { Text("Retry") }
+            if (canLowerQuality) FilledTonalButton(onClick = onLowerQuality) { Text("Lower quality") }
+        }
     }
 }
 

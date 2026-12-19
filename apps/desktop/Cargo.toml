@@ -16,6 +16,8 @@ mpv = []
 workspace = true
 
 [dependencies]
+roxmltree = "0.21"
+ring = "0.17"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"

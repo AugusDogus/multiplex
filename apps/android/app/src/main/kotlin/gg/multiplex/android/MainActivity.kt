@@ -15,8 +15,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // A recreated activity replays its launch intent; the token was already consumed then.
-        if (savedInstanceState == null) consumeDebugToken(intent)
+        // A recreated activity replays its launch intent; the token and room link were already consumed then.
+        if (savedInstanceState == null) handle(intent)
         setContent {
             MultiplexTheme { MultiplexApp(viewModel) }
         }
@@ -24,7 +24,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent?) {
         consumeDebugToken(intent)
+        consumeRoomLink(intent)
+    }
+
+    /** `multiplex://room/<id>` and `https://multiplex.gg/r/<id>` join the room (after sign-in if needed). */
+    private fun consumeRoomLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val roomId = RoomDeepLink.parse(intent.dataString) ?: return
+        // Consumed once, so rotating or returning to the activity never rejoins.
+        intent.data = null
+        viewModel.openRoomDeepLink(roomId)
     }
 
     /**

@@ -222,7 +222,7 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 .truncate(),
         );
     }
-    if s.show_transport_overlay {
+    if s.show_transport_overlay && (s.player.is_some() || !s.room.room_id.is_empty()) {
         content = content.child(transport_overlay(s));
     }
 
@@ -239,23 +239,27 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 }
 
 fn hero_backdrop(s: &DesktopState) -> El {
-    let Some(item) = s.featured_item() else {
+    let (id, kind) = if let Some(item) = s.featured_item() {
+        (item.key(), item.media_kind())
+    } else if let Some(show) = s.featured_show() {
+        (show.key.as_str(), MediaKind::Tv)
+    } else {
         return el()
             .key("hero-backdrop")
             .absolute(0.0, 0.0)
             .w_full()
             .h(HERO_H);
     };
-    let art = Artwork::for_item(item);
+    let art = Artwork::new(id, kind);
     let key = art.keys.key;
     let full = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     el().key("hero-backdrop")
         .role("img")
-        .label(format!("Featured artwork: {}", media_item_title(item)))
+        .label(format!("Featured artwork: {}", s.active_title))
         .absolute(0.0, 0.0)
         .w_full()
         .h(HERO_H)
-        .pixels_fit(&s.art.pixels(item, ArtSlot::Backdrop), SurfaceFit::Fill)
+        .pixels_fit(&s.art.by_key(id, kind, ArtSlot::Backdrop), SurfaceFit::Fill)
         // Left-to-right scrim keeps the title legible over bright skies.
         .child(full(el()).linear_gradient(
             FRAC_PI_2,
@@ -472,6 +476,8 @@ fn hero_section(s: &DesktopState) -> El {
 
     let cta_label = if !s.is_live() {
         "Play Featured"
+    } else if s.featured_show().is_some() {
+        "Episodes"
     } else if featured.is_some_and(|item| crate::catalog::resume_ms(item) > 0) {
         "Resume"
     } else if s.active_kind == MediaKind::Photo {
@@ -589,6 +595,13 @@ fn hero_section(s: &DesktopState) -> El {
             },
             move |s| s.send(Command::Watched(key.clone(), !watched)),
         ));
+        if !s.show_room_panel {
+            actions = actions.child(action("download", "Download", |s| {
+                if let Some(item) = s.featured_item() {
+                    s.send(Command::Download(Box::new(item.clone())));
+                }
+            }));
+        }
         if let MediaItem::Tv(ep) = item
             && !ep.series_rating_key.is_empty()
         {
@@ -613,12 +626,12 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
     let visible: Vec<(usize, &mpx_protocol::LibraryShelf)> = if s.is_live() {
         let mut out = Vec::new();
         if let Some(active) = s.shelves.get(s.selection.0)
-            && !active.items.is_empty()
+            && (!active.items.is_empty() || (s.selection.0 == 1 && !s.shows.is_empty()))
         {
             out.push((s.selection.0, active));
         }
         for (i, shelf) in s.shelves.iter().enumerate() {
-            if i != s.selection.0 && !shelf.items.is_empty() {
+            if i != s.selection.0 && (!shelf.items.is_empty() || (i == 1 && !s.shows.is_empty())) {
                 out.push((i, shelf));
             }
         }
@@ -645,7 +658,18 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
             } else {
                 6
             };
-            let display_items = crate::catalog::shelf_display_items(shelf);
+            let display_items: Vec<_> = if shelf_idx == 1 && !s.shows.is_empty() {
+                s.shows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, show)| (i, Tile::Show(show)))
+                    .collect()
+            } else {
+                crate::catalog::shelf_display_items(shelf)
+                    .into_iter()
+                    .map(|(i, item)| (i, Tile::Item(item)))
+                    .collect()
+            };
             let start = if s.is_live() && shelf_idx == s.selection.0 {
                 let pos = display_items
                     .iter()
@@ -686,40 +710,58 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
         }))
 }
 
+enum Tile<'a> {
+    Show(&'a crate::catalog::Show),
+    Item(&'a MediaItem),
+}
 fn tile_card(
     s: &DesktopState,
     shelf_idx: usize,
     tile_idx: usize,
-    item: &MediaItem,
+    tile: Tile<'_>,
     art_w: f32,
     row_h: f32,
 ) -> El {
-    let kind = item.media_kind();
-
     let focused = s.focus
         == FocusTarget::ShelfTile {
             shelf_idx,
             tile_idx,
         };
-    let (title, subtitle) = match item {
-        MediaItem::Tv(ep) => (
-            ep.series_title.clone(),
-            format!(
-                "S{:02}E{:02} · {}",
-                ep.season_index, ep.episode_index, ep.title
-            ),
+    let (id, kind, title, subtitle, progress) = match tile {
+        Tile::Show(show) => (
+            show.key.as_str(),
+            MediaKind::Tv,
+            show.title.clone(),
+            "Episodes  ›".into(),
+            0,
         ),
-        _ => (media_item_title(item), media_item_subtitle(item)),
+        Tile::Item(item) => {
+            let (title, subtitle) = match item {
+                MediaItem::Tv(ep) => (
+                    ep.series_title.clone(),
+                    format!(
+                        "S{:02}E{:02} · {}",
+                        ep.season_index, ep.episode_index, ep.title
+                    ),
+                ),
+                _ => (media_item_title(item), media_item_subtitle(item)),
+            };
+            (
+                item.key(),
+                item.media_kind(),
+                title,
+                subtitle,
+                media_item_progress_pct(item),
+            )
+        }
     };
-    let progress = media_item_progress_pct(item);
-
     let mut poster = el()
         .key(format!("tile-art-{shelf_idx}-{tile_idx}"))
         .role("img")
         .label(format!("{title} artwork"))
         .size(art_w, row_h)
         .radius(tokens::tile_radius())
-        .pixels_fit(&s.art.pixels(item, ArtSlot::Tile), SurfaceFit::Fill)
+        .pixels_fit(&s.art.by_key(id, kind, ArtSlot::Tile), SurfaceFit::Fill)
         .clip_rounded(tokens::tile_radius())
         .border(space::LINE, a(P.text_primary, veil::FAINT))
         .motion(tokens::lift_spring())
@@ -782,7 +824,10 @@ fn tile_card(
         .label(format!(
             "{}: {}",
             media_kind_badge(kind),
-            media_item_title(item)
+            match tile {
+                Tile::Show(_) => title.clone(),
+                Tile::Item(item) => media_item_title(item),
+            }
         ))
         .focusable(true)
         .w(art_w)
@@ -950,6 +995,13 @@ fn room_panel(s: &DesktopState) -> El {
                 .color(c(P.text_primary)),
         );
 
+    let header = if s.is_live() && s.room.room_id.is_empty() && !s.is_offline() {
+        header.child(action("invite-friends", "Invite a friend", |s| {
+            s.send(Command::Friends)
+        }))
+    } else {
+        header
+    };
     let seats = col()
         .key("room-seats")
         .role("list")
@@ -1294,7 +1346,13 @@ fn transport_overlay(s: &DesktopState) -> El {
     .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS));
 
     let detail = s.server_name.as_ref().map_or_else(
-        || String::from("4K HDR10  ·  Direct Play"),
+        || {
+            if s.is_offline() {
+                "Offline".into()
+            } else {
+                String::from("4K HDR10  ·  Direct Play")
+            }
+        },
         |server| format!("On {server}"),
     );
     let info = row()
@@ -1338,7 +1396,11 @@ fn transport_overlay(s: &DesktopState) -> El {
         .gap(space::SM)
         .child(transport_button(s, TransportControl::ToggleMute))
         .child(volume_slider(s))
-        .child(transport_button(s, TransportControl::ToggleRoom).ml(space::LG));
+        .child(if s.is_offline() {
+            el()
+        } else {
+            transport_button(s, TransportControl::ToggleRoom).ml(space::LG)
+        });
 
     glass(
         col()
@@ -1423,9 +1485,11 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
                     .padding(space::SM),
                 tokens::sheet_radius(),
             )
-            .child(action("player-back", "‹  Back", |s| {
-                s.send(Command::Close)
-            }))
+            .child(action(
+                "player-back",
+                if s.is_offline() { "Pause" } else { "‹  Back" },
+                |s| s.send(Command::Close),
+            ))
             .child(
                 text(title.to_owned())
                     .font(font(TypeRole::Body, 200.))
@@ -1433,11 +1497,22 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
                     .grow(1.)
                     .truncate(),
             )
-            .child(action(
-                "player-settings",
-                "Audio   ·   Subtitles   ·   Quality",
-                |s| s.panel = Panel::Settings,
-            )),
+            .child(if s.room.room_id.is_empty() {
+                action("player-speed", format!("{}×", tel.playback_rate), |s| {
+                    s.panel = Panel::Speed
+                })
+            } else {
+                el()
+            })
+            .child(if s.is_offline() {
+                el()
+            } else {
+                action(
+                    "player-settings",
+                    "Audio   ·   Subtitles   ·   Quality",
+                    |s| s.panel = Panel::Settings,
+                )
+            }),
         );
     }
     let mut body = row()
@@ -1452,6 +1527,46 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
             "Skip Intro  ›",
             move |s| s.seek(SeekTarget::Absolute(end)),
         )));
+    }
+    if let Some(end) = s.cinema.details.marker_end("credits", tel.position_ms) {
+        body = body.child(col().h_full().justify_end().child(action(
+            "skip-credits",
+            "Skip Credits  ›",
+            move |s| s.seek(SeekTarget::Absolute(end)),
+        )));
+    }
+    if s.room.room_id.is_empty()
+        && let Some(next) = &s.cinema.details.next
+        && let Some(remaining) = s.cinema.details.countdown(tel)
+    {
+        let card = glass(
+            col().key("up-next").padding(space::LG).gap(space::SM),
+            tokens::sheet_radius(),
+        )
+        .child(
+            text(format!("Up Next  ·  {remaining}s"))
+                .font(font(TypeRole::Overline, 300.))
+                .color(c(P.text_secondary)),
+        )
+        .child(
+            text(format!(
+                "S{:02}E{:02}  ·  {}",
+                next.season_index, next.episode_index, next.title
+            ))
+            .max_w(VIEW_W / 4.)
+            .truncate()
+            .font(font(TypeRole::Body, 200.))
+            .color(c(P.text_primary)),
+        )
+        .child(
+            row()
+                .gap(space::SM)
+                .child(action("next-play", "Play Now", |s| s.send(Command::Next)))
+                .child(action("next-dismiss", "Dismiss", |s| {
+                    s.send(Command::Dismiss)
+                })),
+        );
+        body = body.child(col().h_full().justify_end().child(card));
     }
     if s.show_room_panel {
         body = body.child(room_panel(s));
@@ -1500,7 +1615,7 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             list = list.child(option(
                 "sub-off".into(),
                 "Off".into(),
-                s.cinema.subtitle.is_none(),
+                s.cinema.subtitle.is_none() && s.cinema.external.is_none(),
                 Setting::Subtitle(None),
             ));
         }
@@ -1510,8 +1625,17 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             .details
             .streams
             .iter()
-            .filter(|t| t.stream_type == kind && t.key.is_none())
+            .filter(|t| t.stream_type == kind)
         {
+            if kind == 3 && stream.key.is_some() {
+                list = list.child(option(
+                    format!("stream-{}", stream.id),
+                    stream.label(),
+                    s.cinema.external == Some(stream.id),
+                    Setting::External(stream.id),
+                ));
+                continue;
+            }
             let (selected, setting) = if kind == 2 {
                 (s.cinema.audio == count, Setting::Audio(count))
             } else {
@@ -1536,14 +1660,20 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             );
         }
     }
-    list = list.child(heading("Quality · display limit"));
-    for h in [480, 720, 1080] {
-        list = list.child(option(
-            format!("quality-{h}"),
-            format!("{h}p"),
-            s.cinema.quality == h,
-            Setting::Quality(h),
-        ));
+    if !s.is_offline()
+        && s.player
+            .as_ref()
+            .is_some_and(|(_, t)| matches!(t.media_kind, MediaKind::Movie | MediaKind::Tv))
+    {
+        list = list.child(heading("Streaming quality"));
+        for q in crate::quality::Quality::ALL {
+            list = list.child(option(
+                format!("quality-{}", q.id()),
+                q.label().into(),
+                s.cinema.quality == q,
+                Setting::Quality(q),
+            ));
+        }
     }
     list
 }
@@ -1558,7 +1688,73 @@ fn panel(s: &DesktopState, root: El) -> El {
         .scroll(rune::ScrollSpec::default());
     let title = match &s.panel {
         Panel::Closed => return root,
+        Panel::Speed => {
+            for rate in crate::quality::Speed::RATES {
+                if let Some(speed) = crate::quality::Speed::new(rate) {
+                    let selected = s
+                        .player
+                        .as_ref()
+                        .is_some_and(|(_, t)| t.playback_rate == rate);
+                    let label = if selected {
+                        format!("✓   {rate}×")
+                    } else {
+                        format!("{rate}×")
+                    };
+                    list = list.child(
+                        action(format!("speed-{rate}"), label, move |s| {
+                            s.send(Command::Configure(Setting::Speed(speed)))
+                        })
+                        .w_full(),
+                    );
+                }
+            }
+            "Playback speed"
+        }
+        Panel::Profiles(users) => {
+            for (i, user) in users.iter().enumerate() {
+                let id = user.uuid.clone();
+                let pin = user.protected;
+                let label = if pin {
+                    format!("{}  ·  PIN", user.title)
+                } else {
+                    user.title.clone()
+                };
+                list = list.child(
+                    action(format!("profile-{i}"), label, move |s| {
+                        s.profile(id.clone(), pin)
+                    })
+                    .w_full(),
+                );
+            }
+            "Plex Home"
+        }
+        Panel::Friends(users) => {
+            if users.is_empty() {
+                list = list.child(
+                    text("No Plex friends found")
+                        .font(font(TypeRole::Caption, 100.))
+                        .color(c(P.text_secondary)),
+                );
+            }
+            for user in users {
+                let id = user.id;
+                list = list.child(
+                    action(format!("friend-{id}"), user.name(), move |s| {
+                        s.create_room(vec![id])
+                    })
+                    .w_full(),
+                );
+            }
+            "Invite a friend"
+        }
         Panel::Servers => {
+            list = list.child(
+                action("home-profiles", "Switch Plex Home profile", |s| {
+                    s.panel = Panel::Closed;
+                    s.send(Command::Profiles);
+                })
+                .w_full(),
+            );
             for (i, name) in s.servers.iter().enumerate() {
                 list = list.child(
                     action(format!("server-{i}"), name.clone(), move |s| {
@@ -1570,9 +1766,10 @@ fn panel(s: &DesktopState, root: El) -> El {
             }
             list = list
                 .child(action("sign-out", "Sign Out", |s| s.send(Command::SignOut)).mt(space::LG));
-            "Plex servers"
+            "Account and servers"
         }
         Panel::List {
+            thumbnails,
             title,
             entries,
             cursor,
@@ -1585,6 +1782,75 @@ fn panel(s: &DesktopState, root: El) -> El {
                 );
             }
             for (i, entry) in entries.iter().enumerate() {
+                if let crate::catalog::Entry::Playable(item, info) = entry
+                    && let MediaItem::Tv(ep) = item.as_ref()
+                {
+                    let watched = info.watched || s.watched.contains(&ep.rating_key);
+                    let title = format!("E{:02} · {}", ep.episode_index, ep.title);
+                    let h = DOCK_THUMB_H;
+                    let thumbnail = el()
+                        .size(
+                            h * primitive::HERO_BACKDROP.w as f32
+                                / primitive::HERO_BACKDROP.h as f32,
+                            h,
+                        )
+                        .fill(c(P.surface3))
+                        .clip_rounded(tokens::tile_radius());
+                    let thumbnail = if let Some(image) = thumbnails.episode(item.key()) {
+                        thumbnail.pixels_fit(&image, SurfaceFit::Fill)
+                    } else {
+                        thumbnail
+                    };
+                    let meta = col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(space::XS)
+                        .child(
+                            text(title.clone())
+                                .font(font(TypeRole::Caption, 200.))
+                                .color(c(P.text_primary))
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!(
+                                "{} min  {}",
+                                ep.duration_ms.div_ceil(60_000),
+                                if watched { "✓ Watched" } else { "" }
+                            ))
+                            .font(font(TypeRole::Overline, 100.))
+                            .color(c(P.text_secondary)),
+                        )
+                        .child(
+                            el().h(space::XS)
+                                .w_full()
+                                .radius(PILL)
+                                .fill(a(P.text_primary, veil::TRACK))
+                                .child(
+                                    el().h_full()
+                                        .w_frac(f32::from(media_item_progress_pct(item)) / 100.)
+                                        .fill(c(P.accent))
+                                        .radius(PILL),
+                                ),
+                        );
+                    list = list.child(
+                        row()
+                            .key(format!("result-{i}"))
+                            .role("button")
+                            .label(title)
+                            .focusable(true)
+                            .items_center()
+                            .padding(space::SM)
+                            .w_full()
+                            .gap(space::SM)
+                            .radius(tokens::tile_radius())
+                            .fill(c(if i == *cursor { P.surface3 } else { P.surface1 }))
+                            .hover(c(P.surface3))
+                            .on_press(move |s: &mut DesktopState| s.choose_entry(i))
+                            .child(thumbnail)
+                            .child(meta),
+                    );
+                    continue;
+                }
                 let mut label = entry.title();
                 if matches!(entry, crate::catalog::Entry::Folder { .. }) {
                     label.push_str("   ›");

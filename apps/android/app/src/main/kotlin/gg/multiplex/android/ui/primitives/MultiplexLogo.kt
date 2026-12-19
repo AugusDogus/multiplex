@@ -12,18 +12,20 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 
 /** Path of the Multiplex looped-square `⌘` mark in a 24x24 viewport. */
 const val MULTIPLEX_LOGO_PATH = "M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"
 
-/** The Multiplex `⌘` mark as a 24x24 stroked vector; [Icon] tints it with its content color. */
+/** Side of the logo's square path viewport; also its intrinsic size, which [MultiplexLogo] always overrides. */
+private const val LOGO_VIEWPORT = 24f
+
+/** The Multiplex `⌘` mark as a stroked vector; [Icon] tints it with its content color. */
 val MultiplexLogoVector: ImageVector = ImageVector.Builder(
     name = "MultiplexLogo",
-    defaultWidth = 24.dp,
-    defaultHeight = 24.dp,
-    viewportWidth = 24f,
-    viewportHeight = 24f,
+    defaultWidth = Dp(LOGO_VIEWPORT),
+    defaultHeight = Dp(LOGO_VIEWPORT),
+    viewportWidth = LOGO_VIEWPORT,
+    viewportHeight = LOGO_VIEWPORT,
 ).addPath(
     pathData = addPathNodes(MULTIPLEX_LOGO_PATH),
     fill = null,

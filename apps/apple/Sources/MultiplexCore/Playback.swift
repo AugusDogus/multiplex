@@ -40,6 +40,57 @@ public enum PlaybackMedia: Sendable, Equatable {
     case audio
 }
 
+/// Video quality selection for Direct Play vs server-side HLS transcode.
+public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable, Identifiable {
+    case original
+    case p1080
+    case p720
+    case p480
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .original: "Original"
+        case .p1080: "1080p (12 Mbps)"
+        case .p720: "720p (4 Mbps)"
+        case .p480: "480p (1.5 Mbps)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .original: "Auto"
+        case .p1080: "1080p"
+        case .p720: "720p"
+        case .p480: "480p"
+        }
+    }
+
+    /// Maximum video bitrate in kbps, or `nil` for Original quality.
+    public var maxVideoBitrate: Int? {
+        switch self {
+        case .original: nil
+        case .p1080: 12_000
+        case .p720: 4_000
+        case .p480: 1_500
+        }
+    }
+
+    /// Target video resolution (`WxH`), or `nil` for Original quality.
+    public var videoResolution: String? {
+        switch self {
+        case .original: nil
+        case .p1080: "1920x1080"
+        case .p720: "1280x720"
+        case .p480: "854x480"
+        }
+    }
+
+    /// Non-original qualities always request server-side transcoding.
+    public var forceTranscode: Bool { self != .original }
+}
+
 /// How a client plays an item. Each case carries exactly what its player needs.
 public enum PlaybackIntent: Sendable, Equatable {
     case direct(url: URL, media: PlaybackMedia, container: String)
@@ -50,23 +101,40 @@ public enum PlaybackIntent: Sendable, Equatable {
 public enum PlaybackPlanner {
     /// Universal transcode. `waitForSegments=1` makes PMS hold the playlist until the first
     /// segments exist, so the player never stalls on an empty manifest.
+    /// Always emits `offset=0` so clients perform a single deterministic resume seek once
+    /// `.readyToPlay`, preventing double-offset resume bugs.
     public static func transcodeURL(
         identity: ClientIdentity,
         server: VerifiedServer,
         item: MediaItem,
         media: PlaybackMedia,
-        offsetSeconds: Double
+        offsetSeconds: Double = 0,
+        quality: PlaybackQuality = .original,
+        burnSubtitles: Bool = false
     ) throws(PlexError) -> URL {
+        _ = offsetSeconds
         let path = media == .video
             ? "/video/:/transcode/universal/start.m3u8"
             : "/music/:/transcode/universal/start.m3u8"
+        let mustTranscode = (media == .video && quality.forceTranscode) || burnSubtitles
         var items: [(String, String)] = [
             ("path", item.key),
             ("protocol", "hls"),
-            ("directStream", "1"),
-            ("offset", seconds(offsetSeconds)),
+            ("directPlay", "0"),
+            ("directStream", mustTranscode ? "0" : "1"),
+            ("offset", "0"),
             ("waitForSegments", "1"),
         ]
+        if media == .video, let bitrate = quality.maxVideoBitrate {
+            items.append(("maxVideoBitrate", String(bitrate)))
+            items.append(("autoAdjustQuality", "0"))
+        }
+        if media == .video, let resolution = quality.videoResolution {
+            items.append(("videoResolution", resolution))
+        }
+        if media == .video, burnSubtitles {
+            items.append(("subtitles", "burn"))
+        }
         items += sessionParams(identity: identity, server: server)
         return try PlexURL.make(server.uri, path: path, items: items, operation: "Build transcode URL for \(item.title)")
     }
@@ -78,7 +146,9 @@ public enum PlaybackPlanner {
         item: MediaItem,
         decoder: DecoderProfile,
         offsetSeconds: Double,
-        viewport: (width: Int, height: Int)
+        viewport: (width: Int, height: Int),
+        quality: PlaybackQuality = .original,
+        burnSubtitles: Bool = false
     ) throws(PlexError) -> PlaybackIntent {
         guard let playable = item.playable, let found = item.firstPart else {
             throw .playbackUnsupported(ratingKey: item.ratingKey, title: item.title, reason: "it has no playable media part")
@@ -97,17 +167,26 @@ public enum PlaybackPlanner {
         case .video, .audio:
             let kind: PlaybackMedia = playable == .audio ? .audio : .video
             let offset = max(0, offsetSeconds)
-            if container == "m3u8" {
-                var items: [(String, String)] = [("offset", seconds(offset)), ("waitForSegments", "1")]
+            let forceTranscode = kind == .video && (quality.forceTranscode || burnSubtitles)
+            if container == "m3u8", !forceTranscode {
+                var items: [(String, String)] = [("offset", "0"), ("waitForSegments", "1")]
                 items += sessionParams(identity: identity, server: server)
                 let url = try PlexURL.server(server.uri, key: part.key, items: items, operation: op)
                 return .hls(url: url, media: kind, live: false, startSeconds: offset)
             }
-            if canDirectPlay(media: media, container: container, kind: kind, decoder: decoder) {
+            if !forceTranscode, canDirectPlay(media: media, container: container, kind: kind, decoder: decoder) {
                 let url = try PlexURL.server(server.uri, key: part.key, items: [("X-Plex-Token", server.accessToken)], operation: op)
                 return .direct(url: url, media: kind, container: container)
             }
-            let url = try transcodeURL(identity: identity, server: server, item: item, media: kind, offsetSeconds: offset)
+            let url = try transcodeURL(
+                identity: identity,
+                server: server,
+                item: item,
+                media: kind,
+                offsetSeconds: 0,
+                quality: quality,
+                burnSubtitles: burnSubtitles
+            )
             return .hls(url: url, media: kind, live: false, startSeconds: offset)
         }
     }

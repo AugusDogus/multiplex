@@ -4,51 +4,47 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-private enum MobileDestination: Hashable {
-    case media(MediaKind)
-    case together
-    case search
-}
-
-/// Shared iPhone and iPad shell: native Liquid Glass tab bar that becomes a sidebar on iPad,
-/// minimises on scroll, includes detached Search, and carries the music mini-player above it.
+/// Shared iPhone and iPad shell: native iOS 26 Liquid Glass floating 4-tab pill + 1 detached
+/// `.tabRole(.search)` Search tab (zero `More` overflow). Live TV, Music, Photos, and Offline
+/// Downloads are 1 tap away from Home.
 public struct MultiplexMobileShell: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @State private var selection = MobileDestination.media(.movies)
+    @State private var selection = AppTab.home
 
     public init() {}
 
     public var body: some View {
         @Bindable var player = app.player
         TabView(selection: $selection) {
-            ForEach(MediaKind.allCases, id: \.self) { kind in
-                Tab(kind.label, systemImage: kind.systemImage, value: MobileDestination.media(kind)) {
-                    screen(for: kind).musicAccessory()
-                }
+            Tab("Home", systemImage: "house.fill", value: AppTab.home) {
+                HomeView().musicAccessory()
             }
-            Tab("Watch Together", systemImage: "person.2.fill", value: MobileDestination.together) {
+            Tab(MediaKind.movies.label, systemImage: MediaKind.movies.systemImage, value: AppTab.movies) {
+                BrowseView(kind: .movies).musicAccessory()
+            }
+            Tab(MediaKind.tv.label, systemImage: MediaKind.tv.systemImage, value: AppTab.tv) {
+                BrowseView(kind: .tv).musicAccessory()
+            }
+            Tab("Rooms", systemImage: "person.2.fill", value: AppTab.rooms) {
                 WatchTogetherView().musicAccessory()
             }
-            Tab("Search", systemImage: "magnifyingglass", value: MobileDestination.search, role: .search) {
+            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 SearchView().musicAccessory()
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
+        .onChange(of: app.requestedTab) { _, next in
+            if let next {
+                selection = next
+                app.requestedTab = nil
+            }
+        }
         .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
             PlayerScreen()
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
-        }
-    }
-
-    @ViewBuilder
-    private func screen(for kind: MediaKind) -> some View {
-        switch kind {
-        case .movies, .tv, .music: BrowseView(kind: kind)
-        case .liveTV: LiveTVView()
-        case .photos: PhotosView()
         }
     }
 

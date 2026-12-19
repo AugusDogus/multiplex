@@ -1,0 +1,150 @@
+import { Effect, Result, Schema as S } from "effect";
+import type { PlexContext } from "./config";
+import { HomePinRejected, type HttpStatusError, XmlMalformed } from "./errors";
+import { requestJson, requestText } from "./http";
+import { Xml } from "./xml";
+
+/** One profile of a Plex Home, from `GET /api/v2/home/users`. */
+export const HomeUser = S.Struct({
+  id: S.Int,
+  uuid: S.String,
+  title: S.String,
+  username: S.optionalKey(S.NullOr(S.String)),
+  friendlyName: S.optionalKey(S.NullOr(S.String)),
+  thumb: S.optionalKey(S.String),
+  /** A PIN is required to switch to this profile. */
+  protected: S.optionalKey(S.Boolean),
+  admin: S.optionalKey(S.Boolean),
+  restricted: S.optionalKey(S.Boolean),
+});
+export type HomeUser = typeof HomeUser.Type;
+
+const HomeUsers = S.Struct({
+  id: S.Int,
+  name: S.String,
+  users: S.Array(HomeUser),
+});
+
+/** The account is either in a Plex Home with switchable profiles, or it is not. */
+export type PlexHome =
+  | { readonly kind: "NoHome" }
+  | {
+      readonly kind: "Home";
+      readonly id: number;
+      readonly name: string;
+      readonly users: readonly HomeUser[];
+    };
+
+const Switched = S.Struct({ authToken: S.String });
+
+/** Plex Home profiles: list them and trade the current token for another profile's. */
+export const Home = {
+  /** Display name: the friendly name, else the profile title. */
+  label: (user: HomeUser) =>
+    user.friendlyName !== undefined && user.friendlyName !== null && user.friendlyName !== ""
+      ? user.friendlyName
+      : user.title,
+
+  /** `GET https://plex.tv/api/v2/home/users`. Accounts outside a Home answer 400/404: `NoHome`. */
+  users: (ctx: PlexContext, token: string) =>
+    requestJson(
+      "List Plex Home profiles",
+      new URL("/api/v2/home/users", ctx.endpoints.plexTv),
+      HomeUsers,
+      { identity: ctx.identity, token },
+    ).pipe(
+      Effect.map((home): PlexHome => ({ kind: "Home", ...home })),
+      Effect.catchTag("HttpStatusError", (error) =>
+        error.status === 400 || error.status === 404
+          ? Effect.succeed<PlexHome>({ kind: "NoHome" })
+          : Effect.fail(error),
+      ),
+    ),
+
+  /**
+   * `POST https://plex.tv/api/v2/home/users/{uuid}/switch[?pin=]`: the profile's own token.
+   * A refused PIN (401/403) is `HomePinRejected`; the current session stays signed in.
+   */
+  switchUser: (ctx: PlexContext, token: string, user: HomeUser, pin?: string) => {
+    const url = new URL(
+      `/api/v2/home/users/${encodeURIComponent(user.uuid)}/switch`,
+      ctx.endpoints.plexTv,
+    );
+    if (pin !== undefined) url.searchParams.set("pin", pin);
+    return requestJson(`Switch to Plex Home profile ${user.title}`, url, Switched, {
+      identity: ctx.identity,
+      token,
+      method: "POST",
+    }).pipe(
+      Effect.map((switched) => switched.authToken),
+      Effect.catchTag(
+        "HttpStatusError",
+        (error): Effect.Effect<never, HttpStatusError | HomePinRejected> =>
+          error.status === 401 || error.status === 403
+            ? Effect.fail(
+                new HomePinRejected({
+                  uuid: user.uuid,
+                  message: `Plex did not accept ${pin === undefined ? "the switch" : "that PIN"} for ${Home.label(user)}. You are still signed in as before; check the PIN and try again.`,
+                }),
+              )
+            : Effect.fail(error),
+      ),
+    );
+  },
+} as const;
+
+/** A Plex friend who can be invited to Watch Together, from plex.tv `<User>` elements. */
+export const Friend = S.Struct({
+  id: S.FiniteFromString.check(S.isInt()),
+  title: S.String,
+  username: S.optionalKey(S.String),
+  thumb: S.optionalKey(S.String),
+});
+export type Friend = typeof Friend.Type;
+
+const decodeFriend = S.decodeUnknownResult(Friend);
+
+export const Friends = {
+  /** Friends from plex.tv XML; entries missing an id or title are skipped, never guessed. */
+  parse: (xml: string): Result.Result<readonly Friend[], string> =>
+    Result.map(Xml.elements(xml, "User"), (users) =>
+      users.flatMap((attributes) => {
+        const decoded = decodeFriend(attributes);
+        return Result.isSuccess(decoded) ? [decoded.success] : [];
+      }),
+    ),
+
+  /** Avatar URL, only when it is https (plex.tv serves avatars from its CDN). */
+  avatar: (friend: Friend) =>
+    friend.thumb !== undefined && friend.thumb.startsWith("https://") ? friend.thumb : undefined,
+
+  /**
+   * `GET https://plex.tv/api/users`. The local emulator has no friends API; there a 404 is an
+   * empty list so room creation still works.
+   */
+  list: (ctx: PlexContext, token: string) => {
+    const op = "List Plex friends";
+    return requestText(op, new URL("/api/users", ctx.endpoints.plexTv), {
+      identity: ctx.identity,
+      token,
+      accept: "application/xml",
+    }).pipe(
+      Effect.flatMap((xml) =>
+        Effect.fromResult(Friends.parse(xml)).pipe(
+          Effect.mapError(
+            (why) =>
+              new XmlMalformed({
+                operation: op,
+                message: `${op} returned XML that could not be read (${why}). Rooms can still be created without invites.`,
+              }),
+          ),
+        ),
+      ),
+      Effect.catchTag("HttpStatusError", (error) =>
+        error.status === 404 && ctx.endpoints.kind === "Emulator"
+          ? Effect.succeed<readonly Friend[]>([])
+          : Effect.fail(error),
+      ),
+    );
+  },
+} as const;

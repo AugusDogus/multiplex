@@ -3,11 +3,13 @@ import { playbackHistory, unsigned } from "./history";
 import { tunerStream } from "./transport";
 
 export const machineIdentifier = "multiplex-local-pms";
-const epg = "tv.plex.providers.epg.xmltv:71";
+const epg = "tv.plex.providers.epg.xmltv:73";
 function metadata(Metadata: readonly unknown[]) {
   return Response.json({ MediaContainer: { size: Metadata.length, Metadata } });
 }
 function guide(path: string, url: URL) {
+  // Older fixtures use provider 71. Both identifiers require a literal colon.
+  const route = /^\/tv\.plex\.providers\.epg\.xmltv:(?:71|73)(\/.*)$/.exec(path)?.[1];
   if (path === "/livetv/dvrs") {
     const tuner = {
       parentID: 1,
@@ -49,12 +51,12 @@ function guide(path: string, url: URL) {
     return Response.json({ MediaContainer: { size: 1, Dvr: [dvr] } });
   }
   if (
-    path === `/${epg}/lineups/dvr/channels` ||
+    route === "/lineups/dvr/channels" ||
     path === "/livetv/channels" ||
     path === "/livetv/epg/channels"
   )
     return Response.json({ MediaContainer: { size: 1, Channel: [channel] } });
-  if (path === `/${epg}/grid` || path === "/livetv/epg") {
+  if (route === "/grid" || route === "/hubs/onnow/all" || path === "/livetv/epg") {
     const beginsAt = Math.floor(Date.now() / 1800000) * 1800;
     return metadata([
       {
@@ -149,7 +151,7 @@ export function library() {
   return (req: Request, url: URL) => {
     const { pathname: path, searchParams: q } = url;
     if (req.method === "GET" || req.method === "POST") {
-      const result = history.update(url);
+      const result = history.update(req, url);
       if (result) return result;
     }
     if (req.method !== "GET" && req.method !== "HEAD") return;

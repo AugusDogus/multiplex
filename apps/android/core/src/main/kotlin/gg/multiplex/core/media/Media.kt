@@ -55,8 +55,15 @@ data class Stream(
     val selected: Boolean = false,
     val default: Boolean = false,
     val forced: Boolean = false,
+    /** Server-relative path of a sidecar subtitle file (`/library/streams/{id}`); null for embedded streams. */
+    val key: String? = null,
+    /** Sidecar subtitle format as PMS reports it (`srt`, `ass`, `vtt`, ...). */
+    val format: String? = null,
 ) {
     val kind: StreamKind? get() = StreamKind.fromWire(streamType)
+
+    /** A subtitle file next to the media rather than a track inside it. */
+    val isExternal: Boolean get() = key != null
 
     /** Human label, preferring Plex's rendered titles over raw language codes. */
     val label: String get() = extendedDisplayTitle ?: displayTitle ?: title ?: language ?: languageCode ?: codec ?: "Track $id"
@@ -161,8 +168,8 @@ data class MediaItem(
             return if (total <= 0) null else (offset.toFloat() / total).coerceIn(0f, 1f)
         }
 
-    private companion object {
-        val PLAYABLE_TYPES = setOf("movie", "episode", "track", "photo", "channel", "clip")
+    companion object {
+        private val PLAYABLE_TYPES = setOf("movie", "episode", "track", "photo", "channel", "clip")
     }
 }
 

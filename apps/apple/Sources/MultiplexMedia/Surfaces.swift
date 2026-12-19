@@ -17,7 +17,7 @@ public struct PlayerSurface: View {
     public var body: some View {
         switch controller {
         case let engine as AVPlayerPlaybackEngine:
-            AVPlayerSurface(player: engine.player)
+            AVPlayerSurface(engine: engine)
         #if canImport(Libmpv)
         case let engine as MPVPlaybackEngine:
             MPVSurface(engine: engine)
@@ -29,38 +29,58 @@ public struct PlayerSurface: View {
 }
 
 /// `AVPlayerLayer` host without the system controls, so Multiplex chrome sits on top.
+/// On iOS, binds `AVPictureInPictureController` to the hosted `AVPlayerLayer`.
 public struct AVPlayerSurface: UIViewRepresentable {
     let player: AVPlayer
+    let engine: AVPlayerPlaybackEngine?
 
     public init(player: AVPlayer) {
         self.player = player
+        self.engine = nil
+    }
+
+    public init(engine: AVPlayerPlaybackEngine) {
+        self.player = engine.player
+        self.engine = engine
     }
 
     public func makeUIView(context: Context) -> PlayerLayerView {
-        PlayerLayerView(player: player)
+        let view = PlayerLayerView(player: player)
+        #if os(iOS)
+        if let engine {
+            let layer = view.playerLayer
+            Task { @MainActor in
+                engine.attachPictureInPicture(to: layer)
+            }
+        }
+        #endif
+        return view
     }
 
     public func updateUIView(_ view: PlayerLayerView, context: Context) {
-        view.playerLayer.player = player
+        if view.playerLayer.player !== player {
+            view.playerLayer.player = player
+        }
     }
 
     public final class PlayerLayerView: UIView {
-        let playerLayer = AVPlayerLayer()
+        override public class var layerClass: AnyClass { AVPlayerLayer.self }
+
+        var playerLayer: AVPlayerLayer {
+            guard let layer = self.layer as? AVPlayerLayer else {
+                preconditionFailure("PlayerLayerView backing layer must be AVPlayerLayer")
+            }
+            return layer
+        }
 
         init(player: AVPlayer) {
             super.init(frame: .zero)
             playerLayer.player = player
             playerLayer.videoGravity = .resizeAspect
-            layer.addSublayer(playerLayer)
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { nil }
-
-        override public func layoutSubviews() {
-            super.layoutSubviews()
-            playerLayer.frame = bounds
-        }
     }
 }
 

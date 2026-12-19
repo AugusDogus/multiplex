@@ -163,3 +163,95 @@ fn count_distinct_rgb_samples(rgba: &[u8]) -> usize {
     }
     seen.len()
 }
+
+#[derive(Debug, Error)]
+pub enum PlayerCaptureError {
+    #[error(transparent)]
+    Plex(#[from] crate::net::Error),
+    #[error(transparent)]
+    Decode(#[from] crate::playback::PlaybackError),
+    #[error(transparent)]
+    Render(#[from] HeadlessError),
+    #[error("Select a playable movie or episode using --rating-key")]
+    Selection,
+    #[error("No video frame arrived at the requested position. Check the media and --position-ms.")]
+    Timeout,
+}
+
+/// Capture the normal cinema view without updating the viewer's PMS timeline.
+pub fn snap_player(
+    session: &crate::net::Session,
+    key: Option<&str>,
+    position: u64,
+    path: &Path,
+) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
+    use crate::{
+        DEFAULT_WINDOW_SIZE, headless_runtime,
+        in_window::InWindowPlayer,
+        playback::PlaybackBackend,
+        state::{WatchTogetherState, media_item_duration_ms, media_item_title},
+    };
+    let catalog = session.catalog()?;
+    let item = match key {
+        Some(key) => session.library_item(key)?,
+        None => catalog
+            .shelves
+            .iter()
+            .flat_map(|s| &s.items)
+            .find(|i| {
+                matches!(
+                    i,
+                    mpx_protocol::MediaItem::Movie(_) | mpx_protocol::MediaItem::Tv(_)
+                )
+            })
+            .cloned()
+            .ok_or(PlayerCaptureError::Selection)?,
+    };
+    if !matches!(
+        item,
+        mpx_protocol::MediaItem::Movie(_) | mpx_protocol::MediaItem::Tv(_)
+    ) {
+        return Err(PlayerCaptureError::Selection);
+    }
+    let url = session.playback_url(&catalog, &item)?;
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state
+        .hydrate(catalog, WatchTogetherState::empty(session.device(), &[]));
+    rt.state.show_room_panel = false;
+    rt.state.show_transport_overlay = true;
+    rt.state.cinema.details = session.playback_details(item.key())?;
+    let mut player = InWindowPlayer::new(rt.state.cinema.surface.clone())?;
+    player.audio(0, true);
+    player.load(
+        url.as_str(),
+        item.media_kind(),
+        media_item_duration_ms(&item),
+    )?;
+    player.pause()?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut sought = None;
+    loop {
+        player.tick(0)?;
+        let mut tel = player.telemetry();
+        if tel.presented_frames > 0 && sought.is_none() && position > 0 {
+            sought = Some(tel.presented_frames);
+            player.seek_ms(position)?;
+        } else if tel.presented_frames > sought.unwrap_or(0)
+            && tel.position_ms.abs_diff(position) < 1000
+        {
+            tel.media_key = item.key().into();
+            rt.state.player = Some((media_item_title(&item), tel));
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(PlayerCaptureError::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(render_headless_png(
+        &mut rt,
+        DEFAULT_WINDOW_SIZE.0 as u32,
+        DEFAULT_WINDOW_SIZE.1 as u32,
+        path,
+    )?)
+}

@@ -21,7 +21,7 @@ TARGET := $(BUILD_DIR)/mpx-host-sim
 
 all: $(TARGET)
 
-$(TARGET): $(CURDIR)/main.c $(CORE_DIR)/include/mpx_font_atlas.h $(CORE_SRCS)
+$(TARGET): $(CURDIR)/main.c $(CURDIR)/../cinema.h $(CORE_DIR)/include/mpx_font_atlas.h $(CORE_SRCS)
 	@mkdir -p $(BUILD_DIR) $(OUT_DIR)
 	$(CC) $(CFLAGS) -I$(CORE_DIR)/include $(CORE_SRCS) $(CURDIR)/main.c -lm -o $@
 

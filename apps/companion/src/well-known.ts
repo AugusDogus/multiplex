@@ -1,7 +1,7 @@
 import { Config, Effect, Schema as S } from "effect";
 
 /** Bundle and package identifiers from apps/apple/xtool.yml and apps/android/app/build.gradle.kts. */
-const appleBundleId = "gg.multiplex.app";
+const appleBundleIds = ["gg.multiplex.app", "gg.multiplex.ios"];
 const androidPackage = "gg.multiplex.android";
 /** Apple's documented example team ID. Replace it with APPLE_TEAM_ID before shipping a signed app. */
 const placeholderTeamId = "ABCDE12345";
@@ -40,7 +40,7 @@ export const makeWellKnown = Effect.gen(function* () {
     applinks: {
       details: [
         {
-          appIDs: [teamId + "." + appleBundleId],
+          appIDs: appleBundleIds.map((id) => `${teamId}.${id}`),
           components: linkPaths.map((path) => ({ "/": path })),
         },
       ],

@@ -340,3 +340,32 @@ fn full_window_player_keeps_buffered_time_separate_from_playback() -> Result<(),
     assert!(rt.find("transport-played").is_some());
     Ok(())
 }
+
+#[test]
+fn idle_home_and_solo_player_only_show_relevant_controls() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state.room = mpx_desktop::state::WatchTogetherState::empty("", &[]);
+    rt.state.show_room_panel = false;
+    rt.frame(0.);
+    assert!(rt.find("multiplex-transport").is_none());
+    rt.update(|s, _| s.player = Some(("Solo".into(), s.video.telemetry())));
+    rt.frame(0.);
+    rt.click("player-speed");
+    rt.frame(0.);
+    for key in [
+        "speed-0.5",
+        "speed-0.75",
+        "speed-1",
+        "speed-1.25",
+        "speed-1.5",
+        "speed-2",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    rt.click("close-picker");
+    rt.frame(0.);
+    rt.click("player-settings");
+    rt.frame(0.);
+    assert!(rt.find("quality-original").is_some());
+    assert!(rt.accessibility_json().to_string().contains("✓   Original"));
+}

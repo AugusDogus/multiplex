@@ -9,21 +9,43 @@ use gstreamer_video::{VideoFrameRef, VideoInfo, prelude::*};
 use mpx_protocol::MediaKind;
 use rune::{
     NativeSurface,
-    native_surface::{ByteFrame, ColorInfo, Format},
+    native_surface::{ByteFrame, ColorInfo, Format, PlaneRecycler},
 };
+use std::sync::{Arc, Mutex};
 
 type Result<T> = std::result::Result<T, PlaybackError>;
 
-fn caps(height: i32) -> gst::Caps {
+fn caps() -> gst::Caps {
     gst::Caps::builder("video/x-raw")
         .field("format", "BGRA")
-        .field("width", gst::IntRange::new(1, height * 16 / 9))
-        .field("height", gst::IntRange::new(1, height))
         .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
         .build()
 }
 
+// Rune holds each plane until the last renderer reference drops. Keep three
+// reusable slots and drop a late frame rather than grow the queue under load.
+struct FramePool(Mutex<Vec<Vec<u8>>>);
+impl Default for FramePool {
+    fn default() -> Self {
+        Self(Mutex::new(vec![Vec::new(); 3]))
+    }
+}
+impl PlaneRecycler for FramePool {
+    fn recycle(&self, [mut bytes, _]: [Vec<u8>; 2]) {
+        bytes.clear();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(bytes);
+    }
+}
+impl FramePool {
+    fn take(&self, size: usize) -> Option<Vec<u8>> {
+        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner()).pop()?;
+        bytes.reserve(size);
+        Some(bytes)
+    }
+}
+
 fn present(
+    pool: &Arc<FramePool>,
     surface: &NativeSurface,
     sample: gst::Sample,
 ) -> std::result::Result<gst::FlowSuccess, gst::FlowError> {
@@ -34,7 +56,9 @@ fn present(
     let (width, height) = (info.width(), info.height());
     let stride = usize::try_from(frame.plane_stride()[0]).map_err(|_| err)?;
     let row = width as usize * 4;
-    let mut bytes = Vec::with_capacity(row * height as usize);
+    let Some(mut bytes) = pool.take(row * height as usize) else {
+        return Ok(gst::FlowSuccess::Ok);
+    };
     for pixels in frame
         .plane_data(0)
         .map_err(|_| err)?
@@ -45,7 +69,7 @@ fn present(
     }
     let id = surface.latest().map_or(1, |f| f.id + 1);
     surface
-        .push_bytes(
+        .push_bytes_with_recycler(
             ByteFrame {
                 width,
                 height,
@@ -54,6 +78,7 @@ fn present(
                 planes: [bytes, Vec::new()],
             },
             id,
+            pool.clone(),
         )
         .map_err(|_| err)?;
     Ok(gst::FlowSuccess::Ok)
@@ -61,7 +86,7 @@ fn present(
 
 pub struct InWindowPlayer {
     pipeline: gst::Element,
-    sink: AppSink,
+    external: Option<url::Url>,
     surface: NativeSurface,
     info: PlaybackTelemetry,
     pending_seek: Option<u64>,
@@ -75,20 +100,27 @@ impl InWindowPlayer {
         gst::log::set_active(false);
         let first = surface.clone();
         let next = surface.clone();
+        let pool = Arc::new(FramePool::default());
+        let preroll = pool.clone();
         let sink = AppSink::builder()
-            .caps(&caps(720))
+            .caps(&caps())
             .sync(true)
             .max_buffers(2)
             .callbacks(
                 AppSinkCallbacks::builder()
                     .new_preroll(move |sink| {
                         present(
+                            &preroll,
                             &first,
                             sink.pull_preroll().map_err(|_| gst::FlowError::Eos)?,
                         )
                     })
                     .new_sample(move |sink| {
-                        present(&next, sink.pull_sample().map_err(|_| gst::FlowError::Eos)?)
+                        present(
+                            &pool,
+                            &next,
+                            sink.pull_sample().map_err(|_| gst::FlowError::Eos)?,
+                        )
                     })
                     .build(),
             )
@@ -99,7 +131,7 @@ impl InWindowPlayer {
             .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
         let mut player = Self {
             pipeline,
-            sink,
+            external: None,
             surface,
             pending_seek: None,
             preroll: false,
@@ -150,19 +182,19 @@ impl InWindowPlayer {
         if let Some(i) = index {
             self.track(false, i)?;
         }
+        self.external = None;
+        self.text_enabled(index.is_some());
+        Ok(())
+    }
+    fn text_enabled(&self, enabled: bool) {
         self.pipeline.set_property_from_str(
             "flags",
-            if index.is_some() {
+            if enabled {
                 "video+audio+text+soft-volume+deinterlace+soft-colorbalance"
             } else {
                 "video+audio+soft-volume+deinterlace+soft-colorbalance"
             },
         );
-        Ok(())
-    }
-    pub(crate) fn quality(&self, height: i32) {
-        self.sink.set_caps(Some(&caps(height)));
-        self.sink.send_event(gst::event::Reconfigure::new());
     }
     fn position(&self) -> Option<u64> {
         self.pending_seek.or_else(|| {
@@ -211,7 +243,10 @@ impl PlaybackBackend for InWindowPlayer {
         self.info.playback_rate = 1.;
         self.preroll = true;
         self.pending_seek = None;
+        self.info.presented_frames = 0;
         self.pipeline.set_property("uri", key);
+        self.pipeline
+            .set_property("suburi", self.external.as_ref().map(url::Url::as_str));
         self.play()
     }
     fn play(&mut self) -> Result<()> {
@@ -234,7 +269,7 @@ impl PlaybackBackend for InWindowPlayer {
         if rate != self.info.playback_rate {
             self.seek(
                 self.position().unwrap_or(self.info.position_ms),
-                rate.clamp(0.97, 1.03),
+                rate.clamp(0.5, 2.0),
             )?;
         }
         Ok(())
@@ -254,6 +289,17 @@ impl PlaybackBackend for InWindowPlayer {
                 }
                 gst::MessageView::AsyncDone(_) if self.preroll => {
                     self.preroll = false;
+                    if matches!(self.info.media_kind, MediaKind::Movie | MediaKind::Tv)
+                        && self.pipeline.property::<i32>("n-video") == 0
+                    {
+                        return Err(PlaybackError::Pipeline("decode the video track"));
+                    }
+                    if self.external.is_some() {
+                        let count = self.pipeline.property::<i32>("n-text");
+                        if count > 0 {
+                            self.track(false, count - 1)?;
+                        }
+                    }
                     if let Some(pos) = self.pending_seek.take() {
                         self.seek_ms(pos)?;
                     }
@@ -293,13 +339,16 @@ impl PlaybackBackend for InWindowPlayer {
 pub(crate) enum Setting {
     Audio(i32),
     Subtitle(Option<i32>),
-    Quality(i32),
+    External(u64),
+    Quality(crate::quality::Quality),
+    Speed(crate::quality::Speed),
 }
 
 pub(crate) trait LivePlayer: PlaybackBackend {
     fn sample(&mut self) -> Result<Option<u64>>;
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()>;
     fn configure(&mut self, setting: Setting) -> Result<()>;
+    fn external(&mut self, url: url::Url) -> Result<()>;
 }
 impl LivePlayer for InWindowPlayer {
     fn sample(&mut self) -> Result<Option<u64>> {
@@ -309,18 +358,35 @@ impl LivePlayer for InWindowPlayer {
         self.audio(volume, muted);
         Ok(())
     }
+    fn external(&mut self, url: url::Url) -> Result<()> {
+        // playbin reads suburi while opening the resource, before preroll.
+        let uri = self
+            .pipeline
+            .property::<Option<String>>("current-uri")
+            .or_else(|| self.pipeline.property::<Option<String>>("uri"))
+            .ok_or(PlaybackError::Pipeline("read the current video URI"))?;
+        let t = self.telemetry();
+        self.external = Some(url);
+        self.text_enabled(true);
+        self.load(&uri, t.media_kind, t.duration_ms)?;
+        if t.state == TransportState::Paused {
+            self.pause()?;
+        }
+        self.seek(t.position_ms, t.playback_rate)
+    }
     fn configure(&mut self, setting: Setting) -> Result<()> {
         match setting {
             Setting::Audio(i) => self.track(true, i),
             Setting::Subtitle(i) => self.subtitle(i),
-            Setting::Quality(h) => {
-                self.quality(h);
-                Ok(())
-            }
+            Setting::Speed(speed) => self.set_rate(speed.rate()),
+            _ => Err(PlaybackError::Pipeline("apply that setting")),
         }
     }
 }
 impl LivePlayer for crate::playback::MpvIpcBackend {
+    fn external(&mut self, url: url::Url) -> Result<()> {
+        self.add_subtitle(url.as_str())
+    }
     fn sample(&mut self) -> Result<Option<u64>> {
         self.sample_position()
     }
@@ -331,13 +397,27 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
         match setting {
             Setting::Audio(i) => self.audio_track(i as u32 + 1),
             Setting::Subtitle(i) => self.subtitle_track(i.map(|idx| idx as u32 + 1)),
-            Setting::Quality(_) => Err(PlaybackError::Rejected("in-window resolution")),
+            Setting::Speed(speed) => self.set_rate(speed.rate()),
+            _ => Err(PlaybackError::Rejected("setting")),
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pool_reuses_planes_only_after_release() -> std::result::Result<(), &'static str> {
+        let pool = FramePool::default();
+        let first = pool.take(4096).ok_or("missing frame buffer")?;
+        let ptr = first.as_ptr();
+        let _second = pool.take(4096).ok_or("missing frame buffer")?;
+        let _third = pool.take(4096).ok_or("missing frame buffer")?;
+        assert!(pool.take(4096).is_none());
+        pool.recycle([first, vec![]]);
+        let recycled = pool.take(4096).ok_or("missing frame buffer")?;
+        assert_eq!(recycled.as_ptr(), ptr);
+        Ok(())
+    }
     #[test]
     fn ffmpeg_clip_reaches_rune_and_obeys_transport()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -351,7 +431,9 @@ mod tests {
                     "-f",
                     "lavfi",
                     "-i",
-                    "testsrc2=size=320x180:rate=24",
+                    "testsrc2=size=1344x756:rate=24",
+                    "-preset",
+                    "ultrafast",
                     "-t",
                     "3",
                     "-c:v",
@@ -384,7 +466,7 @@ mod tests {
             px.swap(0, 2);
         }
         let pixels = rune::Pixels::from_rgba(bytes.width, bytes.height, rgba);
-        assert_eq!(pixels.size(), (320, 180));
+        assert_eq!(pixels.size(), (1344, 756));
         let data = pixels.rgba();
         assert!(
             data.as_chunks::<4>()
@@ -398,14 +480,37 @@ mod tests {
                 .iter()
                 .any(|p| p[1] > 180 && p[0] < 80)
         );
-        player.configure(Setting::Quality(144))?;
+        let sub = dir.path().join("external.srt");
+        std::fs::write(
+            &sub,
+            "1\n00:00:00,000 --> 00:00:02,900\nExternal subtitle\n\n",
+        )?;
+        let url = url::Url::from_file_path(sub).map_err(|_| "subtitle path")?;
+        player.external(url.clone())?;
+        while player.preroll {
+            assert!(start.elapsed().as_secs() < 8);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            player.tick(0)?;
+        }
+        assert_eq!(
+            player
+                .pipeline
+                .property::<Option<String>>("current-suburi")
+                .as_deref(),
+            Some(url.as_str())
+        );
+        assert_eq!(player.pipeline.property::<i32>("n-text"), 1);
+        assert_eq!(player.pipeline.property::<i32>("current-text"), 0);
+        player.subtitle(None)?;
+        player.set_rate(1.5)?;
+        assert_eq!(player.telemetry().playback_rate, 1.5);
         player.seek_ms(1500)?;
         player.set_rate(1.015)?;
         player.play()?;
         std::thread::sleep(std::time::Duration::from_millis(180));
         player.tick(0)?;
         assert!((1500..2500).contains(&player.telemetry().position_ms));
-        assert!(surface.latest().is_some_and(|f| f.size[1] <= 144));
+        assert!(surface.latest().is_some_and(|f| f.size == [1344, 756]));
         Ok(())
     }
 }

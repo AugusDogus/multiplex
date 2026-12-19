@@ -165,6 +165,67 @@ code {
 .web-row > .mpx-input {
   flex: 1;
 }
+/* Download is a real link (the browser saves the file) styled as a button. */
+a.mpx-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+/* People pills: Plex friends to invite, Plex Home profiles to switch to. */
+.web-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--web-space-2);
+}
+.web-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-2);
+  padding: var(--web-space-1) var(--web-space-3) var(--web-space-1) var(--web-space-1);
+  border: var(--web-hairline);
+  border-radius: var(--web-radius-pill);
+  background: var(--mpx-color-surface2);
+  color: var(--mpx-color-text-primary);
+  font: inherit;
+  font-size: var(--mpx-font-size-caption);
+  cursor: pointer;
+  transition:
+    background-color var(--mpx-duration-lift) var(--mpx-ease),
+    border-color var(--mpx-duration-lift) var(--mpx-ease);
+}
+.web-chip[aria-pressed="true"] {
+  background: var(--mpx-color-text-primary);
+  border-color: var(--mpx-color-text-primary);
+  color: var(--mpx-color-canvas);
+}
+.web-chip[aria-pressed="true"] .web-muted {
+  color: inherit;
+}
+.web-chip:disabled {
+  cursor: default;
+}
+.web-chip:focus-visible {
+  outline: var(--web-focus-ring);
+  outline-offset: var(--mpx-min-stroke);
+}
+@media (hover: hover) and (pointer: fine) {
+  .web-chip:hover:not(:disabled):not([aria-pressed="true"]) {
+    background: var(--mpx-color-surface4);
+  }
+}
+.web-chip__avatar {
+  display: inline-grid;
+  place-items: center;
+  inline-size: calc(var(--mpx-poster-gap) * 1.25);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--mpx-color-surface4);
+  color: var(--mpx-color-text-primary);
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 700;
+}
 .web-list {
   display: grid;
   gap: var(--web-space-2);

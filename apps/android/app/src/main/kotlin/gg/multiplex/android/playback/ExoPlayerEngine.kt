@@ -4,9 +4,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -18,12 +22,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.playback.SubtitleSidecar
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -41,13 +47,13 @@ import java.util.concurrent.ExecutionException
  * media-timeline positions and backward seeks before the resume point stay inside the playlist.
  */
 class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
-    override val backend = PlaybackBackend.ExoPlayer
-
     private val _status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
     override val status: StateFlow<PlaybackStatus> = _status.asStateFlow()
 
     private val _tracks = MutableStateFlow(PlayerTracks.None)
     override val tracks: StateFlow<PlayerTracks> = _tracks.asStateFlow()
+
+    override val cues: StateFlow<List<String>> = PlaybackCueBridge.cues
 
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
@@ -68,11 +74,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             _tracks.value = tracks.toPlayerTracks()
         }
 
-        override fun onPlayerError(error: PlaybackException) {
-            _status.value = PlaybackStatus.Failed(
-                "Playback stopped: ${error.errorCodeName}. The server may have ended the stream; press play to retry, " +
-                    "or pick a lower quality.",
-            )
+        override fun onCues(cueGroup: CueGroup) {
+            val lines = cueLines(cueGroup)
+            if (lines.isNotEmpty()) PlaybackCueBridge.publishCues(lines)
         }
     }
 
@@ -129,6 +133,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             rate = player.playbackParameters.speed,
             hasNext = player.hasNextMediaItem(),
             sampledAtMs = SystemClock.elapsedRealtime(),
+            error = player.playerError?.let(::describe),
         )
     }
 
@@ -167,6 +172,12 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         queue = emptyList()
         _status.value = PlaybackStatus.Idle
         _tracks.value = PlayerTracks.None
+        PlaybackCueBridge.clear()
+    }
+
+    override fun retry() = withPlayer {
+        it.prepare()
+        it.play()
     }
 
     override fun selectTrack(option: TrackOption) = withPlayer { player ->
@@ -179,6 +190,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     }
 
     override fun disableSubtitles() = withPlayer { player ->
+        PlaybackCueBridge.publishCues(emptyList())
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
@@ -188,7 +200,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     @Composable
     override fun VideoSurface(modifier: Modifier) {
         val player by controller.collectAsState()
-        PlayerSurface(player = player, modifier = modifier, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+        val aspectRatio by PlaybackCueBridge.videoAspectRatio.collectAsState()
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            val surfaceModifier = aspectRatio?.let { Modifier.fillMaxWidth().aspectRatio(it) } ?: Modifier.fillMaxWidth()
+            PlayerSurface(player = player, modifier = surfaceModifier, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+        }
     }
 
     /** Samples the playhead for transport and mini-player progress, only while playback is moving. */
@@ -209,8 +225,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             .build()
         val builder = MediaItem.Builder().setMediaId(nowPlaying.ratingKey).setMediaMetadata(metadata)
         return when (val i = intent) {
-            is PlaybackIntent.Direct -> builder.setUri(i.url).build()
+            is PlaybackIntent.Direct -> builder.setUri(i.url).setSubtitleConfigurations(i.subtitles.map(::sidecar)).build()
             is PlaybackIntent.Hls -> builder.setUri(i.url).setMimeType(MimeTypes.APPLICATION_M3U8)
+                .setSubtitleConfigurations(i.subtitles.map(::sidecar))
                 .apply { if (i.live) setLiveConfiguration(MediaItem.LiveConfiguration.Builder().build()) }
                 .build()
             is PlaybackIntent.Image -> builder.setUri(i.url).build()
@@ -219,6 +236,25 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     private companion object {
         const val POSITION_SAMPLE_MS = 250L
+
+        /** A Plex sidecar subtitle as a side-loaded track, labeled and flagged the way Plex reports it. */
+        fun sidecar(subtitle: SubtitleSidecar): MediaItem.SubtitleConfiguration {
+            val flags = (if (subtitle.selected) C.SELECTION_FLAG_DEFAULT else 0) or (if (subtitle.forced) C.SELECTION_FLAG_FORCED else 0)
+            return MediaItem.SubtitleConfiguration.Builder(subtitle.url.toUri())
+                .setId("plex-subtitle-${subtitle.streamId}")
+                .setMimeType(subtitle.mimeType)
+                .setLanguage(subtitle.language)
+                .setLabel(subtitle.label)
+                .setSelectionFlags(flags)
+                .build()
+        }
+
+        fun cueLines(group: CueGroup): List<String> =
+            group.cues.mapNotNull { cue -> cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+
+        fun describe(error: PlaybackException): String =
+            "Playback stopped: ${error.errorCodeName}. The server may have ended the stream or this device cannot decode it. " +
+                "Retry, or pick a lower quality to have the server transcode it."
 
         fun Tracks.toPlayerTracks(): PlayerTracks {
             fun options(type: TrackType, trackType: Int): List<TrackOption> =
@@ -233,6 +269,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                             label = format.label ?: language?.let { Locale.forLanguageTag(it).displayLanguage.ifBlank { it } } ?: "Track ${trackIndex + 1}",
                             language = language,
                             selected = group.isTrackSelected(trackIndex),
+                            codec = format.codecs ?: format.sampleMimeType?.substringAfter('/'),
                         )
                     }
                 }

@@ -1,11 +1,14 @@
 #if os(iOS) || os(tvOS)
 import AVFoundation
+#if os(iOS)
+import AVKit
+#endif
 import MultiplexCore
 import Observation
 import os
 
 /// Native AVPlayer backend: Direct Play of Apple-native files, HLS (VOD transcode, audio and
-/// Live TV), AirPlay external playback, and SharePlay via `AVPlaybackCoordinator`.
+/// Live TV), AirPlay external playback, Picture-in-Picture, and SharePlay via `AVPlaybackCoordinator`.
 @MainActor
 @Observable
 public final class AVPlayerPlaybackEngine: PlaybackController {
@@ -20,6 +23,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingResumeSeekMs: UInt64?
+    @ObservationIgnored private var pendingAutoplay = false
+    #if os(iOS)
+    @ObservationIgnored private var pipController: AVPictureInPictureController?
+    @ObservationIgnored private var pipPossibleObserver: NSKeyValueObservation?
+    @ObservationIgnored private var pipActiveObserver: NSKeyValueObservation?
+    #endif
     private static let log = Logger(subsystem: "gg.multiplex", category: "AVPlayerPlaybackEngine")
 
     public init() {
@@ -33,6 +44,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// from leaving a periodic time observer or notification block registered.
     isolated deinit {
         removeObservers()
+        #if os(iOS)
+        detachPictureInPicture()
+        #endif
     }
 
     private func removeObservers() {
@@ -50,6 +64,58 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         endObserver = nil
     }
 
+    #if os(iOS)
+    /// Binds an `AVPictureInPictureController` to the live `AVPlayerLayer` when supported.
+    public func attachPictureInPicture(to playerLayer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            if state.isPictureInPicturePossible { state.isPictureInPicturePossible = false }
+            if state.isPictureInPictureActive { state.isPictureInPictureActive = false }
+            return
+        }
+        if pipController?.playerLayer === playerLayer { return }
+        detachPictureInPicture()
+        guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else { return }
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        pipController = controller
+        pipPossibleObserver = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, change in
+            let possible = change.newValue ?? false
+            Task { @MainActor [weak self] in
+                guard let self, self.state.isPictureInPicturePossible != possible else { return }
+                self.state.isPictureInPicturePossible = possible
+            }
+        }
+        pipActiveObserver = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] _, change in
+            let active = change.newValue ?? false
+            Task { @MainActor [weak self] in
+                guard let self, self.state.isPictureInPictureActive != active else { return }
+                self.state.isPictureInPictureActive = active
+            }
+        }
+    }
+
+    private func detachPictureInPicture() {
+        pipPossibleObserver?.invalidate()
+        pipPossibleObserver = nil
+        pipActiveObserver?.invalidate()
+        pipActiveObserver = nil
+        if pipController?.isPictureInPictureActive == true {
+            pipController?.stopPictureInPicture()
+        }
+        pipController = nil
+        state.isPictureInPicturePossible = false
+        state.isPictureInPictureActive = false
+    }
+
+    public func togglePictureInPicture() {
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else if pipController.isPictureInPicturePossible {
+            pipController.startPictureInPicture()
+        }
+    }
+    #endif
+
     public func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool) {
         stop()
         guard let source = intent.playableSource(resumeAtMs: resumeAtMs) else {
@@ -62,23 +128,31 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             return false
         }())
 
+        loadGeneration &+= 1
+        let generation = loadGeneration
+
         let item = AVPlayerItem(url: source.url)
         player.replaceCurrentItem(with: item)
+        let pipPossible = state.isPictureInPicturePossible
+        let pipActive = state.isPictureInPictureActive
         state = PlaybackState()
         state.status = .loading
-        if source.startMs > 0 {
-            player.seek(to: CMTime(value: CMTimeValue(source.startMs), timescale: 1000))
-        }
+        state.isPictureInPicturePossible = pipPossible
+        state.isPictureInPictureActive = pipActive
+
+        // Wait until `.readyToPlay` before issuing the single resume seek so HLS transcodes
+        // (which always request `offset=0`) never double-offset or drop early seeks.
+        pendingResumeSeekMs = source.startMs > 0 ? source.startMs : nil
+        pendingAutoplay = source.startMs > 0 ? autoplay : false
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
         }
-        readyObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-            let ready = item.status == .readyToPlay
+        readyObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.state.isReadyToPlay = ready
-                if ready { self.refreshMediaTracks() }
+                guard let self, self.loadGeneration == generation else { return }
+                let status = self.player.currentItem?.status ?? .unknown
+                self.handleItemStatus(status, generation: generation)
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -87,7 +161,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.loadGeneration == generation else { return }
                 self.state.status = .ended
                 self.onEnded?()
             }
@@ -96,16 +170,73 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             let url = source.url
             hdrTask = Task { [weak self] in
                 let isHDR = await Self.containsHDR(url)
-                self?.state.isHDR = isHDR
+                guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
+                self.state.isHDR = isHDR
             }
         }
-        if autoplay { player.play() }
+        if source.startMs == 0 && autoplay {
+            player.play()
+        }
     }
 
-    public func play() { player.play() }
-    public func pause() { player.pause() }
+    private func handleItemStatus(_ status: AVPlayerItem.Status, generation: UInt64) {
+        switch status {
+        case .readyToPlay:
+            state.isReadyToPlay = true
+            refreshMediaTracks()
+            if let resumeMs = pendingResumeSeekMs {
+                pendingResumeSeekMs = nil
+                let shouldPlay = pendingAutoplay
+                pendingAutoplay = false
+                let target = CMTime(value: CMTimeValue(resumeMs), timescale: 1000)
+                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.loadGeneration == generation else { return }
+                        self.state.positionMs = resumeMs
+                        self.state.sampledAtMs = PlaybackState.clockMs()
+                        if shouldPlay {
+                            self.player.play()
+                        }
+                    }
+                }
+            } else if pendingAutoplay {
+                pendingAutoplay = false
+                player.play()
+            }
+        case .failed:
+            state.isReadyToPlay = false
+            pendingResumeSeekMs = nil
+            pendingAutoplay = false
+            let detail = player.currentItem?.error?.localizedDescription ?? "Unable to open media stream"
+            state.status = .failed("Playback stopped: \(detail). Try again, or pick a lower quality.")
+        case .unknown:
+            state.isReadyToPlay = false
+        @unknown default:
+            state.isReadyToPlay = false
+        }
+    }
+
+    public func play() {
+        if pendingResumeSeekMs != nil && !state.isReadyToPlay {
+            pendingAutoplay = true
+            return
+        }
+        player.play()
+    }
+
+    public func pause() {
+        pendingAutoplay = false
+        player.pause()
+    }
 
     public func seek(toMs positionMs: UInt64) {
+        if !state.isReadyToPlay {
+            pendingResumeSeekMs = positionMs
+            state.positionMs = positionMs
+            state.sampledAtMs = PlaybackState.clockMs()
+            return
+        }
+        pendingResumeSeekMs = nil
         player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
         state.positionMs = positionMs
         state.sampledAtMs = PlaybackState.clockMs()
@@ -140,23 +271,36 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     }
 
     public func stop() {
+        loadGeneration &+= 1
+        pendingResumeSeekMs = nil
+        pendingAutoplay = false
         removeObservers()
+        #if os(iOS)
+        if pipController?.isPictureInPictureActive == true {
+            pipController?.stopPictureInPicture()
+        }
+        let pipPossible = pipController?.isPictureInPicturePossible ?? false
+        #else
+        let pipPossible = false
+        #endif
         player.pause()
         player.defaultRate = 1
         player.replaceCurrentItem(with: nil)
         state = PlaybackState()
+        state.isPictureInPicturePossible = pipPossible
     }
 
     private func refreshMediaTracks() {
         guard let item = player.currentItem else { return }
         tracksTask?.cancel()
+        let generation = loadGeneration
         let assetBox = UncheckedSendableBox(value: item.asset)
         tracksTask = Task { [weak self] in
             let groups = await Self.loadMediaGroups(from: assetBox)
-            guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            guard !Task.isCancelled, let self, self.loadGeneration == generation, let currentItem = self.player.currentItem else { return }
             self.audibleGroup = groups.value.audible
             self.legibleGroup = groups.value.legible
-            self.publishTrackOptions(for: item)
+            self.publishTrackOptions(for: currentItem)
         }
     }
 
@@ -173,10 +317,11 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         let selection = item.currentMediaSelection
         if let audibleGroup {
             let selected = selection.selectedMediaOption(in: audibleGroup)
+            let labels = Self.disambiguatedLabels(for: audibleGroup.options)
             state.audioTracks = audibleGroup.options.enumerated().map { index, option in
                 MediaTrackOption(
                     id: "av-audio-\(index)",
-                    displayName: option.displayName,
+                    displayName: labels[index],
                     languageCode: option.extendedLanguageTag,
                     isSelected: option == selected
                 )
@@ -187,17 +332,43 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
         if let legibleGroup {
             let selected = selection.selectedMediaOption(in: legibleGroup)
-            state.subtitleTracks = legibleGroup.options.enumerated().compactMap { index, option in
-                // Exclude forced-only tracks only if they have no display name; keep real subtitle tracks.
+            let labels = Self.disambiguatedLabels(for: legibleGroup.options)
+            state.subtitleTracks = legibleGroup.options.enumerated().map { index, option in
                 MediaTrackOption(
                     id: "av-sub-\(index)",
-                    displayName: option.displayName,
+                    displayName: labels[index],
                     languageCode: option.extendedLanguageTag,
                     isSelected: option == selected
                 )
             }
         } else {
             state.subtitleTracks = []
+        }
+    }
+
+    private static func disambiguatedLabels(for options: [AVMediaSelectionOption]) -> [String] {
+        var counts: [String: Int] = [:]
+        for option in options {
+            counts[option.displayName, default: 0] += 1
+        }
+        var seen: [String: Int] = [:]
+        return options.map { option in
+            let base = option.displayName
+            guard (counts[base] ?? 0) > 1 else { return base }
+            var qualifiers: [String] = []
+            if option.hasMediaCharacteristic(.containsOnlyForcedSubtitles), !base.localizedCaseInsensitiveContains("forced") {
+                qualifiers.append("Forced")
+            }
+            if option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility), !base.localizedCaseInsensitiveContains("sdh") {
+                qualifiers.append("SDH")
+            }
+            if let lang = option.extendedLanguageTag, !lang.isEmpty, !base.localizedCaseInsensitiveContains(lang) {
+                qualifiers.append(lang)
+            }
+            let candidate = qualifiers.isEmpty ? base : "\(base) (\(qualifiers.joined(separator: ", ")))"
+            let occurrence = (seen[candidate] ?? 0) + 1
+            seen[candidate] = occurrence
+            return occurrence > 1 ? "\(candidate) #\(occurrence)" : candidate
         }
     }
 
@@ -208,8 +379,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     private func tick(_ time: CMTime) {
         if time.isNumeric, time.seconds.isFinite, time.seconds >= 0 {
-            state.positionMs = UInt64(time.seconds * 1000)
-            state.sampledAtMs = PlaybackState.clockMs()
+            if pendingResumeSeekMs == nil {
+                state.positionMs = UInt64(time.seconds * 1000)
+                state.sampledAtMs = PlaybackState.clockMs()
+            }
         }
         if let duration = player.currentItem?.duration, duration.isNumeric, duration.seconds.isFinite {
             state.durationMs = UInt64(max(0, duration.seconds) * 1000)

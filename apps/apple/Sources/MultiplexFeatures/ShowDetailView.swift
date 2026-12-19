@@ -13,6 +13,8 @@ public struct ShowDetailView: View {
     @State private var episodesBySeason: [String: [MediaItem]] = [:]
     @State private var isLoadingSeasons = false
     @State private var isLoadingEpisodes = false
+    @State private var heroContainerWidth: CGFloat = 0
+    @State private var inviteItem: MediaItem?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
@@ -55,15 +57,24 @@ public struct ShowDetailView: View {
         .task(id: show.ratingKey) {
             await loadSeasons()
         }
+        .multiplexSheet(isPresented: Binding(get: { inviteItem != nil }, set: { if !$0 { inviteItem = nil } })) {
+            if let episode = inviteItem {
+                WatchTogetherInviteSheet(item: episode, dismiss: { inviteItem = nil })
+                    .environment(app)
+            }
+        }
     }
 
     private var showHero: some View {
-        let height = theme.vh(MultiplexTokens.Primitive.heroHeightVh)
+        let heroHeight = theme.vh(MultiplexTokens.Primitive.heroHeightVh)
         let aspect = MultiplexTokens.Primitive.heroBackdrop
+        let effectiveWidth = heroContainerWidth > 0 ? heroContainerWidth : heroHeight * CGFloat(aspect.ratio)
+        let pixelWidth = Int((effectiveWidth * displayScale).rounded())
+        let pixelHeight = Int((heroHeight * displayScale).rounded())
         return MultiplexHero(
             title: show.title,
             summary: show.summary,
-            backdrop: app.artwork(show.art ?? show.thumb, width: height * CGFloat(aspect.ratio) * displayScale, aspect: aspect)
+            backdrop: app.artwork(show.art ?? show.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         ) {
             if let episode = primaryEpisode {
                 Button(playLabel(for: episode), systemImage: "play.fill") {
@@ -71,10 +82,19 @@ public struct ShowDetailView: View {
                 }
                 .multiplexGlassButton(prominent: true)
                 Button("Watch Together", systemImage: "person.2.fill") {
-                    Task { await app.room.start(watching: episode) }
+                    if app.friends.isEmpty {
+                        Task { await app.room.start(watching: episode) }
+                    } else {
+                        inviteItem = episode
+                    }
                 }
                 .multiplexGlassButton()
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth > 0 { heroContainerWidth = newWidth }
         }
     }
 
@@ -112,7 +132,13 @@ public struct ShowDetailView: View {
                 EpisodeRow(
                     episode: episode,
                     onPlay: { app.play(episode, episodeQueue: currentEpisodes) },
-                    onWatchTogether: { Task { await app.room.start(watching: episode) } },
+                    onWatchTogether: {
+                        if app.friends.isEmpty {
+                            Task { await app.room.start(watching: episode) }
+                        } else {
+                            inviteItem = episode
+                        }
+                    },
                     onToggleWatched: {
                         Task {
                             let target = !episode.isWatched
@@ -226,6 +252,7 @@ private struct EpisodeRow: View {
                         .labelStyle(.iconOnly)
                         .multiplexGlassButton()
                         .accessibilityLabel("Watch Together \(episode.title)")
+                    DownloadActionButton(item: episode, iconOnly: true)
                     Button(
                         episode.isWatched ? "Mark Unwatched" : "Mark Watched",
                         systemImage: episode.isWatched ? "eye.slash" : "checkmark",

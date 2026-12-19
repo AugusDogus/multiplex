@@ -4,11 +4,12 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Toolbar server switcher menu plus Account / Server settings sheet.
+/// Toolbar server & Plex Home profile switcher menu plus Account / Server / Downloads settings sheet.
 public struct ServerSwitcherMenu: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @State private var settingsVisible = false
+    @State private var pinTarget: HomeUser?
 
     public init() {}
 
@@ -30,6 +31,21 @@ public struct ServerSwitcherMenu: View {
                     }
                 }
             }
+            if app.homeUsers.count > 1 {
+                Section("Plex Home Profile") {
+                    ForEach(app.homeUsers) { user in
+                        let isCurrent = user.uuid == app.session?.user.uuid
+                        Button {
+                            selectHomeUser(user)
+                        } label: {
+                            Label(
+                                user.displayName,
+                                systemImage: isCurrent ? "checkmark" : (user.isProtected ? "lock.fill" : "person.crop.circle")
+                            )
+                        }
+                    }
+                }
+            }
             Divider()
             Button("Refresh Library", systemImage: "arrow.clockwise") {
                 Task { await app.refresh() }
@@ -46,10 +62,25 @@ public struct ServerSwitcherMenu: View {
             .font(theme.font(.caption))
             .foregroundStyle(theme.palette.textPrimary.color)
         }
-        .accessibilityLabel("Switch server, current \(app.server?.name ?? "none")")
+        .accessibilityLabel("Switch server or profile, current \(app.server?.name ?? "none")")
         .multiplexSheet(isPresented: $settingsVisible) {
             SettingsSheet(dismiss: { settingsVisible = false })
                 .environment(app)
+        }
+        .multiplexSheet(isPresented: Binding(get: { pinTarget != nil }, set: { if !$0 { pinTarget = nil } })) {
+            if let user = pinTarget {
+                HomePinSheet(user: user, dismiss: { pinTarget = nil })
+                    .environment(app)
+            }
+        }
+    }
+
+    private func selectHomeUser(_ user: HomeUser) {
+        guard user.uuid != app.session?.user.uuid else { return }
+        if user.isProtected {
+            pinTarget = user
+        } else {
+            Task { _ = await app.switchHomeUser(user, pin: nil) }
         }
     }
 
@@ -61,6 +92,7 @@ public struct ServerSwitcherMenu: View {
 
 public struct SettingsSheet: View {
     let dismiss: () -> Void
+    @State private var pinTarget: HomeUser?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -78,6 +110,44 @@ public struct SettingsSheet: View {
                             Text("@\(user.username)")
                                 .font(theme.font(.caption))
                                 .foregroundStyle(theme.palette.textSecondary.color)
+                        }
+                    }
+                }
+                if !app.homeUsers.isEmpty {
+                    Section("Plex Home Profiles") {
+                        ForEach(app.homeUsers) { user in
+                            let isCurrent = user.uuid == app.session?.user.uuid
+                            Button {
+                                guard !isCurrent else { return }
+                                if user.isProtected {
+                                    pinTarget = user
+                                } else {
+                                    Task {
+                                        if await app.switchHomeUser(user, pin: nil) {
+                                            dismiss()
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: theme.gap / 4) {
+                                        Text(user.displayName)
+                                            .font(theme.font(.body))
+                                            .foregroundStyle(theme.palette.textPrimary.color)
+                                        Text(profileSubtitle(user))
+                                            .font(theme.font(.caption))
+                                            .foregroundStyle(theme.palette.textSecondary.color)
+                                    }
+                                    Spacer()
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(theme.palette.accent.color)
+                                    } else if user.isProtected {
+                                        Image(systemName: "lock.fill")
+                                            .foregroundStyle(theme.palette.textTertiary.color)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -107,6 +177,21 @@ public struct SettingsSheet: View {
                         }
                     }
                 }
+                Section("Offline") {
+                    NavigationLink {
+                        DownloadsView(embedded: true)
+                    } label: {
+                        HStack {
+                            Label("Downloads", systemImage: "arrow.down.circle")
+                            Spacer()
+                            if !app.downloads.entries.isEmpty {
+                                Text("\(app.downloads.entries.count)")
+                                    .font(theme.font(.caption).monospacedDigit())
+                                    .foregroundStyle(theme.palette.textSecondary.color)
+                            }
+                        }
+                    }
+                }
                 Section {
                     Button("Sign Out", role: .destructive) {
                         dismiss()
@@ -121,12 +206,77 @@ public struct SettingsSheet: View {
                 }
             }
         }
+        .multiplexSheet(isPresented: Binding(get: { pinTarget != nil }, set: { if !$0 { pinTarget = nil } })) {
+            if let user = pinTarget {
+                HomePinSheet(user: user, dismiss: { pinTarget = nil }, onSwitched: dismiss)
+                    .environment(app)
+            }
+        }
+    }
+
+    private func profileSubtitle(_ user: HomeUser) -> String {
+        var tags: [String] = []
+        if user.isAdmin { tags.append("Admin") }
+        if user.isRestricted { tags.append("Managed") }
+        if user.isGuest { tags.append("Guest") }
+        if user.isProtected { tags.append("PIN Protected") }
+        return tags.isEmpty ? "Plex Home" : tags.joined(separator: " · ")
     }
 
     private func serverDetail(_ server: VerifiedServer) -> String {
         let ownership = server.owned ? "Owned" : "Shared"
         let locality = server.local ? "Local" : (server.relay ? "Relay" : "Remote")
         return "\(ownership) · \(locality)"
+    }
+}
+
+private struct HomePinSheet: View {
+    let user: HomeUser
+    let dismiss: () -> Void
+    let onSwitched: (() -> Void)?
+    @State private var pin = ""
+    @State private var isSubmitting = false
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    init(user: HomeUser, dismiss: @escaping () -> Void, onSwitched: (() -> Void)? = nil) {
+        self.user = user
+        self.dismiss = dismiss
+        self.onSwitched = onSwitched
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Enter PIN for \(user.displayName)") {
+                    SecureField("4-digit PIN", text: $pin)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                        .font(theme.font(.title).monospaced())
+                }
+                Section {
+                    Button(isSubmitting ? "Switching..." : "Switch Profile") {
+                        isSubmitting = true
+                        Task {
+                            let ok = await app.switchHomeUser(user, pin: pin)
+                            isSubmitting = false
+                            if ok {
+                                dismiss()
+                                onSwitched?()
+                            }
+                        }
+                    }
+                    .disabled(pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+                }
+            }
+            .navigationTitle("Plex Home PIN")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: dismiss)
+                }
+            }
+        }
     }
 }
 

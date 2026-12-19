@@ -101,6 +101,7 @@ export function Details(
             onChanged={props.onChanged}
           />
         ) : null}
+        <DownloadLink server={catalog.server} item={item} />
       </div>
       {item.type === "show" ? (
         <Seasons client={client} catalog={catalog} show={item} {...actions} />
@@ -110,6 +111,27 @@ export function Details(
         <Children client={client} catalog={catalog} item={item} onSelect={props.onSelect} />
       )}
     </>
+  );
+}
+
+/**
+ * Save the original file from the server (`download=1`, so PMS sends it as an attachment). This
+ * is a plain browser download of the untouched file; nothing is transcoded or cached in-app.
+ */
+function DownloadLink(props: { readonly server: VerifiedServer; readonly item: MediaItem }) {
+  const url = Library.downloadUrl(props.server, props.item);
+  if (Result.isFailure(url)) return null;
+  return (
+    <a
+      className="mpx-button"
+      data-variant="secondary"
+      href={url.success}
+      download
+      rel="noopener"
+      aria-label={`Download ${props.item.title}`}
+    >
+      Download
+    </a>
   );
 }
 
@@ -362,6 +384,7 @@ function EpisodeRow(
           >
             Watch Together
           </button>
+          <DownloadLink server={server} item={episode} />
         </div>
       </div>
     </li>

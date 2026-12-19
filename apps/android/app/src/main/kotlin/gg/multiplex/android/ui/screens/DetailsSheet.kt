@@ -1,6 +1,7 @@
 package gg.multiplex.android.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,11 +13,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -27,9 +34,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.Multiplex
@@ -45,6 +55,7 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
     val item = stack.last()
     var children by remember(item.ratingKey) { mutableStateOf<List<MediaItem>?>(null) }
     LaunchedEffect(item.ratingKey) { if (!item.isPlayable) children = viewModel.children(item) }
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
 
@@ -55,7 +66,7 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
             episodeNumber(item)?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary) }
             item.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 6, overflow = TextOverflow.Ellipsis) }
             if (item.isPlayable) {
-                Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { viewModel.open(item, children ?: listOf(item)); onPlay() }) {
                         Icon(Icons.Default.PlayArrow, null)
                         Text(item.viewOffset?.let { "Resume ${formatClock(it)}" } ?: "Play")
@@ -66,6 +77,12 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
                             Text("Watch Together")
                         }
                     }
+                    if (item.type in DOWNLOADABLE) {
+                        DownloadAction(downloads[item.ratingKey], item.title, onDownload = { viewModel.download(item) }, onDelete = { viewModel.deleteDownload(item) })
+                    }
+                }
+                (downloads[item.ratingKey] as? DownloadState.Failed)?.let { failed ->
+                    Text(failed.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.warning)
                 }
             }
         }
@@ -86,10 +103,15 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
                     },
                     supportingContent = child.index?.let { index -> { Text(if (child.type == "episode") "Episode $index" else "#$index") } },
                     trailingContent = {
-                        if (child.isWatched) {
-                            Icon(Icons.Default.CheckCircle, "Watched", tint = palette.textSecondary)
-                        } else {
-                            child.duration?.let { Text(formatClock(it)) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (child.isWatched) {
+                                Icon(Icons.Default.CheckCircle, "Watched", tint = palette.textSecondary)
+                            } else {
+                                child.duration?.let { Text(formatClock(it)) }
+                            }
+                            if (child.type in DOWNLOADABLE) {
+                                DownloadAction(downloads[child.ratingKey], child.title, onDownload = { viewModel.download(child) }, onDelete = { viewModel.deleteDownload(child) })
+                            }
                         }
                     },
                     colors = ListItemDefaults.colors(containerColor = palette.surface2, contentColor = palette.textPrimary, supportingContentColor = palette.textSecondary, trailingContentColor = palette.textTertiary),
@@ -97,5 +119,40 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
             }
         }
         Spacer(Modifier.height(spacing.gutter))
+    }
+}
+
+/** Item types whose original file can be kept offline. */
+val DOWNLOADABLE = setOf("movie", "episode", "track")
+
+/**
+ * Download control for one item: download, progress with cancel, then a downloaded mark that
+ * asks for a second tap before deleting the offline copy. A failed download offers a retry.
+ */
+@Composable
+fun DownloadAction(state: DownloadState?, title: String, onDownload: () -> Unit, onDelete: () -> Unit) {
+    val palette = Multiplex.palette
+    var confirmDelete by remember(state is DownloadState.Done) { mutableStateOf(false) }
+    when (state) {
+        null -> IconButton(onClick = onDownload) { Icon(Icons.Default.Download, "Download $title", tint = palette.textPrimary) }
+        is DownloadState.Failed -> IconButton(onClick = onDownload) { Icon(Icons.Default.Download, "Retry download of $title", tint = palette.warning) }
+        is DownloadState.Running -> IconButton(onClick = onDelete) {
+            Box(contentAlignment = Alignment.Center) {
+                val fraction = state.fraction
+                if (fraction == null) {
+                    CircularProgressIndicator(color = palette.accent, trackColor = palette.surface4)
+                } else {
+                    CircularProgressIndicator(progress = { fraction }, color = palette.accent, trackColor = palette.surface4)
+                }
+                Icon(Icons.Default.Close, "Cancel download of $title", tint = palette.textPrimary)
+            }
+        }
+        is DownloadState.Done -> IconButton(onClick = { if (confirmDelete) onDelete() else confirmDelete = true }) {
+            if (confirmDelete) {
+                Icon(Icons.Default.Delete, "Delete download of $title", tint = palette.warning)
+            } else {
+                Icon(Icons.Default.DownloadDone, "$title is downloaded; tap again to delete", tint = palette.textPrimary)
+            }
+        }
     }
 }

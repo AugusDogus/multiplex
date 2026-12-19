@@ -1,6 +1,15 @@
 import { Effect, Schema as S } from "effect";
 import { defineContract, implement } from "@multiplex/capability";
-import { account, discover, emulatorOrigin, PlexError, read, report, server } from "./plexClient";
+import {
+  account,
+  discover,
+  emulatorOrigin,
+  PlexError,
+  read,
+  readFriends,
+  report,
+  server,
+} from "./plexClient";
 
 const target = { emulatorOrigin, machineIdentifier: S.optionalKey(S.NonEmptyString) };
 const Item = S.Struct({
@@ -24,6 +33,42 @@ const Rooms = S.Struct({
   rooms: S.Array(S.Struct({ id: S.String, title: S.String, type: S.optionalKey(S.String) })),
 });
 
+const Friend = S.Struct({
+  id: S.Int,
+  title: S.String,
+  username: S.optionalKey(S.NullOr(S.String)),
+  thumb: S.optionalKey(S.NullOr(S.String)),
+});
+const FriendAttributes = S.Array(
+  S.Struct({ ...Friend.fields, id: S.NumberFromString.check(S.isInt()) }),
+);
+const homeUsers = defineContract({
+  name: "plex.homeUsers",
+  description: "List Plex Home profiles and their access flags.",
+  input: S.Struct({ emulatorOrigin }),
+  output: S.Struct({
+    id: S.Int,
+    name: S.String,
+    users: S.Array(
+      S.Struct({
+        ...Friend.fields,
+        uuid: S.NonEmptyString,
+        friendlyName: S.optionalKey(S.NullOr(S.String)),
+        protected: S.Boolean,
+        admin: S.Boolean,
+        restricted: S.Boolean,
+      }),
+    ),
+  }),
+  error: PlexError,
+});
+const friends = defineContract({
+  name: "plex.friends",
+  description: "List Plex friends from the account's XML directory.",
+  input: S.Struct({ emulatorOrigin }),
+  output: S.Struct({ friends: S.Array(Friend) }),
+  error: PlexError,
+});
 const servers = defineContract({
   name: "plex.servers",
   description:
@@ -80,6 +125,30 @@ const rooms = defineContract({
 });
 
 export const plexCapabilities = [
+  implement(
+    homeUsers,
+    Effect.fn("Plex.homeUsers")(function* (input) {
+      const endpoint = yield* account(input.emulatorOrigin);
+      return yield* read(endpoint, "/api/v2/home/users", homeUsers.output);
+    }),
+  ),
+  implement(
+    friends,
+    Effect.fn("Plex.friends")(function* (input) {
+      const endpoint = yield* account(input.emulatorOrigin);
+      const attributes = yield* readFriends(endpoint);
+      const profiles = yield* S.decodeUnknownEffect(FriendAttributes)(attributes).pipe(
+        Effect.mapError(
+          () =>
+            new PlexError({
+              reason: "InvalidResponse",
+              message: "Invalid friend attributes in the Plex /api/users response.",
+            }),
+        ),
+      );
+      return { friends: profiles };
+    }),
+  ),
   implement(servers, (input) =>
     discover(input).pipe(Effect.map((list) => ({ servers: list.map((s) => s.info) }))),
   ),

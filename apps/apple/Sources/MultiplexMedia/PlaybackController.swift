@@ -43,6 +43,10 @@ public struct PlaybackState: Sendable, Equatable {
     public var audioTracks: [MediaTrackOption] = []
     /// Subtitle / closed-caption tracks exposed by the active media asset.
     public var subtitleTracks: [MediaTrackOption] = []
+    /// Whether Picture-in-Picture can start for the current video surface.
+    public var isPictureInPicturePossible = false
+    /// Whether Picture-in-Picture is currently active.
+    public var isPictureInPictureActive = false
 
     public init() {}
 
@@ -97,12 +101,14 @@ public protocol PlaybackController: AnyObject, Sendable {
     func selectAudioTrack(id: String)
     /// Pass `nil` to disable subtitles.
     func selectSubtitleTrack(id: String?)
+    func togglePictureInPicture()
     func stop()
 }
 
 public extension PlaybackController {
     func selectAudioTrack(id: String) {}
     func selectSubtitleTrack(id: String?) {}
+    func togglePictureInPicture() {}
 }
 
 extension PlaybackIntent {

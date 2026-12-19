@@ -1,6 +1,6 @@
 # Multiplex desktop
 
-Run `cargo run -p mpx-desktop` and enter the displayed PIN at `https://plex.tv/link`. The desktop saves verified PIN logins in `$XDG_CONFIG_HOME/multiplex/session.json` or `$HOME/.config/multiplex/session.json` with Unix mode `0600`. Live and individual emulator origins have separate entries. `MPX_PLEX_TOKEN` overrides the live login for one process. The server pill lists identity-verified servers and includes Sign Out for the current environment.
+Run `cargo run -p mpx-desktop` and enter the displayed PIN at `https://plex.tv/link`. The desktop saves verified PIN logins in `$XDG_CONFIG_HOME/multiplex/session.json` or `$HOME/.config/multiplex/session.json` with Unix mode `0600`. Live and individual emulator origins have separate entries. `MPX_PLEX_TOKEN` overrides the live login for one process. The server pill lists identity-verified servers and offers Plex Home profile switching, including PIN-protected accounts, and Sign Out for the current environment.
 
 For a local session, start `bun run emulate` and run the following command in another terminal.
 
@@ -16,22 +16,28 @@ The emulator approves its own PIN. Only an explicit loopback emulator origin all
 - Press / to search. Enter submits a query or selects an item. Choose a show, season and episode in the picker. Escape closes an overlay or stops playback.
 - Select Play or Resume to start a title. The desktop reports progress to Plex and shows Continue Watching when available.
 - Space pauses or resumes. Left and Right seek by 15 seconds during playback. A or S opens audio, subtitle and quality settings. P hides or shows the controls.
-- R toggles Watch Together. N creates a room for the selection. Use I to create one with a Plex user ID invited. J accepts a room ID. Press Enter to join. Live Plex requires an invited seat. L leaves.
+- R toggles Watch Together. N creates a room for the selection. Press I to invite a Plex friend by name. J accepts a room ID. Press Enter to join. Live Plex requires an invited seat. L leaves. Launch with `--room-url multiplex://room/ROOM_ID` or `--room-url https://multiplex.gg/r/ROOM_ID` to join after sign-in.
 - C starts a chat message. Enter sends it and Escape cancels. F sends applause. Click a seat to send a heart.
 
 A worker handles Plex REST, SyncPlay 1.6.4 and player commands. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, track lobby presence and bound social history. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
 
 ## Video output
 
-Build with the GStreamer 1.0 development packages for core, app and video. Install the playback, HTTP, HLS, subtitle, audio output and codec plugins for your media, including GStreamer libav for FFmpeg codecs. GStreamer plays direct parts and HLS with synchronized audio. The app sink uploads BGRA frames into Rune's native surface. Quality limits the displayed resolution locally, with a default of 720p. Track selection targets embedded streams. Live TV requires a playable stream from the server.
+Build with the GStreamer 1.0 development packages for core, app and video. Install the playback, HTTP, HLS, subtitle, audio output and codec plugins for your media, including GStreamer libav for FFmpeg codecs. GStreamer plays direct parts and HLS with synchronized audio. The app sink uploads BGRA frames into Rune's native surface. Original uses native resolution and retries failed direct video through Plex HLS. Selecting 1080p, 720p or 480p requests a server transcode capped at 12, 4 or 1.5 Mbps. Select embedded audio, embedded subtitles or Plex subtitle sidecars in Playback. The solo speed menu offers 0.5× to 2×. Live TV requires a playable stream from the server.
 
 For a separate mpv window, install `mpv` on PATH and set `MPX_EXTERNAL_MPV=1`. Signed URLs travel over private JSON IPC. The GStreamer libraries remain a build dependency.
+
+The player marks movies and episodes watched at 90%. Skip Intro and Skip Credits follow server markers. Solo episodes offer Play Now or Dismiss during the Up Next countdown.
+
+## Offline video
+
+Choose Download on a movie or episode with a direct Plex library part. The app streams the file to a private temporary file and checks its length before publishing under `~/.local/share/multiplex/downloads/`. HLS playlists cannot be saved. Pass the saved file to `--offline` to verify its SHA-256 digest and play without Plex sign-in.
 
 ## Local automation
 
 Pass `--mcp-port 8765` or set `MPX_DESKTOP_MCP_PORT=8765` to enable stateless MCP over HTTP at `http://127.0.0.1:8765/mcp`. Local processes can read the current selection and control playback without authentication. Leave it disabled on shared machines. Snapshot commands ignore this option.
 
-Use `tools/list` for parameter schemas. The endpoint also accepts direct JSON-RPC methods `get_state`, `search`, `select_item`, `play`, `pause`, `seek`, `switch_server` and `toggle_room`. Commands acknowledge queueing. Read `get_state` for the resulting selection, current search results and playback telemetry.
+Use `tools/list` for parameter schemas. The endpoint also accepts direct JSON-RPC methods `get_state`, `search`, `select_item`, `play`, `pause`, `seek`, `set_speed` (numeric `speed`), `switch_server` and `toggle_room`. Commands acknowledge queueing. Read `get_state` for the resulting selection, current search results and playback telemetry.
 
 ## Verification
 
@@ -40,7 +46,14 @@ cargo test -p mpx-desktop
 cargo run -p mpx-desktop -- --snap multiplex.png --tree tree.json --scene room --settle
 ```
 
-The video test uses FFmpeg with libx264 to generate a temporary clip. Snapshots use deterministic mock frames. The available scenes are `home`, `room` and `player`. Add `--emulator http://127.0.0.1:32401` to hydrate the catalog before capture. The default integration test serves HTTP and WebSocket fixtures on an ephemeral loopback port, signs in two accounts, synchronizes them and verifies a Rune GPU PNG and accessibility tree.
+The video test uses FFmpeg with libx264 to generate a temporary clip. `--snap` uses deterministic mock frames. The available scenes are `home`, `room` and `player`. Add `--emulator http://127.0.0.1:32401` to hydrate the catalog before capture. The default integration test serves HTTP and WebSocket fixtures on an ephemeral loopback port, signs in two accounts, synchronizes them and verifies a Rune GPU PNG and accessibility tree.
+
+Use `--snap-player` to capture a real decoded frame with the Rune player controls, without writing playback progress. For live PMS, supply `MPX_PLEX_TOKEN` instead of the emulator option. Omit the rating key to use the first available video.
+
+```sh
+cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32401 --snap-player intro.png --rating-key 204 --position-ms 6000
+cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32401 --snap-player credits.png --rating-key 204 --position-ms 102000
+```
 
 Run these additional checks against a running local emulator. The second command requires mpv and uses null audio and video outputs.
 

@@ -88,6 +88,59 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             }
         }
     }
+
+    /// Plain, user-facing message safe for banners and alerts: never exposes raw `plex.direct`
+    /// hostnames, IP addresses, or internal tokens.
+    public var userFacingMessage: String {
+        switch self {
+        case let .transport(operation, url, reason):
+            "\(operation) could not reach \(Self.friendlyHost(for: url)): \(Self.sanitizeUserMessage(reason)). Check your connection, then retry."
+        case let .httpStatus(operation, url, status) where status == 401:
+            "\(operation) was rejected by \(Self.friendlyHost(for: url)). Your Plex sign-in may have expired; sign in again."
+        case let .httpStatus(operation, url, status):
+            "\(operation) failed on \(Self.friendlyHost(for: url)) (HTTP \(status)). Retry in a moment."
+        case let .decoding(operation, url, _):
+            "\(operation) received an unexpected response from \(Self.friendlyHost(for: url))."
+        case .insecureSchemeRejected:
+            "Refused an insecure connection. Enable secure connections on your Plex server."
+        default:
+            Self.sanitizeUserMessage(description)
+        }
+    }
+
+    /// Removes raw `plex.direct` hostnames and IP addresses from any string shown to users.
+    public static func sanitizeUserMessage(_ text: String) -> String {
+        var output = text
+        let patterns: [(String, String)] = [
+            (#"https?://[^\s/]*\.plex\.direct(?::\d+)?(?:/[^\s]*)?"#, "your Plex server"),
+            (#"\b[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]*plex\.direct(?::\d+)?\b"#, "your Plex server"),
+            (#"https?://(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:/[^\s]*)?"#, "your Plex server"),
+            (#"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"#, "your Plex server"),
+        ]
+        for (pattern, replacement) in patterns {
+            output = output.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
+        return output
+    }
+
+    private static func friendlyHost(for urlString: String) -> String {
+        guard let host = URLComponents(string: urlString)?.host?.lowercased(), !host.isEmpty else {
+            return "your Plex server"
+        }
+        if host.hasSuffix(".plex.direct") || isIPAddress(host) {
+            return "your Plex server"
+        }
+        if host == "plex.tv" || host.hasSuffix(".plex.tv") {
+            return "Plex"
+        }
+        return "your Plex server"
+    }
+
+    private static func isIPAddress(_ host: String) -> Bool {
+        let parts = host.split(separator: ".")
+        if parts.count == 4, parts.allSatisfy({ Int($0) != nil }) { return true }
+        return host.contains(":")
+    }
 }
 
 /// Strips `X-Plex-Token` values so errors are safe to log and display.

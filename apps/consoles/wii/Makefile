@@ -32,7 +32,9 @@ SRCS := \
 
 all: $(BUILD_DIR)/boot.dol
 
-$(BUILD_DIR)/multiplex-wii.elf: $(SRCS)
+include $(GX_DIR)/cinema.mk
+
+$(BUILD_DIR)/multiplex-wii.elf: $(SRCS) $(BUILD_DIR)/gx_cinema.h
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 

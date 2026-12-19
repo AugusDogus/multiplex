@@ -1,5 +1,4 @@
-//! Decode PMS metadata into the shared playable catalog. Ask PMS for leaf types
-//! directly so a large TV/music library doesn't need a request per season or album.
+//! Keep show folders separate from playable leaves so loading a library never walks every season.
 use std::collections::{HashMap, HashSet};
 
 use crate::net::{Error, Result, Session, now_ms};
@@ -83,6 +82,7 @@ struct Item {
     grandparent_title: Option<String>,
     parent_rating_key: Option<String>,
     grandparent_rating_key: Option<String>,
+    next_episode_rating_key: Option<String>,
     #[serde(default, rename = "Media")]
     media: Vec<Media>,
 }
@@ -112,6 +112,7 @@ struct Part {
 pub struct Stream {
     pub id: u64,
     pub stream_type: u8,
+    pub extended_display_title: Option<String>,
     pub display_title: Option<String>,
     pub language: Option<String>,
     pub codec: Option<String>,
@@ -119,11 +120,17 @@ pub struct Stream {
 }
 impl Stream {
     pub fn label(&self) -> String {
-        self.display_title
-            .clone()
-            .or_else(|| self.language.clone())
-            .or_else(|| self.codec.clone())
-            .unwrap_or_else(|| format!("Track {}", self.id))
+        [
+            &self.extended_display_title,
+            &self.display_title,
+            &self.language,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.trim().is_empty())
+        .cloned()
+        .or_else(|| self.codec.clone())
+        .unwrap_or_else(|| format!("Track {}", self.id))
     }
 }
 
@@ -139,32 +146,42 @@ pub struct Marker {
 pub struct PlaybackDetails {
     pub streams: Vec<Stream>,
     pub markers: Vec<Marker>,
+    pub next: Option<Box<TvEpisode>>,
 }
 impl PlaybackDetails {
     pub fn intro_end(&self, ms: u64) -> Option<u64> {
+        self.marker_end("intro", ms)
+    }
+    pub fn marker_end(&self, kind: &str, ms: u64) -> Option<u64> {
         self.markers
             .iter()
-            .find(|m| m.kind == "intro" && (m.start_time_offset..m.end_time_offset).contains(&ms))
+            .find(|m| m.kind == kind && (m.start_time_offset..m.end_time_offset).contains(&ms))
             .map(|m| m.end_time_offset)
     }
 }
 
 #[derive(Clone)]
+pub struct EpisodeInfo {
+    pub watched: bool,
+    pub thumb: Option<String>,
+}
+
+#[derive(Clone)]
 pub enum Entry {
     Folder { key: String, title: String },
-    Playable(Box<MediaItem>),
+    Playable(Box<MediaItem>, EpisodeInfo),
 }
 impl Entry {
     pub fn key(&self) -> &str {
         match self {
             Self::Folder { key, .. } => key,
-            Self::Playable(item) => item.key(),
+            Self::Playable(item, _) => item.key(),
         }
     }
     pub fn title(&self) -> String {
         match self {
             Self::Folder { title, .. } => title.clone(),
-            Self::Playable(item) => match item.as_ref() {
+            Self::Playable(item, _) => match item.as_ref() {
                 MediaItem::Tv(e) => format!(
                     "{} · S{:02}E{:02} · {}",
                     e.series_title, e.season_index, e.episode_index, e.title
@@ -208,10 +225,20 @@ pub const TABS: [(MediaKind, &str); 5] = [
 ];
 
 #[derive(Clone)]
+pub struct Show {
+    pub key: String,
+    pub title: String,
+    pub thumb: Option<String>,
+    pub art: Option<String>,
+    pub summary: Option<String>,
+}
+
+#[derive(Clone)]
 pub struct Catalog {
     pub server_name: Option<String>,
     pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
+    pub shows: Vec<Show>,
     pub guide: Vec<EpgAiring>,
     pub watched: HashSet<String>,
     channels: HashMap<String, String>,
@@ -251,12 +278,13 @@ impl Session {
             .collect();
         let sections = self.pms::<Response>("/library/sections")?.data.directory;
         let machine = &self.endpoint.machine_identifier;
+        let mut shows = Vec::new();
         let mut channels = HashMap::new();
         let mut watched = HashSet::new();
         for section in sections {
             let (slot, filter) = match section.kind.as_str() {
                 "movie" => (0, 1),
-                "show" => (1, 4),
+                "show" => (1, 2),
                 "livetv" => (2, 0),
                 "artist" => (3, 10),
                 "photo" => (4, 13),
@@ -268,9 +296,13 @@ impl Session {
                 .map_err(|_| Error::Invalid("section key".into()))?;
             const SECTION_LIMIT: usize = 120;
             let mut start = 0;
-            let mut previous_first = None;
-            while start < SECTION_LIMIT {
-                let remaining = SECTION_LIMIT - start;
+            let mut seen = HashSet::new();
+            while filter == 2 || start < SECTION_LIMIT {
+                let remaining = if filter == 2 {
+                    SECTION_LIMIT
+                } else {
+                    SECTION_LIMIT - start
+                };
                 let path = format!(
                     "/library/sections/{key}/all?type={filter}&sort=addedAt:desc&X-Plex-Container-Start={start}&X-Plex-Container-Size={remaining}"
                 );
@@ -281,16 +313,27 @@ impl Session {
                 };
                 // A PMS ignoring the offset must not cause an unbounded request loop.
                 if page.offset.is_some_and(|offset| offset != start)
-                    || previous_first.as_ref() == Some(&first.rating_key)
+                    || !seen.insert(first.rating_key.clone())
                 {
                     return Err(Error::Invalid(path));
                 }
-                previous_first = Some(first.rating_key.clone());
-                for item in page.metadata.into_iter().take(remaining) {
+                for item in
+                    page.metadata
+                        .into_iter()
+                        .take(if filter == 2 { count } else { remaining })
+                {
                     if item.view_count.unwrap_or_default() > 0 {
                         watched.insert(item.rating_key.clone());
                     }
-                    if item.kind == "channel" {
+                    if item.kind == "show" && filter == 2 {
+                        shows.push(Show {
+                            key: item.rating_key,
+                            title: item.title,
+                            thumb: item.thumb,
+                            art: item.art,
+                            summary: item.summary,
+                        });
+                    } else if item.kind == "channel" {
                         if let Some(part) = item.media.first().and_then(Media::part) {
                             channels.insert(item.rating_key, part.to_owned());
                         }
@@ -314,12 +357,24 @@ impl Session {
         };
         for dvr in dvrs {
             let epg = dvr.epg_identifier;
+            if epg.is_empty()
+                || epg == "."
+                || epg == ".."
+                || !epg
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".:_-".contains(&c))
+            {
+                continue;
+            }
             let lineup =
                 url::form_urlencoded::byte_serialize(dvr.lineup.as_bytes()).collect::<String>();
             let lineup_channels =
                 match self.pms::<Response>(&format!("/livetv/epg/channels?lineup={lineup}")) {
-                    Err(Error::Status(_, 404)) => {
-                        self.pms(&format!("/{epg}/lineups/{lineup}/channels"))?
+                    Err(Error::Status(_, 403 | 404)) => {
+                        match self.pms(&format!("/{epg}/lineups/{lineup}/channels")) {
+                            Err(Error::Status(_, 403 | 404)) => continue,
+                            response => response?,
+                        }
                     }
                     response => response?,
                 };
@@ -355,7 +410,18 @@ impl Session {
             // One time-bounded grid per lineup, independent of the number of channels.
             let end = now + time::Duration::hours(2).whole_seconds().unsigned_abs();
             let path = format!("/{epg}/grid?type=1&beginsAt={now}&endsAt={end}");
-            for item in self.pms::<Response>(&path)?.data.metadata {
+            let mut listings = self.guide_items(&path)?;
+            if !listings.iter().flat_map(|i| &i.media).any(|m| {
+                m.channel_identifier
+                    .as_ref()
+                    .is_some_and(|id| channel_ids.contains_key(id))
+                    && m.part().is_some()
+                    && m.begins_at.is_some_and(|v| v <= now)
+                    && m.ends_at.is_some_and(|v| v > now)
+            }) {
+                listings.extend(self.guide_items(&format!("/{epg}/hubs/onnow/all"))?);
+            }
+            for item in listings {
                 for media in item.media {
                     let Some(channel) = media
                         .channel_identifier
@@ -392,12 +458,27 @@ impl Session {
         }
         Ok(Catalog {
             watched,
+            shows,
             server_name: Some(self.endpoint.server_name.clone()),
             user_name: Some(self.user.name().to_owned()),
             shelves,
             guide,
             channels,
         })
+    }
+
+    fn guide_items(&self, path: &str) -> Result<Vec<Item>> {
+        match self.pms::<Response>(path) {
+            Err(Error::Status(_, 403 | 404)) => Ok(vec![]),
+            response => {
+                let data = response?.data;
+                Ok(data
+                    .metadata
+                    .into_iter()
+                    .chain(data.hub.into_iter().flat_map(|h| h.metadata))
+                    .collect())
+            }
+        }
     }
 
     fn entries(&self, path: &str) -> Result<Vec<Entry>> {
@@ -416,8 +497,12 @@ impl Session {
                         title: i.title,
                     });
                 }
+                let info = EpisodeInfo {
+                    watched: i.view_count.unwrap_or_default() > 0,
+                    thumb: i.thumb.clone(),
+                };
                 i.playable(&self.endpoint.machine_identifier)
-                    .map(|item| Entry::Playable(Box::new(item)))
+                    .map(|item| Entry::Playable(Box::new(item), info))
             })
             .collect())
     }
@@ -427,8 +512,73 @@ impl Session {
             .finish();
         self.entries(&format!("/hubs/search?{query}"))
     }
+    fn child_items(&self, key: &str) -> Result<Vec<Item>> {
+        Ok(self
+            .pms::<Response>(&format!("{}/children", metadata_path(key)?))?
+            .data
+            .metadata)
+    }
+
+    /// Look up the next numbered season only at a boundary. Skip specials
+    /// and tolerate missing seasons in a partially available library.
+    fn next_season(&self, series: &str, season: u32) -> Result<Vec<Item>> {
+        let next = self
+            .child_items(series)?
+            .into_iter()
+            .filter(|i| i.kind == "season" && i.index.is_some_and(|n| n > season))
+            .min_by_key(|i| i.index);
+        match next {
+            Some(season) => self.child_items(&season.rating_key),
+            None => Ok(vec![]),
+        }
+    }
     pub fn children(&self, key: &str) -> Result<Vec<Entry>> {
-        self.entries(&format!("{}/children", metadata_path(key)?))
+        let mut entries = self.entries(&format!("{}/children", metadata_path(key)?))?;
+        let mut next = None;
+        for entry in entries.iter_mut().rev() {
+            if let Entry::Playable(item, _) = entry
+                && let MediaItem::Tv(ep) = item.as_mut()
+            {
+                if next.is_none() && !ep.series_rating_key.is_empty() {
+                    next = self
+                        .next_season(&ep.series_rating_key, ep.season_index)?
+                        .into_iter()
+                        .filter(|i| i.kind == "episode")
+                        .min_by_key(|i| i.index)
+                        .map(|i| i.rating_key);
+                }
+                ep.next_episode_rating_key = next.replace(ep.rating_key.clone());
+            }
+        }
+        Ok(entries)
+    }
+    fn next_episode(&self, item: &Item) -> Result<Option<Box<TvEpisode>>> {
+        let (Some(parent), Some(series), Some(season), Some(index)) = (
+            &item.parent_rating_key,
+            &item.grandparent_rating_key,
+            item.parent_index,
+            item.index,
+        ) else {
+            return Ok(None);
+        };
+        let mut next = self
+            .child_items(parent)?
+            .into_iter()
+            .filter(|i| i.kind == "episode" && i.index.is_some_and(|n| n > index))
+            .min_by_key(|i| i.index);
+        if next.is_none() {
+            next = self
+                .next_season(series, season)?
+                .into_iter()
+                .filter(|i| i.kind == "episode")
+                .min_by_key(|i| i.index);
+        }
+        Ok(
+            match next.and_then(|i| i.playable(&self.endpoint.machine_identifier)) {
+                Some(MediaItem::Tv(ep)) => Some(Box::new(ep)),
+                _ => None,
+            },
+        )
     }
     pub fn continue_watching(&self) -> Result<Option<LibraryShelf>> {
         let entries = match self.entries("/hubs/continueWatching") {
@@ -438,7 +588,7 @@ impl Session {
         let items: Vec<_> = entries
             .into_iter()
             .filter_map(|e| match e {
-                Entry::Playable(item) => Some(*item),
+                Entry::Playable(item, _) => Some(*item),
                 _ => None,
             })
             .collect();
@@ -456,7 +606,7 @@ impl Session {
         self.entries(&metadata_path(key)?)?
             .into_iter()
             .find_map(|e| match e {
-                Entry::Playable(item) if item.key() == key => Some(*item),
+                Entry::Playable(item, _) if item.key() == key => Some(*item),
                 _ => None,
             })
             .ok_or(Error::Media)
@@ -470,6 +620,14 @@ impl Session {
             .into_iter()
             .find(|i| i.rating_key == key)
             .ok_or(Error::Media)?;
+        let next = if item.kind == "episode" {
+            match self.next_episode(&item) {
+                Err(Error::Status(_, 403 | 404)) => None,
+                result => result?,
+            }
+        } else {
+            None
+        };
         let streams = item
             .media
             .into_iter()
@@ -479,6 +637,7 @@ impl Session {
             .unwrap_or_default();
         Ok(PlaybackDetails {
             markers: item.markers,
+            next,
             streams,
         })
     }
@@ -553,7 +712,7 @@ impl Item {
                 season_rating_key: self.parent_rating_key.unwrap_or_default(),
                 season_index: self.parent_index.unwrap_or(1),
                 episode_index: self.index.unwrap_or_default(),
-                next_episode_rating_key: None,
+                next_episode_rating_key: self.next_episode_rating_key,
                 streams: vec![],
             }),
             "track" => {
@@ -603,5 +762,37 @@ impl Item {
             }),
             _ => return None,
         })
+    }
+}
+
+impl PlaybackDetails {
+    /// Drive the countdown from the media clock so pausing and seeking also
+    /// pause and reposition Up Next. Without credits use the last ten seconds.
+    pub(crate) fn countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {
+        self.next.as_ref()?;
+        if t.duration_ms == 0 {
+            return None;
+        }
+        let start = self
+            .markers
+            .iter()
+            .filter(|m| {
+                m.kind == "credits"
+                    && m.start_time_offset < m.end_time_offset
+                    && m.start_time_offset < t.duration_ms
+            })
+            .map(|m| m.start_time_offset)
+            .max()
+            .unwrap_or_else(|| t.duration_ms.saturating_sub(10_000));
+        if t.position_ms < start {
+            return None;
+        }
+        Some(
+            start
+                .saturating_add(10_000)
+                .min(t.duration_ms)
+                .saturating_sub(t.position_ms)
+                .div_ceil(1000),
+        )
     }
 }

@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { Auth, type Session } from "./auth";
 import type { PlexContext } from "./config";
 import { Discovery, type VerifiedServer } from "./discovery";
+import { Friends, Home, type HomeUser } from "./home";
 import {
   type Channel,
   Library,
@@ -10,6 +11,7 @@ import {
   type TimelineReport,
 } from "./library";
 import { type MediaEnvironment, type PlanOptions, planPlayback } from "./playback";
+import { type SubtitlePlan, Subtitles } from "./subtitles";
 import { connectSyncPlay } from "./syncplay/session";
 import { type Room, type RoomInput, Together } from "./together";
 
@@ -40,6 +42,16 @@ export function createWebClient(ctx: PlexContext) {
     search: (server: VerifiedServer, query: string) => Library.search(ctx, server, query),
     timeline: (server: VerifiedServer, report: TimelineReport) =>
       Library.timeline(ctx, server, report),
+    timelineOnExit: (server: VerifiedServer, report: TimelineReport) =>
+      Library.timelineOnExit(ctx, server, report),
+    subtitles: (server: VerifiedServer, plan: Extract<SubtitlePlan, { readonly kind: "Client" }>) =>
+      Subtitles.load(ctx, server, plan),
+    home: {
+      users: (session: Session) => Home.users(ctx, session.token),
+      switchUser: (session: Session, user: HomeUser, pin?: string) =>
+        Home.switchUser(ctx, session.token, user, pin),
+    },
+    friends: (session: Session) => Friends.list(ctx, session.token),
     scrobble: (server: VerifiedServer, ratingKey: string) =>
       Library.scrobble(ctx, server, ratingKey),
     unscrobble: (server: VerifiedServer, ratingKey: string) =>

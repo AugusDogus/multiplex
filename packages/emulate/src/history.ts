@@ -13,7 +13,9 @@ export function playbackHistory() {
     ["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000000 }],
   ]);
 
-  function update(url: URL) {
+  const sessions = new Map<string, { id: string | null; completed: boolean }>();
+
+  function update(req: Request, url: URL) {
     const { pathname, searchParams: q } = url;
     const timeline = pathname === "/:/timeline";
     if (!timeline && pathname !== "/:/scrobble" && pathname !== "/:/unscrobble") return;
@@ -26,15 +28,20 @@ export function playbackHistory() {
     if (!items.some((item) => item.ratingKey === key))
       return Response.json({ error: "Unknown library item." }, { status: 404 });
 
+    const id = req.headers.get("X-Plex-Session-Identifier") ?? q.get("X-Plex-Session-Identifier");
+    const session = sessions.get(key);
     let viewOffset = 0;
     let viewCount = history.get(key)?.viewCount ?? 0;
+    let completed = pathname === "/:/scrobble";
+    let replay = id !== null && session?.id != null && id !== session.id;
     if (timeline) {
       const time = unsigned(q.get("time"));
       const duration = unsigned(q.get("duration"));
+      const state = q.get("state");
       if (
         time === undefined ||
         !duration ||
-        !["playing", "paused", "stopped"].includes(q.get("state") ?? "")
+        !["playing", "paused", "stopped"].includes(state ?? "")
       )
         return Response.json(
           {
@@ -43,10 +50,18 @@ export function playbackHistory() {
           },
           { status: 400 },
         );
-      if (time >= duration * 0.9) viewCount++;
-      else viewOffset = time;
+      completed = time >= duration * 0.9;
+      if (!completed) viewOffset = time;
+      // Web omits session IDs. Only playing below the threshold starts a rewatch.
+      if (id === null && state === "playing" && !completed) replay = true;
+    }
+    if (pathname === "/:/unscrobble") {
+      sessions.delete(key);
+      viewCount = 0;
     } else {
-      viewCount = pathname === "/:/scrobble" ? viewCount + 1 : 0;
+      if (session?.completed && !replay) return Response.json({ MediaContainer: { size: 0 } });
+      sessions.set(key, { id: replay ? id : (id ?? session?.id ?? null), completed });
+      if (completed) viewCount++;
     }
     // Keep insertion order as a tie breaker for updates in the same Plex timestamp second.
     history.delete(key);

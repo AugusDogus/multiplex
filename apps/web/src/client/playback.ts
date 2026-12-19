@@ -61,12 +61,14 @@ export const Quality = {
 
 /**
  * How the viewer's audio/subtitle choice reaches the picture. Browsers cannot switch tracks
- * of a direct-played file, so a choice moves playback onto the transcoder, which reads the
- * part's selected streams and can burn subtitles into the video.
+ * of a direct-played file, so an audio choice moves playback onto the transcoder, which reads
+ * the part's selected streams. Subtitles there are `off` (`subtitles=none`), a WebVTT `sidecar`
+ * rendition next to stream-copied video (embedded text), or `burn` (bitmap formats only).
+ * External text subtitles never come through here: the client renders them itself.
  */
 export type TrackDelivery =
   | { readonly kind: "ServerDefault" }
-  | { readonly kind: "Transcoded"; readonly subtitles: "off" | "burn" };
+  | { readonly kind: "Transcoded"; readonly subtitles: "off" | "sidecar" | "burn" };
 
 export type PlanOptions = {
   readonly offsetSeconds: number;
@@ -83,6 +85,8 @@ export type PlaybackIntent =
       readonly url: string;
       readonly live: boolean;
       readonly startSeconds: number;
+      /** `sidecar`: the playlist carries a WebVTT subtitle rendition the player should show. */
+      readonly textTracks: "none" | "sidecar";
     }
   | {
       readonly kind: "Direct";
@@ -157,8 +161,22 @@ export function transcodeUrl(
     url.searchParams.set("videoResolution", quality.videoResolution);
     url.searchParams.set("videoQuality", "100");
   }
-  if (media === "video" && tracks?.kind === "Transcoded" && tracks.subtitles === "burn")
-    url.searchParams.set("subtitles", "burn");
+  if (media === "video" && tracks?.kind === "Transcoded") {
+    switch (tracks.subtitles) {
+      case "burn":
+        url.searchParams.set("subtitles", "burn");
+        break;
+      case "sidecar":
+        // Copy video and audio where the browser can take them; only the subtitles are converted.
+        url.searchParams.set("subtitles", "sidecar");
+        url.searchParams.set("directStreamAudio", "1");
+        break;
+      case "off":
+        // The part may still have a subtitle selected (rendered client-side); never burn it.
+        url.searchParams.set("subtitles", "none");
+        break;
+    }
+  }
   sessionParams(url, ctx, server);
   return url.href;
 }
@@ -242,6 +260,7 @@ export function planPlayback(
         url: hlsFromPart(ctx, server, partUrl.success, live, offsetSeconds),
         live,
         startSeconds: offsetSeconds,
+        textTracks: "none",
       } satisfies PlaybackIntent;
     }
 
@@ -290,6 +309,12 @@ export function planPlayback(
       url: transcodeUrl(ctx, server, item, kind, offsetSeconds, transcodeOptions),
       live: false,
       startSeconds: offsetSeconds,
+      textTracks:
+        !isAudio &&
+        transcodeOptions.tracks.kind === "Transcoded" &&
+        transcodeOptions.tracks.subtitles === "sidecar"
+          ? "sidecar"
+          : "none",
     } satisfies PlaybackIntent;
   });
 }

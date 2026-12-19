@@ -23,7 +23,7 @@ Check `GET /health`. Run one instance. No database, volume or Plex credentials a
 | `COMPANION_WEB_ORIGIN`             | `https://app.multiplex.gg` | Launch the web SPA at `/?roomId=<id>`.                                                                                              |
 | `COMPANION_OPERATOR_KEY`           | unset                      | Preview registration and ticket issuance return 401 if missing or shorter than 32 characters.                                       |
 | `COMPANION_LAN_ALLOWLIST`          | empty                      | Comma-separated exact hosts, e.g. `plex.home,192.168.1.10:32400,[fd00::1]:32400`. Bare hosts permit only port 32400.                |
-| `APPLE_TEAM_ID`                    | `ABCDE12345` (placeholder) | Apple team prefix for `gg.multiplex.app` in `apple-app-site-association`. Set your real ten-character team ID before shipping.      |
+| `APPLE_TEAM_ID`                    | `ABCDE12345` (placeholder) | Apple team prefix for `gg.multiplex.app` and `gg.multiplex.ios`. Set your real ten-character team ID before shipping.               |
 | `ANDROID_SHA256_CERT_FINGERPRINTS` | empty                      | Comma-separated `AA:BB:...` signing certificate fingerprints for `gg.multiplex.android`. Empty publishes `[]` (no App Links claim). |
 
 Both origins must be bare HTTP(S) origins. Malformed team IDs or fingerprints prevent startup. Incoming Host and forwarded headers never select link destinations.

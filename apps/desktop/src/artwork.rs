@@ -56,6 +56,7 @@ pub enum ArtSlot {
     Backdrop,
     /// Shelf tile at the media kind's native aspect ratio.
     Tile,
+    Episode,
 }
 
 const HUES: [Rgba8; 5] = [
@@ -157,6 +158,10 @@ impl Artwork {
     #[must_use]
     pub const fn slot_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
         match slot {
+            ArtSlot::Episode => (
+                primitive::HERO_BACKDROP.w * 16,
+                primitive::HERO_BACKDROP.h * 16,
+            ),
             ArtSlot::Backdrop => (
                 primitive::HERO_BACKDROP.w * 64,
                 primitive::HERO_BACKDROP.h * 64,
@@ -608,12 +613,24 @@ impl ArtworkCache {
 
     /// Returns (painting on first use) the artwork image for `item` in `slot`.
     pub fn pixels(&self, item: &MediaItem, slot: ArtSlot) -> Pixels {
-        let cache_key = (item.key().to_owned(), slot);
+        self.by_key(item.key(), item.media_kind(), slot)
+    }
+    pub(crate) fn episode(&self, key: &str) -> Option<Pixels> {
+        self.images
+            .borrow()
+            .get(&(key.to_owned(), ArtSlot::Episode))
+            .cloned()
+    }
+    pub(crate) fn extend(&self, other: Self) {
+        self.images.borrow_mut().extend(other.images.into_inner());
+    }
+    pub(crate) fn by_key(&self, key: &str, kind: MediaKind, slot: ArtSlot) -> Pixels {
+        let cache_key = (key.to_owned(), slot);
         if let Some(found) = self.images.borrow().get(&cache_key) {
             return found.clone();
         }
-        let (w, h) = Artwork::slot_size(slot, item.media_kind());
-        let image = Artwork::for_item(item).pixels(w, h);
+        let (w, h) = Artwork::slot_size(slot, kind);
+        let image = Artwork::new(key, kind).pixels(w, h);
         self.images.borrow_mut().insert(cache_key, image.clone());
         image
     }
@@ -650,27 +667,47 @@ fn references(item: &MediaItem) -> &ArtworkRef {
 
 pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
     let mut requests = Vec::new();
+    for (i, show) in catalog.shows.iter().take(10).enumerate() {
+        if let Some(path) = &show.thumb {
+            requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Tile, path));
+        }
+        if i == 0
+            && let Some(path) = show.art.as_ref().or(show.thumb.as_ref())
+        {
+            requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Backdrop, path));
+        }
+    }
     for shelf in &catalog.shelves {
         let display = crate::catalog::shelf_display_items(shelf);
         if let Some((_, hero)) = display.first() {
             let art = references(hero);
             if let Some(path) = art.art.as_ref().or(art.thumb.as_ref()) {
-                requests.push((*hero, ArtSlot::Backdrop, path));
+                requests.push((hero.key(), hero.media_kind(), ArtSlot::Backdrop, path));
             }
         }
         for (_, item) in display.into_iter().take(10) {
             if let Some(path) = &references(item).thumb {
-                requests.push((item, ArtSlot::Tile, path));
+                requests.push((item.key(), item.media_kind(), ArtSlot::Tile, path));
             }
         }
     }
+    fetch_batch(session, &requests);
+}
+pub(crate) fn prefetch_episodes(session: &Session, entries: &[(String, String)]) {
+    let requests: Vec<_> = entries
+        .iter()
+        .map(|(key, path)| (key.as_str(), MediaKind::Tv, ArtSlot::Episode, path))
+        .collect();
+    fetch_batch(session, &requests);
+}
+fn fetch_batch(session: &Session, requests: &[(&str, MediaKind, ArtSlot, &String)]) {
     // Keep connections and buffered responses bounded even for large libraries.
     for batch in requests.chunks(4) {
         std::thread::scope(|scope| {
             let downloads: Vec<_> = batch
                 .iter()
-                .map(|&(item, slot, path)| {
-                    let (w, h) = Artwork::slot_size(slot, item.media_kind());
+                .map(|&(item, kind, slot, path)| {
+                    let (w, h) = Artwork::slot_size(slot, kind);
                     (
                         item,
                         slot,
@@ -680,7 +717,7 @@ pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
                 .collect();
             for (item, slot, download) in downloads {
                 if let Ok(Ok(bytes)) = download.join() {
-                    insert_encoded(item.key(), slot, &bytes);
+                    insert_encoded(item, slot, &bytes);
                 }
             }
         });

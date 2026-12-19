@@ -17,6 +17,9 @@ struct MultiplexTV: App {
             MultiplexRootView { TVShell() }
                 .environment(model)
                 .multiplexThemeRoot(tier: .tier2)
+                .onOpenURL { url in
+                    model.handleDeepLink(url)
+                }
         }
     }
 }

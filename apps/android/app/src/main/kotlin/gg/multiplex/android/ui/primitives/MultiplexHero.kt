@@ -23,6 +23,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import coil3.size.Precision
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -40,13 +41,21 @@ fun MultiplexHero(
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val height = viewport.vh(MultiplexTokens.Primitive.HeroHeightVh)
-    val url = backdropPath?.let { path ->
-        with(LocalDensity.current) { LocalImages.current.url(path, viewport.width.toPx(), height.toPx()) }
-    }
+    // Request the backdrop at the device's native pixel size (1080 x 1488 on a 1080x2400 phone),
+    // and decode it exactly there, so it is never a smaller image upscaled on screen.
+    val density = LocalDensity.current
+    val widthPx = with(density) { viewport.width.roundToPx() }
+    val heightPx = with(density) { height.roundToPx() }
+    val url = backdropPath?.let { path -> LocalImages.current.url(path, widthPx.toFloat(), heightPx.toFloat()) }
     Box(modifier.fillMaxWidth().height(height)) {
         if (url != null) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalPlatformContext.current).data(url).allowHardware(true).build(),
+                model = ImageRequest.Builder(LocalPlatformContext.current)
+                    .data(url)
+                    .size(widthPx, heightPx)
+                    .precision(Precision.EXACT)
+                    .allowHardware(true)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

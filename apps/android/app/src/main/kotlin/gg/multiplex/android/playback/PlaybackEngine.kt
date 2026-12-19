@@ -33,6 +33,8 @@ sealed interface PlaybackStatus {
         val hasNext: Boolean,
         /** `SystemClock.elapsedRealtime()` when [positionMs] was read from the player. */
         val sampledAtMs: Long,
+        /** Why the player stopped, with recovery advice; null while playback is healthy. */
+        val error: String? = null,
     ) : PlaybackStatus {
         /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
         fun positionAt(nowMs: Long): Long =
@@ -40,8 +42,6 @@ sealed interface PlaybackStatus {
     }
     data class Failed(val message: String) : PlaybackStatus
 }
-
-enum class PlaybackBackend { ExoPlayer, Mpv }
 
 enum class TrackType { Audio, Subtitle }
 
@@ -53,6 +53,8 @@ data class TrackOption(
     val label: String,
     val language: String?,
     val selected: Boolean,
+    /** Codec or MIME subtype (`eac3`, `x-subrip`), used to tell same-named tracks apart. */
+    val codec: String? = null,
 )
 
 /** Selectable audio and subtitle tracks of the current item. */
@@ -65,10 +67,10 @@ data class PlayerTracks(val audio: List<TrackOption>, val subtitles: List<TrackO
 }
 
 private val NoTracks: StateFlow<PlayerTracks> = MutableStateFlow(PlayerTracks.None)
+private val NoCues: StateFlow<List<String>> = MutableStateFlow(emptyList())
 
-/** One playback backend. ExoPlayer is the default; libmpv is an opt-in alternative. */
+/** The playback backend the UI drives: Media3 ExoPlayer behind a `MediaSession`. */
 interface PlaybackEngine {
-    val backend: PlaybackBackend
     val status: StateFlow<PlaybackStatus>
 
     fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean)
@@ -86,6 +88,12 @@ interface PlaybackEngine {
     fun selectTrack(option: TrackOption) = Unit
 
     fun disableSubtitles() = Unit
+
+    /** Text lines of the subtitle cues showing right now, top to bottom; empty when none are. */
+    val cues: StateFlow<List<String>> get() = NoCues
+
+    /** Re-prepares the current item after a playback error, keeping its position. */
+    fun retry() = Unit
 
     /** Video output. ExoPlayer renders into a `SurfaceView` for HDR and secure-path playback. */
     @Composable

@@ -2,6 +2,9 @@ package gg.multiplex.android
 
 import android.content.Context
 import android.os.Build
+import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.core.account.FriendsClient
+import gg.multiplex.core.account.PlexHomeClient
 import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discovery.Discovery
 import gg.multiplex.core.media.LibraryClient
@@ -11,8 +14,12 @@ import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.syncplay.OkHttpSyncPlayTransport
 import gg.multiplex.core.together.TogetherClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -74,5 +81,11 @@ class AppGraph(context: Context) {
     val discovery = Discovery(plex, http)
     val library = LibraryClient(http)
     val together = TogetherClient(plex, http)
+    val plexHome = PlexHomeClient(plex, http)
+    val friends = FriendsClient(plex, http)
     val syncPlayTransport = OkHttpSyncPlayTransport(okHttp)
+
+    /** Application-lifetime scope, so downloads keep going when the activity is recreated. */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val downloads = DownloadManager(File(context.filesDir, "downloads"), okHttp, appScope).also { it.restore() }
 }

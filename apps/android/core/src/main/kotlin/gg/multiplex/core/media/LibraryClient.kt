@@ -173,7 +173,7 @@ class LibraryClient(private val http: PlexHttp) {
         pms(
             server,
             "Load guide for DVR ${dvr.key}",
-            "/${dvr.epgIdentifier}/grid?type=1&beginsAt=${beginsAtMs / 1_000}&endsAt=${endsAtMs / 1_000}",
+            "${epgPath(dvr.epgIdentifier)}/grid?type=1&beginsAt=${beginsAtMs / 1_000}&endsAt=${endsAtMs / 1_000}",
             MetadataBody.serializer(),
         ).map { EpgAiring.fromGrid(it.metadata) }
 
@@ -182,6 +182,25 @@ class LibraryClient(private val http: PlexHttp) {
         private const val SEARCH_LIMIT = 20
 
         private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+
+        /**
+         * `/{epgIdentifier}` with every segment percent-encoded except `:`. PMS provider ids such as
+         * `tv.plex.providers.epg.xmltv:73` only route with a literal colon, never `%3A`; dot
+         * segments are dropped so an identifier can never climb out of the provider path.
+         */
+        private fun epgPath(identifier: String): String =
+            identifier.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+                .joinToString("/", prefix = "/") { encode(it).replace("%3A", ":") }
+
+        /** Authenticated `?download=1` URL of the item's first media part, on the verified origin. */
+        fun downloadUrl(server: VerifiedServer, item: MediaItem): PlexResult<String> {
+            val part = item.firstPart ?: return PlexResult.err(
+                PlexError.PlaybackUnsupported(item.ratingKey, "\"${item.title}\" has no media file to download. Nothing was saved; pick a movie, episode or track."),
+            )
+            return resolveUrl("Download ${item.title}", server.uri, part.key).map { url ->
+                url.newBuilder().setQueryParameter("download", "1").setQueryParameter("X-Plex-Token", server.accessToken).build().toString()
+            }
+        }
 
         /** Server-side image transcode for posters, stills, album art and photos. */
         fun imageUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? =

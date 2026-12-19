@@ -3,28 +3,36 @@ package gg.multiplex.android.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.Home
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.primitives.MultiplexTile
@@ -43,6 +51,97 @@ fun aspectFor(kind: MediaKind): MultiplexAspect = when (kind) {
     MediaKind.Photos -> MultiplexTokens.Primitive.TilePhoto
 }
 
+/** Which Continue Watching entries a tab resumes: Movies only movies, TV only episodes, Home everything. */
+fun resumeFor(kind: MediaKind?, continueWatching: List<MediaItem>): List<MediaItem> = when (kind) {
+    null -> continueWatching
+    MediaKind.Movies -> continueWatching.filter { it.type == "movie" }
+    MediaKind.Tv -> continueWatching.filter { it.type == "episode" }
+    MediaKind.LiveTv, MediaKind.Music, MediaKind.Photos -> emptyList()
+}
+
+/** Bottom content padding that clears the floating navigation bar and mini-player. */
+@Composable
+private fun bottomClearance() = LocalChromePadding.current.calculateBottomPadding() + Multiplex.spacing.gutter
+
+/**
+ * Home: a hero, quick access to Live TV and Photos, unified Continue Watching across Movies and
+ * TV, offline downloads, then a shelf per Movies, TV and Music library.
+ */
+@Composable
+fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit, onLiveTv: () -> Unit, onPhotos: () -> Unit) {
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val offline = downloads.values.filterIsInstance<DownloadState.Done>().map { it.item }
+    val shelves = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv || it.kind == MediaKind.Music }
+    val featured = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv }.flatMap { it.items }
+    val hero = featured.firstOrNull { it.art != null } ?: featured.firstOrNull()
+    val resume = resumeFor(null, home.continueWatching)
+    val spacing = Multiplex.spacing
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance()), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
+        if (hero != null) {
+            item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
+        } else {
+            item(key = "top") { Spacer(Modifier.height(LocalChromePadding.current.calculateTopPadding())) }
+        }
+        item(key = "kinds") {
+            LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                item(key = "live") { KindChip(MediaKind.LiveTv.label, Icons.Default.LiveTv, onLiveTv) }
+                item(key = "photos") { KindChip(MediaKind.Photos.label, Icons.Default.PhotoLibrary, onPhotos) }
+            }
+        }
+        if (resume.isNotEmpty()) {
+            item(key = "continue") { ContinueWatchingShelf(resume, onResume = { viewModel.open(it); onPlay() }) }
+        }
+        if (offline.isNotEmpty()) {
+            item(key = "downloads") {
+                val width = posterWidth()
+                MultiplexShelf("Downloaded", offline, key = { it.ratingKey }) { item ->
+                    MultiplexTile(
+                        item.grandparentTitle ?: item.title,
+                        if (item.type == "episode") item.grandparentThumb ?: item.thumb else item.thumb,
+                        if (item.type == "track") MultiplexTokens.Primitive.TileAlbum else MultiplexTokens.Primitive.TilePoster,
+                        width,
+                        onClick = { viewModel.open(item); if (item.type != "track") onPlay() },
+                        subtitle = episodeNumber(item)?.let { "$it · ${item.title}" } ?: "Available offline",
+                    )
+                }
+            }
+        }
+        items(shelves, key = { it.section.key }) { library -> LibraryShelf(library, onOpen) }
+    }
+}
+
+@Composable
+private fun KindChip(label: String, icon: ImageVector, onClick: () -> Unit) {
+    val palette = Multiplex.palette
+    AssistChip(
+        onClick = onClick,
+        label = { Text(label) },
+        leadingIcon = { Icon(icon, null) },
+        colors = AssistChipDefaults.assistChipColors(containerColor = palette.surface2, labelColor = palette.textPrimary, leadingIconContentColor = palette.textPrimary),
+    )
+}
+
+@Composable
+private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit) {
+    MultiplexHero(item.title, item.art ?: item.thumb, summary = item.summary) {
+        Button(onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else onOpen(item) }) {
+            Icon(Icons.Default.PlayArrow, null)
+            Text(if (item.isPlayable) "Play" else "Open")
+        }
+        FilledTonalButton(onClick = { onOpen(item) }) { Text("Details") }
+    }
+}
+
+@Composable
+private fun LibraryShelf(library: Library, onOpen: (MediaItem) -> Unit) {
+    val aspect = aspectFor(library.kind)
+    val width = posterWidth(aspect)
+    MultiplexShelf(library.section.title, library.items, key = { it.ratingKey }) { item ->
+        MultiplexTile(item.title, item.thumb, aspect, width, onClick = { onOpen(item) }, subtitle = item.year?.toString() ?: item.parentTitle)
+    }
+}
+
 /** Hero + shelves for Movies, TV and Music; a photo grid for Photos. Tapping a tile opens details. */
 @Composable
 fun LibraryScreen(
@@ -56,13 +155,9 @@ fun LibraryScreen(
     val ofKind = libraries.filter { it.kind == kind }
     val aspect = aspectFor(kind)
     val tileWidth = posterWidth(aspect)
-    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Multiplex.viewport.vh(MultiplexTokens.Primitive.MiniPlayerHeightVh * 2)
-    // Home (Movies) resumes everything; TV resumes episodes only.
-    val resume = when (kind) {
-        MediaKind.Movies -> continueWatching
-        MediaKind.Tv -> continueWatching.filter { it.type == "episode" }
-        else -> emptyList()
-    }
+    val chrome = LocalChromePadding.current
+    val bottom = bottomClearance()
+    val resume = resumeFor(kind, continueWatching)
 
     if (ofKind.isEmpty() && resume.isEmpty()) {
         LoadinglessEmpty("No ${kind.label} libraries on this server.")
@@ -71,10 +166,9 @@ fun LibraryScreen(
 
     if (kind == MediaKind.Photos) {
         val photos = ofKind.flatMap { it.items }
-        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + LocalMinimumInteractiveComponentSize.current + Multiplex.spacing.half
         LazyVerticalGrid(
             columns = GridCells.Adaptive(tileWidth),
-            contentPadding = PaddingValues(start = Multiplex.spacing.gutter, end = Multiplex.spacing.gutter, top = top, bottom = bottom),
+            contentPadding = PaddingValues(start = Multiplex.spacing.gutter, end = Multiplex.spacing.gutter, top = chrome.calculateTopPadding(), bottom = bottom),
             horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
             verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
             modifier = Modifier.fillMaxSize(),
@@ -89,16 +183,10 @@ fun LibraryScreen(
         val all = ofKind.flatMap { it.items }
         val hero = all.firstOrNull { it.art != null } ?: all.firstOrNull()
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter)) {
-            hero?.let { item ->
-                item(key = "hero") {
-                    MultiplexHero(item.title, item.art ?: item.thumb, summary = item.summary) {
-                        Button(onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else onOpen(item) }) {
-                            Icon(Icons.Default.PlayArrow, null)
-                            Text(if (item.isPlayable) "Play" else "Open")
-                        }
-                        FilledTonalButton(onClick = { onOpen(item) }) { Text("Details") }
-                    }
-                }
+            if (hero != null) {
+                item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
+            } else {
+                item(key = "top") { Spacer(Modifier.height(chrome.calculateTopPadding())) }
             }
             if (resume.isNotEmpty()) {
                 item(key = "continue") {
@@ -108,16 +196,12 @@ fun LibraryScreen(
                     })
                 }
             }
-            items(ofKind, key = { it.section.key }) { library ->
-                MultiplexShelf(library.section.title, library.items, key = { it.ratingKey }) { item ->
-                    MultiplexTile(item.title, item.thumb, aspect, tileWidth, onClick = { onOpen(item) }, subtitle = item.year?.toString() ?: item.parentTitle)
-                }
-            }
+            items(ofKind, key = { it.section.key }) { library -> LibraryShelf(library, onOpen) }
         }
     }
 }
 
-/** Server-wide Continue Watching: 16:9 stills with resume bars; a tap resumes immediately. */
+/** Continue Watching: 16:9 stills with resume bars; a tap resumes immediately. */
 @Composable
 private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) -> Unit) {
     // A still spans two poster columns so the next one still peeks in.
@@ -143,7 +227,11 @@ fun episodeNumber(item: MediaItem): String? {
 
 @Composable
 private fun LoadinglessEmpty(message: String) {
-    Column(Modifier.fillMaxSize().padding(Multiplex.spacing.gutter), verticalArrangement = Arrangement.Center) {
+    val chrome = LocalChromePadding.current
+    Column(
+        Modifier.fillMaxSize().padding(chrome).padding(Multiplex.spacing.gutter),
+        verticalArrangement = Arrangement.Center,
+    ) {
         Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
     }
 }

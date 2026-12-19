@@ -72,4 +72,25 @@ export class LiveTvUnavailable extends S.TaggedError<LiveTvUnavailable>()("LiveT
   message: S.String,
 }) {}
 
+/** A text subtitle could not be fetched or turned into WebVTT for the browser's own renderer. */
+export class SubtitleUnavailable extends S.TaggedError<SubtitleUnavailable>()(
+  "SubtitleUnavailable",
+  {
+    streamId: S.Int,
+    message: S.String,
+  },
+) {}
+
+/** plex.tv refused to switch Plex Home profile, almost always because the PIN was wrong. */
+export class HomePinRejected extends S.TaggedError<HomePinRejected>()("HomePinRejected", {
+  uuid: S.String,
+  message: S.String,
+}) {}
+
+/** A plex.tv XML body was not well-formed enough to read its elements. */
+export class XmlMalformed extends S.TaggedError<XmlMalformed>()("XmlMalformed", {
+  operation: S.String,
+  message: S.String,
+}) {}
+
 export type RequestError = NetworkError | HttpStatusError | DecodeError;

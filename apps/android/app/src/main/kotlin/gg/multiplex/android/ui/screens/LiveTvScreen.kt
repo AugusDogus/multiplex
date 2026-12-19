@@ -7,13 +7,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.LiveTv
+import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgAiring
@@ -44,8 +49,9 @@ import java.util.Date
 fun LiveTvScreen(liveTv: LiveTv?, onTune: (EpgAiring, Channel?) -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
+    val chrome = LocalChromePadding.current
     if (liveTv == null) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(spacing.gutter)) {
+        Column(Modifier.fillMaxSize().padding(chrome).padding(spacing.gutter)) {
             Text("This server has no Live TV tuner or DVR set up.", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary)
         }
         return
@@ -69,7 +75,12 @@ fun LiveTvScreen(liveTv: LiveTv?, onTune: (EpgAiring, Channel?) -> Unit) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val nowOffset: Dp = slotWidth * ((now - liveTv.windowStartMs).toFloat() / (slotMinutes * 60_000f))
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())) {
+    Column(
+        Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .verticalScroll(rememberScrollState())
+            .padding(chrome),
+    ) {
         Row(Modifier.height(rowHeight / 2)) {
             Box(Modifier.width(channelColumn))
             Row(Modifier.horizontalScroll(timeline)) {

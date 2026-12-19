@@ -64,6 +64,13 @@ class PlexHttp(
         method: HttpMethod = HttpMethod.POST,
     ): PlexResult<Unit> = execute(operation, url, token, method, null, null).map { }
 
+    /** Raw body for the few plex.tv endpoints that only answer in XML (for example `/api/users`). */
+    suspend fun xml(
+        operation: String,
+        url: HttpUrl,
+        token: String? = null,
+    ): PlexResult<String> = execute(operation, url, token, HttpMethod.GET, null, null, accept = "application/xml")
+
     private suspend fun execute(
         operation: String,
         url: HttpUrl,
@@ -71,8 +78,9 @@ class PlexHttp(
         method: HttpMethod,
         body: String?,
         timeoutMs: Long?,
+        accept: String = "application/json",
     ): PlexResult<String> {
-        val builder = Request.Builder().url(url).header("Accept", "application/json")
+        val builder = Request.Builder().url(url).header("Accept", accept)
         identity.headers.forEach { (name, value) -> builder.header(name, value) }
         if (token != null) builder.header("X-Plex-Token", token)
         val requestBody = (body ?: "").toRequestBody("application/json".toMediaType())

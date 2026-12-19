@@ -146,7 +146,7 @@ pub trait PlaybackBackend {
     /// Seeks to an exact position in milliseconds.
     fn seek_ms(&mut self, position_ms: u64) -> Result<(), PlaybackError>;
 
-    /// Adjusts playback speed for SyncPlay soft-nudge drift reconciliation (`0.97..=1.03`).
+    /// Adjusts playback speed. SyncPlay limits drift corrections before calling this backend.
     fn set_rate(&mut self, rate: f64) -> Result<(), PlaybackError>;
 
     /// Advances deterministic media time by `delta_ms` and pushes a fresh frame when needed.
@@ -647,6 +647,10 @@ impl MpvIpcBackend {
         self.command("audio track", json!(["set_property", "aid", id]))?;
         Ok(())
     }
+    pub(crate) fn add_subtitle(&mut self, url: &str) -> Result<(), PlaybackError> {
+        self.command("external subtitles", json!(["sub-add", url, "select"]))?;
+        Ok(())
+    }
     pub fn subtitle_track(&mut self, id: Option<u32>) -> Result<(), PlaybackError> {
         self.command(
             "subtitle track",
@@ -707,7 +711,7 @@ impl PlaybackBackend for MpvIpcBackend {
         Ok(())
     }
     fn set_rate(&mut self, rate: f64) -> Result<(), PlaybackError> {
-        let rate = rate.clamp(0.97, 1.03);
+        let rate = rate.clamp(0.5, 2.0);
         self.command("speed", json!(["set_property", "speed", rate]))?;
         self.info.playback_rate = rate;
         Ok(())
@@ -781,7 +785,7 @@ mod tests {
             player.seek_ms(1_000)?;
             player.set_rate(1.2)?;
             player.tick(0)?;
-            assert_eq!(player.telemetry().playback_rate, 1.03);
+            assert_eq!(player.telemetry().playback_rate, 1.2);
             assert_eq!(player.telemetry().state, TransportState::Paused);
             player.subtitle_track(None)?;
             player.audio_track(1)?;

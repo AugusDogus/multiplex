@@ -4,6 +4,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
@@ -13,12 +14,37 @@ import okhttp3.HttpUrl
 
 enum class MediaTrack { Video, Audio }
 
+/**
+ * A subtitle file PMS serves next to the media (`Stream.key`), attached to the player as a
+ * side-loaded track. [url] is authenticated and always on the verified server's origin.
+ */
+data class SubtitleSidecar(
+    val streamId: Long,
+    val url: String,
+    val mimeType: String,
+    val language: String?,
+    val label: String,
+    val forced: Boolean,
+    val selected: Boolean,
+)
+
 /** How this device plays an item. Exactly one transport per plan. */
 sealed interface PlaybackIntent {
-    data class Direct(val media: MediaTrack, val url: String, val container: String) : PlaybackIntent
+    data class Direct(
+        val media: MediaTrack,
+        val url: String,
+        val container: String,
+        val subtitles: List<SubtitleSidecar> = emptyList(),
+    ) : PlaybackIntent
 
     /** HLS; on-demand playlists always carry `waitForSegments=1` so PMS never serves an empty manifest. */
-    data class Hls(val media: MediaTrack, val url: String, val live: Boolean, val startMs: Long) : PlaybackIntent
+    data class Hls(
+        val media: MediaTrack,
+        val url: String,
+        val live: Boolean,
+        val startMs: Long,
+        val subtitles: List<SubtitleSidecar> = emptyList(),
+    ) : PlaybackIntent
 
     data class Image(val url: String) : PlaybackIntent
 }
@@ -30,6 +56,37 @@ fun interface DecoderSupport {
 
 data class Viewport(val width: Float, val height: Float)
 
+/** Video ceiling sent to the PMS universal transcoder. */
+data class TranscodeCap(val maxVideoBitrateKbps: Int, val width: Int, val height: Int) {
+    val resolution: String get() = "${width}x$height"
+}
+
+/**
+ * Personal video quality. [Original] direct plays whenever the decoders allow it; every capped
+ * step forces a universal-transcoder HLS session at that bitrate and resolution.
+ */
+enum class PlaybackQuality(val label: String, val cap: TranscodeCap?) {
+    Original("Original", null),
+    P1080("1080p · 8 Mbps", TranscodeCap(maxVideoBitrateKbps = 8_000, width = 1920, height = 1080)),
+    P720("720p · 4 Mbps", TranscodeCap(maxVideoBitrateKbps = 4_000, width = 1280, height = 720)),
+    P480("480p · 1.5 Mbps", TranscodeCap(maxVideoBitrateKbps = 1_500, width = 720, height = 480)),
+    ;
+
+    /** The next step down, which the playback error recovery offers; null at the lowest step. */
+    fun lower(): PlaybackQuality? = entries.getOrNull(ordinal + 1)
+}
+
+/** Media3-compatible MIME types for the sidecar formats PMS serves. */
+object SubtitleMime {
+    fun of(format: String?): String? = when (format?.lowercase()) {
+        "srt", "subrip" -> "application/x-subrip"
+        "ass", "ssa" -> "text/x-ssa"
+        "vtt", "webvtt" -> "text/vtt"
+        "ttml", "dfxp" -> "application/ttml+xml"
+        else -> null
+    }
+}
+
 object PlaybackPlanner {
     fun plan(
         identity: ClientIdentity,
@@ -38,6 +95,7 @@ object PlaybackPlanner {
         decoders: DecoderSupport,
         offsetMs: Long,
         viewport: Viewport,
+        quality: PlaybackQuality = PlaybackQuality.Original,
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
         val part = media?.parts?.firstOrNull()
@@ -53,6 +111,7 @@ object PlaybackPlanner {
         val track = if (item.type == "track") MediaTrack.Audio else MediaTrack.Video
         val live = item.type == "channel" || (container == "m3u8" && item.duration == null)
         val startMs = if (live) 0 else maxOf(0, offsetMs)
+        val subtitles = if (track == MediaTrack.Video && !live) sidecars(server, item) else emptyList()
 
         if (container == "m3u8") {
             val url = session(identity, server, part.key) { builder ->
@@ -61,26 +120,60 @@ object PlaybackPlanner {
                     builder.setQueryParameter("waitForSegments", "1")
                 }
             } ?: return unsupported(item, "its media part key is not a path on ${server.name}")
-            return PlexResult.ok(PlaybackIntent.Hls(track, url, live, startMs))
+            return PlexResult.ok(PlaybackIntent.Hls(track, url, live, startMs, subtitles))
         }
 
-        if (decoders.canDirectPlay(track, container, media)) {
+        // Quality only caps video; music always plays at the source bitrate.
+        val cap = quality.cap.takeIf { track == MediaTrack.Video }
+        if (cap == null && decoders.canDirectPlay(track, container, media)) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, "its media part key is not a path on ${server.name}")
-            return PlexResult.ok(PlaybackIntent.Direct(track, direct, container))
+            return PlexResult.ok(PlaybackIntent.Direct(track, direct, container, subtitles))
         }
 
         val path = if (track == MediaTrack.Video) "/video/:/transcode/universal/start.m3u8" else "/music/:/transcode/universal/start.m3u8"
         val url = session(identity, server, path) { builder ->
             builder.setQueryParameter("path", item.key)
             builder.setQueryParameter("protocol", "hls")
-            builder.setQueryParameter("directStream", "1")
             builder.setQueryParameter("offset", (startMs / 1_000).toString())
             builder.setQueryParameter("waitForSegments", "1")
+            if (cap == null) {
+                builder.setQueryParameter("directStream", "1")
+            } else {
+                // A capped step must re-encode video; audio is still copied when the device can play it.
+                builder.setQueryParameter("directPlay", "0")
+                builder.setQueryParameter("directStream", "0")
+                builder.setQueryParameter("directStreamAudio", "1")
+                builder.setQueryParameter("maxVideoBitrate", cap.maxVideoBitrateKbps.toString())
+                builder.setQueryParameter("videoBitrate", cap.maxVideoBitrateKbps.toString())
+                builder.setQueryParameter("videoResolution", cap.resolution)
+            }
         } ?: return unsupported(item, "the server address is invalid")
-        return PlexResult.ok(PlaybackIntent.Hls(track, url, live = false, startMs = startMs))
+        return PlexResult.ok(PlaybackIntent.Hls(track, url, live = false, startMs = startMs, subtitles = subtitles))
     }
+
+    /**
+     * Sidecar subtitle streams of [item] that the player can side-load, with authenticated URLs.
+     * Streams with an unsafe key or a format the player cannot parse (image subtitles) are skipped.
+     */
+    fun sidecars(server: VerifiedServer, item: MediaItem): List<SubtitleSidecar> =
+        item.firstPart?.streams(StreamKind.Subtitle).orEmpty().mapNotNull { stream ->
+            val key = stream.key ?: return@mapNotNull null
+            val mime = SubtitleMime.of(stream.format ?: stream.codec) ?: return@mapNotNull null
+            val url = resolveUrl("Load subtitles", server.uri, key).valueOrNull()?.newBuilder()
+                ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
+                ?: return@mapNotNull null
+            SubtitleSidecar(
+                streamId = stream.id,
+                url = url,
+                mimeType = mime,
+                language = stream.languageCode ?: stream.language,
+                label = stream.label,
+                forced = stream.forced,
+                selected = stream.selected,
+            )
+        }
 
     private fun session(identity: ClientIdentity, server: VerifiedServer, path: String, configure: (HttpUrl.Builder) -> Unit): String? {
         val builder = resolveUrl("Plan playback", server.uri, path).valueOrNull()?.newBuilder() ?: return null

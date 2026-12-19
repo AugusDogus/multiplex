@@ -37,6 +37,12 @@ pub enum Error {
     Socket,
     #[error("Invalid SyncPlay 1.6.4 frame")]
     Frame,
+    #[error("Use a four-digit Plex Home PIN")]
+    ProfilePin,
+    #[error("Solo playback speed is unavailable in a Watch Together room")]
+    RoomSpeed,
+    #[error(transparent)]
+    Download(#[from] crate::downloads::DownloadError),
     #[error(transparent)]
     Playback(#[from] crate::playback::PlaybackError),
 }
@@ -62,6 +68,40 @@ pub struct User {
     pub id: u64,
     pub title: Option<String>,
     pub username: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Profile {
+    pub uuid: String,
+    pub title: String,
+    #[serde(default)]
+    pub protected: bool,
+}
+
+fn friends_xml(xml: &str) -> Result<Vec<User>> {
+    let invalid = || Error::Invalid("friends list".into());
+    let doc = roxmltree::Document::parse(xml).map_err(|_| invalid())?;
+    if !doc.root_element().has_tag_name("MediaContainer") {
+        return Err(invalid());
+    }
+    doc.root_element()
+        .children()
+        .filter(|n| n.has_tag_name("User"))
+        .map(|n| {
+            Ok(User {
+                id: n
+                    .attribute("id")
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| *v > 0)
+                    .ok_or_else(invalid)?,
+                title: n
+                    .attribute("title")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                username: n.attribute("username").map(str::to_owned),
+            })
+        })
+        .collect()
 }
 
 impl User {
@@ -187,13 +227,17 @@ impl Client {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Result<ureq::Body> {
-        let failed = || Error::Transport(path.to_owned());
+        // Query strings may contain a Home PIN.
+        let operation = path.split('?').next().unwrap_or(path);
+        let failed = || Error::Transport(operation.to_owned());
         let mut request = Request::builder()
             .method(method)
             .uri(format!("{base}{path}"))
             .header(
                 "Accept",
-                if path.starts_with("/photo/:/transcode?") {
+                if path == "/api/users" {
+                    "application/xml"
+                } else if path.starts_with("/photo/:/transcode?") {
                     "image/jpeg, image/png, image/webp"
                 } else {
                     "application/json"
@@ -224,7 +268,10 @@ impl Client {
         }
         .map_err(|_| failed())?;
         if !response.status().is_success() {
-            return Err(Error::Status(path.to_owned(), response.status().as_u16()));
+            return Err(Error::Status(
+                operation.to_owned(),
+                response.status().as_u16(),
+            ));
         }
         Ok(response.into_body())
     }
@@ -345,9 +392,9 @@ impl Client {
                                         let start = Instant::now();
                                         let identity =
                                             self.get::<Value>(&conn.uri, "/identity", None).ok()?;
-                                        let observed = identity["MediaContainer"]
-                                            ["machineIdentifier"]
-                                            .as_str()?;
+                                        let observed =
+                                            identity["MediaContainer"]["machineIdentifier"]
+                                                .as_str()?;
                                         verify_endpoint(
                                             &server.name,
                                             conn,
@@ -421,6 +468,119 @@ impl Session {
         }
         Ok(())
     }
+    pub fn profiles(&self) -> Result<Vec<Profile>> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Profiles {
+            Home { users: Vec<Profile> },
+            List(Vec<Profile>),
+        }
+        let (Profiles::Home { users } | Profiles::List(users)) = self.client.get(
+            self.client.base("https://plex.tv"),
+            "/api/v2/home/users",
+            Some(&self.account_token),
+        )?;
+        Ok(users)
+    }
+
+    pub fn switch_profile(&self, uuid: &str, pin: Option<&str>) -> Result<Self> {
+        if uuid.is_empty()
+            || !uuid
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        {
+            return Err(Error::Invalid("profile identifier".into()));
+        }
+        let mut path = format!("/api/v2/home/users/{uuid}/switch");
+        if let Some(pin) = pin {
+            if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::ProfilePin);
+            }
+            path.push_str("?pin=");
+            path.push_str(pin);
+        }
+        #[derive(Deserialize)]
+        struct Login {
+            #[serde(rename = "authToken", alias = "authenticationToken")]
+            token: String,
+        }
+        let login = self
+            .client
+            .request(
+                "POST",
+                self.client.base("https://plex.tv"),
+                &path,
+                Some(&self.account_token),
+                None,
+            )?
+            .read_json::<Login>()
+            .map_err(|_| Error::Invalid("profile switch".into()))?;
+        if login.token.is_empty() {
+            return Err(Error::Invalid("profile token".into()));
+        }
+        self.client.connect_with_token(&login.token)
+    }
+
+    pub fn friends(&self) -> Result<Vec<User>> {
+        let body = self
+            .client
+            .request(
+                "GET",
+                self.client.base("https://plex.tv"),
+                "/api/users",
+                Some(&self.account_token),
+                None,
+            )?
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|_| Error::Invalid("friends list".into()))?;
+        friends_xml(&body)
+    }
+
+    pub(crate) fn download_body(&self, key: &str) -> Result<ureq::Body> {
+        let url = self.media_url(key)?;
+        if !url.path().starts_with("/library/parts/")
+            || url.path().ends_with(".m3u8")
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(crate::downloads::DownloadError::Source.into());
+        }
+        let failed = || Error::Transport("media download".into());
+        let request = Request::builder()
+            .uri(url.as_str())
+            .header("X-Plex-Token", &self.server_token)
+            .header("X-Plex-Client-Identifier", self.device())
+            .header("Accept-Encoding", "identity")
+            .body(())
+            .map_err(|_| failed())?;
+        let response = request
+            .with_agent(&self.client.agent)
+            .configure()
+            .timeout_global(Some(Duration::from_secs(24 * 60 * 60)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .run()
+            .map_err(|_| failed())?;
+        if response.status() != 200 {
+            return Err(Error::Status(
+                "media download".into(),
+                response.status().as_u16(),
+            ));
+        }
+        if response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                !(v.starts_with("video/") || v.starts_with("application/octet-stream"))
+            })
+        {
+            return Err(crate::downloads::DownloadError::Source.into());
+        }
+        Ok(response.into_body())
+    }
+
     pub fn switched(&self, index: usize) -> Result<Self> {
         let choice = self.servers.get(index).ok_or(Error::Discovery)?;
         Ok(Self {
@@ -623,6 +783,15 @@ impl Session {
         Ok(())
     }
 }
+pub fn room_url_id(url: &str) -> Result<String> {
+    let id = url
+        .strip_prefix("multiplex://room/")
+        .or_else(|| url.strip_prefix("https://multiplex.gg/r/"))
+        .ok_or(Error::RoomId)?;
+    room_path(id)?;
+    Ok(id.to_owned())
+}
+
 fn room_path(id: &str) -> Result<String> {
     if id.is_empty()
         || !id
@@ -638,6 +807,27 @@ fn room_path(id: &str) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn invite_links_and_friends_are_validated() -> Result<()> {
+        for url in ["multiplex://room/r_1", "https://multiplex.gg/r/r_1"] {
+            assert_eq!(room_url_id(url)?, "r_1");
+        }
+        for url in [
+            "https://multiplex.gg.example/r/a",
+            "multiplex://room/../a",
+            "multiplex://room/a?x",
+            "multiplex://room/",
+        ] {
+            assert!(room_url_id(url).is_err());
+        }
+        let friends = friends_xml(
+            r#"<MediaContainer><User id="7" title="A &amp; B"/><User id="8" username="test"/></MediaContainer>"#,
+        )?;
+        assert_eq!(friends[0].name(), "A & B");
+        assert_eq!(friends[1].name(), "test");
+        assert!(friends_xml(r#"<MediaContainer><User id="bad"/></MediaContainer>"#).is_err());
+        Ok(())
+    }
     #[test]
     fn syncplay_only_accepts_plex_hosts() {
         assert!(syncplay_host_allowed("pop-atl00.syncplay.plex.services"));

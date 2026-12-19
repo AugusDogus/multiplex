@@ -8,13 +8,15 @@ export type RequestOptions = {
   readonly token?: string;
   readonly body?: unknown;
   readonly timeoutMs?: number;
+  /** Defaults to JSON; subtitle files and plex.tv XML ask for their own types. */
+  readonly accept?: string;
 };
 
 const defaultTimeoutMs = 10_000;
 
 function send(operation: string, url: URL, options: RequestOptions) {
   const headers: Record<string, string> = {
-    Accept: "application/json",
+    Accept: options.accept ?? "application/json",
     ...ClientIdentity.headers(options.identity),
   };
   if (options.token) headers["X-Plex-Token"] = options.token;
@@ -94,6 +96,23 @@ export function requestJson<A>(
             }),
         ),
       ),
+    ),
+  );
+}
+
+/** One call whose body is text (subtitle files, plex.tv XML). */
+export function requestText(operation: string, url: URL, options: RequestOptions) {
+  return send(operation, url, options).pipe(
+    Effect.flatMap((response) =>
+      Effect.tryPromise({
+        try: () => response.text(),
+        catch: (cause) =>
+          new DecodeError({
+            operation,
+            url: redact(url),
+            message: `${operation} returned a body that could not be read as text: ${String(cause)}`,
+          }),
+      }),
     ),
   );
 }

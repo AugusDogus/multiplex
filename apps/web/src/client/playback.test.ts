@@ -120,7 +120,7 @@ test("a quality cap skips direct play and asks the transcoder for that bitrate a
   ]);
 });
 
-const planTracks = (subtitles: "off" | "burn") =>
+const planTracks = (subtitles: "off" | "sidecar" | "burn") =>
   Effect.runPromise(
     planPlayback(ctx, server, movie, env(true), {
       offsetSeconds: 0,
@@ -129,12 +129,25 @@ const planTracks = (subtitles: "off" | "burn") =>
     }),
   );
 
-test("a chosen subtitle track is burned in through the transcoder; Off is not", async () => {
+test("bitmap subtitles burn in; Off asks for none so a client-rendered pick is never burned", async () => {
   const burned = await planTracks("burn");
   const off = await planTracks("off");
   if (burned.kind !== "Hls" || off.kind !== "Hls") throw new Error("expected HLS");
   expect(new URL(burned.url).searchParams.get("subtitles")).toBe("burn");
-  expect(new URL(off.url).searchParams.has("subtitles")).toBe(false);
+  expect(new URL(off.url).searchParams.get("subtitles")).toBe("none");
+  expect([burned.textTracks, off.textTracks]).toEqual(["none", "none"]);
+});
+
+test("embedded text subtitles ride a WebVTT sidecar with stream-copied video and audio", async () => {
+  const sidecar = await planTracks("sidecar");
+  if (sidecar.kind !== "Hls") throw new Error("expected HLS");
+  expect(sidecar.textTracks).toBe("sidecar");
+  expect(Object.fromEntries(new URL(sidecar.url).searchParams)).toMatchObject({
+    subtitles: "sidecar",
+    directStream: "1",
+    directStreamAudio: "1",
+  });
+  expect(new URL(sidecar.url).searchParams.get("subtitles")).not.toBe("burn");
 });
 
 test("Safari-style native HLS is used only without MSE", async () => {

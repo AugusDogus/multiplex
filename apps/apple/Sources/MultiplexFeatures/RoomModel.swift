@@ -49,13 +49,17 @@ public final class RoomModel {
         }
     }
 
-    /// Creates a room for `item` on the verified server, joins SyncPlay and starts playback.
-    public func start(watching item: MediaItem) async {
+    /// Creates a room for `item` on the verified server, optionally inviting friends,
+    /// joins SyncPlay and starts playback.
+    public func start(watching item: MediaItem, invite friendIDs: [Int] = []) async {
         guard let session, let server else { return }
         await run { () async throws(PlexError) -> Room in
             try await Together.create(
-                context, session: session, title: item.title,
-                source: SourceURI(machineIdentifier: server.machineIdentifier, key: item.key)
+                context,
+                session: session,
+                title: item.title,
+                source: SourceURI(machineIdentifier: server.machineIdentifier, key: item.key),
+                invite: friendIDs
             )
         }
     }

@@ -3,7 +3,6 @@ package gg.multiplex.android
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import gg.multiplex.android.playback.NowPlaying
-import gg.multiplex.android.playback.PlaybackBackend
 import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.PlayerTracks
@@ -38,7 +37,6 @@ import org.junit.Test
 
 private class RecordingEngine : PlaybackEngine {
     val calls = mutableListOf<String>()
-    override val backend = PlaybackBackend.ExoPlayer
     override val status: StateFlow<PlaybackStatus> = MutableStateFlow(PlaybackStatus.Idle)
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) { calls += "load" }
     override fun play() { calls += "play" }

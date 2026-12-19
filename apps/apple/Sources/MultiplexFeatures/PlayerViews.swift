@@ -1,4 +1,7 @@
 #if os(iOS) || os(tvOS)
+#if os(iOS)
+import AVKit
+#endif
 import Foundation
 import MultiplexCore
 import MultiplexDesign
@@ -6,9 +9,9 @@ import MultiplexDesignTokens
 import MultiplexMedia
 import SwiftUI
 
-/// Full-screen video with Multiplex transport, track & speed pickers, Skip Intro/Credits pill,
-/// Up Next card, and Watch Together room drawer. Chrome hides on idle and never puts Liquid Glass
-/// over HDR frames.
+/// Full-screen video with Multiplex transport, quality & track & speed pickers, Picture-in-Picture,
+/// sidecar WebVTT/SRT subtitle overlay, Skip Intro/Credits pill, Up Next countdown card, and
+/// Watch Together room drawer. Chrome hides on idle and never puts Liquid Glass over HDR frames.
 public struct PlayerScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -24,19 +27,46 @@ public struct PlayerScreen: View {
     public var body: some View {
         let controller = app.player.controller
         let state = controller.state
-        let isLive = state.durationMs == nil && app.player.current?.playable == .live
+        let resolvedDurationMs = state.durationMs ?? app.player.current?.duration.map { UInt64(max(0, $0)) }
+        let isLive = resolvedDurationMs == nil && app.player.current?.playable == .live
         ZStack(alignment: .bottom) {
             theme.palette.canvas.color.ignoresSafeArea()
             PlayerSurface(controller: controller)
                 .ignoresSafeArea()
                 .accessibilityLabel(app.player.current?.title ?? "Video")
 
+            if case let .failed(message) = state.status {
+                playbackErrorOverlay(message: PlexError.sanitizeUserMessage(message))
+            } else if let err = app.player.error {
+                playbackErrorOverlay(message: err.userFacingMessage)
+            }
+
             VStack(alignment: .trailing, spacing: theme.gap / 2) {
+                if let subtitleText = app.player.activeSubtitleText {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text(subtitleText)
+                            .font(theme.font(.body))
+                            .foregroundStyle(theme.palette.textPrimary.color)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, theme.gap)
+                            .padding(.vertical, theme.gap / 3)
+                            .background(
+                                theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                                in: RoundedRectangle(cornerRadius: theme.tileRadius)
+                            )
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, theme.edgeInset)
+                    .allowsHitTesting(false)
+                }
+
                 if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
                     UpNextCard(
                         episode: next,
+                        countdownSeconds: app.player.upNextCountdownSeconds,
                         onPlay: { app.player.playUpNext() },
-                        onDismiss: { app.player.upNextDismissed = true }
+                        onDismiss: { app.player.dismissUpNext() }
                     )
                     .padding(.horizontal, theme.edgeInset)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -44,7 +74,7 @@ public struct PlayerScreen: View {
 
                 if let marker = app.player.activeMarker {
                     SkipMarkerPill(marker: marker) {
-                        app.player.skipActiveMarker()
+                        app.skipActiveMarker()
                     }
                     .padding(.horizontal, theme.edgeInset)
                     .padding(.bottom, chromeVisible ? 0 : theme.edgeInset)
@@ -55,22 +85,35 @@ public struct PlayerScreen: View {
                     MultiplexTransport(
                         title: app.player.current?.title ?? "",
                         positionMs: state.positionMs,
-                        durationMs: state.durationMs,
+                        durationMs: resolvedDurationMs,
                         isPlaying: state.status == .playing,
                         sync: app.room.isActive ? app.room.sync : .solo,
                         onTogglePlay: { app.togglePlay() },
                         onSeek: { app.seek(to: $0) }
                     ) {
+                        if !isLive {
+                            qualityControl
+                        }
                         if !app.room.isActive && !isLive {
                             speedControl
                         }
-                        if hasSelectableTracks {
-                            Button("Audio & Subtitles", systemImage: "captions.bubble") {
+                        if hasSelectableTracks || !isLive {
+                            Button("Audio, Subtitles & Quality", systemImage: "captions.bubble") {
                                 tracksVisible = true
                             }
                             .labelStyle(.iconOnly)
                         }
                         #if os(iOS)
+                        if AVPictureInPictureController.isPictureInPictureSupported() {
+                            Button(
+                                state.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture",
+                                systemImage: state.isPictureInPictureActive ? "pip.exit" : "pip.enter"
+                            ) {
+                                controller.togglePictureInPicture()
+                            }
+                            .labelStyle(.iconOnly)
+                            .disabled(!state.isPictureInPicturePossible && !state.isPictureInPictureActive)
+                        }
                         AirPlayButton()
                             .frame(width: theme.size(.title), height: theme.size(.title))
                         #endif
@@ -118,11 +161,67 @@ public struct PlayerScreen: View {
         #endif
     }
 
+    private func playbackErrorOverlay(message: String) -> some View {
+        VStack(spacing: theme.gap) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(theme.font(.display))
+                .foregroundStyle(theme.palette.warning.color)
+            Text(message)
+                .font(theme.font(.body))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .multilineTextAlignment(.center)
+            HStack(spacing: theme.gap / 2) {
+                Button("Retry", systemImage: "arrow.clockwise") {
+                    app.player.retryCurrent()
+                }
+                .multiplexGlassButton(prominent: true)
+                Menu {
+                    ForEach(PlaybackQuality.allCases) { option in
+                        Button(option.label) {
+                            app.player.setQuality(option)
+                        }
+                    }
+                } label: {
+                    Label("Pick Quality", systemImage: "slider.horizontal.3")
+                }
+                .multiplexGlassButton()
+                Button("Close", role: .cancel) {
+                    app.player.stop()
+                }
+                .multiplexGlassButton()
+            }
+        }
+        .padding(theme.edgeInset)
+        .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+        .padding(theme.edgeInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var hasSelectableTracks: Bool {
         let state = app.player.controller.state
         if !state.audioTracks.isEmpty || !state.subtitleTracks.isEmpty { return true }
         guard let item = app.player.current else { return false }
         return !item.audioStreams.isEmpty || !item.subtitleStreams.isEmpty
+    }
+
+    private var qualityControl: some View {
+        Menu {
+            ForEach(PlaybackQuality.allCases) { option in
+                Button {
+                    app.player.setQuality(option)
+                } label: {
+                    if option == app.player.quality {
+                        Label(option.label, systemImage: "checkmark")
+                    } else {
+                        Text(option.label)
+                    }
+                }
+            }
+        } label: {
+            Text(app.player.quality.shortLabel)
+                .font(theme.font(.caption).monospacedDigit())
+        }
+        .accessibilityLabel("Video quality \(app.player.quality.label)")
     }
 
     private var speedControl: some View {
@@ -173,6 +272,7 @@ private struct SkipMarkerPill: View {
 
 private struct UpNextCard: View {
     let episode: MediaItem
+    let countdownSeconds: Int?
     let onPlay: () -> Void
     let onDismiss: () -> Void
     @Environment(AppModel.self) private var app
@@ -198,8 +298,8 @@ private struct UpNextCard: View {
             .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
 
             VStack(alignment: .leading, spacing: theme.gap / 4) {
-                Text("Up Next")
-                    .font(theme.font(.overline))
+                Text(headerText)
+                    .font(theme.font(.overline).monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
                 Text(episodeTitle)
                     .font(theme.font(.caption))
@@ -220,6 +320,13 @@ private struct UpNextCard: View {
         .frame(maxWidth: theme.posterWidth * 3)
     }
 
+    private var headerText: String {
+        if let seconds = countdownSeconds {
+            return "Up Next in \(seconds)s"
+        }
+        return "Up Next"
+    }
+
     private var episodeTitle: String {
         if let season = episode.parentIndex, let number = episode.index {
             return "S\(season) · E\(number) \(episode.title)"
@@ -237,36 +344,66 @@ private struct TrackPickerSheet: View {
         let state = app.player.controller.state
         let plexAudio = app.player.current?.audioStreams ?? []
         let plexSubtitles = app.player.current?.subtitleStreams ?? []
-        let usesAVAudio = !state.audioTracks.isEmpty
-        let usesAVSubtitles = !state.subtitleTracks.isEmpty
+        let audioLabels = MediaStream.disambiguatedLabels(for: plexAudio)
+        let subtitleLabels = MediaStream.disambiguatedLabels(for: plexSubtitles)
+        let usesPlexStreams = !plexAudio.isEmpty || !plexSubtitles.isEmpty
+        let isLive = app.player.current?.playable == .live
 
         NavigationStack {
             List {
-                if usesAVAudio || !plexAudio.isEmpty {
-                    Section("Audio") {
-                        if usesAVAudio {
-                            ForEach(state.audioTracks) { track in
-                                trackRow(title: track.displayName, selected: track.isSelected) {
-                                    app.player.selectAVAudioTrack(id: track.id)
-                                }
+                if !isLive {
+                    Section("Video Quality") {
+                        ForEach(PlaybackQuality.allCases) { option in
+                            trackRow(
+                                title: option.label,
+                                selected: app.player.quality == option
+                            ) {
+                                app.player.setQuality(option)
+                                dismiss()
                             }
-                        } else {
+                        }
+                    }
+                }
+
+                if usesPlexStreams ? !plexAudio.isEmpty : !state.audioTracks.isEmpty {
+                    Section("Audio") {
+                        if !plexAudio.isEmpty {
                             ForEach(plexAudio) { stream in
                                 trackRow(
-                                    title: stream.label,
+                                    title: audioLabels[stream.id] ?? stream.label,
                                     selected: app.player.selectedPlexAudioID == stream.id
                                 ) {
                                     app.player.selectPlexAudioStream(stream.id)
                                     dismiss()
                                 }
                             }
+                        } else {
+                            ForEach(state.audioTracks) { track in
+                                trackRow(title: track.displayName, selected: track.isSelected) {
+                                    app.player.selectAVAudioTrack(id: track.id)
+                                }
+                            }
                         }
                     }
                 }
 
-                if usesAVSubtitles || !plexSubtitles.isEmpty {
+                if usesPlexStreams ? !plexSubtitles.isEmpty : !state.subtitleTracks.isEmpty {
                     Section("Subtitles") {
-                        if usesAVSubtitles {
+                        if !plexSubtitles.isEmpty {
+                            trackRow(title: "Off", selected: app.player.selectedPlexSubtitleID == nil) {
+                                app.player.selectPlexSubtitleStream(nil)
+                                dismiss()
+                            }
+                            ForEach(plexSubtitles) { stream in
+                                trackRow(
+                                    title: subtitleLabels[stream.id] ?? stream.label,
+                                    selected: app.player.selectedPlexSubtitleID == stream.id
+                                ) {
+                                    app.player.selectPlexSubtitleStream(stream.id)
+                                    dismiss()
+                                }
+                            }
+                        } else {
                             let noneSelected = !state.subtitleTracks.contains(where: \.isSelected)
                             trackRow(title: "Off", selected: noneSelected) {
                                 app.player.selectAVSubtitleTrack(id: nil)
@@ -276,25 +413,11 @@ private struct TrackPickerSheet: View {
                                     app.player.selectAVSubtitleTrack(id: track.id)
                                 }
                             }
-                        } else {
-                            trackRow(title: "Off", selected: app.player.selectedPlexSubtitleID == nil) {
-                                app.player.selectPlexSubtitleStream(nil)
-                                dismiss()
-                            }
-                            ForEach(plexSubtitles) { stream in
-                                trackRow(
-                                    title: stream.label,
-                                    selected: app.player.selectedPlexSubtitleID == stream.id
-                                ) {
-                                    app.player.selectPlexSubtitleStream(stream.id)
-                                    dismiss()
-                                }
-                            }
                         }
                     }
                 }
             }
-            .navigationTitle("Audio & Subtitles")
+            .navigationTitle("Playback Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: dismiss)
@@ -313,6 +436,83 @@ private struct TrackPickerSheet: View {
                 if selected {
                     Image(systemName: "checkmark")
                         .foregroundStyle(theme.palette.accent.color)
+                }
+            }
+        }
+    }
+}
+
+/// Friends picker for Watch Together room creation (never asks for raw numeric user IDs).
+public struct WatchTogetherInviteSheet: View {
+    let item: MediaItem
+    let dismiss: () -> Void
+    @State private var selectedIDs: Set<Int> = []
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    public init(item: MediaItem, dismiss: @escaping () -> Void) {
+        self.item = item
+        self.dismiss = dismiss
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                Section("Watching") {
+                    Text(item.title)
+                        .font(theme.font(.body))
+                }
+                Section("Invite Friends") {
+                    if app.friends.isEmpty {
+                        Text("No Plex friends found on this account. You can still start a room and share the link.")
+                            .font(theme.font(.caption))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    } else {
+                        ForEach(app.friends) { friend in
+                            let isSelected = selectedIDs.contains(friend.id)
+                            Button {
+                                if isSelected {
+                                    selectedIDs.remove(friend.id)
+                                } else {
+                                    selectedIDs.insert(friend.id)
+                                }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: theme.gap / 4) {
+                                        Text(friend.displayName)
+                                            .font(theme.font(.body))
+                                            .foregroundStyle(theme.palette.textPrimary.color)
+                                        if let username = friend.username, username != friend.displayName {
+                                            Text("@\(username)")
+                                                .font(theme.font(.caption))
+                                                .foregroundStyle(theme.palette.textSecondary.color)
+                                        }
+                                    }
+                                    Spacer()
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(theme.palette.accent.color)
+                                    } else {
+                                        Image(systemName: "circle")
+                                            .foregroundStyle(theme.palette.textTertiary.color)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Watch Together")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: dismiss)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(selectedIDs.isEmpty ? "Start" : "Start (\(selectedIDs.count))") {
+                        let invited = Array(selectedIDs)
+                        dismiss()
+                        Task { await app.room.start(watching: item, invite: invited) }
+                    }
                 }
             }
         }
@@ -428,7 +628,7 @@ public struct WatchTogetherView: View {
                     }
                 }
             }
-            .navigationTitle("Watch Together")
+            .navigationTitle("Rooms")
             .task { await app.room.refreshRooms() }
             .refreshable { await app.room.refreshRooms() }
             #if os(iOS)

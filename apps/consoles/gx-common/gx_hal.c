@@ -14,8 +14,14 @@
 #include <stdalign.h>
 #include <string.h>
 
+/* 4 MiB of MEM1 for caller-provided RGBA8 images, separate from the baked
+ * RGB565 catalog. Every 4x4 tile has a 32-byte AR plane followed by GB. */
+enum { GX_UPLOAD_BYTES = 128 * 1024 };
+_Alignas(32) static uint8_t g_uploads[MPX_GX_MAX_TEXTURES][GX_UPLOAD_BYTES];
+
 #if defined(__GAMECUBE__) || defined(__WII__)
 #include <gccore.h>
+#include "gx_cinema.h"
 #if defined(__WII__)
 #include <wiiuse/wpad.h>
 #endif
@@ -40,6 +46,8 @@ static GxGlyphUv g_font_uvs[GX_FONT_TIERS][MPX_FONT_GLYPH_COUNT];
 static GXTexObj g_font_tex;
 static bool g_font_ready = false;
 
+/* Two YUYV scanout buffers sized for PAL as well as NTSC. */
+_Alignas(32) static uint16_t g_scanout[2][640 * 576];
 static void *g_xfb[2] = {NULL, NULL};
 static uint8_t g_xfb_idx = 0u;
 static GXRModeObj *g_rmode = NULL;
@@ -193,30 +201,84 @@ static void gx_emit_rect_with_border(MpxRect r, MpxColor fill, MpxColor border,
   gx_emit_solid_quad(right, border);
 }
 
-static void gx_emit_cinema_texture_quad(MpxRect r, uint32_t texture_id) {
-  if (texture_id >= 1000u) {
-    /* Atmospheric monochrome hero backdrop gradient */
-    gx_emit_gradient_quad(r, UINT32_C(0x0B0D12FF), UINT32_C(0x2A3240FF),
-                          UINT32_C(0x0A0A0AFF), UINT32_C(0x161B24FF));
+enum { GX_ART_COUNT = sizeof(gx_posters) / sizeof(gx_posters[0]) };
+static GXTexObj g_posters[GX_ART_COUNT], g_backdrops[GX_ART_COUNT];
+static GXTexObj g_uploaded_tex[MPX_GX_MAX_TEXTURES];
+_Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads)
+               <= 7 * 1024 * 1024, "GX artwork exceeds its MEM1 budget");
+
+static void gx_init_image(GXTexObj *tex, void *data, uint16_t w, uint16_t h,
+                          uint32_t format) {
+  GX_InitTexObj(tex, data, w, h, format, GX_CLAMP, GX_CLAMP, GX_FALSE);
+  GX_InitTexObjFilterMode(tex, GX_LINEAR, GX_LINEAR);
+}
+
+static void gx_init_cinema(void) {
+  DCFlushRange(gx_posters, sizeof(gx_posters));
+  DCFlushRange(gx_backdrops, sizeof(gx_backdrops));
+  for (size_t i = 0; i < GX_ART_COUNT; ++i) {
+    gx_init_image(&g_posters[i], gx_posters[i], gx_posters_W, gx_posters_H,
+                  GX_TF_RGB565);
+    gx_init_image(&g_backdrops[i], gx_backdrops[i], gx_backdrops_W,
+                  gx_backdrops_H, GX_TF_RGB565);
+  }
+  GX_InvalidateTexAll();
+}
+
+static GXTexObj *gx_find_texture(const MpxGxContext *ctx, uint32_t id) {
+  for (size_t i = 0; i < MPX_GX_MAX_TEXTURES; ++i) {
+    if (ctx->textures[i].in_use && ctx->textures[i].texture_id == id) {
+      return &g_uploaded_tex[i];
+    }
+  }
+  /* Demo IDs are shelf * 100 + item, with 1000 added for hero art. */
+  uint32_t base = id % 1000u;
+  uint32_t shelf = base / 100u;
+  uint32_t item = base % 100u;
+  if (id >= 2000 || shelf == 0 || shelf > GX_ART_COUNT / 6 || item == 0 || item > 6) {
+    return NULL;
+  }
+  size_t index = (shelf - 1) * 6 + item - 1;
+  return id >= 1000u ? &g_backdrops[index] : &g_posters[index];
+}
+
+static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
+                                         const MpxDrawCmd *cmd) {
+  GXTexObj *tex = gx_find_texture(ctx, cmd->data.texture_quad.texture_id);
+  if (tex == NULL) {
     return;
   }
-  static const MpxColor k_poster_grad[6][4] = {
-      {UINT32_C(0x121620FF), UINT32_C(0x3A4556FF), UINT32_C(0x0B0D12FF),
-       UINT32_C(0x1D2430FF)},
-      {UINT32_C(0x0B1E28FF), UINT32_C(0x285A6AFF), UINT32_C(0x09171FFF),
-       UINT32_C(0x14333FFF)},
-      {UINT32_C(0x2C122EFF), UINT32_C(0xA83A32FF), UINT32_C(0x160B10FF),
-       UINT32_C(0x521E24FF)},
-      {UINT32_C(0x221C30FF), UINT32_C(0x98562EFF), UINT32_C(0x140E14FF),
-       UINT32_C(0x462620FF)},
-      {UINT32_C(0x0C162EFF), UINT32_C(0x284C82FF), UINT32_C(0x0A1020FF),
-       UINT32_C(0x1A2E52FF)},
-      {UINT32_C(0x0A1826FF), UINT32_C(0x28785CFF), UINT32_C(0x08101AFF),
-       UINT32_C(0x1A2E3EFF)},
-  };
-  size_t idx = (size_t)((texture_id > 0u ? (texture_id - 1u) : 0u) % 6u);
-  gx_emit_gradient_quad(r, k_poster_grad[idx][0], k_poster_grad[idx][1],
-                        k_poster_grad[idx][2], k_poster_grad[idx][3]);
+  GX_LoadTexObj(tex, GX_TEXMAP0);
+  GX_SetNumChans(1);
+  GX_SetNumTexGens(1);
+  GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+  GX_SetNumTevStages(1);
+  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+  GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+  GX_ClearVtxDesc();
+  GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+  GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+  GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+
+  MpxRect r = cmd->rect;
+  float u0 = cmd->data.texture_quad.u0_q12 / 4096.0f;
+  float v0 = cmd->data.texture_quad.v0_q12 / 4096.0f;
+  float u1 = cmd->data.texture_quad.u1_q12 / 4096.0f;
+  float v1 = cmd->data.texture_quad.v1_q12 / 4096.0f;
+  GX_Begin(GX_QUADS, GX_VTXFMT2, 4);
+  GX_Position2s16(r.x, r.y);
+  GX_Color1u32(cmd->color);
+  GX_TexCoord2f32(u0, v0);
+  GX_Position2s16((s16)(r.x + r.w), r.y);
+  GX_Color1u32(cmd->color);
+  GX_TexCoord2f32(u1, v0);
+  GX_Position2s16((s16)(r.x + r.w), (s16)(r.y + r.h));
+  GX_Color1u32(cmd->color);
+  GX_TexCoord2f32(u1, v1);
+  GX_Position2s16(r.x, (s16)(r.y + r.h));
+  GX_Color1u32(cmd->color);
+  GX_TexCoord2f32(u0, v1);
+  GX_End();
 }
 
 static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
@@ -541,7 +603,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_TEXTURE_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_cinema_texture_quad(c->rect, c->data.texture_quad.texture_id);
+        gx_emit_cinema_texture_quad(ctx, c);
 #endif
         ctx->submitted_quads += 1u;
         break;
@@ -604,19 +666,48 @@ static MpxStatus gx_upload_texture(void *vctx, uint32_t texture_id,
                                    const uint8_t *rgba_pixels,
                                    size_t byte_len) {
   MpxGxContext *ctx = (MpxGxContext *)vctx;
-  if (ctx == NULL || rgba_pixels == NULL || byte_len == 0u) {
+  if (ctx == NULL || rgba_pixels == NULL || width == 0 || height == 0 ||
+      width > 1024 || height > 1024 || byte_len != (size_t)width * height * 4u) {
     return MPX_ERR_INVALID_ARG;
   }
-  for (size_t i = 0u; i < MPX_GX_MAX_TEXTURES; ++i) {
-    if (!ctx->textures[i].in_use || ctx->textures[i].texture_id == texture_id) {
-      ctx->textures[i].in_use = true;
-      ctx->textures[i].texture_id = texture_id;
-      ctx->textures[i].width = width;
-      ctx->textures[i].height = height;
-      return MPX_OK;
+  size_t columns = (width + 3u) / 4u;
+  size_t bytes = columns * ((height + 3u) / 4u) * 64u;
+  if (bytes > GX_UPLOAD_BYTES) {
+    return MPX_ERR_CAPACITY;
+  }
+  size_t slot = MPX_GX_MAX_TEXTURES;
+  for (size_t i = 0; i < MPX_GX_MAX_TEXTURES; ++i) {
+    if (ctx->textures[i].in_use && ctx->textures[i].texture_id == texture_id) {
+      slot = i;
+      break;
+    }
+    if (!ctx->textures[i].in_use && slot == MPX_GX_MAX_TEXTURES) {
+      slot = i;
     }
   }
-  return MPX_ERR_CAPACITY;
+  if (slot == MPX_GX_MAX_TEXTURES) {
+    return MPX_ERR_CAPACITY;
+  }
+  uint8_t *data = g_uploads[slot];
+  memset(data, 0, bytes);
+  for (size_t y = 0; y < height; ++y) {
+    for (size_t x = 0; x < width; ++x) {
+      const uint8_t *src = rgba_pixels + (y * width + x) * 4u;
+      size_t tile = (y / 4u) * columns + x / 4u;
+      uint8_t *ar = data + tile * 64u + ((y % 4u) * 4u + x % 4u) * 2u;
+      ar[0] = src[3];
+      ar[1] = src[0];
+      ar[32] = src[1];
+      ar[33] = src[2];
+    }
+  }
+#if defined(__GAMECUBE__) || defined(__WII__)
+  DCFlushRange(data, bytes);
+  gx_init_image(&g_uploaded_tex[slot], data, width, height, GX_TF_RGBA8);
+  GX_InvalidateTexAll();
+#endif
+  ctx->textures[slot] = (MpxGxTexSlot){true, texture_id, width, height, data};
+  return MPX_OK;
 }
 
 static MpxStatus gx_destroy_texture(void *vctx, uint32_t texture_id) {
@@ -839,8 +930,12 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
 #endif
   g_rmode = VIDEO_GetPreferredMode(NULL);
   ctx->progressive_480p = (g_rmode->viTVMode & VI_PROGRESSIVE) != 0;
-  g_xfb[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(g_rmode));
-  g_xfb[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(g_rmode));
+  if (VIDEO_GetFrameBufferSize(g_rmode) > sizeof(g_scanout[0])) {
+    return MPX_ERR_CAPACITY;
+  }
+  DCFlushRange(g_scanout, sizeof(g_scanout));
+  g_xfb[0] = MEM_K0_TO_K1(g_scanout[0]);
+  g_xfb[1] = MEM_K0_TO_K1(g_scanout[1]);
   VIDEO_Configure(g_rmode);
   VIDEO_SetNextFramebuffer(g_xfb[0]);
   VIDEO_SetBlack(FALSE);
@@ -899,6 +994,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
 
   gx_init_font_atlas();
+  gx_init_cinema();
   GX_CopyDisp(g_xfb[0], GX_TRUE);
   GX_Flush();
 #endif

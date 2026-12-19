@@ -6,39 +6,52 @@ import SwiftUI
 
 /// Live TV guide: channel column plus `epgSlotMinutes` slots with a now line.
 public struct LiveTVView: View {
+    let embedded: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init() {}
+    public init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
 
     public var body: some View {
-        NavigationStack {
-            Group {
-                if app.channels.isEmpty {
-                    Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .padding(theme.edgeInset)
-                } else {
-                    TimelineView(.everyMinute) { context in
-                        guide(now: context.date)
-                    }
+        if embedded {
+            content
+        } else {
+            NavigationStack {
+                content
+            }
+        }
+    }
+
+    private var content: some View {
+        Group {
+            if app.channels.isEmpty {
+                Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
+                    .font(theme.font(.body))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .padding(theme.edgeInset)
+            } else {
+                TimelineView(.everyMinute) { context in
+                    guide(now: context.date)
                 }
             }
-            .navigationTitle(MediaKind.liveTV.label)
-            .refreshable { await app.refreshGuide() }
-            #if os(iOS)
-            .toolbar {
+        }
+        .navigationTitle(MediaKind.liveTV.label)
+        .refreshable { await app.refreshGuide() }
+        #if os(iOS)
+        .toolbar {
+            if !embedded {
                 ToolbarItem(placement: .topBarLeading) {
                     MultiplexLogo(size: theme.size(.title))
                         .foregroundStyle(theme.palette.textPrimary.color)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ServerSwitcherMenu()
-                }
             }
-            #endif
+            ToolbarItem(placement: .topBarTrailing) {
+                ServerSwitcherMenu()
+            }
         }
+        #endif
     }
 
     private func guide(now: Date) -> some View {
@@ -96,39 +109,64 @@ public struct LiveTVView: View {
 
 /// Photo grid with drill-in albums and a full-screen lightbox.
 public struct PhotosView: View {
+    let embedded: Bool
+    let onOpenAlbum: ((MediaItem) -> Void)?
     @State private var path: [MediaItem] = []
     @State private var lightbox: MediaItem?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init() {}
+    public init(embedded: Bool = false, onOpenAlbum: ((MediaItem) -> Void)? = nil) {
+        self.embedded = embedded
+        self.onOpenAlbum = onOpenAlbum
+    }
 
     public var body: some View {
-        NavigationStack(path: $path) {
-            PhotoGrid(items: app.libraries(of: .photos).flatMap(\.items), reveal: { reveal($0) })
-                .navigationTitle(MediaKind.photos.label)
-                .navigationDestination(for: MediaItem.self) { album in
-                    AlbumGrid(album: album, reveal: { reveal($0) })
+        Group {
+            if embedded {
+                photoContent
+            } else {
+                NavigationStack(path: $path) {
+                    photoContent
                 }
-                #if os(iOS)
-                .toolbar {
+            }
+        }
+        .fullScreenCover(item: $lightbox) { photo in
+            PhotoLightboxView(photo: photo) { lightbox = nil }
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
+        }
+    }
+
+    private var photoContent: some View {
+        PhotoGrid(items: app.libraries(of: .photos).flatMap(\.items), reveal: { reveal($0) })
+            .navigationTitle(MediaKind.photos.label)
+            .navigationDestination(for: MediaItem.self) { album in
+                AlbumGrid(album: album, reveal: { reveal($0) })
+            }
+            #if os(iOS)
+            .toolbar {
+                if !embedded {
                     ToolbarItem(placement: .topBarLeading) {
                         MultiplexLogo(size: theme.size(.title))
                             .foregroundStyle(theme.palette.textPrimary.color)
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ServerSwitcherMenu()
-                    }
                 }
-                #endif
-        }
-        .fullScreenCover(item: $lightbox) { photo in
-            PhotoLightboxView(photo: photo) { lightbox = nil }
-        }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ServerSwitcherMenu()
+                }
+            }
+            #endif
     }
 
     private func reveal(_ item: MediaItem) {
-        if item.playable == .image { lightbox = item } else { path.append(item) }
+        if item.playable == .image {
+            lightbox = item
+        } else if let onOpenAlbum {
+            onOpenAlbum(item)
+        } else {
+            path.append(item)
+        }
     }
 }
 

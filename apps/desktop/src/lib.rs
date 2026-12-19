@@ -5,12 +5,14 @@
 pub mod artwork;
 pub mod catalog;
 mod credentials;
+pub mod downloads;
 pub mod headless;
 pub mod in_window;
 mod live;
 mod mcp;
 pub mod net;
 pub mod playback;
+pub mod quality;
 pub mod state;
 pub mod syncplay_ws;
 pub mod tokens;
@@ -44,7 +46,8 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
         scenes: &[
             ("home", |s: &mut DesktopState| {
                 s.show_room_panel = false;
-                s.show_transport_overlay = true;
+                s.show_transport_overlay =
+                    s.player.is_some() || (s.is_live() && !s.room.room_id.is_empty());
                 s.focus = FocusTarget::HeroCta;
             }),
             ("room", |s: &mut DesktopState| {

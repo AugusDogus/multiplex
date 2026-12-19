@@ -3,6 +3,8 @@ import { Glob } from "bun";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
 import { FocusMemory, ShelfNav } from "./focus";
+import { activeGroup, type SettingsGroup } from "./PlayerSettings";
+import { ScrollLock } from "./Transport";
 import {
   DriftStatus,
   Hero,
@@ -162,6 +164,7 @@ describe("Transport", () => {
     url: "http://pms/livetv/301/live.m3u8",
     live: true,
     startSeconds: 0,
+    textTracks: "none",
   };
 
   test("live video shows the live badge, drift and seats, and no scrubber", () => {
@@ -240,6 +243,14 @@ describe("Transport", () => {
   });
 });
 
+const group = (id: string, count: number): SettingsGroup => ({
+  id,
+  label: id[0]?.toUpperCase() + id.slice(1),
+  choices: Array.from({ length: count }, (_, i) => ({ id: `${id}-${i}`, label: `${id} ${i}` })),
+  selected: `${id}-0`,
+  onSelect: noop,
+});
+
 describe("Player settings, skips and up next", () => {
   const vod: PlaybackIntent = {
     kind: "Hls",
@@ -248,6 +259,7 @@ describe("Player settings, skips and up next", () => {
     url: "http://pms/video.m3u8",
     live: false,
     startSeconds: 0,
+    textTracks: "none",
   };
   const solo = {
     title: "Orbit 1",
@@ -350,6 +362,63 @@ describe("Player settings, skips and up next", () => {
     expect(UpNext.visible(prompt, 110, 140)).toBe(true);
     expect(UpNext.visible({ ...prompt, fromMs: 90_000 }, 95, 140)).toBe(true);
     expect(UpNext.visible(prompt, 0, Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  test("autoplay counts down only once credits start or the media ends, never cutting content", () => {
+    const prompt = { title: "S02E01 · Orbit 3", onPlay: noop };
+    const auto = { ...prompt, autoplaySeconds: UpNext.autoplaySeconds };
+    expect(UpNext.autoplaySeconds).toBe(10);
+    expect(UpNext.countdownDue(prompt, 139, true)).toBe(false);
+    expect(UpNext.countdownDue(auto, 115, false)).toBe(false);
+    expect(UpNext.countdownDue(auto, 140, true)).toBe(true);
+    expect(UpNext.countdownDue({ ...auto, fromMs: 90_000 }, 89, false)).toBe(false);
+    expect(UpNext.countdownDue({ ...auto, fromMs: 90_000 }, 90, false)).toBe(true);
+  });
+
+  test("the full-bleed player hides the page scrollbar and restores it on close", () => {
+    const style = { overflow: "auto" };
+    const release = ScrollLock.hold(style);
+    expect(style.overflow).toBe("hidden");
+    release();
+    expect(style.overflow).toBe("auto");
+  });
+
+  test("client-rendered subtitles attach to the video as a default native track", () => {
+    const html = renderToStaticMarkup(
+      <Transport
+        {...solo}
+        intent={vod}
+        textTrack={{
+          url: "blob:http://app/1",
+          label: "Chinese (SRT) · Simplified",
+          language: "zh",
+        }}
+      />,
+    );
+    expect(html).toMatch(
+      /<video[^>]*><track kind="subtitles" src="blob:http:\/\/app\/1" label="Chinese \(SRT\) · Simplified" srcLang="zh" default=""\/><\/video>/,
+    );
+    expect(renderToStaticMarkup(<Transport {...solo} intent={vod} />)).not.toContain("<track");
+  });
+
+  test("settings use segmented tabs so Quality and Speed stay reachable; one list shows", () => {
+    const groups = [
+      group("audio", 3),
+      group("subtitles", 40),
+      group("quality", 4),
+      group("speed", 6),
+    ];
+    const html = renderToStaticMarkup(<PlayerSettings groups={groups} />);
+    expect(html.match(/role="tab"/g)).toHaveLength(4);
+    expect(html).toMatch(/role="tab"[^>]*aria-selected="true"[^>]*>Audio</);
+    expect(html).toMatch(/role="tab"[^>]*>Quality</);
+    expect(html).toMatch(/role="tab"[^>]*>Speed</);
+    expect(html).toContain('role="tabpanel"');
+    expect(html).toContain("audio 2");
+    expect(html).not.toContain("subtitles 39");
+    expect(activeGroup(groups, "speed")?.id).toBe("speed");
+    expect(activeGroup(groups, "gone")?.id).toBe("audio");
+    expect(activeGroup([], undefined)).toBeUndefined();
   });
 });
 

@@ -1,5 +1,5 @@
 import { Result, Schema as S } from "effect";
-import { auth, resources, user } from "./auth";
+import { auth, resources } from "./auth";
 import { library, machineIdentifier, streams } from "./media";
 import { rooms } from "./rooms";
 
@@ -71,12 +71,10 @@ export function startEmulator(port = defaultPort) {
     }
     const id = session.tokens.get(token);
     if (!id) return Response.json({ error: "Supply an approved X-Plex-Token" }, { status: 401 });
-    if (read) {
-      if (path === "/api/v2/user") return Response.json(user(id, token));
-      if (path === "/api/v2/resources")
-        return Response.json(resources(url, token, fault.staleResources ?? false));
-    }
+    if (read && path === "/api/v2/resources")
+      return Response.json(resources(url, token, fault.staleResources ?? false));
     return (
+      session.account(req, url, id, token) ??
       catalog(req, url) ??
       (await watch.route(req, url, id)) ??
       Response.json({ error: "Unknown path" }, { status: 404 })

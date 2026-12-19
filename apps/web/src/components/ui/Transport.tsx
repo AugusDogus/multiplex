@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type FocusEvent,
   type ReactNode,
   type SyntheticEvent,
@@ -74,17 +75,51 @@ export type UpNextPrompt = {
   readonly detail?: string;
   /** Show the card from here (for example the credits marker) instead of only near the end. */
   readonly fromMs?: number;
+  /**
+   * Solo playback only: count down this many seconds once credits begin (or the media ends),
+   * then play. Dismiss cancels; Watch Together never autoplays.
+   */
+  readonly autoplaySeconds?: number;
   readonly onPlay: () => void;
 };
 
 export const UpNext = {
   leadSeconds: 30,
+  autoplaySeconds: 10,
   /** In the last `leadSeconds` of a known duration, or once `fromMs` (credits) is reached. */
   visible: (prompt: UpNextPrompt, currentSeconds: number, durationSeconds: number) =>
     Number.isFinite(durationSeconds) &&
     durationSeconds > 0 &&
     (durationSeconds - currentSeconds <= UpNext.leadSeconds ||
       (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
+  /**
+   * Whether the autoplay countdown runs: only for prompts that autoplay, and only once the
+   * credits marker is reached or the media has ended, so no episode is cut short.
+   */
+  countdownDue: (prompt: UpNextPrompt, currentSeconds: number, ended: boolean) =>
+    prompt.autoplaySeconds !== undefined &&
+    (ended || (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
+} as const;
+
+/** A client-rendered WebVTT subtitle (zero transcode), shown as the video's native `<track>`. */
+export type TextTrackSource = {
+  readonly url: string;
+  readonly label: string;
+  readonly language?: string;
+};
+
+/**
+ * Hide the page scrollbar while the full-bleed player is up; returns the release that restores
+ * whatever overflow the page had before.
+ */
+export const ScrollLock = {
+  hold: (style: { overflow: string }) => {
+    const previous = style.overflow;
+    style.overflow = "hidden";
+    return () => {
+      style.overflow = previous;
+    };
+  },
 } as const;
 
 /** Measured player position for drift correction, exposed to the Watch Together layer. */
@@ -113,6 +148,8 @@ export type TransportProps = {
   readonly settings?: readonly SettingsGroup[];
   readonly skips?: readonly SkipPrompt[];
   readonly upNext?: UpNextPrompt;
+  /** Client-rendered subtitles for video, attached as a native `<track>`. */
+  readonly textTrack?: TextTrackSource;
   readonly onSample?: (sample: PlaybackSample) => void;
   /** Room overlay (chat drawer, reaction bursts). */
   readonly children?: ReactNode;
@@ -125,12 +162,17 @@ type Clock = {
   readonly paused: boolean;
 };
 type Volume = { readonly level: number; readonly muted: boolean };
+/** Fraction of the Up Next countdown still to run, for its draining meter. */
+type MeterVars = CSSProperties & Record<"--left", number>;
+const meter = (fraction: number): MeterVars => ({ "--left": fraction });
 
 /** Player behaviour, not styling: how long chrome lingers while playing, and the skip size. */
 const Player = {
   chromeIdleMs: 3000,
   skipSeconds: 10,
   rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
+  /** Up Next countdown refresh; well under a second so the shown number never lags. */
+  countdownTickMs: 250,
 } as const;
 
 function bufferedEnd(el: HTMLMediaElement) {
@@ -154,6 +196,8 @@ export function Transport(props: TransportProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rate, setRate] = useState(1);
   const [upNextDismissed, setUpNextDismissed] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   /** Recent pointer or key activity; lapses after `Player.chromeIdleMs`. */
   const [awake, setAwake] = useState(true);
@@ -164,10 +208,15 @@ export function Transport(props: TransportProps) {
     positionMs: () => (media.current ? media.current.currentTime * 1000 : undefined),
   }));
 
+  // The player is full-bleed: the page behind it must not show (or scroll) its own scrollbar.
+  useEffect(() => ScrollLock.hold(document.body.style), []);
+
   useEffect(() => {
     const el = media.current;
     if (!el || intent.kind === "Image") return;
     setFailure(null);
+    setEnded(false);
+    const sidecar = intent.kind === "Hls" && intent.textTracks === "sidecar";
     if (intent.kind === "Hls" && intent.engine === "hls.js") {
       let cancelled = false;
       let engine: { readonly destroy: () => void } | undefined;
@@ -207,6 +256,13 @@ export function Transport(props: TransportProps) {
                 () => setBlocked(true),
               );
           });
+          // A `subtitles=sidecar` transcode carries a WebVTT rendition; show it natively.
+          if (sidecar)
+            hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+              if (hls.subtitleTracks.length === 0) return;
+              if (hls.subtitleTrack < 0) hls.subtitleTrack = 0;
+              hls.subtitleDisplay = true;
+            });
           hls.loadSource(intent.url);
           hls.attachMedia(el);
           engine = hls;
@@ -228,14 +284,31 @@ export function Transport(props: TransportProps) {
           () => setBlocked(true),
         );
     };
+    // Native HLS (Safari) exposes the sidecar rendition as a text track; turn the first one on.
+    const showSidecar = () => {
+      const track = Array.from(el.textTracks).find(
+        (t) => t.kind === "subtitles" || t.kind === "captions",
+      );
+      if (track) track.mode = "showing";
+    };
+    if (sidecar) el.textTracks.addEventListener("addtrack", showSidecar);
     el.src = intent.url;
     el.addEventListener("loadedmetadata", start, { once: true });
     return () => {
+      el.textTracks.removeEventListener("addtrack", showSidecar);
       el.removeEventListener("loadedmetadata", start);
       el.removeAttribute("src");
       el.load();
     };
   }, [intent, startAtSeconds]);
+
+  const trackElement = useRef<HTMLTrackElement>(null);
+  const textTrackUrl = props.textTrack?.url;
+  useEffect(() => {
+    // `default` only applies when the track is first added; a later pick must be switched on.
+    const track = trackElement.current?.track;
+    if (track && textTrackUrl !== undefined) track.mode = "showing";
+  }, [textTrackUrl, intent]);
 
   const latest = useRef(command);
   latest.current = command;
@@ -347,7 +420,30 @@ export function Transport(props: TransportProps) {
     upNext !== undefined &&
     !upNextDismissed &&
     !live &&
-    UpNext.visible(upNext, time.current, time.duration);
+    (UpNext.visible(upNext, time.current, time.duration) || ended);
+  const autoplaySeconds = upNext?.autoplaySeconds;
+  const countingDown =
+    upNext !== undefined &&
+    upNextShown &&
+    autoplaySeconds !== undefined &&
+    UpNext.countdownDue(upNext, time.current, ended);
+  const playNext = useRef(upNext?.onPlay);
+  playNext.current = upNext?.onPlay;
+  useEffect(() => {
+    if (!countingDown || autoplaySeconds === undefined) {
+      setCountdown(null);
+      return;
+    }
+    const startedAt = Date.now();
+    setCountdown(autoplaySeconds);
+    const timer = setInterval(() => {
+      const left = autoplaySeconds - Math.floor((Date.now() - startedAt) / 1000);
+      if (left > 0) return setCountdown(left);
+      clearInterval(timer);
+      playNext.current?.();
+    }, Player.countdownTickMs);
+    return () => clearInterval(timer);
+  }, [countingDown, autoplaySeconds]);
 
   function togglePlay() {
     const el = media.current;
@@ -506,7 +602,12 @@ export function Transport(props: TransportProps) {
     },
     onPlaying: () => {
       setWaiting(false);
+      setEnded(false);
       sync();
+    },
+    onEnded: () => {
+      sync();
+      setEnded(true);
     },
     onError: () => {
       setWaiting(false);
@@ -548,7 +649,19 @@ export function Transport(props: TransportProps) {
               if (!tapRevealed.current) togglePlay();
             }}
             {...mediaEvents}
-          />
+          >
+            {props.textTrack ? (
+              <track
+                key={props.textTrack.url}
+                ref={trackElement}
+                kind="subtitles"
+                src={props.textTrack.url}
+                label={props.textTrack.label}
+                {...(props.textTrack.language ? { srcLang: props.textTrack.language } : {})}
+                default
+              />
+            ) : null}
+          </video>
         )}
         {props.children}
       </div>
@@ -585,6 +698,16 @@ export function Transport(props: TransportProps) {
               <p className="mpx-up-next__label">Up Next</p>
               <p className="mpx-up-next__title">{upNext.title}</p>
               {upNext.detail ? <p className="mpx-up-next__detail">{upNext.detail}</p> : null}
+              {countdown !== null && autoplaySeconds !== undefined ? (
+                <p className="mpx-up-next__countdown" role="timer" aria-live="polite">
+                  Playing in {countdown}s
+                  <span
+                    className="mpx-up-next__meter"
+                    aria-hidden="true"
+                    style={meter(countdown / autoplaySeconds)}
+                  />
+                </p>
+              ) : null}
               <div className="mpx-up-next__actions">
                 <button
                   type="button"
@@ -623,6 +746,8 @@ export function Transport(props: TransportProps) {
       </header>
       {intent.kind === "Image" ? null : (
         <div className="mpx-transport__chrome" data-edge="bottom" {...chromeFocusEvents}>
+          {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
+          {hasSettings && settingsOpen ? <PlayerSettings groups={settingsGroups} /> : null}
           {failure ? (
             <p className="mpx-transport__error" role="alert">
               {failure}
@@ -747,7 +872,6 @@ export function Transport(props: TransportProps) {
                   >
                     <PlayerIcon name="settings" small />
                   </button>
-                  {settingsOpen ? <PlayerSettings groups={settingsGroups} /> : null}
                 </div>
               ) : null}
               <button

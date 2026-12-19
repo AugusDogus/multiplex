@@ -306,7 +306,7 @@ test("well-known files associate share paths with the native apps", async () => 
     applinks: {
       details: [
         {
-          appIDs: ["TEAM123456.gg.multiplex.app"],
+          appIDs: ["TEAM123456.gg.multiplex.app", "TEAM123456.gg.multiplex.ios"],
           components: [{ "/": "/r/*" }, { "/": "/watch/*" }],
         },
       ],
@@ -327,13 +327,20 @@ test("well-known files associate share paths with the native apps", async () => 
   const watch = await fetch(get("/watch/film-night"));
   expect(watch.status).toBe(308);
   expect(watch.headers.get("location")).toBe("/r/film-night");
+  const room = await fetch(get("/r/film-night"));
+  expect(room.status).toBe(200);
+  const html = await room.text();
+  expect(html).toContain('href="multiplex://room/film-night"');
+  expect(html).toContain('href="https://app.multiplex.gg/?roomId=film-night"');
   expect((await fetch(get("/watch/%3Cx%3E"))).status).toBe(400);
 });
 
 test("well-known defaults use a placeholder team and claim no Android app", async () => {
   const { fetch } = await Effect.runPromise(app());
   expect(await (await fetch(get("/.well-known/apple-app-site-association"))).json()).toMatchObject({
-    applinks: { details: [{ appIDs: ["ABCDE12345.gg.multiplex.app"] }] },
+    applinks: {
+      details: [{ appIDs: ["ABCDE12345.gg.multiplex.app", "ABCDE12345.gg.multiplex.ios"] }],
+    },
   });
   expect(await (await fetch(get("/.well-known/assetlinks.json"))).json()).toEqual([]);
 });

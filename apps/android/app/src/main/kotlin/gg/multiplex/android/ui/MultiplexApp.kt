@@ -6,22 +6,38 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -35,6 +51,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,70 +62,74 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.Phase
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.TrackLabels
 import gg.multiplex.android.ui.primitives.ImageResolver
+import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
 import gg.multiplex.android.ui.primitives.MultiplexTransport
+import gg.multiplex.android.ui.screens.DetailsSheet
 import gg.multiplex.android.ui.screens.ErrorScreen
+import gg.multiplex.android.ui.screens.HomeScreen
 import gg.multiplex.android.ui.screens.LibraryScreen
 import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LiveTvScreen
 import gg.multiplex.android.ui.screens.LoadingScreen
-import gg.multiplex.android.ui.screens.SignInScreen
-import gg.multiplex.android.ui.screens.TogetherScreen
-import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.android.ui.theme.multiplexGlass
-import gg.multiplex.core.media.MediaKind
-import gg.multiplex.core.playback.MediaTrack
-import gg.multiplex.tokens.MultiplexTokens
-import kotlinx.coroutines.CancellationException
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.text.style.TextOverflow
-import gg.multiplex.android.playback.TrackLabels
-import gg.multiplex.android.ui.screens.DetailsSheet
+import gg.multiplex.android.ui.screens.PlaybackErrorBanner
+import gg.multiplex.android.ui.screens.ProfileSheet
 import gg.multiplex.android.ui.screens.PromptPill
+import gg.multiplex.android.ui.screens.QualitySheet
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.ServerSheet
 import gg.multiplex.android.ui.screens.ShowScreen
+import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SpeedSheet
+import gg.multiplex.android.ui.screens.SubtitleOverlay
+import gg.multiplex.android.ui.screens.TogetherScreen
 import gg.multiplex.android.ui.screens.TrackSheet
+import gg.multiplex.android.ui.screens.qualityLabel
 import gg.multiplex.android.ui.screens.speedLabel
+import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.android.ui.theme.multiplexGlass
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
+import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.CancellationException
 
-enum class Destination(val label: String, val icon: ImageVector, val kind: MediaKind?) {
-    Movies("Movies", Icons.Default.Movie, MediaKind.Movies),
-    Tv("TV", Icons.Default.Tv, MediaKind.Tv),
-    Live("Live", Icons.Default.LiveTv, MediaKind.LiveTv),
-    Music("Music", Icons.Default.MusicNote, MediaKind.Music),
-    Photos("Photos", Icons.Default.PhotoLibrary, MediaKind.Photos),
-    Together("Rooms", Icons.Default.Groups, null),
+/**
+ * Five top-level tabs, short enough that no label clips on a phone. Live TV and Photos open as
+ * full-screen pages from Home, so every media kind stays one tap away.
+ */
+enum class Destination(val label: String, val icon: ImageVector) {
+    Home("Home", Icons.Default.Home),
+    Movies("Movies", Icons.Default.Movie),
+    Tv("TV", Icons.Default.Tv),
+    Music("Music", Icons.Default.MusicNote),
+    Together("Rooms", Icons.Default.Groups),
 }
 
-/** Full-screen browsing layered over the tabs: a show's seasons, or any other item's details sheet. */
-private sealed interface Browse {
-    data class Show(val show: MediaItem) : Browse
-    data class Details(val item: MediaItem) : Browse
-
-    companion object {
-        fun of(item: MediaItem): Browse = if (item.type == "show") Show(item) else Details(item)
-    }
+/** Full-screen pages layered over the tabs. */
+private sealed interface Page {
+    data class Show(val show: MediaItem) : Page
+    data object LiveTv : Page
+    data object Photos : Page
 }
 
 @Composable
@@ -128,55 +149,65 @@ fun MultiplexApp(viewModel: AppViewModel) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Shell(viewModel: AppViewModel, home: Home) {
-    var destination by rememberSaveable { mutableStateOf(Destination.Movies) }
+    var destination by rememberSaveable { mutableStateOf(Destination.Home) }
     var playerOpen by remember { mutableStateOf(false) }
-    var browse by remember { mutableStateOf<Browse?>(null) }
+    var page by remember { mutableStateOf<Page?>(null) }
+    var details by remember { mutableStateOf<MediaItem?>(null) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var serversOpen by remember { mutableStateOf(false) }
+    var profilesOpen by remember { mutableStateOf(false) }
+    var topChromePx by remember { mutableIntStateOf(0) }
+    var bottomChromePx by remember { mutableIntStateOf(0) }
     val haze = rememberHazeState()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
     val spacing = Multiplex.spacing
+    val density = LocalDensity.current
     val images = remember(viewModel) { ImageResolver(viewModel::imageUrl) }
+    val openItem: (MediaItem) -> Unit = { item -> if (item.type == "show") page = Page.Show(item) else details = item }
+    val openPlayer: () -> Unit = { playerOpen = true }
 
-    BackHandler(enabled = destination != Destination.Movies) { destination = Destination.Movies }
+    BackHandler(enabled = destination != Destination.Home) { destination = Destination.Home }
 
     // Starting or joining a room opens its video; the room tab keeps chat and seats one tap away.
     val roomId = (together as? TogetherState.InRoom)?.room?.id
     LaunchedEffect(roomId) {
         if (roomId != null) {
-            browse = null
+            page = null
+            details = null
             searching = false
             destination = Destination.Together
             playerOpen = true
         }
     }
 
+    // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
+    val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.quarter, bottom = bottomChromePx.toDp()) }
+
     CompositionLocalProvider(LocalImages provides images) {
     Box(Modifier.fillMaxSize()) {
         val content: @Composable (Modifier) -> Unit = { modifier ->
             Box(modifier) {
-                when (destination) {
-                    Destination.Live -> LiveTvScreen(home.liveTv, onTune = { airing, channel -> viewModel.tune(airing, channel); playerOpen = true })
-                    Destination.Together -> TogetherScreen(viewModel, home, onWatch = { playerOpen = true })
-                    else -> LibraryScreen(
-                        kind = destination.kind ?: MediaKind.Movies,
-                        libraries = home.libraries,
-                        continueWatching = home.continueWatching,
-                        viewModel = viewModel,
-                        onPlay = { playerOpen = true },
-                        onOpen = { browse = Browse.of(it) },
-                    )
+                CompositionLocalProvider(LocalChromePadding provides chrome) {
+                    val library: @Composable (MediaKind) -> Unit = { kind ->
+                        LibraryScreen(kind, home.libraries, home.continueWatching, viewModel, onPlay = openPlayer, onOpen = openItem)
+                    }
+                    when (destination) {
+                        Destination.Home -> HomeScreen(home, viewModel, onPlay = openPlayer, onOpen = openItem, onLiveTv = { page = Page.LiveTv }, onPhotos = { page = Page.Photos })
+                        Destination.Movies -> library(MediaKind.Movies)
+                        Destination.Tv -> library(MediaKind.Tv)
+                        Destination.Music -> library(MediaKind.Music)
+                        Destination.Together -> TogetherScreen(viewModel, home, onWatch = openPlayer)
+                    }
                 }
-                if (destination.kind != null && destination != Destination.Live) {
-                    TopChrome(
-                        serverName = home.server.name,
-                        onServers = { serversOpen = true },
-                        onSearch = { searching = true },
-                        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(spacing.half),
-                    )
-                }
+                TopChrome(
+                    home = home,
+                    onServers = { serversOpen = true },
+                    onSearch = { searching = true },
+                    onProfiles = { profilesOpen = true },
+                    modifier = Modifier.align(Alignment.TopEnd).onSizeChanged { topChromePx = it.height }.statusBarsPadding().padding(spacing.half),
+                )
             }
         }
 
@@ -198,18 +229,24 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     content(Modifier.fillMaxSize())
-                    MiniPlayerSlot(viewModel, onOpen = { playerOpen = true }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(spacing.half))
+                    Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomChromePx = it.height }.navigationBarsPadding().padding(spacing.half)) {
+                        MiniPlayerSlot(viewModel, onOpen = openPlayer)
+                    }
                 }
             }
         } else {
             Box(Modifier.fillMaxSize()) {
                 content(Modifier.fillMaxSize().hazeSource(haze))
                 Column(
-                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = spacing.half, vertical = spacing.quarter),
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .onSizeChanged { bottomChromePx = it.height }
+                        .navigationBarsPadding()
+                        .padding(horizontal = spacing.half, vertical = spacing.quarter),
                     verticalArrangement = Arrangement.spacedBy(spacing.quarter),
                 ) {
-                    MiniPlayerSlot(viewModel, onOpen = { playerOpen = true })
-                    // Floating monochrome navigation bar over Haze glass with all 6 destinations visible.
+                    MiniPlayerSlot(viewModel, onOpen = openPlayer)
+                    // Floating monochrome navigation bar over Haze glass; five tabs never clip their labels.
                     NavigationBar(
                         modifier = Modifier.fillMaxWidth().clip(Multiplex.sheetShape).multiplexGlass(haze),
                         containerColor = Color.Transparent,
@@ -226,8 +263,8 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                             NavigationBarItem(
                                 selected = destination == d,
                                 onClick = { destination = d },
-                                icon = { Icon(d.icon, contentDescription = d.label) },
-                                label = { Text(d.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip) },
+                                icon = { Icon(d.icon, contentDescription = null) },
+                                label = { Text(d.label, maxLines = 1, softWrap = false) },
                                 colors = navColors,
                             )
                         }
@@ -236,17 +273,24 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             }
         }
 
-        (browse as? Browse.Show)?.let { b ->
-            ShowScreen(b.show, viewModel, onBack = { browse = null }, onPlay = { playerOpen = true })
+        when (val p = page) {
+            is Page.Show -> ShowScreen(p.show, viewModel, onBack = { page = null }, onPlay = openPlayer)
+            Page.LiveTv -> FullPage(onBack = { page = null }) {
+                LiveTvScreen(home.liveTv, onTune = { airing, channel -> viewModel.tune(airing, channel); playerOpen = true })
+            }
+            Page.Photos -> FullPage(onBack = { page = null }) {
+                LibraryScreen(MediaKind.Photos, home.libraries, home.continueWatching, viewModel, onPlay = openPlayer, onOpen = openItem)
+            }
+            null -> Unit
         }
 
         if (searching) {
-            SearchScreen(viewModel, onClose = { searching = false }, onOpen = { browse = Browse.of(it) })
+            SearchScreen(viewModel, onClose = { searching = false }, onOpen = openItem)
         }
 
         if (playerOpen) {
             val synced = together is TogetherState.InRoom
-            PlayerSlot(viewModel, synced = synced, onClose = {
+            PlayerSlot(viewModel, serverName = home.server.name, synced = synced, onClose = {
                 playerOpen = false
                 // In a room, closing only hides the video so Start watching can bring it back.
                 if (!synced) viewModel.stopPlayback()
@@ -255,16 +299,19 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
 
         lightbox?.let { LightboxOverlay(it, viewModel) }
 
-        (browse as? Browse.Details)?.let { b ->
+        details?.let { item ->
             DetailsSheet(
-                b.item,
+                item,
                 viewModel,
-                onDismiss = { browse = null },
+                onDismiss = { details = null },
                 onPlay = {
-                    browse = null
+                    details = null
                     playerOpen = true
                 },
-                onOpenShow = { browse = Browse.Show(it) },
+                onOpenShow = {
+                    details = null
+                    page = Page.Show(it)
+                },
             )
         }
 
@@ -273,7 +320,8 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 home,
                 onPick = {
                     serversOpen = false
-                    browse = null
+                    page = null
+                    details = null
                     playerOpen = false
                     viewModel.switchServer(it)
                 },
@@ -285,6 +333,18 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             )
         }
 
+        if (profilesOpen) {
+            ProfileSheet(
+                home,
+                viewModel,
+                onSignOut = {
+                    profilesOpen = false
+                    viewModel.signOut()
+                },
+                onDismiss = { profilesOpen = false },
+            )
+        }
+
         notice?.let { message ->
             Snackbar(
                 modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(spacing.half),
@@ -292,6 +352,24 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             ) { Text(message) }
         }
     }
+    }
+}
+
+/**
+ * A full-screen page over the tabs (Live TV guide, Photos) with its own back button; its content
+ * clears the status bar, the back button and the system navigation bar.
+ */
+@Composable
+private fun FullPage(onBack: () -> Unit, content: @Composable () -> Unit) {
+    BackHandler(onBack = onBack)
+    val spacing = Multiplex.spacing
+    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + LocalMinimumInteractiveComponentSize.current + spacing.half
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + spacing.gutter
+    Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
+        CompositionLocalProvider(LocalChromePadding provides PaddingValues(top = top, bottom = bottom)) { content() }
+        FilledTonalIconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(spacing.half)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+        }
     }
 }
 
@@ -308,40 +386,58 @@ private fun MiniPlayerSlot(viewModel: AppViewModel, onOpen: () -> Unit, modifier
 }
 
 @Composable
-private fun PlayerSlot(viewModel: AppViewModel, synced: Boolean, onClose: () -> Unit) {
+private fun PlayerSlot(viewModel: AppViewModel, serverName: String, synced: Boolean, onClose: () -> Unit) {
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
     (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }?.let {
-        PlayerOverlay(viewModel, it, synced, onClose)
+        PlayerOverlay(viewModel, it, serverName, synced, onClose)
     }
 }
 
-/** Server switcher and search, floating over library screens. */
+/** Server switcher, search and profile switcher, floating over every top-level tab. */
 @Composable
-private fun TopChrome(serverName: String, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
-        FilledTonalButton(onClick = onServers) {
+private fun TopChrome(home: Home, onServers: () -> Unit, onSearch: () -> Unit, onProfiles: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilledTonalButton(onClick = onServers, modifier = Modifier.weight(1f, fill = false)) {
             Icon(Icons.Default.Dns, null)
-            Text(serverName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(home.server.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         FilledTonalIconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
+        FilledTonalIconButton(onClick = onProfiles) {
+            val thumb = home.session.user.thumb
+            if (thumb != null) {
+                AsyncImage(model = thumb, contentDescription = "Profiles (${home.session.user.title})", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
+            } else {
+                Icon(Icons.Default.AccountCircle, "Profiles (${home.session.user.title})")
+            }
+        }
     }
 }
 
-private enum class PlayerSheet { Tracks, Speed }
+private enum class PlayerSheet { Tracks, Speed, Quality }
 
 /**
  * Full-screen video with the shared transport; predictive back shrinks the surface as you swipe.
- * Adds Skip Intro / Credits and Up Next prompts from Plex markers, an audio and subtitle picker,
- * and a speed picker that is hidden in Watch Together, where SyncPlay owns the rate.
+ * Adds on-screen subtitles, Skip Intro / Credits and Up Next prompts from Plex markers, an audio
+ * and subtitle picker, a quality picker wired to the PMS transcoder, a speed picker that is
+ * hidden in Watch Together (SyncPlay owns the rate), and error recovery.
  */
 @Composable
-private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, synced: Boolean, onClose: () -> Unit) {
+private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, serverName: String, synced: Boolean, onClose: () -> Unit) {
     var backProgress by remember { mutableFloatStateOf(0f) }
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     val details by viewModel.playing.collectAsStateWithLifecycle()
     val rawTracks by viewModel.engine.tracks.collectAsStateWithLifecycle()
+    val cues by viewModel.engine.cues.collectAsStateWithLifecycle()
+    val quality by viewModel.quality.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
     val tracks = TrackLabels.withPlex(rawTracks, playing?.item?.firstPart)
+    val offline = downloads[status.nowPlaying.ratingKey] is DownloadState.Done
+    val canPickQuality = !status.nowPlaying.live && !offline
     // In a room everyone plays the room's item; personal Up Next would desync the group.
     val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
     val spacing = Multiplex.spacing
@@ -365,7 +461,17 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             .background(Multiplex.palette.canvas),
     ) {
         viewModel.engine.VideoSurface(Modifier.fillMaxSize())
+        status.error?.let { message ->
+            PlaybackErrorBanner(
+                message,
+                canLowerQuality = canPickQuality && quality.lower() != null,
+                onRetry = viewModel::retryPlayback,
+                onLowerQuality = viewModel::lowerQuality,
+                modifier = Modifier.align(Alignment.Center).safeDrawingPadding(),
+            )
+        }
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), horizontalAlignment = Alignment.End) {
+            SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = spacing.half))
             PromptPill(
                 prompt,
                 onSkipTo = viewModel::seek,
@@ -382,6 +488,11 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 if (tracks.audio.size > 1 || tracks.subtitles.isNotEmpty()) {
                     IconButton(onClick = { sheet = PlayerSheet.Tracks }) { Icon(Icons.Default.Subtitles, "Audio and subtitles", tint = Multiplex.palette.textPrimary) }
                 }
+                if (canPickQuality) {
+                    IconButton(onClick = { sheet = PlayerSheet.Quality }) {
+                        Icon(Icons.Default.HighQuality, "Quality: ${qualityLabel(quality)}", tint = Multiplex.palette.textPrimary)
+                    }
+                }
                 if (!synced && !status.nowPlaying.live) {
                     TextButton(onClick = { sheet = PlayerSheet.Speed }) {
                         Icon(Icons.Default.Speed, null)
@@ -394,6 +505,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     when (sheet) {
         PlayerSheet.Tracks -> TrackSheet(tracks, onSelect = viewModel::selectTrack, onSubtitlesOff = viewModel::disableSubtitles, onDismiss = { sheet = null })
         PlayerSheet.Speed -> if (!synced) SpeedSheet(status.rate, onPick = viewModel::setSpeed, onDismiss = { sheet = null })
+        PlayerSheet.Quality -> QualitySheet(quality, serverName, onPick = viewModel::setQuality, onDismiss = { sheet = null })
         null -> Unit
     }
 }

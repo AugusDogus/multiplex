@@ -871,19 +871,28 @@
   --drift: var(--mpx-color-warning);
 }
 
-/* Settings popover: radio lists for audio, subtitles, quality and speed. */
+/*
+ * Settings popover: a segmented tab strip (Audio, Subtitles, Quality, Speed) over one radio list.
+ * It is anchored to the whole bottom bar, so it always opens above the scrubber and its times,
+ * and its height leaves room for the top chrome; only the list scrolls, never the tabs.
+ */
 .mpx-settings {
+  --settings-chrome-clearance: calc(var(--mpx-poster-gap) * 10);
   position: absolute;
-  inset-block-end: calc(100% + var(--web-space-2));
-  inset-inline-end: 0;
+  inset-block-end: calc(100% - var(--web-space-4));
+  inset-inline-end: var(--web-gutter);
   z-index: 2;
   display: grid;
-  gap: var(--web-space-3);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--web-space-2);
   inline-size: max-content;
-  min-inline-size: calc(var(--mpx-poster-width) * 1.4);
-  max-inline-size: min(calc(100vw - var(--web-space-5)), calc(var(--mpx-poster-width) * 2.4));
-  max-block-size: 60dvh;
-  overflow-y: auto;
+  min-inline-size: calc(var(--mpx-poster-width) * 1.6);
+  max-inline-size: min(calc(100vw - var(--web-gutter) * 2), calc(var(--mpx-poster-width) * 2.8));
+  max-block-size: max(
+    calc(var(--mpx-poster-gap) * 6),
+    min(55dvh, calc(100dvh - var(--settings-chrome-clearance)))
+  );
+  overflow: hidden;
   padding: var(--web-space-3);
   border-radius: var(--mpx-sheet-radius);
   border: var(--web-hairline);
@@ -904,7 +913,58 @@
   display: grid;
   gap: var(--web-space-1);
 }
-.mpx-settings__group [role="radiogroup"] {
+.mpx-settings__tabs {
+  display: flex;
+  gap: var(--web-space-1);
+  padding: var(--web-space-1);
+  border-radius: var(--web-radius-pill);
+  background: var(--transport-wash);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mpx-settings__tab {
+  flex: 1 0 auto;
+  padding: var(--web-space-1) var(--web-space-3);
+  border: 0;
+  border-radius: var(--web-radius-pill);
+  background: transparent;
+  color: var(--mpx-color-text-secondary);
+  font: inherit;
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--mpx-duration-lift) var(--mpx-ease),
+    color var(--mpx-duration-lift) var(--mpx-ease);
+}
+.mpx-settings__tab[aria-selected="true"] {
+  background: var(--mpx-color-text-primary);
+  color: var(--mpx-color-canvas);
+}
+.mpx-settings__tab:focus-visible {
+  outline: var(--web-focus-ring);
+  outline-offset: 0;
+}
+/* Only the open tab's choices scroll, with a thin monochrome bar. */
+.mpx-settings__panel {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--mpx-color-text-tertiary) transparent;
+}
+.mpx-settings__panel::-webkit-scrollbar {
+  inline-size: var(--web-space-1);
+}
+.mpx-settings__panel::-webkit-scrollbar-thumb {
+  border-radius: var(--web-radius-pill);
+  background: var(--mpx-color-text-tertiary);
+}
+.mpx-settings__panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mpx-settings__panel [role="radiogroup"] {
   display: grid;
 }
 .mpx-settings__label,
@@ -1007,6 +1067,38 @@
   display: flex;
   gap: var(--web-space-2);
   margin-block-start: var(--web-space-2);
+}
+.mpx-up-next__countdown {
+  display: grid;
+  gap: var(--web-space-1);
+  margin: var(--web-space-1) 0 0;
+  font-size: var(--mpx-font-size-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--mpx-color-text-secondary);
+}
+/* Drains from full to empty over the countdown. */
+.mpx-up-next__meter {
+  display: block;
+  block-size: var(--mpx-transport-scrubber-height);
+  border-radius: var(--web-radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--mpx-color-text-primary) calc(var(--left) * 100%),
+    var(--transport-wash) 0
+  );
+}
+
+/*
+ * Native subtitle cues (client-rendered WebVTT and HLS sidecars): monochrome Multiplex text on a
+ * translucent canvas box, sized from the type scale so tiers rescale them.
+ */
+.mpx-transport video::cue {
+  font-family: var(--mpx-font-text);
+  font-size: var(--mpx-font-size-title);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--mpx-color-text-primary);
+  background-color: color-mix(in srgb, var(--mpx-color-canvas) 72%, transparent);
 }
 
 .mpx-reaction-picker {

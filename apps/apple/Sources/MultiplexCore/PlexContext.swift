@@ -120,10 +120,11 @@ public struct PlexContext: Sendable {
         url: URL,
         token: String? = nil,
         body: Data? = nil,
+        accept: String = "application/json",
         timeout: Duration = .seconds(15)
     ) async throws(PlexError) -> HTTPResponse {
         var headers = identity.headers
-        headers["Accept"] = "application/json"
+        headers["Accept"] = accept
         if let token { headers["X-Plex-Token"] = token }
         if body != nil { headers["Content-Type"] = "application/json" }
         let response = try await transport.send(
@@ -154,11 +155,20 @@ public struct PlexContext: Sendable {
     }
 }
 
-/// Deterministic URL construction with strict query encoding (`&`, `=`, `+` and `/` are escaped).
+/// Deterministic URL construction with strict query encoding (`&`, `=`, `+` and `/` are escaped)
+/// and RFC 3986 path segment encoding (preserving literal colons `:` such as Plex EPG providers).
 public enum PlexURL {
     private static let queryValueAllowed: CharacterSet = {
         var set = CharacterSet.alphanumerics
         set.insert(charactersIn: "-._~")
+        return set
+    }()
+
+    /// RFC 3986 `pchar` (unreserved + sub-delims + `:` + `@`) so Plex path segments such as
+    /// `tv.plex.providers.epg.xmltv:73` keep literal colons without turning into `%3A`.
+    private static let pathSegmentAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~!$&'()*+,;=:@")
         return set
     }()
 
@@ -180,7 +190,8 @@ public enum PlexURL {
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: true) else {
             throw .invalidURL(operation: operation, value: base.absoluteString)
         }
-        components.percentEncodedPath = path.hasPrefix("/") ? path : "/" + path
+        let normalizedPath = path.hasPrefix("/") ? path : "/" + path
+        components.percentEncodedPath = normalizePercentEncodedPath(normalizedPath)
         let encoded = items.map { name, value in "\(encode(name))=\(encode(value))" }
         components.percentEncodedQuery = encoded.isEmpty ? nil : encoded.joined(separator: "&")
         guard let url = components.url else {
@@ -203,7 +214,7 @@ public enum PlexURL {
               let parsed = URLComponents(string: key), parsed.scheme == nil, parsed.host == nil,
               var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
         else { throw .unsafeServerPath(operation: operation, key: key) }
-        components.percentEncodedPath = parsed.percentEncodedPath
+        components.percentEncodedPath = normalizePercentEncodedPath(parsed.percentEncodedPath)
         let encoded = items.map { name, value in "\(encode(name))=\(encode(value))" }
         let query = ([parsed.percentEncodedQuery].compactMap { $0 }.filter { !$0.isEmpty }) + encoded
         components.percentEncodedQuery = query.isEmpty ? nil : query.joined(separator: "&")
@@ -224,5 +235,21 @@ public enum PlexURL {
 
     static func encode(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? value
+    }
+
+    /// Encodes a single URL path segment while preserving RFC 3986 `pchar` characters (including `:`).
+    public static func encodePathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? value
+    }
+
+    /// Preserves literal colons (`:`) in path segments while leaving valid percent escapes intact
+    /// and percent-encoding any stray unsafe characters (like spaces).
+    private static func normalizePercentEncodedPath(_ path: String) -> String {
+        let withLiteralColons = path
+            .replacingOccurrences(of: "%3A", with: ":")
+            .replacingOccurrences(of: "%3a", with: ":")
+        var allowed = pathSegmentAllowed
+        allowed.insert(charactersIn: "/%")
+        return withLiteralColons.addingPercentEncoding(withAllowedCharacters: allowed) ?? withLiteralColons
     }
 }

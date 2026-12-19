@@ -16,24 +16,31 @@ const keys = {
   clientId: "mpx.clientId",
   session: "mpx.session",
   server: "mpx.server",
+  pendingRoom: "mpx.pendingRoom",
 } as const;
 
-function read(key: string) {
+function read(key: string, area: () => globalThis.Storage = () => localStorage) {
   try {
-    return localStorage.getItem(key);
+    return area().getItem(key);
   } catch {
     return null;
   }
 }
 
-function write(key: string, value: string | null) {
+function write(
+  key: string,
+  value: string | null,
+  area: () => globalThis.Storage = () => localStorage,
+) {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    if (value === null) area().removeItem(key);
+    else area().setItem(key, value);
   } catch {
     // Storage blocked: the app still works, it just forgets on reload.
   }
 }
+
+const tab = () => sessionStorage;
 
 export const Storage = {
   clientIdentifier: () => {
@@ -54,4 +61,7 @@ export const Storage = {
   /** Machine identifier of the server last chosen in the switcher. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
+  /** A room link opened while signed out, kept for this tab until sign-in completes. */
+  pendingRoom: () => read(keys.pendingRoom, tab) ?? undefined,
+  savePendingRoom: (roomId: string | null) => write(keys.pendingRoom, roomId, tab),
 } as const;

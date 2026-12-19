@@ -7,7 +7,8 @@ import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
 import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/playback";
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
-import { Markers, nextEpisode, Streams } from "../client/streams";
+import { Markers, resolveUpNext, Streams } from "../client/streams";
+import { type SubtitlePlan, Subtitles } from "../client/subtitles";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import {
@@ -16,33 +17,48 @@ import {
   type SettingsGroup,
   Sheet,
   type SkipPrompt,
+  type TextTrackSource,
   Transport,
   type TransportHandle,
+  UpNext,
   type UpNextPrompt,
 } from "../components/ui";
+import { onPageExit } from "./pageExit";
 import { describe, runResult } from "./run";
 import { useRoom } from "./useRoom";
 
-export type Planned = { readonly item: MediaItem; readonly intent: PlaybackIntent };
+/** The viewer's quality ceiling and track delivery; changing either re-plans playback. */
+type Prefs = { readonly quality: Quality; readonly tracks: TrackDelivery };
+
+export type Planned = {
+  readonly item: MediaItem;
+  readonly intent: PlaybackIntent;
+  /** What the intent was planned with, so a later choice changes only what it must. */
+  readonly prefs: Prefs;
+};
 
 /** Mutable hook the SyncPlay session reads to measure real player drift. */
 export type PositionProbe = { current: () => number | undefined };
 
-/** The viewer's quality ceiling and track delivery; changing either re-plans playback. */
-type Prefs = { readonly quality: Quality; readonly tracks: TrackDelivery };
-const defaultPrefs: Prefs = { quality: Quality.original, tracks: { kind: "ServerDefault" } };
+/**
+ * Start how Plex says: a selected embedded text subtitle arrives as an HLS WebVTT sidecar and a
+ * bitmap one is burned in. External text subtitles need nothing here (rendered client-side).
+ */
+const initialPrefs = (item: MediaItem): Prefs => ({
+  quality: Quality.original,
+  tracks: Subtitles.delivery(Subtitles.plan(Streams.selectedSubtitle(item)), false),
+});
+
+const sameTracks = (a: TrackDelivery, b: TrackDelivery) =>
+  a.kind === b.kind &&
+  (a.kind === "ServerDefault" || (b.kind === "Transcoded" && a.subtitles === b.subtitles));
 
 const viewport = () => ({
   width: window.innerWidth * devicePixelRatio,
   height: window.innerHeight * devicePixelRatio,
 });
 
-export function planFor(
-  client: WebClient,
-  server: VerifiedServer,
-  item: MediaItem,
-  prefs: Prefs = defaultPrefs,
-) {
+export function planFor(client: WebClient, server: VerifiedServer, item: MediaItem, prefs: Prefs) {
   // Timelines start at zero; Transport seeks to the resume point so room positions stay absolute.
   return client.plan(server, item, browserMediaEnvironment(), {
     offsetSeconds: 0,
@@ -61,11 +77,12 @@ export function prepare(client: WebClient, server: VerifiedServer, item: MediaIt
     ? client.details(server, item.ratingKey)
     : Effect.succeed(item);
   return full.pipe(
-    Effect.flatMap((loaded) =>
-      planFor(client, server, loaded).pipe(
-        Effect.map((intent): Planned => ({ item: loaded, intent })),
-      ),
-    ),
+    Effect.flatMap((loaded) => {
+      const prefs = initialPrefs(loaded);
+      return planFor(client, server, loaded, prefs).pipe(
+        Effect.map((intent): Planned => ({ item: loaded, intent, prefs })),
+      );
+    }),
   );
 }
 
@@ -158,12 +175,53 @@ function useProgress(
     },
     [stop],
   );
+  // Closing the tab or navigating away never runs React cleanup: send `stopped` as the page goes.
+  useEffect(
+    () =>
+      onPageExit(window, {
+        flush: () => {
+          const current = latest.current;
+          if (!Library.tracksProgress(current.item)) return;
+          const { next, actions } = Progress.step(state.current, {
+            kind: "Stopped",
+            nowMs: Date.now(),
+          });
+          state.current = next;
+          for (const action of actions)
+            if (action.kind === "Timeline")
+              // The page is going away; there is no one left to show the outcome to.
+              void current.client.timelineOnExit(current.server, {
+                ratingKey: current.item.ratingKey,
+                key: current.item.key,
+                state: action.state,
+                timeMs: action.timeMs,
+                durationMs: action.durationMs,
+              });
+        },
+        // Restored from the back/forward cache: playback goes on, so reporting starts afresh.
+        resume: () => {
+          state.current = Progress.initial;
+        },
+      }),
+    [],
+  );
   return { onSample, stop };
 }
 
+type ClientPlan = Extract<SubtitlePlan, { readonly kind: "Client" }>;
+
+/** Settings popover groups plus the client-rendered subtitle track, if one is showing. */
+type TrackSettings = {
+  readonly groups: readonly SettingsGroup[];
+  readonly textTrack: TextTrackSource | undefined;
+};
+const noSettings: TrackSettings = { groups: [], textTrack: undefined };
+
 /**
- * Audio, subtitle and quality pickers for the settings popover. A choice persists the part's
- * stream selection on the server, then re-plans playback at the current position.
+ * Audio, subtitle and quality pickers for the settings popover. External text subtitles are
+ * fetched, converted to WebVTT and shown as a native track with no transcode; embedded text
+ * subtitles re-plan onto an HLS WebVTT sidecar with stream-copied video; only bitmap subtitles
+ * are burned in. Audio and quality choices re-plan playback at the current position.
  */
 function useTrackSettings(args: {
   readonly client: WebClient;
@@ -172,35 +230,90 @@ function useTrackSettings(args: {
   readonly handle: RefObject<TransportHandle | null>;
   readonly onReplanned: (planned: Planned, atSeconds: number) => void;
   readonly onError: (message: string) => void;
-}): readonly SettingsGroup[] {
+}): TrackSettings {
   const { client, server, planned, handle } = args;
-  const [prefs, setPrefs] = useState<Prefs>(defaultPrefs);
   const [chosen, setChosen] = useState<{ readonly audio?: string; readonly subtitle?: string }>({});
-  if (!planned) return [];
-  const { item, intent } = planned;
-  if (intent.kind === "Image" || intent.media !== "video" || (intent.kind === "Hls" && intent.live))
-    return [];
+  const [clientTrack, setClientTrack] = useState<TextTrackSource | null>(null);
+  /** Only the newest subtitle request may land; a later pick supersedes one still loading. */
+  const request = useRef(0);
+  const latest = useRef({ client, server, onError: args.onError });
+  latest.current = { client, server, onError: args.onError };
 
-  const audio = Streams.audio(item);
-  const subtitles = Streams.subtitles(item);
+  const showClient = useCallback(async (plan: ClientPlan, label: string) => {
+    const ticket = ++request.current;
+    const { client: c, server: s, onError } = latest.current;
+    const result = await runResult(c.subtitles(s, plan));
+    if (ticket !== request.current) return;
+    if (Result.isFailure(result)) {
+      setClientTrack(null);
+      return onError(describe(result.failure));
+    }
+    const language = plan.stream.languageCode;
+    setClientTrack({
+      url: URL.createObjectURL(new Blob([result.success], { type: "text/vtt" })),
+      label,
+      ...(language === undefined ? {} : { language }),
+    });
+  }, []);
+
+  // A blob URL pins the converted file in memory until it is revoked.
+  useEffect(
+    () => () => {
+      if (clientTrack) URL.revokeObjectURL(clientTrack.url);
+    },
+    [clientTrack],
+  );
+
+  // A part whose selected subtitle is an external text file shows it at once, untranscoded.
+  const loadedItem = planned?.item;
+  useEffect(() => {
+    if (!loadedItem) return;
+    const selected = Streams.selectedSubtitle(loadedItem);
+    const plan = Subtitles.plan(selected);
+    if (plan.kind !== "Client") return;
+    const label =
+      Streams.choices(Streams.subtitles(loadedItem)).find((c) => c.stream.id === plan.stream.id)
+        ?.label ?? Streams.label(plan.stream);
+    void showClient(plan, label);
+    return () => {
+      request.current++;
+    };
+  }, [loadedItem, showClient]);
+
+  if (!planned) return noSettings;
+  const { item, intent, prefs } = planned;
+  const textTrack = clientTrack ?? undefined;
+  if (intent.kind === "Image" || intent.media !== "video" || (intent.kind === "Hls" && intent.live))
+    return { groups: [], textTrack };
+
+  const audio = Streams.choices(Streams.audio(item));
+  const subtitles = Streams.choices(Streams.subtitles(item));
   const partId = Streams.partId(item);
-  const audioSelected = chosen.audio ?? String(Streams.current(audio)?.id ?? "");
-  const subtitleSelected =
-    chosen.subtitle ?? String(subtitles.find((s) => s.selected === true)?.id ?? "off");
+  const audioSelected =
+    chosen.audio ?? String(Streams.current(audio.map((c) => c.stream))?.id ?? "");
+  const subtitleSelected = chosen.subtitle ?? String(Streams.selectedSubtitle(item)?.id ?? "off");
+  const subtitleStream = (id: string) =>
+    id === "off" ? undefined : subtitles.find((c) => String(c.stream.id) === id);
+
+  const persist = async (streams: {
+    readonly audioStreamID?: number;
+    readonly subtitleStreamID?: number;
+  }) => {
+    if (partId === undefined) return true;
+    const saved = await runResult(client.selectStreams(server, partId, streams));
+    if (Result.isFailure(saved)) args.onError(describe(saved.failure));
+    return Result.isSuccess(saved);
+  };
 
   async function replan(
     next: Prefs,
     streams?: { readonly audioStreamID?: number; readonly subtitleStreamID?: number },
   ) {
     const atSeconds = (handle.current?.positionMs() ?? 0) / 1000;
-    if (streams && partId !== undefined) {
-      const saved = await runResult(client.selectStreams(server, partId, streams));
-      if (Result.isFailure(saved)) return args.onError(describe(saved.failure));
-    }
+    if (streams && !(await persist(streams))) return;
     const result = await runResult(planFor(client, server, item, next));
     if (Result.isFailure(result)) return args.onError(describe(result.failure));
-    setPrefs(next);
-    args.onReplanned({ item, intent: result.success }, atSeconds);
+    args.onReplanned({ item, intent: result.success, prefs: next }, atSeconds);
   }
 
   const groups: SettingsGroup[] = [];
@@ -208,16 +321,14 @@ function useTrackSettings(args: {
     groups.push({
       id: "audio",
       label: "Audio",
-      choices: audio.map((s) => ({ id: String(s.id), label: Streams.label(s) })),
+      choices: audio.map((c) => ({ id: String(c.stream.id), label: c.label })),
       selected: audioSelected,
       onSelect: (id) => {
         setChosen((c) => ({ ...c, audio: id }));
-        const subtitleMode = subtitleSelected === "off" ? "off" : "burn";
+        const subtitle = Subtitles.plan(subtitleStream(subtitleSelected)?.stream);
         void replan(
-          { ...prefs, tracks: { kind: "Transcoded", subtitles: subtitleMode } },
-          {
-            audioStreamID: Number(id),
-          },
+          { ...prefs, tracks: Subtitles.delivery(subtitle, true) },
+          { audioStreamID: Number(id) },
         );
       },
     });
@@ -227,15 +338,23 @@ function useTrackSettings(args: {
       label: "Subtitles",
       choices: [
         { id: "off", label: "Off" },
-        ...subtitles.map((s) => ({ id: String(s.id), label: Streams.label(s) })),
+        ...subtitles.map((c) => ({ id: String(c.stream.id), label: c.label })),
       ],
       selected: subtitleSelected,
       onSelect: (id) => {
         setChosen((c) => ({ ...c, subtitle: id }));
-        void replan(
-          { ...prefs, tracks: { kind: "Transcoded", subtitles: id === "off" ? "off" : "burn" } },
-          { subtitleStreamID: id === "off" ? 0 : Number(id) },
-        );
+        const choice = subtitleStream(id);
+        const plan = Subtitles.plan(choice?.stream);
+        const tracks = Subtitles.delivery(plan, chosen.audio !== undefined);
+        const streams = { subtitleStreamID: choice?.stream.id ?? 0 };
+        if (plan.kind === "Client" && choice) void showClient(plan, choice.label);
+        else {
+          request.current++;
+          setClientTrack(null);
+        }
+        // Client-rendered and Off keep the current stream when no transcode is involved.
+        if (sameTracks(tracks, prefs.tracks)) void persist(streams);
+        else void replan({ ...prefs, tracks }, streams);
       },
     });
   groups.push({
@@ -248,7 +367,7 @@ function useTrackSettings(args: {
       if (quality) void replan({ ...prefs, quality });
     },
   });
-  return groups;
+  return { groups, textTrack };
 }
 
 function PlayerNotice(props: { readonly message: string | null; readonly onDismiss: () => void }) {
@@ -291,19 +410,21 @@ export function SoloPlayer(props: {
     onError: setNotice,
   });
 
-  const season = item.type === "episode" ? item.parentRatingKey : undefined;
   useEffect(() => {
-    if (season === undefined) return;
+    if (item.type !== "episode") return;
     let cancelled = false;
-    runResult(client.children(server, season)).then((result) => {
-      if (cancelled) return;
-      if (Result.isSuccess(result)) setNext(nextEpisode(result.success, item));
-      else setNotice(`Up Next is unavailable: ${describe(result.failure)}`);
-    });
+    // Next in the season, else the first episode of the next season.
+    runResult(resolveUpNext(item, (ratingKey) => client.children(server, ratingKey))).then(
+      (result) => {
+        if (cancelled) return;
+        if (Result.isSuccess(result)) setNext(result.success);
+        else setNotice(`Up Next is unavailable: ${describe(result.failure)}`);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [client, server, season, item]);
+  }, [client, server, item]);
 
   function leave(then: () => void) {
     void progress.stop().then(props.onProgressSaved);
@@ -317,6 +438,7 @@ export function SoloPlayer(props: {
         title: code ? `${code} · ${next.title}` : next.title,
         ...(next.grandparentTitle ? { detail: next.grandparentTitle } : {}),
         ...(credits ? { fromMs: credits.startMs } : {}),
+        autoplaySeconds: UpNext.autoplaySeconds,
         onPlay: () => leave(() => props.onPlayNext(next)),
       }
     : undefined;
@@ -331,7 +453,8 @@ export function SoloPlayer(props: {
       startAtSeconds={startAt}
       drift={{ kind: "Solo" }}
       handle={handle}
-      settings={settings}
+      settings={settings.groups}
+      {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
       skips={skips(item)}
       {...(upNext ? { upNext } : {})}
       onSample={progress.onSample}
@@ -453,7 +576,8 @@ export function TogetherSession(props: {
       seats={view.seats}
       chatOpen={chatOpen}
       handle={handle}
-      settings={settings}
+      settings={settings.groups}
+      {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
       skips={skips(item)}
       onSample={progress.onSample}
       onSeek={(ms) => act(sync.seek(ms))}

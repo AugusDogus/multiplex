@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
@@ -8,9 +8,11 @@ import type { Channel, Library, MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
 import { MultiplexLimits, MultiplexLogo, PlayerIcon, Sheet } from "../components/ui";
+import { DeepLink } from "./deepLink";
 import { Details } from "./Details";
 import { type Catalog, Home } from "./Home";
 import { LibraryView } from "./LibraryView";
+import { Invite, Profiles } from "./People";
 import { describe, runCancellable, runResult } from "./run";
 import { Search } from "./Search";
 import { Storage } from "./storage";
@@ -44,6 +46,7 @@ type Joined = {
 type Overlay =
   | { readonly kind: "None" }
   | { readonly kind: "Details"; readonly item: MediaItem }
+  | { readonly kind: "Invite"; readonly item: MediaItem }
   | { readonly kind: "Rooms" }
   | { readonly kind: "Search" }
   | { readonly kind: "Settings" }
@@ -116,6 +119,19 @@ export function App() {
   const [switching, setSwitching] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
+  /** A room link (`/?roomId=`, `/r/<id>`) waiting for sign-in to finish; kept across reloads. */
+  const [pendingRoom, setPendingRoom] = useState<string | undefined>(
+    () => DeepLink.parse(window.location.href)?.roomId ?? Storage.pendingRoom(),
+  );
+  const handledRoom = useRef<string | undefined>(undefined);
+
+  // Capture an incoming room link once, then take it out of the address bar.
+  useEffect(() => {
+    if (!DeepLink.parse(window.location.href)) return;
+    if (pendingRoom !== undefined) Storage.savePendingRoom(pendingRoom);
+    window.history.replaceState(window.history.state, "", DeepLink.strip(window.location.href));
+    // Runs on first mount only: later state changes never re-read the URL.
+  }, []);
 
   const finish = useCallback(async (client: WebClient, token: string) => {
     setScreen({ kind: "Loading", label: "Signing in and finding your server…" });
@@ -173,16 +189,77 @@ export function App() {
     if (overlay.kind === "Together") overlay.joined.sync.close();
     Storage.saveSession(null);
     Storage.saveServer(null);
+    Storage.savePendingRoom(null);
+    setPendingRoom(undefined);
     setOverlay(none);
     setView(home);
     setNotice(null);
     setScreen({ kind: "Connect", error: null });
   }
 
+  /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
+  function switchProfile(client: WebClient, token: string) {
+    if (overlay.kind === "Together") overlay.joined.sync.close();
+    Storage.saveServer(null);
+    setOverlay(none);
+    setView(home);
+    setNotice(null);
+    void finish(client, token);
+  }
+
+  async function enterRoom(
+    ready: Ready,
+    room: RoomData,
+    item: MediaItem,
+    server: VerifiedServer = ready.catalog.server,
+  ) {
+    const probe: PositionProbe = { current: () => undefined };
+    const sync = await runResult(
+      ready.client.syncplay(ready.session, room, {
+        chatMax: MultiplexLimits.chatMaxMessages,
+        localPositionMs: () => probe.current(),
+      }),
+    );
+    if (Result.isFailure(sync)) setNotice(describe(sync.failure));
+    else
+      setOverlay({ kind: "Together", joined: { room, sync: sync.success, item, probe, server } });
+  }
+
+  async function joinRoom(ready: Ready, id: string) {
+    const { client, session, servers } = ready;
+    const room = await runResult(client.rooms.join(session, id));
+    if (Result.isFailure(room)) return setNotice(describe(room.failure));
+    const source = room.success.sourceUri
+      ? Together.parseSourceUri(room.success.sourceUri)
+      : undefined;
+    const server = source
+      ? servers.find((s) => s.machineIdentifier === source.machineIdentifier)
+      : undefined;
+    if (!source || !server)
+      return setNotice(
+        `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
+      );
+    const item = await runResult(client.item(server, source.key));
+    if (Result.isFailure(item)) return setNotice(describe(item.failure));
+    await enterRoom(ready, room.success, item.success, server);
+  }
+
+  // A room link opens the room as soon as this browser is signed in (now or after linking).
+  useEffect(() => {
+    if (screen.kind !== "Ready" || pendingRoom === undefined) return;
+    setPendingRoom(undefined);
+    Storage.savePendingRoom(null);
+    // Effects may re-run (React dev double-invoke); a room link is acted on once.
+    if (handledRoom.current === pendingRoom) return;
+    handledRoom.current = pendingRoom;
+    void joinRoom(screen.ready, pendingRoom);
+  }, [screen, pendingRoom]);
+
   if (screen.kind === "Connect")
     return (
       <Connect
         error={screen.error}
+        pendingRoom={pendingRoom}
         onLive={() => link(Endpoints.live())}
         onEmulator={(o) => link(Endpoints.emulator(o))}
       />
@@ -318,46 +395,27 @@ export function App() {
   }
 
   async function enter(room: RoomData, item: MediaItem, server: VerifiedServer = catalog.server) {
-    const probe: PositionProbe = { current: () => undefined };
-    const sync = await runResult(
-      client.syncplay(session, room, {
-        chatMax: MultiplexLimits.chatMaxMessages,
-        localPositionMs: () => probe.current(),
-      }),
-    );
-    if (Result.isFailure(sync)) setNotice(describe(sync.failure));
-    else
-      setOverlay({ kind: "Together", joined: { room, sync: sync.success, item, probe, server } });
+    await enterRoom(ready, room, item, server);
   }
 
-  async function watchTogether(item: MediaItem) {
+  /** Watch Together starts by picking friends to invite; the room is created from there. */
+  function watchTogether(item: MediaItem) {
+    setOverlay({ kind: "Invite", item });
+  }
+
+  async function startRoom(item: MediaItem, users: readonly number[]) {
     const room = await runResult(
       client.rooms.create(session, {
         title: item.title,
         sourceUri: Together.sourceUri(catalog.server.machineIdentifier, item.key),
+        ...(users.length > 0 ? { users } : {}),
       }),
     );
     if (Result.isFailure(room)) setNotice(describe(room.failure));
     else await enter(room.success, item);
   }
 
-  async function join(id: string) {
-    const room = await runResult(client.rooms.join(session, id));
-    if (Result.isFailure(room)) return setNotice(describe(room.failure));
-    const source = room.success.sourceUri
-      ? Together.parseSourceUri(room.success.sourceUri)
-      : undefined;
-    const server = source
-      ? servers.find((s) => s.machineIdentifier === source.machineIdentifier)
-      : undefined;
-    if (!source || !server)
-      return setNotice(
-        `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
-      );
-    const item = await runResult(client.item(server, source.key));
-    if (Result.isFailure(item)) return setNotice(describe(item.failure));
-    await enter(room.success, item.success, server);
-  }
+  const join = (id: string) => joinRoom(ready, id);
 
   async function leave(joined: Joined) {
     joined.sync.close();
@@ -485,6 +543,22 @@ export function App() {
         ) : null}
       </Sheet>
       <Sheet
+        open={overlay.kind === "Invite"}
+        title={overlay.kind === "Invite" ? `Watch Together · ${overlay.item.title}` : ""}
+        placement="bottom"
+        onClose={() => setOverlay(none)}
+      >
+        {overlay.kind === "Invite" ? (
+          <Invite
+            key={overlay.item.ratingKey}
+            client={client}
+            session={session}
+            item={overlay.item}
+            onStart={(users) => startRoom(overlay.item, users)}
+          />
+        ) : null}
+      </Sheet>
+      <Sheet
         open={overlay.kind === "Rooms"}
         title="Watch Together rooms"
         placement="side"
@@ -501,7 +575,12 @@ export function App() {
         onClose={() => setOverlay(none)}
       >
         {overlay.kind === "Settings" ? (
-          <Settings ready={ready} onSwitch={switchServer} onSignOut={signOut} />
+          <Settings
+            ready={ready}
+            onSwitch={switchServer}
+            onSwitchProfile={(token) => switchProfile(client, token)}
+            onSignOut={signOut}
+          />
         ) : null}
       </Sheet>
       {overlay.kind === "Playing" ? (
@@ -535,6 +614,7 @@ export function App() {
 
 function Connect(props: {
   readonly error: string | null;
+  readonly pendingRoom: string | undefined;
   readonly onLive: () => void;
   readonly onEmulator: (origin: string) => void;
 }) {
@@ -559,6 +639,12 @@ function Connect(props: {
         {props.error ? (
           <p className="web-notice" role="alert">
             {props.error}
+          </p>
+        ) : null}
+        {props.pendingRoom ? (
+          <p className="web-notice" role="status">
+            Sign in to join Watch Together room <code>{props.pendingRoom}</code>. It opens as soon
+            as you are in.
           </p>
         ) : null}
         <button type="button" className="mpx-button" data-variant="primary" onClick={props.onLive}>
@@ -696,6 +782,7 @@ const connectionLabel = (server: VerifiedServer) =>
 function Settings(props: {
   readonly ready: Ready;
   readonly onSwitch: (machineIdentifier: string) => void;
+  readonly onSwitchProfile: (token: string) => void;
   readonly onSignOut: () => void;
 }) {
   const { session, catalog, client, servers } = props.ready;
@@ -728,6 +815,7 @@ function Settings(props: {
             : `Local emulator (${client.ctx.endpoints.origin})`}
         </dd>
       </dl>
+      <Profiles client={client} session={session} onSwitched={props.onSwitchProfile} />
       {servers.length > 1 ? (
         <fieldset className="web-field">
           <legend>Servers</legend>

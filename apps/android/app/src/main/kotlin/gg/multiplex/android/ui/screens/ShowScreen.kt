@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.formatClock
@@ -82,6 +83,7 @@ private sealed interface ShowLayout {
 fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onPlay: () -> Unit) {
     BackHandler(onBack = onBack)
     val version by viewModel.progressVersion.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     var layout by remember(show.ratingKey) { mutableStateOf<ShowLayout>(ShowLayout.Loading) }
     var selected by rememberSaveable(show.ratingKey) { mutableStateOf<String?>(null) }
     var episodes by remember(show.ratingKey) { mutableStateOf<List<MediaItem>?>(null) }
@@ -161,9 +163,12 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
                 else -> items(list, key = { it.ratingKey }) { episode ->
                     EpisodeRow(
                         episode = episode,
+                        download = downloads[episode.ratingKey],
                         onPlay = { play(episode) },
                         onWatchTogether = { viewModel.startWatchTogether(episode) },
                         onToggleWatched = { watched -> viewModel.setWatched(episode, watched) },
+                        onDownload = { viewModel.download(episode) },
+                        onDeleteDownload = { viewModel.deleteDownload(episode) },
                     )
                 }
             }
@@ -175,7 +180,15 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
 }
 
 @Composable
-private fun EpisodeRow(episode: MediaItem, onPlay: () -> Unit, onWatchTogether: () -> Unit, onToggleWatched: suspend (Boolean) -> Boolean) {
+private fun EpisodeRow(
+    episode: MediaItem,
+    download: DownloadState?,
+    onPlay: () -> Unit,
+    onWatchTogether: () -> Unit,
+    onToggleWatched: suspend (Boolean) -> Boolean,
+    onDownload: () -> Unit,
+    onDeleteDownload: () -> Unit,
+) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val scope = rememberCoroutineScope()
@@ -242,6 +255,7 @@ private fun EpisodeRow(episode: MediaItem, onPlay: () -> Unit, onWatchTogether: 
                         tint = if (watched) palette.textPrimary else palette.textTertiary,
                     )
                 }
+                DownloadAction(download, episode.title, onDownload = onDownload, onDelete = onDeleteDownload)
             }
         }
     }

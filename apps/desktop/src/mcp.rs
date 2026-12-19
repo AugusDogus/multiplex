@@ -97,7 +97,7 @@ fn serve(mut req: Request, tx: &mpsc::SyncSender<Call>, wake: &rune::Waker) -> i
 fn failure(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
-const TOOLS: [(&str, &str, &str); 8] = [
+const TOOLS: [(&str, &str, &str); 9] = [
     (
         "get_state",
         "",
@@ -115,6 +115,11 @@ const TOOLS: [(&str, &str, &str); 8] = [
     ),
     ("play", "", "Play the selection or resume playback"),
     ("pause", "", "Pause playback"),
+    (
+        "set_speed",
+        "speed",
+        "Set the solo playback speed multiplier",
+    ),
     (
         "seek",
         "position_ms",
@@ -139,7 +144,7 @@ fn rpc(v: &Value, tx: &mpsc::SyncSender<Call>, wake: &rune::Waker) -> Value {
         "tools/list" => json!({"tools":TOOLS.map(|(name,arg,description)|{
             let mut schema=json!({"type":"object","properties":{},"additionalProperties":false});
             if !arg.is_empty(){
-                schema["properties"][arg]=if matches!(arg,"index"|"position_ms"){json!({"type":"integer","minimum":0})}else{json!({"type":"string","minLength":1})};
+                schema["properties"][arg]=if arg=="speed" {json!({"type":"number","enum":crate::quality::Speed::RATES})}else if matches!(arg,"index"|"position_ms"){json!({"type":"integer","minimum":0})}else{json!({"type":"string","minLength":1})};
                 schema["required"]=json!([arg]);
             }
             json!({"name":name,"description":description,"inputSchema":schema})
@@ -196,7 +201,7 @@ impl Call {
         let args = &self.args;
         match self.name.as_str() {
             "get_state" => {
-                let player=s.player.as_ref().map(|(title,t)|json!({"title":title,"rating_key":t.media_key,"position_ms":t.position_ms,"duration_ms":t.duration_ms,"paused":s.is_paused(),"frames":t.presented_frames}));
+                let player=s.player.as_ref().map(|(title,t)|json!({"title":title,"rating_key":t.media_key,"position_ms":t.position_ms,"duration_ms":t.duration_ms,"paused":s.is_paused(),"speed":t.playback_rate,"frames":t.presented_frames}));
                 let results = if let Panel::List { entries, .. } = &s.panel {
                     entries
                         .iter()
@@ -225,6 +230,8 @@ impl Call {
                     && let Some(i) = entries.iter().position(|e| e.key() == key)
                 {
                     s.choose_entry(i);
+                } else if let Some(index) = s.shows.iter().position(|show| show.key == key) {
+                    s.select_tile(1, index);
                 } else {
                     let (tab, index) = s
                         .shelves
@@ -243,6 +250,16 @@ impl Call {
             }
             "play" if s.player.is_some() => s.send(Command::Pause(false)),
             "play" if s.featured_item().is_some() => s.play_selected(),
+            "set_speed" if s.player.is_some() => {
+                if !s.room.room_id.is_empty() {
+                    return Err("Playback speed is controlled by SyncPlay");
+                }
+                let speed = args["speed"]
+                    .as_f64()
+                    .and_then(crate::quality::Speed::new)
+                    .ok_or("Choose 0.5, 0.75, 1, 1.25, 1.5 or 2")?;
+                s.send(Command::Configure(crate::in_window::Setting::Speed(speed)));
+            }
             "pause" if s.player.is_some() => s.send(Command::Pause(true)),
             "seek" if s.player.is_some() => s.seek(SeekTarget::Absolute(
                 args["position_ms"].as_u64().ok_or("Supply position_ms")?,
@@ -277,7 +294,7 @@ mod tests {
             ureq::post(&url).send_json(body)?.body_mut().read_json()
         };
         let tools = post(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))?;
-        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(8));
+        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(9));
         let bad = ureq::post(&url)
             .header("Origin", "https://example.org")
             .send_json(json!({}));

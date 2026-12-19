@@ -16,6 +16,8 @@ fixture and simulation commands work without a server.
 
 ```sh
 origin=http://127.0.0.1:32401
+bun apps/cli/src/main.ts plex.homeUsers --emulatorOrigin "$origin"
+bun apps/cli/src/main.ts plex.friends --emulatorOrigin "$origin"
 bun apps/cli/src/main.ts plex.servers --emulatorOrigin "$origin"
 bun apps/cli/src/main.ts plex.search --emulatorOrigin "$origin" --query Orbit
 bun apps/cli/src/main.ts plex.timeline --emulatorOrigin "$origin" --ratingKey 203 --state paused --time 42000 --duration 120000

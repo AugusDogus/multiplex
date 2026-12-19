@@ -54,4 +54,10 @@ sealed interface PlexError {
     data class UnsafeServerPath(val key: String, override val message: String) : PlexError
     data class PlaybackUnsupported(val ratingKey: String, override val message: String) : PlexError
     data class SyncPlay(val reason: SyncPlayFailure, override val message: String) : PlexError
+
+    /** plex.tv refused the PIN for a protected Plex Home profile; the current profile is unchanged. */
+    data class ProfilePin(val userUuid: String, override val message: String) : PlexError
+
+    /** A local download could not be written or read; the server copy is untouched. */
+    data class Download(val ratingKey: String, override val message: String) : PlexError
 }

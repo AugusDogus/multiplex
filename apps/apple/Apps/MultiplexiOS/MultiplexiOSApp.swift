@@ -18,6 +18,9 @@ struct MultiplexiOSApp: App {
             MultiplexRootView { MultiplexMobileShell() }
                 .environment(model)
                 .multiplexThemeRoot(tier: .tier1)
+                .onOpenURL { url in
+                    model.handleDeepLink(url)
+                }
         }
     }
 }

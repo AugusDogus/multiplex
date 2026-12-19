@@ -24,6 +24,7 @@ const request = Effect.fn("Plex.request")(function* (
   endpoint: Endpoint,
   path: string,
   method: "GET" | "POST",
+  accept = "application/json",
 ) {
   const response = yield* Effect.tryPromise({
     try: (signal) =>
@@ -32,7 +33,7 @@ const request = Effect.fn("Plex.request")(function* (
         redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
         headers: {
-          Accept: "application/json",
+          Accept: accept,
           "X-Plex-Client-Identifier": "multiplex-cli",
           "X-Plex-Product": "Multiplex",
           "X-Plex-Version": "2.0.0",
@@ -73,6 +74,22 @@ export const read = Effect.fn("Plex.read")(function* <A>(
           message: `Invalid Plex response for ${path.split("?")[0]}.`,
         }),
     ),
+  );
+});
+
+export const readFriends = Effect.fn("Plex.readFriends")(function* (endpoint: Endpoint) {
+  const text = yield* request(endpoint, "/api/users", "GET", "application/xml");
+  const invalid = new PlexError({
+    reason: "InvalidResponse",
+    message: "Expected a Plex friends XML MediaContainer from /api/users.",
+  });
+  const root = yield* Effect.try({
+    try: () => Bun.XML.parse(text, { compact: false }),
+    catch: () => invalid,
+  });
+  if (root.name !== "MediaContainer") return yield* invalid;
+  return root.children.flatMap((child) =>
+    typeof child === "object" && "name" in child && child.name === "User" ? [child.attributes] : [],
   );
 });
 

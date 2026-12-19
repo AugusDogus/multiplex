@@ -48,6 +48,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
 
     public let id: Int
     public let streamType: Int
+    public let key: String?
     public let codec: String?
     public let language: String?
     public let languageCode: String?
@@ -70,6 +71,21 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// True when this subtitle stream is bitmap-based (PGS, VobSub, DVB) and needs burn-in on AVPlayer.
+    public var isImageSubtitle: Bool {
+        guard kind == .subtitle, let normalized = codec?.lowercased() else { return false }
+        let bitmapCodecs: Set<String> = [
+            "pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvb_subtitle", "dvbsub", "xsub", "bitmap",
+        ]
+        return bitmapCodecs.contains(normalized)
+    }
+
+    /// True when this subtitle stream has an external Plex `key` and can be rendered client-side.
+    public var isSidecarTextSubtitle: Bool {
+        guard kind == .subtitle, let key, !key.isEmpty, !isImageSubtitle else { return false }
+        return true
+    }
+
     public var label: String {
         if let extendedDisplayTitle, !extendedDisplayTitle.isEmpty { return extendedDisplayTitle }
         if let displayTitle, !displayTitle.isEmpty { return displayTitle }
@@ -81,8 +97,50 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         return parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · ")
     }
 
+    /// Disambiguates duplicate stream labels across a track list using
+    /// `extendedDisplayTitle || displayTitle || language`, then codec/title/forced/index details.
+    public static func disambiguatedLabels(for streams: [MediaStream]) -> [Int: String] {
+        var counts: [String: Int] = [:]
+        for stream in streams {
+            counts[stream.label, default: 0] += 1
+        }
+        var seen: [String: Int] = [:]
+        var result: [Int: String] = [:]
+        for stream in streams {
+            let base = stream.label
+            guard (counts[base] ?? 0) > 1 else {
+                result[stream.id] = base
+                continue
+            }
+            var extras: [String] = []
+            if let title = stream.title, !title.isEmpty, !base.localizedCaseInsensitiveContains(title) {
+                extras.append(title)
+            }
+            if let codec = stream.codec, !codec.isEmpty, !base.localizedCaseInsensitiveContains(codec) {
+                extras.append(codec.uppercased())
+            }
+            if let channels = stream.channels, stream.kind == .audio {
+                let channelText = channels == 6 ? "5.1" : (channels == 8 ? "7.1" : "\(channels)ch")
+                if !base.localizedCaseInsensitiveContains(channelText) {
+                    extras.append(channelText)
+                }
+            }
+            if stream.forced, !base.localizedCaseInsensitiveContains("forced") {
+                extras.append("Forced")
+            }
+            if stream.key != nil, stream.kind == .subtitle, !base.localizedCaseInsensitiveContains("external") {
+                extras.append("External")
+            }
+            let candidate = extras.isEmpty ? base : "\(base) (\(extras.joined(separator: ", ")))"
+            let occurrence = (seen[candidate] ?? 0) + 1
+            seen[candidate] = occurrence
+            result[stream.id] = occurrence > 1 ? "\(candidate) #\(occurrence)" : candidate
+        }
+        return result
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, streamType, codec, language, languageCode, displayTitle, extendedDisplayTitle
+        case id, streamType, key, codec, language, languageCode, displayTitle, extendedDisplayTitle
         case title, channels, width, height, selected, forced
         case isDefault = "default"
     }
@@ -90,6 +148,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     public init(
         id: Int,
         streamType: Int,
+        key: String? = nil,
         codec: String? = nil,
         language: String? = nil,
         languageCode: String? = nil,
@@ -105,6 +164,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     ) {
         self.id = id
         self.streamType = streamType
+        self.key = key
         self.codec = codec
         self.language = language
         self.languageCode = languageCode
@@ -123,6 +183,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeFlexibleInt(forKey: .id)
         streamType = try c.decodeFlexibleInt(forKey: .streamType)
+        key = try c.decodeIfPresent(String.self, forKey: .key)
         codec = try c.decodeIfPresent(String.self, forKey: .codec)
         language = try c.decodeIfPresent(String.self, forKey: .language)
         languageCode = try c.decodeIfPresent(String.self, forKey: .languageCode)
@@ -436,6 +497,26 @@ public struct EpgAiring: Sendable, Equatable, Identifiable {
         onAir = media.onAir ?? false
         self.item = item
     }
+
+    /// Fallback initializer for `/hubs/onnow/all` items that may omit `beginsAt`/`endsAt`.
+    public init?(onNowItem item: MediaItem, fallbackStart: Date, fallbackEnd: Date) {
+        if let exact = EpgAiring(gridItem: item) {
+            self = exact
+            return
+        }
+        guard let media = item.media?.first,
+              let channel = media.channelIdentifier,
+              fallbackEnd > fallbackStart
+        else { return nil }
+        let begins = Int(fallbackStart.timeIntervalSince1970)
+        id = "\(channel)-\(begins)-\(item.ratingKey)"
+        channelIdentifier = channel
+        title = item.title
+        beginsAt = fallbackStart
+        endsAt = fallbackEnd
+        onAir = media.onAir ?? true
+        self.item = item
+    }
 }
 
 /// Placement of an airing inside a guide window, in slot units.
@@ -654,7 +735,7 @@ public enum LibraryClient {
     public static func items(_ ctx: PlexContext, _ server: VerifiedServer, section: String) async throws(PlexError) -> [MediaItem] {
         try await get(
             ctx, server, "List library section \(section)",
-            path: "/library/sections/\(PlexURL.encode(section))/all", as: Metadata.self
+            path: "/library/sections/\(PlexURL.encodePathSegment(section))/all", as: Metadata.self
         ).MediaContainer.Metadata ?? []
     }
 
@@ -676,7 +757,7 @@ public enum LibraryClient {
         }
         let container = try await get(
             ctx, server, "List library section \(sectionKey) page",
-            path: "/library/sections/\(PlexURL.encode(sectionKey))/all",
+            path: "/library/sections/\(PlexURL.encodePathSegment(sectionKey))/all",
             query: query,
             as: Metadata.self
         ).MediaContainer
@@ -695,7 +776,7 @@ public enum LibraryClient {
         let query: [(String, String)] = includeMarkers ? [("includeMarkers", "1")] : []
         return try await get(
             ctx, server, "List children of \(ratingKey)",
-            path: "/library/metadata/\(PlexURL.encode(ratingKey))/children",
+            path: "/library/metadata/\(PlexURL.encodePathSegment(ratingKey))/children",
             query: query,
             as: Metadata.self
         ).MediaContainer.Metadata ?? []
@@ -711,7 +792,7 @@ public enum LibraryClient {
         try await item(
             ctx,
             server,
-            key: "/library/metadata/\(PlexURL.encode(ratingKey))",
+            key: "/library/metadata/\(PlexURL.encodePathSegment(ratingKey))",
             includeMarkers: includeMarkers
         )
     }
@@ -879,7 +960,27 @@ public enum LibraryClient {
         ).MediaContainer.Channel ?? []
     }
 
-    /// EPG grid airings overlapping `[start, end)`.
+    /// Downloads an external sidecar subtitle stream (WebVTT or SRT) from a verified server.
+    public static func subtitleText(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        streamKey: String
+    ) async throws(PlexError) -> String {
+        let op = "Load subtitle stream"
+        let url = try PlexURL.server(server.uri, key: streamKey, operation: op)
+        let response = try await ctx.send(
+            op,
+            .get,
+            url: url,
+            token: server.accessToken,
+            accept: "text/vtt, text/plain, application/x-subrip, */*"
+        )
+        return String(decoding: response.body, as: UTF8.self)
+    }
+
+    /// EPG grid airings overlapping `[start, end)`. Preserves literal colons in `epgIdentifier`
+    /// (such as `tv.plex.providers.epg.xmltv:73`) and falls back to `/{epgIdentifier}/hubs/onnow/all`
+    /// when `/grid` returns empty.
     public static func guide(
         _ ctx: PlexContext,
         _ server: VerifiedServer,
@@ -887,9 +988,12 @@ public enum LibraryClient {
         from start: Date,
         to end: Date
     ) async throws(PlexError) -> [EpgAiring] {
+        let provider = PlexURL.encodePathSegment(
+            dvr.epgIdentifier.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        )
         let items = try await get(
             ctx, server, "Load guide for DVR \(dvr.key)",
-            path: "/\(PlexURL.encode(dvr.epgIdentifier))/grid",
+            path: "/\(provider)/grid",
             query: [
                 ("type", "1"),
                 ("beginsAt<", String(Int(end.timeIntervalSince1970))),
@@ -897,7 +1001,19 @@ public enum LibraryClient {
             ],
             as: Metadata.self
         ).MediaContainer.Metadata ?? []
-        return items.compactMap(EpgAiring.init(gridItem:))
+        let gridAirings = items.compactMap(EpgAiring.init(gridItem:))
+        if !gridAirings.isEmpty {
+            return gridAirings
+        }
+        let onNow = try await get(
+            ctx, server, "Load On Now guide for DVR \(dvr.key)",
+            path: "/\(provider)/hubs/onnow/all",
+            as: HubMetadata.self
+        ).MediaContainer
+        let fallbackItems = onNow.Metadata ?? onNow.Hub?.flatMap(\.items) ?? []
+        return fallbackItems.compactMap {
+            EpgAiring(onNowItem: $0, fallbackStart: start, fallbackEnd: end)
+        }
     }
 
     /// Server-side image transcode; works for posters, stills, album art and photos.
