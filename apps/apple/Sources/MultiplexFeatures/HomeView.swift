@@ -26,14 +26,16 @@ public struct HomeView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap) {
-                    if let featured = featuredItem {
+                    let featured = featuredItem
+                    if let featured {
                         FeaturedHero(item: featured, reveal: { open($0) })
                     }
 
                     quickAccessBar
 
-                    if !app.continueWatching.isEmpty {
-                        MultiplexShelf("Continue Watching", items: app.continueWatching) { item in
+                    let resumeItems = continueWatchingShelfItems(excluding: featured)
+                    if !resumeItems.isEmpty {
+                        MultiplexShelf("Continue Watching", items: resumeItems) { item in
                             ItemTile(item: item, shape: .still) {
                                 if item.playable != nil {
                                     app.play(item)
@@ -64,11 +66,11 @@ public struct HomeView: View {
                         }
                     }
 
-                    let downloaded = app.downloads.completedEntries.map(\.item)
+                    let downloaded = app.downloads.completedEntries(forServer: app.server?.machineIdentifier)
                     if !downloaded.isEmpty {
-                        MultiplexShelf("Downloaded", items: downloaded) { item in
-                            ItemTile(item: item, shape: item.type == "episode" ? .still : .poster) {
-                                app.play(item)
+                        MultiplexShelf("Downloaded", items: downloaded) { entry in
+                            ItemTile(item: entry.item, shape: entry.item.type == "episode" ? .still : .poster) {
+                                app.playDownloaded(entry)
                             }
                         }
                     }
@@ -128,15 +130,29 @@ public struct HomeView: View {
     }
 
     private var featuredItem: MediaItem? {
-        if let resuming = app.continueWatching.first(where: { $0.art != nil }) ?? app.continueWatching.first {
+        let movies = app.libraries(of: .movies).flatMap(\.items)
+        let shows = app.libraries(of: .tv).flatMap(\.items)
+        if app.continueWatching.count == 1, let onlyResume = app.continueWatching.first {
+            let distinctCandidates = (movies + shows).filter {
+                $0.ratingKey != onlyResume.ratingKey && $0.ratingKey != onlyResume.grandparentRatingKey
+            }
+            if let distinct = distinctCandidates.first(where: { $0.art != nil }) ?? distinctCandidates.first {
+                return distinct
+            }
+        }
+        if let resuming = app.continueWatching.first(where: { $0.art != nil || $0.grandparentArt != nil }) ?? app.continueWatching.first {
             return resuming
         }
-        let movies = app.libraries(of: .movies).flatMap(\.items)
         if let movie = movies.first(where: { $0.art != nil }) ?? movies.first {
             return movie
         }
-        let shows = app.libraries(of: .tv).flatMap(\.items)
         return shows.first(where: { $0.art != nil }) ?? shows.first
+    }
+
+    private func continueWatchingShelfItems(excluding featured: MediaItem?) -> [MediaItem] {
+        guard let featured else { return app.continueWatching }
+        let filtered = app.continueWatching.filter { $0.ratingKey != featured.ratingKey }
+        return filtered.isEmpty ? app.continueWatching : filtered
     }
 
     private var quickAccessBar: some View {
@@ -186,11 +202,13 @@ public struct HomeView: View {
 /// Offline downloads list with progress, cancellation, retry, deletion, and direct offline playback.
 public struct DownloadsView: View {
     let embedded: Bool
+    let offlineMode: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init(embedded: Bool = false) {
+    public init(embedded: Bool = false, offlineMode: Bool = false) {
         self.embedded = embedded
+        self.offlineMode = offlineMode
     }
 
     public var body: some View {
@@ -203,9 +221,13 @@ public struct DownloadsView: View {
         }
     }
 
+    private var visibleEntries: [DownloadEntry] {
+        offlineMode ? app.downloads.completedEntries : app.downloads.entries
+    }
+
     private var content: some View {
         Group {
-            if app.downloads.entries.isEmpty {
+            if visibleEntries.isEmpty {
                 VStack(spacing: theme.gap / 2) {
                     Image(systemName: "arrow.down.circle")
                         .font(theme.font(.display))
@@ -220,13 +242,20 @@ public struct DownloadsView: View {
                 .padding(theme.edgeInset)
             } else {
                 List {
-                    ForEach(app.downloads.entries) { entry in
+                    if offlineMode {
+                        Section {
+                            Label("Offline mode. Resume progress syncs automatically when you reconnect.", systemImage: "wifi.slash")
+                                .font(theme.font(.caption))
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                        }
+                    }
+                    ForEach(visibleEntries) { entry in
                         downloadRow(entry)
                     }
                 }
             }
         }
-        .navigationTitle("Downloads")
+        .navigationTitle(offlineMode ? "Offline Downloads" : "Downloads")
     }
 
     private func downloadRow(_ entry: DownloadEntry) -> some View {
@@ -236,28 +265,34 @@ public struct DownloadsView: View {
                     .font(theme.font(.body))
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(1)
-                statusLabel(for: entry.status)
+                if let subtitle = rowSubtitle(for: entry) {
+                    Text(subtitle)
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .lineLimit(1)
+                }
+                statusLabel(for: entry)
             }
             Spacer(minLength: 0)
             switch entry.status {
             case .downloading:
                 Button("Cancel", systemImage: "xmark.circle") {
-                    app.downloads.cancelDownload(ratingKey: entry.id)
+                    app.downloads.cancelDownload(key: entry.key)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
             case .completed:
                 Button("Play", systemImage: "play.fill") {
-                    app.play(entry.item)
+                    app.playDownloaded(entry)
                 }
                 .multiplexGlassButton(prominent: true)
                 Button("Delete", systemImage: "trash", role: .destructive) {
-                    app.downloads.deleteDownload(ratingKey: entry.id)
+                    app.downloads.deleteDownload(key: entry.key)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
             case .failed:
-                if let server = app.server {
+                if let server = app.server, server.machineIdentifier == entry.key.serverMachineIdentifier {
                     Button("Retry", systemImage: "arrow.clockwise") {
                         app.downloads.startDownload(entry.item, server: server)
                     }
@@ -265,7 +300,7 @@ public struct DownloadsView: View {
                     .buttonStyle(.plain)
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) {
-                    app.downloads.deleteDownload(ratingKey: entry.id)
+                    app.downloads.deleteDownload(key: entry.key)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -273,9 +308,20 @@ public struct DownloadsView: View {
         }
     }
 
+    private func rowSubtitle(for entry: DownloadEntry) -> String? {
+        var parts: [String] = []
+        if let meta = entry.item.heroMetadataLine {
+            parts.append(meta)
+        }
+        if let serverName = entry.serverName, !serverName.isEmpty {
+            parts.append(serverName)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     @ViewBuilder
-    private func statusLabel(for status: DownloadStatus) -> some View {
-        switch status {
+    private func statusLabel(for entry: DownloadEntry) -> some View {
+        switch entry.status {
         case let .downloading(progress):
             VStack(alignment: .leading, spacing: theme.gap / 4) {
                 ProgressView(value: progress)
@@ -284,9 +330,17 @@ public struct DownloadsView: View {
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
         case let .completed(_, byteCount):
-            Text("Ready offline · \(ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file))")
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.syncActive.color)
+            let sizeText = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
+            if let offline = app.downloads.offlineProgress(for: entry.key), offline.durationMs > 0 {
+                let pct = min(100, Int((Double(offline.positionMs) / Double(offline.durationMs) * 100).rounded()))
+                Text(offline.shouldScrobble ? "Watched offline · \(sizeText)" : "Resume \(pct)% · \(sizeText)")
+                    .font(theme.font(.caption).monospacedDigit())
+                    .foregroundStyle(theme.palette.syncActive.color)
+            } else {
+                Text("Ready offline · \(sizeText)")
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.syncActive.color)
+            }
         case let .failed(message):
             Text(message)
                 .font(theme.font(.caption))
@@ -309,11 +363,11 @@ struct DownloadActionButton: View {
     }
 
     var body: some View {
-        if let entry = app.downloads.entry(for: item.ratingKey) {
+        if let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier) {
             switch entry.status {
             case let .downloading(progress):
                 Button {
-                    app.downloads.cancelDownload(ratingKey: item.ratingKey)
+                    app.downloads.cancelDownload(key: entry.key)
                 } label: {
                     if iconOnly {
                         Label("Cancel download", systemImage: "stop.circle")
@@ -326,10 +380,10 @@ struct DownloadActionButton: View {
             case .completed:
                 Menu {
                     Button("Play Offline", systemImage: "play.fill") {
-                        app.play(item)
+                        app.playDownloaded(entry)
                     }
                     Button("Remove Download", systemImage: "trash", role: .destructive) {
-                        app.downloads.deleteDownload(ratingKey: item.ratingKey)
+                        app.downloads.deleteDownload(key: entry.key)
                     }
                 } label: {
                     if iconOnly {

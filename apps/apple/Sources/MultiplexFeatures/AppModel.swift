@@ -61,6 +61,16 @@ public final class AppModel {
     private static let selectedServerDefaultsKey = "gg.multiplex.selectedServerMachineID"
     private static let log = Logger(subsystem: "gg.multiplex", category: "AppModel")
 
+    private var activeProfileDefaultsKey: String {
+        "gg.multiplex.activeProfileUUID:\(context.endpoints.credentialScope)"
+    }
+
+    /// True when the active (or last signed-in) Plex Home profile has local downloaded items
+    /// playable without network connectivity.
+    public var hasOfflineDownloads: Bool {
+        !downloads.completedEntries.isEmpty
+    }
+
     /// `MULTIPLEX_EMULATOR_ORIGIN` (for example `http://127.0.0.1:8787`) points every client
     /// call at `bun run emulate`; otherwise the app talks to live Plex.
     public init(tier: MultiplexTier, platform: String, device: String, environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -91,6 +101,16 @@ public final class AppModel {
         context = PlexContext(endpoints: endpoints, identity: identity)
         store = TokenStore(scope: endpoints.credentialScope)
         downloads = DownloadsManager()
+        #if DEBUG
+        let hasStoredCredential = store.load() != nil || debugToken != nil
+        #else
+        let hasStoredCredential = store.load() != nil
+        #endif
+        if hasStoredCredential {
+            let savedProfile = UserDefaults.standard.string(forKey: "gg.multiplex.activeProfileUUID:\(endpoints.credentialScope)")
+            let savedServer = UserDefaults.standard.string(forKey: Self.selectedServerDefaultsKey)
+            downloads.setScope(profileUUID: savedProfile, serverMachineIdentifier: savedServer)
+        }
         player = PlayerModel(context: context, identity: identity, tier: tier)
         room = RoomModel(context: context)
         room.player = player
@@ -109,8 +129,8 @@ public final class AppModel {
 
     // MARK: Deep Links & Universal Links
 
-    /// Handles `multiplex://room/<id>` and `https://multiplex.gg/r/<id>`.
-    /// Persists across sign-in and auto-joins once `phase == .ready`.
+    /// Handles `multiplex://room/<id>`, `https://multiplex.gg/r/<id>`, `https://multiplex.gg/room/<id>`,
+    /// and `https://multiplex.gg/watch/<id>`. Persists across sign-in and auto-joins once `phase == .ready`.
     public func handleDeepLink(_ url: URL) {
         guard let link = MultiplexDeepLink(url: url) else { return }
         pendingDeepLink = link
@@ -171,8 +191,14 @@ public final class AppModel {
 
     public func signOut() {
         store.clear()
+        UserDefaults.standard.removeObject(forKey: activeProfileDefaultsKey)
+        downloads.cancelAllActiveDownloads()
+        downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
         player.stop()
+        player.server = nil
         room.leave()
+        room.session = nil
+        room.server = nil
         session = nil
         servers = []
         server = nil
@@ -225,16 +251,52 @@ public final class AppModel {
             self.session = session
             self.servers = discovered
             self.server = selected
+            if persist {
+                UserDefaults.standard.set(session.user.uuid, forKey: activeProfileDefaultsKey)
+            }
+            downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: selected.machineIdentifier)
             player.server = selected
             room.session = session
             room.server = selected
+            await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: discovered)
             try await reload()
             phase = .ready
             await refreshAccountExtras()
             await consumePendingDeepLink()
         } catch {
-            if persist, case .httpStatus(_, _, 401) = error { store.clear() }
+            if persist, case .httpStatus(_, _, 401) = error {
+                store.clear()
+                UserDefaults.standard.removeObject(forKey: activeProfileDefaultsKey)
+                downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
+            }
             phase = .failed(error)
+        }
+    }
+
+    /// Flushes any locally recorded offline resume positions and scrobbles to their matching PMS.
+    private func flushPendingOfflineProgress(profileUUID: String, servers: [VerifiedServer]) async {
+        let pending = downloads.pendingProgress(forProfile: profileUUID)
+        guard !pending.isEmpty else { return }
+        for record in pending {
+            guard let targetServer = servers.first(where: { $0.machineIdentifier == record.key.serverMachineIdentifier }) else {
+                continue
+            }
+            do throws(PlexError) {
+                try await PlexLibrary.timeline(
+                    context,
+                    targetServer,
+                    ratingKey: record.key.ratingKey,
+                    state: .stopped,
+                    timeMs: record.positionMs,
+                    durationMs: record.durationMs
+                )
+                if record.shouldScrobble {
+                    try await PlexLibrary.scrobble(context, targetServer, ratingKey: record.key.ratingKey)
+                }
+                downloads.clearOfflineProgress(for: record.key)
+            } catch {
+                Self.log.error("Deferred offline progress flush failed for \(record.key.ratingKey, privacy: .public): \(error.description, privacy: .public)")
+            }
         }
     }
 
@@ -262,6 +324,7 @@ public final class AppModel {
         player.stop()
         room.leave()
         server = next
+        downloads.setScope(profileUUID: session?.user.uuid ?? downloads.activeProfileUUID, serverMachineIdentifier: next.machineIdentifier)
         player.server = next
         room.server = next
         continueWatching = []
@@ -296,8 +359,11 @@ public final class AppModel {
         await refreshGuide()
     }
 
-    /// Pull-to-refresh: reloads libraries, continue watching and guide, reporting failures as a notice.
+    /// Pull-to-refresh: flushes pending offline progress and reloads libraries, continue watching and guide.
     public func refresh() async {
+        if let profileUUID = session?.user.uuid, !servers.isEmpty {
+            await flushPendingOfflineProgress(profileUUID: profileUUID, servers: servers)
+        }
         do throws(PlexError) {
             try await reload()
         } catch {
@@ -427,6 +493,12 @@ public final class AppModel {
 
     public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = []) {
         player.play(item, queue: queue, episodeQueue: episodeQueue)
+    }
+
+    /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,
+    /// working both online and during airplane-mode cold start.
+    public func playDownloaded(_ entry: DownloadEntry) {
+        player.playDownloaded(entry)
     }
 
     public func togglePlay() {

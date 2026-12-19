@@ -5,15 +5,44 @@ import MultiplexCore
 /// One selectable audio or subtitle track reported by the active playback engine.
 public struct MediaTrackOption: Sendable, Hashable, Identifiable {
     public let id: String
+    public let index: Int
     public let displayName: String
+    public let rawDisplayName: String
     public let languageCode: String?
     public let isSelected: Bool
+    public let isForced: Bool
+    public let isSDH: Bool
 
-    public init(id: String, displayName: String, languageCode: String? = nil, isSelected: Bool = false) {
+    public init(
+        id: String,
+        index: Int = 0,
+        displayName: String,
+        rawDisplayName: String? = nil,
+        languageCode: String? = nil,
+        isSelected: Bool = false,
+        isForced: Bool = false,
+        isSDH: Bool = false
+    ) {
         self.id = id
+        self.index = index
         self.displayName = displayName
+        self.rawDisplayName = rawDisplayName ?? displayName
         self.languageCode = languageCode
         self.isSelected = isSelected
+        self.isForced = isForced
+        self.isSDH = isSDH
+    }
+
+    public var descriptor: MediaTrackDescriptor {
+        MediaTrackDescriptor(
+            id: id,
+            index: index,
+            displayName: displayName,
+            rawDisplayName: rawDisplayName,
+            languageCode: languageCode,
+            isForced: isForced,
+            isSDH: isSDH
+        )
     }
 }
 
@@ -47,6 +76,8 @@ public struct PlaybackState: Sendable, Equatable {
     public var isPictureInPicturePossible = false
     /// Whether Picture-in-Picture is currently active.
     public var isPictureInPictureActive = false
+    /// Live video frame aspect ratio (`width / height`) reported by the active player item.
+    public var videoAspectRatio: Double?
 
     public init() {}
 

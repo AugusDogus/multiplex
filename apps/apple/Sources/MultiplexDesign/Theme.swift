@@ -22,6 +22,13 @@ public struct MultiplexTheme: Sendable, Equatable {
 
     public func vh(_ percent: Double) -> CGFloat { CGFloat(percent * viewportHeight / 100) }
 
+    /// Hero height: full `heroHeightVh` on wide/TV displays, tightened (~46vh) on compact portrait
+    /// iPhones so a complete Continue Watching card sits above the floating Liquid Glass tab bar.
+    public func heroHeight(isCompact: Bool) -> CGFloat {
+        let pct = isCompact ? MultiplexTokens.Primitive.heroHeightVh * 0.74 : MultiplexTokens.Primitive.heroHeightVh
+        return vh(pct)
+    }
+
     public var gap: CGFloat { CGFloat(capabilities.posterGapPx) * scale }
     public var tileRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.tileRadiusPx) }
     public var sheetRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.sheetRadiusPx) }

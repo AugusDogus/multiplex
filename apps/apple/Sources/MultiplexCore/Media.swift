@@ -48,6 +48,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
 
     public let id: Int
     public let streamType: Int
+    public let index: Int?
     public let key: String?
     public let codec: String?
     public let language: String?
@@ -60,6 +61,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     public let height: Int?
     public let selected: Bool
     public let forced: Bool
+    public let hearingImpaired: Bool
     public let isDefault: Bool
 
     public var kind: Kind {
@@ -86,7 +88,17 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         return true
     }
 
+    /// True when this stream is marked for deaf/hard-of-hearing (SDH / closed captions).
+    public var isSDH: Bool {
+        if hearingImpaired { return true }
+        let fields = [title, displayTitle, extendedDisplayTitle].compactMap { $0 }
+        return fields.contains { Self.mentionsSDH($0) }
+    }
+
     public var label: String {
+        if kind == .subtitle {
+            return subtitleBaseLabel
+        }
         if let extendedDisplayTitle, !extendedDisplayTitle.isEmpty { return extendedDisplayTitle }
         if let displayTitle, !displayTitle.isEmpty { return displayTitle }
         var parts: [String] = []
@@ -97,41 +109,51 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         return parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · ")
     }
 
-    /// Disambiguates duplicate stream labels across a track list using
-    /// `extendedDisplayTitle || displayTitle || language`, then codec/title/forced/index details.
+    private var subtitleBaseLabel: String {
+        let rawBase: String
+        if let extended = extendedDisplayTitle.map(Self.stripRawSubtitleCodecTags), !extended.isEmpty {
+            rawBase = extended
+        } else if let display = displayTitle.map(Self.stripRawSubtitleCodecTags), !display.isEmpty {
+            rawBase = display
+        } else if let language, !language.isEmpty {
+            rawBase = language
+        } else if let title = title.map(Self.stripRawSubtitleCodecTags), !title.isEmpty {
+            rawBase = title
+        } else {
+            rawBase = "Track \(id)"
+        }
+
+        var label = rawBase
+        if isSDH, !Self.mentionsSDH(label) {
+            label = "\(label) SDH"
+        }
+        return label
+    }
+
+    /// Disambiguates duplicate stream labels across a track list while suppressing noisy
+    /// raw container codec strings like `MOV_TEXT` / `TX3G` unless genuinely needed.
     public static func disambiguatedLabels(for streams: [MediaStream]) -> [Int: String] {
-        var counts: [String: Int] = [:]
+        var groups: [String: [MediaStream]] = [:]
         for stream in streams {
-            counts[stream.label, default: 0] += 1
+            groups[stream.label, default: []].append(stream)
         }
         var seen: [String: Int] = [:]
         var result: [Int: String] = [:]
         for stream in streams {
             let base = stream.label
-            guard (counts[base] ?? 0) > 1 else {
+            let peers = groups[base] ?? [stream]
+            guard peers.count > 1 else {
                 result[stream.id] = base
                 continue
             }
-            var extras: [String] = []
-            if let title = stream.title, !title.isEmpty, !base.localizedCaseInsensitiveContains(title) {
-                extras.append(title)
+
+            let candidate: String
+            if stream.kind == .subtitle {
+                candidate = subtitleDisambiguatedLabel(for: stream, base: base, peers: peers)
+            } else {
+                candidate = nonSubtitleDisambiguatedLabel(for: stream, base: base)
             }
-            if let codec = stream.codec, !codec.isEmpty, !base.localizedCaseInsensitiveContains(codec) {
-                extras.append(codec.uppercased())
-            }
-            if let channels = stream.channels, stream.kind == .audio {
-                let channelText = channels == 6 ? "5.1" : (channels == 8 ? "7.1" : "\(channels)ch")
-                if !base.localizedCaseInsensitiveContains(channelText) {
-                    extras.append(channelText)
-                }
-            }
-            if stream.forced, !base.localizedCaseInsensitiveContains("forced") {
-                extras.append("Forced")
-            }
-            if stream.key != nil, stream.kind == .subtitle, !base.localizedCaseInsensitiveContains("external") {
-                extras.append("External")
-            }
-            let candidate = extras.isEmpty ? base : "\(base) (\(extras.joined(separator: ", ")))"
+
             let occurrence = (seen[candidate] ?? 0) + 1
             seen[candidate] = occurrence
             result[stream.id] = occurrence > 1 ? "\(candidate) #\(occurrence)" : candidate
@@ -139,15 +161,140 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         return result
     }
 
+    private static func subtitleDisambiguatedLabel(
+        for stream: MediaStream,
+        base: String,
+        peers: [MediaStream]
+    ) -> String {
+        var extras: [String] = []
+        var workingBase = base
+
+        if let rawTitle = stream.title {
+            let cleanTitle = stripRawSubtitleCodecTags(rawTitle)
+            if !cleanTitle.isEmpty,
+               cleanTitle.localizedCaseInsensitiveCompare(workingBase) != .orderedSame,
+               !workingBase.localizedCaseInsensitiveContains(cleanTitle) {
+                if cleanTitle.lowercased().hasPrefix(workingBase.lowercased()) {
+                    workingBase = cleanTitle
+                } else {
+                    extras.append(cleanTitle)
+                }
+            }
+        }
+
+        if stream.isSDH, !mentionsSDH(workingBase), !extras.contains(where: { mentionsSDH($0) }) {
+            extras.append("SDH")
+        }
+
+        if stream.forced,
+           !workingBase.localizedCaseInsensitiveContains("forced"),
+           !extras.contains(where: { $0.localizedCaseInsensitiveContains("forced") }) {
+            extras.append("Forced")
+        }
+
+        let peerCodecs = Set(peers.compactMap { friendlySubtitleCodec($0.codec) })
+        if let codecName = friendlySubtitleCodec(stream.codec),
+           !workingBase.localizedCaseInsensitiveContains(codecName),
+           !extras.contains(where: { $0.localizedCaseInsensitiveContains(codecName) }) {
+            // Always show bitmap formats (PGS/VobSub) when disambiguating, and only show text
+            // formats (SRT/ASS/VTT) when peers actually differ in codec.
+            if stream.isImageSubtitle || peerCodecs.count > 1 {
+                extras.append(codecName)
+            }
+        }
+
+        let hasExternalPeers = peers.contains { $0.key != nil }
+        let hasEmbeddedPeers = peers.contains { $0.key == nil }
+        if stream.key != nil,
+           hasExternalPeers && hasEmbeddedPeers,
+           !workingBase.localizedCaseInsensitiveContains("external"),
+           !extras.contains(where: { $0.localizedCaseInsensitiveContains("external") }) {
+            extras.append("External")
+        }
+
+        return extras.isEmpty ? workingBase : "\(workingBase) (\(extras.joined(separator: ", ")))"
+    }
+
+    private static func nonSubtitleDisambiguatedLabel(for stream: MediaStream, base: String) -> String {
+        var extras: [String] = []
+        if let title = stream.title, !title.isEmpty, !base.localizedCaseInsensitiveContains(title) {
+            extras.append(title)
+        }
+        if let codec = stream.codec, !codec.isEmpty, !base.localizedCaseInsensitiveContains(codec) {
+            extras.append(codec.uppercased())
+        }
+        if let channels = stream.channels, stream.kind == .audio {
+            let channelText = channels == 6 ? "5.1" : (channels == 8 ? "7.1" : "\(channels)ch")
+            if !base.localizedCaseInsensitiveContains(channelText) {
+                extras.append(channelText)
+            }
+        }
+        if stream.forced, !base.localizedCaseInsensitiveContains("forced") {
+            extras.append("Forced")
+        }
+        return extras.isEmpty ? base : "\(base) (\(extras.joined(separator: ", ")))"
+    }
+
+    private static let suppressedSubtitleCodecs: Set<String> = [
+        "mov_text", "tx3g", "text", "utf8", "cea_608", "eia_608", "cea_708", "eia_708",
+    ]
+
+    private static func friendlySubtitleCodec(_ codec: String?) -> String? {
+        guard let normalized = codec?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty,
+              !suppressedSubtitleCodecs.contains(normalized)
+        else { return nil }
+        switch normalized {
+        case "pgs", "hdmv_pgs_subtitle": return "PGS"
+        case "vobsub", "dvd_subtitle": return "VobSub"
+        case "dvb_subtitle", "dvbsub": return "DVB"
+        case "srt", "subrip": return "SRT"
+        case "webvtt", "vtt": return "VTT"
+        case "ass", "ssa": return "ASS"
+        default: return normalized.uppercased()
+        }
+    }
+
+    private static func stripRawSubtitleCodecTags(_ raw: String) -> String {
+        var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noisyTokens = ["MOV_TEXT", "TX3G", "CEA_608", "CEA_708", "EIA_608", "EIA_708"]
+        for token in noisyTokens {
+            result = result.replacingOccurrences(of: "(\(token))", with: "", options: .caseInsensitive)
+            result = result.replacingOccurrences(of: " \(token)", with: "", options: .caseInsensitive)
+            result = result.replacingOccurrences(of: "\(token) ", with: "", options: .caseInsensitive)
+            result = result.replacingOccurrences(of: "(\(token), ", with: "(", options: .caseInsensitive)
+            result = result.replacingOccurrences(of: ", \(token))", with: ")", options: .caseInsensitive)
+            result = result.replacingOccurrences(of: "· \(token)", with: "", options: .caseInsensitive)
+            if result.caseInsensitiveCompare(token) == .orderedSame {
+                result = ""
+            }
+        }
+        result = result.replacingOccurrences(of: "()", with: "")
+        while result.contains("  ") {
+            result = result.replacingOccurrences(of: "  ", with: " ")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "·-")))
+    }
+
+    private static func mentionsSDH(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if lower.contains("hearing impaired") || lower.contains("closed caption") {
+            return true
+        }
+        let tokens = lower.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains("sdh") || tokens.contains("cc")
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, streamType, key, codec, language, languageCode, displayTitle, extendedDisplayTitle
-        case title, channels, width, height, selected, forced
+        case id, streamType, index, key, codec, language, languageCode, displayTitle, extendedDisplayTitle
+        case title, channels, width, height, selected, forced, hearingImpaired
         case isDefault = "default"
     }
 
     public init(
         id: Int,
         streamType: Int,
+        index: Int? = nil,
         key: String? = nil,
         codec: String? = nil,
         language: String? = nil,
@@ -160,10 +307,12 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         height: Int? = nil,
         selected: Bool = false,
         forced: Bool = false,
+        hearingImpaired: Bool = false,
         isDefault: Bool = false
     ) {
         self.id = id
         self.streamType = streamType
+        self.index = index
         self.key = key
         self.codec = codec
         self.language = language
@@ -176,6 +325,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         self.height = height
         self.selected = selected
         self.forced = forced
+        self.hearingImpaired = hearingImpaired
         self.isDefault = isDefault
     }
 
@@ -183,6 +333,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeFlexibleInt(forKey: .id)
         streamType = try c.decodeFlexibleInt(forKey: .streamType)
+        index = c.decodeOptionalFlexibleInt(forKey: .index)
         key = try c.decodeIfPresent(String.self, forKey: .key)
         codec = try c.decodeIfPresent(String.self, forKey: .codec)
         language = try c.decodeIfPresent(String.self, forKey: .language)
@@ -195,6 +346,7 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         height = try c.decodeIfPresent(Int.self, forKey: .height)
         selected = try c.decodeFlexibleBool(forKey: .selected)
         forced = try c.decodeFlexibleBool(forKey: .forced)
+        hearingImpaired = try c.decodeFlexibleBool(forKey: .hearingImpaired)
         isDefault = try c.decodeFlexibleBool(forKey: .isDefault)
     }
 }
@@ -260,6 +412,254 @@ private extension KeyedDecodingContainer {
         let raw = try decode(String.self, forKey: key)
         if let parsed = Int(raw) { return parsed }
         throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Expected integer for \(key.stringValue), got '\(raw)'")
+    }
+
+    func decodeOptionalFlexibleInt(forKey key: Key) -> Int? {
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
+        if let raw = try? decodeIfPresent(String.self, forKey: key) { return Int(raw) }
+        return nil
+    }
+}
+
+/// Platform-neutral description of a native player track (e.g. `AVMediaSelectionOption`)
+/// used for deterministic matching against Plex `MediaStream` metadata.
+public struct MediaTrackDescriptor: Sendable, Hashable {
+    public let id: String
+    public let index: Int
+    public let displayName: String
+    public let rawDisplayName: String
+    public let languageCode: String?
+    public let isForced: Bool
+    public let isSDH: Bool
+
+    public init(
+        id: String,
+        index: Int,
+        displayName: String,
+        rawDisplayName: String? = nil,
+        languageCode: String? = nil,
+        isForced: Bool = false,
+        isSDH: Bool = false
+    ) {
+        self.id = id
+        self.index = index
+        self.displayName = displayName
+        self.rawDisplayName = rawDisplayName ?? displayName
+        self.languageCode = languageCode
+        self.isForced = isForced
+        self.isSDH = isSDH
+    }
+}
+
+/// Matches a Plex `MediaStream` to a native player track by exact stream index, SDH/accessibility,
+/// forced flag, display title, and normalized language/script rather than picking the first
+/// same-language track blindly.
+public enum MediaStreamMatcher {
+    public static func match(
+        stream: MediaStream,
+        in tracks: [MediaTrackDescriptor],
+        plexStreams: [MediaStream]
+    ) -> MediaTrackDescriptor? {
+        guard !tracks.isEmpty else { return nil }
+
+        // 1. Flag compatibility is mandatory for subtitles (forced and SDH must match).
+        let flagCompatible: [MediaTrackDescriptor] = tracks.filter { track in
+            if stream.kind == .subtitle {
+                return track.isForced == stream.forced && track.isSDH == stream.isSDH
+            }
+            return true
+        }
+        guard !flagCompatible.isEmpty else { return nil }
+
+        // 2. Exact title / display-name match among flag-compatible tracks.
+        let desiredNames = candidateNames(for: stream)
+        if !desiredNames.isEmpty {
+            let exactTitleMatches = flagCompatible.filter { track in
+                let trackNames = [track.rawDisplayName, track.displayName].map(normalize)
+                let nameHit = desiredNames.contains { desired in
+                    trackNames.contains(desired)
+                }
+                return nameHit && languageCompatible(stream: stream, track: track)
+            }
+            if exactTitleMatches.count == 1 {
+                return exactTitleMatches[0]
+            }
+        }
+
+        // 3. Exact stream index alignment when embedded Plex streams correspond 1-to-1 with tracks.
+        let embeddedStreams: [MediaStream] = plexStreams.filter { candidate in
+            if candidate.kind == .subtitle {
+                return candidate.key == nil && !candidate.isImageSubtitle
+            }
+            return true
+        }
+        if embeddedStreams.count == tracks.count,
+           let relativeIdx = embeddedStreams.firstIndex(where: { $0.id == stream.id }),
+           tracks.indices.contains(relativeIdx) {
+            let indexed = tracks[relativeIdx]
+            let flagsMatch = stream.kind != .subtitle || (indexed.isForced == stream.forced && indexed.isSDH == stream.isSDH)
+            if flagsMatch && languageCompatible(stream: stream, track: indexed) && scriptCompatible(stream: stream, track: indexed) {
+                return indexed
+            }
+        }
+
+        // 4. Filter by normalized language + script among flag-compatible tracks.
+        let languageMatches = flagCompatible.filter { track in
+            languageMatchesStrictly(stream: stream, track: track) && scriptCompatible(stream: stream, track: track)
+        }
+        if languageMatches.count == 1 {
+            // If the Plex stream carries a distinct non-generic title (e.g. Commentary), make sure
+            // we do not match an unrelated single track unless it matches or has no conflicting title.
+            if let streamTitle = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !streamTitle.isEmpty,
+               !isGenericLanguageTitle(streamTitle, stream: stream) {
+                let candidate = languageMatches[0]
+                let normTitle = normalize(streamTitle)
+                let trackMatchesTitle = normalize(candidate.rawDisplayName).contains(normTitle)
+                    || normalize(candidate.displayName).contains(normTitle)
+                if trackMatchesTitle {
+                    return candidate
+                }
+                return nil
+            }
+            return languageMatches[0]
+        }
+
+        // 5. Multiple tracks share language + flags: disambiguate by explicit title or relative rank.
+        if languageMatches.count > 1 {
+            if let streamTitle = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !streamTitle.isEmpty {
+                let normTitle = normalize(streamTitle)
+                let titleMatches = languageMatches.filter {
+                    normalize($0.rawDisplayName).contains(normTitle) || normalize($0.displayName).contains(normTitle)
+                }
+                if titleMatches.count == 1 {
+                    return titleMatches[0]
+                }
+            }
+
+            let sameGroupPlex = embeddedStreams.filter { peer in
+                peer.kind == stream.kind
+                    && (stream.kind != .subtitle || (peer.forced == stream.forced && peer.isSDH == stream.isSDH))
+                    && sameNormalizedLanguage(peer, stream)
+                    && scriptHint(for: peer) == scriptHint(for: stream)
+            }
+            if sameGroupPlex.count == languageMatches.count,
+               let groupIndex = sameGroupPlex.firstIndex(where: { $0.id == stream.id }),
+               languageMatches.indices.contains(groupIndex) {
+                return languageMatches[groupIndex]
+            }
+        }
+
+        return nil
+    }
+
+    private static func candidateNames(for stream: MediaStream) -> [String] {
+        var names: [String] = []
+        for raw in [stream.title, stream.displayTitle, stream.extendedDisplayTitle, stream.label] {
+            guard let raw else { continue }
+            let norm = normalize(raw)
+            if !norm.isEmpty && !names.contains(norm) {
+                names.append(norm)
+            }
+        }
+        return names
+    }
+
+    private static func normalize(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func isGenericLanguageTitle(_ title: String, stream: MediaStream) -> Bool {
+        let norm = normalize(title)
+        if let lang = stream.language, normalize(lang) == norm { return true }
+        return norm == "sdh" || norm == "forced" || norm == "default"
+    }
+
+    private static func languageCompatible(stream: MediaStream, track: MediaTrackDescriptor) -> Bool {
+        guard let streamLang = canonicalLanguage(code: stream.languageCode, name: stream.language),
+              let trackLang = canonicalLanguage(code: track.languageCode, name: track.rawDisplayName)
+        else { return true }
+        return streamLang == trackLang
+    }
+
+    private static func languageMatchesStrictly(stream: MediaStream, track: MediaTrackDescriptor) -> Bool {
+        if let streamLang = canonicalLanguage(code: stream.languageCode, name: stream.language),
+           let trackLang = canonicalLanguage(code: track.languageCode, name: track.rawDisplayName) {
+            return streamLang == trackLang
+        }
+        if let language = stream.language, !language.isEmpty {
+            return track.rawDisplayName.localizedCaseInsensitiveContains(language)
+                || track.displayName.localizedCaseInsensitiveContains(language)
+        }
+        return false
+    }
+
+    private static func sameNormalizedLanguage(_ a: MediaStream, _ b: MediaStream) -> Bool {
+        let la = canonicalLanguage(code: a.languageCode, name: a.language)
+        let lb = canonicalLanguage(code: b.languageCode, name: b.language)
+        if let la, let lb { return la == lb }
+        return normalize(a.language ?? "") == normalize(b.language ?? "")
+    }
+
+    private static func scriptCompatible(stream: MediaStream, track: MediaTrackDescriptor) -> Bool {
+        let streamScript = scriptHint(for: stream)
+        let trackScript = scriptHint(code: track.languageCode, text: "\(track.rawDisplayName) \(track.displayName)")
+        if let streamScript, let trackScript {
+            return streamScript == trackScript
+        }
+        return true
+    }
+
+    private static func scriptHint(for stream: MediaStream) -> String? {
+        let combined = [stream.title, stream.displayTitle, stream.extendedDisplayTitle, stream.language]
+            .compactMap { $0 }
+            .joined(separator: " ")
+        return scriptHint(code: stream.languageCode, text: combined)
+    }
+
+    private static func scriptHint(code: String?, text: String) -> String? {
+        let lowerCode = code?.lowercased() ?? ""
+        let lowerText = text.lowercased()
+        if lowerCode.contains("hans") || lowerCode.contains("-cn") || lowerCode.contains("-sg")
+            || lowerText.contains("simplified") || lowerText.contains("hans") {
+            return "hans"
+        }
+        if lowerCode.contains("hant") || lowerCode.contains("-tw") || lowerCode.contains("-hk")
+            || lowerText.contains("traditional") || lowerText.contains("hant") {
+            return "hant"
+        }
+        return nil
+    }
+
+    private static let iso639_2To1: [String: String] = [
+        "eng": "en", "spa": "es", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de",
+        "ita": "it", "por": "pt", "rus": "ru", "jpn": "ja", "kor": "ko",
+        "zho": "zh", "chi": "zh", "ara": "ar", "hin": "hi", "dut": "nl", "nld": "nl",
+        "swe": "sv", "nor": "no", "dan": "da", "fin": "fi", "pol": "pl", "tur": "tr",
+        "cze": "cs", "ces": "cs", "hun": "hu", "gre": "el", "ell": "el", "heb": "he",
+        "tha": "th", "vie": "vi", "ind": "id", "ukr": "uk", "rum": "ro", "ron": "ro",
+    ]
+
+    private static func canonicalLanguage(code: String?, name: String?) -> String? {
+        if let code, !code.isEmpty {
+            let primary = code.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? code.lowercased()
+            if let mapped = iso639_2To1[primary] { return mapped }
+            if primary.count == 2 { return primary }
+            return primary
+        }
+        guard let name, !name.isEmpty else { return nil }
+        let lower = name.lowercased()
+        if lower.contains("english") { return "en" }
+        if lower.contains("spanish") || lower.contains("español") { return "es" }
+        if lower.contains("french") || lower.contains("français") { return "fr" }
+        if lower.contains("german") || lower.contains("deutsch") { return "de" }
+        if lower.contains("japanese") { return "ja" }
+        if lower.contains("korean") { return "ko" }
+        if lower.contains("chinese") || lower.contains("mandarin") || lower.contains("cantonese") { return "zh" }
+        if lower.contains("italian") { return "it" }
+        if lower.contains("portuguese") { return "pt" }
+        return nil
     }
 }
 
@@ -379,6 +779,57 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
 
     public var subtitleStreams: [MediaStream] {
         streams.filter { $0.kind == .subtitle }
+    }
+
+    /// Concise hero metadata line (e.g. `"Silo · S01E01"` for episodes or `"1970 · 144 min"` for movies).
+    public var heroMetadataLine: String? {
+        switch type {
+        case "episode":
+            var parts: [String] = []
+            if let show = grandparentTitle, !show.isEmpty {
+                parts.append(show)
+            }
+            if let season = parentIndex, let episode = index {
+                parts.append("S\(Self.twoDigit(season))E\(Self.twoDigit(episode))")
+            } else if let episode = index {
+                parts.append("E\(Self.twoDigit(episode))")
+            }
+            if parts.isEmpty, let minutes = Self.runtimeMinutesLabel(duration) {
+                parts.append(minutes)
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        case "movie", "clip":
+            var parts: [String] = []
+            if let year { parts.append(String(year)) }
+            if let minutes = Self.runtimeMinutesLabel(duration) { parts.append(minutes) }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        case "show":
+            var parts: [String] = []
+            if let year { parts.append(String(year)) }
+            if let leafCount, leafCount > 0 {
+                parts.append("\(leafCount) \(leafCount == 1 ? "episode" : "episodes")")
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        case "album", "track":
+            var parts: [String] = []
+            if let artist = grandparentTitle ?? parentTitle, !artist.isEmpty {
+                parts.append(artist)
+            }
+            if let year { parts.append(String(year)) }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        default:
+            return year.map(String.init)
+        }
+    }
+
+    private static func twoDigit(_ value: Int) -> String {
+        value >= 0 && value < 10 ? "0\(value)" : String(value)
+    }
+
+    private static func runtimeMinutesLabel(_ durationMs: Double?) -> String? {
+        guard let durationMs, durationMs > 0 else { return nil }
+        let minutes = max(1, Int((durationMs / 60_000).rounded()))
+        return "\(minutes) min"
     }
 
     /// Returns the intro or credits marker covering `positionMs`, if any.
@@ -916,6 +1367,24 @@ public enum LibraryClient {
         _ = try await ctx.send(op, .put, url: url, token: server.accessToken)
     }
 
+    /// Stops an active PMS universal transcode session (`GET /video/:/transcode/universal/stop?session=<id>`).
+    public static func stopTranscode(
+        _ ctx: PlexContext,
+        server: VerifiedServer,
+        session: String
+    ) async throws(PlexError) {
+        let trimmed = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let op = "Stop transcode session \(trimmed)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/video/:/transcode/universal/stop",
+            items: [("session", trimmed)],
+            operation: op
+        )
+        _ = try await ctx.send(op, .get, url: url, token: server.accessToken)
+    }
+
     /// Every section Multiplex presents, with its items, fetched concurrently in section order.
     public static func all(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [Library] {
         let presented = try await sections(ctx, server).compactMap { section in
@@ -980,7 +1449,7 @@ public enum LibraryClient {
 
     /// EPG grid airings overlapping `[start, end)`. Preserves literal colons in `epgIdentifier`
     /// (such as `tv.plex.providers.epg.xmltv:73`) and falls back to `/{epgIdentifier}/hubs/onnow/all`
-    /// when `/grid` returns empty.
+    /// when `/grid` returns empty or HTTP 404.
     public static func guide(
         _ ctx: PlexContext,
         _ server: VerifiedServer,
@@ -991,17 +1460,24 @@ public enum LibraryClient {
         let provider = PlexURL.encodePathSegment(
             dvr.epgIdentifier.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         )
-        let items = try await get(
-            ctx, server, "Load guide for DVR \(dvr.key)",
-            path: "/\(provider)/grid",
-            query: [
-                ("type", "1"),
-                ("beginsAt<", String(Int(end.timeIntervalSince1970))),
-                ("endsAt>", String(Int(start.timeIntervalSince1970))),
-            ],
-            as: Metadata.self
-        ).MediaContainer.Metadata ?? []
-        let gridAirings = items.compactMap(EpgAiring.init(gridItem:))
+        let gridAirings: [EpgAiring]
+        do throws(PlexError) {
+            let items = try await get(
+                ctx, server, "Load guide for DVR \(dvr.key)",
+                path: "/\(provider)/grid",
+                query: [
+                    ("type", "1"),
+                    ("beginsAt<", String(Int(end.timeIntervalSince1970))),
+                    ("endsAt>", String(Int(start.timeIntervalSince1970))),
+                ],
+                as: Metadata.self
+            ).MediaContainer.Metadata ?? []
+            gridAirings = items.compactMap(EpgAiring.init(gridItem:))
+        } catch let .httpStatus(_, _, status) where status == 404 {
+            gridAirings = []
+        } catch {
+            throw error
+        }
         if !gridAirings.isEmpty {
             return gridAirings
         }

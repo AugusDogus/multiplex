@@ -34,6 +34,11 @@ public struct PlayerScreen: View {
             PlayerSurface(controller: controller)
                 .ignoresSafeArea()
                 .accessibilityLabel(app.player.current?.title ?? "Video")
+                .overlay {
+                    if let subtitleText = app.player.activeSubtitleText {
+                        videoPictureSubtitleOverlay(text: subtitleText, aspectRatio: resolvedVideoAspectRatio)
+                    }
+                }
 
             if case let .failed(message) = state.status {
                 playbackErrorOverlay(message: PlexError.sanitizeUserMessage(message))
@@ -42,25 +47,6 @@ public struct PlayerScreen: View {
             }
 
             VStack(alignment: .trailing, spacing: theme.gap / 2) {
-                if let subtitleText = app.player.activeSubtitleText {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Text(subtitleText)
-                            .font(theme.font(.body))
-                            .foregroundStyle(theme.palette.textPrimary.color)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, theme.gap)
-                            .padding(.vertical, theme.gap / 3)
-                            .background(
-                                theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
-                                in: RoundedRectangle(cornerRadius: theme.tileRadius)
-                            )
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, theme.edgeInset)
-                    .allowsHitTesting(false)
-                }
-
                 if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
                     UpNextCard(
                         episode: next,
@@ -91,13 +77,13 @@ public struct PlayerScreen: View {
                         onTogglePlay: { app.togglePlay() },
                         onSeek: { app.seek(to: $0) }
                     ) {
-                        if !isLive {
+                        if !isLive && app.server != nil {
                             qualityControl
                         }
                         if !app.room.isActive && !isLive {
                             speedControl
                         }
-                        if hasSelectableTracks || !isLive {
+                        if hasSelectableTracks || (!isLive && app.server != nil) {
                             Button("Audio, Subtitles & Quality", systemImage: "captions.bubble") {
                                 tracksVisible = true
                             }
@@ -117,8 +103,10 @@ public struct PlayerScreen: View {
                         AirPlayButton()
                             .frame(width: theme.size(.title), height: theme.size(.title))
                         #endif
-                        Button("Watch Together", systemImage: "person.2.fill") { roomVisible.toggle() }
-                            .labelStyle(.iconOnly)
+                        if app.server != nil {
+                            Button("Watch Together", systemImage: "person.2.fill") { roomVisible.toggle() }
+                                .labelStyle(.iconOnly)
+                        }
                         Button("Close", systemImage: "xmark") { app.player.stop() }
                             .labelStyle(.iconOnly)
                     }
@@ -161,6 +149,56 @@ public struct PlayerScreen: View {
         #endif
     }
 
+    private var resolvedVideoAspectRatio: CGFloat {
+        if let ratio = app.player.controller.state.videoAspectRatio, ratio > 0 {
+            return CGFloat(ratio)
+        }
+        if let media = app.player.current?.firstPart?.media,
+           let w = media.width, let h = media.height, w > 0, h > 0 {
+            return CGFloat(w) / CGFloat(h)
+        }
+        return CGFloat(MultiplexTokens.Primitive.heroBackdrop.ratio)
+    }
+
+    /// Positions sidecar subtitles directly inside the active `.resizeAspect` video picture bounds
+    /// so portrait videos keep subtitles over the picture instead of down in the bottom control bar.
+    private func videoPictureSubtitleOverlay(text: String, aspectRatio: CGFloat) -> some View {
+        GeometryReader { proxy in
+            let container = proxy.size
+            let safeHeight = max(1, container.height)
+            let containerAspect = container.width / safeHeight
+            let fittedSize: CGSize = aspectRatio > containerAspect
+                ? CGSize(width: container.width, height: container.width / aspectRatio)
+                : CGSize(width: container.height * aspectRatio, height: container.height)
+            let letterboxBottom = max(0, (container.height - fittedSize.height) / 2)
+            let chromeClearance: CGFloat = chromeVisible
+                ? theme.vh(MultiplexTokens.Primitive.transportBarHeightVh) + theme.edgeInset * 2
+                : 0
+            let maxInset = max(theme.gap / 2, fittedSize.height * 0.35)
+            let bottomInset = min(maxInset, max(theme.gap / 2, chromeClearance - letterboxBottom))
+
+            VStack {
+                Spacer(minLength: 0)
+                Text(text)
+                    .font(theme.font(.body))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, theme.gap)
+                    .padding(.vertical, theme.gap / 3)
+                    .background(
+                        theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                        in: RoundedRectangle(cornerRadius: theme.tileRadius)
+                    )
+                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.bottom, bottomInset)
+            }
+            .frame(width: fittedSize.width, height: fittedSize.height)
+            .position(x: container.width / 2, y: container.height / 2)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
     private func playbackErrorOverlay(message: String) -> some View {
         VStack(spacing: theme.gap) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -175,16 +213,18 @@ public struct PlayerScreen: View {
                     app.player.retryCurrent()
                 }
                 .multiplexGlassButton(prominent: true)
-                Menu {
-                    ForEach(PlaybackQuality.allCases) { option in
-                        Button(option.label) {
-                            app.player.setQuality(option)
+                if app.server != nil {
+                    Menu {
+                        ForEach(PlaybackQuality.allCases) { option in
+                            Button(option.label) {
+                                app.player.setQuality(option)
+                            }
                         }
+                    } label: {
+                        Label("Pick Quality", systemImage: "slider.horizontal.3")
                     }
-                } label: {
-                    Label("Pick Quality", systemImage: "slider.horizontal.3")
+                    .multiplexGlassButton()
                 }
-                .multiplexGlassButton()
                 Button("Close", role: .cancel) {
                     app.player.stop()
                 }
@@ -346,12 +386,12 @@ private struct TrackPickerSheet: View {
         let plexSubtitles = app.player.current?.subtitleStreams ?? []
         let audioLabels = MediaStream.disambiguatedLabels(for: plexAudio)
         let subtitleLabels = MediaStream.disambiguatedLabels(for: plexSubtitles)
-        let usesPlexStreams = !plexAudio.isEmpty || !plexSubtitles.isEmpty
+        let usesPlexStreams = app.server != nil && (!plexAudio.isEmpty || !plexSubtitles.isEmpty)
         let isLive = app.player.current?.playable == .live
 
         NavigationStack {
             List {
-                if !isLive {
+                if !isLive && app.server != nil {
                     Section("Video Quality") {
                         ForEach(PlaybackQuality.allCases) { option in
                             trackRow(

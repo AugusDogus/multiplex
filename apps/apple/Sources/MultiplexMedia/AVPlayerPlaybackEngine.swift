@@ -183,6 +183,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         switch status {
         case .readyToPlay:
             state.isReadyToPlay = true
+            updateVideoAspectRatio()
             refreshMediaTracks()
             if let resumeMs = pendingResumeSeekMs {
                 pendingResumeSeekMs = nil
@@ -321,9 +322,13 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             state.audioTracks = audibleGroup.options.enumerated().map { index, option in
                 MediaTrackOption(
                     id: "av-audio-\(index)",
+                    index: index,
                     displayName: labels[index],
+                    rawDisplayName: option.displayName,
                     languageCode: option.extendedLanguageTag,
-                    isSelected: option == selected
+                    isSelected: option == selected,
+                    isForced: false,
+                    isSDH: option.hasMediaCharacteristic(.describesVideoForAccessibility)
                 )
             }
         } else {
@@ -336,9 +341,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             state.subtitleTracks = legibleGroup.options.enumerated().map { index, option in
                 MediaTrackOption(
                     id: "av-sub-\(index)",
+                    index: index,
                     displayName: labels[index],
+                    rawDisplayName: option.displayName,
                     languageCode: option.extendedLanguageTag,
-                    isSelected: option == selected
+                    isSelected: option == selected,
+                    isForced: option.hasMediaCharacteristic(.containsOnlyForcedSubtitles),
+                    isSDH: option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility)
+                        || option.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility)
                 )
             }
         } else {
@@ -392,6 +402,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         if player.rate > 0 {
             state.rate = Double(player.rate)
         }
+        updateVideoAspectRatio()
         if case .ended = state.status { return }
         if let error = player.currentItem?.error {
             state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
@@ -402,6 +413,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         case .paused: state.status = .paused
         case .waitingToPlayAtSpecifiedRate: state.status = .loading
         @unknown default: state.status = .loading
+        }
+    }
+
+    private func updateVideoAspectRatio() {
+        guard let size = player.currentItem?.presentationSize, size.width > 0, size.height > 0 else { return }
+        let ratio = Double(size.width / size.height)
+        if state.videoAspectRatio != ratio {
+            state.videoAspectRatio = ratio
         }
     }
 

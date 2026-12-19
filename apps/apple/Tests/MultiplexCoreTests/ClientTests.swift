@@ -249,6 +249,53 @@ struct PlaybackTests {
         #expect(qBurn["maxVideoBitrate"] == "12000")
         #expect(qBurn["videoResolution"] == "1920x1080")
         #expect(qBurn["subtitles"] == "burn")
+        #expect(burned.transcodeSessionID != nil)
+    }
+
+    @Test func forcedTranscodeEmitsSidecarSubtitlesAndFreshSessionUUIDs() throws {
+        let item = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
+
+        let first = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 42,
+            viewport: (1920, 1080),
+            subtitleMode: .sidecar,
+            forceTranscode: true
+        )
+        let second = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 42,
+            viewport: (1920, 1080),
+            subtitleMode: .sidecar,
+            forceTranscode: true
+        )
+
+        guard case let .hls(url1, media1, live1, start1) = first,
+              case let .hls(url2, _, _, _) = second else {
+            Issue.record("expected forced HLS transcode intents")
+            return
+        }
+        #expect(media1 == .video && !live1 && start1 == 42)
+        let q1 = query(url1)
+        let q2 = query(url2)
+        #expect(q1["subtitles"] == "sidecar")
+        #expect(q1["directPlay"] == "0")
+        #expect(q1["directStream"] == "0")
+        #expect(q1["offset"] == "0")
+        let session1 = try #require(first.transcodeSessionID)
+        let session2 = try #require(second.transcodeSessionID)
+        #expect(UUID(uuidString: session1) != nil)
+        #expect(UUID(uuidString: session2) != nil)
+        #expect(session1 != session2)
+        #expect(q1["session"] == session1)
+        #expect(q1["X-Plex-Session-Identifier"] == session1)
+        #expect(q2["session"] == session2)
     }
 
     @Test func compatibleFileDirectPlays() throws {
@@ -592,6 +639,43 @@ struct DailyDriverLibraryTests {
         #expect(query(req.url) == ["audioStreamID": "3", "subtitleStreamID": "0"])
     }
 
+    @Test func stopTranscodeCallsUniversalStopEndpointWithSessionID() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/video/:/transcode/universal/stop": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        try await LibraryClient.stopTranscode(ctx, server: Fixtures.server, session: "session-abc-123")
+        let req = try #require(await http.requests.first)
+        #expect(req.method == .get)
+        #expect(req.url.path == "/video/:/transcode/universal/stop")
+        #expect(query(req.url) == ["session": "session-abc-123"])
+        #expect(req.headers["X-Plex-Token"] == "server-token")
+    }
+
+    @Test func guideFallsBackToOnNowWhenGridReturns404() async throws {
+        let dvr = DVR(key: "1", epgIdentifier: "tv.plex.providers.epg.xmltv:73", lineup: "lineup://test", devices: nil)
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/tv.plex.providers.epg.xmltv:73/grid": FakeHTTP.json("", status: 404),
+            "10-0-0-2.abc.plex.direct/tv.plex.providers.epg.xmltv:73/hubs/onnow/all": FakeHTTP.json(#"""
+            {"MediaContainer":{"Metadata":[
+              {"ratingKey":"902","key":"/livetv/902","type":"clip","title":"Late Show","Media":[{"channelIdentifier":"ch-2","onAir":true,"Part":[{"key":"/livetv/902/live.m3u8"}]}]}
+            ]}}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let start = Date(timeIntervalSince1970: 1_800)
+        let end = Date(timeIntervalSince1970: 3_600)
+        let airings = try await LibraryClient.guide(ctx, Fixtures.server, dvr: dvr, from: start, to: end)
+        #expect(airings.count == 1)
+        #expect(airings.first?.title == "Late Show")
+        #expect(airings.first?.channelIdentifier == "ch-2")
+        let paths = await http.requests.map(\.url.path)
+        #expect(paths == [
+            "/tv.plex.providers.epg.xmltv:73/grid",
+            "/tv.plex.providers.epg.xmltv:73/hubs/onnow/all",
+        ])
+    }
+
     @Test func plexURLPreservesLiteralColonsAndGuideFallsBackToOnNow() async throws {
         let built = try PlexURL.make(
             Fixtures.server.uri,
@@ -670,6 +754,69 @@ struct DailyDriverLibraryTests {
         #expect(vttCues.first?.text == "Cue & bold")
     }
 
+    @Test func subtitleLabelsSuppressMovTextAndKeepCleanDisambiguation() {
+        let streams = [
+            MediaStream(id: 1, streamType: 3, codec: "mov_text", language: "English", displayTitle: "English", extendedDisplayTitle: "English (MOV_TEXT)"),
+            MediaStream(id: 2, streamType: 3, codec: "mov_text", language: "English", displayTitle: "English", hearingImpaired: true),
+            MediaStream(id: 3, streamType: 3, codec: "mov_text", language: "Chinese", displayTitle: "Chinese", title: "Simplified"),
+            MediaStream(id: 4, streamType: 3, codec: "mov_text", language: "Chinese", displayTitle: "Chinese", title: "Traditional"),
+            MediaStream(id: 5, streamType: 3, codec: "mov_text", language: "Spanish", displayTitle: "Spanish"),
+            MediaStream(id: 6, streamType: 3, codec: "mov_text", language: "Spanish", displayTitle: "Spanish"),
+        ]
+        let labels = MediaStream.disambiguatedLabels(for: streams)
+        #expect(labels[1] == "English")
+        #expect(labels[2] == "English SDH")
+        #expect(labels[3] == "Chinese (Simplified)")
+        #expect(labels[4] == "Chinese (Traditional)")
+        #expect(labels[5] == "Spanish")
+        #expect(labels[6] == "Spanish #2")
+        #expect(labels.values.allSatisfy { !$0.localizedCaseInsensitiveContains("MOV_TEXT") })
+    }
+
+    @Test func exactStreamMatcherHonorsFlagsScriptTitleAndIndex() {
+        let englishNormal = MediaStream(id: 101, streamType: 3, index: 2, codec: "mov_text", language: "English", languageCode: "eng", displayTitle: "English")
+        let englishSDH = MediaStream(id: 102, streamType: 3, index: 3, codec: "mov_text", language: "English", languageCode: "eng", displayTitle: "English SDH", hearingImpaired: true)
+        let englishForced = MediaStream(id: 103, streamType: 3, index: 4, codec: "mov_text", language: "English", languageCode: "eng", displayTitle: "English (Forced)", forced: true)
+        let zhHans = MediaStream(id: 104, streamType: 3, index: 5, codec: "mov_text", language: "Chinese", languageCode: "zho", displayTitle: "Chinese", title: "Simplified")
+        let zhHant = MediaStream(id: 105, streamType: 3, index: 6, codec: "mov_text", language: "Chinese", languageCode: "zho", displayTitle: "Chinese", title: "Traditional")
+        let allPlex = [englishNormal, englishSDH, englishForced, zhHans, zhHant]
+
+        let avTracks = [
+            MediaTrackDescriptor(id: "av-sub-0", index: 0, displayName: "English", languageCode: "en"),
+            MediaTrackDescriptor(id: "av-sub-1", index: 1, displayName: "English SDH", languageCode: "en", isSDH: true),
+            MediaTrackDescriptor(id: "av-sub-2", index: 2, displayName: "English Forced", languageCode: "en", isForced: true),
+            MediaTrackDescriptor(id: "av-sub-3", index: 3, displayName: "Chinese (Simplified)", languageCode: "zh-Hans"),
+            MediaTrackDescriptor(id: "av-sub-4", index: 4, displayName: "Chinese (Traditional)", languageCode: "zh-Hant"),
+        ]
+
+        #expect(MediaStreamMatcher.match(stream: englishNormal, in: avTracks, plexStreams: allPlex)?.id == "av-sub-0")
+        #expect(MediaStreamMatcher.match(stream: englishSDH, in: avTracks, plexStreams: allPlex)?.id == "av-sub-1")
+        #expect(MediaStreamMatcher.match(stream: englishForced, in: avTracks, plexStreams: allPlex)?.id == "av-sub-2")
+        #expect(MediaStreamMatcher.match(stream: zhHans, in: avTracks, plexStreams: allPlex)?.id == "av-sub-3")
+        #expect(MediaStreamMatcher.match(stream: zhHant, in: avTracks, plexStreams: allPlex)?.id == "av-sub-4")
+
+        // When AVFoundation lacks the SDH track, matcher must return nil instead of picking non-SDH English.
+        let withoutSDH = avTracks.filter { !$0.isSDH }
+        #expect(MediaStreamMatcher.match(stream: englishSDH, in: withoutSDH, plexStreams: allPlex) == nil)
+    }
+
+    @Test func heroMetadataLineFormatsEpisodesMoviesAndShows() throws {
+        let episode = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
+        {"ratingKey":"10","key":"/library/metadata/10","type":"episode","title":"Freedom Day","grandparentTitle":"Silo","parentIndex":1,"index":1,"duration":3600000}
+        """#.utf8))
+        #expect(episode.heroMetadataLine == "Silo · S01E01")
+
+        let movie = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
+        {"ratingKey":"11","key":"/library/metadata/11","type":"movie","title":"Patton","year":1970,"duration":8640000}
+        """#.utf8))
+        #expect(movie.heroMetadataLine == "1970 · 144 min")
+
+        let show = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
+        {"ratingKey":"12","key":"/library/metadata/12","type":"show","title":"Silo","year":2023,"leafCount":10}
+        """#.utf8))
+        #expect(show.heroMetadataLine == "2023 · 10 episodes")
+    }
+
     @Test func userFacingErrorsNeverLeakPlexDirectOrIPAddresses() {
         let httpErr = PlexError.httpStatus(
             operation: "Load guide",
@@ -693,10 +840,44 @@ struct AccountAndDeepLinkTests {
     @Test func deepLinksParseCustomSchemeAndUniversalLinks() throws {
         #expect(MultiplexDeepLink(url: try #require(URL(string: "multiplex://room/abc-123"))) == .room(id: "abc-123"))
         #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/r/room-42"))) == .room(id: "room-42"))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/room/room-77"))) == .room(id: "room-77"))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://multiplex.gg/watch/room-88"))) == .room(id: "room-88"))
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "https://www.multiplex.gg/watch/room-89?join=1"))) == .room(id: "room-89"))
         #expect(MultiplexDeepLink(url: try #require(URL(string: "https://www.multiplex.gg/r/room-99?invite=1"))) == .room(id: "room-99"))
         #expect(MultiplexDeepLink(url: try #require(URL(string: "http://multiplex.gg/r/insecure"))) == nil)
+        #expect(MultiplexDeepLink(url: try #require(URL(string: "http://multiplex.gg/watch/insecure"))) == nil)
         #expect(MultiplexDeepLink(url: try #require(URL(string: "https://evil.example/r/room-1"))) == nil)
         #expect(MultiplexDeepLink(url: try #require(URL(string: "multiplex://unknown/foo"))) == nil)
+    }
+
+    @Test func downloadKeysScopeStrictlyByProfileServerAndRatingKey() throws {
+        let adminServerA = DownloadKey(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-a", ratingKey: "101")
+        let kidsServerA = DownloadKey(profileUUID: "uuid-kids", serverMachineIdentifier: "srv-a", ratingKey: "101")
+        let adminServerB = DownloadKey(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-b", ratingKey: "101")
+        let separatorEdge1 = DownloadKey(profileUUID: "a_b", serverMachineIdentifier: "c", ratingKey: "1")
+        let separatorEdge2 = DownloadKey(profileUUID: "a", serverMachineIdentifier: "b_c", ratingKey: "1")
+
+        #expect(adminServerA != kidsServerA)
+        #expect(adminServerA != adminServerB)
+        #expect(adminServerA.storageID != kidsServerA.storageID)
+        #expect(adminServerA.storageID != adminServerB.storageID)
+        #expect(adminServerA.fileStem != kidsServerA.fileStem)
+        #expect(adminServerA.fileStem != adminServerB.fileStem)
+        #expect(separatorEdge1.storageID != separatorEdge2.storageID)
+        #expect(separatorEdge1.fileStem != separatorEdge2.fileStem)
+
+        #expect(adminServerA.belongsTo(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-a"))
+        #expect(!adminServerA.belongsTo(profileUUID: "uuid-kids", serverMachineIdentifier: "srv-a"))
+        #expect(!adminServerA.belongsTo(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-b"))
+        #expect(!adminServerA.belongsTo(profileUUID: nil, serverMachineIdentifier: "srv-a"))
+
+        let progressMid = OfflinePlaybackProgress(key: adminServerA, title: "Patton", positionMs: 50_000, durationMs: 100_000, scrobbled: false)
+        #expect(!progressMid.shouldScrobble)
+        let progressEnd = OfflinePlaybackProgress(key: adminServerA, title: "Patton", positionMs: 92_000, durationMs: 100_000, scrobbled: false)
+        #expect(progressEnd.shouldScrobble)
+
+        let roundTripped = try JSONDecoder().decode(OfflinePlaybackProgress.self, from: JSONEncoder().encode(progressEnd))
+        #expect(roundTripped == progressEnd)
     }
 
     @Test func plexHomeListsUsersAndSwitchesWithPIN() async throws {

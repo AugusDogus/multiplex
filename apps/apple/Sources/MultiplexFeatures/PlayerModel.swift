@@ -11,6 +11,7 @@ private struct TimelineSnapshot: Sendable {
     let positionMs: UInt64
     let durationMs: UInt64
     let alreadyScrobbled: Bool
+    let downloadKey: DownloadKey?
 }
 
 /// What is on screen in the player, and the music queue behind the mini-player.
@@ -64,6 +65,10 @@ public final class PlayerModel {
     @ObservationIgnored private var subtitleTask: Task<Void, Never>?
     @ObservationIgnored private var upNextCountdownTask: Task<Void, Never>?
     @ObservationIgnored private var didAutoScrobble = false
+    @ObservationIgnored private var activeTranscodeSession: (id: String, server: VerifiedServer)?
+    @ObservationIgnored private var activeDownloadKey: DownloadKey?
+    @ObservationIgnored private var forceTranscode = false
+    @ObservationIgnored private var subtitleDeliveryMode: SubtitleDeliveryMode?
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
     private static let log = Logger(subsystem: "gg.multiplex", category: "PlayerModel")
@@ -143,6 +148,9 @@ public final class PlayerModel {
         upNextDismissed = false
         playbackSpeed = 1.0
         isBurningSubtitles = false
+        subtitleDeliveryMode = nil
+        forceTranscode = false
+        activeDownloadKey = nil
         sidecarSubtitles = nil
         start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
         isFullScreen = true
@@ -156,6 +164,9 @@ public final class PlayerModel {
         cancelUpNextCountdown()
         upNextDismissed = false
         isBurningSubtitles = false
+        subtitleDeliveryMode = nil
+        forceTranscode = false
+        activeDownloadKey = nil
         sidecarSubtitles = nil
         if item.playable == .audio {
             episodeQueue = []
@@ -176,18 +187,99 @@ public final class PlayerModel {
         }
     }
 
-    private func start(_ item: MediaItem, presentation: Presentation) {
-        start(item, presentation: presentation, resumeAtMs: UInt64(max(0, item.viewOffset ?? 0)), autoplay: true)
+    /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,
+    /// resuming from any locally persisted offline progress and working with zero network connectivity.
+    public func playDownloaded(_ entry: DownloadEntry) {
+        let item = entry.item
+        if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
+            flushStopped(previous)
+        }
+        cancelUpNextCountdown()
+        upNextDismissed = false
+        isBurningSubtitles = false
+        subtitleDeliveryMode = nil
+        forceTranscode = false
+        sidecarSubtitles = nil
+        episodeQueue = []
+        upNextEpisodeQueue = []
+        upNextEpisode = nil
+
+        let offline = downloads?.offlineProgress(for: entry.key)
+        let resumeMs = offline?.positionMs ?? UInt64(max(0, item.viewOffset ?? 0))
+        let alreadyScrobbled = offline?.scrobbled ?? false
+
+        if item.playable == .audio {
+            queue = MusicQueue(tracks: [item], startAt: 0)
+            start(
+                item,
+                presentation: .music(item),
+                resumeAtMs: resumeMs,
+                autoplay: true,
+                preserveScrobble: false,
+                initialScrobbled: alreadyScrobbled,
+                downloadKey: entry.key
+            )
+            nowPlaying.attach(to: controller, onNext: { [weak self] in self?.next() }, onPrevious: { [weak self] in self?.previous() })
+        } else {
+            queue = nil
+            start(
+                item,
+                presentation: .video(item),
+                resumeAtMs: resumeMs,
+                autoplay: true,
+                preserveScrobble: false,
+                initialScrobbled: alreadyScrobbled,
+                downloadKey: entry.key
+            )
+            isFullScreen = true
+        }
     }
 
-    private func start(_ item: MediaItem, presentation: Presentation, resumeAtMs: UInt64, autoplay: Bool) {
+    private func start(_ item: MediaItem, presentation: Presentation) {
+        let scopedKey = currentScopedDownloadKey(for: item.ratingKey)
+        let offline = scopedKey.flatMap { downloads?.offlineProgress(for: $0) }
+        let resumeMs = offline?.positionMs ?? UInt64(max(0, item.viewOffset ?? 0))
+        start(
+            item,
+            presentation: presentation,
+            resumeAtMs: resumeMs,
+            autoplay: true,
+            preserveScrobble: false,
+            initialScrobbled: offline?.scrobbled ?? false,
+            downloadKey: scopedKey
+        )
+    }
+
+    private func start(
+        _ item: MediaItem,
+        presentation: Presentation,
+        resumeAtMs: UInt64,
+        autoplay: Bool,
+        preserveScrobble: Bool = false,
+        initialScrobbled: Bool = false,
+        downloadKey: DownloadKey? = nil
+    ) {
+        stopActiveTranscodeSession()
         timelineTask?.cancel()
         enrichTask?.cancel()
         subtitleTask?.cancel()
-        didAutoScrobble = false
+        let isSameItem = current?.ratingKey == item.ratingKey
+        if !(preserveScrobble && isSameItem) {
+            didAutoScrobble = initialScrobbled
+        }
 
-        // Offline downloaded file takes priority and works without network connectivity.
-        if let localURL = downloads?.localFileURL(for: item.ratingKey), !isBurningSubtitles, !quality.forceTranscode {
+        let resolvedDownloadKey = downloadKey
+            ?? (isSameItem ? activeDownloadKey : nil)
+            ?? currentScopedDownloadKey(for: item.ratingKey)
+        activeDownloadKey = resolvedDownloadKey
+
+        // Offline downloaded file takes priority when no server transcode/burn-in is required,
+        // and always works without network connectivity.
+        let allowLocalFile = (server == nil)
+            || (!isBurningSubtitles && subtitleDeliveryMode == nil && !forceTranscode && !quality.forceTranscode)
+        if allowLocalFile,
+           let key = resolvedDownloadKey,
+           let localURL = downloads?.localFileURL(for: key) {
             let mediaKind: PlaybackMedia = item.playable == .audio ? .audio : .video
             let intent = PlaybackIntent.direct(url: localURL, media: mediaKind, container: localURL.pathExtension.lowercased())
             error = nil
@@ -202,7 +294,15 @@ public final class PlayerModel {
             return
         }
 
-        guard let server else { return }
+        guard let server else {
+            self.presentation = presentation
+            error = .playbackUnsupported(
+                ratingKey: item.ratingKey,
+                title: item.title,
+                reason: "it is not downloaded for offline playback on this profile"
+            )
+            return
+        }
         do throws(PlexError) {
             let intent = try PlaybackPlanner.plan(
                 identity: identity,
@@ -215,8 +315,13 @@ public final class PlayerModel {
                     height: MultiplexTokens.capabilities(for: tier).logicalHeight
                 ),
                 quality: quality,
-                burnSubtitles: isBurningSubtitles
+                burnSubtitles: isBurningSubtitles,
+                subtitleMode: subtitleDeliveryMode,
+                forceTranscode: forceTranscode
             )
+            if let sessionID = intent.transcodeSessionID {
+                activeTranscodeSession = (id: sessionID, server: server)
+            }
             error = nil
             self.presentation = presentation
             syncSelectedPlexStreams(from: item)
@@ -228,6 +333,32 @@ public final class PlayerModel {
             enrichPlaybackItem(item)
         } catch {
             self.error = error
+        }
+    }
+
+    private func currentScopedDownloadKey(for ratingKey: String) -> DownloadKey? {
+        guard let profileUUID = downloads?.activeProfileUUID,
+              let serverID = server?.machineIdentifier ?? downloads?.activeServerMachineIdentifier,
+              !profileUUID.isEmpty,
+              !serverID.isEmpty
+        else { return nil }
+        return DownloadKey(
+            profileUUID: profileUUID,
+            serverMachineIdentifier: serverID,
+            ratingKey: ratingKey
+        )
+    }
+
+    private func stopActiveTranscodeSession() {
+        guard let active = activeTranscodeSession else { return }
+        activeTranscodeSession = nil
+        let context = self.context
+        Task {
+            do throws(PlexError) {
+                try await LibraryClient.stopTranscode(context, server: active.server, session: active.id)
+            } catch {
+                Self.log.error("Failed to stop transcode session \(active.id, privacy: .public): \(error.description, privacy: .public)")
+            }
         }
     }
 
@@ -389,15 +520,31 @@ public final class PlayerModel {
             item: item,
             positionMs: min(controller.state.positionMs, durationMs),
             durationMs: durationMs,
-            alreadyScrobbled: didAutoScrobble
+            alreadyScrobbled: didAutoScrobble,
+            downloadKey: activeDownloadKey ?? currentScopedDownloadKey(for: item.ratingKey)
         )
     }
 
     private func flushStopped(_ snapshot: TimelineSnapshot) {
-        guard let server else { return }
+        let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
+        let reachedScrobble = snapshot.alreadyScrobbled || progress >= Self.autoScrobbleThreshold
+
+        guard let server else {
+            if let key = snapshot.downloadKey {
+                downloads?.recordOfflineProgress(
+                    key: key,
+                    title: snapshot.item.title,
+                    positionMs: snapshot.positionMs,
+                    durationMs: snapshot.durationMs,
+                    scrobbled: reachedScrobble
+                )
+            }
+            return
+        }
         let context = self.context
         let onCommit = onProgressCommitted
         Task { [weak self] in
+            var syncFailed = false
             do throws(PlexError) {
                 try await PlexLibrary.timeline(
                     context,
@@ -408,17 +555,18 @@ public final class PlayerModel {
                     durationMs: snapshot.durationMs
                 )
             } catch {
+                syncFailed = true
                 self?.reportNonFatal(
                     error,
                     key: "timeline-\(snapshot.item.ratingKey)",
                     userMessage: "Could not save playback progress for \"\(snapshot.item.title)\" on \(server.name)."
                 )
             }
-            let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
             if !snapshot.alreadyScrobbled, progress >= Self.autoScrobbleThreshold {
                 do throws(PlexError) {
                     try await PlexLibrary.scrobble(context, server, ratingKey: snapshot.item.ratingKey)
                 } catch {
+                    syncFailed = true
                     self?.reportNonFatal(
                         error,
                         key: "scrobble-\(snapshot.item.ratingKey)",
@@ -426,12 +574,38 @@ public final class PlayerModel {
                     )
                 }
             }
+            if syncFailed, let key = snapshot.downloadKey {
+                self?.downloads?.recordOfflineProgress(
+                    key: key,
+                    title: snapshot.item.title,
+                    positionMs: snapshot.positionMs,
+                    durationMs: snapshot.durationMs,
+                    scrobbled: reachedScrobble
+                )
+            } else if !syncFailed, let key = snapshot.downloadKey {
+                self?.downloads?.clearOfflineProgress(for: key)
+            }
             onCommit?()
         }
     }
 
     private func sendTimeline(state: TimelineState, snapshot: TimelineSnapshot) async {
-        guard let server else { return }
+        let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
+        guard let server else {
+            if progress >= Self.autoScrobbleThreshold, current?.ratingKey == snapshot.item.ratingKey {
+                didAutoScrobble = true
+            }
+            if let key = snapshot.downloadKey {
+                downloads?.recordOfflineProgress(
+                    key: key,
+                    title: snapshot.item.title,
+                    positionMs: snapshot.positionMs,
+                    durationMs: snapshot.durationMs,
+                    scrobbled: didAutoScrobble || progress >= Self.autoScrobbleThreshold
+                )
+            }
+            return
+        }
         do throws(PlexError) {
             try await PlexLibrary.timeline(
                 context,
@@ -442,6 +616,15 @@ public final class PlayerModel {
                 durationMs: snapshot.durationMs
             )
         } catch {
+            if let key = snapshot.downloadKey {
+                downloads?.recordOfflineProgress(
+                    key: key,
+                    title: snapshot.item.title,
+                    positionMs: snapshot.positionMs,
+                    durationMs: snapshot.durationMs,
+                    scrobbled: didAutoScrobble || progress >= Self.autoScrobbleThreshold
+                )
+            }
             reportNonFatal(
                 error,
                 key: "timeline-\(snapshot.item.ratingKey)",
@@ -450,13 +633,24 @@ public final class PlayerModel {
             return
         }
 
-        let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
         if progress >= Self.autoScrobbleThreshold, !didAutoScrobble, current?.ratingKey == snapshot.item.ratingKey {
             do throws(PlexError) {
                 try await PlexLibrary.scrobble(context, server, ratingKey: snapshot.item.ratingKey)
                 didAutoScrobble = true
+                if let key = snapshot.downloadKey {
+                    downloads?.clearOfflineProgress(for: key)
+                }
                 onProgressCommitted?()
             } catch {
+                if let key = snapshot.downloadKey {
+                    downloads?.recordOfflineProgress(
+                        key: key,
+                        title: snapshot.item.title,
+                        positionMs: snapshot.positionMs,
+                        durationMs: snapshot.durationMs,
+                        scrobbled: true
+                    )
+                }
                 reportNonFatal(
                     error,
                     key: "scrobble-\(snapshot.item.ratingKey)",
@@ -464,6 +658,9 @@ public final class PlayerModel {
                 )
             }
         } else if state == .stopped {
+            if let key = snapshot.downloadKey {
+                downloads?.clearOfflineProgress(for: key)
+            }
             onProgressCommitted?()
         }
     }
@@ -495,14 +692,14 @@ public final class PlayerModel {
         guard let item = current, case .video = presentation, item.playable != .live else { return }
         let resumeMs = controller.state.positionMs
         let wasPlaying = controller.state.status == .playing || controller.state.status == .loading
-        start(item, presentation: presentation, resumeAtMs: resumeMs, autoplay: wasPlaying)
+        start(item, presentation: presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
     }
 
     /// Retries loading the active item at the current position (e.g. after switching quality).
     public func retryCurrent() {
         guard let item = current else { return }
         let resumeMs = controller.state.positionMs
-        start(item, presentation: presentation, resumeAtMs: resumeMs, autoplay: true)
+        start(item, presentation: presentation, resumeAtMs: resumeMs, autoplay: true, preserveScrobble: true)
     }
 
     public func skipActiveMarker() {
@@ -537,6 +734,9 @@ public final class PlayerModel {
         }
         upNextDismissed = false
         isBurningSubtitles = false
+        subtitleDeliveryMode = nil
+        forceTranscode = false
+        activeDownloadKey = nil
         sidecarSubtitles = nil
         queue = nil
         episodeQueue = nextQueue
@@ -598,7 +798,8 @@ public final class PlayerModel {
         let resumeMs = controller.state.positionMs
         let wasPlaying = controller.state.status == .playing
         let context = self.context
-        let matchedAVTrack = matchAVTrack(for: item.audioStreams.first(where: { $0.id == streamID }), in: controller.state.audioTracks)
+        let stream = item.audioStreams.first(where: { $0.id == streamID })
+        let matchedAVTrack = matchAVTrack(for: stream, in: controller.state.audioTracks, plexStreams: item.audioStreams)
         if let matchedAVTrack {
             controller.selectAudioTrack(id: matchedAVTrack.id)
         }
@@ -614,15 +815,17 @@ public final class PlayerModel {
             }
             guard let self, self.current?.ratingKey == item.ratingKey else { return }
             if matchedAVTrack == nil {
-                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying)
+                self.forceTranscode = true
+                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
             }
         }
     }
 
     /// Persists a Plex subtitle stream selection (`nil` = Off, sent as `0`):
     /// - External text subtitles (`stream.key`) load client-side WebVTT/SRT cues with zero reload.
-    /// - Bitmap/image subtitles (PGS/VobSub) request server burn-in (`subtitles=burn`).
-    /// - Embedded text subtitles use native `AVMediaSelectionGroup` when available.
+    /// - Bitmap/image subtitles (PGS/VobSub) force HLS transcode with server burn-in (`subtitles=burn`).
+    /// - Embedded text subtitles switch natively in `AVMediaSelectionGroup` when matched, or force
+    ///   HLS transcode with `subtitles=sidecar` and a fresh transcode session UUID.
     public func selectPlexSubtitleStream(_ streamID: Int?) {
         guard let server, let item = current, let partID = item.firstPart?.part.id else { return }
         selectedPlexSubtitleID = streamID
@@ -630,11 +833,13 @@ public final class PlayerModel {
         let wasPlaying = controller.state.status == .playing
         let context = self.context
         let wasBurning = isBurningSubtitles
+        let wasForcingSubtitleMode = subtitleDeliveryMode != nil
 
         guard let streamID, let stream = item.subtitleStreams.first(where: { $0.id == streamID }) else {
             subtitleTask?.cancel()
             sidecarSubtitles = nil
             isBurningSubtitles = false
+            subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: nil)
             Task { [weak self] in
                 do throws(PlexError) {
@@ -647,8 +852,8 @@ public final class PlayerModel {
                     )
                 }
                 guard let self, self.current?.ratingKey == item.ratingKey else { return }
-                if wasBurning {
-                    self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying)
+                if wasBurning || wasForcingSubtitleMode {
+                    self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
                 }
             }
             return
@@ -656,6 +861,7 @@ public final class PlayerModel {
 
         if stream.isSidecarTextSubtitle, let streamKey = stream.key {
             isBurningSubtitles = false
+            subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: nil)
             loadSidecarSubtitle(streamID: stream.id, key: streamKey, server: server)
             Task { [weak self] in
@@ -669,8 +875,8 @@ public final class PlayerModel {
                     )
                 }
                 guard let self, self.current?.ratingKey == item.ratingKey else { return }
-                if wasBurning {
-                    self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying)
+                if wasBurning || wasForcingSubtitleMode {
+                    self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
                 }
             }
             return
@@ -681,6 +887,8 @@ public final class PlayerModel {
 
         if stream.isImageSubtitle {
             isBurningSubtitles = true
+            subtitleDeliveryMode = .burn
+            forceTranscode = true
             controller.selectSubtitleTrack(id: nil)
             Task { [weak self] in
                 do throws(PlexError) {
@@ -693,16 +901,22 @@ public final class PlayerModel {
                     )
                 }
                 guard let self, self.current?.ratingKey == item.ratingKey else { return }
-                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying)
+                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
             }
             return
         }
 
-        // Embedded text subtitle: switch natively when present in AVMediaSelectionGroup.
+        // Embedded text subtitle: switch natively when matched in AVMediaSelectionGroup,
+        // otherwise force HLS transcode with `subtitles=sidecar` and a fresh session UUID.
         isBurningSubtitles = false
-        let matchedAV = matchAVTrack(for: stream, in: controller.state.subtitleTracks)
+        let matchedAV = matchAVTrack(for: stream, in: controller.state.subtitleTracks, plexStreams: item.subtitleStreams)
         if let matchedAV {
+            subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: matchedAV.id)
+        } else {
+            subtitleDeliveryMode = .sidecar
+            forceTranscode = true
+            controller.selectSubtitleTrack(id: nil)
         }
         Task { [weak self] in
             do throws(PlexError) {
@@ -715,8 +929,8 @@ public final class PlayerModel {
                 )
             }
             guard let self, self.current?.ratingKey == item.ratingKey else { return }
-            if matchedAV == nil || wasBurning {
-                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying)
+            if matchedAV == nil || wasBurning || wasForcingSubtitleMode {
+                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
             }
         }
     }
@@ -742,20 +956,18 @@ public final class PlayerModel {
         }
     }
 
-    private func matchAVTrack(for stream: MediaStream?, in tracks: [MediaTrackOption]) -> MediaTrackOption? {
+    private func matchAVTrack(
+        for stream: MediaStream?,
+        in tracks: [MediaTrackOption],
+        plexStreams: [MediaStream]
+    ) -> MediaTrackOption? {
         guard let stream, !tracks.isEmpty else { return nil }
-        if let exact = tracks.first(where: { $0.displayName.localizedCaseInsensitiveCompare(stream.label) == .orderedSame }) {
-            return exact
-        }
-        if let code = stream.languageCode?.lowercased(), !code.isEmpty {
-            if let langMatch = tracks.first(where: { $0.languageCode?.lowercased().hasPrefix(code.prefix(2)) == true }) {
-                return langMatch
-            }
-        }
-        if let language = stream.language, !language.isEmpty {
-            return tracks.first { $0.displayName.localizedCaseInsensitiveContains(language) }
-        }
-        return nil
+        guard let matched = MediaStreamMatcher.match(
+            stream: stream,
+            in: tracks.map(\.descriptor),
+            plexStreams: plexStreams
+        ) else { return nil }
+        return tracks.first { $0.id == matched.id }
     }
 
     func clearError() { error = nil }
@@ -791,6 +1003,7 @@ public final class PlayerModel {
         if let outgoing = snapshotCurrentTimeline() {
             flushStopped(outgoing)
         }
+        stopActiveTranscodeSession()
         timelineTask?.cancel()
         timelineTask = nil
         enrichTask?.cancel()
@@ -811,6 +1024,10 @@ public final class PlayerModel {
         selectedPlexSubtitleID = nil
         sidecarSubtitles = nil
         isBurningSubtitles = false
+        subtitleDeliveryMode = nil
+        forceTranscode = false
+        activeDownloadKey = nil
+        didAutoScrobble = false
         isFullScreen = false
     }
 
@@ -821,18 +1038,20 @@ public final class PlayerModel {
     }
 
     private func itemEnded() {
+        stopActiveTranscodeSession()
         if case .music = presentation {
             next()
             return
         }
         if let item = current, item.playable != .live {
             let durationMs = effectiveDurationMs(for: item)
-            if let server, durationMs > 0 {
+            if durationMs > 0 {
                 let snapshot = TimelineSnapshot(
                     item: item,
                     positionMs: durationMs,
                     durationMs: durationMs,
-                    alreadyScrobbled: didAutoScrobble
+                    alreadyScrobbled: didAutoScrobble,
+                    downloadKey: activeDownloadKey ?? currentScopedDownloadKey(for: item.ratingKey)
                 )
                 didAutoScrobble = true
                 flushStopped(snapshot)

@@ -34,10 +34,11 @@ public struct BrowseView: View {
             LazyVStack(alignment: .leading, spacing: theme.gap) {
                 let libraries = app.libraries(of: kind)
                 let all = libraries.flatMap(\.items)
-                if let featured = all.first(where: { $0.art != nil }) ?? all.first {
+                let featured = all.first(where: { $0.art != nil }) ?? all.first
+                if let featured {
                     FeaturedHero(item: featured, reveal: { reveal($0) })
                 }
-                let resume = continueWatchingItems(fallbackFrom: all)
+                let resume = continueWatchingItems(fallbackFrom: all, excluding: featured)
                 if !resume.isEmpty {
                     MultiplexShelf("Continue Watching", items: resume) { item in
                         ItemTile(item: item, shape: .still) {
@@ -91,18 +92,22 @@ public struct BrowseView: View {
         #endif
     }
 
-    private func continueWatchingItems(fallbackFrom all: [MediaItem]) -> [MediaItem] {
-        switch kind {
+    private func continueWatchingItems(fallbackFrom all: [MediaItem], excluding featured: MediaItem?) -> [MediaItem] {
+        let base: [MediaItem] = switch kind {
         case .movies:
-            if !app.continueWatching.isEmpty { return app.continueWatching }
-            return all.filter { ($0.viewOffset ?? 0) > 0 }
+            app.continueWatching.filter { $0.type == "movie" }.isEmpty
+                ? all.filter { ($0.viewOffset ?? 0) > 0 }
+                : app.continueWatching.filter { $0.type == "movie" }
         case .tv:
-            let tvHub = app.continueWatching.filter { $0.type == "episode" || $0.type == "show" }
-            if !tvHub.isEmpty { return tvHub }
-            return all.filter { ($0.viewOffset ?? 0) > 0 }
+            app.continueWatching.filter { $0.type == "episode" || $0.type == "show" }.isEmpty
+                ? all.filter { ($0.viewOffset ?? 0) > 0 }
+                : app.continueWatching.filter { $0.type == "episode" || $0.type == "show" }
         case .music, .liveTV, .photos:
-            return []
+            []
         }
+        guard let featured else { return base }
+        let deduped = base.filter { $0.ratingKey != featured.ratingKey }
+        return deduped.isEmpty ? base : deduped
     }
 
     private func reveal(_ item: MediaItem) {
@@ -128,17 +133,28 @@ struct FeaturedHero: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     var body: some View {
-        let heroHeight = theme.vh(MultiplexTokens.Primitive.heroHeightVh)
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let heroHeight = theme.heroHeight(isCompact: isCompact)
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         let effectiveWidth = containerWidth > 0 ? containerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
         let pixelHeight = Int((heroHeight * displayScale).rounded())
         MultiplexHero(
             title: item.title,
+            overline: item.heroMetadataLine,
             summary: item.summary,
-            backdrop: app.artwork(item.art ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+            backdrop: app.artwork(item.art ?? item.grandparentArt ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         ) {
             if item.playable != nil {
                 Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {

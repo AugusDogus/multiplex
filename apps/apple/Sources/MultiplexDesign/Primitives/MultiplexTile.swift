@@ -35,6 +35,9 @@ public struct MultiplexTile: View {
     let badge: Badge?
     let action: () -> Void
     @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init(
         title: String,
@@ -54,12 +57,25 @@ public struct MultiplexTile: View {
         self.action = action
     }
 
-    /// Wide shapes (stills, channels) span two poster columns plus the gap between them.
-    public static func width(for shape: Shape, theme: MultiplexTheme) -> CGFloat {
-        shape.aspect.ratio > 1 ? theme.posterWidth * 2 + theme.gap : theme.posterWidth
+    /// Wide shapes (stills, channels) span two poster columns plus the gap on wide/TV displays,
+    /// and a tighter proportion on compact portrait iPhones so a complete card and peek fit above
+    /// the floating Liquid Glass tab bar.
+    public static func width(for shape: Shape, theme: MultiplexTheme, isCompact: Bool = false) -> CGFloat {
+        guard shape.aspect.ratio > 1 else { return theme.posterWidth }
+        if isCompact {
+            return theme.posterWidth * 1.55
+        }
+        return theme.posterWidth * 2 + theme.gap
     }
 
     public var body: some View {
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
         Button(action: action) {
             VStack(alignment: .leading, spacing: theme.gap / 3) {
                 art
@@ -73,7 +89,7 @@ public struct MultiplexTile: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: Self.width(for: shape, theme: theme), alignment: .leading)
+            .frame(width: Self.width(for: shape, theme: theme, isCompact: isCompact), alignment: .leading)
         }
         .multiplexTileStyle()
         .accessibilityLabel(subtitle.map { "\(title), \($0)" } ?? title)

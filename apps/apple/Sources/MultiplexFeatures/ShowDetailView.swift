@@ -18,6 +18,9 @@ public struct ShowDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init(show: MediaItem) {
         self.show = show
@@ -66,13 +69,21 @@ public struct ShowDetailView: View {
     }
 
     private var showHero: some View {
-        let heroHeight = theme.vh(MultiplexTokens.Primitive.heroHeightVh)
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let heroHeight = theme.heroHeight(isCompact: isCompact)
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         let effectiveWidth = heroContainerWidth > 0 ? heroContainerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
         let pixelHeight = Int((heroHeight * displayScale).rounded())
         return MultiplexHero(
             title: show.title,
+            overline: show.heroMetadataLine,
             summary: show.summary,
             backdrop: app.artwork(show.art ?? show.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         ) {

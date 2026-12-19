@@ -10,6 +10,9 @@ public struct MultiplexHero<Actions: View>: View {
     let backdrop: URL?
     let actions: Actions
     @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init(
         title: String,
@@ -26,6 +29,19 @@ public struct MultiplexHero<Actions: View>: View {
     }
 
     public var body: some View {
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let height = theme.heroHeight(isCompact: isCompact)
+        let contentMaxWidth: CGFloat? = isCompact
+            ? nil
+            : height * CGFloat(MultiplexTokens.Primitive.heroBackdrop.ratio)
+                * CGFloat(MultiplexTokens.Primitive.heroLogoMaxWidthPct / 100)
+
         ZStack(alignment: .bottomLeading) {
             Color.clear
                 .overlay {
@@ -47,31 +63,31 @@ public struct MultiplexHero<Actions: View>: View {
                 endPoint: .bottom
             )
             VStack(alignment: .leading, spacing: theme.gap / 2) {
-                if let overline {
-                    Text(overline.uppercased())
-                        .font(theme.font(.overline))
-                        .foregroundStyle(theme.palette.accent.color)
+                if let overline, !overline.isEmpty {
+                    Text(overline)
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .lineLimit(1)
                 }
                 Text(title)
                     .font(theme.font(.display))
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
-                if let summary {
+                if let summary, !summary.isEmpty {
                     Text(summary)
                         .font(theme.font(.body))
                         .foregroundStyle(theme.palette.textSecondary.color)
-                        .lineLimit(3)
+                        .lineLimit(isCompact ? 2 : 3)
                 }
                 HStack(spacing: theme.gap / 2) { actions }
                     #if os(tvOS)
                     .focusSection()
                     #endif
             }
-            .frame(maxWidth: theme.vh(MultiplexTokens.Primitive.heroHeightVh) * CGFloat(MultiplexTokens.Primitive.heroBackdrop.ratio)
-                * CGFloat(MultiplexTokens.Primitive.heroLogoMaxWidthPct / 100), alignment: .leading)
+            .frame(maxWidth: contentMaxWidth ?? .infinity, alignment: .leading)
             .padding(theme.edgeInset)
         }
-        .frame(height: theme.vh(MultiplexTokens.Primitive.heroHeightVh))
+        .frame(height: height)
         .frame(maxWidth: .infinity)
     }
 }

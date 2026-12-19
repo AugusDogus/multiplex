@@ -22,6 +22,8 @@ public struct MultiplexTransport<Accessory: View>: View {
     let onTogglePlay: () -> Void
     let onSeek: (UInt64) -> Void
     let accessory: Accessory
+    @State private var isScrubbing = false
+    @State private var scrubFraction: Double = 0
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -55,6 +57,10 @@ public struct MultiplexTransport<Accessory: View>: View {
         guard let durationMs, durationMs > 0 else { return 0 }
         return min(1, Double(positionMs) / Double(durationMs))
     }
+    private var displayedPositionMs: UInt64 {
+        guard isScrubbing, let durationMs, durationMs > 0 else { return positionMs }
+        return UInt64((min(1, max(0, scrubFraction)) * Double(durationMs)).rounded())
+    }
 
     public var body: some View {
         let isCompact: Bool = {
@@ -69,7 +75,7 @@ public struct MultiplexTransport<Accessory: View>: View {
                 Text(title).font(theme.font(.title)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: theme.gap / 2)
                 if isCompact {
-                    Text(isLive ? "LIVE" : "\(Self.clock(positionMs)) / \(Self.clock(durationMs ?? 0))")
+                    Text(isLive ? "LIVE" : "\(Self.clock(displayedPositionMs)) / \(Self.clock(durationMs ?? 0))")
                         .font(theme.font(.caption).monospacedDigit())
                         .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
                         .lineLimit(1)
@@ -111,7 +117,7 @@ public struct MultiplexTransport<Accessory: View>: View {
                         .accessibilityLabel("Forward 10 seconds")
                         .disabled(isLive)
                     Spacer()
-                    Text(isLive ? "LIVE" : "\(Self.clock(positionMs)) / \(Self.clock(durationMs ?? 0))")
+                    Text(isLive ? "LIVE" : "\(Self.clock(displayedPositionMs)) / \(Self.clock(durationMs ?? 0))")
                         .font(theme.font(.caption).monospacedDigit())
                         .foregroundStyle(isLive ? theme.palette.live.color : theme.palette.textSecondary.color)
                     accessory
@@ -138,8 +144,27 @@ public struct MultiplexTransport<Accessory: View>: View {
         #if os(iOS)
         if let durationMs, !isLive {
             Slider(
-                value: Binding(get: { fraction }, set: { onSeek(UInt64($0 * Double(durationMs))) }),
-                in: 0...1
+                value: Binding(
+                    get: { isScrubbing ? scrubFraction : fraction },
+                    set: { newValue in
+                        let clamped = min(1, max(0, newValue))
+                        scrubFraction = clamped
+                        if !isScrubbing {
+                            onSeek(UInt64((clamped * Double(durationMs)).rounded()))
+                        }
+                    }
+                ),
+                in: 0...1,
+                onEditingChanged: { editing in
+                    if editing {
+                        scrubFraction = fraction
+                        isScrubbing = true
+                    } else if isScrubbing {
+                        isScrubbing = false
+                        let targetMs = UInt64((min(1, max(0, scrubFraction)) * Double(durationMs)).rounded())
+                        onSeek(targetMs)
+                    }
+                }
             )
             .accessibilityLabel("Playback position")
         }

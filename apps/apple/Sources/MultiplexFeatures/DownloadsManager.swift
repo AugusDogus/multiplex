@@ -11,13 +11,23 @@ public enum DownloadStatus: Codable, Sendable, Equatable {
 }
 
 public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
-    public let id: String
+    public let key: DownloadKey
+    public let serverName: String?
     public let item: MediaItem
     public var status: DownloadStatus
     public let addedAt: Date
 
-    public init(item: MediaItem, status: DownloadStatus, addedAt: Date = Date()) {
-        self.id = item.ratingKey
+    public var id: String { key.storageID }
+
+    public init(
+        key: DownloadKey,
+        serverName: String? = nil,
+        item: MediaItem,
+        status: DownloadStatus,
+        addedAt: Date = Date()
+    ) {
+        self.key = key
+        self.serverName = serverName
         self.item = item
         self.status = status
         self.addedAt = addedAt
@@ -25,18 +35,23 @@ public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// Stores verified Plex media parts under `Application Support/Multiplex/Downloads/`
-/// with streaming progress, cancellation, deletion, and offline playback lookup.
+/// scoped strictly by `(profileUUID, serverMachineIdentifier, ratingKey)`, plus
+/// persisted offline playback resume positions flushed on reconnect.
 @MainActor
 @Observable
 public final class DownloadsManager {
     public typealias Status = DownloadStatus
     public typealias Entry = DownloadEntry
 
-    public private(set) var entries: [Entry] = []
+    public private(set) var activeProfileUUID: String?
+    public private(set) var activeServerMachineIdentifier: String?
+    private var allEntries: [Entry] = []
+    public private(set) var pendingProgress: [OfflinePlaybackProgress] = []
 
     @ObservationIgnored private var activeTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let downloadsDirectory: URL
     @ObservationIgnored private let manifestURL: URL
+    @ObservationIgnored private let progressURL: URL
     nonisolated private static let log = Logger(subsystem: "gg.multiplex", category: "DownloadsManager")
 
     public init() {
@@ -47,10 +62,28 @@ public final class DownloadsManager {
             .appendingPathComponent("Downloads", isDirectory: true)
         self.downloadsDirectory = dir
         self.manifestURL = dir.appendingPathComponent("manifest.json", isDirectory: false)
+        self.progressURL = dir.appendingPathComponent("offline-progress.json", isDirectory: false)
         ensureDirectoryExists()
         loadManifest()
+        loadPendingProgress()
     }
 
+    /// Updates the active Plex Home profile and server scope. Switching profiles immediately
+    /// hides every download belonging to other profiles.
+    public func setScope(profileUUID: String?, serverMachineIdentifier: String?) {
+        let cleanedProfile = profileUUID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedServer = serverMachineIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeProfileUUID = (cleanedProfile?.isEmpty == false) ? cleanedProfile : nil
+        activeServerMachineIdentifier = (cleanedServer?.isEmpty == false) ? cleanedServer : nil
+    }
+
+    /// All download entries belonging to the active Plex Home profile.
+    public var entries: [Entry] {
+        guard let activeProfileUUID else { return [] }
+        return allEntries.filter { $0.key.belongsTo(profileUUID: activeProfileUUID) }
+    }
+
+    /// Completed download entries belonging to the active Plex Home profile.
     public var completedEntries: [Entry] {
         entries.filter {
             if case .completed = $0.status { return true }
@@ -58,17 +91,45 @@ public final class DownloadsManager {
         }
     }
 
-    public func entry(for ratingKey: String) -> Entry? {
-        entries.first { $0.id == ratingKey }
+    /// Completed download entries scoped to both the active profile and a specific server.
+    public func completedEntries(forServer serverMachineIdentifier: String?) -> [Entry] {
+        guard let activeProfileUUID, let serverMachineIdentifier, !serverMachineIdentifier.isEmpty else {
+            return []
+        }
+        return allEntries.filter { entry in
+            guard entry.key.belongsTo(profileUUID: activeProfileUUID, serverMachineIdentifier: serverMachineIdentifier) else {
+                return false
+            }
+            if case .completed = entry.status { return true }
+            return false
+        }
     }
 
-    public func isDownloaded(_ ratingKey: String) -> Bool {
-        localFileURL(for: ratingKey) != nil
+    public func entry(for key: DownloadKey) -> Entry? {
+        guard key.belongsTo(profileUUID: activeProfileUUID) else { return nil }
+        return allEntries.first { $0.key == key }
     }
 
-    /// Returns the local `file://` URL when the download completed and still exists on disk.
-    public func localFileURL(for ratingKey: String) -> URL? {
-        guard let entry = entry(for: ratingKey),
+    public func entry(for ratingKey: String, serverMachineIdentifier: String? = nil) -> Entry? {
+        guard let activeProfileUUID,
+              let serverID = serverMachineIdentifier ?? activeServerMachineIdentifier,
+              !serverID.isEmpty
+        else { return nil }
+        let key = DownloadKey(
+            profileUUID: activeProfileUUID,
+            serverMachineIdentifier: serverID,
+            ratingKey: ratingKey
+        )
+        return entry(for: key)
+    }
+
+    public func isDownloaded(_ ratingKey: String, serverMachineIdentifier: String? = nil) -> Bool {
+        localFileURL(for: ratingKey, serverMachineIdentifier: serverMachineIdentifier) != nil
+    }
+
+    /// Returns the local `file://` URL when the exact scoped download completed and still exists on disk.
+    public func localFileURL(for key: DownloadKey) -> URL? {
+        guard let entry = entry(for: key),
               case let .completed(fileName, _) = entry.status
         else { return nil }
         let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
@@ -76,13 +137,36 @@ public final class DownloadsManager {
         return fileURL
     }
 
-    public func startDownload(_ item: MediaItem, server: VerifiedServer) {
-        guard let found = item.firstPart else {
-            upsert(Entry(item: item, status: .failed(message: "No downloadable media file was found.")))
+    /// Returns the local `file://` URL scoped by `(activeProfileUUID, serverMachineIdentifier, ratingKey)`.
+    public func localFileURL(for ratingKey: String, serverMachineIdentifier: String? = nil) -> URL? {
+        guard let activeProfileUUID,
+              let serverID = serverMachineIdentifier ?? activeServerMachineIdentifier,
+              !serverID.isEmpty
+        else { return nil }
+        let key = DownloadKey(
+            profileUUID: activeProfileUUID,
+            serverMachineIdentifier: serverID,
+            ratingKey: ratingKey
+        )
+        return localFileURL(for: key)
+    }
+
+    public func startDownload(_ item: MediaItem, server: VerifiedServer, profileUUID: String? = nil) {
+        guard let profile = profileUUID ?? activeProfileUUID, !profile.isEmpty else {
+            Self.log.error("Refused download for \(item.ratingKey, privacy: .public): no active Plex profile UUID.")
             return
         }
-        let ratingKey = item.ratingKey
-        activeTasks[ratingKey]?.cancel()
+        let key = DownloadKey(
+            profileUUID: profile,
+            serverMachineIdentifier: server.machineIdentifier,
+            ratingKey: item.ratingKey
+        )
+        guard let found = item.firstPart else {
+            upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "No downloadable media file was found.")))
+            return
+        }
+        let taskID = key.storageID
+        activeTasks[taskID]?.cancel()
 
         let url: URL
         do throws(PlexError) {
@@ -93,22 +177,22 @@ public final class DownloadsManager {
                 operation: "Download \(item.title)"
             )
         } catch {
-            upsert(Entry(item: item, status: .failed(message: error.userFacingMessage)))
+            upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: error.userFacingMessage)))
             return
         }
 
         let ext = Self.sanitizedExtension(found.part.container ?? found.media.container)
-        let safeKey = Self.sanitizedFileStem(ratingKey)
-        let fileName = "\(safeKey).\(ext)"
+        let stem = key.fileStem
+        let fileName = "\(stem).\(ext)"
         let destination = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
-        let tempDestination = downloadsDirectory.appendingPathComponent("\(safeKey).part", isDirectory: false)
+        let tempDestination = downloadsDirectory.appendingPathComponent("\(stem).part", isDirectory: false)
 
         ensureDirectoryExists()
-        upsert(Entry(item: item, status: .downloading(progress: 0)))
+        upsert(Entry(key: key, serverName: server.name, item: item, status: .downloading(progress: 0)))
         saveManifest()
 
         let request = URLRequest(url: url)
-        activeTasks[ratingKey] = Task { [weak self] in
+        activeTasks[taskID] = Task { [weak self] in
             do {
                 let bytes = try await Self.streamToDisk(
                     request: request,
@@ -116,65 +200,117 @@ public final class DownloadsManager {
                     finalURL: destination
                 ) { [weak self] progress in
                     Task { @MainActor [weak self] in
-                        self?.updateProgress(for: ratingKey, progress: progress)
+                        self?.updateProgress(for: key, progress: progress)
                     }
                 }
                 guard !Task.isCancelled, let self else { return }
-                self.activeTasks[ratingKey] = nil
-                self.upsert(Entry(item: item, status: .completed(fileName: fileName, byteCount: bytes)))
+                self.activeTasks[taskID] = nil
+                self.upsert(Entry(key: key, serverName: server.name, item: item, status: .completed(fileName: fileName, byteCount: bytes)))
                 self.saveManifest()
             } catch is CancellationError {
                 Self.removeFileIfPresent(tempDestination)
                 guard let self else { return }
-                self.activeTasks[ratingKey] = nil
+                self.activeTasks[taskID] = nil
             } catch {
                 Self.removeFileIfPresent(tempDestination)
-                Self.log.error("Download failed for \(ratingKey, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                Self.log.error("Download failed for \(taskID, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 guard let self else { return }
-                self.activeTasks[ratingKey] = nil
+                self.activeTasks[taskID] = nil
                 let message = PlexError.sanitizeUserMessage(error.localizedDescription)
-                self.upsert(Entry(item: item, status: .failed(message: "Download failed: \(message)")))
+                self.upsert(Entry(key: key, serverName: server.name, item: item, status: .failed(message: "Download failed: \(message)")))
                 self.saveManifest()
             }
         }
     }
 
-    public func cancelDownload(ratingKey: String) {
-        activeTasks[ratingKey]?.cancel()
-        activeTasks[ratingKey] = nil
-        let safeKey = Self.sanitizedFileStem(ratingKey)
-        let tempURL = downloadsDirectory.appendingPathComponent("\(safeKey).part", isDirectory: false)
+    public func cancelDownload(key: DownloadKey) {
+        let taskID = key.storageID
+        activeTasks[taskID]?.cancel()
+        activeTasks[taskID] = nil
+        let tempURL = downloadsDirectory.appendingPathComponent("\(key.fileStem).part", isDirectory: false)
         Self.removeFileIfPresent(tempURL)
-        entries.removeAll { $0.id == ratingKey }
+        allEntries.removeAll { $0.key == key }
         saveManifest()
     }
 
-    public func deleteDownload(ratingKey: String) {
-        activeTasks[ratingKey]?.cancel()
-        activeTasks[ratingKey] = nil
-        if let entry = entry(for: ratingKey), case let .completed(fileName, _) = entry.status {
+    public func deleteDownload(key: DownloadKey) {
+        let taskID = key.storageID
+        activeTasks[taskID]?.cancel()
+        activeTasks[taskID] = nil
+        if let existing = allEntries.first(where: { $0.key == key }),
+           case let .completed(fileName, _) = existing.status {
             let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
             Self.removeFileIfPresent(fileURL)
         }
-        let safeKey = Self.sanitizedFileStem(ratingKey)
-        let tempURL = downloadsDirectory.appendingPathComponent("\(safeKey).part", isDirectory: false)
+        let tempURL = downloadsDirectory.appendingPathComponent("\(key.fileStem).part", isDirectory: false)
         Self.removeFileIfPresent(tempURL)
-        entries.removeAll { $0.id == ratingKey }
+        allEntries.removeAll { $0.key == key }
         saveManifest()
     }
 
-    private func updateProgress(for ratingKey: String, progress: Double) {
-        guard let idx = entries.firstIndex(where: { $0.id == ratingKey }) else { return }
-        if case .downloading = entries[idx].status {
-            entries[idx].status = .downloading(progress: min(1, max(0, progress)))
+    public func cancelAllActiveDownloads() {
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+    }
+
+    // MARK: Offline Resume & Scrobble Persistence
+
+    public func offlineProgress(for key: DownloadKey) -> OfflinePlaybackProgress? {
+        guard key.belongsTo(profileUUID: activeProfileUUID) else { return nil }
+        return pendingProgress.first { $0.key == key }
+    }
+
+    public func pendingProgress(forProfile profileUUID: String) -> [OfflinePlaybackProgress] {
+        pendingProgress.filter { $0.key.belongsTo(profileUUID: profileUUID) }
+    }
+
+    public func recordOfflineProgress(
+        key: DownloadKey,
+        title: String,
+        positionMs: UInt64,
+        durationMs: UInt64,
+        scrobbled: Bool
+    ) {
+        guard durationMs > 0 else { return }
+        let clampedPosition = min(positionMs, durationMs)
+        let existingScrobbled = pendingProgress.first(where: { $0.key == key })?.scrobbled ?? false
+        let updated = OfflinePlaybackProgress(
+            key: key,
+            title: title,
+            positionMs: clampedPosition,
+            durationMs: durationMs,
+            scrobbled: scrobbled || existingScrobbled,
+            updatedAt: Date()
+        )
+        if let idx = pendingProgress.firstIndex(where: { $0.key == key }) {
+            pendingProgress[idx] = updated
+        } else {
+            pendingProgress.append(updated)
+        }
+        savePendingProgress()
+    }
+
+    public func clearOfflineProgress(for key: DownloadKey) {
+        pendingProgress.removeAll { $0.key == key }
+        savePendingProgress()
+    }
+
+    // MARK: Manifest Persistence
+
+    private func updateProgress(for key: DownloadKey, progress: Double) {
+        guard let idx = allEntries.firstIndex(where: { $0.key == key }) else { return }
+        if case .downloading = allEntries[idx].status {
+            allEntries[idx].status = .downloading(progress: min(1, max(0, progress)))
         }
     }
 
     private func upsert(_ entry: Entry) {
-        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-            entries[idx] = entry
+        if let idx = allEntries.firstIndex(where: { $0.key == entry.key }) {
+            allEntries[idx] = entry
         } else {
-            entries.insert(entry, at: 0)
+            allEntries.insert(entry, at: 0)
         }
     }
 
@@ -192,29 +328,59 @@ public final class DownloadsManager {
             let data = try Data(contentsOf: manifestURL)
             let decoded = try JSONDecoder().decode([Entry].self, from: data)
             // Any in-flight download from a previous launch is no longer running.
-            entries = decoded.compactMap { entry in
+            allEntries = decoded.compactMap { entry in
                 switch entry.status {
                 case let .completed(fileName, _):
                     let fileURL = downloadsDirectory.appendingPathComponent(fileName, isDirectory: false)
                     return FileManager.default.fileExists(atPath: fileURL.path) ? entry : nil
                 case .downloading:
-                    return Entry(item: entry.item, status: .failed(message: "Download interrupted. Tap retry to resume."), addedAt: entry.addedAt)
+                    return Entry(
+                        key: entry.key,
+                        serverName: entry.serverName,
+                        item: entry.item,
+                        status: .failed(message: "Download interrupted. Tap retry to resume."),
+                        addedAt: entry.addedAt
+                    )
                 case .failed:
                     return entry
                 }
             }
         } catch {
-            Self.log.error("Failed to read downloads manifest: \(error.localizedDescription, privacy: .public)")
+            // Pre-scoping manifests without profileUUID/serverMachineIdentifier are intentionally not loaded
+            // so restricted profiles never inherit unscoped items.
+            Self.log.error("Ignoring incompatible downloads manifest: \(error.localizedDescription, privacy: .public)")
+            allEntries = []
         }
     }
 
     private func saveManifest() {
         do {
             ensureDirectoryExists()
-            let data = try JSONEncoder().encode(entries)
+            let data = try JSONEncoder().encode(allEntries)
             try data.write(to: manifestURL, options: .atomic)
         } catch {
             Self.log.error("Failed to save downloads manifest: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func loadPendingProgress() {
+        guard FileManager.default.fileExists(atPath: progressURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: progressURL)
+            pendingProgress = try JSONDecoder().decode([OfflinePlaybackProgress].self, from: data)
+        } catch {
+            Self.log.error("Failed to read offline playback progress: \(error.localizedDescription, privacy: .public)")
+            pendingProgress = []
+        }
+    }
+
+    private func savePendingProgress() {
+        do {
+            ensureDirectoryExists()
+            let data = try JSONEncoder().encode(pendingProgress)
+            try data.write(to: progressURL, options: .atomic)
+        } catch {
+            Self.log.error("Failed to save offline playback progress: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -249,13 +415,6 @@ public final class DownloadsManager {
                 log.error("Failed to remove download file: \(error.localizedDescription, privacy: .public)")
             }
         }
-    }
-
-    private static func sanitizedFileStem(_ raw: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
-        let stem = String(cleaned)
-        return stem.isEmpty ? "media" : stem
     }
 
     private static func sanitizedExtension(_ container: String?) -> String {

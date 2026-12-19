@@ -1,6 +1,7 @@
 import Foundation
 
-/// Incoming custom scheme (`multiplex://room/<id>`) or Universal Link (`https://multiplex.gg/r/<id>`).
+/// Incoming custom scheme (`multiplex://room/<id>`) or Universal Link
+/// (`https://multiplex.gg/r/<id>`, `https://multiplex.gg/room/<id>`, or `https://multiplex.gg/watch/<id>`).
 public enum MultiplexDeepLink: Sendable, Equatable, Hashable {
     case room(id: String)
 
@@ -30,7 +31,7 @@ public enum MultiplexDeepLink: Sendable, Equatable, Hashable {
         if scheme == "https" {
             guard host == "multiplex.gg" || host == "www.multiplex.gg" else { return nil }
             if segments.count >= 2,
-               segments[0].lowercased() == "r" || segments[0].lowercased() == "room",
+               segments[0].lowercased() == "r" || segments[0].lowercased() == "room" || segments[0].lowercased() == "watch",
                !segments[1].isEmpty {
                 self = .room(id: segments[1])
                 return

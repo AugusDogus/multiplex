@@ -87,6 +87,7 @@ struct LinkCodeView: View {
 
 struct FailureView: View {
     let message: String
+    @State private var offlineDownloadsVisible = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -98,6 +99,12 @@ struct FailureView: View {
             Text(message)
                 .font(theme.font(.body))
                 .multilineTextAlignment(.center)
+            if app.hasOfflineDownloads {
+                Button("Offline Downloads", systemImage: "arrow.down.circle.fill") {
+                    offlineDownloadsVisible = true
+                }
+                .multiplexGlassButton(prominent: true)
+            }
             HStack(spacing: theme.gap) {
                 Button("Try again") { Task { await app.start() } }
                 Button("Sign out", role: .destructive) { app.signOut() }
@@ -105,6 +112,53 @@ struct FailureView: View {
             .multiplexGlassButton()
         }
         .padding(theme.edgeInset)
+        .fullScreenCover(isPresented: $offlineDownloadsVisible) {
+            OfflineDownloadsCover(dismiss: { offlineDownloadsVisible = false })
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
+        }
+    }
+}
+
+/// Cold-start airplane-mode shell hosting offline `DownloadsView` and `PlayerScreen`
+/// without requiring `plex.tv` or PMS connectivity.
+private struct OfflineDownloadsCover: View {
+    let dismiss: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        @Bindable var player = app.player
+        NavigationStack {
+            DownloadsView(embedded: true, offlineMode: true)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", action: dismiss)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Retry") {
+                            dismiss()
+                            Task { await app.start() }
+                        }
+                    }
+                }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if case .music = app.player.presentation {
+                MiniPlayer()
+                    .multiplexGlass(in: Capsule(), interactive: true)
+                    .padding(.horizontal, theme.edgeInset)
+            }
+        }
+        .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
+            PlayerScreen()
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
+        }
+    }
+
+    private func dismissedPlayer() {
+        if case .video = app.player.presentation { app.player.stop() }
     }
 }
 
@@ -167,13 +221,27 @@ struct ItemTile: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     var body: some View {
-        let width = MultiplexTile.width(for: shape, theme: theme)
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let width = MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
         let artPath: String? = switch shape {
         case .poster, .album:
             item.thumb ?? item.grandparentThumb
-        case .still, .channel, .photo:
+        case .still:
+            item.type == "episode"
+                ? (item.thumb ?? item.art ?? item.grandparentArt ?? item.grandparentThumb)
+                : (item.art ?? item.thumb ?? item.grandparentArt ?? item.grandparentThumb)
+        case .channel, .photo:
             item.art ?? item.thumb ?? item.grandparentArt ?? item.grandparentThumb
         }
         MultiplexTile(
@@ -190,8 +258,7 @@ struct ItemTile: View {
     private var subtitle: String? {
         switch item.type {
         case "episode":
-            if let season = item.parentIndex, let episode = item.index { return "S\(season) · E\(episode)" }
-            return item.grandparentTitle
+            return item.heroMetadataLine ?? item.grandparentTitle
         case "album", "track": return item.parentTitle ?? item.grandparentTitle
         default: return item.year.map(String.init)
         }
