@@ -258,10 +258,12 @@ private class FakeEngine : PlaybackEngine {
     override val tracks = MutableStateFlow(PlayerTracks.None)
     val loads = mutableListOf<Load>()
     var rejectLoad = false
+    var onLoad: () -> Unit = {}
     val actions = mutableListOf<PlayerTrackAction>()
 
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
         check(!rejectLoad) { "Player unavailable" }
+        onLoad()
         loads += Load(queue[startIndex], startMs, autoPlay)
         tracks.value = PlayerTracks.None
     }
@@ -475,6 +477,82 @@ class TrackSwitcherTest {
         it.url.queryParameter("audioStreamID") to it.url.queryParameter("subtitleStreamID")
     }
 
+    /** PMS commits commentary, loses the response and stays unreachable until reconnected. */
+    private class DroppedAudioSave : Dispatcher() {
+        @Volatile var connected = true
+        @Volatile var audio = english.id
+            private set
+
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            if (request.method == "PUT" && connected) {
+                audio = checkNotNull(request.url.queryParameter("audioStreamID")).toLong()
+                if (audio == commentary.id) connected = false
+            }
+            return if (connected) MockResponse.Builder().code(200).build()
+            else MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+        }
+    }
+
+    @Test
+    fun `returning to English offline after a lost save response reasserts English before 720p only once`() = runTest {
+        MockWebServer().use { pms ->
+            val plex = DroppedAudioSave()
+            pms.dispatcher = plex
+            pms.start()
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                switcher.select(TrackRequest.Audio(commentary.id), online = true)
+                assertEquals(commentary.id, plex.audio)
+                assertEquals(commentary.id, switcher.video.value?.selection?.audioStreamId)
+                assertNull(switcher.select(TrackRequest.Audio(english.id), online = false))
+                assertEquals(PlayerTrackAction.Select(directTracks.audio[0]), engine.actions.last())
+                assertEquals(1, pms.requestCount)
+
+                plex.connected = true
+                engine.onLoad = { assertEquals(english.id, plex.audio) }
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertEquals("1280x720", engine.loads.single().hls.url.toHttpUrl().queryParameter("videoResolution"))
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+                assertNull(switcher.changeQuality(PlaybackQuality.P480, online = true))
+                assertEquals(PlaybackQuality.P480, switcher.video.value?.quality)
+                assertEquals(english.id, plex.audio)
+            }
+            assertEquals(listOf("12" to "0", "11" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `a lost audio save response keeps 720p until Plex accepts English before loading 480p`() = runTest {
+        MockWebServer().use { pms ->
+            val plex = DroppedAudioSave()
+            pms.dispatcher = plex
+            pms.start()
+            rig(pms, movie(), PlaybackQuality.P720) {
+                val original = checkNotNull(switcher.video.value)
+                assertTrue(switcher.select(TrackRequest.Audio(commentary.id), online = true).orEmpty().contains("current track keeps playing"))
+                assertEquals(commentary.id, plex.audio)
+                assertEquals(original, switcher.video.value)
+                assertEquals(1, pms.requestCount)
+
+                assertTrue(switcher.changeQuality(PlaybackQuality.P480, online = true).orEmpty().contains("Quality is unchanged"))
+                assertEquals(2, pms.requestCount)
+                assertEquals(commentary.id, plex.audio)
+                assertEquals(original, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+
+                plex.connected = true
+                engine.onLoad = { assertEquals(english.id, plex.audio) }
+                assertNull(switcher.changeQuality(PlaybackQuality.P480, online = true))
+                assertEquals("720x480", engine.loads.single().hls.url.toHttpUrl().queryParameter("videoResolution"))
+                assertEquals(PlaybackQuality.P480, switcher.video.value?.quality)
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+                assertEquals(english.id, plex.audio)
+            }
+            assertEquals(listOf("12" to "0", "11" to "0", "11" to "0"), pms.writes())
+        }
+    }
+
     @Test
     fun `a connection lost during a native audio save is retried before loading 720p`() = runTest {
         MockWebServer().use { pms ->
@@ -487,7 +565,7 @@ class TrackSwitcherTest {
                 engine.actions.clear()
                 assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
                 val notice = switcher.select(TrackRequest.Audio(commentary.id), online = true)
-                assertTrue(notice.orEmpty().contains("Reconnect"))
+                assertTrue(notice.orEmpty().contains("sync with Plex before the next transcode"))
                 assertEquals(listOf(PlayerTrackAction.Select(directTracks.audio[1])), engine.actions)
                 assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
                 assertEquals(listOf("12" to "0"), pms.writes())

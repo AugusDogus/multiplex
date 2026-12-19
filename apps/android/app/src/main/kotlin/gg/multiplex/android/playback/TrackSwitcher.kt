@@ -78,11 +78,15 @@ class TrackSwitcher(
     private val _video = MutableStateFlow<VideoPlayback?>(null)
     val video: StateFlow<VideoPlayback?> = _video.asStateFlow()
 
+    private sealed interface ServerSelection {
+        data class Confirmed(val selection: StreamSelection) : ServerSelection
+        data object Unknown : ServerSelection
+    }
+
     private var ticket = 0L
     private var latestPick = 0L
     private var sessionId = 0L
-    // Start with the server's metadata, then follow successful PUTs, including stale picks.
-    private var persisted: StreamSelection? = null
+    private var serverSelection: ServerSelection? = null
     private var applyJob: Job? = null
     private val saving = Mutex()
 
@@ -99,7 +103,7 @@ class TrackSwitcher(
     fun track(playback: VideoPlayback?) {
         sessionId++
         latestPick = ++ticket
-        persisted = playback?.selection
+        serverSelection = playback?.selection?.let { ServerSelection.Confirmed(it) }
         burnRequired = emptySet()
         loaded(playback)
     }
@@ -125,6 +129,7 @@ class TrackSwitcher(
             // A quality barrier waits for an in-place pick already saving. A newer track pick
             // always replaces it, and only the newest operation may start a new stream.
             fun stale() = mine != latestPick || (mine != ticket && decision !is TrackSwitch.Native)
+            val previousServerSelection = serverSelection
             val saveError = if (canSave && decision !is TrackSwitch.Unavailable) persist(server, partId, next) else null
             if (stale()) return@withLock null
             // Media3 may have refreshed the track groups while PMS was saving.
@@ -135,9 +140,13 @@ class TrackSwitcher(
             } else {
                 applySelection(current.copy(item = current.item.withSelection(next)), latest, mine)
             }
-            if (localOnly && failure == null) return@withLock "Track changed on this device. Reconnect to Plex and select it again to save it."
+            if (localOnly && failure == null) return@withLock "Track changed on this device. Multiplex will sync with Plex before the next transcode."
             if (failure == null || stale()) return@withLock null
-            val warning = if (canSave) reconcile(current) else null
+            // Restore a confirmed change (including a superseded pick) immediately. A lost
+            // response alone can wait until the next operation that needs Plex.
+            val confirmed = if (saveError == null) serverSelection else previousServerSelection
+            val restore = confirmed is ServerSelection.Confirmed && confirmed.selection != current.selection
+            val warning = if (canSave && restore) reconcile(current) else null
             when {
                 stale() -> null
                 warning != null -> "$failure $warning"
@@ -223,14 +232,20 @@ class TrackSwitcher(
     private suspend fun persist(server: VerifiedServer, partId: Long, selection: StreamSelection): PlexError? {
         val session = sessionId
         val saved = withContext(NonCancellable) { library.selectStreams(server, partId, selection) }
-        if (saved is PlexResult.Ok && session == sessionId) persisted = selection
+        if (session == sessionId) {
+            serverSelection = when (saved) {
+                is PlexResult.Ok -> ServerSelection.Confirmed(selection)
+                // Plex may have applied the PUT before the connection failed.
+                is PlexResult.Err -> ServerSelection.Unknown
+            }
+        }
         currentCoroutineContext().ensureActive()
         return saved.errorOrNull()
     }
 
     private suspend fun reconcile(current: VideoPlayback): String? {
         val committed = current.selection
-        if (persisted == committed) return null
+        if (serverSelection == ServerSelection.Confirmed(committed)) return null
         val server = current.server ?: return TrackSwitching.NEEDS_SERVER
         val partId = current.item.firstPart?.id ?: return TrackSwitching.NEEDS_SERVER
         val failure = persist(server, partId, committed) ?: return null
