@@ -14,6 +14,8 @@ import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Stream
+import gg.multiplex.core.media.StreamSelection
+import gg.multiplex.core.media.withSelection
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexContext
@@ -65,6 +67,34 @@ class AccountQualityTest {
     private fun json(body: String) = MockResponse.Builder().body(body).build()
 
     // Quality
+
+    @Test
+    fun `original quality uses the selected or default audio codec instead of the media summary`() {
+        val english = Stream(id = 5, streamType = 2, codec = "aac", languageCode = "eng")
+        val french = Stream(id = 7, streamType = 2, codec = "dts", languageCode = "fra", default = true)
+        fun item(vararg audio: Stream): MediaItem {
+            val source = movie(audio.toList())
+            return source.copy(media = listOf(source.media.single().copy(audioCodec = "aac")))
+        }
+        fun plan(source: MediaItem, decoders: DecoderSupport = canDirectPlay) =
+            ok(PlaybackPlanner.plan(identity, server, source, decoders, 0, Viewport(1f, 1f)))
+
+        for (codec in listOf("dts", "dca", "truehd", "unknown", null)) {
+            val source = item(english, french.copy(codec = codec))
+            for (choice in listOf(source, source.withSelection(StreamSelection(7, null)))) {
+                val hls = plan(choice) as? PlaybackIntent.Hls ?: throw AssertionError("Expected HLS for $codec")
+                val query = hls.url.toHttpUrl()
+                assertEquals("0", query.queryParameter("directPlay"))
+                assertEquals("1", query.queryParameter("directStream"))
+                assertEquals("0", query.queryParameter("directStreamAudio"))
+                assertNull(query.queryParameter("maxVideoBitrate"))
+            }
+            assertTrue(plan(source.withSelection(StreamSelection(5, null))) is PlaybackIntent.Direct)
+        }
+        val aacOnly = DecoderSupport { _, _, media -> media.audioCodec == "aac" }
+        assertTrue(plan(item(english, french.copy(codec = "eac3")), aacOnly) is PlaybackIntent.Hls)
+        assertTrue(plan(item(), aacOnly) is PlaybackIntent.Direct)
+    }
 
     @Test
     fun `capped quality forces a universal transcode at that bitrate and resolution even when direct play works`() {

@@ -6,6 +6,7 @@ import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.StreamKind
+import gg.multiplex.core.media.StreamSelection
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
@@ -85,6 +86,21 @@ enum class PlaybackQuality(val label: String, val cap: TranscodeCap?) {
     fun lower(): PlaybackQuality? = entries.getOrNull(ordinal + 1)
 }
 
+/** Audio formats the bundled Media3 player can pass to a device decoder. */
+object AudioMime {
+    fun of(codec: String?): String? = when (codec?.lowercase()) {
+        "aac" -> "audio/mp4a-latm"
+        "mp3" -> "audio/mpeg"
+        "flac" -> "audio/flac"
+        "opus" -> "audio/opus"
+        "vorbis" -> "audio/vorbis"
+        "ac3" -> "audio/ac3"
+        "eac3" -> "audio/eac3"
+        "pcm" -> "audio/raw"
+        else -> null
+    }
+}
+
 /** Media3-compatible MIME types for the sidecar formats PMS serves. */
 object SubtitleMime {
     fun of(format: String?): String? = when (format?.lowercase()) {
@@ -112,6 +128,8 @@ object PlaybackPlanner {
          * [requiresBurnOnDirectPlay] is burned regardless.
          */
         burnSubtitles: Boolean = false,
+        /** Media3 rejected the selected audio profile despite nominal codec support. */
+        transcodeAudio: Boolean = false,
         newSession: () -> String = { UUID.randomUUID().toString() },
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
@@ -146,7 +164,11 @@ object PlaybackPlanner {
         // (or image) subtitle is drawn into the video; side-loaded files stay client-side.
         val burned = if (track == MediaTrack.Video) burnedSubtitle(item) else null
         val burnAtOriginal = burned != null && (burnSubtitles || requiresBurnOnDirectPlay(burned))
-        if (cap == null && !burnAtOriginal && decoders.canDirectPlay(track, container, media)) {
+        // The media summary can describe a different track. Only use it when PMS lists no audio.
+        val audioId = StreamSelection.of(part).audioStreamId
+        val audioCodec = if (audioId == null) media.audioCodec else part.streams(StreamKind.Audio).firstOrNull { it.id == audioId }?.codec
+        val needsAudio = transcodeAudio || ((audioId != null || audioCodec != null) && AudioMime.of(audioCodec) == null)
+        if (cap == null && !burnAtOriginal && !needsAudio && decoders.canDirectPlay(track, container, media.copy(audioCodec = audioCodec))) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, "its media part key is not a path on ${server.name}")
@@ -166,13 +188,14 @@ object PlaybackPlanner {
             builder.setQueryParameter("protocol", "hls")
             builder.setQueryParameter("offset", (startMs / 1_000).toString())
             builder.setQueryParameter("waitForSegments", "1")
+            builder.setQueryParameter("directPlay", "0")
+            if (needsAudio) builder.setQueryParameter("directStreamAudio", "0")
             if (cap == null && burned == null) {
                 builder.setQueryParameter("directStream", "1")
             } else {
                 // Bitrate caps and burned subtitles both require encoding the video.
-                builder.setQueryParameter("directPlay", "0")
                 builder.setQueryParameter("directStream", "0")
-                builder.setQueryParameter("directStreamAudio", "1")
+                if (!needsAudio) builder.setQueryParameter("directStreamAudio", "1")
             }
             if (cap != null) {
                 builder.setQueryParameter("maxVideoBitrate", cap.maxVideoBitrateKbps.toString())

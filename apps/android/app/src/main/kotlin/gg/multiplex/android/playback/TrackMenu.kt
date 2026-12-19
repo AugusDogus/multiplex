@@ -19,7 +19,7 @@ data class TrackMenu(val audio: List<TrackChoice>, val subtitles: List<TrackChoi
     val hasChoices: Boolean get() = audio.size > 1 || subtitles.isNotEmpty()
 
     companion object {
-        fun of(part: Part?, tracks: PlayerTracks): TrackMenu {
+        fun of(part: Part?, tracks: PlayerTracks, transport: Transport? = null): TrackMenu {
             val player = TrackLabels.withPlex(tracks, part)
             fun playerRows(options: List<TrackOption>) =
                 options.filter { it.supported }.map { TrackChoice(it.label, it.selected, TrackRequest.Player(it)) }
@@ -28,7 +28,12 @@ data class TrackMenu(val audio: List<TrackChoice>, val subtitles: List<TrackChoi
             val audio = if (audioStreams.isEmpty()) {
                 playerRows(player.audio)
             } else {
-                val audioId = StreamSelection.of(part).audioStreamId
+                // Only direct play exposes the source tracks. Leave ambiguous matches unchecked.
+                val audioId = if (transport == Transport.Direct && tracks.audio.isNotEmpty()) {
+                    TrackSwitching.playingAudioId(part, tracks)
+                } else {
+                    StreamSelection.of(part).audioStreamId
+                }
                 TrackLabels.audio(audioStreams).zip(audioStreams) { label, stream ->
                     TrackChoice(label, stream.id == audioId, TrackRequest.Audio(stream.id))
                 }

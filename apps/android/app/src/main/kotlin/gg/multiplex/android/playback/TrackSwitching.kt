@@ -4,6 +4,7 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.media.StreamSelection
+import gg.multiplex.core.playback.AudioMime
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import java.util.Locale
@@ -48,19 +49,25 @@ sealed interface TrackSwitch {
     data class Native(val action: PlayerTrackAction) : TrackSwitch
 
     /** Replace the stream at the current position; the transcoder reads the persisted selection. */
-    data class Replan(val burnSubtitles: Boolean) : TrackSwitch
+    data class Replan(val burnSubtitles: Boolean, val transcodeAudioId: Long? = null) : TrackSwitch
 
     /** Cannot be applied here; [message] says why and that the current track keeps playing. */
     data class Unavailable(val message: String) : TrackSwitch
 }
+
+/** Apply overrides in place unless a selected stream first needs a replacement HLS session. */
+data class TrackLoad(
+    val overrides: List<PlayerTrackAction> = emptyList(),
+    val audioTranscodeRequired: Long? = null,
+    val burnRequired: Long? = null,
+)
 
 /** Pure rules for applying Plex stream choices to the player or the transcoder. */
 object TrackSwitching {
     const val NEEDS_SERVER = "Switching this track restarts the stream on the server, which is unreachable right now. " +
         "The current track keeps playing; reconnect and try again."
     private const val MISSING = "That track is no longer listed for this item. The current track keeps playing; reopen the item to refresh its tracks."
-    private const val UNDECODABLE_AUDIO = "This device cannot decode that audio track. The current track keeps playing; " +
-        "pick a lower quality to have the server transcode the file."
+    private const val NO_AUDIO_TRACKS = "The player cannot decode that track while its audio list is empty. Reopen the track picker and retry."
     private const val FIXED = "This stream is served as-is, so that track cannot be switched. The current track keeps playing."
 
     /** How [request] reaches the screen given what plays now. */
@@ -77,7 +84,16 @@ object TrackSwitching {
                 when (transport) {
                     // The transcoder mixes one audio track into the stream; a new one needs a new session.
                     is Transport.Transcode -> replan(burn = burned != null)
-                    Transport.Direct -> native(match(stream, part, tracks)) ?: TrackSwitch.Unavailable(UNDECODABLE_AUDIO)
+                    Transport.Direct -> {
+                        val option = match(stream, part, tracks)
+                        when {
+                            // A whole group can disappear during a save. A reset tells us nothing about this codec.
+                            tracks.audio.isEmpty() -> TrackSwitch.Unavailable(NO_AUDIO_TRACKS)
+                            option?.supported == true && AudioMime.of(stream.codec) != null -> TrackSwitch.Native(PlayerTrackAction.Select(option))
+                            !canReplan -> TrackSwitch.Unavailable(NEEDS_SERVER)
+                            else -> TrackSwitch.Replan(burnSubtitles = false, transcodeAudioId = stream.id)
+                        }
+                    }
                     Transport.Fixed -> TrackSwitch.Unavailable(FIXED)
                 }
             }
@@ -112,14 +128,12 @@ object TrackSwitching {
      * the effective audio and explicitly selected subtitle, on a transcode the selected side-loaded file (or
      * none when subtitles are off or burned in, so a default file never doubles them).
      */
-    fun onLoad(transport: Transport, part: Part?, tracks: PlayerTracks): List<PlayerTrackAction> {
-        if (part == null || transport == Transport.Fixed) return emptyList()
+    fun onLoad(transport: Transport, part: Part?, tracks: PlayerTracks): TrackLoad {
+        if (part == null || transport == Transport.Fixed) return TrackLoad()
         val selection = StreamSelection.of(part)
-        val audio = selection.audioStreamId?.takeIf { transport == Transport.Direct }
-            ?.let { part.stream(StreamKind.Audio, it) }
-            ?.let { match(it, part, tracks) }
-            ?.takeIf { it.supported && !it.selected }
-            ?.let(PlayerTrackAction::Select)
+        val audioId = selection.audioStreamId?.takeIf { transport == Transport.Direct && tracks.audio.isNotEmpty() }
+        val option = audioId?.let { part.stream(StreamKind.Audio, it) }?.let { match(it, part, tracks) }
+        val audio = option?.takeIf { it.supported && !it.selected }?.let(PlayerTrackAction::Select)
         val subtitle = if (part.streams(StreamKind.Subtitle).isEmpty() || tracks.subtitles.isEmpty()) {
             null
         } else {
@@ -131,8 +145,18 @@ object TrackSwitching {
                 match(stream, part, tracks)?.takeIf { it.supported && !it.selected }?.let(PlayerTrackAction::Select)
             }
         }
-        return listOfNotNull(audio, subtitle)
+        return TrackLoad(
+            overrides = listOfNotNull(audio, subtitle),
+            audioTranscodeRequired = audioId.takeUnless { option?.supported == true },
+            burnRequired = undecodableSubtitle(transport, part, tracks),
+        )
     }
+
+    /** Never guess which stream is playing if the player omitted tracks and languages collide. */
+    fun playingAudioId(part: Part?, tracks: PlayerTracks): Long? =
+        part?.streams(StreamKind.Audio)?.singleOrNull { stream ->
+            match(stream, part, tracks)?.let { it.supported && it.selected } == true
+        }?.id
 
     /**
      * The selected embedded subtitle of [part] that a direct-played stream loaded without a

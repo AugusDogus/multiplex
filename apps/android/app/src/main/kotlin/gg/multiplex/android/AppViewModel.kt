@@ -166,7 +166,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         { track, container, media -> decoders.canDirectPlay(track, container, media) },
         viewModelScope,
         onNotice = ::notify,
+        isOnline = { graph.network.online.value },
     )
+    val videoPlayback = switcher.video
 
     private val _phase = MutableStateFlow<Phase>(Phase.Starting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()

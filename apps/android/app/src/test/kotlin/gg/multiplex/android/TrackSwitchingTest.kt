@@ -102,6 +102,15 @@ private val directTracks = PlayerTracks(
     ),
 )
 
+private val bilingual = part.copy(streams = listOf(
+    english.copy(id = 5, codec = "aac"),
+    Stream(id = 7, streamType = 2, codec = "aac", languageCode = "fra", default = true),
+))
+private val rejectedFrench = PlayerTracks(
+    audio = listOf(directTracks.audio.first(), option(TrackType.Audio, 1, supported = false, embedded = 1, language = "fr")),
+    subtitles = emptyList(),
+)
+
 class TrackSwitchingTest {
     @Test
     fun `turning burned subtitles off needs a new stream, other subtitles turn off in the player`() {
@@ -146,7 +155,7 @@ class TrackSwitchingTest {
         val noPgs = directTracks.copy(subtitles = directTracks.subtitles.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
         assertEquals(TrackSwitch.Replan(true), TrackSwitching.decide(TrackRequest.Subtitle(embeddedPgs.id), Transport.Direct, part, noPgs, true))
         val noCommentary = directTracks.copy(audio = directTracks.audio.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
-        assertTrue(TrackSwitching.decide(TrackRequest.Audio(commentary.id), Transport.Direct, part, noCommentary, true) is TrackSwitch.Unavailable)
+        assertTrue(TrackSwitching.decide(TrackRequest.Audio(commentary.id), Transport.Direct, part, noCommentary, true) is TrackSwitch.Replan)
     }
 
     @Test
@@ -162,17 +171,45 @@ class TrackSwitchingTest {
         val item = movie(audio = commentary.id, subtitle = embeddedPgs.id)
         assertEquals(
             listOf(PlayerTrackAction.Select(directTracks.audio[1]), PlayerTrackAction.Select(directTracks.subtitles[1])),
-            TrackSwitching.onLoad(Transport.Direct, item.firstPart, directTracks),
+            TrackSwitching.onLoad(Transport.Direct, item.firstPart, directTracks).overrides,
         )
         val files = PlayerTracks(listOf(option(TrackType.Audio, 0, selected = true)), listOf(option(TrackType.Subtitle, 1, selected = true, sidecar = externalSrt.id)))
-        assertEquals(listOf(PlayerTrackAction.DisableSubtitles), TrackSwitching.onLoad(Transport.Transcode(embeddedPgs.id), item.firstPart, files))
-        assertEquals(listOf(PlayerTrackAction.DisableSubtitles), TrackSwitching.onLoad(Transport.Transcode(null), movie().firstPart, files))
+        assertEquals(listOf(PlayerTrackAction.DisableSubtitles), TrackSwitching.onLoad(Transport.Transcode(embeddedPgs.id), item.firstPart, files).overrides)
+        assertEquals(listOf(PlayerTrackAction.DisableSubtitles), TrackSwitching.onLoad(Transport.Transcode(null), movie().firstPart, files).overrides)
         val unselected = files.copy(subtitles = files.subtitles.map { it.copy(selected = false) })
         assertEquals(
             listOf(PlayerTrackAction.Select(unselected.subtitles.single())),
-            TrackSwitching.onLoad(Transport.Transcode(null), movie(subtitle = externalSrt.id).firstPart, unselected),
+            TrackSwitching.onLoad(Transport.Transcode(null), movie(subtitle = externalSrt.id).firstPart, unselected).overrides,
         )
-        assertEquals(emptyList<PlayerTrackAction>(), TrackSwitching.onLoad(Transport.Fixed, item.firstPart, directTracks))
+        assertEquals(emptyList<PlayerTrackAction>(), TrackSwitching.onLoad(Transport.Fixed, item.firstPart, directTracks).overrides)
+    }
+
+    @Test
+    fun `a DTS pick on direct play uses the planner codec rule even if the player lists the track`() {
+        val dts = bilingual.copy(streams = bilingual.streams.map { if (it.id == 7L) it.copy(codec = "dts") else it })
+        assertEquals(
+            TrackSwitch.Replan(burnSubtitles = false, transcodeAudioId = 7),
+            TrackSwitching.decide(TrackRequest.Audio(7), Transport.Direct, dts, directTracks, canReplan = true),
+        )
+    }
+
+    @Test
+    fun `missing or rejected French needs an audio transcode only on direct play`() {
+        val missing = rejectedFrench.copy(audio = rejectedFrench.audio.take(1))
+        for (tracks in listOf(rejectedFrench, missing)) {
+            val load = TrackSwitching.onLoad(Transport.Direct, bilingual, tracks)
+            assertEquals(7L, load.audioTranscodeRequired)
+            assertTrue(load.overrides.isEmpty())
+            assertEquals(5L, TrackSwitching.playingAudioId(bilingual, tracks))
+            assertNull(TrackSwitching.onLoad(Transport.Transcode(null), bilingual, tracks).audioTranscodeRequired)
+            assertNull(TrackSwitching.onLoad(Transport.Fixed, bilingual, tracks).audioTranscodeRequired)
+            val direct = TrackMenu.of(bilingual, tracks, Transport.Direct)
+            assertEquals(TrackRequest.Audio(5), direct.audio.single { it.selected }.request)
+            val hls = TrackMenu.of(bilingual, tracks, Transport.Transcode(null))
+            assertEquals(TrackRequest.Audio(7), hls.audio.single { it.selected }.request)
+        }
+        val ambiguous = missing.copy(audio = missing.audio.map { it.copy(language = null) })
+        assertTrue(TrackMenu.of(bilingual, ambiguous, Transport.Direct).audio.none { it.selected })
     }
 
     @Test
@@ -308,6 +345,7 @@ class TrackSwitcherTest {
         playing: Boolean = true,
         planDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
         onNotice: (String) -> Unit = { error("Unexpected playback notice: $it") },
+        online: () -> Boolean = { true },
         body: suspend Rig.() -> Unit,
     ) {
         val test = this
@@ -319,6 +357,7 @@ class TrackSwitcherTest {
             val engine = FakeEngine()
             val switcher = TrackSwitcher(
                 identity, library, sessions, engine, decoders, test.backgroundScope, onNotice,
+                isOnline = online,
                 newSession = { ids.next() }, clock = { 0L }, planDispatcher = planDispatcher,
             )
             val intent = when (val planned = PlaybackPlanner.plan(identity, server, item, decoders, 0, Viewport(1f, 1f), quality, burn, newSession = { ids.next() })) {
@@ -338,6 +377,135 @@ class TrackSwitcherTest {
     private fun MockWebServer.next(): RecordedRequest = checkNotNull(takeRequest(5, TimeUnit.SECONDS)) { "expected another request to the server" }
 
     private val FakeEngine.Load.hls: PlaybackIntent.Hls get() = entry.intent as? PlaybackIntent.Hls ?: throw AssertionError("expected HLS, got ${entry.intent}")
+
+    private fun FakeEngine.Load.assertAudioTranscode() {
+        val query = hls.url.toHttpUrl()
+        assertEquals("0", query.queryParameter("directPlay"))
+        assertEquals("1", query.queryParameter("directStream"))
+        assertEquals("0", query.queryParameter("directStreamAudio"))
+        assertNull(query.queryParameter("maxVideoBitrate"))
+        assertEquals(600_000L, startMs)
+    }
+
+    @Test
+    fun `Media3 rejecting default French falls back once and remembers only that stream at Original`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(4)
+            rig(pms, movie(audio = null, media = bilingual), PlaybackQuality.Original) {
+                assertEquals(Transport.Direct, switcher.video.value?.transport)
+                engine.tracks.value = rejectedFrench
+                runCurrent()
+                engine.loads.single().assertAudioTranscode()
+                assertEquals(7L, switcher.video.value?.selection?.audioStreamId)
+                assertTrue(engine.actions.isEmpty())
+                engine.tracks.value = rejectedFrench
+                runCurrent()
+                assertEquals(1, engine.loads.size)
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, true))
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, true))
+                engine.loads[2].assertAudioTranscode()
+                assertNull(switcher.select(TrackRequest.Audio(5), true))
+                assertTrue(engine.loads[3].entry.intent is PlaybackIntent.Direct)
+                assertEquals(5L, switcher.video.value?.selection?.audioStreamId)
+            }
+            assertEquals(listOf("5" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `missing French reconciles a local pick with Plex before planning an audio transcode`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(1)
+            val pending = CompletableDeferred<Runnable>()
+            val planner = Executor { pending.complete(it) }.asCoroutineDispatcher()
+            rig(pms, movie(audio = 5, media = bilingual), PlaybackQuality.Original, planDispatcher = planner) {
+                // The local choice changes before the on-load job sees the final Media3 groups.
+                engine.tracks.value = directTracks
+                assertNull(switcher.select(TrackRequest.Audio(7), false))
+                engine.tracks.value = rejectedFrench.copy(audio = rejectedFrench.audio.take(1))
+                val plan = pending.await()
+                assertEquals(listOf("7" to "0"), pms.writes())
+                assertTrue(engine.loads.isEmpty())
+                plan.run()
+                runCurrent()
+                engine.loads.single().assertAudioTranscode()
+                assertEquals(7L, switcher.video.value?.selection?.audioStreamId)
+                engine.tracks.value = rejectedFrench
+                runCurrent()
+                assertEquals(1, engine.loads.size)
+                assertEquals(1, pms.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `offline audio fallback reports the failure and keeps English selected without contacting Plex`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val notices = mutableListOf<String>()
+            rig(pms, movie(audio = null, media = bilingual), PlaybackQuality.Original, online = { false }, onNotice = { notices.add(it) }) {
+                engine.tracks.value = rejectedFrench
+                runCurrent()
+                assertTrue(notices.single().contains("audio"))
+                assertTrue(notices.single().contains("reconnect"))
+                assertTrue(engine.loads.isEmpty())
+                assertEquals(5L, switcher.video.value?.selection?.audioStreamId)
+                assertEquals(0, pms.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `a failed French sync shows the playing English track and allows an explicit retry`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(503, 200)
+            val notice = CompletableDeferred<String>()
+            rig(pms, movie(audio = 5, media = bilingual), PlaybackQuality.Original, onNotice = { notice.complete(it) }) {
+                engine.tracks.value = directTracks
+                assertNull(switcher.select(TrackRequest.Audio(7), false))
+                engine.tracks.value = rejectedFrench
+                val message = notice.await()
+                assertTrue(message.contains("audio"))
+                assertTrue(message.contains("retry"))
+                assertTrue(message.contains("HTTP 503"))
+                val current = checkNotNull(switcher.video.value)
+                assertEquals(Transport.Direct, current.transport)
+                assertEquals(5L, current.selection.audioStreamId)
+                val menu = TrackMenu.of(current.item.firstPart, engine.tracks.value, current.transport)
+                assertEquals(TrackRequest.Audio(5), menu.audio.single { it.selected }.request)
+                assertTrue(engine.loads.isEmpty())
+                assertNull(switcher.select(TrackRequest.Audio(7), true))
+                engine.loads.single().assertAudioTranscode()
+                assertEquals(7L, switcher.video.value?.selection?.audioStreamId)
+            }
+            assertEquals(listOf("7" to "0", "7" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `selecting unsupported French saves it before HLS and English resumes direct play`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(3)
+            rig(pms, movie(audio = 5, media = bilingual), PlaybackQuality.Original) {
+                engine.tracks.value = rejectedFrench
+                runCurrent()
+                assertEquals(TrackSwitching.NEEDS_SERVER, switcher.select(TrackRequest.Audio(7), false))
+                assertEquals(5L, switcher.video.value?.selection?.audioStreamId)
+                engine.onLoad = { assertEquals("7", pms.next().url.queryParameter("audioStreamID")) }
+                assertNull(switcher.select(TrackRequest.Audio(7), true))
+                engine.loads.single().assertAudioTranscode()
+                engine.onLoad = {}
+                assertNull(switcher.select(TrackRequest.Audio(5), true))
+                assertTrue(engine.loads.last().entry.intent is PlaybackIntent.Direct)
+            }
+            assertEquals("5", pms.next().url.queryParameter("audioStreamID"))
+            assertEquals("s-1", pms.next().url.queryParameter("session"))
+        }
+    }
 
     @Test
     fun `turning burned subtitles off saves stream 0, stops the session and returns to direct play`() = runTest {

@@ -481,11 +481,13 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     var backProgress by remember { mutableFloatStateOf(0f) }
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     val details by viewModel.playing.collectAsStateWithLifecycle()
+    val video by viewModel.videoPlayback.collectAsStateWithLifecycle()
     val rawTracks by viewModel.engine.tracks.collectAsStateWithLifecycle()
     val cues by viewModel.engine.cues.collectAsStateWithLifecycle()
     val quality by viewModel.quality.collectAsStateWithLifecycle()
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
-    val tracks = remember(rawTracks, playing?.item) { TrackMenu.of(playing?.item?.firstPart, rawTracks) }
+    val transport = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }?.transport
+    val tracks = remember(rawTracks, playing?.item, transport) { TrackMenu.of(playing?.item?.firstPart, rawTracks, transport) }
     val videoAspectRatio by viewModel.engine.videoAspectRatio.collectAsStateWithLifecycle()
     val canPickQuality = !status.nowPlaying.live && !status.nowPlaying.local
     val activity = LocalActivity.current as? MainActivity

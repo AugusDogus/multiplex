@@ -62,6 +62,7 @@ class TrackSwitcher(
     private val decoders: DecoderSupport,
     private val scope: CoroutineScope,
     private val onNotice: (String) -> Unit,
+    private val isOnline: () -> Boolean,
     private val newSession: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     private val planDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -89,6 +90,8 @@ class TrackSwitcher(
      * side-load need no entry: the planner always burns them.
      */
     private var burnRequired: Set<Long> = emptySet()
+    /** Media3 can reject a specific stream even when the device advertises its codec. */
+    private var audioTranscodeRequired: Set<Long> = emptySet()
 
     /** Tracks [playback], which was just loaded (null when no on-demand video plays). Picks in flight go stale. */
     fun track(playback: VideoPlayback?) {
@@ -96,6 +99,7 @@ class TrackSwitcher(
         latestPick = ++ticket
         serverSelection = playback?.selection?.let { ServerSelection.Confirmed(it) }
         burnRequired = emptySet()
+        audioTranscodeRequired = emptySet()
         loaded(playback)
     }
 
@@ -153,7 +157,10 @@ class TrackSwitcher(
                 if (failure == null) _video.value = proposed
                 failure
             }
-            is TrackSwitch.Replan -> reload(proposed, decision.burnSubtitles, mine)
+            is TrackSwitch.Replan -> {
+                decision.transcodeAudioId?.let { audioTranscodeRequired = audioTranscodeRequired + it }
+                reload(proposed, decision.burnSubtitles, mine)
+            }
             is TrackSwitch.Unavailable -> decision.message
         }
 
@@ -178,8 +185,12 @@ class TrackSwitcher(
     /** Plan off the player thread. Only a current plan can replace the playing session. */
     private suspend fun reload(playback: VideoPlayback, burnSubtitles: Boolean, mine: Long): String? {
         val server = playback.server ?: return TrackSwitching.NEEDS_SERVER
+        val transcodeAudio = playback.selection.audioStreamId in audioTranscodeRequired
         val planned = withContext(planDispatcher) {
-            PlaybackPlanner.plan(identity, server, playback.item, decoders, 0, Viewport(1f, 1f), playback.quality, burnSubtitles, newSession)
+            PlaybackPlanner.plan(
+                identity, server, playback.item, decoders, 0, Viewport(1f, 1f), playback.quality,
+                burnSubtitles = burnSubtitles, transcodeAudio = transcodeAudio, newSession = newSession,
+            )
         }
         if (mine != ticket) return null
         val intent = when (planned) {
@@ -243,34 +254,51 @@ class TrackSwitcher(
         return "Could not sync the playing tracks with Plex. ${failure.message} Please try again."
     }
 
-    /**
-     * Re-applies the selection once the player lists the new stream's tracks. When direct play
-     * lists no decodable track for the selected embedded subtitle, the stream is re-planned once
-     * with it burned; [burnRequired] keeps that from repeating for the same subtitle.
-     */
+    /** A single replacement handles both rejected audio and subtitles, after any pending PUT. */
     private fun applyOnLoad() {
         applyJob?.cancel()
         val loaded = _video.value ?: return
         applyJob = scope.launch {
-            val tracks = engine.tracks.first { it.audio.isNotEmpty() || it.subtitles.isNotEmpty() }
-            val now = _video.value?.takeIf { it.entry == loaded.entry } ?: return@launch
-            val undecodable = TrackSwitching.undecodableSubtitle(now.transport, now.item.firstPart, tracks)
-            if (undecodable != null && undecodable !in burnRequired && now.server != null && !now.entry.nowPlaying.local) {
-                val mine = ticket
-                val failure = saving.withLock {
-                    // A pick or quality change may have replaced the stream while the lock was held.
-                    val current = _video.value?.takeIf { it.entry == loaded.entry } ?: return@launch
-                    if (mine != ticket || current.selection != now.selection) return@launch
-                    val warning = reconcile(current)
-                    if (mine != ticket) return@launch
-                    warning ?: reload(current, burnSubtitles = true, mine)
-                } ?: return@launch
+            engine.tracks.first { it.audio.isNotEmpty() || it.subtitles.isNotEmpty() }
+            val mine = ticket
+            saving.withLock {
                 if (mine != ticket) return@launch
-                onNotice("Subtitles could not be displayed. Select the subtitle track again to retry. $failure")
+                val now = _video.value?.takeIf { it.entry == loaded.entry } ?: return@launch
+                val plan = TrackSwitching.onLoad(now.transport, now.item.firstPart, engine.tracks.value)
+                val audio = plan.audioTranscodeRequired?.takeUnless { it in audioTranscodeRequired }
+                val burn = plan.burnRequired?.takeUnless { it in burnRequired }
+                if (audio == null && burn == null) {
+                    plan.overrides.forEach(::perform)
+                    return@launch
+                }
+                if (audio != null) audioTranscodeRequired = audioTranscodeRequired + audio
+                val warning = if (now.server == null || now.entry.nowPlaying.local || !isOnline()) {
+                    TrackSwitching.NEEDS_SERVER
+                } else {
+                    reconcile(now)
+                }
+                if (mine != ticket) return@launch
+                val failure = warning ?: reload(now, burnSubtitles = burn != null, mine) ?: return@launch
+                if (mine == ticket) fallbackFailed(now, plan, failure)
             }
-            // Track groups can refresh while a failed burn is waiting for Plex.
-            TrackSwitching.onLoad(now.transport, now.item.firstPart, engine.tracks.value).forEach(::perform)
         }
+    }
+
+    /** Keep the menu and the next save aligned with Media3, even if its groups refreshed during the PUT. */
+    private fun fallbackFailed(now: VideoPlayback, plan: TrackLoad, failure: String) {
+        val tracks = engine.tracks.value
+        val latest = TrackSwitching.onLoad(now.transport, now.item.firstPart, tracks)
+        if (plan.audioTranscodeRequired != null) {
+            val actual = TrackSwitching.playingAudioId(now.item.firstPart, tracks)
+            if (actual != null && latest.audioTranscodeRequired != null) {
+                val selection = now.selection.copy(audioStreamId = actual)
+                _video.value = now.copy(item = now.item.withSelection(selection))
+            }
+            onNotice("The selected audio could not play on this device. Select the audio track again to retry. $failure")
+        } else {
+            onNotice("Subtitles could not be displayed. Select the subtitle track again to retry. $failure")
+        }
+        latest.overrides.forEach(::perform)
     }
 
     private fun playerOnly(request: TrackRequest) = when (request) {
