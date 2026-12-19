@@ -77,19 +77,22 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
-    fun `a selected pgs or vobsub subtitle is burned in when transcoding, text subtitles are not`() {
+    fun `a selected embedded subtitle is burned in when transcoding, side-loaded files and off are not`() {
         val pgs = Stream(id = 3, streamType = 3, codec = "pgs", language = "English", selected = true)
         val vobsub = Stream(id = 4, streamType = 3, codec = "vobsub", language = "English", selected = true)
         val srt = Stream(id = 5, streamType = 3, codec = "srt", language = "English", selected = true)
+        val externalSrt = srt.copy(id = 6, key = "/library/streams/6", format = "srt")
         val unselectedPgs = pgs.copy(selected = false)
         fun burn(vararg streams: Stream): String? =
             (ok(PlaybackPlanner.plan(identity, server, movie(streams.toList()), canDirectPlay, 0, Viewport(1f, 1f), PlaybackQuality.P1080)).hls())
                 .url.toHttpUrl().queryParameter("subtitles")
         assertEquals("burn", burn(pgs))
         assertEquals("burn", burn(vobsub))
-        assertNull(burn(srt))
-        assertNull(burn(unselectedPgs))
-        assertTrue(PlaybackPlanner.burnSubtitles(movie(listOf(pgs))))
+        // Transcoded HLS carries no text rendition, so an embedded text track is burned too.
+        assertEquals("burn", burn(srt))
+        assertEquals("none", burn(externalSrt))
+        assertEquals("none", burn(unselectedPgs))
+        assertEquals(3L, PlaybackPlanner.burnedSubtitle(movie(listOf(pgs)))?.id)
         val fallback = ok(PlaybackPlanner.plan(identity, server, movie(listOf(pgs)), cannotDirectPlay, 0, Viewport(1f, 1f))).hls()
         assertEquals("burn", fallback.url.toHttpUrl().queryParameter("subtitles"))
         assertEquals("0", fallback.url.toHttpUrl().queryParameter("directStream"))

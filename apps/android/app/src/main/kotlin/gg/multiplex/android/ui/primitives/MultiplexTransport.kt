@@ -2,6 +2,8 @@ package gg.multiplex.android.ui.primitives
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,13 +110,22 @@ fun MultiplexTransport(
             FilledIconButton(onClick = onPlayPause) {
                 Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (status.paused) "Play" else "Pause")
             }
+            // The clock keeps its full width on one line; actions take what is left and scroll when tight.
             Text(
                 if (duration != null) "${formatClock(status.positionMs)} / ${formatClock(duration)}" else formatClock(status.positionMs),
                 style = MaterialTheme.typography.labelLarge,
                 color = palette.textSecondary,
-                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                softWrap = false,
             )
-            actions()
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.half),
+                    content = actions,
+                )
+            }
         }
     }
 }

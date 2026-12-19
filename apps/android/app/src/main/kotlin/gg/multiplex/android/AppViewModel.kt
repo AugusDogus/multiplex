@@ -11,7 +11,9 @@ import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
-import gg.multiplex.android.playback.TrackOption
+import gg.multiplex.android.playback.TrackRequest
+import gg.multiplex.android.playback.TrackSwitcher
+import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
@@ -128,6 +130,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val engine: PlaybackEngine = exo
     private val decoders by lazy { AndroidDecoderSupport() }
 
+    /** Audio, subtitle and quality switches of the playing on-demand video. */
+    private val switcher = TrackSwitcher(
+        graph.identity,
+        graph.library,
+        graph.transcodes,
+        exo,
+        { track, container, media -> decoders.canDirectPlay(track, container, media) },
+        viewModelScope,
+    )
+
     private val _phase = MutableStateFlow<Phase>(Phase.Starting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
@@ -196,6 +208,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             monitorProgressSync()
         }
         viewModelScope.launch { exo.samplePositions() }
+        // Track picks update the playing item's selection, so the sheet and later re-plans follow it.
+        viewModelScope.launch {
+            switcher.video.collect { video ->
+                val details = _playing.value ?: return@collect
+                if (video != null && video.item.ratingKey == details.item.ratingKey && video.item != details.item) {
+                    _playing.value = details.copy(item = video.item)
+                }
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 stepProgress(progressSample())
@@ -551,6 +572,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val resume = offlineProgress.value.resume(key)?.positionMs ?: local.item.viewOffset ?: 0
         val entry = localEntry(local)
         startPlayback(key.scope, null, listOf(entry), 0, resume, true)
+        if (entry.nowPlaying.track == MediaTrack.Video) switcher.track(VideoPlayback(null, local.item, entry, _quality.value))
         _playing.value = PlayingDetails(local.item, next = null)
     }
 
@@ -580,6 +602,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (start < 0) return
         if (home?.scope != h.scope) return
         startPlayback(h.scope, h.server, entries, start, startMs, autoPlay)
+        val video = entries[start].takeIf { it.nowPlaying.track == MediaTrack.Video && !it.nowPlaying.live }
+        if (video != null) switcher.track(VideoPlayback(h.server, full, video, _quality.value))
         _playing.value = PlayingDetails(full, next = null)
         if (full.type == "episode" && graph.network.online.value) {
             detailsJob = viewModelScope.launch { _playing.value = PlayingDetails(full, nextEpisode(h, full)) }
@@ -590,6 +614,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         flushProgress()
         playbackScope = scope
         playbackServer = server
+        switcher.track(null)
         graph.transcodes.replace(server, entries, start)
         engine.load(entries, start, startMs, autoPlay)
     }
@@ -781,7 +806,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Picks a personal quality and, when an on-demand video is playing, re-plans it through the
-     * universal transcoder at the current position. Downloaded files always play as they are.
+     * universal transcoder at the current position, keeping its audio and subtitle choice.
+     * Downloaded files always play as they are.
      */
     fun setQuality(quality: PlaybackQuality) {
         if (_quality.value == quality) return
@@ -790,8 +816,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val details = _playing.value?.takeIf { it.item.ratingKey == active.nowPlaying.ratingKey } ?: return
         if (active.nowPlaying.live || active.nowPlaying.track != MediaTrack.Video) return
         if (active.nowPlaying.local) return
-        val position = active.positionAt(SystemClock.elapsedRealtime())
         openJob?.cancel()
+        if (switcher.video.value?.item?.ratingKey == details.item.ratingKey) {
+            switcher.changeQuality(quality, graph.network.online.value)?.let(::notify)
+            return
+        }
+        val position = active.positionAt(SystemClock.elapsedRealtime())
         openJob = viewModelScope.launch {
             play(details.item, listOf(details.item), autoPlay = !active.paused, startMs = position, resolved = details.item)
         }
@@ -832,13 +862,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         detailsJob?.cancel()
         flushProgress()
         graph.transcodes.stop()
+        switcher.track(null)
         engine.stop()
         _playing.value = null
     }
 
-    fun selectTrack(option: TrackOption) = engine.selectTrack(option)
+    /**
+     * Applies an audio or subtitle pick: saved on the server, switched in the player when it can
+     * be, otherwise re-planned at the current position (a new transcode, or direct play again
+     * once burned-in subtitles are turned off).
+     */
+    fun selectTrack(request: TrackRequest) {
+        viewModelScope.launch { switcher.select(request, graph.network.online.value)?.let(::notify) }
+    }
 
-    fun disableSubtitles() = engine.disableSubtitles()
+    fun disableSubtitles() = selectTrack(TrackRequest.SubtitlesOff)
 
     /** Playback speed is personal; inside a Watch Together room SyncPlay owns the rate. */
     fun setSpeed(rate: Double) {

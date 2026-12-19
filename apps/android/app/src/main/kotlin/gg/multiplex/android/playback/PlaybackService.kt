@@ -7,6 +7,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -72,8 +73,12 @@ class PlaybackService : MediaSessionService() {
             override fun onCues(cueGroup: CueGroup) {
                 PlaybackCueBridge.publishCues(
                     cueGroup.cues.mapNotNull { cue ->
-                        val text = cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty)
-                        if (text == null && cue.bitmap == null) null else SubtitleCue(text, cue.bitmap)
+                        val bitmap = cue.bitmap
+                        if (bitmap != null) {
+                            SubtitleCue.Image(bitmap, geometry(cue))
+                        } else {
+                            cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty)?.let(SubtitleCue::Text)
+                        }
                     },
                 )
             }
@@ -97,6 +102,24 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    /** Image cue placement as Media3 decoded it, in fractions of the video frame. */
+    private fun geometry(cue: Cue): CueGeometry {
+        fun anchor(type: Int): CueAnchor? = when (type) {
+            Cue.ANCHOR_TYPE_START -> CueAnchor.Start
+            Cue.ANCHOR_TYPE_MIDDLE -> CueAnchor.Middle
+            Cue.ANCHOR_TYPE_END -> CueAnchor.End
+            else -> null
+        }
+        return CueGeometry(
+            position = cue.position.takeIf { it != Cue.DIMEN_UNSET },
+            positionAnchor = anchor(cue.positionAnchor) ?: CueAnchor.Middle,
+            line = cue.line.takeIf { it != Cue.DIMEN_UNSET && cue.lineType == Cue.LINE_TYPE_FRACTION },
+            lineAnchor = anchor(cue.lineAnchor) ?: CueAnchor.Start,
+            width = cue.size.takeIf { it != Cue.DIMEN_UNSET },
+            height = cue.bitmapHeight.takeIf { it != Cue.DIMEN_UNSET },
+        )
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player

@@ -4,6 +4,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexError
@@ -50,6 +51,8 @@ sealed interface PlaybackIntent {
         val startMs: Long,
         val subtitles: List<SubtitleSidecar> = emptyList(),
         val transcodeSession: String? = null,
+        /** The subtitle stream the transcoder draws into the video (`subtitles=burn`); null when none is. */
+        val burnedSubtitleStreamId: Long? = null,
     ) : PlaybackIntent
 
     data class Image(val url: String) : PlaybackIntent
@@ -102,6 +105,12 @@ object PlaybackPlanner {
         offsetMs: Long,
         viewport: Viewport,
         quality: PlaybackQuality = PlaybackQuality.Original,
+        /**
+         * Transcode even when direct play is possible, so the selected subtitle is drawn into the
+         * video. Used when the player cannot render that track itself; ignored when the selected
+         * subtitle is off or a side-loadable file.
+         */
+        burnSubtitles: Boolean = false,
         newSession: () -> String = { UUID.randomUUID().toString() },
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
@@ -132,7 +141,10 @@ object PlaybackPlanner {
 
         // Quality only caps video; music always plays at the source bitrate.
         val cap = quality.cap.takeIf { track == MediaTrack.Video }
-        if (cap == null && decoders.canDirectPlay(track, container, media)) {
+        // A transcode carries no subtitle rendition the player can show, so the selected embedded
+        // (or image) subtitle is drawn into the video; side-loaded files stay client-side.
+        val burned = if (track == MediaTrack.Video) burnedSubtitle(item) else null
+        if (cap == null && !(burnSubtitles && burned != null) && decoders.canDirectPlay(track, container, media)) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, "its media part key is not a path on ${server.name}")
@@ -142,17 +154,17 @@ object PlaybackPlanner {
         val path = if (track == MediaTrack.Video) "/video/:/transcode/universal/start.m3u8" else "/music/:/transcode/universal/start.m3u8"
         // A fresh id per plan, so replacing a session (quality change, next item) can stop the old one.
         val transcodeSession = newSession()
-        val burn = track == MediaTrack.Video && burnSubtitles(item)
         val url = session(identity, server, path) { builder ->
             builder.setQueryParameter("session", transcodeSession)
             builder.setQueryParameter("X-Plex-Session-Identifier", transcodeSession)
             builder.setQueryParameter("path", item.key)
-            // HLS cannot carry PGS / VobSub tracks, so the selected image subtitle is drawn into the video.
-            if (burn) builder.setQueryParameter("subtitles", "burn")
+            // Always explicit: PMS would otherwise apply its own subtitle default to the stream.
+            if (track == MediaTrack.Video) builder.setQueryParameter("subtitles", if (burned != null) "burn" else "none")
+            if (burned != null) builder.setQueryParameter("subtitleSize", "100")
             builder.setQueryParameter("protocol", "hls")
             builder.setQueryParameter("offset", (startMs / 1_000).toString())
             builder.setQueryParameter("waitForSegments", "1")
-            if (cap == null && !burn) {
+            if (cap == null && burned == null) {
                 builder.setQueryParameter("directStream", "1")
             } else {
                 // Bitrate caps and burned subtitles both require encoding the video.
@@ -166,15 +178,29 @@ object PlaybackPlanner {
                 builder.setQueryParameter("videoResolution", cap.resolution)
             }
         } ?: return unsupported(item, "the server address is invalid")
-        return PlexResult.ok(PlaybackIntent.Hls(track, url, live = false, startMs = startMs, subtitles = subtitles, transcodeSession = transcodeSession))
+        return PlexResult.ok(
+            PlaybackIntent.Hls(
+                track,
+                url,
+                live = false,
+                startMs = startMs,
+                subtitles = subtitles,
+                transcodeSession = transcodeSession,
+                burnedSubtitleStreamId = burned?.id,
+            ),
+        )
     }
 
-    /** Image-based subtitle codecs as PMS reports them; these never survive an HLS transcode as text. */
-    private val IMAGE_SUBTITLE_CODECS = setOf("pgs", "pgssub", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub", "dvb_subtitle", "dvbsub")
+    /**
+     * The selected subtitle a transcode of [item] must burn in: any embedded track (PGS, VobSub,
+     * or text the transcoded HLS cannot carry) or an external file the player cannot side-load.
+     * Null when subtitles are off or the selection is a side-loadable file.
+     */
+    fun burnedSubtitle(item: MediaItem): Stream? =
+        item.firstPart?.streams(StreamKind.Subtitle).orEmpty().firstOrNull { it.selected }?.takeUnless(::sideLoadable)
 
-    /** Whether a transcode of [item] must burn in its selected subtitle (PGS, VobSub, DVB). */
-    fun burnSubtitles(item: MediaItem): Boolean =
-        item.firstPart?.streams(StreamKind.Subtitle).orEmpty().any { it.selected && (it.codec?.lowercase() in IMAGE_SUBTITLE_CODECS || it.format?.lowercase() in IMAGE_SUBTITLE_CODECS) }
+    /** A subtitle file next to the media in a format the player parses itself (SRT, ASS, VTT, TTML). */
+    fun sideLoadable(stream: Stream): Boolean = stream.key != null && SubtitleMime.of(stream.format ?: stream.codec) != null
 
     /**
      * Sidecar subtitle streams of [item] that the player can side-load, with authenticated URLs.

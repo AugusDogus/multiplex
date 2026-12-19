@@ -24,7 +24,7 @@ val PlexJson: Json = Json {
     encodeDefaults = true
 }
 
-enum class HttpMethod { GET, POST, DELETE }
+enum class HttpMethod { GET, POST, PUT, DELETE }
 
 /** Thin typed HTTP boundary over OkHttp. Every response is decoded here or rejected as a value. */
 class PlexHttp(
@@ -87,6 +87,7 @@ class PlexHttp(
         when (method) {
             HttpMethod.GET -> builder.get()
             HttpMethod.POST -> builder.post(requestBody)
+            HttpMethod.PUT -> builder.put(requestBody)
             HttpMethod.DELETE -> builder.delete()
         }
         // Never follow redirects: a token could leak off-origin, and an unauthenticated

@@ -56,6 +56,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     override val cues: StateFlow<List<SubtitleCue>> = PlaybackCueBridge.cues
 
+    override val videoAspectRatio: StateFlow<Float?> = PlaybackCueBridge.videoAspectRatio
+
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
     private var queue: List<QueueEntry> = emptyList()
@@ -135,6 +137,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
         PlaybackCueBridge.clear()
+        // The old item's tracks must never be mistaken for the new one's while it prepares.
+        _tracks.value = PlayerTracks.None
         val first = queue.getOrNull(startIndex)?.intent
         val seekMs = if (first is PlaybackIntent.Hls && first.live) 0 else startMs
         val items = queue.map { it.toMediaItem() }
@@ -255,11 +259,13 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 "Retry, or pick a lower quality to have the server transcode it."
 
         fun Tracks.toPlayerTracks(): PlayerTracks {
-            fun options(type: TrackType, trackType: Int): List<TrackOption> =
-                groups.withIndex().filter { it.value.type == trackType }.flatMap { (groupIndex, group) ->
-                    (0 until group.length).filter(group::isTrackSupported).map { trackIndex ->
+            fun options(type: TrackType, trackType: Int): List<TrackOption> {
+                var embedded = 0
+                return groups.withIndex().filter { it.value.type == trackType }.flatMap { (groupIndex, group) ->
+                    (0 until group.length).map { trackIndex ->
                         val format = group.getTrackFormat(trackIndex)
                         val language = format.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }
+                        val sidecar = sidecarStreamId(format.id)
                         TrackOption(
                             type = type,
                             groupIndex = groupIndex,
@@ -268,10 +274,19 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                             language = language,
                             selected = group.isTrackSelected(trackIndex),
                             codec = format.codecs ?: format.sampleMimeType?.substringAfter('/'),
+                            supported = group.isTrackSupported(trackIndex),
+                            sidecarStreamId = sidecar,
+                            embeddedIndex = if (sidecar == null) embedded++ else null,
                         )
                     }
                 }
+            }
             return PlayerTracks(options(TrackType.Audio, C.TRACK_TYPE_AUDIO), options(TrackType.Subtitle, C.TRACK_TYPE_TEXT))
         }
+
+        private val SIDECAR_ID = Regex("""plex-subtitle-(\d+)$""")
+
+        /** The Plex stream id in a side-loaded subtitle's id (`plex-subtitle-12`, or `1:plex-subtitle-12` once merged). */
+        fun sidecarStreamId(id: String?): Long? = id?.let { SIDECAR_ID.find(it) }?.groupValues?.get(1)?.toLongOrNull()
     }
 }

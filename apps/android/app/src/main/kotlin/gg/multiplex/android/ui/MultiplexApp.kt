@@ -85,7 +85,7 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.PlaybackStatus
-import gg.multiplex.android.playback.TrackLabels
+import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.ui.primitives.ImageResolver
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
@@ -111,6 +111,7 @@ import gg.multiplex.android.ui.screens.ShowScreen
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SpeedSheet
 import gg.multiplex.android.ui.screens.SubtitleOverlay
+import gg.multiplex.android.ui.screens.ImageSubtitles
 import gg.multiplex.android.ui.screens.TogetherScreen
 import gg.multiplex.android.ui.screens.TrackSheet
 import gg.multiplex.android.ui.screens.qualityLabel
@@ -477,7 +478,8 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     val cues by viewModel.engine.cues.collectAsStateWithLifecycle()
     val quality by viewModel.quality.collectAsStateWithLifecycle()
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
-    val tracks = remember(rawTracks, playing?.item) { TrackLabels.withPlex(rawTracks, playing?.item?.firstPart) }
+    val tracks = remember(rawTracks, playing?.item) { TrackMenu.of(playing?.item?.firstPart, rawTracks) }
+    val videoAspectRatio by viewModel.engine.videoAspectRatio.collectAsStateWithLifecycle()
     val canPickQuality = !status.nowPlaying.live && !status.nowPlaying.local
     val activity = LocalActivity.current as? MainActivity
     val pip = activity?.inPictureInPicture == true
@@ -529,6 +531,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             .background(Multiplex.palette.canvas),
     ) {
         viewModel.engine.VideoSurface(Modifier.fillMaxSize())
+        ImageSubtitles(cues, videoAspectRatio, Modifier.matchParentSize())
         if (!pip) Box(Modifier.matchParentSize().pointerInput(pinned) {
             detectTapGestures { if (!pinned) chrome = !chrome }
         })
@@ -568,7 +571,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                         Icon(Icons.Default.Groups, "Room chat and reactions", tint = Multiplex.palette.textPrimary)
                     }
                 }
-                if (tracks.audio.size > 1 || tracks.subtitles.isNotEmpty()) {
+                if (tracks.hasChoices) {
                     IconButton(onClick = { sheet = PlayerSheet.Tracks }) { Icon(Icons.Default.Subtitles, "Audio and subtitles", tint = Multiplex.palette.textPrimary) }
                 }
                 if (canPickQuality) {

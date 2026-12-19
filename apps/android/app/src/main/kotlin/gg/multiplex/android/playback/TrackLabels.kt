@@ -36,12 +36,19 @@ object TrackLabels {
     )
     private val whitespace = Regex("""\s+""")
 
+    /** Labels for an item's Plex audio streams, told apart like relabeled player tracks. */
+    fun audio(streams: List<Stream>): List<String> = unique(streams.map { it.label }, streams.map(::streamDetails))
+
+    /** Labels for an item's Plex subtitle streams; an embedded and an external file of one language read apart. */
+    fun subtitles(streams: List<Stream>): List<String> =
+        unique(streams.map { subtitle(null, it) }, streams.map { listOfNotNull("External".takeIf { _ -> it.isExternal }) })
+
     /** Keep language and accessibility cues. Container names are useless to a viewer. */
-    private fun subtitle(option: TrackOption, stream: Stream?): String {
-        val language = stream?.language ?: (stream?.languageCode ?: option.language)?.let {
+    private fun subtitle(option: TrackOption?, stream: Stream?): String {
+        val language = stream?.language ?: (stream?.languageCode ?: option?.language)?.let {
             Locale.forLanguageTag(it).displayLanguage.ifBlank { it }
         }
-        val raw = stream?.label ?: option.label
+        val raw = stream?.label ?: option?.label.orEmpty()
         val clean = raw.replace(subtitleCodec, "").replace("()", "").replace("[]", "")
             .trim(' ', '·', '-', ',').replace(whitespace, " ")
         val base = clean.ifBlank { language ?: "Subtitles" }

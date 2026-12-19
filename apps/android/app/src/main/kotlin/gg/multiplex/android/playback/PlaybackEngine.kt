@@ -47,7 +47,7 @@ sealed interface PlaybackStatus {
 
 enum class TrackType { Audio, Subtitle }
 
-/** One selectable track as the player sees it; [groupIndex]/[trackIndex] address it in the player. */
+/** One track as the player sees it; [groupIndex]/[trackIndex] address it in the player. */
 data class TrackOption(
     val type: TrackType,
     val groupIndex: Int,
@@ -57,9 +57,15 @@ data class TrackOption(
     val selected: Boolean,
     /** Codec or MIME subtype (`eac3`, `x-subrip`), used to tell same-named tracks apart. */
     val codec: String? = null,
+    /** Whether this device can decode it; unsupported tracks are kept so they line up with Plex streams. */
+    val supported: Boolean = true,
+    /** The Plex stream id of a side-loaded subtitle file; null for tracks inside the media. */
+    val sidecarStreamId: Long? = null,
+    /** Order among this type's tracks inside the media (supported or not); null for side-loaded files. */
+    val embeddedIndex: Int? = null,
 )
 
-/** Selectable audio and subtitle tracks of the current item. */
+/** Audio and subtitle tracks of the current item, including ones this device cannot decode. */
 data class PlayerTracks(val audio: List<TrackOption>, val subtitles: List<TrackOption>) {
     val subtitlesOff: Boolean get() = subtitles.none { it.selected }
 
@@ -68,10 +74,17 @@ data class PlayerTracks(val audio: List<TrackOption>, val subtitles: List<TrackO
     }
 }
 
-data class SubtitleCue(val text: String?, val bitmap: Bitmap?)
+/** One subtitle cue showing right now. */
+sealed interface SubtitleCue {
+    data class Text(val text: String) : SubtitleCue
+
+    /** An image cue (PGS, VobSub, DVB) placed by [geometry] inside the video frame. */
+    data class Image(val bitmap: Bitmap, val geometry: CueGeometry) : SubtitleCue
+}
 
 private val NoTracks: StateFlow<PlayerTracks> = MutableStateFlow(PlayerTracks.None)
 private val NoCues: StateFlow<List<SubtitleCue>> = MutableStateFlow(emptyList())
+private val NoAspectRatio: StateFlow<Float?> = MutableStateFlow(null)
 
 /** The playback backend the UI drives: Media3 ExoPlayer behind a `MediaSession`. */
 interface PlaybackEngine {
@@ -95,6 +108,9 @@ interface PlaybackEngine {
 
     /** Text and bitmap subtitle cues showing right now, top to bottom; empty when none are. */
     val cues: StateFlow<List<SubtitleCue>> get() = NoCues
+
+    /** Display aspect ratio of the decoded video; null until the first frame size is known. */
+    val videoAspectRatio: StateFlow<Float?> get() = NoAspectRatio
 
     /** Re-prepares the current item after a playback error, keeping its position. */
     fun retry() = Unit

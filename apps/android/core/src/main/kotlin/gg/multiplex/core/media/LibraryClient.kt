@@ -195,6 +195,22 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun stopTranscode(server: VerifiedServer, sessionId: String): PlexResult<Unit> =
         pmsAction(server, "Stop transcode session $sessionId", "/video/:/transcode/universal/stop?session=${encode(sessionId)}")
 
+    /**
+     * Stores the part's audio and subtitle choice on the server, where the universal transcoder
+     * reads it. Subtitles off is sent as `subtitleStreamID=0`; a null audio stream is left as is.
+     */
+    suspend fun selectStreams(server: VerifiedServer, partId: Long, selection: StreamSelection): PlexResult<Unit> {
+        val operation = "Select streams for part $partId on ${server.name}"
+        val query = buildList {
+            selection.audioStreamId?.let { add("audioStreamID=$it") }
+            add("subtitleStreamID=${selection.subtitleStreamId ?: 0}")
+            add("allParts=1")
+        }.joinToString("&")
+        return resolveUrl(operation, server.uri, "/library/parts/$partId?$query").flatMap { url ->
+            http.empty(operation, url, token = server.accessToken, method = HttpMethod.PUT)
+        }
+    }
+
     companion object {
         private const val LIBRARY_IDENTIFIER = "com.plexapp.plugins.library"
         private const val SEARCH_LIMIT = 20

@@ -1,0 +1,458 @@
+package gg.multiplex.android
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import gg.multiplex.android.playback.CueAnchor
+import gg.multiplex.android.playback.CueGeometry
+import gg.multiplex.android.playback.CueLayout
+import gg.multiplex.android.playback.CueRect
+import gg.multiplex.android.playback.NowPlaying
+import gg.multiplex.android.playback.PlaybackEngine
+import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.PlayerTrackAction
+import gg.multiplex.android.playback.PlayerTracks
+import gg.multiplex.android.playback.QueueEntry
+import gg.multiplex.android.playback.TrackMenu
+import gg.multiplex.android.playback.TrackOption
+import gg.multiplex.android.playback.TrackRequest
+import gg.multiplex.android.playback.TrackSwitch
+import gg.multiplex.android.playback.TrackSwitcher
+import gg.multiplex.android.playback.TrackSwitching
+import gg.multiplex.android.playback.TrackType
+import gg.multiplex.android.playback.TranscodeSessions
+import gg.multiplex.android.playback.Transport
+import gg.multiplex.android.playback.VideoPlayback
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.media.MediaInfo
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.Stream
+import gg.multiplex.core.media.StreamSelection
+import gg.multiplex.core.media.withSelection
+import gg.multiplex.core.net.ClientIdentity
+import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.playback.DecoderSupport
+import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.playback.PlaybackPlanner
+import gg.multiplex.core.playback.PlaybackQuality
+import gg.multiplex.core.playback.Viewport
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+private val english = Stream(id = 11, streamType = 2, codec = "eac3", languageCode = "eng")
+private val commentary = Stream(id = 12, streamType = 2, codec = "aac", languageCode = "eng", title = "Commentary")
+private val embeddedText = Stream(id = 21, streamType = 3, codec = "srt", languageCode = "eng")
+private val embeddedPgs = Stream(id = 22, streamType = 3, codec = "pgs", languageCode = "fra")
+private val externalSrt = Stream(id = 23, streamType = 3, codec = "srt", format = "srt", key = "/library/streams/23", languageCode = "spa")
+
+private val part = Part("/library/parts/77/file.mkv", "mkv", id = 77, streams = listOf(english, commentary, embeddedText, embeddedPgs, externalSrt))
+
+private fun movie(audio: Long = english.id, subtitle: Long? = null) = MediaItem(
+    ratingKey = "1",
+    key = "/library/metadata/1",
+    type = "movie",
+    title = "Heat",
+    duration = 6_000_000,
+    media = listOf(MediaInfo(container = "mkv", parts = listOf(part))),
+).withSelection(StreamSelection(audio, subtitle))
+
+private fun option(type: TrackType, group: Int, selected: Boolean = false, supported: Boolean = true, embedded: Int? = null, sidecar: Long? = null, language: String? = "en") =
+    TrackOption(type, group, 0, "Track $group", language, selected, supported = supported, sidecarStreamId = sidecar, embeddedIndex = embedded)
+
+/** What ExoPlayer lists for [part] on direct play: two audio tracks, two embedded subtitles and the SRT file. */
+private val directTracks = PlayerTracks(
+    audio = listOf(option(TrackType.Audio, 0, selected = true, embedded = 0), option(TrackType.Audio, 1, embedded = 1)),
+    subtitles = listOf(
+        option(TrackType.Subtitle, 2, embedded = 0),
+        option(TrackType.Subtitle, 3, embedded = 1, language = "fr"),
+        option(TrackType.Subtitle, 4, sidecar = externalSrt.id, language = "es"),
+    ),
+)
+
+class TrackSwitchingTest {
+    @Test
+    fun `turning burned subtitles off needs a new stream, other subtitles turn off in the player`() {
+        val burned = Transport.Transcode(burnedSubtitleStreamId = embeddedPgs.id)
+        assertEquals(TrackSwitch.Replan(burnSubtitles = false), TrackSwitching.decide(TrackRequest.SubtitlesOff, burned, part, PlayerTracks.None, canReplan = true))
+        val native = TrackSwitch.Native(PlayerTrackAction.DisableSubtitles)
+        assertEquals(native, TrackSwitching.decide(TrackRequest.SubtitlesOff, Transport.Direct, part, directTracks, canReplan = true))
+        assertEquals(native, TrackSwitching.decide(TrackRequest.SubtitlesOff, Transport.Transcode(null), part, directTracks, canReplan = true))
+        assertEquals(TrackSwitch.Unavailable(TrackSwitching.NEEDS_SERVER), TrackSwitching.decide(TrackRequest.SubtitlesOff, burned, part, PlayerTracks.None, canReplan = false))
+    }
+
+    @Test
+    fun `on a transcode, audio and embedded subtitles re-plan while attached files switch in place`() {
+        val plain = Transport.Transcode(null)
+        assertEquals(TrackSwitch.Replan(false), TrackSwitching.decide(TrackRequest.Audio(commentary.id), plain, part, PlayerTracks.None, true))
+        assertEquals(TrackSwitch.Replan(true), TrackSwitching.decide(TrackRequest.Audio(commentary.id), Transport.Transcode(embeddedPgs.id), part, PlayerTracks.None, true))
+        assertEquals(TrackSwitch.Replan(true), TrackSwitching.decide(TrackRequest.Subtitle(embeddedText.id), plain, part, PlayerTracks.None, true))
+        assertEquals(TrackSwitch.Replan(true), TrackSwitching.decide(TrackRequest.Subtitle(embeddedPgs.id), plain, part, PlayerTracks.None, true))
+        val sidecarOnly = PlayerTracks(emptyList(), listOf(option(TrackType.Subtitle, 1, sidecar = externalSrt.id)))
+        assertEquals(
+            TrackSwitch.Native(PlayerTrackAction.Select(sidecarOnly.subtitles.single())),
+            TrackSwitching.decide(TrackRequest.Subtitle(externalSrt.id), plain, part, sidecarOnly, true),
+        )
+        // A burned track must leave the picture before the file can show.
+        assertEquals(TrackSwitch.Replan(false), TrackSwitching.decide(TrackRequest.Subtitle(externalSrt.id), Transport.Transcode(embeddedPgs.id), part, sidecarOnly, true))
+    }
+
+    @Test
+    fun `on direct play, decodable embedded tracks switch in the player and undecodable subtitles are burned`() {
+        assertEquals(
+            TrackSwitch.Native(PlayerTrackAction.Select(directTracks.audio[1])),
+            TrackSwitching.decide(TrackRequest.Audio(commentary.id), Transport.Direct, part, directTracks, true),
+        )
+        assertEquals(
+            TrackSwitch.Native(PlayerTrackAction.Select(directTracks.subtitles[1])),
+            TrackSwitching.decide(TrackRequest.Subtitle(embeddedPgs.id), Transport.Direct, part, directTracks, true),
+        )
+        assertEquals(
+            TrackSwitch.Native(PlayerTrackAction.Select(directTracks.subtitles[2])),
+            TrackSwitching.decide(TrackRequest.Subtitle(externalSrt.id), Transport.Direct, part, directTracks, true),
+        )
+        val noPgs = directTracks.copy(subtitles = directTracks.subtitles.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
+        assertEquals(TrackSwitch.Replan(true), TrackSwitching.decide(TrackRequest.Subtitle(embeddedPgs.id), Transport.Direct, part, noPgs, true))
+        val noCommentary = directTracks.copy(audio = directTracks.audio.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
+        assertTrue(TrackSwitching.decide(TrackRequest.Audio(commentary.id), Transport.Direct, part, noCommentary, true) is TrackSwitch.Unavailable)
+    }
+
+    @Test
+    fun `embedded tracks match by order, or by a unique language when the player skipped one`() {
+        assertEquals(directTracks.subtitles[0], TrackSwitching.match(embeddedText, part, directTracks))
+        val skipped = directTracks.copy(subtitles = listOf(directTracks.subtitles[1], directTracks.subtitles[2]).map { if (it.embeddedIndex != null) it.copy(embeddedIndex = 0) else it })
+        assertEquals(skipped.subtitles[0], TrackSwitching.match(embeddedPgs, part, skipped))
+        assertNull(TrackSwitching.match(embeddedText, part, skipped))
+    }
+
+    @Test
+    fun `a fresh stream re-selects the part's tracks in the player, or hides files under burned subtitles`() {
+        val item = movie(audio = commentary.id, subtitle = embeddedPgs.id)
+        assertEquals(
+            listOf(PlayerTrackAction.Select(directTracks.audio[1]), PlayerTrackAction.Select(directTracks.subtitles[1])),
+            TrackSwitching.onLoad(Transport.Direct, item.firstPart, directTracks),
+        )
+        val files = PlayerTracks(listOf(option(TrackType.Audio, 0, selected = true)), listOf(option(TrackType.Subtitle, 1, selected = true, sidecar = externalSrt.id)))
+        assertEquals(listOf(PlayerTrackAction.DisableSubtitles), TrackSwitching.onLoad(Transport.Transcode(embeddedPgs.id), item.firstPart, files))
+        assertEquals(listOf(PlayerTrackAction.DisableSubtitles), TrackSwitching.onLoad(Transport.Transcode(null), movie().firstPart, files))
+        val unselected = files.copy(subtitles = files.subtitles.map { it.copy(selected = false) })
+        assertEquals(
+            listOf(PlayerTrackAction.Select(unselected.subtitles.single())),
+            TrackSwitching.onLoad(Transport.Transcode(null), movie(subtitle = externalSrt.id).firstPart, unselected),
+        )
+        assertEquals(emptyList<PlayerTrackAction>(), TrackSwitching.onLoad(Transport.Fixed, item.firstPart, directTracks))
+    }
+
+    @Test
+    fun `the sheet lists plex streams when the item has them and decodable player tracks otherwise`() {
+        val menu = TrackMenu.of(movie(subtitle = embeddedText.id).firstPart, PlayerTracks.None)
+        assertEquals(listOf(TrackRequest.Audio(english.id), TrackRequest.Audio(commentary.id)), menu.audio.map { it.request })
+        assertEquals(listOf(true, false), menu.audio.map { it.selected })
+        assertEquals(listOf(21L, 22L, 23L).map(TrackRequest::Subtitle), menu.subtitles.map { it.request })
+        assertEquals(listOf(true, false, false), menu.subtitles.map { it.selected })
+        val bare = TrackMenu.of(null, directTracks.copy(audio = directTracks.audio + option(TrackType.Audio, 9, supported = false)))
+        assertEquals(2, bare.audio.size)
+        assertTrue(bare.audio.all { it.request is TrackRequest.Player })
+        assertTrue(bare.subtitlesOff)
+    }
+}
+
+class CueLayoutTest {
+    private val portrait = CueLayout.videoFrame(1080f, 2340f, 16f / 9)
+
+    private fun assertRect(expected: CueRect, actual: CueRect) {
+        assertEquals(expected.left, actual.left, 0.01f)
+        assertEquals(expected.top, actual.top, 0.01f)
+        assertEquals(expected.width, actual.width, 0.01f)
+        assertEquals(expected.height, actual.height, 0.01f)
+    }
+
+    @Test
+    fun `the video frame is the aspect-fitted box the surface draws into`() {
+        assertRect(CueRect(0f, (2340f - 607.5f) / 2, 1080f, 607.5f), portrait)
+        assertRect(CueRect(420f, 0f, 1440f, 1080f), CueLayout.videoFrame(2280f, 1080f, 4f / 3))
+        assertRect(CueRect(0f, 0f, 100f, 50f), CueLayout.videoFrame(100f, 50f, null))
+    }
+
+    @Test
+    fun `an image cue scales with the video frame where the cue places it`() {
+        val pgs = CueGeometry(position = 0.25f, positionAnchor = CueAnchor.Start, line = 0.8f, lineAnchor = CueAnchor.Start, width = 0.5f, height = 0.1f)
+        val rect = CueLayout.place(pgs, bitmapWidth = 960, bitmapHeight = 108, frame = portrait, bottomInset = 0f)
+        assertEquals(270f, rect.left, 0.01f)
+        assertEquals(portrait.top + 486f, rect.top, 0.01f)
+        assertEquals(540f, rect.width, 0.01f)
+        assertEquals(60.75f, rect.height, 0.01f)
+    }
+
+    @Test
+    fun `an image cue without geometry sits bottom-center, capped inside the frame`() {
+        val rect = CueLayout.place(CueGeometry(), bitmapWidth = 1920, bitmapHeight = 200, frame = portrait, bottomInset = 24f)
+        assertEquals(1080f, rect.width, 0.01f)
+        assertEquals(112.5f, rect.height, 0.01f)
+        assertEquals(0f, rect.left, 0.01f)
+        assertEquals(portrait.top + portrait.height - 112.5f - 24f, rect.top, 0.01f)
+        val tall = CueLayout.place(CueGeometry(), bitmapWidth = 400, bitmapHeight = 400, frame = portrait, bottomInset = 0f)
+        assertEquals(portrait.height / 3, tall.height, 0.01f)
+        assertEquals((1080f - tall.width) / 2, tall.left, 0.01f)
+    }
+
+    @Test
+    fun `an oversized or misplaced cue is shrunk and clamped into the frame`() {
+        val rect = CueLayout.place(CueGeometry(position = 0.9f, positionAnchor = CueAnchor.Start, line = 0.95f, width = 2f), 400, 100, portrait, 0f)
+        assertEquals(1080f, rect.width, 0.01f)
+        assertEquals(0f, rect.left, 0.01f)
+        assertTrue(rect.top + rect.height <= portrait.top + portrait.height + 0.01f)
+    }
+}
+
+private class FakeEngine : PlaybackEngine {
+    data class Load(val entry: QueueEntry, val startMs: Long, val autoPlay: Boolean)
+
+    override val status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
+    override val tracks = MutableStateFlow(PlayerTracks.None)
+    val loads = mutableListOf<Load>()
+    val actions = mutableListOf<PlayerTrackAction>()
+
+    override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
+        loads += Load(queue[startIndex], startMs, autoPlay)
+        tracks.value = PlayerTracks.None
+    }
+
+    override fun selectTrack(option: TrackOption) {
+        actions += PlayerTrackAction.Select(option)
+    }
+
+    override fun disableSubtitles() {
+        actions += PlayerTrackAction.DisableSubtitles
+    }
+
+    override fun play() = Unit
+    override fun pause() = Unit
+    override fun seekTo(positionMs: Long) = Unit
+    override fun setRate(rate: Double) = Unit
+    override fun skipNext() = Unit
+    override fun skipPrevious() = Unit
+    override fun stop() = Unit
+
+    @Composable
+    override fun VideoSurface(modifier: Modifier) = Unit
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TrackSwitcherTest {
+    private val identity = ClientIdentity("client")
+    private val decoders = DecoderSupport { _, _, _ -> true }
+    private val nowPlaying = NowPlaying("1", "Heat", null, null, MediaTrack.Video, live = false)
+
+    private class Rig(val server: VerifiedServer, val engine: FakeEngine, val sessions: TranscodeSessions, val switcher: TrackSwitcher)
+
+    /**
+     * Plays [item] at [quality] from 10:00 (paused unless [playing]) with session `s-1`, then runs
+     * [body]; later plans get `s-2`, `s-3`... Transcode stops finish before the rig is torn down.
+     */
+    private suspend fun TestScope.rig(pms: MockWebServer, item: MediaItem, quality: PlaybackQuality, burn: Boolean = false, playing: Boolean = true, body: suspend Rig.() -> Unit) {
+        val test = this
+        val server = VerifiedServer("Den", "a", pms.url("/").toString().trimEnd('/'), "token-a", local = true, relay = false)
+        val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
+        coroutineScope {
+            val sessions = TranscodeSessions(library, this)
+            val ids = generateSequence(1) { it + 1 }.map { "s-$it" }.iterator()
+            val engine = FakeEngine()
+            val switcher = TrackSwitcher(identity, library, sessions, engine, decoders, test.backgroundScope, newSession = { ids.next() }, clock = { 0L })
+            val intent = when (val planned = PlaybackPlanner.plan(identity, server, item, decoders, 0, Viewport(1f, 1f), quality, burn, newSession = { ids.next() })) {
+                is PlexResult.Ok -> planned.value
+                is PlexResult.Err -> throw AssertionError("expected a plan, got ${planned.error}")
+            }
+            val entry = QueueEntry(intent, nowPlaying)
+            sessions.replace(server, listOf(entry), 0)
+            engine.status.value = PlaybackStatus.Active(nowPlaying, 600_000, 6_000_000, paused = !playing, buffering = false, rate = 1f, hasNext = false, sampledAtMs = 0)
+            switcher.track(VideoPlayback(server, item, entry, quality))
+            Rig(server, engine, sessions, switcher).body()
+        }
+    }
+
+    private fun MockWebServer.ok(count: Int) = repeat(count) { enqueue(MockResponse.Builder().code(200).build()) }
+
+    private fun MockWebServer.next(): RecordedRequest = checkNotNull(takeRequest(5, TimeUnit.SECONDS)) { "expected another request to the server" }
+
+    private val FakeEngine.Load.hls: PlaybackIntent.Hls get() = entry.intent as? PlaybackIntent.Hls ?: throw AssertionError("expected HLS, got ${entry.intent}")
+
+    @Test
+    fun `turning burned subtitles off saves stream 0, stops the session and returns to direct play`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(2)
+            // An image subtitle this device could not render, burned in at Original quality.
+            rig(pms, movie(subtitle = embeddedPgs.id), PlaybackQuality.Original, burn = true) {
+                assertEquals(Transport.Transcode(embeddedPgs.id), switcher.video.value?.transport)
+                assertNull(switcher.select(TrackRequest.SubtitlesOff, online = true))
+                val load = engine.loads.single()
+                assertTrue(load.entry.intent is PlaybackIntent.Direct)
+                assertEquals(600_000L, load.startMs)
+                assertTrue(load.autoPlay)
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+            }
+            val put = pms.next()
+            assertEquals("PUT", put.method)
+            assertEquals("/library/parts/77", put.url.encodedPath)
+            assertEquals("0", put.url.queryParameter("subtitleStreamID"))
+            assertEquals("token-a", put.headers["X-Plex-Token"])
+            val stop = pms.next()
+            assertEquals("/video/:/transcode/universal/stop", stop.url.encodedPath)
+            assertEquals("s-1", stop.url.queryParameter("session"))
+            assertEquals(2, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `turning burned subtitles off on a capped transcode re-plans without burning`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(2)
+            rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
+                assertNull(switcher.select(TrackRequest.SubtitlesOff, online = true))
+                val hls = engine.loads.single().hls
+                assertEquals("none", hls.url.toHttpUrl().queryParameter("subtitles"))
+                assertEquals("s-2", hls.transcodeSession)
+                assertNull(hls.burnedSubtitleStreamId)
+                assertEquals(Transport.Transcode(null), switcher.video.value?.transport)
+            }
+            assertEquals("0", pms.next().url.queryParameter("subtitleStreamID"))
+            assertEquals("s-1", pms.next().url.queryParameter("session"))
+        }
+    }
+
+    @Test
+    fun `switching audio or an embedded subtitle while transcoding saves it, then re-plans with a fresh session`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(4)
+            rig(pms, movie(), PlaybackQuality.P720, playing = false) {
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = true))
+                assertEquals("s-2", engine.loads[0].hls.transcodeSession)
+                assertEquals("none", engine.loads[0].hls.url.toHttpUrl().queryParameter("subtitles"))
+                assertFalse(engine.loads[0].autoPlay)
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedText.id), online = true))
+                val burned = engine.loads[1].hls
+                assertEquals("s-3", burned.transcodeSession)
+                assertEquals("burn", burned.url.toHttpUrl().queryParameter("subtitles"))
+                assertEquals("100", burned.url.toHttpUrl().queryParameter("subtitleSize"))
+                assertEquals(embeddedText.id, burned.burnedSubtitleStreamId)
+                assertEquals(StreamSelection(commentary.id, embeddedText.id), switcher.video.value?.selection)
+            }
+            // Saves are ordered; each replaced session's stop may race the next save.
+            val requests = List(4) { pms.next() }
+            val (puts, stops) = requests.partition { it.method == "PUT" }
+            assertEquals(listOf("12" to "0", "12" to "21"), puts.map { it.url.queryParameter("audioStreamID") to it.url.queryParameter("subtitleStreamID") })
+            assertEquals(setOf("s-1", "s-2"), stops.map { it.url.queryParameter("session") }.toSet())
+        }
+    }
+
+    @Test
+    fun `a decodable track on direct play switches in the player at once and is saved without a reload`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(1)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                engine.actions.clear()
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true))
+                assertEquals(listOf(PlayerTrackAction.Select(directTracks.subtitles[1])), engine.actions)
+                assertTrue(engine.loads.isEmpty())
+                assertEquals(embeddedPgs.id, switcher.video.value?.selection?.subtitleStreamId)
+            }
+            assertEquals("22", pms.next().url.queryParameter("subtitleStreamID"))
+            assertEquals(1, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `changing quality keeps the chosen tracks, burned on a transcode and re-selected on direct play`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(1)
+            rig(pms, movie(audio = commentary.id, subtitle = embeddedText.id), PlaybackQuality.Original) {
+                assertNull(switcher.changeQuality(PlaybackQuality.P480, online = true))
+                val capped = engine.loads[0].hls
+                assertEquals("burn", capped.url.toHttpUrl().queryParameter("subtitles"))
+                assertEquals(embeddedText.id, capped.burnedSubtitleStreamId)
+                assertEquals("s-1", capped.transcodeSession)
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                assertTrue(engine.loads[1].entry.intent is PlaybackIntent.Direct)
+                assertEquals(StreamSelection(commentary.id, embeddedText.id), switcher.video.value?.selection)
+                engine.tracks.value = directTracks
+                runCurrent()
+                assertEquals(listOf(PlayerTrackAction.Select(directTracks.audio[1]), PlayerTrackAction.Select(directTracks.subtitles[0])), engine.actions)
+            }
+            // Quality changes save nothing; they only stop the session they replace.
+            assertEquals("s-1", pms.next().url.queryParameter("session"))
+            assertEquals(1, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `a failed save keeps the current stream and says so`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(MockResponse.Builder().code(500).build())
+            rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
+                val message = switcher.select(TrackRequest.SubtitlesOff, online = true)
+                assertTrue(message.orEmpty().contains("HTTP 500"))
+                assertTrue(message.orEmpty().contains("current track keeps playing"))
+                assertTrue(engine.loads.isEmpty())
+                assertEquals(embeddedText.id, switcher.video.value?.selection?.subtitleStreamId)
+            }
+            assertEquals(1, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `only the newest of overlapping picks re-plans`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(4)
+            rig(pms, movie(), PlaybackQuality.P720) {
+                val first = async { switcher.select(TrackRequest.Audio(commentary.id), online = true) }
+                runCurrent()
+                assertNull(switcher.select(TrackRequest.Audio(english.id), online = true))
+                assertNull(first.await())
+                assertEquals(1, engine.loads.size)
+                assertEquals("s-2", engine.loads.single().hls.transcodeSession)
+                assertEquals(english.id, switcher.video.value?.selection?.audioStreamId)
+            }
+            assertEquals(3, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `without the server a re-plan is refused and nothing changes`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
+                assertEquals(TrackSwitching.NEEDS_SERVER, switcher.select(TrackRequest.SubtitlesOff, online = false))
+                assertEquals(TrackSwitching.NEEDS_SERVER, switcher.changeQuality(PlaybackQuality.Original, online = false))
+                assertTrue(engine.loads.isEmpty())
+            }
+            assertEquals(0, pms.requestCount)
+        }
+    }
+}
