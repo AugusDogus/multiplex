@@ -357,8 +357,7 @@ function useTrackSettings(args: {
   const audio = Streams.choices(Streams.audio(item));
   const subtitles = Streams.choices(Streams.subtitles(item));
   const partId = Streams.partId(item);
-  const audioSelected =
-    chosen.audio ?? String(Streams.current(audio.map((c) => c.stream))?.id ?? "");
+  const audioSelected = chosen.audio ?? String(Streams.currentAudio(item)?.id ?? "");
   const subtitleSelected = chosen.subtitle ?? String(Streams.selectedSubtitle(item)?.id ?? "off");
   const subtitleStream = (id: string) =>
     id === "off" ? undefined : subtitles.find((c) => String(c.stream.id) === id);

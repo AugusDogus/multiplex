@@ -11,6 +11,7 @@ import {
   type TrackDelivery,
   type TranscodeSession,
 } from "../client/playback";
+import { Streams } from "../client/streams";
 import { StreamPair, TrackSelection } from "./trackSelection";
 import { type SwitchRequest, TrackSwitch } from "./trackSwitch";
 import { type StopTranscode, TranscodeSessions } from "./transcodeSessions";
@@ -924,6 +925,55 @@ describe("track switch ordering and rollback", () => {
     expect(await retry).toMatchObject({ kind: "Replanned", selection: initial });
     expect(part.state.plans).toBe(1);
     expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+  });
+
+  test("unflagged audio plays the first track, so a dropped save is put back to it", async () => {
+    // Audio [5, 7] with neither selected nor default: PMS plays 5, and Web shows it as current.
+    const item: MediaItem = {
+      ...movie,
+      Media: [
+        {
+          container: "mkv",
+          Part: [
+            {
+              id: 77,
+              key: "/library/parts/77/file.mkv",
+              Stream: [
+                { id: 5, streamType: 2 },
+                { id: 7, streamType: 2 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const initial = pick(delivery("off"), "off", String(Streams.currentAudio(item)?.id ?? ""));
+    expect(initial.audioId).toBe("5");
+    const audio7 = { ...initial, audioId: "7" };
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const web = webPicker(initial);
+
+    // PUT audio=7 lands on PMS, then the reply drops.
+    const switched = switcher.run(part.request(initial, audio7)).then(web.show);
+    await settle();
+    part.state.saved = TrackSelection.streams(audio7);
+    expect(part.fail("connection reset")).toBe(true);
+    expect(await switched).toMatchObject({ kind: "Failed", selection: initial });
+
+    // A quality change puts audio 5 back before it plans.
+    const quality = switcher.run(part.request(initial, initial, "Always")).then(web.show);
+    await settle();
+    expect(part.state.plans).toBe(0);
+    expect(part.land()).toBe(true);
+    expect(await quality).toMatchObject({ kind: "Replanned", selection: initial });
+    expect(part.requests).toEqual([
+      { audioStreamID: 7, subtitleStreamID: 0 },
+      { audioStreamID: 5, subtitleStreamID: 0 },
+    ]);
+    expect(part.state.saved).toEqual({ audioStreamID: 5, subtitleStreamID: 0 });
+    expect(web.shown.selection.audioId).toBe("5");
+    expect(switcher.server()).toEqual({ kind: "Confirmed", streams: part.state.saved });
   });
 
   test("a re-plan with nothing to save still waits for an earlier write to land", async () => {

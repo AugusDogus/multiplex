@@ -82,9 +82,17 @@ export const Streams = {
   all: (item: MediaItem): readonly Stream[] => item.Media?.[0]?.Part[0]?.Stream ?? [],
   audio: (item: MediaItem) => Streams.all(item).filter((s) => s.streamType === 2),
   subtitles: (item: MediaItem) => Streams.all(item).filter((s) => s.streamType === 3),
-  /** The track Plex will play: the selected one, else the default, else the first. */
-  current: (streams: readonly Stream[]) =>
-    streams.find((s) => s.selected === true) ?? streams.find((s) => s.default === true),
+  /**
+   * The audio track Plex plays for the part: the selected one, else the default, else the first.
+   * Undefined only when the part has no audio. Subtitles never fall back this way (see
+   * `selectedSubtitle`), so this takes the item rather than any stream list.
+   */
+  currentAudio: (item: MediaItem): Stream | undefined => {
+    const audio = Streams.audio(item);
+    return (
+      audio.find((s) => s.selected === true) ?? audio.find((s) => s.default === true) ?? audio[0]
+    );
+  },
   /** The subtitle Plex has selected for the part; subtitles are off when none is. */
   selectedSubtitle: (item: MediaItem) => Streams.subtitles(item).find((s) => s.selected === true),
   /**

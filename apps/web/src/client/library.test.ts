@@ -247,7 +247,7 @@ describe("streams and markers", () => {
       "English (AAC Stereo)",
       "Commentary (AAC Stereo)",
     ]);
-    expect(Streams.current(Streams.audio(item))?.id).toBe(3);
+    expect(Streams.currentAudio(item)?.id).toBe(3);
     expect(Streams.subtitles(item).map((s) => [Streams.label(s), s.key])).toEqual([
       ["English", "/library/streams/4"],
     ]);
@@ -323,6 +323,62 @@ const stream = (id: number, fields: Record<string, unknown>) => ({
   id,
   streamType: 3,
   ...fields,
+});
+
+/** A movie whose only part carries `streams`. */
+const withStreams = (streams: readonly Record<string, unknown>[]): MediaItem => ({
+  ratingKey: "9",
+  key: "/library/metadata/9",
+  type: "movie",
+  title: "Film",
+  Media: [
+    {
+      Part: [
+        {
+          id: 77,
+          key: "/library/parts/77/file.mkv",
+          Stream: streams.map((fields) => ({ id: 0, streamType: 2, ...fields })),
+        },
+      ],
+    },
+  ],
+});
+
+describe("current tracks", () => {
+  test("a selected audio track beats the default and the first", () => {
+    const item = withStreams([{ id: 5 }, { id: 6, default: true }, { id: 7, selected: true }]);
+    expect(Streams.currentAudio(item)?.id).toBe(7);
+  });
+
+  test("a default audio track beats the first", () => {
+    const item = withStreams([{ id: 5 }, { id: 6, default: true }, { id: 7 }]);
+    expect(Streams.currentAudio(item)?.id).toBe(6);
+  });
+
+  test("unflagged audio falls back to the first track", () => {
+    expect(Streams.currentAudio(withStreams([{ id: 5 }, { id: 7 }]))?.id).toBe(5);
+  });
+
+  test("audio ignores subtitle flags, and a part without audio has none", () => {
+    const item = withStreams([
+      { id: 8, streamType: 3, selected: true },
+      { id: 5 },
+      { id: 7, default: true },
+    ]);
+    expect(Streams.currentAudio(item)?.id).toBe(7);
+    expect(Streams.currentAudio(withStreams([{ id: 8, streamType: 3 }]))).toBeUndefined();
+  });
+
+  test("unflagged subtitles stay Off; only a selected subtitle is current", () => {
+    const unflagged = withStreams([{ id: 5 }, { id: 8, streamType: 3 }, { id: 9, streamType: 3 }]);
+    expect(Streams.selectedSubtitle(unflagged)).toBeUndefined();
+    const selected = withStreams([
+      { id: 5 },
+      { id: 8, streamType: 3 },
+      { id: 9, streamType: 3, selected: true },
+    ]);
+    expect(Streams.selectedSubtitle(selected)?.id).toBe(9);
+  });
 });
 
 describe("track labels", () => {
