@@ -173,7 +173,12 @@ export function transcodeUrl(
   if (media === "video" && tracks?.kind === "Transcoded") {
     switch (tracks.subtitles) {
       case "burn":
+        // Burning subtitles requires video transcoding; directPlay/directStream must be 0.
+        url.searchParams.set("directPlay", "0");
+        url.searchParams.set("directStream", "0");
         url.searchParams.set("subtitles", "burn");
+        url.searchParams.set("subtitleSize", "100");
+        url.searchParams.set("directStreamAudio", "1");
         break;
       case "sidecar":
         // Copy video and audio where the browser can take them; only the subtitles are converted.

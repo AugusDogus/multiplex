@@ -237,7 +237,11 @@ export const Subtitles = {
     const format = codec === undefined ? undefined : clientFormats[codec];
     if (stream.key !== undefined && format !== undefined)
       return { kind: "Client", stream, key: stream.key, format };
-    if (Subtitles.isText(stream)) return { kind: "Sidecar", stream };
+    // Real PMS over `protocol=hls` returns ASS segments outside the HLS manifest
+    // (`location: "segments-subs"`) rather than an `#EXT-X-MEDIA:TYPE=SUBTITLES` WebVTT rendition
+    // when `subtitles=sidecar` is requested. Embedded subtitles (and non-client external formats)
+    // therefore burn over HLS so they render reliably in browsers; external SRT/ASS/VTT sidecars
+    // still take the zero-transcode `Client` path above.
     return { kind: "Burn", stream };
   },
 

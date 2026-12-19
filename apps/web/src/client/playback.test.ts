@@ -129,11 +129,16 @@ const planTracks = (subtitles: "off" | "sidecar" | "burn") =>
     }),
   );
 
-test("bitmap subtitles burn in; Off asks for none so a client-rendered pick is never burned", async () => {
+test("burned subtitles set directPlay=0, directStream=0, subtitleSize=100; Off asks for none", async () => {
   const burned = await planTracks("burn");
   const off = await planTracks("off");
   if (burned.kind !== "Hls" || off.kind !== "Hls") throw new Error("expected HLS");
-  expect(new URL(burned.url).searchParams.get("subtitles")).toBe("burn");
+  expect(Object.fromEntries(new URL(burned.url).searchParams)).toMatchObject({
+    directPlay: "0",
+    directStream: "0",
+    subtitles: "burn",
+    subtitleSize: "100",
+  });
   expect(new URL(off.url).searchParams.get("subtitles")).toBe("none");
   expect([burned.textTracks, off.textTracks]).toEqual(["none", "none"]);
 });

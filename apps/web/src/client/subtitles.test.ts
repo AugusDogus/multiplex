@@ -120,24 +120,24 @@ describe("subtitle planning", () => {
     });
   });
 
-  test("embedded text uses the HLS sidecar; only bitmap formats burn", () => {
+  test("embedded subtitles burn over HLS; external SRT/ASS/VTT render client-side", () => {
     for (const codec of ["mov_text", "tx3g", "srt", "subrip", "webvtt", "vtt", "ass", "ssa"])
-      expect(Subtitles.plan(sub({ codec })).kind).toBe("Sidecar");
+      expect(Subtitles.plan(sub({ codec })).kind).toBe("Burn");
     for (const codec of ["pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle"])
       expect(Subtitles.plan(sub({ codec })).kind).toBe("Burn");
-    // An external file in a format the browser path cannot convert still avoids burning.
-    expect(Subtitles.plan(sub({ codec: "smi", key: "/library/streams/7" })).kind).toBe("Sidecar");
+    // An external file in a format the browser path cannot convert falls back to server burn.
+    expect(Subtitles.plan(sub({ codec: "smi", key: "/library/streams/7" })).kind).toBe("Burn");
     expect(Subtitles.plan(undefined)).toEqual({ kind: "Off" });
   });
 
-  test("delivery: sidecar and burn transcode; off and client-side leave the video alone", () => {
+  test("delivery: embedded subtitles burn over HLS; off and client-side leave the video alone", () => {
     const client = Subtitles.plan(sub({ codec: "srt", key: "/library/streams/7" }));
     expect(Subtitles.delivery(client, false)).toEqual({ kind: "ServerDefault" });
     expect(Subtitles.delivery({ kind: "Off" }, false)).toEqual({ kind: "ServerDefault" });
     expect(Subtitles.delivery(client, true)).toEqual({ kind: "Transcoded", subtitles: "off" });
     expect(Subtitles.delivery(Subtitles.plan(sub({ codec: "mov_text" })), false)).toEqual({
       kind: "Transcoded",
-      subtitles: "sidecar",
+      subtitles: "burn",
     });
     expect(Subtitles.delivery(Subtitles.plan(sub({ codec: "pgs" })), true)).toEqual({
       kind: "Transcoded",
