@@ -2057,15 +2057,17 @@ mod tests {
         rt.frame(0.);
         assert_eq!(rt.state.cinema.subtitle, Some(0));
         rt.state.send(Command::Seek(SeekTarget::Absolute(500)));
-        while rt.state.cinema.caption.is_none() {
+        loop {
+            rt.frame(0.);
+            if rt.state.cinema.caption.as_deref() == Some("Hola")
+                && rt.find("player-subtitle").is_some()
+            {
+                break;
+            }
             assert!(start.elapsed().as_secs() < 6, "{}", rt.state.status);
             std::thread::sleep(std::time::Duration::from_millis(10));
-            rt.state.poll_local();
         }
-        assert_eq!(rt.state.cinema.caption.as_deref(), Some("Hola"));
         rt.state.send(Command::Pause(true));
-        rt.frame(0.);
-        assert!(rt.find("player-subtitle").is_some());
         rt.click("player-settings");
         rt.frame(0.);
         rt.click("sub-off");

@@ -49,8 +49,50 @@ pub enum Error {
     Download(#[from] crate::downloads::DownloadError),
     #[error(transparent)]
     Playback(#[from] crate::playback::PlaybackError),
+    #[error("Could not switch tracks ({cause}). {}", track_switch_impact(*.playback, *.plex))]
+    TrackSwitch {
+        #[source]
+        cause: Box<Error>,
+        playback: TrackPlayback,
+        plex: PlexTracks,
+    },
 }
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Player state after a failed track switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackPlayback {
+    /// The old stream never stopped.
+    Kept,
+    /// The player dropped the old stream before the new one failed to load.
+    Stopped,
+}
+
+/// The part selection PMS holds after a failed track switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlexTracks {
+    /// PMS holds the committed selection.
+    Committed,
+    /// PMS refused the restore and still holds the failed pick.
+    Drifted,
+}
+
+fn track_switch_impact(playback: TrackPlayback, plex: PlexTracks) -> &'static str {
+    match (playback, plex) {
+        (TrackPlayback::Kept, PlexTracks::Committed) => {
+            "Playback continues on your previous track."
+        }
+        (TrackPlayback::Kept, PlexTracks::Drifted) => {
+            "Playback continues on your previous track. Plex still has the new track saved; Multiplex restores yours before the next transcode."
+        }
+        (TrackPlayback::Stopped, PlexTracks::Committed) => {
+            "Playback stopped. Start it again to continue on your previous track."
+        }
+        (TrackPlayback::Stopped, PlexTracks::Drifted) => {
+            "Playback stopped and Plex still has the new track saved. Choose your track again after restarting."
+        }
+    }
+}
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()

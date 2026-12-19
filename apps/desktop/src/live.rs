@@ -5,7 +5,7 @@ use crate::{
     catalog::{Catalog, Entry, PlaybackDetails, resume_ms},
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
-    net::{Client, Error, Result, Room, Session, room_rating_key},
+    net::{Client, Error, PlexTracks, Result, Room, Session, TrackPlayback, room_rating_key},
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     quality::{Quality, Subtitles},
     state::{WatchTogetherState, media_item_duration_ms, media_item_title},
@@ -519,21 +519,26 @@ impl Worker {
         Ok(())
     }
 
-    fn plan(&mut self, quality: Quality, force_hls: bool) -> Result<url::Url> {
+    // Plans `details`, which a track switch commits only after its stream loads.
+    fn plan(
+        &mut self,
+        details: &PlaybackDetails,
+        quality: Quality,
+        force_hls: bool,
+    ) -> Result<url::Url> {
         let direct = self.direct.as_ref().ok_or(Error::Media)?;
-        let subtitles = Subtitles::for_details(&self.details);
+        let subtitles = Subtitles::for_details(details);
         let use_hls = force_hls
             || quality != Quality::Original
-            || self
-                .details
-                .selected(3)
-                .is_some_and(|stream| stream.bitmap())
+            || details.selected(3).is_some_and(|stream| stream.bitmap())
             || direct.path() == "/video/:/transcode/universal/start.m3u8";
         let id = uuid::Uuid::new_v4();
         let url = if use_hls {
+            // Also reconciles a pick left on PMS by a failed restore. A refusal
+            // aborts here, before the current stream stops.
             self.persist_streams(
-                self.details.selected(2).map(|stream| stream.id),
-                self.details
+                details.selected(2).map(|stream| stream.id),
+                details
                     .selected(3)
                     .filter(|_| subtitles == Subtitles::Burn)
                     .map(|stream| stream.id),
@@ -552,12 +557,24 @@ impl Worker {
     }
 
     fn change_quality(&mut self, quality: Quality, force_hls: bool) -> Result<()> {
+        let details = self.details.clone();
+        self.replan(&details, quality, force_hls)
+    }
+
+    // Playback continues if planning fails. A failed load stops it, because the
+    // player has already dropped the old stream.
+    fn replan(
+        &mut self,
+        details: &PlaybackDetails,
+        quality: Quality,
+        force_hls: bool,
+    ) -> Result<()> {
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut tel = player.telemetry();
         if let Some(ms) = player.sample()? {
             tel.position_ms = ms;
         }
-        let url = self.plan(quality, force_hls)?;
+        let url = self.plan(details, quality, force_hls)?;
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut reload = || -> Result<()> {
             player.configure(Setting::Subtitle(None))?;
@@ -669,25 +686,52 @@ impl Worker {
                 .details
                 .selected(2)
                 .is_none_or(|s| self.missing_audio != Some(s.id));
-        if replan {
-            if kind == 2 {
-                self.persist_streams(Some(id), None)?;
-            } else {
-                self.persist_streams(self.details.selected(2).map(|stream| stream.id), Some(id))?;
-            }
-        }
-        if kind == 2 && !hls {
-            self.missing_audio = replan.then_some(id);
-        }
-        for s in &mut self.details.streams {
+        let mut next = self.details.clone();
+        for s in &mut next.streams {
             if s.stream_type == kind {
                 s.selected = s.id == id;
             }
         }
         if replan {
-            self.change_quality(self.quality, !restore_direct)?;
+            let audio = if kind == 2 {
+                Some(id)
+            } else {
+                self.details.selected(2).map(|stream| stream.id)
+            };
+            let subtitle = (kind == 3).then_some(id);
+            if let Err(cause) = self
+                .persist_streams(audio, subtitle)
+                .and_then(|()| self.replan(&next, self.quality, !restore_direct))
+            {
+                return Err(self.abandon_switch(kind, cause));
+            }
         }
+        if kind == 2 && !hls {
+            self.missing_audio = replan.then_some(id);
+        }
+        self.details = next;
         Ok(())
+    }
+
+    // Best-effort restore of the committed pick on PMS. A refusal leaves
+    // `server_*` drifted, so the next HLS plan reconciles before it loads.
+    fn abandon_switch(&mut self, kind: u8, cause: Error) -> Error {
+        let audio = self.details.selected(2).map(|stream| stream.id);
+        let subtitle = (kind == 3).then(|| self.details.selected(3).map_or(0, |stream| stream.id));
+        let plex = match self.persist_streams(audio, subtitle) {
+            Ok(()) => PlexTracks::Committed,
+            Err(_) => PlexTracks::Drifted,
+        };
+        let playback = if self.player.is_some() {
+            TrackPlayback::Kept
+        } else {
+            TrackPlayback::Stopped
+        };
+        Error::TrackSwitch {
+            cause: Box::new(cause),
+            playback,
+            plex,
+        }
     }
     fn install(&mut self, session: Session, profile: bool) -> Result<()> {
         let catalog = session.catalog()?;
@@ -777,7 +821,7 @@ impl Worker {
         self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
         let url = if video {
-            self.plan(Quality::Original, false)?
+            self.plan(&details, Quality::Original, false)?
         } else {
             self.fallback = false;
             self.apply_tracks = false;
@@ -789,7 +833,7 @@ impl Worker {
                 if !self.fallback {
                     return Err(error.into());
                 }
-                let hls = self.plan(Quality::Original, true)?;
+                let hls = self.plan(&details, Quality::Original, true)?;
                 player.load(hls.as_str(), item.media_kind(), duration)?;
             }
             if paused {
@@ -1094,7 +1138,8 @@ mod tests {
             {"id":8,"streamType":3,"codec":"pgs"},{"id":9,"streamType":3,"codec":"srt"}
         ]))?;
         worker.server_audio = Some(6);
-        let direct = worker.plan(Quality::Original, false)?;
+        let details = worker.details.clone();
+        let direct = worker.plan(&details, Quality::Original, false)?;
         let mut player = MockVideoSurface::new(16, 16)?;
         player.load(direct.as_str(), MediaKind::Movie, 120000)?;
         worker.player = Some(Box::new(player));
@@ -1164,6 +1209,48 @@ mod tests {
     }
 
     #[test]
+    fn failed_hls_track_switch_keeps_committed_tracks_and_reconciles_pms() -> TestResult {
+        with_direct_play(|worker, requests| {
+            worker.change_quality(Quality::P720, false)?;
+            assert!(worker.transcode.is_some());
+            assert!(requests.try_recv().is_err());
+
+            let saved_direct = worker.direct.take();
+            let Err(err) = worker.switch_track(Setting::Audio(2)) else {
+                return Err("plan without direct stream should fail".into());
+            };
+            assert!(matches!(
+                err,
+                Error::TrackSwitch {
+                    playback: TrackPlayback::Kept,
+                    plex: PlexTracks::Committed,
+                    ..
+                }
+            ));
+            assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=7");
+            assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(worker.details.selected(2).map(|s| s.id), Some(6));
+            assert_eq!(worker.server_audio, Some(6));
+            assert!(worker.player.is_some());
+
+            // Simulate a refused restore leaving PMS drifted, then verify the
+            // next quality change reconciles PMS back to committed audio 6.
+            worker.direct = saved_direct;
+            worker.server_audio = Some(7);
+            let old_session = worker.transcode.ok_or("missing HLS session")?;
+            worker.change_quality(Quality::P480, false)?;
+            assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert_eq!(
+                requests.try_recv()?,
+                format!("/video/:/transcode/universal/stop?session={old_session}")
+            );
+            assert_eq!(worker.server_audio, Some(6));
+            assert_eq!(worker.details.selected(2).map(|s| s.id), Some(6));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn missing_audio_and_transcoded_subtitles_replace_sessions_at_the_current_time()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -1180,8 +1267,9 @@ mod tests {
             {"id":9,"streamType":3,"codec":"srt","selected":true},
             {"id":10,"streamType":3,"codec":"ass","key":"/sidecar.ass"}
         ]))?;
+        let details = worker.details.clone();
         assert_eq!(
-            worker.plan(Quality::Original, false)?.path(),
+            worker.plan(&details, Quality::Original, false)?.path(),
             "/library/parts/42/video.mp4"
         );
         worker.details.streams[2].selected = false;
