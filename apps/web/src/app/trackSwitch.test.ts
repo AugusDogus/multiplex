@@ -843,6 +843,89 @@ describe("track switch ordering and rollback", () => {
     expect(switcher.persisted()).toBeNull();
   });
 
+  test("a save PMS applied but whose reply dropped is put back before the next quality plan", async () => {
+    // Audio 11 plays; PUT audio=12 lands on PMS, then the connection drops before the reply.
+    const initial = pick(delivery("off"), "off", "11");
+    const audio12 = { ...initial, audioId: "12" };
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const web = webPicker(initial);
+
+    const switched = switcher.run(part.request(initial, audio12)).then(web.show);
+    await settle();
+    part.state.saved = TrackSelection.streams(audio12);
+    expect(part.fail("connection reset")).toBe(true);
+    expect(await switched).toEqual({
+      kind: "Failed",
+      selection: initial,
+      error: { message: "connection reset" },
+    });
+    // No PUT is repeated inside the failed switch.
+    expect(part.requests).toEqual([{ audioStreamID: 12, subtitleStreamID: 0 }]);
+    expect(web.shown.selection).toEqual(initial);
+    expect(switcher.server()).toEqual({ kind: "Unknown" });
+
+    // Reconnected: 720p first puts back audio 11, then plans.
+    const q720 = switcher.run(part.request(initial, initial, "Always")).then(web.show);
+    await settle();
+    expect(part.state.plans).toBe(0);
+    expect(part.requests).toEqual([
+      { audioStreamID: 12, subtitleStreamID: 0 },
+      { audioStreamID: 11, subtitleStreamID: 0 },
+    ]);
+    expect(part.land()).toBe(true);
+    expect(await q720).toMatchObject({ kind: "Replanned", selection: initial });
+    expect(part.state.plans).toBe(1);
+    expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+    expect(switcher.server()).toEqual({ kind: "Confirmed", streams: part.state.saved });
+
+    // In sync again: 480p plans with no PUT.
+    expect(await switcher.run(part.request(initial, initial, "Always"))).toMatchObject({
+      kind: "Replanned",
+    });
+    expect(part.requests).toHaveLength(2);
+    expect(part.state.plans).toBe(2);
+  });
+
+  test("a quality change still offline after a dropped save plans nothing; a retry reconciles", async () => {
+    const initial = pick(delivery("off"), "off", "11");
+    const audio12 = { ...initial, audioId: "12" };
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const web = webPicker(initial);
+
+    const switched = switcher.run(part.request(initial, audio12)).then(web.show);
+    await settle();
+    part.state.saved = TrackSelection.streams(audio12);
+    expect(part.fail("connection reset")).toBe(true);
+    expect(await switched).toMatchObject({ kind: "Failed", selection: initial });
+
+    // Still offline: the reconciling PUT fails, so 720p plans nothing.
+    const offline = switcher.run(part.request(initial, initial, "Always")).then(web.show);
+    await settle();
+    expect(part.fail("network unreachable")).toBe(true);
+    expect(await offline).toEqual({
+      kind: "Failed",
+      selection: initial,
+      error: { message: "network unreachable" },
+    });
+    expect(part.state.plans).toBe(0);
+    expect(part.requests).toHaveLength(2);
+    expect(web.shown.selection).toEqual(initial);
+    expect(switcher.server()).toEqual({ kind: "Unknown" });
+
+    // Reconnected: the retry puts back audio 11, then plans.
+    const retry = switcher.run(part.request(initial, initial, "Always")).then(web.show);
+    await settle();
+    expect(part.state.plans).toBe(0);
+    expect(part.requests).toHaveLength(3);
+    expect(part.requests[2]).toEqual({ audioStreamID: 11, subtitleStreamID: 0 });
+    expect(part.land()).toBe(true);
+    expect(await retry).toMatchObject({ kind: "Replanned", selection: initial });
+    expect(part.state.plans).toBe(1);
+    expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+  });
+
   test("a re-plan with nothing to save still waits for an earlier write to land", async () => {
     const switcher = TrackSwitch.make();
     const part = fakePart();
