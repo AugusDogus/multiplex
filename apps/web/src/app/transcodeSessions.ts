@@ -1,7 +1,11 @@
+import type { TranscodeSession } from "../client/playback";
 import { onPageExit } from "./pageExit";
 
 /** Ends one PMS transcode session; `keepalive` when the page itself is going away. */
-export type StopTranscode = (sessionId: string, options: { readonly keepalive: boolean }) => void;
+export type StopTranscode = (
+  session: TranscodeSession,
+  options: { readonly keepalive: boolean },
+) => void;
 
 /**
  * The transcode session a player is streaming, so none outlives its use. A session is stopped
@@ -10,9 +14,9 @@ export type StopTranscode = (sessionId: string, options: { readonly keepalive: b
  */
 export type TranscodeSessions = {
   /** The player now streams `session`. */
-  readonly attach: (session: string) => void;
+  readonly attach: (session: TranscodeSession) => void;
   /** The player no longer streams `session`; it is stopped unless re-attached at once. */
-  readonly detach: (session: string) => void;
+  readonly detach: (session: TranscodeSession) => void;
   /** The page is hiding: stop the active session with a request that outlives the page. */
   readonly exit: () => void;
   /** The page came back from the back/forward cache: true when its session must be replaced. */
@@ -22,31 +26,32 @@ export type TranscodeSessions = {
 export const TranscodeSessions = {
   /**
    * `defer` postpones a detach-stop so React StrictMode's development-only unmount and remount
-   * of the same session does not stop the session the player is still loading.
+   * of the same session does not stop the session the player is still loading. Sessions are
+   * compared by ID; the media kind only picks the transcoder that stops them.
    */
   make: (
     stop: StopTranscode,
     defer: (run: () => void) => void = queueMicrotask,
   ): TranscodeSessions => {
-    let active: string | undefined;
+    let active: TranscodeSession | undefined;
     let exited: string | undefined;
     return {
       attach: (session) => {
         active = session;
       },
       detach: (session) => {
-        if (active === session) active = undefined;
+        if (active?.id === session.id) active = undefined;
         defer(() => {
-          if (active === session || exited === session) return;
+          if (active?.id === session.id || exited === session.id) return;
           stop(session, { keepalive: false });
         });
       },
       exit: () => {
-        if (active === undefined || exited === active) return;
-        exited = active;
+        if (active === undefined || exited === active.id) return;
+        exited = active.id;
         stop(active, { keepalive: true });
       },
-      restore: () => active !== undefined && exited === active,
+      restore: () => active !== undefined && exited === active.id,
     };
   },
 

@@ -120,7 +120,7 @@ test("a quality cap skips direct play and asks the transcoder for that bitrate a
   ]);
 });
 
-const planTracks = (subtitles: "off" | "sidecar" | "burn") =>
+const planTracks = (subtitles: "off" | "burn") =>
   Effect.runPromise(
     planPlayback(ctx, server, movie, env(true), {
       offsetSeconds: 0,
@@ -140,19 +140,6 @@ test("burned subtitles set directPlay=0, directStream=0, subtitleSize=100; Off a
     subtitleSize: "100",
   });
   expect(new URL(off.url).searchParams.get("subtitles")).toBe("none");
-  expect([burned.textTracks, off.textTracks]).toEqual(["none", "none"]);
-});
-
-test("embedded text subtitles ride a WebVTT sidecar with stream-copied video and audio", async () => {
-  const sidecar = await planTracks("sidecar");
-  if (sidecar.kind !== "Hls") throw new Error("expected HLS");
-  expect(sidecar.textTracks).toBe("sidecar");
-  expect(Object.fromEntries(new URL(sidecar.url).searchParams)).toMatchObject({
-    subtitles: "sidecar",
-    directStream: "1",
-    directStreamAudio: "1",
-  });
-  expect(new URL(sidecar.url).searchParams.get("subtitles")).not.toBe("burn");
 });
 
 test("Safari-style native HLS is used only without MSE", async () => {

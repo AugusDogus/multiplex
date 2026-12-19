@@ -9,8 +9,10 @@ import {
   type PlaybackIntent,
   planPlayback,
   type TrackDelivery,
+  type TranscodeSession,
 } from "../client/playback";
 import { TrackSelection } from "./trackSelection";
+import { type SwitchRequest, TrackSwitch } from "./trackSwitch";
 import { type StopTranscode, TranscodeSessions } from "./transcodeSessions";
 
 const identity = ClientIdentity.make("switch-test");
@@ -31,28 +33,37 @@ const movie: MediaItem = {
   duration: 6_000_000,
   Media: [{ container: "mkv", Part: [{ key: "/library/parts/9/file.mkv", container: "mkv" }] }],
 };
+const song: MediaItem = {
+  ratingKey: "12",
+  key: "/library/metadata/12",
+  type: "track",
+  title: "Song",
+  duration: 240_000,
+  Media: [{ container: "wma", Part: [{ key: "/library/parts/12/file.wma", container: "wma" }] }],
+};
 const browser = {
   decodingInfo: () => Promise.resolve({ supported: false, smooth: false }),
   canPlayNativeHls: false,
   mseSupported: true,
 };
 
-const delivery = (subtitles: "off" | "sidecar" | "burn"): TrackDelivery => ({
+const delivery = (subtitles: "off" | "burn"): TrackDelivery => ({
   kind: "Transcoded",
   subtitles,
 });
-const pick = (tracks: TrackDelivery, subtitleId: string, audioId = "1") => ({
+const pick = (tracks: TrackDelivery, subtitleId: string, audioId = "1"): TrackSelection => ({
   delivery: tracks,
   audioId,
   subtitleId,
 });
+const video = (id: string): TranscodeSession => ({ id, media: "video" });
 
-const transcode = async (tracks: TrackDelivery) => {
+const transcode = async (item: MediaItem, tracks?: TrackDelivery) => {
   const intent: PlaybackIntent = await Effect.runPromise(
-    planPlayback(ctx, server, movie, browser, {
+    planPlayback(ctx, server, item, browser, {
       offsetSeconds: 0,
       viewport: { width: 1920, height: 1080 },
-      tracks,
+      ...(tracks === undefined ? {} : { tracks }),
     }),
   );
   if (intent.kind !== "Hls" || intent.session === undefined) throw new Error("expected HLS");
@@ -80,7 +91,7 @@ function stubFetch(status = 200) {
 
 /** Sessions whose detach-stops run when `flush` is called, recording every stop. */
 function recorder() {
-  const stops: { readonly session: string; readonly keepalive: boolean }[] = [];
+  const stops: { readonly session: TranscodeSession; readonly keepalive: boolean }[] = [];
   const deferred: (() => void)[] = [];
   const stop: StopTranscode = (session, options) =>
     stops.push({ session, keepalive: options.keepalive });
@@ -103,18 +114,24 @@ function fakeWindow() {
 }
 
 describe("subtitle and audio switching", () => {
-  test("embedded text to embedded text (sidecar to sidecar) re-plans onto a fresh session and stops the old one", async () => {
-    expect(
-      TrackSelection.same(pick(delivery("sidecar"), "21"), pick(delivery("sidecar"), "22")),
-    ).toBe(false);
+  test("burned-in to burned-in re-plans onto a fresh session and stops the old one", async () => {
+    expect(TrackSelection.same(pick(delivery("burn"), "21"), pick(delivery("burn"), "22"))).toBe(
+      false,
+    );
 
-    const first = await transcode(delivery("sidecar"));
-    const second = await transcode(delivery("sidecar"));
-    expect(first.session).toMatch(/^[0-9a-f-]{36}$/);
-    expect(second.session).not.toBe(first.session);
-    expect(first.url.searchParams.get("session")).toBe(first.session);
-    expect(second.url.searchParams.get("session")).toBe(second.session);
-    expect(second.url.searchParams.get("subtitles")).toBe("sidecar");
+    const first = await transcode(movie, delivery("burn"));
+    const second = await transcode(movie, delivery("burn"));
+    expect(first.session.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(first.session.media).toBe("video");
+    expect(second.session.id).not.toBe(first.session.id);
+    expect(first.url.searchParams.get("session")).toBe(first.session.id);
+    expect(second.url.searchParams.get("session")).toBe(second.session.id);
+    expect(Object.fromEntries(second.url.searchParams)).toMatchObject({
+      directPlay: "0",
+      directStream: "0",
+      subtitles: "burn",
+      subtitleSize: "100",
+    });
 
     // The player swaps sessions: the old one is stopped, the new one is left running.
     const { stops, sessions, flush } = recorder();
@@ -131,12 +148,30 @@ describe("subtitle and audio switching", () => {
     const call = calls[0];
     expect(call?.url.origin).toBe(server.uri);
     expect(call?.url.pathname).toBe("/video/:/transcode/universal/stop");
-    expect(call?.url.searchParams.get("session")).toBe(first.session);
+    expect(call?.url.searchParams.get("session")).toBe(first.session.id);
     expect(call?.url.searchParams.has("X-Plex-Token")).toBe(false);
     expect(call?.init?.redirect).toBe("error");
     const headers = new Headers(call?.init?.headers);
     expect(headers.get("X-Plex-Token")).toBe("server-token");
     expect(headers.get("X-Plex-Client-Identifier")).toBe("switch-test");
+  });
+
+  test("an audio transcode is started and stopped on the music transcoder", async () => {
+    const { session, url } = await transcode(song);
+    expect(session.media).toBe("audio");
+    expect(url.pathname).toBe("/music/:/transcode/universal/start.m3u8");
+
+    const { stops, sessions, flush } = recorder();
+    sessions.attach(session);
+    sessions.detach(session);
+    flush();
+    expect(stops).toEqual([{ session, keepalive: false }]);
+
+    const calls = stubFetch();
+    const stopped = await Playback.stopTranscode(server, identity, session);
+    expect(Result.isSuccess(stopped)).toBe(true);
+    expect(calls.map((c) => c.url.pathname)).toEqual(["/music/:/transcode/universal/stop"]);
+    expect(calls[0]?.url.searchParams.get("session")).toBe(session.id);
   });
 
   test("bitmap to bitmap (burn to burn) re-plans", () => {
@@ -152,7 +187,7 @@ describe("subtitle and audio switching", () => {
     expect(
       TrackSelection.same(pick(delivery("off"), "off", "1"), pick(delivery("off"), "off", "2")),
     ).toBe(false);
-    expect(TrackSelection.same(pick(delivery("sidecar"), "21"), pick(delivery("burn"), "21"))).toBe(
+    expect(TrackSelection.same(pick(delivery("off"), "21"), pick(delivery("burn"), "21"))).toBe(
       false,
     );
     // External text subtitles are rendered by the browser; the server stream is unchanged.
@@ -165,11 +200,154 @@ describe("subtitle and audio switching", () => {
 
   test("a failed stop is a typed failure that says playback is unaffected", async () => {
     stubFetch(404);
-    const stopped = await Playback.stopTranscode(server, identity, "s-1");
+    const stopped = await Playback.stopTranscode(server, identity, video("s-1"));
     expect(Result.isFailure(stopped) && stopped.failure).toBeInstanceOf(HttpStatusError);
     expect(Result.isFailure(stopped) && stopped.failure.message).toContain(
       "playback is unaffected",
     );
+  });
+});
+
+type Fail = { readonly message: string };
+const playing = pick(delivery("burn"), "21");
+const burn22 = pick(delivery("burn"), "22");
+
+/** A switch from `playing` whose steps answer as scripted, counting calls and discards. */
+function scripted(
+  to: TrackSelection,
+  steps: {
+    readonly persist?: () => Promise<Result.Result<void, Fail>>;
+    readonly plan?: () => Promise<Result.Result<string, Fail>>;
+  },
+) {
+  const counts = { persist: 0, plan: 0 };
+  const discarded: string[] = [];
+  const request: SwitchRequest<string, Fail> = {
+    from: playing,
+    to,
+    replan: "IfChanged",
+    persist: () => {
+      counts.persist++;
+      return steps.persist?.() ?? Promise.resolve(Result.void);
+    },
+    plan: () => {
+      counts.plan++;
+      return steps.plan?.() ?? Promise.resolve(Result.succeed(`session-${to.subtitleId}`));
+    },
+    discard: (stale) => discarded.push(stale),
+  };
+  return { request, counts, discarded };
+}
+
+describe("track switch ordering and rollback", () => {
+  test("a failed selectStreams keeps the playing selection and the same pick retries", async () => {
+    const switcher = TrackSwitch.make();
+    const failing = scripted(burn22, {
+      persist: () => Promise.resolve(Result.fail({ message: "PUT failed" })),
+    });
+    const failed = await switcher.run(failing.request);
+    expect(failed).toEqual({
+      kind: "Failed",
+      selection: playing,
+      error: { message: "PUT failed" },
+    });
+    expect(failing.counts).toEqual({ persist: 1, plan: 0 });
+
+    // Nothing advanced, so picking the same track again is a real change and re-plans.
+    expect(failed.kind === "Failed" && TrackSelection.same(failed.selection, burn22)).toBe(false);
+    const retry = scripted(burn22, {});
+    expect(await switcher.run({ ...retry.request, from: playing })).toEqual({
+      kind: "Replanned",
+      selection: burn22,
+      planned: "session-22",
+    });
+    expect(retry.counts).toEqual({ persist: 1, plan: 1 });
+  });
+
+  test("a failed re-plan keeps the playing selection and the same pick re-plans again", async () => {
+    const switcher = TrackSwitch.make();
+    let attempts = 0;
+    const flaky = scripted(burn22, {
+      plan: () =>
+        Promise.resolve(
+          ++attempts === 1
+            ? Result.fail({ message: "transcoder busy" })
+            : Result.succeed("session-22"),
+        ),
+    });
+    const failed = await switcher.run(flaky.request);
+    expect(failed).toMatchObject({ kind: "Failed", selection: playing });
+
+    const retried = await switcher.run(flaky.request);
+    expect(retried).toEqual({ kind: "Replanned", selection: burn22, planned: "session-22" });
+    expect(flaky.counts).toEqual({ persist: 2, plan: 2 });
+    expect(flaky.discarded).toEqual([]);
+  });
+
+  test("out-of-order replies apply only the newest pick and stop the stale session", async () => {
+    const switcher = TrackSwitch.make();
+    const slow = Promise.withResolvers<Result.Result<string, Fail>>();
+    const older = scripted(burn22, { plan: () => slow.promise });
+    const newer = scripted(pick(delivery("burn"), "23"), {});
+
+    const olderOutcome = switcher.run(older.request);
+    // Let the older switch reach its re-plan before the newer one starts.
+    await Promise.resolve();
+    expect(older.counts).toEqual({ persist: 1, plan: 1 });
+    const newerOutcome = await switcher.run(newer.request);
+    expect(newerOutcome).toMatchObject({ kind: "Replanned", planned: "session-23" });
+
+    slow.resolve(Result.succeed("session-22"));
+    expect(await olderOutcome).toEqual({ kind: "Superseded" });
+    expect(older.discarded).toEqual(["session-22"]);
+    expect(newer.discarded).toEqual([]);
+  });
+
+  test("a stale failure is ignored, not reported over the newer pick", async () => {
+    const switcher = TrackSwitch.make();
+    const slow = Promise.withResolvers<Result.Result<void, Fail>>();
+    const older = scripted(burn22, { persist: () => slow.promise });
+    const olderOutcome = switcher.run(older.request);
+    const newer = await switcher.run(scripted(pick(delivery("burn"), "23"), {}).request);
+    expect(newer.kind).toBe("Replanned");
+
+    slow.resolve(Result.fail({ message: "PUT failed" }));
+    expect(await olderOutcome).toEqual({ kind: "Superseded" });
+    expect(older.counts.plan).toBe(0);
+  });
+
+  test("reverting to the playing track while a switch is in flight keeps the stream", async () => {
+    const switcher = TrackSwitch.make();
+    const slow = Promise.withResolvers<Result.Result<string, Fail>>();
+    const away = scripted(burn22, { plan: () => slow.promise });
+    const awayOutcome = switcher.run(away.request);
+    await Promise.resolve();
+
+    const back = scripted(playing, {});
+    expect(await switcher.run(back.request)).toEqual({ kind: "Kept", selection: playing });
+    expect(back.counts).toEqual({ persist: 1, plan: 0 });
+
+    slow.resolve(Result.succeed("session-22"));
+    expect(await awayOutcome).toEqual({ kind: "Superseded" });
+    expect(away.discarded).toEqual(["session-22"]);
+  });
+
+  test("a new quality always re-plans; leaving the player makes a switch in flight stale", async () => {
+    const switcher = TrackSwitch.make();
+    const quality = scripted(playing, {});
+    expect(await switcher.run({ ...quality.request, replan: "Always" })).toMatchObject({
+      kind: "Replanned",
+      selection: playing,
+    });
+
+    const slow = Promise.withResolvers<Result.Result<string, Fail>>();
+    const leaving = scripted(burn22, { plan: () => slow.promise });
+    const outcome = switcher.run(leaving.request);
+    await Promise.resolve();
+    switcher.supersede();
+    slow.resolve(Result.succeed("session-22"));
+    expect(await outcome).toEqual({ kind: "Superseded" });
+    expect(leaving.discarded).toEqual(["session-22"]);
   });
 });
 
@@ -179,22 +357,22 @@ describe("transcode session lifetime", () => {
     const page = fakeWindow();
     let restored = 0;
     const unsubscribe = TranscodeSessions.onPageExit(page, sessions, () => restored++);
-    sessions.attach("s-1");
+    sessions.attach(video("s-1"));
     page.fire("pagehide");
     page.fire("pagehide");
-    expect(stops).toEqual([{ session: "s-1", keepalive: true }]);
+    expect(stops).toEqual([{ session: video("s-1"), keepalive: true }]);
 
     // Restored from the back/forward cache: the stopped session is re-planned, not resumed.
     page.fire("pageshow", true);
     expect(restored).toBe(1);
-    sessions.detach("s-1");
-    sessions.attach("s-2");
+    sessions.detach(video("s-1"));
+    sessions.attach(video("s-2"));
     flush();
-    expect(stops).toEqual([{ session: "s-1", keepalive: true }]);
+    expect(stops).toEqual([{ session: video("s-1"), keepalive: true }]);
     unsubscribe();
 
     const calls = stubFetch();
-    void Playback.stopTranscode(server, identity, "s-1", { keepalive: true });
+    void Playback.stopTranscode(server, identity, video("s-1"), { keepalive: true });
     // Synchronous: the request exists before any await, as an unloading page requires.
     expect(calls).toHaveLength(1);
     const call = calls[0];
@@ -211,13 +389,13 @@ describe("transcode session lifetime", () => {
 
   test("closing the player stops its session; a StrictMode remount of the same session does not", () => {
     const { stops, sessions, flush } = recorder();
-    sessions.attach("s-1");
-    sessions.detach("s-1");
-    sessions.attach("s-1");
+    sessions.attach(video("s-1"));
+    sessions.detach(video("s-1"));
+    sessions.attach(video("s-1"));
     flush();
     expect(stops).toEqual([]);
-    sessions.detach("s-1");
+    sessions.detach(video("s-1"));
     flush();
-    expect(stops).toEqual([{ session: "s-1", keepalive: false }]);
+    expect(stops).toEqual([{ session: video("s-1"), keepalive: false }]);
   });
 });

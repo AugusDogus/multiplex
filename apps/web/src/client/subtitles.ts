@@ -30,26 +30,13 @@ const imageCodecs = new Set([
   "dvbsub",
 ]);
 
-/** Text subtitles PMS can extract into a WebVTT sidecar playlist while copying the video. */
-const textCodecs = new Set([
-  "srt",
-  "subrip",
-  "ass",
-  "ssa",
-  "webvtt",
-  "vtt",
-  "mov_text",
-  "tx3g",
-  "text",
-  "smi",
-  "sami",
-]);
-
 /**
  * How a chosen subtitle reaches the screen, cheapest first:
- * - `Client`: an external text file, fetched and rendered as a native `<track>`; zero transcode.
- * - `Sidecar`: embedded text, extracted by PMS into a WebVTT HLS rendition; video is stream-copied.
- * - `Burn`: bitmap (or unknown) subtitles, burned into the picture by the transcoder.
+ * - `Client`: an external SRT/ASS/VTT file, fetched and rendered as a native `<track>`; zero
+ *   transcode.
+ * - `Burn`: everything else (embedded text or bitmap, or an external format the client cannot
+ *   convert), burned into the picture by the transcoder. PMS over `protocol=hls` offers no
+ *   browser-playable subtitle rendition, so burning is the only server path that shows them.
  */
 export type SubtitlePlan =
   | { readonly kind: "Off" }
@@ -59,7 +46,6 @@ export type SubtitlePlan =
       readonly key: string;
       readonly format: ClientFormat;
     }
-  | { readonly kind: "Sidecar"; readonly stream: Stream }
   | { readonly kind: "Burn"; readonly stream: Stream };
 
 type Cue = { readonly startMs: number; readonly endMs: number; readonly text: string };
@@ -226,22 +212,16 @@ export const Subtitles = {
     return codec !== undefined && imageCodecs.has(codec);
   },
 
-  isText: (stream: Stream) => {
-    const codec = Subtitles.codec(stream);
-    return codec !== undefined && textCodecs.has(codec);
-  },
-
   plan: (stream: Stream | undefined): SubtitlePlan => {
     if (!stream) return { kind: "Off" };
     const codec = Subtitles.codec(stream);
     const format = codec === undefined ? undefined : clientFormats[codec];
     if (stream.key !== undefined && format !== undefined)
       return { kind: "Client", stream, key: stream.key, format };
-    // Real PMS over `protocol=hls` returns ASS segments outside the HLS manifest
-    // (`location: "segments-subs"`) rather than an `#EXT-X-MEDIA:TYPE=SUBTITLES` WebVTT rendition
-    // when `subtitles=sidecar` is requested. Embedded subtitles (and non-client external formats)
-    // therefore burn over HLS so they render reliably in browsers; external SRT/ASS/VTT sidecars
-    // still take the zero-transcode `Client` path above.
+    // Real PMS over `protocol=hls` returns ASS segments outside the HLS playlist
+    // (`location: "segments-subs"`) and 404s on every HLS subtitle path, so no WebVTT rendition
+    // ever reaches the browser. Embedded subtitles (and non-client external formats) therefore
+    // burn; external SRT/ASS/VTT files still take the zero-transcode `Client` path above.
     return { kind: "Burn", stream };
   },
 
@@ -251,8 +231,6 @@ export const Subtitles = {
    */
   delivery: (plan: SubtitlePlan, audioChosen: boolean): TrackDelivery => {
     switch (plan.kind) {
-      case "Sidecar":
-        return { kind: "Transcoded", subtitles: "sidecar" };
       case "Burn":
         return { kind: "Transcoded", subtitles: "burn" };
       case "Off":

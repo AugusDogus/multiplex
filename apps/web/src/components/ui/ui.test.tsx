@@ -164,7 +164,6 @@ describe("Transport", () => {
     url: "http://pms/livetv/301/live.m3u8",
     live: true,
     startSeconds: 0,
-    textTracks: "none",
   };
 
   test("live video shows the live badge, drift and seats, and no scrubber", () => {
@@ -259,7 +258,6 @@ describe("Player settings, skips and up next", () => {
     url: "http://pms/video.m3u8",
     live: false,
     startSeconds: 0,
-    textTracks: "none",
   };
   const solo = {
     title: "Orbit 1",

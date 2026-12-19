@@ -216,7 +216,6 @@ export function Transport(props: TransportProps) {
     if (!el || intent.kind === "Image") return;
     setFailure(null);
     setEnded(false);
-    const sidecar = intent.kind === "Hls" && intent.textTracks === "sidecar";
     if (intent.kind === "Hls" && intent.engine === "hls.js") {
       let cancelled = false;
       let engine: { readonly destroy: () => void } | undefined;
@@ -256,13 +255,6 @@ export function Transport(props: TransportProps) {
                 () => setBlocked(true),
               );
           });
-          // A `subtitles=sidecar` transcode carries a WebVTT rendition; show it natively.
-          if (sidecar)
-            hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
-              if (hls.subtitleTracks.length === 0) return;
-              if (hls.subtitleTrack < 0) hls.subtitleTrack = 0;
-              hls.subtitleDisplay = true;
-            });
           hls.loadSource(intent.url);
           hls.attachMedia(el);
           engine = hls;
@@ -284,18 +276,9 @@ export function Transport(props: TransportProps) {
           () => setBlocked(true),
         );
     };
-    // Native HLS (Safari) exposes the sidecar rendition as a text track; turn the first one on.
-    const showSidecar = () => {
-      const track = Array.from(el.textTracks).find(
-        (t) => t.kind === "subtitles" || t.kind === "captions",
-      );
-      if (track) track.mode = "showing";
-    };
-    if (sidecar) el.textTracks.addEventListener("addtrack", showSidecar);
     el.src = intent.url;
     el.addEventListener("loadedmetadata", start, { once: true });
     return () => {
-      el.textTracks.removeEventListener("addtrack", showSidecar);
       el.removeEventListener("loadedmetadata", start);
       el.removeAttribute("src");
       el.load();

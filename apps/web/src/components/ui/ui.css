@@ -1109,7 +1109,7 @@
 }
 
 /*
- * Native subtitle cues (client-rendered WebVTT and HLS sidecars): monochrome Multiplex text on a
+ * Native subtitle cues (client-rendered WebVTT): monochrome Multiplex text on a
  * translucent canvas box, sized from the type scale so tiers rescale them.
  */
 .mpx-transport video::cue {

@@ -25,7 +25,8 @@ import {
 } from "../components/ui";
 import { onPageExit } from "./pageExit";
 import { describe, runResult } from "./run";
-import { TrackSelection } from "./trackSelection";
+import type { TrackSelection } from "./trackSelection";
+import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
 import { useRoom } from "./useRoom";
 
@@ -43,8 +44,8 @@ export type Planned = {
 export type PositionProbe = { current: () => number | undefined };
 
 /**
- * Start how Plex says: a selected embedded text subtitle arrives as an HLS WebVTT sidecar and a
- * bitmap one is burned in. External text subtitles need nothing here (rendered client-side).
+ * Start how Plex says: a selected embedded subtitle is burned in over HLS. External SRT/ASS/VTT
+ * subtitles need nothing here (rendered client-side).
  */
 const initialPrefs = (item: MediaItem): Prefs => ({
   quality: Quality.original,
@@ -225,9 +226,9 @@ function useTranscodeSession(args: {
   const latest = useRef(args);
   latest.current = args;
   const [sessions] = useState(() =>
-    TranscodeSessions.make((sessionId, options) => {
+    TranscodeSessions.make((session, options) => {
       const { client, server, onError } = latest.current;
-      void client.stopTranscode(server, sessionId, options).then((result) => {
+      void client.stopTranscode(server, session, options).then((result) => {
         // On page exit there is no one left to show the outcome to.
         if (Result.isFailure(result) && !options.keepalive) onError(describe(result.failure));
       });
@@ -265,10 +266,14 @@ type TrackSettings = {
 const noSettings: TrackSettings = { groups: [], textTrack: undefined };
 
 /**
- * Audio, subtitle and quality pickers for the settings popover. External text subtitles are
- * fetched, converted to WebVTT and shown as a native track with no transcode; embedded text
- * subtitles re-plan onto an HLS WebVTT sidecar with stream-copied video; only bitmap subtitles
- * are burned in. Audio and quality choices re-plan playback at the current position.
+ * Audio, subtitle and quality pickers for the settings popover. External SRT/ASS/VTT subtitles
+ * are fetched, converted to WebVTT and shown as a native track with no transcode; embedded
+ * subtitles re-plan onto a transcode that burns them in. Audio and quality choices re-plan
+ * playback at the current position.
+ *
+ * A pick shows as selected only once the server streams it: a failed `selectStreams` or re-plan
+ * leaves the playing tracks selected (so the same pick retries), and a newer pick makes any
+ * older one still in flight stale.
  */
 function useTrackSettings(args: {
   readonly client: WebClient;
@@ -279,10 +284,13 @@ function useTrackSettings(args: {
   readonly onError: (message: string) => void;
 }): TrackSettings {
   const { client, server, planned, handle } = args;
+  /** Picks the server is known to stream; unset means the part's own selection. */
   const [chosen, setChosen] = useState<{ readonly audio?: string; readonly subtitle?: string }>({});
   const [clientTrack, setClientTrack] = useState<TextTrackSource | null>(null);
   /** Only the newest subtitle request may land; a later pick supersedes one still loading. */
   const request = useRef(0);
+  /** Orders server-side switches the same way; see `TrackSwitch`. */
+  const [switcher] = useState(TrackSwitch.make);
   const latest = useRef({ client, server, onError: args.onError });
   latest.current = { client, server, onError: args.onError };
 
@@ -327,6 +335,9 @@ function useTrackSettings(args: {
     };
   }, [loadedItem, showClient]);
 
+  // Leaving the item or the player makes any switch still in flight stale.
+  useEffect(() => () => switcher.supersede(), [switcher, loadedItem]);
+
   if (!planned) return noSettings;
   const { item, intent, prefs } = planned;
   const textTrack = clientTrack ?? undefined;
@@ -341,26 +352,62 @@ function useTrackSettings(args: {
   const subtitleSelected = chosen.subtitle ?? String(Streams.selectedSubtitle(item)?.id ?? "off");
   const subtitleStream = (id: string) =>
     id === "off" ? undefined : subtitles.find((c) => String(c.stream.id) === id);
-
-  const persist = async (streams: {
-    readonly audioStreamID?: number;
-    readonly subtitleStreamID?: number;
-  }) => {
-    if (partId === undefined) return true;
-    const saved = await runResult(client.selectStreams(server, partId, streams));
-    if (Result.isFailure(saved)) args.onError(describe(saved.failure));
-    return Result.isSuccess(saved);
+  const playing: TrackSelection = {
+    delivery: prefs.tracks,
+    audioId: audioSelected,
+    subtitleId: subtitleSelected,
   };
 
-  async function replan(
+  /** A transcode a newer pick made stale was never attached: stop it now. */
+  const discard = (stale: PlaybackIntent) => {
+    if (stale.kind !== "Hls" || stale.session === undefined) return;
+    void client.stopTranscode(server, stale.session).then((result) => {
+      if (Result.isFailure(result)) args.onError(describe(result.failure));
+    });
+  };
+
+  /**
+   * Move playback to `to` (planned with `next`). `commit` records the pick only once the server
+   * streams it and no newer pick has started; a failure keeps the playing tracks selected.
+   */
+  function switchTo(
+    to: TrackSelection,
     next: Prefs,
-    streams?: { readonly audioStreamID?: number; readonly subtitleStreamID?: number },
+    replan: Replan,
+    streams: { readonly audioStreamID?: number; readonly subtitleStreamID?: number } | undefined,
+    commit: () => void,
   ) {
-    const atSeconds = (handle.current?.positionMs() ?? 0) / 1000;
-    if (streams && !(await persist(streams))) return;
-    const result = await runResult(planFor(client, server, item, next));
-    if (Result.isFailure(result)) return args.onError(describe(result.failure));
-    args.onReplanned({ item, intent: result.success, prefs: next }, atSeconds);
+    // `selectStreams` and planning fail differently; both carry a reader-facing message.
+    void switcher
+      .run<PlaybackIntent, { readonly message: string }>({
+        from: playing,
+        to,
+        replan,
+        ...(streams === undefined || partId === undefined
+          ? {}
+          : { persist: () => runResult(client.selectStreams(server, partId, streams)) }),
+        plan: () => runResult(planFor(client, server, item, next)),
+        discard,
+      })
+      .then((outcome) => {
+        switch (outcome.kind) {
+          case "Superseded":
+            return;
+          case "Failed":
+            return args.onError(
+              `${describe(outcome.error)} The current audio and subtitles keep playing; pick again to retry.`,
+            );
+          case "Replanned":
+            // The player kept going while the new stream was planned: resume from where it is now.
+            args.onReplanned(
+              { item, intent: outcome.planned, prefs: next },
+              (handle.current?.positionMs() ?? 0) / 1000,
+            );
+            return commit();
+          case "Kept":
+            return commit();
+        }
+      });
   }
 
   const groups: SettingsGroup[] = [];
@@ -371,11 +418,14 @@ function useTrackSettings(args: {
       choices: audio.map((c) => ({ id: String(c.stream.id), label: c.label })),
       selected: audioSelected,
       onSelect: (id) => {
-        setChosen((c) => ({ ...c, audio: id }));
         const subtitle = Subtitles.plan(subtitleStream(subtitleSelected)?.stream);
-        void replan(
-          { ...prefs, tracks: Subtitles.delivery(subtitle, true) },
+        const tracks = Subtitles.delivery(subtitle, true);
+        switchTo(
+          { ...playing, delivery: tracks, audioId: id },
+          { ...prefs, tracks },
+          "IfChanged",
           { audioStreamID: Number(id) },
+          () => setChosen((c) => ({ ...c, audio: id })),
         );
       },
     });
@@ -389,24 +439,25 @@ function useTrackSettings(args: {
       ],
       selected: subtitleSelected,
       onSelect: (id) => {
-        setChosen((c) => ({ ...c, subtitle: id }));
         const choice = subtitleStream(id);
         const plan = Subtitles.plan(choice?.stream);
         const tracks = Subtitles.delivery(plan, chosen.audio !== undefined);
-        const streams = { subtitleStreamID: choice?.stream.id ?? 0 };
-        if (plan.kind === "Client" && choice) void showClient(plan, choice.label);
-        else {
-          request.current++;
-          setClientTrack(null);
-        }
         // Client-rendered and Off keep the current stream when no transcode is involved; a new
-        // server-rendered subtitle (sidecar or burned in) always re-plans onto a fresh session.
-        const unchanged = TrackSelection.same(
-          { delivery: prefs.tracks, audioId: audioSelected, subtitleId: subtitleSelected },
-          { delivery: tracks, audioId: audioSelected, subtitleId: id },
+        // burned-in subtitle always re-plans onto a fresh session.
+        switchTo(
+          { ...playing, delivery: tracks, subtitleId: id },
+          { ...prefs, tracks },
+          "IfChanged",
+          { subtitleStreamID: choice?.stream.id ?? 0 },
+          () => {
+            setChosen((c) => ({ ...c, subtitle: id }));
+            if (plan.kind === "Client" && choice) void showClient(plan, choice.label);
+            else {
+              request.current++;
+              setClientTrack(null);
+            }
+          },
         );
-        if (unchanged) void persist(streams);
-        else void replan({ ...prefs, tracks }, streams);
       },
     });
   groups.push({
@@ -416,7 +467,7 @@ function useTrackSettings(args: {
     selected: Quality.id(prefs.quality),
     onSelect: (id) => {
       const quality = Quality.presets.find((q) => Quality.id(q) === id);
-      if (quality) void replan({ ...prefs, quality });
+      if (quality) switchTo(playing, { ...prefs, quality }, "Always", undefined, () => {});
     },
   });
   return { groups, textTrack };

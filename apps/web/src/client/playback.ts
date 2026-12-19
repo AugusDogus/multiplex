@@ -63,13 +63,22 @@ export const Quality = {
 /**
  * How the viewer's audio/subtitle choice reaches the picture. Browsers cannot switch tracks
  * of a direct-played file, so an audio choice moves playback onto the transcoder, which reads
- * the part's selected streams. Subtitles there are `off` (`subtitles=none`), a WebVTT `sidecar`
- * rendition next to stream-copied video (embedded text), or `burn` (bitmap formats only).
- * External text subtitles never come through here: the client renders them itself.
+ * the part's selected streams. Subtitles there are `off` (`subtitles=none`) or `burn` (every
+ * embedded subtitle: PMS over `protocol=hls` delivers no browser-playable subtitle rendition).
+ * External SRT/ASS/VTT subtitles never come through here: the client renders them itself.
  */
 export type TrackDelivery =
   | { readonly kind: "ServerDefault" }
-  | { readonly kind: "Transcoded"; readonly subtitles: "off" | "sidecar" | "burn" };
+  | { readonly kind: "Transcoded"; readonly subtitles: "off" | "burn" };
+
+/**
+ * A universal transcode session. `media` names the transcoder it runs on (`/video` or
+ * `/music`), which is also the one that must stop it.
+ */
+export type TranscodeSession = { readonly id: string; readonly media: "video" | "audio" };
+
+const transcoderRoot = (media: "video" | "audio") =>
+  media === "video" ? "/video/:/transcode/universal" : "/music/:/transcode/universal";
 
 export type PlanOptions = {
   readonly offsetSeconds: number;
@@ -86,13 +95,11 @@ export type PlaybackIntent =
       readonly url: string;
       readonly live: boolean;
       readonly startSeconds: number;
-      /** `sidecar`: the playlist carries a WebVTT subtitle rendition the player should show. */
-      readonly textTracks: "none" | "sidecar";
       /**
        * The universal transcode session behind this playlist, stopped with
        * `Playback.stopTranscode` once playback moves off it. Absent for server-native HLS.
        */
-      readonly session?: string;
+      readonly session?: TranscodeSession;
     }
   | {
       readonly kind: "Direct";
@@ -151,14 +158,10 @@ export function transcodeUrl(
   media: "video" | "audio",
   offsetSeconds: number,
   options: { readonly quality?: Quality; readonly tracks?: TrackDelivery } = {},
-): { readonly url: string; readonly session: string } {
-  const path =
-    media === "video"
-      ? "/video/:/transcode/universal/start.m3u8"
-      : "/music/:/transcode/universal/start.m3u8";
-  const session = crypto.randomUUID();
-  const url = new URL(path, server.uri);
-  url.searchParams.set("session", session);
+): { readonly url: string; readonly session: TranscodeSession } {
+  const session: TranscodeSession = { id: crypto.randomUUID(), media };
+  const url = new URL(`${transcoderRoot(media)}/start.m3u8`, server.uri);
+  url.searchParams.set("session", session.id);
   url.searchParams.set("path", item.key);
   url.searchParams.set("protocol", "hls");
   url.searchParams.set("directStream", "1");
@@ -180,11 +183,6 @@ export function transcodeUrl(
         url.searchParams.set("subtitleSize", "100");
         url.searchParams.set("directStreamAudio", "1");
         break;
-      case "sidecar":
-        // Copy video and audio where the browser can take them; only the subtitles are converted.
-        url.searchParams.set("subtitles", "sidecar");
-        url.searchParams.set("directStreamAudio", "1");
-        break;
       case "off":
         // The part may still have a subtitle selected (rendered client-side); never burn it.
         url.searchParams.set("subtitles", "none");
@@ -200,19 +198,20 @@ type StopFailure = NetworkError | HttpStatusError;
 export const Playback = {
   /**
    * End a universal transcode session so PMS frees the transcoder at once instead of after its
-   * idle timeout. `fetch` starts synchronously; with `keepalive` (page exit) the request outlives
-   * the page, and the client headers and token travel as query parameters so it stays a simple
-   * request: an unloading page cannot wait for a CORS preflight. Redirects are never followed.
+   * idle timeout; audio sessions stop on `/music`, video ones on `/video`. `fetch` starts
+   * synchronously; with `keepalive` (page exit) the request outlives the page, and the client
+   * headers and token travel as query parameters so it stays a simple request: an unloading page
+   * cannot wait for a CORS preflight. Redirects are never followed.
    */
   stopTranscode: (
     server: VerifiedServer,
     identity: ClientIdentity,
-    sessionId: string,
+    session: TranscodeSession,
     options: { readonly keepalive?: boolean } = {},
   ): Promise<Result.Result<void, StopFailure>> => {
-    const op = `Stop transcode session ${sessionId} on ${server.name}`;
-    const url = new URL("/video/:/transcode/universal/stop", server.uri);
-    url.searchParams.set("session", sessionId);
+    const op = `Stop ${session.media} transcode session ${session.id} on ${server.name}`;
+    const url = new URL(`${transcoderRoot(session.media)}/stop`, server.uri);
+    url.searchParams.set("session", session.id);
     const plex = { ...ClientIdentity.headers(identity), "X-Plex-Token": server.accessToken };
     const keepalive = options.keepalive === true;
     if (keepalive)
@@ -326,7 +325,6 @@ export function planPlayback(
         url: hlsFromPart(ctx, server, partUrl.success, live, offsetSeconds),
         live,
         startSeconds: offsetSeconds,
-        textTracks: "none",
       } satisfies PlaybackIntent;
     }
 
@@ -377,12 +375,6 @@ export function planPlayback(
       session: transcode.session,
       live: false,
       startSeconds: offsetSeconds,
-      textTracks:
-        !isAudio &&
-        transcodeOptions.tracks.kind === "Transcoded" &&
-        transcodeOptions.tracks.subtitles === "sidecar"
-          ? "sidecar"
-          : "none",
     } satisfies PlaybackIntent;
   });
 }

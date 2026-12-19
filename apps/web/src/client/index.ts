@@ -10,7 +10,13 @@ import {
   type MediaItem,
   type TimelineReport,
 } from "./library";
-import { type MediaEnvironment, type PlanOptions, Playback, planPlayback } from "./playback";
+import {
+  type MediaEnvironment,
+  type PlanOptions,
+  Playback,
+  planPlayback,
+  type TranscodeSession,
+} from "./playback";
 import { type SubtitlePlan, Subtitles } from "./subtitles";
 import { connectSyncPlay } from "./syncplay/session";
 import { type Room, type RoomInput, Together } from "./together";
@@ -68,9 +74,9 @@ export function createWebClient(ctx: PlexContext) {
       planPlayback(ctx, server, item, env, options),
     stopTranscode: (
       server: VerifiedServer,
-      sessionId: string,
+      session: TranscodeSession,
       options: { readonly keepalive?: boolean } = {},
-    ) => Playback.stopTranscode(server, ctx.identity, sessionId, options),
+    ) => Playback.stopTranscode(server, ctx.identity, session, options),
     rooms: {
       create: (session: Session, input: RoomInput) => Together.create(ctx, session, input),
       list: (session: Session) => Together.list(ctx, session),
