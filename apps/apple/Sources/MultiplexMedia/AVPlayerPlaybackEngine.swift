@@ -443,7 +443,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// without overriding the user's system accessibility caption palette.
     private static func makeNativeSubtitleStyleRule() -> AVTextStyleRule? {
         AVTextStyleRule(textMarkupAttributes: [
-            kCMTextMarkupAttribute_RelativeFontSize as String: 120,
+            kCMTextMarkupAttribute_RelativeFontSize as String: 165,
             kCMTextMarkupAttribute_CharacterEdgeStyle as String: kCMTextMarkupCharacterEdgeStyle_DropShadow as String,
             kCMTextMarkupAttribute_GenericFontFamilyName as String: kCMTextMarkupGenericFontName_SansSerif as String,
         ])

@@ -93,9 +93,7 @@ public enum PlaybackQuality: String, Sendable, Equatable, Hashable, CaseIterable
 
 /// How PMS should deliver subtitles during an HLS transcode.
 public enum SubtitleDeliveryMode: String, Sendable, Equatable, Hashable {
-    /// Deliver embedded text subtitles as HLS WebVTT sidecar segments (`subtitles=sidecar`).
-    case sidecar
-    /// Burn bitmap/image subtitles (PGS/VobSub) into the transcoded video frames (`subtitles=burn`).
+    /// Burn subtitles into the transcoded video frames (`subtitles=burn`).
     case burn
 }
 
@@ -163,10 +161,12 @@ public enum PlaybackPlanner {
         if media == .video, let resolution = quality.videoResolution {
             items.append(("videoResolution", resolution))
         }
-        if media == .video, let mode = effectiveSubtitleMode {
-            items.append(("subtitles", mode.rawValue))
-            if mode == .burn {
+        if media == .video {
+            if effectiveSubtitleMode == .burn {
+                items.append(("subtitles", SubtitleDeliveryMode.burn.rawValue))
                 items.append(("subtitleSize", "100"))
+            } else {
+                items.append(("subtitles", "none"))
             }
         }
         items += sessionParams(identity: identity, server: server)

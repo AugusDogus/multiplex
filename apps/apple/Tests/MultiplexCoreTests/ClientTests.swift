@@ -199,6 +199,8 @@ struct PlaybackTests {
         #expect(query(url)["waitForSegments"] == "1")
         #expect(query(url)["path"] == "/library/metadata/1")
         #expect(query(url)["offset"] == "0")
+        #expect(query(url)["subtitles"] == "none")
+        #expect(query(url)["subtitleSize"] == nil)
         #expect(query(url)["X-Plex-Token"] == "server-token")
         #expect(media == .video && !live && start == 90)
     }
@@ -227,7 +229,8 @@ struct PlaybackTests {
         #expect(q720["maxVideoBitrate"] == "4000")
         #expect(q720["videoResolution"] == "1280x720")
         #expect(q720["waitForSegments"] == "1")
-        #expect(q720["subtitles"] == nil)
+        #expect(q720["subtitles"] == "none")
+        #expect(q720["subtitleSize"] == nil)
 
         let burned = try PlaybackPlanner.plan(
             identity: Fixtures.identity,
@@ -249,10 +252,11 @@ struct PlaybackTests {
         #expect(qBurn["maxVideoBitrate"] == "12000")
         #expect(qBurn["videoResolution"] == "1920x1080")
         #expect(qBurn["subtitles"] == "burn")
+        #expect(qBurn["subtitleSize"] == "100")
         #expect(burned.transcodeSessionID != nil)
     }
 
-    @Test func forcedTranscodeEmitsSidecarSubtitlesAndFreshSessionUUIDs() throws {
+    @Test func forcedTranscodeEmitsExplicitSubtitlesNoneAndFreshSessionUUIDs() throws {
         let item = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
 
         let first = try PlaybackPlanner.plan(
@@ -262,7 +266,6 @@ struct PlaybackTests {
             decoder: .avFoundation,
             offsetSeconds: 42,
             viewport: (1920, 1080),
-            subtitleMode: .sidecar,
             forceTranscode: true
         )
         let second = try PlaybackPlanner.plan(
@@ -272,7 +275,6 @@ struct PlaybackTests {
             decoder: .avFoundation,
             offsetSeconds: 42,
             viewport: (1920, 1080),
-            subtitleMode: .sidecar,
             forceTranscode: true
         )
 
@@ -284,7 +286,8 @@ struct PlaybackTests {
         #expect(media1 == .video && !live1 && start1 == 42)
         let q1 = query(url1)
         let q2 = query(url2)
-        #expect(q1["subtitles"] == "sidecar")
+        #expect(q1["subtitles"] == "none")
+        #expect(q1["subtitleSize"] == nil)
         #expect(q1["directPlay"] == "0")
         #expect(q1["directStream"] == "0")
         #expect(q1["offset"] == "0")
@@ -319,7 +322,7 @@ struct PlaybackTests {
         let qRemux = query(remuxURL)
         #expect(qRemux["directPlay"] == "0")
         #expect(qRemux["directStream"] == "1")
-        #expect(qRemux["subtitles"] == nil)
+        #expect(qRemux["subtitles"] == "none")
         #expect(qRemux["subtitleSize"] == nil)
         #expect(qRemux["offset"] == "0")
 
@@ -385,7 +388,8 @@ struct PlaybackTests {
         let qRemuxOnly = query(remuxOnlyURL)
         #expect(qRemuxOnly["directPlay"] == "0")
         #expect(qRemuxOnly["directStream"] == "1")
-        #expect(qRemuxOnly["subtitles"] == nil)
+        #expect(qRemuxOnly["subtitles"] == "none")
+        #expect(qRemuxOnly["subtitleSize"] == nil)
     }
 
     @Test func compatibleFileDirectPlays() throws {
@@ -416,6 +420,7 @@ struct PlaybackTests {
         }
         #expect(url.path == "/music/:/transcode/universal/start.m3u8")
         #expect(query(url)["waitForSegments"] == "1")
+        #expect(query(url)["subtitles"] == nil)
         #expect(media == .audio)
     }
 
