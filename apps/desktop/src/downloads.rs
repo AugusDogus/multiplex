@@ -2,10 +2,12 @@
 //! remote playlists or PMS URLs are saved with the file.
 use crate::{
     net::{Result, Session},
-    state::media_item_title,
+    playback::{PlaybackTelemetry, TransportState},
+    state::{media_item_duration_ms, media_item_title},
 };
-use mpx_protocol::MediaItem;
+use mpx_protocol::{MediaItem, MediaKind};
 use ring::digest::{Context, SHA256};
+use serde::{Deserialize, Serialize};
 use std::{
     env,
     fs::{self, File},
@@ -21,6 +23,8 @@ pub enum DownloadError {
         "Downloads need an original video part from the Plex library. Streaming playlists cannot be saved."
     )]
     Source,
+    #[error("Download canceled.")]
+    Canceled,
     #[error("Could not verify the download. Check the file or download it again.")]
     Verification,
     #[error(
@@ -60,11 +64,18 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn digest(mut source: impl Read, mut destination: impl Write) -> io::Result<(String, u64)> {
+fn digest(
+    mut source: impl Read,
+    mut destination: impl Write,
+    mut progress: impl FnMut(u64) -> bool,
+) -> std::result::Result<(String, u64), DownloadError> {
     let mut hash = Context::new(&SHA256);
     let mut bytes = 0;
     let mut block = [0u8; 64 * 1024];
     loop {
+        if !progress(bytes) {
+            return Err(DownloadError::Canceled);
+        }
         let len = source.read(&mut block)?;
         if len == 0 {
             break;
@@ -87,9 +98,10 @@ fn save(
     title: &str,
     source: impl Read,
     expected: u64,
+    progress: impl FnMut(u64) -> bool,
 ) -> std::result::Result<PathBuf, DownloadError> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    let (hash, len) = digest(source, &mut file)?;
+    let (hash, len) = digest(source, &mut file, progress)?;
     if len == 0 || len != expected {
         return Err(DownloadError::Verification);
     }
@@ -97,30 +109,232 @@ fn save(
     let name: String = title
         .chars()
         .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
-        .take(40)
+        .take(64)
         .collect();
     let path = dir.join(format!("{name}-{hash}.video"));
     file.persist(&path).map_err(|e| e.error)?;
     Ok(path)
 }
 
+type LocalResult<T> = std::result::Result<T, DownloadError>;
+
+fn identifier(parts: &[&str]) -> String {
+    let mut hash = Context::new(&SHA256);
+    for part in parts {
+        hash.update(&(part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> LocalResult<()> {
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(DownloadError::Verification)?)?;
+    serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+// The remembered scope is bound to the current login. Signing out or changing
+// tokens cannot open the previous profile's library on a disconnected launch.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Scope {
+    profile: String,
+    pub server: String,
+    origin: String,
+}
+impl Scope {
+    pub fn new(session: &Session) -> Self {
+        Self {
+            profile: session
+                .user
+                .uuid
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("id:{}", session.user.id)),
+            server: session.endpoint.machine_identifier.clone(),
+            origin: session.emulator_origin().unwrap_or("plex.tv").into(),
+        }
+    }
+    fn path(&self, root: &Path) -> PathBuf {
+        root.join(identifier(&[&self.origin, &self.profile, &self.server]))
+    }
+    fn dir(&self) -> LocalResult<PathBuf> {
+        let path = self.path(&directory()?);
+        private_dir(&path)?;
+        Ok(path)
+    }
+    fn login_path(origin: &str, token: &str) -> LocalResult<PathBuf> {
+        Ok(directory()?.join(format!("login-{}.json", identifier(&[origin, token]))))
+    }
+    pub fn remember(&self, token: &str) -> LocalResult<()> {
+        write_json(&Self::login_path(&self.origin, token)?, self)
+    }
+    pub fn cached(origin: &str, token: &str) -> LocalResult<Option<Self>> {
+        match File::open(Self::login_path(origin, token)?) {
+            Ok(file) => {
+                let scope: Self =
+                    serde_json::from_reader(file).map_err(|_| DownloadError::Verification)?;
+                if scope.origin != origin {
+                    return Err(DownloadError::Verification);
+                }
+                Ok(Some(scope))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn list(&self) -> LocalResult<Vec<Saved>> {
+        self.list_in(&self.dir()?)
+    }
+    fn list_in(&self, dir: &Path) -> LocalResult<Vec<Saved>> {
+        let mut rows = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_file() || !path.extension().is_some_and(|v| v == "json") {
+                continue;
+            }
+            let saved: Saved = serde_json::from_reader(File::open(&path)?)
+                .map_err(|_| DownloadError::Verification)?;
+            if saved.scope != *self || saved.manifest(dir) != path || !saved.valid_filename() {
+                return Err(DownloadError::Verification);
+            }
+            rows.push(saved);
+        }
+        rows.sort_by(|a, b| a.title.cmp(&b.title));
+        Ok(rows)
+    }
+}
+
+// Each rating key has its own atomic manifest so independent transfers and
+// resume checkpoints never replace unrelated records.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Saved {
+    pub scope: Scope,
+    pub key: String,
+    pub title: String,
+    pub kind: MediaKind,
+    file: String,
+    pub duration: u64,
+    pub offset: u64,
+    pending: bool,
+    watched: bool,
+}
+impl Saved {
+    fn manifest(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.json", identifier(&[&self.key])))
+    }
+    fn valid_filename(&self) -> bool {
+        self.file
+            .strip_prefix(&identifier(&[&self.key]))
+            .and_then(|s| s.strip_prefix('-'))
+            .and_then(|s| s.strip_suffix(".video"))
+            .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+    pub fn verified(&self) -> LocalResult<Url> {
+        Ok(verify(&self.scope.dir()?.join(&self.file))?.1)
+    }
+    pub fn delete(&self) -> LocalResult<()> {
+        let dir = self.scope.dir()?;
+        fs::remove_file(dir.join(&self.file))?;
+        fs::remove_file(self.manifest(&dir))?;
+        Ok(())
+    }
+    pub fn resume(&self) -> u64 {
+        if self.watched { 0 } else { self.offset }
+    }
+    pub fn checkpoint(&mut self, t: &PlaybackTelemetry) -> LocalResult<()> {
+        let dir = self.scope.dir()?;
+        self.duration = t.duration_ms;
+        self.offset = if t.state == TransportState::Idle {
+            t.duration_ms
+        } else {
+            t.position_ms.min(t.duration_ms)
+        };
+        self.watched = self.duration > 0 && self.offset >= self.duration - self.duration / 10;
+        self.pending = true;
+        write_json(&self.manifest(&dir), self)
+    }
+    pub fn sync(&self, session: &Session) -> Result<()> {
+        if !self.pending || self.duration == 0 || self.scope != Scope::new(session) {
+            return Err(crate::net::Error::Media);
+        }
+        session.timeline(&self.key, "stopped", self.offset, self.duration)?;
+        if self.watched {
+            session.scrobble(&self.key)?;
+        }
+        Ok(())
+    }
+    pub fn synced(&mut self) -> LocalResult<()> {
+        let mut saved = self.clone();
+        saved.pending = false;
+        write_json(&self.manifest(&self.scope.dir()?), &saved)?;
+        *self = saved;
+        Ok(())
+    }
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+}
+
 pub fn download(session: &Session, item: &MediaItem) -> Result<PathBuf> {
+    let saved = download_with_progress(session, item, |_| true)?;
+    Ok(saved.scope.dir()?.join(saved.file))
+}
+
+pub(crate) fn download_with_progress(
+    session: &Session,
+    item: &MediaItem,
+    mut progress: impl FnMut(u8) -> bool,
+) -> Result<Saved> {
     let (machine, key) = match item {
         MediaItem::Movie(m) => (&m.server_machine_id, &m.part_key),
         MediaItem::Tv(m) => (&m.server_machine_id, &m.part_key),
         _ => return Err(DownloadError::Source.into()),
     };
-    if machine != &session.endpoint.machine_identifier {
+    let scope = Scope::new(session);
+    if machine != &scope.server {
         return Err(DownloadError::Source.into());
     }
+    let dir = scope.dir()?;
     let mut body = session.download_body(key)?;
-    let size = body.content_length().ok_or(DownloadError::Verification)?;
-    Ok(save(
-        &directory()?,
-        &media_item_title(item),
+    let size = body
+        .content_length()
+        .filter(|n| *n > 0)
+        .ok_or(DownloadError::Verification)?;
+    let path = save(
+        &dir,
+        &identifier(&[item.key()]),
         body.as_reader(),
         size,
-    )?)
+        |n| progress((n.saturating_mul(100) / size).min(100) as u8),
+    )?;
+    let saved = Saved {
+        scope,
+        key: item.key().into(),
+        title: media_item_title(item),
+        kind: item.media_kind(),
+        file: path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or(DownloadError::Verification)?
+            .into(),
+        duration: media_item_duration_ms(item),
+        offset: crate::catalog::resume_ms(item),
+        watched: false,
+        pending: false,
+    };
+    if let Err(error) = write_json(&saved.manifest(&dir), &saved) {
+        fs::remove_file(&path).map_err(DownloadError::from)?;
+        return Err(error.into());
+    }
+    Ok(saved)
 }
 
 fn verify(path: &Path) -> std::result::Result<(String, Url), DownloadError> {
@@ -132,7 +346,7 @@ fn verify(path: &Path) -> std::result::Result<(String, Url), DownloadError> {
     if !path.symlink_metadata()?.is_file() || expected.len() != 64 {
         return Err(DownloadError::Verification);
     }
-    let (hash, len) = digest(File::open(path)?, io::sink())?;
+    let (hash, len) = digest(File::open(path)?, io::sink(), |_| true)?;
     if hash != expected || len == 0 {
         return Err(DownloadError::Verification);
     }
@@ -149,6 +363,29 @@ pub fn open(path: &Path) -> std::result::Result<(String, Url), DownloadError> {
     } else {
         dir.join(path)
     };
+    if let Some(parent) = path.parent()
+        && parent.parent() == Some(dir.as_path())
+        && parent
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        && parent.symlink_metadata()?.is_dir()
+        && let Some((key, _)) = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .and_then(|s| s.split_once('-'))
+        && key.len() == 64
+        && key.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        let saved: Saved = serde_json::from_reader(File::open(parent.join(format!("{key}.json")))?)
+            .map_err(|_| DownloadError::Verification)?;
+        if saved.scope.path(&dir) == parent
+            && saved.valid_filename()
+            && parent.join(&saved.file) == path
+        {
+            return Ok((saved.title, verify(&path)?.1));
+        }
+    }
     if path.parent() != Some(dir.as_path()) || path.extension().is_none_or(|v| v != "video") {
         return Err(DownloadError::Verification);
     }
@@ -169,9 +406,34 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(dir.metadata()?.permissions().mode() & 0o777, 0o700);
         }
-        assert!(save(&dir, "Bad", &b"abc"[..], 4).is_err());
+        assert!(matches!(
+            save(&dir, "Canceled", &b"abc"[..], 3, |n| n == 0),
+            Err(DownloadError::Canceled)
+        ));
+        let scope = Scope {
+            profile: "viewer".into(),
+            server: "pms".into(),
+            origin: "plex.tv".into(),
+        };
+        assert_ne!(
+            scope.path(&dir),
+            Scope {
+                server: "other".into(),
+                ..scope.clone()
+            }
+            .path(&dir)
+        );
+        assert_ne!(
+            scope.path(&dir),
+            Scope {
+                profile: "other".into(),
+                ..scope.clone()
+            }
+            .path(&dir)
+        );
+        assert!(save(&dir, "Bad", &b"abc"[..], 4, |_| true).is_err());
         assert_eq!(fs::read_dir(&dir)?.count(), 0);
-        let path = save(&dir, "../Pilot", &b"abc"[..], 3)?;
+        let path = save(&dir, "../Pilot", &b"abc"[..], 3, |_| true)?;
         let (name, url) = verify(&path)?;
         assert_eq!(name, "Pilot");
         assert_eq!(url.scheme(), "file");

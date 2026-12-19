@@ -321,6 +321,11 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     assert_eq!(details.marker_end("credits", 100000), Some(120000));
     assert_eq!(details.marker_end("credits", 120000), None);
     use mpx_desktop::quality::Quality;
+    let original = session.transcode_url("206", Quality::Original)?;
+    let query: std::collections::HashMap<_, _> = original.query_pairs().collect();
+    assert_eq!(query["directStream"], "1");
+    assert_eq!(query["directStreamAudio"], "1");
+    let first = uuid::Uuid::parse_str(&query["session"])?;
     for (quality, bitrate, resolution) in [
         (Quality::P480, "1500", "720x480"),
         (Quality::P720, "4000", "1280x720"),
@@ -329,6 +334,8 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
         let url = session.transcode_url("206", quality)?;
         assert_eq!(url.path(), "/video/:/transcode/universal/start.m3u8");
         let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["directStream"], "0");
+        assert_ne!(uuid::Uuid::parse_str(&query["session"])?, first);
         assert_eq!(query["maxVideoBitrate"], bitrate);
         assert_eq!(query["videoResolution"], resolution);
         assert_eq!(query["path"], "/library/metadata/206");
@@ -455,5 +462,135 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
     rt.state.handle_key(&rune::Key::Escape);
     rt.state.handle_key(&rune::Key::Escape);
     wait(&mut rt.state, |s| s.player.is_none())?;
+    Ok(())
+}
+
+#[test]
+fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    // Isolate the real credential and download stores without changing HOME
+    // for other GStreamer and Rune tests running in parallel.
+    if std::env::var_os("MPX_ISOLATED_DOWNLOAD_TEST").is_none() {
+        let home = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "downloads_survive_disconnected_launch_and_sync_on_reconnect",
+            ])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .env("MPX_ISOLATED_DOWNLOAD_TEST", "1")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let file = tempfile::NamedTempFile::new()?;
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=12",
+                "-t",
+                "6",
+                "-c:v",
+                "libx264",
+                "-f",
+                "mp4",
+                "-y"
+            ])
+            .arg(file.path())
+            .status()?
+            .success()
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let clip = std::fs::read(file.path())?;
+    let server =
+        std::thread::spawn(move || support::serve_with_download(listener, Some((clip, tx))));
+    let client = Client::new(Some(&origin))?.with_credentials()?;
+    let launch = || -> TestResult<rune::Runtime<DesktopState>> {
+        let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+        rt.state = DesktopState::interactive_with_token(client.clone(), Some("account".into()));
+        build_app_spec().setup.ok_or("setup")?(&mut rt.state, std::sync::Arc::new(|| {}));
+        Ok(rt)
+    };
+    let wait = |rt: &mut rune::Runtime<DesktopState>,
+                pred: fn(&rune::Runtime<DesktopState>) -> bool|
+     -> TestResult {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if rt.state.poll_live() {
+                rt.update(|_, _| {});
+                rt.frame(0.);
+            }
+            if pred(rt) {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("Timed out waiting for Downloads. {}", rt.state.status).into());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let mut rt = launch()?;
+    wait(&mut rt, |rt| rt.find("download").is_some())?;
+    rt.click("download");
+    wait(&mut rt, |rt| rt.find("play-download-0").is_some())?;
+    drop(rt);
+    let mut rt = launch()?;
+    wait(&mut rt, |rt| rt.state.status.starts_with("Offline."))?;
+    rt.click("downloads");
+    rt.frame(0.);
+    assert!(rt.find("play-download-0").is_some());
+    rt.click("play-download-0");
+    wait(&mut rt, |rt| {
+        rt.state
+            .player
+            .as_ref()
+            .is_some_and(|(_, t)| t.presented_frames > 0)
+    })?;
+    rt.update(|s, _| {
+        s.toggle_playback();
+        s.seek_relative_ms(2200);
+        s.handle_key(&rune::Key::Escape);
+    });
+    rt.frame(0.);
+    assert!(rt.accessibility_json().to_string().contains("Resume"));
+    drop(rt);
+    let mut rt = launch()?;
+    wait(&mut rt, |rt| !rt.state.shelves.is_empty())?;
+    let offset = rx.recv_timeout(Duration::from_secs(3))?.parse::<u64>()?;
+    assert!((2200..4000).contains(&offset));
+    rt.click("downloads");
+    rt.frame(0.);
+    rt.click("play-download-0");
+    wait(&mut rt, |rt| {
+        rt.state
+            .player
+            .as_ref()
+            .is_some_and(|(_, t)| t.presented_frames > 0 && t.position_ms >= 2200)
+    })?;
+    rt.update(|s, _| {
+        s.toggle_playback();
+        s.seek_relative_ms(6000);
+        s.handle_key(&rune::Key::Escape);
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3))?, "6000");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3))?, "/:/scrobble");
+    rt.frame(0.);
+    rt.click("delete-download-0");
+    rt.frame(0.);
+    assert!(rt.find("play-download-0").is_none());
+    drop(rt);
+    client.connect_with_token("account")?.delete("room-1")?;
+    server
+        .join()
+        .map_err(|_| "fixture thread")?
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

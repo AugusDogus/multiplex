@@ -80,11 +80,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .transpose()?
                 .unwrap_or_default();
             let session = session.ok_or("--snap-player requires --emulator or MPX_PLEX_TOKEN")?;
-            mpx_desktop::headless::snap_player(
+            mpx_desktop::headless::snap_player_with_subtitle(
                 &session,
                 key.as_deref(),
                 ms,
                 std::path::Path::new(&path),
+                option(&mut args, "--subtitle-text")?,
             )?;
             return Ok(());
         }

@@ -185,6 +185,15 @@ pub fn snap_player(
     position: u64,
     path: &Path,
 ) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
+    snap_player_with_subtitle(session, key, position, path, None)
+}
+pub fn snap_player_with_subtitle(
+    session: &crate::net::Session,
+    key: Option<&str>,
+    position: u64,
+    path: &Path,
+    subtitle_text: Option<String>,
+) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
     use crate::{
         DEFAULT_WINDOW_SIZE, headless_runtime,
         in_window::InWindowPlayer,
@@ -219,39 +228,61 @@ pub fn snap_player(
         .hydrate(catalog, WatchTogetherState::empty(session.device(), &[]));
     rt.state.show_room_panel = false;
     rt.state.show_transport_overlay = true;
-    rt.state.cinema.details = session.playback_details(item.key())?;
-    let mut player = InWindowPlayer::new(rt.state.cinema.surface.clone())?;
-    player.audio(0, true);
-    player.load(
-        url.as_str(),
-        item.media_kind(),
-        media_item_duration_ms(&item),
-    )?;
-    player.pause()?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut sought = None;
-    loop {
-        player.tick(0)?;
-        let mut tel = player.telemetry();
-        if tel.presented_frames > 0 && sought.is_none() && position > 0 {
-            sought = Some(tel.presented_frames);
-            player.seek_ms(position)?;
-        } else if tel.presented_frames > sought.unwrap_or(0)
-            && tel.position_ms.abs_diff(position) < 1000
-        {
-            tel.media_key = item.key().into();
-            rt.state.player = Some((media_item_title(&item), tel));
-            break;
+    rt.state.cinema = crate::state::Cinema::new(
+        rune::NativeSurface::new(),
+        session.playback_details(item.key())?,
+    );
+    rt.state.cinema.caption = subtitle_text;
+    let transcode =
+        (url.path() == "/video/:/transcode/universal/start.m3u8").then(uuid::Uuid::new_v4);
+    let url = if let Some(id) = transcode {
+        session.hls(
+            item.key(),
+            crate::quality::Quality::Original,
+            id,
+            crate::quality::Subtitles::Off,
+        )?
+    } else {
+        url
+    };
+    let result = (|| {
+        let mut player = InWindowPlayer::new(rt.state.cinema.surface.clone())?;
+        player.audio(0, true);
+        player.load(
+            url.as_str(),
+            item.media_kind(),
+            media_item_duration_ms(&item),
+        )?;
+        player.pause()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut sought = None;
+        loop {
+            player.tick(0)?;
+            let mut tel = player.telemetry();
+            if tel.presented_frames > 0 && sought.is_none() && position > 0 {
+                sought = Some(tel.presented_frames);
+                player.seek_ms(position)?;
+            } else if tel.presented_frames > sought.unwrap_or(0)
+                && tel.position_ms.abs_diff(position) < 1000
+            {
+                tel.media_key = item.key().into();
+                rt.state.player = Some((media_item_title(&item), tel));
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(PlayerCaptureError::Timeout);
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if Instant::now() >= deadline {
-            return Err(PlayerCaptureError::Timeout);
-        }
-        std::thread::sleep(Duration::from_millis(10));
+        Ok(render_headless_png(
+            &mut rt,
+            DEFAULT_WINDOW_SIZE.0 as u32,
+            DEFAULT_WINDOW_SIZE.1 as u32,
+            path,
+        )?)
+    })();
+    if let Some(id) = transcode {
+        session.stop_transcode(id)?;
     }
-    Ok(render_headless_png(
-        &mut rt,
-        DEFAULT_WINDOW_SIZE.0 as u32,
-        DEFAULT_WINDOW_SIZE.1 as u32,
-        path,
-    )?)
+    result
 }

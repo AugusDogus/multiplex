@@ -73,12 +73,21 @@ fn playable(id: &str, kind: &str, title: &str, path: &str) -> Value {
 }
 
 pub fn serve(listener: TcpListener) -> Result {
+    serve_with_download(listener, None)
+}
+pub fn serve_with_download(
+    listener: TcpListener,
+    clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
+) -> Result {
+    let mut logins = 0;
     let addr = listener.local_addr()?;
     let mut current = 0;
     let mut approved = false;
     let mut movie_pages = 0;
     let mut offset = 0_u64;
     let mut grids = 0;
+    let mut selections = Vec::new();
+    let mut stopped = std::collections::HashSet::new();
     let mut host = None;
     let mut guest = None;
     let room = json!({"id":"room-1","sourceUri":"server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/101","title":"Desktop test",
@@ -143,7 +152,30 @@ pub fn serve(listener: TcpListener) -> Result {
             ("GET", p) if p == format!("/api/v2/pins/{current}") => {
                 json!({"code":"ABCD","id":current,"authToken":approved.then_some("account")})
             }
-            ("GET", "/api/v2/user") => json!({"id":current,"title":format!("Viewer {current}")}),
+            ("GET", "/api/v2/user") => {
+                if clip.is_some() {
+                    movie_pages = 0;
+                    logins += 1;
+                    if logins == 2 {
+                        write!(
+                            stream,
+                            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )?;
+                        continue;
+                    }
+                }
+                json!({"id":current,"uuid":"profile-1","title":format!("Viewer {current}")})
+            }
+            ("GET", "/library/parts/42/video.mp4") => {
+                let (data, _) = clip.as_ref().ok_or("unexpected download")?;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                )?;
+                stream.write_all(data)?;
+                continue;
+            }
             ("GET", "/api/v2/resources") => {
                 let resource = |id: &str| {
                     json!({"name":"Local","provides":"server","clientIdentifier":id,"accessToken":"pms",
@@ -170,17 +202,39 @@ pub fn serve(listener: TcpListener) -> Result {
                     page
                 }
             }
+            ("PUT", "/library/parts/42") => {
+                selections.push(query.to_owned());
+                json!({})
+            }
+            ("GET", "/video/:/transcode/universal/stop") => {
+                assert_eq!(header("x-plex-token:"), Some("pms"));
+                let id = uuid::Uuid::parse_str(query.strip_prefix("session=").ok_or("session")?)?;
+                assert!(stopped.insert(id));
+                json!({})
+            }
             ("GET", "/:/timeline") => {
                 let query: std::collections::HashMap<_, _> =
                     url::form_urlencoded::parse(query.as_bytes()).collect();
                 assert_eq!(query["ratingKey"], "101");
-                assert_eq!(query["state"], "paused");
-                assert_eq!(query["duration"], "120000");
+                if let Some((_, tx)) = &clip {
+                    assert_eq!(query["state"], "stopped");
+                    assert_eq!(query["duration"], "6000");
+                    tx.send(query["time"].to_string())?;
+                } else if !selections.is_empty() {
+                    assert_eq!(query["state"], "stopped");
+                    assert_eq!(query["time"], "25000");
+                } else {
+                    assert_eq!(query["state"], "paused");
+                    assert_eq!(query["duration"], "120000");
+                }
                 offset = query["time"].parse()?;
                 json!({})
             }
             ("GET", "/:/scrobble" | "/:/unscrobble") => {
                 assert_eq!(query, "key=101&identifier=com.plexapp.plugins.library");
+                if let Some((_, tx)) = &clip {
+                    tx.send(path.to_string())?;
+                }
                 offset = 0;
                 json!({})
             }
@@ -216,6 +270,9 @@ pub fn serve(listener: TcpListener) -> Result {
                 );
                 // Simulate a server-side page cap below the requested size.
                 let mut page = match movie_pages {
+                    0 if clip.is_some() => {
+                        playable("101", "movie", "First Light", "/library/parts/42/video.mp4")
+                    }
                     0 => playable("101", "movie", "First Light", "/movie.m3u8"),
                     1 => playable("102", "movie", "Second Light", "/second.m3u8"),
                     _ => return Err("read past totalSize".into()),
@@ -322,6 +379,17 @@ pub fn serve(listener: TcpListener) -> Result {
                 room.clone()
             }
             ("DELETE", "/rooms/room-1") => {
+                if !selections.is_empty() || !stopped.is_empty() {
+                    assert_eq!(
+                        selections,
+                        [
+                            "audioStreamID=7",
+                            "subtitleStreamID=8",
+                            "subtitleStreamID=0"
+                        ]
+                    );
+                    assert_eq!(stopped.len(), 3);
+                }
                 write!(
                     stream,
                     "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"

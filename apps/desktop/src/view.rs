@@ -171,7 +171,7 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             crate::playback::ZeroCopyInteropHandle::ExternalWindow
         )
     {
-        return player_view(s, title, tel);
+        return player_view(s, title, tel, cx.is_full_screen());
     }
     let width = cx.window_size().0
         - space::GUTTER * 2.
@@ -310,6 +310,7 @@ fn header_bar(s: &DesktopState) -> El {
                 .color(c(P.text_primary)),
         );
 
+    let home = s.shelves.iter().position(|s| s.shelf_id == "recent");
     let kind_pills = row()
         .key("multiplex-kind-pills")
         .items_center()
@@ -320,14 +321,24 @@ fn header_bar(s: &DesktopState) -> El {
         .backdrop_blur(space::XL)
         .border(space::LINE, a(P.text_primary, veil::FAINT))
         .children(
-            crate::catalog::TABS
-                .into_iter()
-                .enumerate()
-                .map(|(index, (kind, _))| {
-                    let active = s.active_kind == kind;
-                    let label = tab_label(kind);
+            home.into_iter()
+                .map(|i| (i, "Home", "home"))
+                .chain(
+                    crate::catalog::TABS
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (kind, _))| (i, tab_label(kind), media_kind_badge(kind))),
+                )
+                .map(|(index, label, badge)| {
+                    let active = if s.is_live() {
+                        s.selection.0 == index
+                    } else {
+                        crate::catalog::TABS
+                            .get(index)
+                            .is_some_and(|(kind, _)| *kind == s.active_kind)
+                    };
                     let mut pill = el()
-                        .key(format!("kind-pill-{}", media_kind_badge(kind)))
+                        .key(format!("kind-pill-{badge}"))
                         .role("tab")
                         .label(label)
                         .on_press(move |state: &mut DesktopState| state.browse(index, 0))
@@ -449,6 +460,13 @@ fn header_bar(s: &DesktopState) -> El {
             .search_text()
             .map_or_else(|| "Search  /".into(), |q| format!("{q}_"));
         brand.child(action("search", label, DesktopState::begin_search).max_w(VIEW_W / 7.))
+    } else {
+        brand
+    };
+    let brand = if s.is_live() {
+        brand.child(action("downloads", "Downloads", |s| {
+            s.panel = Panel::Downloads
+        }))
     } else {
         brand
     };
@@ -1452,11 +1470,12 @@ fn action(
         )
 }
 
-fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
+fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
     let mut root = col()
         .key("multiplex-root")
         .role("main")
         .label("Multiplex Player")
+        .on_pointer_move(|s: &mut DesktopState, _| s.reveal_controls())
         .w_full()
         .h_full()
         .fill(c(P.canvas))
@@ -1479,6 +1498,7 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
         chrome = chrome.child(
             glass(
                 row()
+                    .key("player-top-bar")
                     .w_full()
                     .items_center()
                     .gap(space::LG)
@@ -1487,7 +1507,11 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
             )
             .child(action(
                 "player-back",
-                if s.is_offline() { "Pause" } else { "‹  Back" },
+                if s.is_offline() && s.downloads.rows.is_empty() {
+                    "Pause"
+                } else {
+                    "‹  Back"
+                },
                 |s| s.send(Command::Close),
             ))
             .child(
@@ -1496,6 +1520,18 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
                     .color(c(P.text_primary))
                     .grow(1.)
                     .truncate(),
+            )
+            .child(
+                action(
+                    "player-fullscreen",
+                    if fullscreen {
+                        "Exit fullscreen  F"
+                    } else {
+                        "Fullscreen  F"
+                    },
+                    DesktopState::reveal_controls,
+                )
+                .chain_on_press(|_: &mut DesktopState, tx: &mut rune::Tx| tx.toggle_full_screen()),
             )
             .child(if s.room.room_id.is_empty() {
                 action("player-speed", format!("{}×", tel.playback_rate), |s| {
@@ -1516,6 +1552,7 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
         );
     }
     let mut body = row()
+        .key("player-body")
         .w_full()
         .grow(1.)
         .min_h(0.)
@@ -1572,6 +1609,28 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
         body = body.child(room_panel(s));
     }
     chrome = chrome.child(body);
+    if let Some(caption) = &s.cinema.caption {
+        chrome = chrome.child(
+            row()
+                .key("player-caption-row")
+                .w_full()
+                .justify_center()
+                .child(
+                    text(caption.clone())
+                        .key("player-subtitle")
+                        .role("status")
+                        .label(caption.clone())
+                        .wrap()
+                        .max_lines(4)
+                        .font(font(TypeRole::Title, 200.))
+                        .color(c(P.text_primary))
+                        .fill(c(P.canvas))
+                        .radius(tokens::tile_radius())
+                        .px(space::LG)
+                        .py(space::SM),
+                ),
+        );
+    }
     if s.has_active_prompt() || (s.show_room_panel && s.is_live()) {
         chrome = chrome.child(
             text(s.prompt())
@@ -1620,6 +1679,7 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             ));
         }
         let mut count = 0;
+        let mut labels = std::collections::HashMap::new();
         for stream in s
             .cinema
             .details
@@ -1627,10 +1687,16 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             .iter()
             .filter(|t| t.stream_type == kind)
         {
+            let mut label = stream.label();
+            let n = labels.entry(label.clone()).or_insert(0);
+            *n += 1;
+            if *n > 1 {
+                label.push_str(&format!(" #{n}"));
+            }
             if kind == 3 && stream.key.is_some() {
                 list = list.child(option(
                     format!("stream-{}", stream.id),
-                    stream.label(),
+                    label,
                     s.cinema.external == Some(stream.id),
                     Setting::External(stream.id),
                 ));
@@ -1646,7 +1712,7 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             };
             list = list.child(option(
                 format!("stream-{}", stream.id),
-                stream.label(),
+                label,
                 selected,
                 setting,
             ));
@@ -1688,6 +1754,68 @@ fn panel(s: &DesktopState, root: El) -> El {
         .scroll(rune::ScrollSpec::default());
     let title = match &s.panel {
         Panel::Closed => return root,
+        Panel::Downloads => {
+            if let Some(transfer) = &s.downloads.transfer {
+                let cancel = transfer.cancel.clone();
+                list = list
+                    .child(
+                        text(format!("{}  ·  {}%", transfer.title, transfer.percent))
+                            .font(font(TypeRole::Body, 200.))
+                            .color(c(P.text_primary))
+                            .truncate(),
+                    )
+                    .child(action("cancel-download", "Cancel", move |_| {
+                        cancel.store(true, std::sync::atomic::Ordering::Release)
+                    }));
+            } else if s.downloads.rows.is_empty() {
+                list = list.child(
+                    text("No saved videos for this profile and server.")
+                        .wrap()
+                        .font(font(TypeRole::Body, 100.))
+                        .color(c(P.text_secondary)),
+                );
+            }
+            if s.downloads.verifying.is_some() || !s.status.is_empty() {
+                list = list.child(
+                    text(if s.downloads.verifying.is_some() {
+                        "Verifying video…"
+                    } else {
+                        &s.status
+                    })
+                    .wrap()
+                    .font(font(TypeRole::Caption, 100.))
+                    .color(c(P.text_secondary)),
+                );
+            }
+            for (i, saved) in s.downloads.rows.iter().enumerate() {
+                let play = saved.key.clone();
+                let delete = play.clone();
+                let label = if saved.resume() > 0 {
+                    format!("Resume  {}", format_mmss(saved.resume()))
+                } else {
+                    "Play".into()
+                };
+                list = list
+                    .child(
+                        text(saved.title.clone())
+                            .mt(space::MD)
+                            .font(font(TypeRole::Body, 200.))
+                            .color(c(P.text_primary))
+                            .wrap(),
+                    )
+                    .child(
+                        row()
+                            .gap(space::SM)
+                            .child(action(format!("play-download-{i}"), label, move |s| {
+                                s.play_download(&play)
+                            }))
+                            .child(action(format!("delete-download-{i}"), "Delete", move |s| {
+                                s.delete_download(&delete)
+                            })),
+                    );
+            }
+            "Downloads"
+        }
         Panel::Speed => {
             for rate in crate::quality::Speed::RATES {
                 if let Some(speed) = crate::quality::Speed::new(rate) {

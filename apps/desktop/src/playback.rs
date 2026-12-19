@@ -28,6 +28,8 @@ use thiserror::Error;
 /// Typed errors returned by playback backends and video surfaces.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PlaybackError {
+    #[error("The selected track is missing from this video. Try a different track.")]
+    MissingTrack,
     #[error("GStreamer could not {0}. Check the media and installed playback plugins.")]
     Pipeline(&'static str),
     #[error(

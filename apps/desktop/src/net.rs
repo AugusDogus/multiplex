@@ -65,6 +65,7 @@ pub struct Pin {
 
 #[derive(Clone, Deserialize)]
 pub struct User {
+    pub uuid: Option<String>,
     pub id: u64,
     pub title: Option<String>,
     pub username: Option<String>,
@@ -89,6 +90,7 @@ fn friends_xml(xml: &str) -> Result<Vec<User>> {
         .filter(|n| n.has_tag_name("User"))
         .map(|n| {
             Ok(User {
+                uuid: n.attribute("uuid").map(str::to_owned),
                 id: n
                     .attribute("id")
                     .and_then(|v| v.parse().ok())
@@ -443,6 +445,9 @@ impl Client {
         Ok(self)
     }
 
+    pub(crate) fn origin(&self) -> &str {
+        self.emulator.as_deref().unwrap_or("plex.tv")
+    }
     pub fn is_emulator(&self) -> bool {
         self.emulator.is_some()
     }
@@ -456,6 +461,12 @@ fn syncplay_host_allowed(host: &str) -> bool {
 }
 
 impl Session {
+    pub(crate) fn remember_downloads(&self) -> Result<()> {
+        if self.client.credentials.is_some() {
+            crate::downloads::Scope::new(self).remember(&self.account_token)?;
+        }
+        Ok(())
+    }
     pub(crate) fn persist(&self) -> Result<()> {
         if let Some(store) = &self.client.credentials {
             store.update(Some(&self.account_token))?;
@@ -538,6 +549,21 @@ impl Session {
         friends_xml(&body)
     }
 
+    pub(crate) fn subtitle_text(&self, key: &str) -> Result<String> {
+        self.media_url(key)?;
+        self.client
+            .request(
+                "GET",
+                &self.endpoint.connection.uri,
+                key,
+                Some(&self.server_token),
+                None,
+            )?
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|_| Error::Invalid("subtitle text".into()))
+    }
     pub(crate) fn download_body(&self, key: &str) -> Result<ureq::Body> {
         let url = self.media_url(key)?;
         if !url.path().starts_with("/library/parts/")
@@ -588,6 +614,31 @@ impl Session {
             server_token: choice.token.clone(),
             ..self.clone()
         })
+    }
+    pub(crate) fn select_stream(&self, part: u64, kind: u8, id: u64) -> Result<()> {
+        let field = match kind {
+            2 => "audioStreamID",
+            3 => "subtitleStreamID",
+            _ => return Err(Error::Media),
+        };
+        self.client.request(
+            "PUT",
+            &self.endpoint.connection.uri,
+            &format!("/library/parts/{part}?{field}={id}"),
+            Some(&self.server_token),
+            None,
+        )?;
+        Ok(())
+    }
+    pub(crate) fn stop_transcode(&self, session: Uuid) -> Result<()> {
+        self.client.request(
+            "GET",
+            &self.endpoint.connection.uri,
+            &format!("/video/:/transcode/universal/stop?session={session}"),
+            Some(&self.server_token),
+            None,
+        )?;
+        Ok(())
     }
     fn report(&self, operation: &str, params: &[(&str, &str)]) -> Result<()> {
         let query = url::form_urlencoded::Serializer::new(String::new())

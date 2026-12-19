@@ -3,9 +3,11 @@
 use crate::{
     artwork::{ArtworkCache, prefetch_artwork, take_staged},
     catalog::{Catalog, Entry, PlaybackDetails, resume_ms},
+    downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
     net::{Client, Error, Result, Room, Session, room_rating_key},
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
+    quality::{Quality, Subtitles},
     state::{WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
 };
@@ -29,6 +31,7 @@ pub(crate) enum Command {
     Profile(String, Option<String>),
     Friends,
     Download(Box<MediaItem>),
+    Sync(Vec<Saved>),
     Create(Box<MediaItem>, Vec<u64>),
     Search(String),
     Children(String, String),
@@ -49,6 +52,11 @@ pub(crate) enum Command {
 }
 pub(crate) enum Update {
     Status(String),
+    Downloads(Scope, Vec<Saved>),
+    Progress(Scope, String, u8, Arc<std::sync::atomic::AtomicBool>),
+    Downloaded(Scope, Result<Saved>),
+    Synced(Saved),
+    RetrySync,
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
     Dismissed,
@@ -61,7 +69,7 @@ pub(crate) enum Update {
     Details(PlaybackDetails, rune::NativeSurface),
     Setting(Setting),
     Room(Box<WatchTogetherState>),
-    Player(String, PlaybackTelemetry),
+    Player(String, PlaybackTelemetry, Option<String>),
     Stopped,
 }
 
@@ -127,6 +135,20 @@ fn link_pin(
 
 type Notify = std::sync::Arc<dyn Fn(Update) + Send + Sync>;
 
+fn downloads(session: &Session, send: &Notify) {
+    let scope = Scope::new(session);
+    if let Err(e) = session.remember_downloads() {
+        send(Update::Status(e.to_string()));
+    }
+    match scope.list() {
+        Ok(rows) => send(Update::Downloads(scope, rows)),
+        Err(e) => {
+            send(Update::Downloads(scope, vec![]));
+            send(Update::Status(e.to_string()));
+        }
+    }
+}
+
 fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Notify) -> Result<()> {
     let persist_profile = token.is_none();
     let cached = if token.is_none() {
@@ -139,56 +161,87 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     } else {
         None
     };
-    let session = if let Some(t) = token {
-        // An environment override is transient and never replaces the saved login.
-        client.connect_with_token(&t)?
-    } else {
-        match cached
+    let token = token.or(cached);
+    let mut remembered = None;
+    if client.credentials.is_some()
+        && let Some(t) = &token
+    {
+        match Scope::cached(client.origin(), t) {
+            Ok(Some(scope)) => {
+                match scope.list() {
+                    Ok(rows) => send(Update::Downloads(scope.clone(), rows)),
+                    Err(e) => send(Update::Status(e.to_string())),
+                }
+                remembered = Some(scope);
+            }
+            Ok(None) => {}
+            Err(e) => send(Update::Status(e.to_string())),
+        }
+    }
+    let connect = || -> Result<Option<(Session, Catalog)>> {
+        let mut session = match token
             .as_deref()
             .map(|t| client.connect_with_token(t))
             .transpose()
         {
-            Ok(Some(session)) => session,
-            Ok(None) | Err(Error::Status(_, 401 | 403)) => {
-                let Some(session) = link_pin(&client, rx, send.as_ref())? else {
-                    return Ok(());
+            Ok(Some(s)) => s,
+            Ok(None) | Err(Error::Status(_, 401 | 403)) if persist_profile => {
+                let Some(s) = link_pin(&client, rx, send.as_ref())? else {
+                    return Ok(None);
                 };
-                session.persist()?;
-                session
+                s.persist()?;
+                s
+            }
+            Ok(None) => return Err(Error::Credentials),
+            Err(e) => return Err(e),
+        };
+        if let Some(scope) = &remembered
+            && let Some(i) = session
+                .servers
+                .iter()
+                .position(|s| s.endpoint.machine_identifier == scope.server)
+            && Scope::new(&session.switched(i)?) == *scope
+        {
+            session = session.switched(i)?;
+        }
+        send(Update::Status(format!(
+            "Loading {}",
+            session.endpoint.server_name
+        )));
+        let catalog = session.catalog()?;
+        Ok(Some((session, catalog)))
+    };
+    let (session, catalog) = loop {
+        match connect() {
+            Ok(Some(pair)) => break pair,
+            Ok(None) => return Ok(()),
+            Err(e @ (Error::Transport(_) | Error::Discovery | Error::Status(_, 500..=599))) => {
+                send(Update::Status(format!(
+                    "Offline. {e} Retrying automatically."
+                )));
+                match rx.recv_timeout(Duration::from_secs(10)) {
+                    Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                    _ => continue,
+                }
             }
             Err(e) => return Err(e),
         }
     };
-    send(Update::Status(format!(
-        "Loading {}",
-        session.endpoint.server_name
-    )));
-    let catalog = session.catalog()?;
+    downloads(&session, &send);
     prefetch_artwork(&session, &catalog);
     send(Update::Library(
         Box::new(catalog.clone()),
         take_staged(),
         server_names(&session),
     ));
-    let mut worker = Worker {
-        session,
-        catalog,
-        player: None,
-        room: None,
-        playing: String::new(),
-        playing_key: String::new(),
-        reset_rate: None,
-        reported: Instant::now(),
-        send: send.clone(),
-        persist_profile,
-        details: PlaybackDetails::default(),
-        direct: None,
-        fallback: false,
-        scrobble: Scrobble::default(),
-        download: None,
-    };
+    let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
+    let mut retry = Instant::now();
     let mut last = Instant::now();
     loop {
+        if retry.elapsed() >= Duration::from_secs(20) {
+            retry = Instant::now();
+            send(Update::RetrySync);
+        }
         let delay = if worker.room.is_some() {
             Duration::ZERO
         } else {
@@ -200,6 +253,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             Ok(Command::SignOut) => match worker.session.sign_out() {
                 Ok(()) => {
                     worker.stop();
+                    worker.cancel_download();
                     send(Update::SignedOut(client));
                     return Ok(());
                 }
@@ -260,6 +314,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             }
         }
     }
+    worker.cancel_download();
     worker.stop();
     Ok(())
 }
@@ -336,9 +391,13 @@ struct Worker {
     details: PlaybackDetails,
     direct: Option<url::Url>,
     fallback: bool,
+    transcode: Option<uuid::Uuid>,
+    quality: Quality,
+    apply_tracks: bool,
     scrobble: Scrobble,
     persist_profile: bool,
-    download: Option<thread::JoinHandle<()>>,
+    syncing: Option<thread::JoinHandle<()>>,
+    download: Option<Arc<std::sync::atomic::AtomicBool>>,
     session: Session,
     catalog: Catalog,
     player: Option<Box<dyn LivePlayer>>,
@@ -350,6 +409,29 @@ struct Worker {
     send: Notify,
 }
 impl Worker {
+    fn new(session: Session, catalog: Catalog, send: Notify, persist_profile: bool) -> Self {
+        Self {
+            session,
+            catalog,
+            player: None,
+            room: None,
+            playing: String::new(),
+            playing_key: String::new(),
+            reset_rate: None,
+            reported: Instant::now(),
+            send,
+            persist_profile,
+            details: PlaybackDetails::default(),
+            direct: None,
+            fallback: false,
+            transcode: None,
+            quality: Quality::Original,
+            apply_tracks: false,
+            scrobble: Scrobble::default(),
+            download: None,
+            syncing: None,
+        }
+    }
     fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
         let player = self.player.as_mut().ok_or(Error::Media)?;
         if let Err(error) = player.tick(0) {
@@ -360,6 +442,12 @@ impl Worker {
                 ));
             } else {
                 return Err(error.into());
+            }
+        }
+        if self.apply_tracks && self.player.as_ref().is_some_and(|p| p.ready()) {
+            self.apply_tracks = false;
+            if let Err(error) = self.restore_tracks() {
+                (self.send)(Update::Status(error.to_string()));
             }
         }
         Ok(self.player.as_ref().ok_or(Error::Media)?.telemetry())
@@ -384,7 +472,8 @@ impl Worker {
             self.refresh_recent()?;
         } else {
             tel.media_key.clone_from(&self.playing_key);
-            (self.send)(Update::Player(self.playing.clone(), tel));
+            let caption = self.player.as_ref().and_then(|p| p.caption());
+            (self.send)(Update::Player(self.playing.clone(), tel, caption));
             if self.reported.elapsed() >= Duration::from_secs(10) {
                 self.report(false);
             }
@@ -398,25 +487,159 @@ impl Worker {
         let next = self.details.next.take().ok_or(Error::Media)?;
         self.load(&MediaItem::Tv(*next), false)
     }
-    fn change_quality(&mut self, quality: crate::quality::Quality, force_hls: bool) -> Result<()> {
+    fn stop_transcode(&mut self) {
+        if let Some(id) = self.transcode.take()
+            && let Err(e) = self.session.stop_transcode(id)
+        {
+            (self.send)(Update::Status(e.to_string()));
+        }
+    }
+
+    fn plan(&mut self, quality: Quality, force_hls: bool) -> Result<url::Url> {
         let direct = self.direct.as_ref().ok_or(Error::Media)?;
-        let original = !force_hls && quality == crate::quality::Quality::Original;
-        let url = if original {
-            direct.clone()
+        let subtitles = Subtitles::for_details(&self.details);
+        let use_hls = force_hls
+            || quality != Quality::Original
+            || subtitles == Subtitles::Burn
+            || direct.path() == "/video/:/transcode/universal/start.m3u8";
+        let id = uuid::Uuid::new_v4();
+        let url = if use_hls {
+            self.session
+                .hls(&self.playing_key, quality, id, subtitles)?
         } else {
-            self.session.transcode_url(&self.playing_key, quality)?
+            direct.clone()
         };
-        self.fallback = original && !direct.path().ends_with(".m3u8");
+        self.stop_transcode();
+        self.transcode = use_hls.then_some(id);
+        self.quality = quality;
+        self.apply_tracks = true;
+        self.fallback = !use_hls && !url.path().ends_with(".m3u8");
+        Ok(url)
+    }
+
+    fn change_quality(&mut self, quality: Quality, force_hls: bool) -> Result<()> {
         let player = self.player.as_mut().ok_or(Error::Media)?;
-        let tel = player.telemetry();
-        player.load(url.as_str(), tel.media_kind, tel.duration_ms)?;
-        if tel.state == TransportState::Paused {
-            player.pause()?;
+        let mut tel = player.telemetry();
+        if let Some(ms) = player.sample()? {
+            tel.position_ms = ms;
         }
-        if tel.position_ms > 0 {
-            player.seek_ms(tel.position_ms)?;
+        let url = self.plan(quality, force_hls)?;
+        let player = self.player.as_mut().ok_or(Error::Media)?;
+        let mut reload = || -> Result<()> {
+            player.configure(Setting::Subtitle(None))?;
+            player.load(url.as_str(), tel.media_kind, tel.duration_ms)?;
+            if tel.state == TransportState::Paused {
+                player.pause()?;
+            }
+            if tel.position_ms > 0 {
+                player.seek_ms(tel.position_ms)?;
+            }
+            player.set_rate(tel.playback_rate)?;
+            Ok(())
+        };
+        if let Err(error) = reload() {
+            self.stop();
+            return Err(error);
         }
-        player.set_rate(tel.playback_rate)?;
+        Ok(())
+    }
+
+    fn local_track(&mut self, setting: Setting) -> Result<()> {
+        let player = self.player.as_mut().ok_or(Error::Media)?;
+        if let Setting::External(id) = setting {
+            let key = self
+                .details
+                .streams
+                .iter()
+                .find(|s| s.stream_type == 3 && s.id == id)
+                .and_then(|s| s.key.as_deref())
+                .ok_or(Error::Media)?;
+            player.external(&self.session, key)
+        } else {
+            Ok(player.configure(setting)?)
+        }
+    }
+
+    fn restore_tracks(&mut self) -> Result<()> {
+        if self.transcode.is_none()
+            && let Some(index) = self.details.selected_index(2)
+        {
+            self.switch_track(Setting::Audio(index))?;
+            if self.apply_tracks {
+                return Ok(());
+            }
+        }
+        if let Some(stream) = self.details.selected(3)
+            && !stream.bitmap()
+        {
+            if stream.key.is_some() {
+                self.local_track(Setting::External(stream.id))?;
+            } else if self.transcode.is_some() {
+                // PMS exposes the chosen rendition as the first text track.
+                self.local_track(Setting::Subtitle(Some(0)))?;
+            } else if let Some(index) = self.details.selected_index(3) {
+                self.switch_track(Setting::Subtitle(Some(index)))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn switch_track(&mut self, setting: Setting) -> Result<()> {
+        let (kind, id) = match setting {
+            Setting::Subtitle(None) => (3, 0),
+            Setting::External(id)
+                if self
+                    .details
+                    .streams
+                    .iter()
+                    .any(|s| s.id == id && s.stream_type == 3 && s.key.is_some()) =>
+            {
+                (3, id)
+            }
+            Setting::Audio(i) | Setting::Subtitle(Some(i)) => {
+                let kind = if matches!(setting, Setting::Audio(_)) {
+                    2
+                } else {
+                    3
+                };
+                let stream = self
+                    .details
+                    .embedded(kind)
+                    .nth(usize::try_from(i).map_err(|_| Error::Media)?)
+                    .ok_or(Error::Media)?;
+                (kind, stream.id)
+            }
+            _ => return Err(Error::Media),
+        };
+        let bitmap = self
+            .details
+            .streams
+            .iter()
+            .any(|s| s.id == id && s.bitmap());
+        let hls = self.transcode.is_some()
+            || self
+                .direct
+                .as_ref()
+                .is_some_and(|url| url.path().ends_with(".m3u8"));
+        let replan = hls
+            || bitmap
+            || match self.local_track(setting) {
+                Ok(()) => false,
+                Err(Error::Playback(crate::playback::PlaybackError::MissingTrack)) => true,
+                Err(error) => return Err(error),
+            };
+        if replan {
+            self.session
+                .select_stream(self.details.part_id.ok_or(Error::Media)?, kind, id)?;
+        }
+        for s in &mut self.details.streams {
+            if s.stream_type == kind {
+                s.selected = s.id == id;
+            }
+        }
+        if replan {
+            self.change_quality(self.quality, true)?;
+        }
         Ok(())
     }
     fn install(&mut self, session: Session, profile: bool) -> Result<()> {
@@ -426,6 +649,8 @@ impl Worker {
         if profile && self.persist_profile {
             session.persist()?;
         }
+        self.cancel_download();
+        downloads(&session, &self.send);
         prefetch_artwork(&session, &catalog);
         (self.send)(Update::Library(
             Box::new(catalog.clone()),
@@ -467,6 +692,7 @@ impl Worker {
         }
     }
     fn stop(&mut self) {
+        self.stop_transcode();
         if self.player.is_some() {
             self.report(true);
             self.player = None;
@@ -497,43 +723,41 @@ impl Worker {
                 Box::new(InWindowPlayer::new(surface.clone())?)
             };
         let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
+        self.details = details.clone();
+        self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
-        self.fallback = video
-            && !url.path().ends_with(".m3u8")
-            && player.telemetry().backend_name == "GStreamer";
-        if let Err(e) = player.load(
-            url.as_str(),
-            item.media_kind(),
-            media_item_duration_ms(item),
-        ) {
-            if !self.fallback {
-                return Err(e.into());
-            }
+        let url = if video {
+            self.plan(Quality::Original, false)?
+        } else {
             self.fallback = false;
-            let hls = self
-                .session
-                .transcode_url(item.key(), crate::quality::Quality::Original)?;
-            player.load(
-                hls.as_str(),
-                item.media_kind(),
-                media_item_duration_ms(item),
-            )?;
-        }
-        if paused {
-            player.pause()?
-        } else if self.room.is_none()
-            && resume_ms(item) > 0
-            && resume_ms(item) < media_item_duration_ms(item)
-        {
-            player.seek_ms(resume_ms(item))?;
+            self.apply_tracks = false;
+            url
+        };
+        let duration = media_item_duration_ms(item);
+        let mut start = || -> Result<()> {
+            if let Err(error) = player.load(url.as_str(), item.media_kind(), duration) {
+                if !self.fallback {
+                    return Err(error.into());
+                }
+                let hls = self.plan(Quality::Original, true)?;
+                player.load(hls.as_str(), item.media_kind(), duration)?;
+            }
+            if paused {
+                player.pause()?;
+            } else if self.room.is_none() && resume_ms(item) > 0 && resume_ms(item) < duration {
+                player.seek_ms(resume_ms(item))?;
+            }
+            Ok(())
+        };
+        if let Err(error) = start() {
+            self.stop_transcode();
+            return Err(error);
         }
         self.scrobble = Scrobble::default();
-        self.details = details.clone();
         (self.send)(Update::Details(details, surface));
         self.reset_rate = None;
         self.player = Some(player);
         self.playing = media_item_title(item);
-        self.playing_key = item.key().to_owned();
         self.report(false);
         Ok(())
     }
@@ -584,8 +808,15 @@ impl Worker {
             }
         });
     }
+    fn cancel_download(&mut self) {
+        if let Some(cancel) = self.download.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
     fn handle(&mut self, cmd: Command) -> Result<()> {
-        (self.send)(Update::Status(String::new()));
+        if !matches!(cmd, Command::Sync(_)) {
+            (self.send)(Update::Status(String::new()));
+        }
         match cmd {
             Command::Next => self.play_next()?,
             Command::Dismiss => {
@@ -597,27 +828,61 @@ impl Worker {
                 self.install(self.session.switch_profile(&id, pin.as_deref())?, true)?
             }
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
+            Command::Sync(rows) => {
+                if self.syncing.as_ref().is_some_and(|t| !t.is_finished()) {
+                    return Ok(());
+                }
+                let session = self.session.clone();
+                let send = self.send.clone();
+                self.syncing = Some(thread::spawn(move || {
+                    for saved in rows {
+                        if let Err(e) = saved.sync(&session) {
+                            send(Update::Status(format!("Progress saved locally. {e}")));
+                            break;
+                        }
+                        send(Update::Synced(saved));
+                    }
+                }));
+            }
             Command::Download(item) => {
+                use std::sync::atomic::{AtomicBool, Ordering};
                 if self
                     .download
                     .as_ref()
-                    .is_some_and(|task| !task.is_finished())
+                    .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
                 {
                     (self.send)(Update::Status("A download is already in progress.".into()));
                 } else {
                     let send = self.send.clone();
                     let session = self.session.clone();
-                    send(Update::Status("Downloading original video…".into()));
-                    self.download = Some(thread::spawn(move || {
-                        let message = match crate::downloads::download(&session, &item) {
-                            Ok(path) => format!(
-                                "Saved for offline playback. Use --offline {}",
-                                path.display()
-                            ),
-                            Err(e) => e.to_string(),
-                        };
-                        send(Update::Status(message));
-                    }));
+                    let scope = Scope::new(&session);
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    self.download = Some(cancel.clone());
+                    let title = media_item_title(&item);
+                    send(Update::Progress(
+                        scope.clone(),
+                        title.clone(),
+                        0,
+                        cancel.clone(),
+                    ));
+                    thread::spawn(move || {
+                        let mut last = 0;
+                        let result =
+                            crate::downloads::download_with_progress(&session, &item, |percent| {
+                                if percent != last {
+                                    last = percent;
+                                    send(Update::Progress(
+                                        scope.clone(),
+                                        title.clone(),
+                                        percent,
+                                        cancel.clone(),
+                                    ));
+                                }
+                                !cancel.load(Ordering::Acquire)
+                            });
+                        cancel.store(true, Ordering::Release);
+                        send(Update::Downloaded(scope, result));
+                    });
                 }
             }
             Command::Search(query) => {
@@ -676,16 +941,8 @@ impl Worker {
                 match setting {
                     Setting::Speed(_) if self.room.is_some() => return Err(Error::RoomSpeed),
                     Setting::Quality(q) => self.change_quality(q, false)?,
-                    Setting::External(id) => {
-                        let key = self
-                            .details
-                            .streams
-                            .iter()
-                            .find(|s| s.stream_type == 3 && s.id == id)
-                            .and_then(|s| s.key.as_deref())
-                            .ok_or(Error::Media)?;
-                        let url = self.session.stream(key)?;
-                        self.player.as_mut().ok_or(Error::Media)?.external(url)?;
+                    Setting::External(_) | Setting::Audio(_) | Setting::Subtitle(_) => {
+                        self.switch_track(setting)?
                     }
                     _ => self
                         .player
@@ -741,8 +998,83 @@ impl Worker {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::playback::{MockVideoSurface, PlaybackError};
+    impl LivePlayer for MockVideoSurface {
+        fn sample(&mut self) -> std::result::Result<Option<u64>, PlaybackError> {
+            Ok(Some(self.telemetry().position_ms))
+        }
+        fn volume(&mut self, _: u8, _: bool) -> std::result::Result<(), PlaybackError> {
+            Ok(())
+        }
+        fn configure(&mut self, setting: Setting) -> std::result::Result<(), PlaybackError> {
+            match setting {
+                Setting::Subtitle(None) => Ok(()),
+                _ => Err(PlaybackError::MissingTrack),
+            }
+        }
+        fn external(&mut self, _: &Session, _: &str) -> Result<()> {
+            Err(Error::Media)
+        }
+    }
+    #[test]
+    fn missing_audio_and_transcoded_subtitles_replace_sessions_at_the_current_time()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = thread::spawn(move || support::serve(listener));
+        let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        let catalog = session.catalog()?;
+        let mut worker = Worker::new(session, catalog, Arc::new(|_| {}), false);
+        worker.playing_key = "101".into();
+        worker.direct = Some(worker.session.stream("/library/parts/42/video.mp4")?);
+        worker.details.part_id = Some(42);
+        worker.details.streams = serde_json::from_value(serde_json::json!([
+            {"id":7,"streamType":2},{"id":8,"streamType":3,"codec":"pgs"}
+        ]))?;
+        let mut player = MockVideoSurface::new(16, 16)?;
+        player.load("101", MediaKind::Movie, 120000)?;
+        player.pause()?;
+        player.seek_ms(25000)?;
+        player.set_rate(1.5)?;
+        worker.player = Some(Box::new(player));
+        let mut previous = None;
+        for (setting, copy) in [
+            (Setting::Audio(0), "1"),
+            (Setting::Subtitle(Some(0)), "0"),
+            (Setting::Subtitle(None), "1"),
+        ] {
+            worker.switch_track(setting)?;
+            let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+            assert_eq!(
+                (tel.state, tel.position_ms, tel.playback_rate),
+                (TransportState::Paused, 25000, 1.5)
+            );
+            let url = url::Url::parse(&tel.media_key)?;
+            let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(params["directStream"], copy);
+            assert_eq!(
+                worker.transcode,
+                Some(uuid::Uuid::parse_str(&params["session"])?)
+            );
+            assert_ne!(worker.transcode, previous);
+            previous = worker.transcode;
+        }
+        worker.stop();
+        assert!(worker.transcode.is_none());
+        worker.session.delete("room-1")?;
+        server
+            .join()
+            .map_err(|_| "fixture thread")?
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 
     #[test]
     fn scrobble_is_once_per_video_across_seeks() -> Result<()> {

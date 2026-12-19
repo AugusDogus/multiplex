@@ -102,6 +102,7 @@ struct Media {
 }
 #[derive(Deserialize)]
 struct Part {
+    id: Option<u64>,
     key: Option<String>,
     #[serde(default, rename = "Stream")]
     streams: Vec<Stream>,
@@ -112,25 +113,80 @@ struct Part {
 pub struct Stream {
     pub id: u64,
     pub stream_type: u8,
+    #[serde(default, deserialize_with = "stream_flag")]
+    pub selected: bool,
+    #[serde(default, deserialize_with = "stream_flag")]
+    forced: bool,
+    #[serde(default, deserialize_with = "stream_flag")]
+    hearing_impaired: bool,
+    #[serde(default, deserialize_with = "stream_flag")]
+    sdh: bool,
     pub extended_display_title: Option<String>,
     pub display_title: Option<String>,
     pub language: Option<String>,
     pub codec: Option<String>,
     pub key: Option<String>,
 }
+fn stream_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => Ok(b),
+        v if v == 1 || v == "1" => Ok(true),
+        v if v == 0 || v == "0" => Ok(false),
+        _ => Err(serde::de::Error::custom("expected a Plex stream flag")),
+    }
+}
+
 impl Stream {
     pub fn label(&self) -> String {
-        [
+        let mut label = [
             &self.extended_display_title,
             &self.display_title,
             &self.language,
+            &self.codec,
         ]
         .into_iter()
         .flatten()
-        .find(|v| !v.trim().is_empty())
-        .cloned()
-        .or_else(|| self.codec.clone())
-        .unwrap_or_else(|| format!("Track {}", self.id))
+        .map(|v| {
+            v.split_whitespace()
+                .filter(|word| {
+                    !word
+                        .trim_matches(['(', ')', '[', ']'])
+                        .eq_ignore_ascii_case("mov_text")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| "Track".into());
+        for (show, tag) in [
+            (self.hearing_impaired || self.sdh, "SDH"),
+            (self.forced, "Forced"),
+            (self.key.is_some(), "External"),
+        ] {
+            if show
+                && !label
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|s| s.eq_ignore_ascii_case(tag))
+            {
+                label.push_str(" · ");
+                label.push_str(tag);
+            }
+        }
+        label
+    }
+    pub(crate) fn bitmap(&self) -> bool {
+        self.stream_type == 3
+            && self.codec.as_deref().is_some_and(|v| {
+                matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "pgs"
+                        | "hdmv_pgs_subtitle"
+                        | "vobsub"
+                        | "dvd_subtitle"
+                        | "dvb_subtitle"
+                        | "dvdsub"
+                )
+            })
     }
 }
 
@@ -144,11 +200,25 @@ pub struct Marker {
 }
 #[derive(Clone, Default)]
 pub struct PlaybackDetails {
+    pub part_id: Option<u64>,
     pub streams: Vec<Stream>,
     pub markers: Vec<Marker>,
     pub next: Option<Box<TvEpisode>>,
 }
 impl PlaybackDetails {
+    pub(crate) fn selected(&self, kind: u8) -> Option<&Stream> {
+        self.streams
+            .iter()
+            .find(|s| s.stream_type == kind && s.selected)
+    }
+    pub(crate) fn embedded(&self, kind: u8) -> impl Iterator<Item = &Stream> {
+        self.streams
+            .iter()
+            .filter(move |s| s.stream_type == kind && (kind == 2 || s.key.is_none()))
+    }
+    pub(crate) fn selected_index(&self, kind: u8) -> Option<i32> {
+        i32::try_from(self.embedded(kind).position(|s| s.selected)?).ok()
+    }
     pub fn intro_end(&self, ms: u64) -> Option<u64> {
         self.marker_end("intro", ms)
     }
@@ -628,14 +698,28 @@ impl Session {
         } else {
             None
         };
-        let streams = item
+        let (part_id, streams) = item
             .media
             .into_iter()
             .next()
             .and_then(|m| m.parts.into_iter().next())
-            .map(|p| p.streams)
+            .map(|p| {
+                (
+                    p.id.or_else(|| {
+                        p.key
+                            .as_deref()?
+                            .strip_prefix("/library/parts/")?
+                            .split('/')
+                            .next()?
+                            .parse()
+                            .ok()
+                    }),
+                    p.streams,
+                )
+            })
             .unwrap_or_default();
         Ok(PlaybackDetails {
+            part_id,
             markers: item.markers,
             next,
             streams,

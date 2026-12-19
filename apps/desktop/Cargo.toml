@@ -20,7 +20,7 @@ roxmltree = "0.21"
 ring = "0.17"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
-gstreamer-video = "0.25"
+gstreamer-video = { version = "0.25", features = ["v1_18"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 mpx-core-rs = { path = "../../crates/mpx-core-rs" }
 mpx-protocol = { path = "../../crates/mpx-protocol" }

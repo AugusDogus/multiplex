@@ -44,19 +44,59 @@ impl Quality {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Subtitles {
+    Off,
+    Sidecar,
+    Burn,
+}
+impl Subtitles {
+    pub fn for_details(details: &crate::catalog::PlaybackDetails) -> Self {
+        match details.selected(3) {
+            Some(stream) if stream.bitmap() => Self::Burn,
+            Some(stream) if stream.key.is_none() => Self::Sidecar,
+            _ => Self::Off,
+        }
+    }
+}
 impl Session {
     /// Original here means uncapped fallback after a failed direct decode.
     pub fn transcode_url(&self, key: &str, quality: Quality) -> Result<Url> {
+        self.hls(key, quality, uuid::Uuid::new_v4(), Subtitles::Off)
+    }
+    pub(crate) fn hls(
+        &self,
+        key: &str,
+        quality: Quality,
+        session: uuid::Uuid,
+        subtitles: Subtitles,
+    ) -> Result<Url> {
         let path = metadata_path(key)?;
         let mut url = self.stream("/video/:/transcode/universal/start.m3u8")?;
         url.query_pairs_mut().extend_pairs([
             ("path", path.as_str()),
             ("protocol", "hls"),
             ("directPlay", "0"),
-            ("directStream", "0"),
+            (
+                "directStream",
+                if quality == Quality::Original && subtitles != Subtitles::Burn {
+                    "1"
+                } else {
+                    "0"
+                },
+            ),
+            ("directStreamAudio", "1"),
+            (
+                "subtitles",
+                match subtitles {
+                    Subtitles::Off => "none",
+                    Subtitles::Sidecar => "sidecar",
+                    Subtitles::Burn => "burn",
+                },
+            ),
             ("mediaIndex", "0"),
             ("partIndex", "0"),
-            ("session", &uuid::Uuid::new_v4().to_string()),
+            ("session", &session.to_string()),
             ("X-Plex-Product", "Multiplex"),
             ("X-Plex-Platform", std::env::consts::OS),
             ("X-Plex-Version", env!("CARGO_PKG_VERSION")),

@@ -14,6 +14,7 @@ pub mod net;
 pub mod playback;
 pub mod quality;
 pub mod state;
+mod subtitles;
 pub mod syncplay_ws;
 pub mod tokens;
 pub mod view;
@@ -29,6 +30,11 @@ pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (
 );
 
 fn on_key(state: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if state.fullscreen_key(&ev.key) {
+        state.reveal_controls();
+        tx.toggle_full_screen();
+        return true;
+    }
     let handled = state.handle_key(&ev.key);
     if handled && let state::Panel::List { cursor, .. } = &state.panel {
         tx.scroll_into_view(format!("result-{cursor}"));

@@ -2,6 +2,7 @@
 
 use crate::{
     catalog::{Catalog, Entry, PlaybackDetails},
+    downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
     live::{Command, Controller, Update},
     net::Client,
@@ -252,7 +253,7 @@ enum Mode {
     Online(Controller),
     SignedOut(Client),
     Snapshot,
-    Offline(Box<InWindowPlayer>),
+    Offline,
 }
 
 #[derive(Default)]
@@ -269,6 +270,7 @@ enum Input {
 pub(crate) enum Panel {
     #[default]
     Closed,
+    Downloads,
     Servers,
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
@@ -290,11 +292,67 @@ pub(crate) struct Cinema {
     pub subtitle: Option<i32>,
     pub quality: crate::quality::Quality,
     pub external: Option<u64>,
+    pub caption: Option<String>,
+    activity: Option<std::time::Instant>,
+}
+
+impl Cinema {
+    pub(crate) fn new(surface: rune::NativeSurface, details: PlaybackDetails) -> Self {
+        Self {
+            surface,
+            audio: details.selected_index(2).unwrap_or_default(),
+            subtitle: details.selected_index(3),
+            external: details
+                .selected(3)
+                .filter(|s| s.key.is_some())
+                .map(|s| s.id),
+            details,
+            ..Default::default()
+        }
+    }
+}
+
+struct LocalPlayback {
+    player: InWindowPlayer,
+    saved: Option<Saved>,
+    checkpoint: std::time::Instant,
+}
+impl LocalPlayback {
+    fn checkpoint(&mut self) -> crate::net::Result<()> {
+        self.checkpoint = std::time::Instant::now();
+        if let Some(saved) = &mut self.saved {
+            saved.checkpoint(&self.player.telemetry())?;
+        }
+        Ok(())
+    }
+}
+impl Drop for LocalPlayback {
+    fn drop(&mut self) {
+        if let Err(e) = self.checkpoint() {
+            eprintln!("{e}");
+        }
+    }
+}
+
+pub(crate) struct Transfer {
+    pub title: String,
+    pub percent: u8,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+pub(crate) struct Downloads {
+    scope: Option<Scope>,
+    pub rows: Vec<Saved>,
+    pub transfer: Option<Transfer>,
+    pub verifying: Option<std::sync::mpsc::Receiver<(Saved, crate::net::Result<url::Url>)>>,
 }
 
 /// Desktop application state and Rune input routing.
 pub struct DesktopState {
     mode: Mode,
+    local: Option<Box<LocalPlayback>>,
+    pub(crate) downloads: Downloads,
     input: Input,
     wake: Option<rune::Waker>,
     mcp: Option<crate::mcp::Control>,
@@ -336,6 +394,8 @@ impl DesktopState {
         let room = WatchTogetherState::demo();
         Ok(Self {
             mode: Mode::Demo,
+            local: None,
+            downloads: Downloads::default(),
             input: Input::Browse,
             mcp: None,
             wake: None,
@@ -424,14 +484,168 @@ impl DesktopState {
         state.shelves.clear();
         state.active_title = title.clone();
         state.active_subtitle = "Offline".into();
-        let mut player = InWindowPlayer::new(state.cinema.surface.clone())?;
-        player.load(url.as_str(), MediaKind::Movie, 0)?;
-        state.player = Some((title, player.telemetry()));
-        state.mode = Mode::Offline(Box::new(player));
+        state.mode = Mode::Offline;
+        state.start_local(title, url, None)?;
         Ok(state)
     }
     pub(crate) fn is_offline(&self) -> bool {
-        matches!(self.mode, Mode::Offline(_))
+        self.local.is_some()
+    }
+    pub(crate) fn play_download(&mut self, key: &str) {
+        if self.downloads.verifying.is_some() || self.player.is_some() {
+            return;
+        }
+        let Some(saved) = self.downloads.rows.iter().find(|s| s.key == key).cloned() else {
+            return;
+        };
+        if !self.room.room_id.is_empty() {
+            self.status = "Leave Watch Together before playing a download.".into();
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        self.downloads.verifying = Some(rx);
+        std::thread::spawn(move || {
+            let result = saved.verified().map_err(Into::into);
+            if tx.send((saved, result)).is_ok()
+                && let Some(wake) = wake
+            {
+                wake();
+            }
+        });
+    }
+    pub(crate) fn delete_download(&mut self, key: &str) {
+        if self.downloads.verifying.is_some() {
+            return;
+        }
+        if let Some(index) = self.downloads.rows.iter().position(|s| s.key == key) {
+            match self.downloads.rows[index].delete() {
+                Ok(()) => {
+                    self.downloads.rows.remove(index);
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+        }
+    }
+    fn start_local(
+        &mut self,
+        title: String,
+        url: url::Url,
+        saved: Option<Saved>,
+    ) -> crate::net::Result<()> {
+        self.cinema = Cinema::default();
+        if let Some(wake) = &self.wake {
+            self.cinema.surface.set_waker(wake.clone());
+        }
+        let mut player = InWindowPlayer::new(self.cinema.surface.clone())?;
+        player.audio(self.volume, self.muted);
+        player.load(
+            url.as_str(),
+            saved.as_ref().map_or(MediaKind::Movie, |s| s.kind),
+            saved.as_ref().map_or(0, |s| s.duration),
+        )?;
+        if let Some(s) = &saved
+            && s.resume() > 0
+        {
+            player.seek_ms(s.resume())?;
+        }
+        self.player = Some((title, player.telemetry()));
+        self.local = Some(Box::new(LocalPlayback {
+            player,
+            saved,
+            checkpoint: std::time::Instant::now(),
+        }));
+        self.show_room_panel = false;
+        self.show_transport_overlay = true;
+        self.status.clear();
+        self.panel = Panel::Closed;
+        self.focus = FocusTarget::Transport(TransportControl::PlayPause);
+        Ok(())
+    }
+    fn close_local(&mut self) {
+        if let Some(mut local) = self.local.take() {
+            if let Err(e) = local.checkpoint() {
+                self.status = e.to_string();
+            }
+            if let Some(saved) = local.saved.take()
+                && let Some(row) = self
+                    .downloads
+                    .rows
+                    .iter_mut()
+                    .find(|s| s.key == saved.key && s.scope == saved.scope)
+            {
+                *row = saved;
+            }
+        }
+        self.player = None;
+        self.cinema = Cinema::default();
+        self.show_transport_overlay = false;
+        self.panel = Panel::Downloads;
+        self.sync_downloads();
+    }
+    fn sync_downloads(&mut self) {
+        if self.server_name.is_none() {
+            return;
+        }
+        let pending: Vec<_> = self
+            .downloads
+            .rows
+            .iter()
+            .filter(|s| {
+                s.pending()
+                    && !self
+                        .local
+                        .as_ref()
+                        .and_then(|l| l.saved.as_ref())
+                        .is_some_and(|playing| playing.key == s.key)
+            })
+            .cloned()
+            .collect();
+        if !pending.is_empty() {
+            self.send_online(Command::Sync(pending));
+        }
+    }
+    fn poll_local(&mut self) -> bool {
+        if let Some((saved, result)) = self
+            .downloads
+            .verifying
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.downloads.verifying = None;
+            if self.player.is_none()
+                && self.downloads.scope.as_ref() == Some(&saved.scope)
+                && let Err(e) =
+                    result.and_then(|url| self.start_local(saved.title.clone(), url, Some(saved)))
+            {
+                self.status = e.to_string();
+            }
+            return true;
+        }
+        let Some(local) = &mut self.local else {
+            return false;
+        };
+        if let Err(e) = local.player.tick(0) {
+            self.close_local();
+            self.status = e.to_string();
+            return true;
+        }
+        let tel = local.player.telemetry();
+        if tel.state == TransportState::Idle && local.saved.is_some() {
+            self.close_local();
+            return true;
+        }
+        if local.checkpoint.elapsed() >= std::time::Duration::from_secs(5)
+            && let Err(e) = local.checkpoint()
+        {
+            self.status = e.to_string();
+        }
+        if let Some((_, old)) = &mut self.player {
+            let changed = old.position_ms != tel.position_ms || old.state != tel.state;
+            *old = tel;
+            return changed;
+        }
+        false
     }
     pub fn enable_mcp(&mut self, port: u16) -> std::io::Result<()> {
         self.mcp = Some(crate::mcp::Control::bind(port)?);
@@ -450,26 +664,49 @@ impl DesktopState {
         }
     }
 
+    pub(crate) fn reveal_controls(&mut self) {
+        if self.player.is_some() {
+            self.cinema.activity = Some(std::time::Instant::now());
+            self.show_transport_overlay = true;
+        }
+    }
+    pub(crate) fn fullscreen_key(&self, key: &Key) -> bool {
+        self.player.is_some()
+            && matches!(self.input, Input::Browse)
+            && matches!(key,Key::Text(t) if t.eq_ignore_ascii_case("f"))
+    }
+    fn update_chrome(&mut self) -> bool {
+        let Some((_, tel)) = &self.player else {
+            return false;
+        };
+        let previous = self.show_transport_overlay;
+        if tel.state != TransportState::Playing
+            || !matches!(self.panel, Panel::Closed)
+            || self.show_room_panel
+            || !matches!(self.input, Input::Browse)
+        {
+            self.reveal_controls();
+        } else if self
+            .cinema
+            .activity
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            >= std::time::Duration::from_millis(3500)
+        {
+            self.show_transport_overlay = false;
+        }
+        previous != self.show_transport_overlay
+    }
     pub fn poll_live(&mut self) -> bool {
         let revision = self.cinema.surface.revision();
-        let mut handled = self.player.is_some() && self.cinema.revision != revision;
+        let mut handled =
+            self.update_chrome() || (self.player.is_some() && self.cinema.revision != revision);
         self.cinema.revision = revision;
         while let Some(call) = self.mcp.as_ref().and_then(|m| m.calls.try_recv().ok()) {
             call.apply(self);
             handled = true;
         }
-        if let Mode::Offline(player) = &mut self.mode {
-            if let Err(e) = player.tick(0) {
-                self.status = e.to_string();
-            }
-            let tel = player.telemetry();
-            let changed = self
-                .player
-                .as_ref()
-                .is_none_or(|(_, t)| t.state != tel.state || t.position_ms != tel.position_ms);
-            self.player = Some((self.active_title.clone(), tel));
-            return handled || changed;
-        }
+        handled |= self.poll_local();
         let Mode::Online(controller) = &self.mode else {
             return handled;
         };
@@ -478,15 +715,67 @@ impl DesktopState {
         for update in updates {
             match update {
                 Update::Status(message) => self.status = message,
+                Update::Downloads(scope, rows) => {
+                    if self.downloads.scope.as_ref() != Some(&scope) {
+                        if self.is_offline() {
+                            self.close_local();
+                        }
+                        self.downloads = Downloads {
+                            scope: Some(scope),
+                            rows,
+                            ..Default::default()
+                        };
+                    }
+                }
+                Update::Progress(scope, title, percent, cancel) => {
+                    if self.downloads.scope.as_ref() == Some(&scope) {
+                        self.downloads.transfer = Some(Transfer {
+                            title,
+                            percent,
+                            cancel,
+                        });
+                    }
+                }
+                Update::Downloaded(scope, result) => {
+                    if self.downloads.scope.as_ref() == Some(&scope) {
+                        self.downloads.transfer = None;
+                        match result {
+                            Ok(saved) => self.downloads.rows.push(saved),
+                            Err(e) => self.status = e.to_string(),
+                        }
+                    }
+                }
+                Update::Synced(saved) => {
+                    if self
+                        .local
+                        .as_ref()
+                        .and_then(|l| l.saved.as_ref())
+                        .is_some_and(|s| s.key == saved.key && s.scope == saved.scope)
+                    {
+                        continue;
+                    }
+                    if let Some(row) = self.downloads.rows.iter_mut().find(|s| **s == saved)
+                        && let Err(e) = row.synced()
+                    {
+                        self.status = e.to_string();
+                    }
+                }
+                Update::RetrySync => self.sync_downloads(),
                 Update::Library(catalog, art, servers) => {
                     self.servers = servers;
+                    let downloads = matches!(self.panel, Panel::Downloads);
                     self.install(*catalog, art);
+                    if downloads {
+                        self.panel = Panel::Downloads;
+                    }
+                    self.sync_downloads();
                     if let Some(id) = self.pending_room.take() {
                         self.show_room_panel = true;
                         self.send(Command::Join(id));
                     }
                 }
                 Update::SignedOut(client) => {
+                    self.downloads = Downloads::default();
                     self.mode = Mode::SignedOut(client);
                     self.status = "Signed out. Press Enter to sign in.".into();
                     self.server_name = None;
@@ -558,12 +847,7 @@ impl DesktopState {
                     if let Some(wake) = &self.wake {
                         surface.set_waker(wake.clone());
                     }
-                    self.cinema = Cinema {
-                        surface,
-                        details,
-                        quality: crate::quality::Quality::Original,
-                        ..Default::default()
-                    };
+                    self.cinema = Cinema::new(surface, details);
                     self.panel = Panel::Closed;
                 }
                 Update::Setting(setting) => match setting {
@@ -587,7 +871,8 @@ impl DesktopState {
                     self.panel = Panel::Closed;
                     self.browse(self.selection.0, self.selection.1);
                 }
-                Update::Player(title, tel) => {
+                Update::Player(title, tel, caption) => {
+                    self.cinema.caption = caption;
                     if self.player.is_none() {
                         self.show_transport_overlay = true;
                         self.focus = FocusTarget::Transport(TransportControl::PlayPause);
@@ -600,7 +885,7 @@ impl DesktopState {
                 }
             }
         }
-        changed
+        self.update_chrome() || changed
     }
 
     /// Deterministic headless rendering of data fetched through the live client.
@@ -705,7 +990,7 @@ impl DesktopState {
             Input::Browse if self.room.room_id.is_empty() => {
                 "R  Room    N  Create    I  Invite    J  Join    1-5  Libraries".into()
             }
-            Input::Browse => "C  Chat    F  React    L  Leave    A/S  Tracks".into(),
+            Input::Browse => "C  Chat    G  React    L  Leave    A/S  Tracks".into(),
         }
     }
     fn set_offset(&mut self, key: &str, offset: u64) {
@@ -804,7 +1089,12 @@ impl DesktopState {
         }
     }
     pub(crate) fn send(&mut self, cmd: Command) {
-        if let Mode::Offline(player) = &mut self.mode {
+        if matches!(cmd, Command::Close) && self.local.as_ref().is_some_and(|l| l.saved.is_some()) {
+            self.close_local();
+            return;
+        }
+        if let Some(local) = &mut self.local {
+            let player = &mut local.player;
             let t = player.telemetry();
             let result = match cmd {
                 Command::Toggle if t.state == TransportState::Playing => player.pause(),
@@ -827,9 +1117,23 @@ impl DesktopState {
             if let Err(e) = result {
                 self.status = e.to_string();
             }
-            self.player = Some((self.active_title.clone(), player.telemetry()));
+            if let Some((_, tel)) = &mut self.player {
+                *tel = player.telemetry();
+            }
+            if let Err(e) = local.checkpoint() {
+                self.status = e.to_string();
+            }
             return;
         }
+        if let Command::Download(item) = &cmd {
+            self.panel = Panel::Downloads;
+            if self.downloads.rows.iter().any(|s| s.key == item.key()) {
+                return;
+            }
+        }
+        self.send_online(cmd);
+    }
+    fn send_online(&mut self, cmd: Command) {
         if let Mode::Online(controller) = &self.mode
             && controller.commands.send(cmd).is_err()
         {
@@ -839,6 +1143,7 @@ impl DesktopState {
     pub fn browse(&mut self, tab: usize, index: usize) {
         if !self.is_live() {
             if let Some(shelf) = self.shelves.get(tab) {
+                self.selection = (tab, index);
                 self.active_kind = shelf.kind;
             }
             return;
@@ -1009,6 +1314,7 @@ impl DesktopState {
                 }
             }
             Key::Text(t) => match t.to_ascii_lowercase().as_str() {
+                "d" if self.player.is_none() => self.panel = Panel::Downloads,
                 "n" if !in_room => {
                     self.show_room_panel = true;
                     self.create_room(vec![]);
@@ -1025,7 +1331,7 @@ impl DesktopState {
                     self.show_room_panel = true;
                     self.input = Input::Chat(String::new());
                 }
-                "f" if in_room => self.react("CLAP"),
+                "f" | "g" if in_room => self.react("CLAP"),
                 "l" if in_room => self.send(Command::Leave),
                 "/" => self.begin_search(),
                 "a" | "s" if self.player.is_some() => self.panel = Panel::Settings,
@@ -1241,6 +1547,7 @@ impl DesktopState {
 
     /// Handles scripted and live keyboard / D-pad navigation. Returns `true` when consumed.
     pub fn handle_key(&mut self, key: &Key) -> bool {
+        self.reveal_controls();
         if self.is_live() && self.live_key(key) {
             self.key_events_handled += 1;
             return true;
@@ -1666,4 +1973,55 @@ fn demo_shelves() -> Vec<LibraryShelf> {
             ],
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn player_controls_wake_and_tracks_follow_plex_selection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let details = PlaybackDetails {
+            streams: serde_json::from_value(serde_json::json!([
+                {"id":1,"streamType":2,"language":"English"},
+                {"id":2,"streamType":2,"language":"French","selected":1},
+                {"id":3,"streamType":3,"language":"English","key":"/sidecar.vtt","forced":true},
+                {"id":4,"streamType":3,"displayTitle":"English (MOV_TEXT)","hearingImpaired":1},
+                {"id":5,"streamType":3,"displayTitle":"English (MOV_TEXT)","sdh":true,"selected":true}
+            ]))?,
+            ..Default::default()
+        };
+        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+        rt.state.cinema = Cinema::new(rune::NativeSurface::new(), details);
+        rt.state.cinema.caption = Some("Still visible".into());
+        rt.state.show_room_panel = false;
+        let mut tel = rt.state.video.telemetry();
+        tel.state = TransportState::Playing;
+        rt.state.player = Some(("Test".into(), tel));
+        rt.state.cinema.activity =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(4));
+        assert!(rt.state.update_chrome());
+        rt.frame(0.);
+        assert!(rt.find("player-fullscreen").is_none());
+        assert!(rt.find("player-subtitle").is_some());
+        rt.pointer_move(320., 240.);
+        rt.frame(0.);
+        assert!(rt.find("player-fullscreen").is_some());
+        rt.click("player-fullscreen");
+        assert!(rt.take_full_screen_request().is_some());
+        rt.key(rune::KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Default::default(),
+        });
+        rt.frame(0.);
+        assert!(rt.take_full_screen_request().is_some());
+        rt.click("player-settings");
+        rt.frame(0.);
+        let tree = rt.accessibility_json().to_string();
+        assert!(tree.contains("✓   French"));
+        assert!(tree.contains("✓   English · SDH #2"));
+        assert!(tree.contains("English · Forced · External"));
+        assert!(!tree.contains("MOV_TEXT"));
+        Ok(())
+    }
 }

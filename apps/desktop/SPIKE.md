@@ -15,15 +15,15 @@ The emulator approves its own PIN. Only an explicit loopback emulator origin all
 - Click a tab or use 1 through 5. Up and Down change libraries. Left and Right browse items.
 - Press / to search. Enter submits a query or selects an item. Choose a show, season and episode in the picker. Escape closes an overlay or stops playback.
 - Select Play or Resume to start a title. The desktop reports progress to Plex and shows Continue Watching when available.
-- Space pauses or resumes. Left and Right seek by 15 seconds during playback. A or S opens audio, subtitle and quality settings. P hides or shows the controls.
+- Space pauses or resumes. Left and Right seek by 15 seconds during playback. A or S opens audio, subtitle and quality settings. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
 - R toggles Watch Together. N creates a room for the selection. Press I to invite a Plex friend by name. J accepts a room ID. Press Enter to join. Live Plex requires an invited seat. L leaves. Launch with `--room-url multiplex://room/ROOM_ID` or `--room-url https://multiplex.gg/r/ROOM_ID` to join after sign-in.
-- C starts a chat message. Enter sends it and Escape cancels. F sends applause. Click a seat to send a heart.
+- C starts a chat message. Enter sends it and Escape cancels. G sends applause. Click a seat to send a heart.
 
 A worker handles Plex REST, SyncPlay 1.6.4 and player commands. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, track lobby presence and bound social history. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
 
 ## Video output
 
-Build with the GStreamer 1.0 development packages for core, app and video. Install the playback, HTTP, HLS, subtitle, audio output and codec plugins for your media, including GStreamer libav for FFmpeg codecs. GStreamer plays direct parts and HLS with synchronized audio. The app sink uploads BGRA frames into Rune's native surface. Original uses native resolution and retries failed direct video through Plex HLS. Selecting 1080p, 720p or 480p requests a server transcode capped at 12, 4 or 1.5 Mbps. Select embedded audio, embedded subtitles or Plex subtitle sidecars in Playback. The solo speed menu offers 0.5× to 2×. Live TV requires a playable stream from the server.
+Build with the GStreamer 1.18 or newer development packages for core, app and video. Install the playback, HTTP, HLS, subtitle, audio output and codec plugins for your media, including GStreamer libav for FFmpeg codecs. GStreamer plays direct parts and HLS with synchronized audio. The app sink uploads BGRA frames into Rune's native surface. Original asks Plex to remux failed direct video into HLS where possible. Bitmap subtitles require burn-in. Selecting 1080p, 720p or 480p requests a server transcode capped at 12, 4 or 1.5 Mbps. Select embedded audio, embedded subtitles or Plex subtitle sidecars in Playback. The solo speed menu offers 0.5× to 2×. Live TV requires a playable stream from the server.
 
 For a separate mpv window, install `mpv` on PATH and set `MPX_EXTERNAL_MPV=1`. Signed URLs travel over private JSON IPC. The GStreamer libraries remain a build dependency.
 
@@ -31,7 +31,7 @@ The player marks movies and episodes watched at 90%. Skip Intro and Skip Credits
 
 ## Offline video
 
-Choose Download on a movie or episode with a direct Plex library part. The app streams the file to a private temporary file and checks its length before publishing under `~/.local/share/multiplex/downloads/`. HLS playlists cannot be saved. Pass the saved file to `--offline` to verify its SHA-256 digest and play without Plex sign-in.
+Choose Download on a movie or episode with a direct Plex library part. The app streams the file to a private temporary file and checks its length before publishing under `~/.local/share/multiplex/downloads/`. HLS playlists cannot be saved. Open Downloads from Home or press D to check progress, cancel a transfer, play or delete saved videos. The panel remains available when Plex cannot connect. It shows the last signed-in profile and server. Playback verifies the file digest and saves progress locally. Multiplex syncs progress and watched status when the server reconnects. You can also open a verified file with `--offline <path>`.
 
 ## Local automation
 
@@ -48,7 +48,7 @@ cargo run -p mpx-desktop -- --snap multiplex.png --tree tree.json --scene room -
 
 The video test uses FFmpeg with libx264 to generate a temporary clip. `--snap` uses deterministic mock frames. The available scenes are `home`, `room` and `player`. Add `--emulator http://127.0.0.1:32401` to hydrate the catalog before capture. The default integration test serves HTTP and WebSocket fixtures on an ephemeral loopback port, signs in two accounts, synchronizes them and verifies a Rune GPU PNG and accessibility tree.
 
-Use `--snap-player` to capture a real decoded frame with the Rune player controls, without writing playback progress. For live PMS, supply `MPX_PLEX_TOKEN` instead of the emulator option. Omit the rating key to use the first available video.
+Use `--snap-player` to capture a real decoded frame with the Rune player controls, without writing playback progress. For live PMS, supply `MPX_PLEX_TOKEN` instead of the emulator option. Omit the rating key to use the first available video. Add `--subtitle-text "Sample caption"` to check subtitle placement and contrast.
 
 ```sh
 cargo run -p mpx-desktop -- --emulator http://127.0.0.1:32401 --snap-player intro.png --rating-key 204 --position-ms 6000

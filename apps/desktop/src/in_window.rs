@@ -3,6 +3,7 @@
 use crate::playback::{
     PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState, ZeroCopyInteropHandle,
 };
+use crate::subtitles::Captions;
 use gstreamer::{self as gst, ClockTime, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks};
 use gstreamer_video::{VideoFrameRef, VideoInfo, prelude::*};
@@ -14,6 +15,58 @@ use rune::{
 use std::sync::{Arc, Mutex};
 
 type Result<T> = std::result::Result<T, PlaybackError>;
+
+fn prefer_hardware() {
+    static RANK: std::sync::Once = std::sync::Once::new();
+    RANK.call_once(|| {
+        // Leave disabled plugins and higher user ranks alone. playbin can
+        // continue down the factory list if a device cannot be opened.
+        for factory in gst::ElementFactory::factories_with_type(
+            gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
+            gst::Rank::MARGINAL,
+        ) {
+            if matches!(
+                factory.plugin_name().as_deref(),
+                Some("va" | "vaapi" | "nvcodec")
+            ) && factory.rank() <= gst::Rank::PRIMARY
+            {
+                factory.set_rank(gst::Rank::PRIMARY + 1);
+            }
+        }
+    });
+}
+
+fn color_info(c: gstreamer_video::VideoColorimetry) -> ColorInfo {
+    use gstreamer_video::{
+        VideoColorMatrix as M, VideoColorPrimaries as P, VideoTransferFunction as T,
+    };
+    use rune::{
+        ColorGamut,
+        image::{Matrix, Transfer},
+    };
+    let wide = c.primaries() == P::Bt2020 || c.matrix() == M::Bt2020;
+    ColorInfo {
+        gamut: if wide {
+            ColorGamut::Bt2020
+        } else {
+            ColorGamut::Srgb
+        },
+        matrix: if wide {
+            Matrix::Bt2020
+        } else if c.matrix() == M::Bt601 {
+            Matrix::Bt601
+        } else {
+            Matrix::Bt709
+        },
+        transfer: match c.transfer() {
+            T::Smpte2084 => Transfer::Pq,
+            T::AribStdB67 => Transfer::Hlg,
+            T::Bt709 | T::Bt202010 | T::Bt202012 => Transfer::Bt709,
+            T::Gamma10 => Transfer::Linear,
+            _ => Transfer::Srgb,
+        },
+    }
+}
 
 fn caps() -> gst::Caps {
     gst::Caps::builder("video/x-raw")
@@ -31,15 +84,14 @@ impl Default for FramePool {
     }
 }
 impl PlaneRecycler for FramePool {
-    fn recycle(&self, [mut bytes, _]: [Vec<u8>; 2]) {
-        bytes.clear();
+    fn recycle(&self, [bytes, _]: [Vec<u8>; 2]) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).push(bytes);
     }
 }
 impl FramePool {
     fn take(&self, size: usize) -> Option<Vec<u8>> {
         let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner()).pop()?;
-        bytes.reserve(size);
+        bytes.resize(size, 0);
         Some(bytes)
     }
 }
@@ -56,16 +108,20 @@ fn present(
     let (width, height) = (info.width(), info.height());
     let stride = usize::try_from(frame.plane_stride()[0]).map_err(|_| err)?;
     let row = width as usize * 4;
-    let Some(mut bytes) = pool.take(row * height as usize) else {
+    let size = row * height as usize;
+    let data = frame.plane_data(0).map_err(|_| err)?;
+    if stride < row || data.len() < stride * height as usize {
+        return Err(err);
+    }
+    let Some(mut bytes) = pool.take(size) else {
         return Ok(gst::FlowSuccess::Ok);
     };
-    for pixels in frame
-        .plane_data(0)
-        .map_err(|_| err)?
-        .chunks_exact(stride)
-        .take(height as usize)
-    {
-        bytes.extend_from_slice(pixels.get(..row).ok_or(err)?);
+    if stride == row {
+        bytes.copy_from_slice(&data[..size]);
+    } else {
+        for (dest, pixels) in bytes.chunks_exact_mut(row).zip(data.chunks_exact(stride)) {
+            dest.copy_from_slice(&pixels[..row]);
+        }
     }
     let id = surface.latest().map_or(1, |f| f.id + 1);
     surface
@@ -74,7 +130,7 @@ fn present(
                 width,
                 height,
                 format: Format::Bgra,
-                color: ColorInfo::default(),
+                color: color_info(info.colorimetry()),
                 planes: [bytes, Vec::new()],
             },
             id,
@@ -86,7 +142,8 @@ fn present(
 
 pub struct InWindowPlayer {
     pipeline: gst::Element,
-    external: Option<url::Url>,
+    captions: Captions,
+    external: Option<Captions>,
     surface: NativeSurface,
     info: PlaybackTelemetry,
     pending_seek: Option<u64>,
@@ -98,6 +155,7 @@ impl InWindowPlayer {
         gst::init().map_err(|_| PlaybackError::Pipeline("initialize"))?;
         // Diagnostic strings from network elements may contain signed PMS URLs.
         gst::log::set_active(false);
+        prefer_hardware();
         let first = surface.clone();
         let next = surface.clone();
         let pool = Arc::new(FramePool::default());
@@ -125,12 +183,15 @@ impl InWindowPlayer {
                     .build(),
             )
             .build();
+        let captions = Captions::default();
         let pipeline = gst::ElementFactory::make("playbin")
             .property("video-sink", &sink)
+            .property("text-sink", captions.sink())
             .build()
             .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
         let mut player = Self {
             pipeline,
+            captions,
             external: None,
             surface,
             pending_seek: None,
@@ -172,7 +233,7 @@ impl InWindowPlayer {
     pub(crate) fn track(&self, audio: bool, index: i32) -> Result<()> {
         let name = if audio { "audio" } else { "text" };
         if !(0..self.pipeline.property::<i32>(&format!("n-{name}"))).contains(&index) {
-            return Err(PlaybackError::Pipeline("find that embedded track"));
+            return Err(PlaybackError::MissingTrack);
         }
         self.pipeline
             .set_property(&format!("current-{name}"), index);
@@ -183,6 +244,7 @@ impl InWindowPlayer {
             self.track(false, i)?;
         }
         self.external = None;
+        self.captions.clear();
         self.text_enabled(index.is_some());
         Ok(())
     }
@@ -245,8 +307,7 @@ impl PlaybackBackend for InWindowPlayer {
         self.pending_seek = None;
         self.info.presented_frames = 0;
         self.pipeline.set_property("uri", key);
-        self.pipeline
-            .set_property("suburi", self.external.as_ref().map(url::Url::as_str));
+        self.captions.clear();
         self.play()
     }
     fn play(&mut self) -> Result<()> {
@@ -293,12 +354,6 @@ impl PlaybackBackend for InWindowPlayer {
                         && self.pipeline.property::<i32>("n-video") == 0
                     {
                         return Err(PlaybackError::Pipeline("decode the video track"));
-                    }
-                    if self.external.is_some() {
-                        let count = self.pipeline.property::<i32>("n-text");
-                        if count > 0 {
-                            self.track(false, count - 1)?;
-                        }
                     }
                     if let Some(pos) = self.pending_seek.take() {
                         self.seek_ms(pos)?;
@@ -348,7 +403,13 @@ pub(crate) trait LivePlayer: PlaybackBackend {
     fn sample(&mut self) -> Result<Option<u64>>;
     fn volume(&mut self, volume: u8, muted: bool) -> Result<()>;
     fn configure(&mut self, setting: Setting) -> Result<()>;
-    fn external(&mut self, url: url::Url) -> Result<()>;
+    fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()>;
+    fn caption(&self) -> Option<String> {
+        None
+    }
+    fn ready(&self) -> bool {
+        true
+    }
 }
 impl LivePlayer for InWindowPlayer {
     fn sample(&mut self) -> Result<Option<u64>> {
@@ -358,21 +419,23 @@ impl LivePlayer for InWindowPlayer {
         self.audio(volume, muted);
         Ok(())
     }
-    fn external(&mut self, url: url::Url) -> Result<()> {
-        // playbin reads suburi while opening the resource, before preroll.
-        let uri = self
-            .pipeline
-            .property::<Option<String>>("current-uri")
-            .or_else(|| self.pipeline.property::<Option<String>>("uri"))
-            .ok_or(PlaybackError::Pipeline("read the current video URI"))?;
-        let t = self.telemetry();
-        self.external = Some(url);
-        self.text_enabled(true);
-        self.load(&uri, t.media_kind, t.duration_ms)?;
-        if t.state == TransportState::Paused {
-            self.pause()?;
+    fn ready(&self) -> bool {
+        !self.preroll
+    }
+    fn caption(&self) -> Option<String> {
+        self.external
+            .as_ref()
+            .unwrap_or(&self.captions)
+            .at(self.info.position_ms)
+    }
+    fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
+        let captions = Captions::default();
+        if !captions.sidecar(&session.subtitle_text(key)?) {
+            return Err(PlaybackError::Pipeline("read the subtitle file").into());
         }
-        self.seek(t.position_ms, t.playback_rate)
+        self.subtitle(None)?;
+        self.external = Some(captions);
+        Ok(())
     }
     fn configure(&mut self, setting: Setting) -> Result<()> {
         match setting {
@@ -384,8 +447,8 @@ impl LivePlayer for InWindowPlayer {
     }
 }
 impl LivePlayer for crate::playback::MpvIpcBackend {
-    fn external(&mut self, url: url::Url) -> Result<()> {
-        self.add_subtitle(url.as_str())
+    fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
+        Ok(self.add_subtitle(session.stream(key)?.as_str())?)
     }
     fn sample(&mut self) -> Result<Option<u64>> {
         self.sample_position()
@@ -406,6 +469,21 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
 mod tests {
     use super::*;
     #[test]
+    fn negotiated_hdr_and_sdr_keep_their_transfer()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use rune::image::{Matrix, Transfer};
+        gst::init()?;
+        for (name, transfer, matrix) in [
+            ("bt2100-pq", Transfer::Pq, Matrix::Bt2020),
+            ("bt2100-hlg", Transfer::Hlg, Matrix::Bt2020),
+            ("bt709", Transfer::Bt709, Matrix::Bt709),
+        ] {
+            let info = color_info(name.parse()?);
+            assert_eq!((info.transfer, info.matrix), (transfer, matrix));
+        }
+        Ok(())
+    }
+    #[test]
     fn pool_reuses_planes_only_after_release() -> std::result::Result<(), &'static str> {
         let pool = FramePool::default();
         let first = pool.take(4096).ok_or("missing frame buffer")?;
@@ -423,6 +501,11 @@ mod tests {
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("clip.mp4");
+        let sub = dir.path().join("embedded.srt");
+        std::fs::write(
+            &sub,
+            "1\n00:00:00,200 --> 00:00:02,900\nEmbedded subtitle\n\n",
+        )?;
         assert!(
             std::process::Command::new("ffmpeg")
                 .args([
@@ -432,6 +515,12 @@ mod tests {
                     "lavfi",
                     "-i",
                     "testsrc2=size=1344x756:rate=24",
+                    "-i",
+                ])
+                .arg(sub)
+                .args([
+                    "-c:s",
+                    "mov_text",
                     "-preset",
                     "ultrafast",
                     "-t",
@@ -458,6 +547,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(15));
             player.tick(0)?;
         }
+        player.subtitle(Some(0))?;
+        player.seek_ms(250)?;
+        while player.caption().is_none() {
+            assert!(start.elapsed().as_secs() < 4, "no embedded cue");
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            player.tick(0)?;
+        }
+        assert_eq!(player.caption().as_deref(), Some("Embedded subtitle"));
         player.pause()?;
         let frame = surface.latest().ok_or("no Rune frame")?;
         let bytes = frame.bytes().ok_or("missing pixel planes")?;
@@ -485,22 +582,11 @@ mod tests {
             &sub,
             "1\n00:00:00,000 --> 00:00:02,900\nExternal subtitle\n\n",
         )?;
-        let url = url::Url::from_file_path(sub).map_err(|_| "subtitle path")?;
-        player.external(url.clone())?;
-        while player.preroll {
-            assert!(start.elapsed().as_secs() < 8);
-            std::thread::sleep(std::time::Duration::from_millis(15));
-            player.tick(0)?;
-        }
-        assert_eq!(
-            player
-                .pipeline
-                .property::<Option<String>>("current-suburi")
-                .as_deref(),
-            Some(url.as_str())
-        );
-        assert_eq!(player.pipeline.property::<i32>("n-text"), 1);
-        assert_eq!(player.pipeline.property::<i32>("current-text"), 0);
+        let captions = Captions::default();
+        assert!(captions.sidecar(&std::fs::read_to_string(sub)?));
+        player.subtitle(None)?;
+        player.external = Some(captions);
+        assert_eq!(player.caption().as_deref(), Some("External subtitle"));
         player.subtitle(None)?;
         player.set_rate(1.5)?;
         assert_eq!(player.telemetry().playback_rate, 1.5);
