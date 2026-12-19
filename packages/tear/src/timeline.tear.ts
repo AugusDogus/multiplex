@@ -12,7 +12,7 @@ type Report = Timeline | { path: "/:/scrobble" | "/:/unscrobble" };
 export function watchHistory() {
   const retired = new Set<string>();
   let current: string | undefined;
-  let lastSequence = -1;
+  const sequences = new Map<string | undefined, number>();
   let viewCount = 0;
   let viewOffset = 0;
   let completed = false;
@@ -20,16 +20,21 @@ export function watchHistory() {
   return {
     deliver(sequence: number | undefined, report: Report, session?: string) {
       if (session && retired.has(session)) return;
+      if (sequence !== undefined) {
+        const source = session ?? current;
+        if (sequence <= (sequences.get(source) ?? -1)) return;
+        sequences.set(source, sequence);
+      }
+      if (session && report.path === "/:/timeline" && report.state === "stopped")
+        retired.add(session);
       if (session && session !== current) {
-        if (report.path === "/:/timeline" && viewCount > 0 && report.state !== "playing") return;
+        if (report.path === "/:/timeline" && viewCount > 0) {
+          if (report.state === "stopped") return;
+          if (report.state === "paused" && report.time * 10 >= report.duration * 9) return;
+        }
         if (current) retired.add(current);
         current = session;
-        lastSequence = -1;
         if (report.path === "/:/timeline") completed = false;
-      }
-      if (sequence !== undefined) {
-        if (sequence <= lastSequence) return;
-        lastSequence = sequence;
       }
       if (report.path === "/:/unscrobble") {
         viewCount = 0;
@@ -150,14 +155,31 @@ export function simulateTimeline(seed: number) {
     state: "stopped",
     time: boundary + draw(duration - boundary),
   } as const;
-  history.deliver(undefined, stopped, "A");
-  expectProgress("A stop after anonymous completion", 1, 0);
+  history.deliver(undefined, stopped, "previous");
+  expectProgress("late stop after anonymous completion", 1, 0);
   history.deliver(undefined, { path: "/:/unscrobble" });
   const sequenced = draw(2) === 1;
   history.deliver(sequenced ? 5 : undefined, { ...playing, time: offset }, "A");
   expectProgress("A playing", 0, offset);
   history.deliver(sequenced ? 1 : undefined, { path: "/:/scrobble" }, "B");
   expectProgress("B scrobble", 1, 0);
+  // Unseen sessions can deliver their final report before earlier playing packets.
+  for (const state of ["stopped", "paused"] as const) {
+    const session = `late-${state}`;
+    const last = 2 + draw(10);
+    const arrival = now() + draw(10);
+    at(arrival, () => {
+      history.deliver(last, { ...stopped, state }, session);
+      expectProgress(`${session} final report`, 1, 0);
+    });
+    for (const seq of [last - 1, last]) {
+      const time = boundary + draw(duration - boundary);
+      at(arrival + 1 + draw(15), () => {
+        history.deliver(seq, { ...playing, time }, session);
+        expectProgress(`${session} delayed playing #${seq}`, 1, 0);
+      });
+    }
+  }
   for (const session of ["A", "B"]) {
     for (const report of [playing, stopped]) {
       at(now() + draw(20), () => {

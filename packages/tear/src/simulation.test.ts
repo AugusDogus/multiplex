@@ -31,6 +31,28 @@ test("a scrobble arriving before the first timeline report counts once", () => {
   expect(history.metadata()).toEqual({ viewCount: 1, viewOffset: 0 });
 });
 
+test("an unseen session's late stop retires its delayed playing reports", () => {
+  const history = watchHistory();
+  const playing = { path: "/:/timeline", state: "playing", time: 94, duration: 100 } as const;
+  history.deliver(1, { path: "/:/scrobble" }, "B");
+  history.deliver(2, { ...playing, state: "stopped", time: 95 }, "A");
+  history.deliver(1, playing, "A");
+  expect(history.metadata()).toEqual({ viewCount: 1, viewOffset: 0 });
+  history.deliver(3, playing, "A");
+  expect(history.metadata()).toEqual({ viewCount: 1, viewOffset: 0 });
+});
+
+test("a paused replay updates progress only from a newer report", () => {
+  const history = watchHistory();
+  const paused = { path: "/:/timeline", state: "paused", time: 95, duration: 100 } as const;
+  history.deliver(1, { path: "/:/scrobble" }, "B");
+  history.deliver(2, paused, "A");
+  history.deliver(1, { ...paused, state: "playing", time: 94 }, "A");
+  expect(history.metadata()).toEqual({ viewCount: 1, viewOffset: 0 });
+  history.deliver(3, { ...paused, time: 30 }, "A");
+  expect(history.metadata()).toEqual({ viewCount: 1, viewOffset: 30 });
+});
+
 test("timeline replays require a fresh start or a new session", () => {
   const history = watchHistory();
   const playing = { path: "/:/timeline", state: "playing", time: 95, duration: 100 } as const;

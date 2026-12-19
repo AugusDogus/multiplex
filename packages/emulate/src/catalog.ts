@@ -1,6 +1,6 @@
 export const thumb = "/fixtures/still.png";
 export const transcode = "/video/:/transcode/universal/start.m3u8";
-const videoStreams = [
+const videoStreams = () => [
   {
     id: 1,
     streamType: 1,
@@ -28,6 +28,7 @@ const videoStreams = [
     language: "Japanese",
     languageCode: "jpn",
     displayTitle: "Japanese (AAC Stereo)",
+    selected: false,
   },
   {
     id: 4,
@@ -36,6 +37,7 @@ const videoStreams = [
     language: "English",
     languageCode: "eng",
     displayTitle: "English (SRT)",
+    selected: false,
     forced: false,
   },
   {
@@ -45,6 +47,7 @@ const videoStreams = [
     language: "English",
     languageCode: "eng",
     displayTitle: "English Forced (SRT)",
+    selected: false,
     forced: true,
   },
 ];
@@ -110,7 +113,7 @@ function playable(
             key,
             container,
             duration,
-            ...(type === "movie" || type === "episode" ? { Stream: videoStreams } : {}),
+            ...(type === "movie" || type === "episode" ? { Stream: videoStreams() } : {}),
           },
         ],
       },
@@ -161,4 +164,4 @@ export const items = [
   item("501", "photoalbum", "Test Images"),
   playable("502", "photo", "Test Pattern", thumb, "png", 0, "501"),
   playable("503", "photo", "Aperture", "/fixtures/photo.svg", "svg", 0, "501"),
-];
+] as const;

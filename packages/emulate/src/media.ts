@@ -1,4 +1,12 @@
-import { channel, item, items, markers, sections, thumb, transcode } from "./catalog";
+import {
+  channel,
+  item,
+  items as catalogItems,
+  markers,
+  sections,
+  thumb,
+  transcode,
+} from "./catalog";
 import { playbackHistory, unsigned } from "./history";
 import { tunerStream } from "./transport";
 
@@ -148,8 +156,43 @@ function page(
 
 export function library() {
   const history = playbackHistory();
+  const items = structuredClone(catalogItems);
+  const parts = items.flatMap((entry) =>
+    "Media" in entry ? entry.Media.flatMap((media) => media.Part) : [],
+  );
+
+  function selectStreams(partId: number, q: URLSearchParams) {
+    const part = parts.find((p) => p.id === partId);
+    if (!part) return Response.json({ error: "Unknown library part." }, { status: 404 });
+    const audio = unsigned(q.get("audioStreamID"));
+    const subtitle = unsigned(q.get("subtitleStreamID"));
+    const tracks = part.Stream ?? [];
+    if (
+      (q.has("audioStreamID") && !tracks.some((s) => s.streamType === 2 && s.id === audio)) ||
+      (q.has("subtitleStreamID") &&
+        subtitle !== 0 &&
+        !tracks.some((s) => s.streamType === 3 && s.id === subtitle))
+    )
+      return Response.json(
+        {
+          error: "Choose audio and subtitle stream IDs from this part or use 0 for subtitles off.",
+        },
+        { status: 400 },
+      );
+    for (const stream of tracks) {
+      if (stream.streamType === 2 && audio !== undefined) stream.selected = stream.id === audio;
+      if (stream.streamType === 3 && subtitle !== undefined)
+        stream.selected = stream.id === subtitle;
+    }
+    return new Response(null, { status: 200 });
+  }
+
   return (req: Request, url: URL) => {
     const { pathname: path, searchParams: q } = url;
+    if (req.method === "PUT") {
+      const partId = unsigned(/^\/library\/parts\/(\d+)$/.exec(path)?.[1] ?? null);
+      if (partId !== undefined) return selectStreams(partId, q);
+    }
     if (req.method === "GET" || req.method === "POST") {
       const result = history.update(req, url);
       if (result) return result;

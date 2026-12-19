@@ -5,7 +5,7 @@ type Progress = { viewOffset: number; viewCount: number; lastViewedAt: number };
 type PlaybackSession = {
   id: string | null;
   retired: Set<string>;
-  lastSequence: number;
+  sequences: Map<string | null, number>;
   completed: boolean;
 };
 
@@ -73,22 +73,24 @@ export function playbackHistory() {
     const session = sessions.get(key) ?? {
       id: null,
       retired: new Set<string>(),
-      lastSequence: -1,
+      sequences: new Map<string | null, number>(),
       completed: false,
     };
     const ok = Response.json({ MediaContainer: { size: 0 } });
     if (id && session.retired.has(id)) return ok;
+    // Record ordering before ignoring a report so an older retry cannot start a replay.
+    if (sequence !== undefined) {
+      const source = id ?? session.id;
+      if (sequence <= (session.sequences.get(source) ?? -1)) return ok;
+      session.sequences.set(source, sequence);
+    }
+    if (id && timeline && state === "stopped") session.retired.add(id);
     if (id && id !== session.id) {
-      // A mark takes ownership of the session, but only playing can start a replay.
-      if (timeline && viewCount > 0 && state !== "playing") return ok;
+      if (timeline && viewCount > 0 && (state === "stopped" || (state === "paused" && completed)))
+        return ok;
       if (session.id) session.retired.add(session.id);
       session.id = id;
-      session.lastSequence = -1;
       if (timeline) session.completed = false;
-    }
-    if (sequence !== undefined) {
-      if (sequence <= session.lastSequence) return ok;
-      session.lastSequence = sequence;
     }
     if (pathname === "/:/unscrobble") {
       viewCount = 0;

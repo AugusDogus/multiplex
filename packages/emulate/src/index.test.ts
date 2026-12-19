@@ -456,6 +456,30 @@ test.each([
   },
 );
 
+test("an unseen session's late stop retires its delayed playing reports", async () => {
+  const token = await approve();
+  const mark = "/:/scrobble?identifier=com.plexapp.plugins.library&key=101&session=B&sequence=1";
+  const timeline = "/:/timeline?ratingKey=101&duration=100&session=A";
+  expect((await request(mark, token)).status).toBe(200);
+  expect((await request(timeline + "&state=stopped&time=95&sequence=2", token)).status).toBe(200);
+  expect((await request(timeline + "&state=playing&time=94&sequence=1", token)).status).toBe(200);
+  expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
+});
+
+test("a paused replay updates progress only from a newer report", async () => {
+  const token = await approve();
+  await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101&session=B", token);
+  const timeline = "/:/timeline?ratingKey=101&duration=100&session=A";
+  await request(timeline + "&state=paused&time=95&sequence=2", token);
+  await request(timeline + "&state=playing&time=94&sequence=1", token);
+  await request(timeline + "&state=paused&time=30&sequence=3", token);
+  expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 30 }] },
+  });
+});
+
 test("sequenced restarts reject late updates and retired session IDs", async () => {
   const token = await approve();
   const tick = (time: number, sequence: number, session = "") =>
@@ -600,6 +624,36 @@ test("search groups matching titles across the catalog", async () => {
     }),
   );
   expect(await search("absent")).toEqual({ MediaContainer: { size: 0, Hub: [] } });
+});
+
+test("stream selection requires authentication, persists per part and resets", async () => {
+  const token = await approve();
+  const path = "/library/parts/203?audioStreamID=3&subtitleStreamID=5&allParts=1";
+  const stream = S.Struct({ id: S.Int, selected: S.optionalKey(S.Boolean) });
+  const part = S.Struct({ Stream: S.Array(stream) });
+  const media = S.Struct({ Part: S.Tuple([part]) });
+  const entry = S.Struct({ Media: S.Tuple([media]) });
+  const decode = S.decodeUnknownSync(
+    S.Struct({ MediaContainer: S.Struct({ Metadata: S.Tuple([entry]) }) }),
+  );
+  const selected = async (key: string, auth = token) => {
+    const response = await request(`/library/metadata/${key}`, auth);
+    const { MediaContainer } = decode(await response.json());
+    const { Stream } = MediaContainer.Metadata[0].Media[0].Part[0];
+    return Stream.filter((s) => s.selected).map((s) => s.id);
+  };
+  expect((await request(path, "", "PUT")).status).toBe(401);
+  expect((await request("/library/parts/999?audioStreamID=3", token, "PUT")).status).toBe(404);
+  expect((await request(path, token, "PUT")).status).toBe(200);
+  expect(await selected("203")).toEqual([1, 3, 5]);
+  expect(await selected("101")).toEqual([1, 2]);
+  const invalid = "/library/parts/203?audioStreamID=2&subtitleStreamID=3";
+  expect((await request(invalid, token, "PUT")).status).toBe(400);
+  expect(await selected("203")).toEqual([1, 3, 5]);
+  expect((await request("/library/parts/203?subtitleStreamID=0", token, "PUT")).status).toBe(200);
+  expect(await selected("203")).toEqual([1, 3]);
+  expect((await request("/emulate/reset", "", "POST")).ok).toBe(true);
+  expect(await selected("203", await approve())).toEqual([1, 2]);
 });
 
 test("sections sort before paging and episodes expose streams, art and markers", async () => {
