@@ -64,8 +64,11 @@ class TrackSwitcher(
     private val saving = Mutex()
 
     /**
-     * Subtitle streams of the tracked item this device could not render on direct play, so a
-     * re-plan at Original keeps burning them instead of silently dropping them.
+     * Embedded subtitle streams of the tracked item this device could not render on direct play,
+     * so a re-plan at Original keeps burning them instead of silently dropping them. Learned when
+     * a pick on direct play finds no decodable track, when one opens burned at Original, or when
+     * direct play loads with one selected (see [applyOnLoad]). Subtitle files the player cannot
+     * side-load need no entry: the planner always burns them.
      */
     private var burnRequired: Set<Long> = emptySet()
 
@@ -173,13 +176,28 @@ class TrackSwitcher(
         }
     }
 
-    /** Re-applies the selection once the player lists the new stream's tracks. */
+    /**
+     * Re-applies the selection once the player lists the new stream's tracks. When direct play
+     * lists no decodable track for the selected embedded subtitle, the stream is re-planned once
+     * with it burned; [burnRequired] keeps that from repeating for the same subtitle.
+     */
     private fun applyOnLoad() {
         applyJob?.cancel()
         val loaded = _video.value ?: return
         applyJob = scope.launch {
             val tracks = engine.tracks.first { it.audio.isNotEmpty() || it.subtitles.isNotEmpty() }
             val now = _video.value?.takeIf { it.entry == loaded.entry } ?: return@launch
+            val undecodable = TrackSwitching.undecodableSubtitle(now.transport, now.item.firstPart, tracks)
+            if (undecodable != null && undecodable !in burnRequired && now.server != null && !now.entry.nowPlaying.local) {
+                burnRequired = burnRequired + undecodable
+                val replanned = saving.withLock {
+                    // A pick or quality change may have replaced the stream while the lock was held.
+                    val current = _video.value?.takeIf { it.entry == loaded.entry } ?: return@withLock true
+                    reload(current, burnSubtitles = true) == null
+                }
+                if (replanned) return@launch
+            }
+            // Without a burned stream, direct play keeps the rest of the selection.
             TrackSwitching.onLoad(now.transport, now.item.firstPart, tracks).forEach(::perform)
         }
     }

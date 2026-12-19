@@ -135,6 +135,19 @@ object TrackSwitching {
     }
 
     /**
+     * The selected embedded subtitle of [part] that a direct-played stream loaded without a
+     * decodable player track for, so only a burn can show it. Null when subtitles are off, the
+     * selection is a file (the planner burns files the player cannot side-load), the player
+     * renders it, or the stream is not direct play.
+     */
+    fun undecodableSubtitle(transport: Transport, part: Part?, tracks: PlayerTracks): Long? {
+        if (part == null || transport != Transport.Direct) return null
+        val stream = StreamSelection.of(part).subtitleStreamId?.let { part.stream(StreamKind.Subtitle, it) } ?: return null
+        if (stream.isExternal) return null
+        return stream.id.takeUnless { match(stream, part, tracks)?.supported == true }
+    }
+
+    /**
      * The player track showing Plex [stream]. Side-loaded files match by stream id. Embedded
      * tracks match by order when the player lists as many as Plex does; otherwise (the player
      * skipped a codec it cannot demux) only by a language both sides have exactly once.

@@ -23,6 +23,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,6 +40,7 @@ class SubtitleDeliveryTest {
     private val embeddedPgs = Stream(id = 22, streamType = 3, codec = "pgs", languageCode = "eng")
     private val externalSrt = Stream(id = 23, streamType = 3, codec = "srt", format = "srt", key = "/library/streams/23", languageCode = "eng")
     private val externalSup = Stream(id = 24, streamType = 3, codec = "pgs", format = "pgs", key = "/library/streams/24", languageCode = "eng")
+    private val externalVobSub = Stream(id = 25, streamType = 3, codec = "vobsub", format = "sub", key = "/library/streams/25", languageCode = "eng")
 
     private fun movie(subtitle: Long? = null, type: String = "movie") = MediaItem(
         ratingKey = "1",
@@ -49,7 +51,7 @@ class SubtitleDeliveryTest {
         media = listOf(
             MediaInfo(
                 container = "mkv",
-                parts = listOf(Part("/library/parts/77/file.mkv", "mkv", id = 77, streams = listOf(english, commentary, embeddedText, embeddedPgs, externalSrt, externalSup))),
+                parts = listOf(Part("/library/parts/77/file.mkv", "mkv", id = 77, streams = listOf(english, commentary, embeddedText, embeddedPgs, externalSrt, externalSup, externalVobSub))),
             ),
         ),
     ).withSelection(StreamSelection(english.id, subtitle))
@@ -119,6 +121,33 @@ class SubtitleDeliveryTest {
         assertTrue(plan(movie(subtitle = null), PlaybackQuality.Original, burn = true) is PlaybackIntent.Direct)
         assertTrue(plan(movie(subtitle = externalSrt.id), PlaybackQuality.Original, burn = true) is PlaybackIntent.Direct)
         assertTrue(plan(movie(subtitle = embeddedPgs.id), PlaybackQuality.Original) is PlaybackIntent.Direct)
+    }
+
+    @Test
+    fun `only subtitle files the player cannot side-load require a burn on direct play`() {
+        assertTrue(PlaybackPlanner.requiresBurnOnDirectPlay(externalSup))
+        assertTrue(PlaybackPlanner.requiresBurnOnDirectPlay(externalVobSub))
+        assertFalse(PlaybackPlanner.requiresBurnOnDirectPlay(externalSrt))
+        // Embedded tracks are demuxed by the player; whether it decodes them is known only after loading.
+        assertFalse(PlaybackPlanner.requiresBurnOnDirectPlay(embeddedPgs))
+        assertFalse(PlaybackPlanner.requiresBurnOnDirectPlay(embeddedText))
+    }
+
+    @Test
+    fun `an image subtitle file picked at 720p stays burned when quality returns to Original`() {
+        for (file in listOf(externalSup, externalVobSub)) {
+            val item = movie(subtitle = file.id)
+            assertEquals(file.id, plan(item, PlaybackQuality.P720).hls().burnedSubtitleStreamId)
+            // No burn was requested: the planner knows direct play would drop the file.
+            val original = plan(item, PlaybackQuality.Original).hls()
+            assertEquals(file.id, original.burnedSubtitleStreamId)
+            assertEquals("burn", original.query.queryParameter("subtitles"))
+            assertEquals("100", original.query.queryParameter("subtitleSize"))
+            assertEquals("0", original.query.queryParameter("directPlay"))
+            assertEquals("0", original.query.queryParameter("directStream"))
+            assertNull(original.query.queryParameter("maxVideoBitrate"))
+            assertNull(original.query.queryParameter("videoResolution"))
+        }
     }
 
     @Test

@@ -66,16 +66,20 @@ private val commentary = Stream(id = 12, streamType = 2, codec = "aac", language
 private val embeddedText = Stream(id = 21, streamType = 3, codec = "srt", languageCode = "eng")
 private val embeddedPgs = Stream(id = 22, streamType = 3, codec = "pgs", languageCode = "fra")
 private val externalSrt = Stream(id = 23, streamType = 3, codec = "srt", format = "srt", key = "/library/streams/23", languageCode = "spa")
+private val externalSup = Stream(id = 24, streamType = 3, codec = "pgs", format = "pgs", key = "/library/streams/24", languageCode = "eng")
 
 private val part = Part("/library/parts/77/file.mkv", "mkv", id = 77, streams = listOf(english, commentary, embeddedText, embeddedPgs, externalSrt))
 
-private fun movie(audio: Long = english.id, subtitle: Long? = null) = MediaItem(
+/** [part] plus a PGS `.sup` file next to it, which the player can neither side-load nor demux. */
+private val partWithSup = part.copy(streams = part.streams + externalSup)
+
+private fun movie(audio: Long = english.id, subtitle: Long? = null, media: Part = part) = MediaItem(
     ratingKey = "1",
     key = "/library/metadata/1",
     type = "movie",
     title = "Heat",
     duration = 6_000_000,
-    media = listOf(MediaInfo(container = "mkv", parts = listOf(part))),
+    media = listOf(MediaInfo(container = "mkv", parts = listOf(media))),
 ).withSelection(StreamSelection(audio, subtitle))
 
 private fun option(type: TrackType, group: Int, selected: Boolean = false, supported: Boolean = true, embedded: Int? = null, sidecar: Long? = null, language: String? = "en") =
@@ -162,6 +166,20 @@ class TrackSwitchingTest {
             TrackSwitching.onLoad(Transport.Transcode(null), movie(subtitle = externalSrt.id).firstPart, unselected),
         )
         assertEquals(emptyList<PlayerTrackAction>(), TrackSwitching.onLoad(Transport.Fixed, item.firstPart, directTracks))
+    }
+
+    @Test
+    fun `direct play reports a selected embedded subtitle only when the player has no decodable track for it`() {
+        val noPgs = directTracks.copy(subtitles = directTracks.subtitles.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
+        val pgs = movie(subtitle = embeddedPgs.id).firstPart
+        assertEquals(embeddedPgs.id, TrackSwitching.undecodableSubtitle(Transport.Direct, pgs, noPgs))
+        val unlisted = directTracks.copy(subtitles = listOf(directTracks.subtitles[0], directTracks.subtitles[2]))
+        assertEquals(embeddedPgs.id, TrackSwitching.undecodableSubtitle(Transport.Direct, pgs, unlisted))
+        assertNull(TrackSwitching.undecodableSubtitle(Transport.Direct, pgs, directTracks))
+        assertNull(TrackSwitching.undecodableSubtitle(Transport.Transcode(null), pgs, noPgs))
+        assertNull(TrackSwitching.undecodableSubtitle(Transport.Direct, movie().firstPart, noPgs))
+        // Files are the planner's call: it burns those the player cannot side-load.
+        assertNull(TrackSwitching.undecodableSubtitle(Transport.Direct, movie(subtitle = externalSup.id, media = partWithSup).firstPart, directTracks))
     }
 
     @Test
@@ -518,6 +536,74 @@ class TrackSwitcherTest {
             val requests = List(3) { pms.next() }
             assertEquals("22", requests.single { it.method == "PUT" }.url.queryParameter("subtitleStreamID"))
             assertEquals(setOf("s-1", "s-2"), requests.filter { it.method != "PUT" }.map { it.url.queryParameter("session") }.toSet())
+        }
+    }
+
+    @Test
+    fun `an image subtitle file picked at 720p is burned, not dropped, when quality returns to Original`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(3)
+            rig(pms, movie(media = partWithSup), PlaybackQuality.P720) {
+                assertNull(switcher.select(TrackRequest.Subtitle(externalSup.id), online = true))
+                assertEquals(externalSup.id, engine.loads[0].hls.burnedSubtitleStreamId)
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                val original = engine.loads[1].hls
+                val query = original.url.toHttpUrl()
+                assertEquals("burn", query.queryParameter("subtitles"))
+                assertEquals("100", query.queryParameter("subtitleSize"))
+                assertEquals("0", query.queryParameter("directPlay"))
+                assertEquals("0", query.queryParameter("directStream"))
+                assertNull(query.queryParameter("maxVideoBitrate"))
+                assertEquals("s-3", original.transcodeSession)
+                assertEquals(externalSup.id, original.burnedSubtitleStreamId)
+                assertEquals(Transport.Transcode(externalSup.id), switcher.video.value?.transport)
+                assertEquals(PlaybackQuality.Original, switcher.video.value?.quality)
+            }
+            val requests = List(3) { pms.next() }
+            assertEquals("24", requests.single { it.method == "PUT" }.url.queryParameter("subtitleStreamID"))
+            assertEquals(setOf("s-1", "s-2"), requests.filter { it.method != "PUT" }.map { it.url.queryParameter("session") }.toSet())
+        }
+    }
+
+    @Test
+    fun `an embedded subtitle picked at 720p falls back once to burning when direct play cannot decode it`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(5)
+            rig(pms, movie(), PlaybackQuality.P720) {
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true))
+                assertEquals(embeddedPgs.id, engine.loads[0].hls.burnedSubtitleStreamId)
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                assertTrue(engine.loads[1].entry.intent is PlaybackIntent.Direct)
+                // The player lists the PGS track but cannot decode it.
+                val noPgs = directTracks.copy(subtitles = directTracks.subtitles.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
+                engine.tracks.value = noPgs
+                runCurrent()
+                val burned = engine.loads[2]
+                val query = burned.hls.url.toHttpUrl()
+                assertEquals("burn", query.queryParameter("subtitles"))
+                assertEquals("0", query.queryParameter("directPlay"))
+                assertNull(query.queryParameter("maxVideoBitrate"))
+                assertEquals(embeddedPgs.id, burned.hls.burnedSubtitleStreamId)
+                assertEquals("s-3", burned.hls.transcodeSession)
+                assertEquals(600_000L, burned.startMs)
+                assertEquals(Transport.Transcode(embeddedPgs.id), switcher.video.value?.transport)
+                // No player overrides were applied to the abandoned direct stream.
+                assertTrue(engine.actions.isEmpty())
+                // The burned stream's tracks never trigger another fallback.
+                engine.tracks.value = noPgs
+                runCurrent()
+                assertEquals(3, engine.loads.size)
+                // A later trip back to Original burns straight away instead of retrying direct play.
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                assertEquals(embeddedPgs.id, engine.loads[4].hls.burnedSubtitleStreamId)
+                assertNull(engine.loads[4].hls.url.toHttpUrl().queryParameter("maxVideoBitrate"))
+            }
+            val requests = List(5) { pms.next() }
+            assertEquals("22", requests.single { it.method == "PUT" }.url.queryParameter("subtitleStreamID"))
+            assertEquals(setOf("s-1", "s-2", "s-3", "s-4"), requests.filter { it.method != "PUT" }.map { it.url.queryParameter("session") }.toSet())
         }
     }
 

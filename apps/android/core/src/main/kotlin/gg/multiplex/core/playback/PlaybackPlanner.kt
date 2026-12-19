@@ -108,7 +108,8 @@ object PlaybackPlanner {
         /**
          * Transcode even when direct play is possible, so the selected subtitle is drawn into the
          * video. Used when the player cannot render that track itself; ignored when the selected
-         * subtitle is off or a side-loadable file.
+         * subtitle is off or a side-loadable file. A selected subtitle that
+         * [requiresBurnOnDirectPlay] is burned regardless.
          */
         burnSubtitles: Boolean = false,
         newSession: () -> String = { UUID.randomUUID().toString() },
@@ -144,7 +145,8 @@ object PlaybackPlanner {
         // A transcode carries no subtitle rendition the player can show, so the selected embedded
         // (or image) subtitle is drawn into the video; side-loaded files stay client-side.
         val burned = if (track == MediaTrack.Video) burnedSubtitle(item) else null
-        if (cap == null && !(burnSubtitles && burned != null) && decoders.canDirectPlay(track, container, media)) {
+        val burnAtOriginal = burned != null && (burnSubtitles || requiresBurnOnDirectPlay(burned))
+        if (cap == null && !burnAtOriginal && decoders.canDirectPlay(track, container, media)) {
             val direct = resolveUrl("Direct play", server.uri, part.key).valueOrNull()?.newBuilder()
                 ?.setQueryParameter("X-Plex-Token", server.accessToken)?.build()?.toString()
                 ?: return unsupported(item, "its media part key is not a path on ${server.name}")
@@ -201,6 +203,12 @@ object PlaybackPlanner {
 
     /** A subtitle file next to the media in a format the player parses itself (SRT, ASS, VTT, TTML). */
     fun sideLoadable(stream: Stream): Boolean = stream.key != null && SubtitleMime.of(stream.format ?: stream.codec) != null
+
+    /**
+     * A subtitle file next to the media that direct play cannot show (PGS `.sup`, VobSub
+     * `.idx`/`.sub`): the player neither side-loads nor demuxes it, so only a burn shows it.
+     */
+    fun requiresBurnOnDirectPlay(stream: Stream): Boolean = stream.isExternal && !sideLoadable(stream)
 
     /**
      * Sidecar subtitle streams of [item] that the player can side-load, with authenticated URLs.
