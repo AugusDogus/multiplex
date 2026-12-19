@@ -469,7 +469,58 @@ public enum MediaStreamMatcher {
             }
             return true
         }
-        guard !flagCompatible.isEmpty else { return nil }
+        let embeddedStreams: [MediaStream] = plexStreams.filter { candidate in
+            if candidate.kind == .subtitle {
+                return candidate.key == nil && !candidate.isImageSubtitle
+            }
+            return true
+        }
+        if flagCompatible.isEmpty {
+            // AVFoundation omits `.describesMusicAndSoundForAccessibility` on many MP4 `mov_text`
+            // SDH tracks even though the track is present in `legibleGroup`. Allow SDH matching
+            // ONLY via exact title or exact 1-to-1 positional count alignment (never mis-selecting
+            // a lone non-SDH track when the SDH track is genuinely absent).
+            if stream.kind == .subtitle && stream.isSDH {
+                let forcedCompatible = tracks.filter { $0.isForced == stream.forced }
+                let desiredNames = candidateNames(for: stream)
+                if !desiredNames.isEmpty {
+                    let titleHits = forcedCompatible.filter { track in
+                        let names = [track.rawDisplayName, track.displayName].map(normalize)
+                        return desiredNames.contains { names.contains($0) }
+                            && languageCompatible(stream: stream, track: track)
+                    }
+                    if titleHits.count == 1 {
+                        return titleHits[0]
+                    }
+                }
+                if embeddedStreams.count == tracks.count,
+                   let relativeIdx = embeddedStreams.firstIndex(where: { $0.id == stream.id }),
+                   tracks.indices.contains(relativeIdx) {
+                    let indexed = tracks[relativeIdx]
+                    if indexed.isForced == stream.forced
+                        && languageCompatible(stream: stream, track: indexed)
+                        && scriptCompatible(stream: stream, track: indexed) {
+                        return indexed
+                    }
+                }
+                let sameLangPlex = embeddedStreams.filter {
+                    $0.kind == .subtitle
+                        && $0.forced == stream.forced
+                        && sameNormalizedLanguage($0, stream)
+                        && scriptHint(for: $0) == scriptHint(for: stream)
+                }
+                let sameLangTracks = forcedCompatible.filter {
+                    languageMatchesStrictly(stream: stream, track: $0)
+                        && scriptCompatible(stream: stream, track: $0)
+                }
+                if sameLangPlex.count == sameLangTracks.count,
+                   let groupIdx = sameLangPlex.firstIndex(where: { $0.id == stream.id }),
+                   sameLangTracks.indices.contains(groupIdx) {
+                    return sameLangTracks[groupIdx]
+                }
+            }
+            return nil
+        }
 
         // 2. Exact title / display-name match among flag-compatible tracks.
         let desiredNames = candidateNames(for: stream)
@@ -487,12 +538,6 @@ public enum MediaStreamMatcher {
         }
 
         // 3. Exact stream index alignment when embedded Plex streams correspond 1-to-1 with tracks.
-        let embeddedStreams: [MediaStream] = plexStreams.filter { candidate in
-            if candidate.kind == .subtitle {
-                return candidate.key == nil && !candidate.isImageSubtitle
-            }
-            return true
-        }
         if embeddedStreams.count == tracks.count,
            let relativeIdx = embeddedStreams.firstIndex(where: { $0.id == stream.id }),
            tracks.indices.contains(relativeIdx) {

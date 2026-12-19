@@ -798,6 +798,20 @@ struct DailyDriverLibraryTests {
         // When AVFoundation lacks the SDH track, matcher must return nil instead of picking non-SDH English.
         let withoutSDH = avTracks.filter { !$0.isSDH }
         #expect(MediaStreamMatcher.match(stream: englishSDH, in: withoutSDH, plexStreams: allPlex) == nil)
+
+        // When MP4 mov_text omits the AVFoundation SDH flag but preserves 1-to-1 tracks, matcher selects av-sub-1.
+        let avTracksWithoutSDHFlag = avTracks.map {
+            MediaTrackDescriptor(
+                id: $0.id,
+                index: $0.index,
+                displayName: $0.displayName,
+                rawDisplayName: $0.rawDisplayName,
+                languageCode: $0.languageCode,
+                isForced: $0.isForced,
+                isSDH: false
+            )
+        }
+        #expect(MediaStreamMatcher.match(stream: englishSDH, in: avTracksWithoutSDHFlag, plexStreams: allPlex)?.id == "av-sub-1")
     }
 
     @Test func heroMetadataLineFormatsEpisodesMoviesAndShows() throws {

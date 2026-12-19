@@ -907,14 +907,16 @@ public final class PlayerModel {
         }
 
         // Embedded text subtitle: switch natively when matched in AVMediaSelectionGroup,
-        // otherwise force HLS transcode with `subtitles=sidecar` and a fresh session UUID.
-        isBurningSubtitles = false
+        // otherwise force HLS transcode with `subtitles=burn` and a fresh session UUID
+        // (live PMS rejects `subtitles=sidecar` on `X-Plex-Platform=iOS` with HTTP 400).
         let matchedAV = matchAVTrack(for: stream, in: controller.state.subtitleTracks, plexStreams: item.subtitleStreams)
         if let matchedAV {
+            isBurningSubtitles = false
             subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: matchedAV.id)
         } else {
-            subtitleDeliveryMode = .sidecar
+            isBurningSubtitles = true
+            subtitleDeliveryMode = .burn
             forceTranscode = true
             controller.selectSubtitleTrack(id: nil)
         }

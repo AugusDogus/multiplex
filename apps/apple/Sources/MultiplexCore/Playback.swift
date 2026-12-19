@@ -161,6 +161,9 @@ public enum PlaybackPlanner {
         }
         if media == .video, let mode = effectiveSubtitleMode {
             items.append(("subtitles", mode.rawValue))
+            if mode == .burn {
+                items.append(("subtitleSize", "100"))
+            }
         }
         items += sessionParams(identity: identity, server: server)
         return try PlexURL.make(server.uri, path: path, items: items, operation: "Build transcode URL for \(item.title)")
