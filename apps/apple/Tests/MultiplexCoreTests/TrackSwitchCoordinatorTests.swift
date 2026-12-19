@@ -1148,7 +1148,8 @@ private actor PersistGate {
                 case .executed:
                     probe.quality = .p720
                     probe.reloadCalls += 1
-                case let .reconciliationFailed(error):
+                case let .reconciliationFailed(rolledBackTo, error):
+                    #expect(rolledBackTo == initial)
                     probe.failedErrors.append(error)
                 case .superseded:
                     break
@@ -1162,7 +1163,7 @@ private actor PersistGate {
         await gate.finishNext(with: .failure(reconcileError))
 
         #expect(await t1.value == .superseded)
-        #expect(await b1.value == .reconciliationFailed(reconcileError))
+        #expect(await b1.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
         // Barrier aborted cleanly: transformState, readLiveSnapshot, reload, and quality mutation never ran.
         #expect(probe.transformCalls == 0)
         #expect(probe.snapshotCalls == 0)
@@ -1254,7 +1255,7 @@ private actor PersistGate {
         await gate.waitForReceivedCount(2)
         await gate.finishNext(with: .failure(reconcileError))
         #expect(await t1.value == .superseded)
-        #expect(await failedBarrier.value == .reconciliationFailed(reconcileError))
+        #expect(await failedBarrier.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
         #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
 
         // 2. Metadata enrichment completes and calls syncCommitted -> must NOT clear known drift!
@@ -1619,5 +1620,381 @@ private actor PersistGate {
         )
         #expect(offlineAction == .none)
         #expect(offlineFallback.attemptedBurnFallbackIDs.isEmpty)
+    }
+
+    @Test func visiblePickerRollsBackToCommittedSubtitleOnQualityReconciliationFailureThenSucceedsOnRetry() async throws {
+        @MainActor
+        final class VisiblePickerMirror {
+            var selectedAudioID: Int?
+            var selectedSubtitleID: Int?
+            var isBurningSubtitles = false
+            var subtitleDeliveryMode: SubtitleDeliveryMode?
+            var forceHLSAudioRemux = false
+            var quality: PlaybackQuality = .original
+            var pendingQuality: PlaybackQuality?
+            var notices: [PlayerTrackNotice] = []
+            var reloads: [(TrackSwitchState, LivePlaybackSnapshot)] = []
+
+            func apply(_ visible: PlayerVisibleTrackState) {
+                selectedAudioID = visible.selectedAudioID
+                selectedSubtitleID = visible.selectedSubtitleID
+                isBurningSubtitles = visible.isBurningSubtitles
+                subtitleDeliveryMode = visible.subtitleDeliveryMode
+                forceHLSAudioRemux = visible.forceHLSAudioRemux
+                quality = visible.quality
+                pendingQuality = visible.pendingQuality
+            }
+        }
+
+        let itemJSON: [String: Any] = [
+            "ratingKey": "600",
+            "key": "/library/metadata/600",
+            "type": "movie",
+            "title": "Visible Picker Rollback Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 6001,
+                    "key": "/library/parts/6001/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 1, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 10, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng", "selected": false],
+                        ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "selected": true],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        let picker = VisiblePickerMirror()
+        picker.apply(session.visibleState)
+        session.onVisibleStateChanged = { visible in
+            picker.apply(visible)
+        }
+        session.onNotice = { notice in
+            picker.notices.append(notice)
+        }
+
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+        let reconcileError = PlexError.httpStatus(
+            operation: "Select media streams for part 6001",
+            url: "https://server.plex.direct/library/parts/6001",
+            status: 503
+        )
+
+        // 1. Playing subtitle 20 -> user selects subtitle 10; visible picker optimistically shows 10 while PUT is in flight.
+        let maybeSubTask = session.selectSubtitleStream(
+            10,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 6001,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) },
+            onReload: { state, snapshot in picker.reloads.append((state, snapshot)) }
+        )
+        let subTask = try #require(maybeSubTask)
+        await gate.waitForReceivedCount(1)
+        #expect(picker.selectedSubtitleID == 10)
+        #expect(picker.isBurningSubtitles == true)
+        #expect(picker.subtitleDeliveryMode == .burn)
+        #expect(session.visibleState.selectedSubtitleID == 10)
+        #expect(session.committedState == initial)
+
+        // 2. User selects 720p while subtitle 10 PUT is still in flight.
+        let maybeBarrier1 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) },
+            onReload: { state, snapshot in picker.reloads.append((state, snapshot)) }
+        )
+        let barrier1 = try #require(maybeBarrier1)
+        #expect(picker.pendingQuality == .p720)
+        #expect(picker.quality == .original)
+        #expect(picker.selectedSubtitleID == 20)
+
+        // 3. Subtitle 10 PUT succeeds (superseded), barrier reconciliation PUT for (1, 20) fails with 503.
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(reconcileError))
+
+        #expect(await subTask.value == .superseded)
+        #expect(await barrier1.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
+
+        // 4. Visible picker rolled back cleanly to subtitle 20, quality remains .original, pendingQuality cleared, notice set, zero reload.
+        #expect(picker.selectedAudioID == 1)
+        #expect(picker.selectedSubtitleID == 20)
+        #expect(picker.isBurningSubtitles == false)
+        #expect(picker.subtitleDeliveryMode == nil)
+        #expect(picker.quality == .original)
+        #expect(picker.pendingQuality == nil)
+        #expect(session.visibleState == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
+        #expect(picker.reloads.isEmpty)
+        #expect(picker.notices.count == 1)
+        #expect(session.lastNotice == picker.notices.first)
+        #expect(session.lastNotice?.userMessage.contains("Quality stayed at Original") == true)
+        #expect(session.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+
+        // 5. Retrying 720p reconciles subtitle 20 on PMS, succeeds, and updates visible quality to .p720 with visible subtitle 20.
+        let maybeBarrier2 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 14_000, autoplay: true) },
+            onReload: { state, snapshot in picker.reloads.append((state, snapshot)) }
+        )
+        let barrier2 = try #require(maybeBarrier2)
+        await gate.waitForReceivedCount(3)
+        await gate.finishNext(with: .success(()))
+
+        let expectedBurnState = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: 20,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+        #expect(await barrier2.value == .executed(
+            state: expectedBurnState,
+            snapshot: LivePlaybackSnapshot(positionMs: 14_000, autoplay: true)
+        ))
+        #expect(picker.selectedAudioID == 1)
+        #expect(picker.selectedSubtitleID == 20)
+        #expect(picker.isBurningSubtitles == true)
+        #expect(picker.subtitleDeliveryMode == .burn)
+        #expect(picker.quality == .p720)
+        #expect(picker.pendingQuality == nil)
+        #expect(session.visibleState == PlayerVisibleTrackState(trackState: expectedBurnState, quality: .p720, pendingQuality: nil))
+        #expect(picker.reloads.count == 1)
+        #expect(picker.reloads.first?.0 == expectedBurnState)
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20))
+        #expect(await gate.received == [
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20),
+        ])
+    }
+
+    @Test func visiblePickerRollsBackFromOptimisticSubtitleWhenQualityBarrierReconciliationSucceeds() async throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "601",
+            "key": "/library/metadata/601",
+            "type": "movie",
+            "title": "Reconcile Success Picker Sync Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 6002,
+                    "key": "/library/parts/6002/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 1, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 10, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng", "selected": false],
+                        ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "selected": true],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        var latestVisible = session.visibleState
+        var reloadCount = 0
+        session.onVisibleStateChanged = { latestVisible = $0 }
+
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+
+        // 1. Optimistically select subtitle 10 while PUT is in flight.
+        let maybeSubTask = session.selectSubtitleStream(
+            10,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 6002,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_000, autoplay: true) }
+        )
+        let subTask = try #require(maybeSubTask)
+        await gate.waitForReceivedCount(1)
+        #expect(latestVisible.selectedSubtitleID == 10)
+
+        // 2. Request 720p barrier while subtitle 10 PUT is in flight.
+        let maybeBarrier = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 9_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let barrier = try #require(maybeBarrier)
+
+        // 3. Subtitle 10 PUT succeeds (superseded), reconciliation PUT for (1, 20) SUCCEEDS.
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .success(()))
+
+        let expectedBurnState = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: 20,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+        #expect(await subTask.value == .superseded)
+        #expect(await barrier.value == .executed(
+            state: expectedBurnState,
+            snapshot: LivePlaybackSnapshot(positionMs: 9_000, autoplay: true)
+        ))
+        #expect(latestVisible == PlayerVisibleTrackState(trackState: expectedBurnState, quality: .p720, pendingQuality: nil))
+        #expect(session.lastNotice == nil)
+        #expect(reloadCount == 1)
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20))
+    }
+
+    @Test func retryAndBurnFallbackBarriersRollBackVisiblePickerOnReconciliationFailure() async throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "602",
+            "key": "/library/metadata/602",
+            "type": "movie",
+            "title": "Retry and Burn Rollback Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 6003,
+                    "key": "/library/parts/6003/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 1, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 10, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng", "selected": false],
+                        ["id": 20, "streamType": 3, "codec": "ass", "language": "English", "languageCode": "eng", "selected": true],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        var latestVisible = session.visibleState
+        var reloadCount = 0
+        session.onVisibleStateChanged = { latestVisible = $0 }
+
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+        let reconcileError = PlexError.httpStatus(
+            operation: "Select media streams for part 6003",
+            url: "https://server.plex.direct/library/parts/6003",
+            status: 503
+        )
+
+        // 1. retryCurrent supersedes optimistic subtitle 10 and fails reconciliation -> rolls visible picker back to 20.
+        let maybeSubTask1 = session.selectSubtitleStream(
+            10,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 6003,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) }
+        )
+        let subTask1 = try #require(maybeSubTask1)
+        await gate.waitForReceivedCount(1)
+        #expect(latestVisible.selectedSubtitleID == 10)
+
+        let retryBarrier = session.retryCurrent(
+            for: item,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 6_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(reconcileError))
+
+        #expect(await subTask1.value == .superseded)
+        #expect(await retryBarrier.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
+        #expect(latestVisible == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
+        #expect(session.lastNotice?.userMessage.contains("Existing playback was kept") == true)
+        #expect(reloadCount == 0)
+
+        // 2. triggerOneShotBurnFallback supersedes optimistic subtitle 10 and fails reconciliation -> rolls visible picker back to 20.
+        let maybeSubTask2 = session.selectSubtitleStream(
+            10,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 6003,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 7_000, autoplay: true) }
+        )
+        let subTask2 = try #require(maybeSubTask2)
+        await gate.waitForReceivedCount(3)
+        #expect(latestVisible.selectedSubtitleID == 10)
+
+        let burnBarrierFailed = session.triggerOneShotBurnFallback(
+            for: item,
+            subtitleID: 20,
+            serverName: "Home PMS",
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(4)
+        await gate.finishNext(with: .failure(reconcileError))
+
+        #expect(await subTask2.value == .superseded)
+        #expect(await burnBarrierFailed.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
+        #expect(latestVisible == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
+        #expect(session.lastNotice?.userMessage.contains("before enabling burned subtitles") == true)
+        #expect(reloadCount == 0)
+
+        // 3. Re-running burn fallback reconciles (1, 20) and succeeds with burned subtitle 20 visible.
+        let burnBarrierRetry = session.triggerOneShotBurnFallback(
+            for: item,
+            subtitleID: 20,
+            serverName: "Home PMS",
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 9_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        await gate.waitForReceivedCount(5)
+        await gate.finishNext(with: .success(()))
+
+        let expectedBurnState = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: 20,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+        #expect(await burnBarrierRetry.value == .executed(
+            state: expectedBurnState,
+            snapshot: LivePlaybackSnapshot(positionMs: 9_000, autoplay: true)
+        ))
+        #expect(latestVisible == PlayerVisibleTrackState(trackState: expectedBurnState, quality: .original, pendingQuality: nil))
+        #expect(reloadCount == 1)
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20))
     }
 }

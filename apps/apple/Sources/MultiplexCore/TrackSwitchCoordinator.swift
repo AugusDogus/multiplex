@@ -85,8 +85,9 @@ public enum TrackSwitchBarrierOutcome: Sendable, Equatable {
     case executed(state: TrackSwitchState, snapshot: LivePlaybackSnapshot)
     /// A newer switch, barrier, or session reset superseded this barrier before it ran.
     case superseded
-    /// Compensating PMS reconciliation failed; caller must abort the barrier and preserve existing playback.
-    case reconciliationFailed(PlexError)
+    /// Compensating PMS reconciliation failed; active state was rolled back to `rolledBackTo`,
+    /// and caller must abort the barrier and preserve existing playback.
+    case reconciliationFailed(rolledBackTo: TrackSwitchState, error: PlexError)
 }
 
 /// Serializes Plex track-switch persistence (`PUT /library/parts/{id}`) with a monotonic generation counter.
@@ -185,8 +186,9 @@ public final class TrackSwitchCoordinator: Sendable {
     /// 2. Awaits any currently in-flight `tailTask` before reading live playback state or mutating state.
     /// 3. If a superseded `PUT` drifted PMS away from `committedState.streamSelection`, runs a
     ///    compensating `reconcilePersist` with `committedState`'s full pair before completing. If
-    ///    reconciliation fails, leaves `persistedSelection` drifted, aborts without mutating state
-    ///    or calling `transformState`/`readLiveSnapshot`, and returns `.reconciliationFailed(error)`.
+    ///    reconciliation fails, leaves `persistedSelection` drifted, resets `activeState` to
+    ///    `committedState`, aborts without calling `transformState`/`readLiveSnapshot`, and returns
+    ///    `.reconciliationFailed(rolledBackTo: committedState, error: error)`.
     /// 4. Chains onto `tailTask` so any subsequent `submit` or barrier runs strictly after this barrier.
     @discardableResult
     public func enqueueBarrier(
@@ -238,9 +240,13 @@ public final class TrackSwitchCoordinator: Sendable {
                         return .superseded
                     }
                     // Keep `persistedSelection` at its drifted value so a subsequent retry reconciles PMS.
-                    self.activeState = self.committedState
+                    let rolledBack = self.committedState
+                    self.activeState = rolledBack
                     self.pendingSelection = TrackStreamSelection()
-                    let outcome: TrackSwitchBarrierOutcome = .reconciliationFailed(error)
+                    let outcome: TrackSwitchBarrierOutcome = .reconciliationFailed(
+                        rolledBackTo: rolledBack,
+                        error: error
+                    )
                     onComplete(outcome)
                     return outcome
                 }
