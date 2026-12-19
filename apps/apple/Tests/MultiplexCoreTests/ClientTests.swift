@@ -298,6 +298,96 @@ struct PlaybackTests {
         #expect(q2["session"] == session2)
     }
 
+    @Test func audioRemuxUsesDirectStreamAndClearingSubtitleBurnRestoresDirectPlay() throws {
+        let item = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
+
+        // 1. Audio-only HLS remux keeps `directStream=1` so video is stream-copied without re-encoding.
+        let audioRemux = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 75,
+            viewport: (1920, 1080),
+            forceHLSAudioRemux: true
+        )
+        guard case let .hls(remuxURL, remuxMedia, remuxLive, remuxStart) = audioRemux else {
+            Issue.record("expected HLS audio remux, got \(audioRemux)")
+            return
+        }
+        #expect(remuxMedia == .video && !remuxLive && remuxStart == 75)
+        let qRemux = query(remuxURL)
+        #expect(qRemux["directPlay"] == "0")
+        #expect(qRemux["directStream"] == "1")
+        #expect(qRemux["subtitles"] == nil)
+        #expect(qRemux["subtitleSize"] == nil)
+        #expect(qRemux["offset"] == "0")
+
+        // 2. Subtitle burn requires full video transcode (`directPlay=0&directStream=0&subtitles=burn&subtitleSize=100`).
+        let burned = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 80,
+            viewport: (1920, 1080),
+            burnSubtitles: true,
+            subtitleMode: .burn
+        )
+        guard case let .hls(burnURL, _, _, burnStart) = burned else {
+            Issue.record("expected HLS subtitle burn, got \(burned)")
+            return
+        }
+        #expect(burnStart == 80)
+        let qBurn = query(burnURL)
+        #expect(qBurn["directPlay"] == "0")
+        #expect(qBurn["directStream"] == "0")
+        #expect(qBurn["subtitles"] == "burn")
+        #expect(qBurn["subtitleSize"] == "100")
+
+        // 3. Clearing subtitle burn immediately restores Direct Play when audio remux and quality caps are off.
+        let restored = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 85,
+            viewport: (1920, 1080),
+            quality: .original,
+            burnSubtitles: false,
+            subtitleMode: nil,
+            forceHLSAudioRemux: false
+        )
+        guard case let .direct(directURL, directMedia, directContainer) = restored else {
+            Issue.record("expected Direct Play after clearing subtitle burn, got \(restored)")
+            return
+        }
+        #expect(directURL.path == "/library/parts/1/file")
+        #expect(directMedia == .video && directContainer == "mp4")
+
+        // 4. Clearing subtitle burn while audio remux is still active drops back to `directStream=1`.
+        let remuxOnly = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 90,
+            viewport: (1920, 1080),
+            quality: .original,
+            burnSubtitles: false,
+            subtitleMode: nil,
+            forceHLSAudioRemux: true
+        )
+        guard case let .hls(remuxOnlyURL, _, _, _) = remuxOnly else {
+            Issue.record("expected HLS remux when audio remux stays active, got \(remuxOnly)")
+            return
+        }
+        let qRemuxOnly = query(remuxOnlyURL)
+        #expect(qRemuxOnly["directPlay"] == "0")
+        #expect(qRemuxOnly["directStream"] == "1")
+        #expect(qRemuxOnly["subtitles"] == nil)
+    }
+
     @Test func compatibleFileDirectPlays() throws {
         let item = try Fixtures.item(type: "movie", container: "mp4", videoCodec: "h264", audioCodec: "aac", width: 1920)
         let intent = try PlaybackPlanner.plan(identity: Fixtures.identity, server: Fixtures.server, item: item, decoder: .avFoundation, offsetSeconds: 0, viewport: (1920, 1080))
@@ -892,6 +982,90 @@ struct AccountAndDeepLinkTests {
 
         let roundTripped = try JSONDecoder().decode(OfflinePlaybackProgress.self, from: JSONEncoder().encode(progressEnd))
         #expect(roundTripped == progressEnd)
+    }
+
+    @Test func targetServerAndOfflineFlushNeverReportServerADownloadToServerB() async throws {
+        let serverA = VerifiedServer(
+            name: "Server A",
+            machineIdentifier: "srv-a",
+            uri: builtIn("https://server-a.abc.plex.direct:32400"),
+            accessToken: "token-a",
+            local: true,
+            relay: false
+        )
+        let serverB = VerifiedServer(
+            name: "Server B",
+            machineIdentifier: "srv-b",
+            uri: builtIn("https://server-b.abc.plex.direct:32400"),
+            accessToken: "token-b",
+            local: true,
+            relay: false
+        )
+        let keyServerA = DownloadKey(profileUUID: "uuid-admin", serverMachineIdentifier: "srv-a", ratingKey: "101")
+        let keyOtherProfile = DownloadKey(profileUUID: "uuid-kids", serverMachineIdentifier: "srv-a", ratingKey: "101")
+
+        // Playing a Server A download while Server B is selected must resolve to nil, never Server B.
+        #expect(DownloadKey.targetServer(activeServer: serverB, downloadKey: keyServerA) == nil)
+        #expect(DownloadKey.targetServer(activeServer: nil, downloadKey: keyServerA) == nil)
+        #expect(DownloadKey.targetServer(activeServer: serverA, downloadKey: keyServerA) == serverA)
+        #expect(DownloadKey.targetServer(activeServer: serverB, downloadKey: nil) == serverB)
+
+        let recordA = OfflinePlaybackProgress(
+            key: keyServerA,
+            title: "Patton",
+            positionMs: 92_000,
+            durationMs: 100_000,
+            scrobbled: false
+        )
+        let recordOtherProfile = OfflinePlaybackProgress(
+            key: keyOtherProfile,
+            title: "Kids Show",
+            positionMs: 50_000,
+            durationMs: 100_000,
+            scrobbled: false
+        )
+
+        #expect(recordA.matchingServer(forProfile: "uuid-admin", in: [serverB]) == nil)
+        #expect(recordA.matchingServer(forProfile: "uuid-kids", in: [serverA]) == nil)
+        #expect(recordA.matchingServer(forProfile: "uuid-admin", in: [serverB, serverA]) == serverA)
+
+        // When only Server B is connected, flush must NOT send Server A's progress to Server B and must preserve it.
+        let httpOnlyB = FakeHTTP([
+            "server-b.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+            "server-b.abc.plex.direct/:/scrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+        ])
+        let ctxOnlyB = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: httpOnlyB)
+        let resultOnlyB = await OfflinePlaybackProgress.flush(
+            [recordA, recordOtherProfile],
+            profileUUID: "uuid-admin",
+            servers: [serverB],
+            context: ctxOnlyB
+        )
+        #expect(resultOnlyB.flushedKeys.isEmpty)
+        #expect(resultOnlyB.failures.isEmpty)
+        #expect(await httpOnlyB.requests.isEmpty)
+
+        // Once Server A reconnects, flush sends timeline + scrobble strictly to Server A and ignores other profiles.
+        let httpBoth = FakeHTTP([
+            "server-a.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+            "server-a.abc.plex.direct/:/scrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+            "server-b.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+            "server-b.abc.plex.direct/:/scrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+        ])
+        let ctxBoth = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: httpBoth)
+        let resultBoth = await OfflinePlaybackProgress.flush(
+            [recordA, recordOtherProfile],
+            profileUUID: "uuid-admin",
+            servers: [serverB, serverA],
+            context: ctxBoth
+        )
+        #expect(resultBoth.flushedKeys == [keyServerA])
+        #expect(resultBoth.failures.isEmpty)
+        let requests = await httpBoth.requests
+        #expect(requests.count == 2)
+        #expect(requests.allSatisfy { $0.url.host == "server-a.abc.plex.direct" })
+        #expect(requests.allSatisfy { $0.headers["X-Plex-Token"] == "token-a" })
+        #expect(requests.map(\.url.path) == ["/:/timeline", "/:/scrobble"])
     }
 
     @Test func plexHomeListsUsersAndSwitchesWithPIN() async throws {

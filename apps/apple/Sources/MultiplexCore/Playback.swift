@@ -131,14 +131,18 @@ public enum PlaybackPlanner {
         quality: PlaybackQuality = .original,
         burnSubtitles: Bool = false,
         subtitleMode: SubtitleDeliveryMode? = nil,
+        forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
         session: String = UUID().uuidString
     ) throws(PlexError) -> URL {
         _ = offsetSeconds
+        _ = forceHLSAudioRemux
         let effectiveSubtitleMode: SubtitleDeliveryMode? = subtitleMode ?? (burnSubtitles ? .burn : nil)
         let path = media == .video
             ? "/video/:/transcode/universal/start.m3u8"
             : "/music/:/transcode/universal/start.m3u8"
+        // Only video-frame changes (quality downscale, subtitle burn-in, or explicit full transcode)
+        // set `directStream=0`. Audio-only HLS remux keeps `directStream=1` so video is stream-copied.
         let mustTranscode = (media == .video && quality.forceTranscode)
             || effectiveSubtitleMode == .burn
             || forceTranscode
@@ -180,6 +184,7 @@ public enum PlaybackPlanner {
         quality: PlaybackQuality = .original,
         burnSubtitles: Bool = false,
         subtitleMode: SubtitleDeliveryMode? = nil,
+        forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
         transcodeSession: String = UUID().uuidString
     ) throws(PlexError) -> PlaybackIntent {
@@ -201,14 +206,16 @@ public enum PlaybackPlanner {
             let kind: PlaybackMedia = playable == .audio ? .audio : .video
             let offset = max(0, offsetSeconds)
             let effectiveSubtitleMode: SubtitleDeliveryMode? = kind == .video ? (subtitleMode ?? (burnSubtitles ? .burn : nil)) : nil
-            let requiresTranscode = forceTranscode || (kind == .video && (quality.forceTranscode || effectiveSubtitleMode != nil))
-            if container == "m3u8", !requiresTranscode {
+            let requiresHLS = forceHLSAudioRemux
+                || forceTranscode
+                || (kind == .video && (quality.forceTranscode || effectiveSubtitleMode != nil))
+            if container == "m3u8", !requiresHLS {
                 var items: [(String, String)] = [("offset", "0"), ("waitForSegments", "1")]
                 items += sessionParams(identity: identity, server: server)
                 let url = try PlexURL.server(server.uri, key: part.key, items: items, operation: op)
                 return .hls(url: url, media: kind, live: false, startSeconds: offset)
             }
-            if !requiresTranscode, canDirectPlay(media: media, container: container, kind: kind, decoder: decoder) {
+            if !requiresHLS, canDirectPlay(media: media, container: container, kind: kind, decoder: decoder) {
                 let url = try PlexURL.server(server.uri, key: part.key, items: [("X-Plex-Token", server.accessToken)], operation: op)
                 return .direct(url: url, media: kind, container: container)
             }
@@ -221,6 +228,7 @@ public enum PlaybackPlanner {
                 quality: quality,
                 burnSubtitles: burnSubtitles,
                 subtitleMode: effectiveSubtitleMode,
+                forceHLSAudioRemux: forceHLSAudioRemux,
                 forceTranscode: forceTranscode,
                 session: transcodeSession
             )

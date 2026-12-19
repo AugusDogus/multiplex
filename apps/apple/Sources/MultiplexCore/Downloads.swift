@@ -40,6 +40,21 @@ public struct DownloadKey: Codable, Sendable, Hashable {
         return true
     }
 
+    /// Resolves which verified PMS may receive playback reporting, metadata enrichment,
+    /// stream selection, or transcode requests for an item.
+    ///
+    /// When `downloadKey` is set, requests are bound strictly to `downloadKey.serverMachineIdentifier`.
+    /// If `activeServer` points at a different server, returns `nil` so progress stays offline under
+    /// `downloadKey` instead of corrupting an unrelated item with a colliding `ratingKey` on another server.
+    public static func targetServer(
+        activeServer: VerifiedServer?,
+        downloadKey: DownloadKey?
+    ) -> VerifiedServer? {
+        guard let activeServer else { return nil }
+        guard let downloadKey else { return activeServer }
+        return activeServer.machineIdentifier == downloadKey.serverMachineIdentifier ? activeServer : nil
+    }
+
     private static let unescapedAllowed: CharacterSet = {
         var set = CharacterSet.alphanumerics
         set.insert(charactersIn: "-._")
@@ -102,5 +117,70 @@ public struct OfflinePlaybackProgress: Codable, Sendable, Equatable, Identifiabl
         self.durationMs = durationMs
         self.scrobbled = scrobbled
         self.updatedAt = updatedAt
+    }
+
+    /// Returns the verified server that owns this offline progress record for `profileUUID`,
+    /// or `nil` when the record belongs to another profile or its owning server is unavailable.
+    public func matchingServer(
+        forProfile profileUUID: String?,
+        in servers: [VerifiedServer]
+    ) -> VerifiedServer? {
+        guard key.belongsTo(profileUUID: profileUUID) else { return nil }
+        return servers.first { $0.machineIdentifier == key.serverMachineIdentifier }
+    }
+
+    /// Flushes matching pending progress records to their owning PMS via `/:/timeline`
+    /// (and `/:/scrobble` when `shouldScrobble` is true). Records belonging to other profiles
+    /// or to servers absent from `servers` are skipped untouched and preserved locally.
+    public static func flush(
+        _ records: [OfflinePlaybackProgress],
+        profileUUID: String,
+        servers: [VerifiedServer],
+        context: PlexContext
+    ) async -> OfflineProgressFlushResult {
+        var flushedKeys: [DownloadKey] = []
+        var failures: [OfflineProgressFlushFailure] = []
+        for record in records {
+            guard let targetServer = record.matchingServer(forProfile: profileUUID, in: servers) else {
+                continue
+            }
+            do throws(PlexError) {
+                try await PlexLibrary.timeline(
+                    context,
+                    targetServer,
+                    ratingKey: record.key.ratingKey,
+                    state: .stopped,
+                    timeMs: record.positionMs,
+                    durationMs: record.durationMs
+                )
+                if record.shouldScrobble {
+                    try await PlexLibrary.scrobble(context, targetServer, ratingKey: record.key.ratingKey)
+                }
+                flushedKeys.append(record.key)
+            } catch {
+                failures.append(OfflineProgressFlushFailure(key: record.key, error: error))
+            }
+        }
+        return OfflineProgressFlushResult(flushedKeys: flushedKeys, failures: failures)
+    }
+}
+
+public struct OfflineProgressFlushFailure: Sendable, Equatable {
+    public let key: DownloadKey
+    public let error: PlexError
+
+    public init(key: DownloadKey, error: PlexError) {
+        self.key = key
+        self.error = error
+    }
+}
+
+public struct OfflineProgressFlushResult: Sendable, Equatable {
+    public let flushedKeys: [DownloadKey]
+    public let failures: [OfflineProgressFlushFailure]
+
+    public init(flushedKeys: [DownloadKey], failures: [OfflineProgressFlushFailure]) {
+        self.flushedKeys = flushedKeys
+        self.failures = failures
     }
 }

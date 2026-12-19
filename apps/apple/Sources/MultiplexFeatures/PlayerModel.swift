@@ -67,7 +67,7 @@ public final class PlayerModel {
     @ObservationIgnored private var didAutoScrobble = false
     @ObservationIgnored private var activeTranscodeSession: (id: String, server: VerifiedServer)?
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
-    @ObservationIgnored private var forceTranscode = false
+    @ObservationIgnored private var forceHLSAudioRemux = false
     @ObservationIgnored private var subtitleDeliveryMode: SubtitleDeliveryMode?
     @ObservationIgnored private var lastNoticeKey: String?
     @ObservationIgnored private var lastNoticeAt: ContinuousClock.Instant?
@@ -91,6 +91,22 @@ public final class PlayerModel {
         case .none: nil
         case let .video(item), let .music(item): item
         }
+    }
+
+    /// Resolves the PMS eligible to receive playback reporting, metadata enrichment,
+    /// stream selection, and transcode requests for the current item. Returns `nil` when
+    /// playing offline or when an active download belongs to a different server.
+    private var targetServerForPlayback: VerifiedServer? {
+        DownloadKey.targetServer(activeServer: server, downloadKey: activeDownloadKey)
+    }
+
+    private func targetServer(for downloadKey: DownloadKey?) -> VerifiedServer? {
+        DownloadKey.targetServer(activeServer: server, downloadKey: downloadKey)
+    }
+
+    /// True when the active PMS matches the currently playing item (false offline or for cross-server downloads).
+    public var hasMatchingPlaybackServer: Bool {
+        targetServerForPlayback != nil
     }
 
     /// Active client-side WebVTT/SRT subtitle text for the current playback position.
@@ -149,7 +165,7 @@ public final class PlayerModel {
         playbackSpeed = 1.0
         isBurningSubtitles = false
         subtitleDeliveryMode = nil
-        forceTranscode = false
+        forceHLSAudioRemux = false
         activeDownloadKey = nil
         sidecarSubtitles = nil
         start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
@@ -165,7 +181,7 @@ public final class PlayerModel {
         upNextDismissed = false
         isBurningSubtitles = false
         subtitleDeliveryMode = nil
-        forceTranscode = false
+        forceHLSAudioRemux = false
         activeDownloadKey = nil
         sidecarSubtitles = nil
         if item.playable == .audio {
@@ -191,14 +207,15 @@ public final class PlayerModel {
     /// resuming from any locally persisted offline progress and working with zero network connectivity.
     public func playDownloaded(_ entry: DownloadEntry) {
         let item = entry.item
-        if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
+        if let previous = snapshotCurrentTimeline(),
+           previous.item.ratingKey != item.ratingKey || previous.downloadKey != entry.key {
             flushStopped(previous)
         }
         cancelUpNextCountdown()
         upNextDismissed = false
         isBurningSubtitles = false
         subtitleDeliveryMode = nil
-        forceTranscode = false
+        forceHLSAudioRemux = false
         sidecarSubtitles = nil
         episodeQueue = []
         upNextEpisodeQueue = []
@@ -264,6 +281,7 @@ public final class PlayerModel {
         enrichTask?.cancel()
         subtitleTask?.cancel()
         let isSameItem = current?.ratingKey == item.ratingKey
+            && (downloadKey == nil || activeDownloadKey == nil || activeDownloadKey == downloadKey)
         if !(preserveScrobble && isSameItem) {
             didAutoScrobble = initialScrobbled
         }
@@ -272,11 +290,12 @@ public final class PlayerModel {
             ?? (isSameItem ? activeDownloadKey : nil)
             ?? currentScopedDownloadKey(for: item.ratingKey)
         activeDownloadKey = resolvedDownloadKey
+        let targetServer = targetServer(for: resolvedDownloadKey)
 
         // Offline downloaded file takes priority when no server transcode/burn-in is required,
-        // and always works without network connectivity.
-        let allowLocalFile = (server == nil)
-            || (!isBurningSubtitles && subtitleDeliveryMode == nil && !forceTranscode && !quality.forceTranscode)
+        // and always works without network connectivity or when playing a download from another server.
+        let allowLocalFile = (targetServer == nil)
+            || (!isBurningSubtitles && subtitleDeliveryMode == nil && !forceHLSAudioRemux && !quality.forceTranscode)
         if allowLocalFile,
            let key = resolvedDownloadKey,
            let localURL = downloads?.localFileURL(for: key) {
@@ -294,7 +313,7 @@ public final class PlayerModel {
             return
         }
 
-        guard let server else {
+        guard let targetServer else {
             self.presentation = presentation
             error = .playbackUnsupported(
                 ratingKey: item.ratingKey,
@@ -306,7 +325,7 @@ public final class PlayerModel {
         do throws(PlexError) {
             let intent = try PlaybackPlanner.plan(
                 identity: identity,
-                server: server,
+                server: targetServer,
                 item: item,
                 decoder: controller.backend.decoder,
                 offsetSeconds: Double(resumeAtMs) / 1000,
@@ -317,10 +336,10 @@ public final class PlayerModel {
                 quality: quality,
                 burnSubtitles: isBurningSubtitles,
                 subtitleMode: subtitleDeliveryMode,
-                forceTranscode: forceTranscode
+                forceHLSAudioRemux: forceHLSAudioRemux
             )
             if let sessionID = intent.transcodeSessionID {
-                activeTranscodeSession = (id: sessionID, server: server)
+                activeTranscodeSession = (id: sessionID, server: targetServer)
             }
             error = nil
             self.presentation = presentation
@@ -368,7 +387,7 @@ public final class PlayerModel {
     }
 
     private func enrichPlaybackItem(_ item: MediaItem) {
-        guard let server, item.playable == .video else { return }
+        guard let server = targetServerForPlayback, item.playable == .video else { return }
         let context = self.context
         let ratingKey = item.ratingKey
         let existingQueue = episodeQueue
@@ -382,7 +401,10 @@ public final class PlayerModel {
                 return
             }
 
-            guard !Task.isCancelled, let self, self.current?.ratingKey == ratingKey else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.current?.ratingKey == ratingKey,
+                  self.targetServerForPlayback?.machineIdentifier == server.machineIdentifier else { return }
             if case .video = self.presentation {
                 self.presentation = .video(enriched)
                 self.syncSelectedPlexStreams(from: enriched)
@@ -407,7 +429,9 @@ public final class PlayerModel {
                 }
             }
 
-            guard !Task.isCancelled, self.current?.ratingKey == ratingKey else { return }
+            guard !Task.isCancelled,
+                  self.current?.ratingKey == ratingKey,
+                  self.targetServerForPlayback?.machineIdentifier == server.machineIdentifier else { return }
             if !currentSeasonEpisodes.isEmpty {
                 self.episodeQueue = currentSeasonEpisodes
             }
@@ -529,7 +553,7 @@ public final class PlayerModel {
         let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
         let reachedScrobble = snapshot.alreadyScrobbled || progress >= Self.autoScrobbleThreshold
 
-        guard let server else {
+        guard let targetServer = targetServer(for: snapshot.downloadKey) else {
             if let key = snapshot.downloadKey {
                 downloads?.recordOfflineProgress(
                     key: key,
@@ -548,7 +572,7 @@ public final class PlayerModel {
             do throws(PlexError) {
                 try await PlexLibrary.timeline(
                     context,
-                    server,
+                    targetServer,
                     ratingKey: snapshot.item.ratingKey,
                     state: .stopped,
                     timeMs: snapshot.positionMs,
@@ -559,18 +583,18 @@ public final class PlayerModel {
                 self?.reportNonFatal(
                     error,
                     key: "timeline-\(snapshot.item.ratingKey)",
-                    userMessage: "Could not save playback progress for \"\(snapshot.item.title)\" on \(server.name)."
+                    userMessage: "Could not save playback progress for \"\(snapshot.item.title)\" on \(targetServer.name)."
                 )
             }
             if !snapshot.alreadyScrobbled, progress >= Self.autoScrobbleThreshold {
                 do throws(PlexError) {
-                    try await PlexLibrary.scrobble(context, server, ratingKey: snapshot.item.ratingKey)
+                    try await PlexLibrary.scrobble(context, targetServer, ratingKey: snapshot.item.ratingKey)
                 } catch {
                     syncFailed = true
                     self?.reportNonFatal(
                         error,
                         key: "scrobble-\(snapshot.item.ratingKey)",
-                        userMessage: "Could not mark \"\(snapshot.item.title)\" as watched on \(server.name)."
+                        userMessage: "Could not mark \"\(snapshot.item.title)\" as watched on \(targetServer.name)."
                     )
                 }
             }
@@ -591,7 +615,7 @@ public final class PlayerModel {
 
     private func sendTimeline(state: TimelineState, snapshot: TimelineSnapshot) async {
         let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
-        guard let server else {
+        guard let targetServer = targetServer(for: snapshot.downloadKey) else {
             if progress >= Self.autoScrobbleThreshold, current?.ratingKey == snapshot.item.ratingKey {
                 didAutoScrobble = true
             }
@@ -609,7 +633,7 @@ public final class PlayerModel {
         do throws(PlexError) {
             try await PlexLibrary.timeline(
                 context,
-                server,
+                targetServer,
                 ratingKey: snapshot.item.ratingKey,
                 state: state,
                 timeMs: snapshot.positionMs,
@@ -628,14 +652,14 @@ public final class PlayerModel {
             reportNonFatal(
                 error,
                 key: "timeline-\(snapshot.item.ratingKey)",
-                userMessage: "Could not sync playback progress with \(server.name). Playback continues normally."
+                userMessage: "Could not sync playback progress with \(targetServer.name). Playback continues normally."
             )
             return
         }
 
         if progress >= Self.autoScrobbleThreshold, !didAutoScrobble, current?.ratingKey == snapshot.item.ratingKey {
             do throws(PlexError) {
-                try await PlexLibrary.scrobble(context, server, ratingKey: snapshot.item.ratingKey)
+                try await PlexLibrary.scrobble(context, targetServer, ratingKey: snapshot.item.ratingKey)
                 didAutoScrobble = true
                 if let key = snapshot.downloadKey {
                     downloads?.clearOfflineProgress(for: key)
@@ -654,7 +678,7 @@ public final class PlayerModel {
                 reportNonFatal(
                     error,
                     key: "scrobble-\(snapshot.item.ratingKey)",
-                    userMessage: "Could not mark \"\(snapshot.item.title)\" as watched on \(server.name)."
+                    userMessage: "Could not mark \"\(snapshot.item.title)\" as watched on \(targetServer.name)."
                 )
             }
         } else if state == .stopped {
@@ -689,7 +713,7 @@ public final class PlayerModel {
     public func setQuality(_ next: PlaybackQuality) {
         guard next != quality else { return }
         quality = next
-        guard let item = current, case .video = presentation, item.playable != .live else { return }
+        guard targetServerForPlayback != nil, let item = current, case .video = presentation, item.playable != .live else { return }
         let resumeMs = controller.state.positionMs
         let wasPlaying = controller.state.status == .playing || controller.state.status == .loading
         start(item, presentation: presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
@@ -735,7 +759,7 @@ public final class PlayerModel {
         upNextDismissed = false
         isBurningSubtitles = false
         subtitleDeliveryMode = nil
-        forceTranscode = false
+        forceHLSAudioRemux = false
         activeDownloadKey = nil
         sidecarSubtitles = nil
         queue = nil
@@ -793,29 +817,37 @@ public final class PlayerModel {
 
     /// Persists a Plex audio stream selection on the server and switches tracks cleanly.
     public func selectPlexAudioStream(_ streamID: Int) {
-        guard let server, let item = current, let partID = item.firstPart?.part.id else { return }
+        guard let item = current else { return }
+        let wasForcingAudioRemux = forceHLSAudioRemux
+        let stream = item.audioStreams.first(where: { $0.id == streamID })
+        let matchedAVTrack = matchAVTrack(for: stream, in: controller.state.audioTracks, plexStreams: item.audioStreams)
+        if let matchedAVTrack {
+            selectedPlexAudioID = streamID
+            forceHLSAudioRemux = false
+            controller.selectAudioTrack(id: matchedAVTrack.id)
+        }
+        guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
         selectedPlexAudioID = streamID
         let resumeMs = controller.state.positionMs
         let wasPlaying = controller.state.status == .playing
         let context = self.context
-        let stream = item.audioStreams.first(where: { $0.id == streamID })
-        let matchedAVTrack = matchAVTrack(for: stream, in: controller.state.audioTracks, plexStreams: item.audioStreams)
-        if let matchedAVTrack {
-            controller.selectAudioTrack(id: matchedAVTrack.id)
-        }
         Task { [weak self] in
             do throws(PlexError) {
-                try await PlexLibrary.selectStreams(context, server, partID: partID, audioStreamID: streamID)
+                try await PlexLibrary.selectStreams(context, targetServer, partID: partID, audioStreamID: streamID)
             } catch {
                 self?.reportNonFatal(
                     error,
                     key: "streams-audio-\(partID)",
-                    userMessage: "Could not save audio track selection on \(server.name)."
+                    userMessage: "Could not save audio track selection on \(targetServer.name)."
                 )
             }
-            guard let self, self.current?.ratingKey == item.ratingKey else { return }
+            guard let self,
+                  self.current?.ratingKey == item.ratingKey,
+                  self.targetServerForPlayback?.machineIdentifier == targetServer.machineIdentifier else { return }
             if matchedAVTrack == nil {
-                self.forceTranscode = true
+                self.forceHLSAudioRemux = true
+                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
+            } else if wasForcingAudioRemux {
                 self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
             }
         }
@@ -825,10 +857,9 @@ public final class PlayerModel {
     /// - External text subtitles (`stream.key`) load client-side WebVTT/SRT cues with zero reload.
     /// - Bitmap/image subtitles (PGS/VobSub) force HLS transcode with server burn-in (`subtitles=burn`).
     /// - Embedded text subtitles switch natively in `AVMediaSelectionGroup` when matched, or force
-    ///   HLS transcode with `subtitles=sidecar` and a fresh transcode session UUID.
+    ///   HLS transcode with `subtitles=burn` and a fresh transcode session UUID.
     public func selectPlexSubtitleStream(_ streamID: Int?) {
-        guard let server, let item = current, let partID = item.firstPart?.part.id else { return }
-        selectedPlexSubtitleID = streamID
+        guard let item = current else { return }
         let resumeMs = controller.state.positionMs
         let wasPlaying = controller.state.status == .playing
         let context = self.context
@@ -836,22 +867,26 @@ public final class PlayerModel {
         let wasForcingSubtitleMode = subtitleDeliveryMode != nil
 
         guard let streamID, let stream = item.subtitleStreams.first(where: { $0.id == streamID }) else {
+            selectedPlexSubtitleID = nil
             subtitleTask?.cancel()
             sidecarSubtitles = nil
             isBurningSubtitles = false
             subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: nil)
+            guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
             Task { [weak self] in
                 do throws(PlexError) {
-                    try await PlexLibrary.selectStreams(context, server, partID: partID, subtitleStreamID: 0)
+                    try await PlexLibrary.selectStreams(context, targetServer, partID: partID, subtitleStreamID: 0)
                 } catch {
                     self?.reportNonFatal(
                         error,
                         key: "streams-sub-\(partID)",
-                        userMessage: "Could not update subtitle selection on \(server.name)."
+                        userMessage: "Could not update subtitle selection on \(targetServer.name)."
                     )
                 }
-                guard let self, self.current?.ratingKey == item.ratingKey else { return }
+                guard let self,
+                      self.current?.ratingKey == item.ratingKey,
+                      self.targetServerForPlayback?.machineIdentifier == targetServer.machineIdentifier else { return }
                 if wasBurning || wasForcingSubtitleMode {
                     self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
                 }
@@ -860,21 +895,25 @@ public final class PlayerModel {
         }
 
         if stream.isSidecarTextSubtitle, let streamKey = stream.key {
+            guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
+            selectedPlexSubtitleID = streamID
             isBurningSubtitles = false
             subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: nil)
-            loadSidecarSubtitle(streamID: stream.id, key: streamKey, server: server)
+            loadSidecarSubtitle(streamID: stream.id, key: streamKey, server: targetServer)
             Task { [weak self] in
                 do throws(PlexError) {
-                    try await PlexLibrary.selectStreams(context, server, partID: partID, subtitleStreamID: streamID)
+                    try await PlexLibrary.selectStreams(context, targetServer, partID: partID, subtitleStreamID: streamID)
                 } catch {
                     self?.reportNonFatal(
                         error,
                         key: "streams-sub-\(partID)",
-                        userMessage: "Could not save subtitle selection on \(server.name)."
+                        userMessage: "Could not save subtitle selection on \(targetServer.name)."
                     )
                 }
-                guard let self, self.current?.ratingKey == item.ratingKey else { return }
+                guard let self,
+                      self.current?.ratingKey == item.ratingKey,
+                      self.targetServerForPlayback?.machineIdentifier == targetServer.machineIdentifier else { return }
                 if wasBurning || wasForcingSubtitleMode {
                     self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
                 }
@@ -882,25 +921,27 @@ public final class PlayerModel {
             return
         }
 
-        subtitleTask?.cancel()
-        sidecarSubtitles = nil
-
         if stream.isImageSubtitle {
+            guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
+            selectedPlexSubtitleID = streamID
+            subtitleTask?.cancel()
+            sidecarSubtitles = nil
             isBurningSubtitles = true
             subtitleDeliveryMode = .burn
-            forceTranscode = true
             controller.selectSubtitleTrack(id: nil)
             Task { [weak self] in
                 do throws(PlexError) {
-                    try await PlexLibrary.selectStreams(context, server, partID: partID, subtitleStreamID: streamID)
+                    try await PlexLibrary.selectStreams(context, targetServer, partID: partID, subtitleStreamID: streamID)
                 } catch {
                     self?.reportNonFatal(
                         error,
                         key: "streams-sub-\(partID)",
-                        userMessage: "Could not save subtitle selection on \(server.name)."
+                        userMessage: "Could not save subtitle selection on \(targetServer.name)."
                     )
                 }
-                guard let self, self.current?.ratingKey == item.ratingKey else { return }
+                guard let self,
+                      self.current?.ratingKey == item.ratingKey,
+                      self.targetServerForPlayback?.machineIdentifier == targetServer.machineIdentifier else { return }
                 self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
             }
             return
@@ -911,29 +952,54 @@ public final class PlayerModel {
         // (live PMS rejects `subtitles=sidecar` on `X-Plex-Platform=iOS` with HTTP 400).
         let matchedAV = matchAVTrack(for: stream, in: controller.state.subtitleTracks, plexStreams: item.subtitleStreams)
         if let matchedAV {
+            selectedPlexSubtitleID = streamID
+            subtitleTask?.cancel()
+            sidecarSubtitles = nil
             isBurningSubtitles = false
             subtitleDeliveryMode = nil
             controller.selectSubtitleTrack(id: matchedAV.id)
-        } else {
-            isBurningSubtitles = true
-            subtitleDeliveryMode = .burn
-            forceTranscode = true
-            controller.selectSubtitleTrack(id: nil)
+            guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
+            Task { [weak self] in
+                do throws(PlexError) {
+                    try await PlexLibrary.selectStreams(context, targetServer, partID: partID, subtitleStreamID: streamID)
+                } catch {
+                    self?.reportNonFatal(
+                        error,
+                        key: "streams-sub-\(partID)",
+                        userMessage: "Could not save subtitle selection on \(targetServer.name)."
+                    )
+                }
+                guard let self,
+                      self.current?.ratingKey == item.ratingKey,
+                      self.targetServerForPlayback?.machineIdentifier == targetServer.machineIdentifier else { return }
+                if wasBurning || wasForcingSubtitleMode {
+                    self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
+                }
+            }
+            return
         }
+
+        guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
+        selectedPlexSubtitleID = streamID
+        subtitleTask?.cancel()
+        sidecarSubtitles = nil
+        isBurningSubtitles = true
+        subtitleDeliveryMode = .burn
+        controller.selectSubtitleTrack(id: nil)
         Task { [weak self] in
             do throws(PlexError) {
-                try await PlexLibrary.selectStreams(context, server, partID: partID, subtitleStreamID: streamID)
+                try await PlexLibrary.selectStreams(context, targetServer, partID: partID, subtitleStreamID: streamID)
             } catch {
                 self?.reportNonFatal(
                     error,
                     key: "streams-sub-\(partID)",
-                    userMessage: "Could not save subtitle selection on \(server.name)."
+                    userMessage: "Could not save subtitle selection on \(targetServer.name)."
                 )
             }
-            guard let self, self.current?.ratingKey == item.ratingKey else { return }
-            if matchedAV == nil || wasBurning || wasForcingSubtitleMode {
-                self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
-            }
+            guard let self,
+                  self.current?.ratingKey == item.ratingKey,
+                  self.targetServerForPlayback?.machineIdentifier == targetServer.machineIdentifier else { return }
+            self.start(item, presentation: self.presentation, resumeAtMs: resumeMs, autoplay: wasPlaying, preserveScrobble: true)
         }
     }
 
@@ -1027,7 +1093,7 @@ public final class PlayerModel {
         sidecarSubtitles = nil
         isBurningSubtitles = false
         subtitleDeliveryMode = nil
-        forceTranscode = false
+        forceHLSAudioRemux = false
         activeDownloadKey = nil
         didAutoScrobble = false
         isFullScreen = false

@@ -3,6 +3,7 @@ import AVFoundation
 #if os(iOS)
 import AVKit
 #endif
+import CoreMedia
 import MultiplexCore
 import Observation
 import os
@@ -132,6 +133,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         let generation = loadGeneration
 
         let item = AVPlayerItem(url: source.url)
+        if let subtitleRule = Self.makeNativeSubtitleStyleRule() {
+            item.textStyleRules = [subtitleRule]
+        }
         player.replaceCurrentItem(with: item)
         let pipPossible = state.isPictureInPicturePossible
         let pipActive = state.isPictureInPictureActive
@@ -433,6 +437,16 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             // Playback still works in the foreground; background audio and AirPlay routing may not.
             Self.log.error("Audio session activation failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Applies crisp, portrait-legible styling to native `mov_text` / WebVTT subtitles
+    /// without overriding the user's system accessibility caption palette.
+    private static func makeNativeSubtitleStyleRule() -> AVTextStyleRule? {
+        AVTextStyleRule(textMarkupAttributes: [
+            kCMTextMarkupAttribute_RelativeFontSize as String: 120,
+            kCMTextMarkupAttribute_CharacterEdgeStyle as String: kCMTextMarkupCharacterEdgeStyle_DropShadow as String,
+            kCMTextMarkupAttribute_GenericFontFamilyName as String: kCMTextMarkupGenericFontName_SansSerif as String,
+        ])
     }
 
     /// File-backed assets expose HDR tracks up front; HLS transcodes are delivered as SDR by PMS.

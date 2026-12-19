@@ -262,8 +262,42 @@ public final class DownloadsManager {
         return pendingProgress.first { $0.key == key }
     }
 
-    public func pendingProgress(forProfile profileUUID: String) -> [OfflinePlaybackProgress] {
-        pendingProgress.filter { $0.key.belongsTo(profileUUID: profileUUID) }
+    public func pendingProgress(
+        forProfile profileUUID: String,
+        serverMachineIdentifier: String? = nil
+    ) -> [OfflinePlaybackProgress] {
+        pendingProgress.filter {
+            $0.key.belongsTo(profileUUID: profileUUID, serverMachineIdentifier: serverMachineIdentifier)
+        }
+    }
+
+    /// Flushes locally recorded offline progress strictly to each record's owning PMS
+    /// (`key.serverMachineIdentifier == server.machineIdentifier`), leaving records for
+    /// other servers or profiles intact.
+    @discardableResult
+    public func flushPendingOfflineProgress(
+        profileUUID: String,
+        servers: [VerifiedServer],
+        context: PlexContext
+    ) async -> [OfflineProgressFlushFailure] {
+        let pending = pendingProgress(forProfile: profileUUID)
+        guard !pending.isEmpty else { return [] }
+        let snapshotsByKey = Dictionary(pending.map { ($0.key, $0.updatedAt) }, uniquingKeysWith: { _, latest in latest })
+        let result = await OfflinePlaybackProgress.flush(
+            pending,
+            profileUUID: profileUUID,
+            servers: servers,
+            context: context
+        )
+        for key in result.flushedKeys {
+            if let flushedAt = snapshotsByKey[key],
+               let current = pendingProgress.first(where: { $0.key == key }),
+               current.updatedAt > flushedAt {
+                continue
+            }
+            clearOfflineProgress(for: key)
+        }
+        return result.failures
     }
 
     public func recordOfflineProgress(

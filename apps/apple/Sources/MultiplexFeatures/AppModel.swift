@@ -275,28 +275,13 @@ public final class AppModel {
 
     /// Flushes any locally recorded offline resume positions and scrobbles to their matching PMS.
     private func flushPendingOfflineProgress(profileUUID: String, servers: [VerifiedServer]) async {
-        let pending = downloads.pendingProgress(forProfile: profileUUID)
-        guard !pending.isEmpty else { return }
-        for record in pending {
-            guard let targetServer = servers.first(where: { $0.machineIdentifier == record.key.serverMachineIdentifier }) else {
-                continue
-            }
-            do throws(PlexError) {
-                try await PlexLibrary.timeline(
-                    context,
-                    targetServer,
-                    ratingKey: record.key.ratingKey,
-                    state: .stopped,
-                    timeMs: record.positionMs,
-                    durationMs: record.durationMs
-                )
-                if record.shouldScrobble {
-                    try await PlexLibrary.scrobble(context, targetServer, ratingKey: record.key.ratingKey)
-                }
-                downloads.clearOfflineProgress(for: record.key)
-            } catch {
-                Self.log.error("Deferred offline progress flush failed for \(record.key.ratingKey, privacy: .public): \(error.description, privacy: .public)")
-            }
+        let failures = await downloads.flushPendingOfflineProgress(
+            profileUUID: profileUUID,
+            servers: servers,
+            context: context
+        )
+        for failure in failures {
+            Self.log.error("Deferred offline progress flush failed for \(failure.key.ratingKey, privacy: .public): \(failure.error.description, privacy: .public)")
         }
     }
 

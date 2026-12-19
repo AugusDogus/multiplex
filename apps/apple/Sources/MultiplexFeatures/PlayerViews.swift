@@ -77,13 +77,13 @@ public struct PlayerScreen: View {
                         onTogglePlay: { app.togglePlay() },
                         onSeek: { app.seek(to: $0) }
                     ) {
-                        if !isLive && app.server != nil {
+                        if !isLive && app.player.hasMatchingPlaybackServer {
                             qualityControl
                         }
                         if !app.room.isActive && !isLive {
                             speedControl
                         }
-                        if hasSelectableTracks || (!isLive && app.server != nil) {
+                        if hasSelectableTracks || (!isLive && app.player.hasMatchingPlaybackServer) {
                             Button("Audio, Subtitles & Quality", systemImage: "captions.bubble") {
                                 tracksVisible = true
                             }
@@ -103,7 +103,7 @@ public struct PlayerScreen: View {
                         AirPlayButton()
                             .frame(width: theme.size(.title), height: theme.size(.title))
                         #endif
-                        if app.server != nil {
+                        if app.player.hasMatchingPlaybackServer {
                             Button("Watch Together", systemImage: "person.2.fill") { roomVisible.toggle() }
                                 .labelStyle(.iconOnly)
                         }
@@ -213,7 +213,7 @@ public struct PlayerScreen: View {
                     app.player.retryCurrent()
                 }
                 .multiplexGlassButton(prominent: true)
-                if app.server != nil {
+                if app.player.hasMatchingPlaybackServer {
                     Menu {
                         ForEach(PlaybackQuality.allCases) { option in
                             Button(option.label) {
@@ -386,12 +386,12 @@ private struct TrackPickerSheet: View {
         let plexSubtitles = app.player.current?.subtitleStreams ?? []
         let audioLabels = MediaStream.disambiguatedLabels(for: plexAudio)
         let subtitleLabels = MediaStream.disambiguatedLabels(for: plexSubtitles)
-        let usesPlexStreams = app.server != nil && (!plexAudio.isEmpty || !plexSubtitles.isEmpty)
+        let usesPlexStreams = app.player.hasMatchingPlaybackServer && (!plexAudio.isEmpty || !plexSubtitles.isEmpty)
         let isLive = app.player.current?.playable == .live
 
         NavigationStack {
             List {
-                if !isLive && app.server != nil {
+                if !isLive && app.player.hasMatchingPlaybackServer {
                     Section("Video Quality") {
                         ForEach(PlaybackQuality.allCases) { option in
                             trackRow(
@@ -407,7 +407,7 @@ private struct TrackPickerSheet: View {
 
                 if usesPlexStreams ? !plexAudio.isEmpty : !state.audioTracks.isEmpty {
                     Section("Audio") {
-                        if !plexAudio.isEmpty {
+                        if usesPlexStreams, !plexAudio.isEmpty {
                             ForEach(plexAudio) { stream in
                                 trackRow(
                                     title: audioLabels[stream.id] ?? stream.label,
@@ -429,7 +429,7 @@ private struct TrackPickerSheet: View {
 
                 if usesPlexStreams ? !plexSubtitles.isEmpty : !state.subtitleTracks.isEmpty {
                     Section("Subtitles") {
-                        if !plexSubtitles.isEmpty {
+                        if usesPlexStreams, !plexSubtitles.isEmpty {
                             trackRow(title: "Off", selected: app.player.selectedPlexSubtitleID == nil) {
                                 app.player.selectPlexSubtitleStream(nil)
                                 dismiss()
