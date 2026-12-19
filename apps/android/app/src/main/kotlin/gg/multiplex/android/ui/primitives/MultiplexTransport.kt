@@ -1,9 +1,8 @@
 package gg.multiplex.android.ui.primitives
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,16 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.playback.Skip
 import gg.multiplex.tokens.MultiplexTokens
 
 fun formatClock(ms: Long): String {
@@ -57,7 +61,7 @@ fun formatClock(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
-/** Player transport: scrubber, clock, play/pause and a SyncPlay indicator, over a canvas scrim. */
+/** Player transport: header with clock, scrubber, centered skip and play controls, then an even action bar, over a canvas scrim. */
 @Composable
 fun MultiplexTransport(
     status: PlaybackStatus.Active,
@@ -71,8 +75,10 @@ fun MultiplexTransport(
 ) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
+    val target = LocalMinimumInteractiveComponentSize.current
     var scrubbing by remember { mutableStateOf<Float?>(null) }
     val duration = status.durationMs
+    val skip = { direction: Skip -> status.skipTarget(direction, SystemClock.elapsedRealtime())?.let(onSeek) }
     Column(
         modifier
             .fillMaxWidth()
@@ -81,11 +87,19 @@ fun MultiplexTransport(
             .padding(horizontal = spacing.gutter, vertical = spacing.half),
         verticalArrangement = Arrangement.spacedBy(spacing.quarter),
     ) {
+        // The clock shares the header with the title, so it never competes with the controls for width.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = palette.textPrimary) }
             Text(status.nowPlaying.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (synced) Icon(Icons.Default.Sync, "Synced with Watch Together", tint = palette.syncActive)
             if (status.nowPlaying.live) Text("LIVE", style = MaterialTheme.typography.labelMedium, color = palette.live)
+            Text(
+                if (duration != null) "${formatClock(status.positionMs)} / ${formatClock(duration)}" else formatClock(status.positionMs),
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textSecondary,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
         if (duration != null) {
             val slider = remember { SliderState() }
@@ -106,27 +120,58 @@ fun MultiplexTransport(
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.surface4),
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            FilledIconButton(onClick = onPlayPause) {
+        val canSkip = duration != null && !status.nowPlaying.live
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.gutter, Alignment.CenterHorizontally),
+        ) {
+            if (canSkip) {
+                IconButton(onClick = { skip(Skip.Back) }, modifier = Modifier.size(target)) {
+                    Icon(Icons.Default.Replay10, "Back 10 seconds", tint = palette.textPrimary)
+                }
+            }
+            FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(target + spacing.half)) {
                 Icon(if (status.paused) Icons.Default.PlayArrow else Icons.Default.Pause, if (status.paused) "Play" else "Pause")
             }
-            // The clock keeps its full width on one line; actions take what is left and scroll when tight.
-            Text(
-                if (duration != null) "${formatClock(status.positionMs)} / ${formatClock(duration)}" else formatClock(status.positionMs),
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.textSecondary,
-                maxLines = 1,
-                softWrap = false,
-            )
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.half),
-                    content = actions,
-                )
+            if (canSkip) {
+                IconButton(onClick = { skip(Skip.Forward) }, modifier = Modifier.size(target)) {
+                    Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = palette.textPrimary)
+                }
             }
         }
+        // At most four actions show at once (speed is hidden in a room), so they fit a 360dp phone in full.
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            content = actions,
+        )
+    }
+}
+
+/** Brief confirmation of a double-tap skip, shown over the half of the video that was tapped. */
+@Composable
+fun MultiplexSkipFlash(skip: Skip, modifier: Modifier = Modifier) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    val forward = skip == Skip.Forward
+    Row(
+        modifier
+            .clip(Multiplex.sheetShape)
+            .background(palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity))
+            .padding(horizontal = spacing.half, vertical = spacing.quarter),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.quarter),
+    ) {
+        Icon(if (forward) Icons.Default.Forward10 else Icons.Default.Replay10, null, tint = palette.textPrimary)
+        Text(
+            if (forward) "+${Skip.STEP_MS / 1_000}s" else "−${Skip.STEP_MS / 1_000}s",
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.textPrimary,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

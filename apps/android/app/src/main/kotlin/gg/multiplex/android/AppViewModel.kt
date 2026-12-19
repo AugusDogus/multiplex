@@ -818,7 +818,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (active.nowPlaying.local) return
         openJob?.cancel()
         if (switcher.video.value?.item?.ratingKey == details.item.ratingKey) {
-            switcher.changeQuality(quality, graph.network.online.value)?.let(::notify)
+            val online = graph.network.online.value
+            // Waits for a track save in flight; a newer pick, item or stop cancels it.
+            openJob = viewModelScope.launch { switcher.changeQuality(quality, online)?.let(::notify) }
             return
         }
         val position = active.positionAt(SystemClock.elapsedRealtime())

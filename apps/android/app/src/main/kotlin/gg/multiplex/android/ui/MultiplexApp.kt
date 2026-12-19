@@ -1,5 +1,6 @@
 package gg.multiplex.android.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.PredictiveBackHandler
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -91,6 +93,7 @@ import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
+import gg.multiplex.android.ui.primitives.MultiplexSkipFlash
 import gg.multiplex.android.ui.primitives.MultiplexTransport
 import gg.multiplex.android.ui.screens.DetailsSheet
 import gg.multiplex.android.ui.screens.ErrorScreen
@@ -122,6 +125,7 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
+import gg.multiplex.core.playback.Skip
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -463,6 +467,9 @@ private fun TopChrome(home: Home, onServers: () -> Unit, onSearch: () -> Unit, o
 private enum class PlayerSheet { Tracks, Speed, Quality, Room }
 private const val CHROME_IDLE_MS = 4_000L
 
+/** A double-tap skip to confirm on screen; [serial] restarts the confirmation on repeated taps. */
+private data class SkipFlash(val skip: Skip, val serial: Int)
+
 /**
  * Full-screen video with the shared transport; predictive back shrinks the surface as you swipe.
  * Adds on-screen subtitles, Skip Intro / Credits and Up Next prompts from Plex markers, an audio
@@ -511,7 +518,16 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     // In a room everyone plays the room's item; personal Up Next would desync the group.
     val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
     val spacing = Multiplex.spacing
-
+    val canSkip = status.durationMs != null && !status.nowPlaying.live
+    // The gesture handler outlives recompositions, so it reads the newest playhead through this.
+    val latest by rememberUpdatedState(status)
+    var flash by remember(status.nowPlaying) { mutableStateOf<SkipFlash?>(null) }
+    LaunchedEffect(flash) {
+        if (flash != null) {
+            delay(MultiplexTokens.Primitive.ReactionDurationMs.toLong())
+            flash = null
+        }
+    }
     PredictiveBackHandler { progress ->
         try {
             progress.collect { backProgress = it.progress }
@@ -532,9 +548,25 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     ) {
         viewModel.engine.VideoSurface(Modifier.fillMaxSize())
         ImageSubtitles(cues, videoAspectRatio, Modifier.matchParentSize())
-        if (!pip) Box(Modifier.matchParentSize().pointerInput(pinned) {
-            detectTapGestures { if (!pinned) chrome = !chrome }
+        if (!pip) Box(Modifier.matchParentSize().pointerInput(pinned, canSkip) {
+            detectTapGestures(
+                onTap = { if (!pinned) chrome = !chrome },
+                // Double tap the left half to skip back, the right half to skip forward.
+                onDoubleTap = if (!canSkip) null else { offset ->
+                    val skip = Skip.forTap(offset.x, size.width.toFloat())
+                    latest.skipTarget(skip, SystemClock.elapsedRealtime())?.let { target ->
+                        viewModel.seek(target)
+                        flash = SkipFlash(skip, (flash?.serial ?: 0) + 1)
+                    }
+                },
+            )
         })
+        if (!pip) flash?.let {
+            MultiplexSkipFlash(
+                it.skip,
+                Modifier.align(if (it.skip == Skip.Forward) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = spacing.gutter),
+            )
+        }
         if (!pip) status.error?.let { message ->
             PlaybackErrorBanner(
                 message,
@@ -566,11 +598,6 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                         Icon(Icons.Default.PictureInPictureAlt, "Picture-in-picture", tint = Multiplex.palette.textPrimary)
                     }
                 }
-                if (synced) {
-                    IconButton(onClick = { sheet = PlayerSheet.Room }) {
-                        Icon(Icons.Default.Groups, "Room chat and reactions", tint = Multiplex.palette.textPrimary)
-                    }
-                }
                 if (tracks.hasChoices) {
                     IconButton(onClick = { sheet = PlayerSheet.Tracks }) { Icon(Icons.Default.Subtitles, "Audio and subtitles", tint = Multiplex.palette.textPrimary) }
                 }
@@ -582,7 +609,12 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 if (!synced && !status.nowPlaying.live) {
                     TextButton(onClick = { sheet = PlayerSheet.Speed }) {
                         Icon(Icons.Default.Speed, null)
-                        Text(speedLabel(status.rate.toDouble()))
+                        Text(speedLabel(status.rate.toDouble()), maxLines = 1, softWrap = false)
+                    }
+                }
+                if (synced) {
+                    IconButton(onClick = { sheet = PlayerSheet.Room }) {
+                        Icon(Icons.Default.Groups, "Room chat and reactions", tint = Multiplex.palette.textPrimary)
                     }
                 }
             }

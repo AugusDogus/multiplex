@@ -20,6 +20,7 @@ import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.ProgressAction
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
+import gg.multiplex.core.playback.Skip
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -273,6 +274,22 @@ class DailyDriverTest {
         val noMarkers = episode.copy(markers = emptyList())
         assertEquals(PlayerPrompt.UpNext(next), PlayerPrompt.at(noMarkers, 1_175_000, 1_200_000, next))
         assertEquals(PlayerPrompt.None, PlayerPrompt.at(noMarkers, 1_100_000, 1_200_000, next))
+    }
+
+    @Test
+    fun `skips move ten seconds, clamp to the start and end, and double taps pick a side`() {
+        assertEquals(590_000L, Skip.Back.from(600_000, 1_200_000))
+        assertEquals(610_000L, Skip.Forward.from(600_000, 1_200_000))
+        assertEquals(0L, Skip.Back.from(4_000, 1_200_000))
+        assertEquals(0L, Skip.Back.from(0, 1_200_000))
+        assertEquals(1_200_000L, Skip.Forward.from(1_195_000, 1_200_000))
+        assertEquals(1_200_000L, Skip.Forward.from(1_200_000, 1_200_000))
+        // A playhead sampled past the end (or a zero duration) still lands inside [0, duration].
+        assertEquals(1_200_000L, Skip.Back.from(1_300_000, 1_200_000))
+        assertEquals(0L, Skip.Forward.from(0, 0))
+        assertEquals(Skip.Back, Skip.forTap(100f, 1_080f))
+        assertEquals(Skip.Forward, Skip.forTap(540f, 1_080f))
+        assertEquals(Skip.Forward, Skip.forTap(1_000f, 1_080f))
     }
 
     @Test

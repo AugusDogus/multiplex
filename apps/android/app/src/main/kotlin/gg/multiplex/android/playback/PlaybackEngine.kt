@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.playback.Skip
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayStep
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,10 @@ sealed interface PlaybackStatus {
         /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
         fun positionAt(nowMs: Long): Long =
             if (paused || buffering) positionMs else positionMs + (maxOf(0, nowMs - sampledAtMs) * rate).toLong()
+
+        /** Where [skip] lands from the playhead at [nowMs]; null for live or unknown-length streams, which cannot skip. */
+        fun skipTarget(skip: Skip, nowMs: Long): Long? =
+            durationMs?.takeUnless { nowPlaying.live }?.let { skip.from(positionAt(nowMs), it) }
     }
     data class Failed(val message: String) : PlaybackStatus
 }

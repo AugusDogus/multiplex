@@ -38,6 +38,7 @@ import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
+import gg.multiplex.core.playback.Skip
 import gg.multiplex.core.playback.Viewport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -56,6 +58,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 private val english = Stream(id = 11, streamType = 2, codec = "eac3", languageCode = "eng")
@@ -454,5 +457,102 @@ class TrackSwitcherTest {
             }
             assertEquals(0, pms.requestCount)
         }
+    }
+
+    @Test
+    fun `a quality change waits for an in-flight direct play save, and only the newest one re-plans`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val release = CountDownLatch(1)
+            pms.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.method == "PUT") release.await(5, TimeUnit.SECONDS)
+                    return MockResponse.Builder().code(200).build()
+                }
+            }
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                val pick = async { switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true) }
+                runCurrent()
+                // The PGS track switched in the player at once; its save is still on the wire.
+                assertEquals("22", pms.next().url.queryParameter("subtitleStreamID"))
+                val lower = async { switcher.changeQuality(PlaybackQuality.P720, online = true) }
+                val lowest = async { switcher.changeQuality(PlaybackQuality.P480, online = true) }
+                runCurrent()
+                assertTrue("no transcode may start before the selection it reads is saved", engine.loads.isEmpty())
+                release.countDown()
+                assertNull(pick.await())
+                assertNull(lower.await())
+                assertNull(lowest.await())
+                // The transcoder burns the subtitle that was just saved, at the newest quality only.
+                val hls = engine.loads.single().hls
+                assertEquals("720x480", hls.url.toHttpUrl().queryParameter("videoResolution"))
+                assertEquals(embeddedPgs.id, hls.burnedSubtitleStreamId)
+                assertEquals(PlaybackQuality.P480, switcher.video.value?.quality)
+            }
+            assertEquals(1, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `returning from 720p to Original keeps burning a subtitle the player could not render`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(3)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                val noPgs = directTracks.copy(subtitles = directTracks.subtitles.mapIndexed { i, it -> if (i == 1) it.copy(supported = false) else it })
+                engine.tracks.value = noPgs
+                runCurrent()
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true))
+                assertEquals(Transport.Transcode(embeddedPgs.id), switcher.video.value?.transport)
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertEquals(embeddedPgs.id, engine.loads[1].hls.burnedSubtitleStreamId)
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                val original = engine.loads[2].hls
+                assertEquals("burn", original.url.toHttpUrl().queryParameter("subtitles"))
+                assertEquals(embeddedPgs.id, original.burnedSubtitleStreamId)
+                assertNull(original.url.toHttpUrl().queryParameter("maxVideoBitrate"))
+                assertEquals(Transport.Transcode(embeddedPgs.id), switcher.video.value?.transport)
+            }
+            val requests = List(3) { pms.next() }
+            assertEquals("22", requests.single { it.method == "PUT" }.url.queryParameter("subtitleStreamID"))
+            assertEquals(setOf("s-1", "s-2"), requests.filter { it.method != "PUT" }.map { it.url.queryParameter("session") }.toSet())
+        }
+    }
+
+    @Test
+    fun `a subtitle burned at Original stays burned after a round trip through 720p`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(2)
+            rig(pms, movie(subtitle = embeddedPgs.id), PlaybackQuality.Original, burn = true) {
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, online = true))
+                assertNull(switcher.changeQuality(PlaybackQuality.Original, online = true))
+                assertEquals(embeddedPgs.id, engine.loads[1].hls.burnedSubtitleStreamId)
+                assertNull(engine.loads[1].hls.url.toHttpUrl().queryParameter("videoResolution"))
+            }
+            assertEquals(setOf("s-1", "s-2"), List(2) { pms.next().url.queryParameter("session") }.toSet())
+        }
+    }
+}
+
+class PlayerSkipTest {
+    private val nowPlaying = NowPlaying("1", "Heat", null, null, MediaTrack.Video, live = false)
+    private val status = PlaybackStatus.Active(nowPlaying, 600_000, 6_000_000, paused = false, buffering = false, rate = 1f, hasNext = false, sampledAtMs = 1_000)
+
+    @Test
+    fun `skips start from the projected playhead and clamp to the timeline`() {
+        assertEquals(615_000L, status.skipTarget(Skip.Forward, nowMs = 6_000))
+        assertEquals(595_000L, status.skipTarget(Skip.Back, nowMs = 6_000))
+        assertEquals(590_000L, status.copy(paused = true).skipTarget(Skip.Back, nowMs = 6_000))
+        assertEquals(0L, status.copy(positionMs = 3_000).skipTarget(Skip.Back, nowMs = 1_000))
+        assertEquals(6_000_000L, status.copy(positionMs = 5_995_000).skipTarget(Skip.Forward, nowMs = 1_000))
+    }
+
+    @Test
+    fun `live and unknown-length streams cannot skip`() {
+        assertNull(status.copy(durationMs = null).skipTarget(Skip.Forward, nowMs = 1_000))
+        assertNull(status.copy(nowPlaying = nowPlaying.copy(live = true)).skipTarget(Skip.Back, nowMs = 1_000))
     }
 }
