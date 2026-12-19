@@ -5,6 +5,7 @@ import { HttpStatusError, NetworkError, PlaybackUnsupported } from "./errors";
 import { redact } from "./http";
 import { Library, type MediaItem } from "./library";
 import { ServerPath } from "./serverPath";
+import { Streams } from "./streams";
 
 /** What the browser can do, injected so planning stays testable outside a DOM. */
 export type MediaEnvironment = {
@@ -164,6 +165,8 @@ export function transcodeUrl(
   url.searchParams.set("session", session.id);
   url.searchParams.set("path", item.key);
   url.searchParams.set("protocol", "hls");
+  // Never the file as is: the transcoder streams the part's selected audio, copying video.
+  url.searchParams.set("directPlay", "0");
   url.searchParams.set("directStream", "1");
   url.searchParams.set("offset", String(offsetSeconds));
   url.searchParams.set("waitForSegments", "1");
@@ -276,7 +279,8 @@ const unsupported = (item: MediaItem, why: string) =>
 
 /**
  * Decide how this browser plays an item: direct when `navigator.mediaCapabilities`
- * says the file decodes smoothly, HLS (native or hls.js) otherwise, images for photos.
+ * says the file decodes smoothly and its first audio track is the one Plex plays for the part,
+ * HLS (native or hls.js) otherwise, images for photos.
  */
 export function planPlayback(
   ctx: PlexContext,
@@ -313,6 +317,8 @@ export function planPlayback(
       !isAudio &&
       !live &&
       (transcodeOptions.quality.kind === "Capped" || transcodeOptions.tracks.kind === "Transcoded");
+    // Direct play would sound the file's first audio track, not the part's selected or default one.
+    const directAudioMatches = isAudio || Streams.directPlaysCurrentAudio(item);
 
     if (container === "m3u8" && !mustTranscode) {
       const engine = hlsEngine(env);
@@ -347,7 +353,7 @@ export function planPlayback(
               },
             }
           : undefined;
-    if (config && mime && !mustTranscode) {
+    if (config && mime && !mustTranscode && directAudioMatches) {
       const info = yield* Effect.promise(() =>
         env.decodingInfo(config).catch(() => ({ supported: false, smooth: false })),
       );

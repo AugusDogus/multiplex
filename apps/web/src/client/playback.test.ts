@@ -3,7 +3,7 @@ import { Effect, Result } from "effect";
 import { ClientIdentity, Endpoints } from "./config";
 import { PlaybackUnsupported } from "./errors";
 import { candidates, type Resource, type VerifiedServer } from "./discovery";
-import type { MediaItem } from "./library";
+import type { MediaItem, Stream } from "./library";
 import { type MediaEnvironment, planPlayback, Quality } from "./playback";
 
 const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("planner-test") };
@@ -118,6 +118,76 @@ test("a quality cap skips direct play and asks the transcoder for that bitrate a
     "720p · 4 Mbps",
     "480p · 1.5 Mbps",
   ]);
+});
+
+/** The movie as an MP4 with English 5 then French 7 embedded, flagged as given. */
+const bilingual = (english: Partial<Stream>, french: Partial<Stream>): MediaItem => ({
+  ...movie,
+  Media: [
+    {
+      container: "mp4",
+      videoCodec: "h264",
+      audioCodec: "aac",
+      Part: [
+        {
+          id: 90,
+          key: "/library/parts/9/file.mp4",
+          container: "mp4",
+          Stream: [
+            { id: 1, streamType: 1 },
+            { id: 5, streamType: 2, language: "English", ...english },
+            { id: 7, streamType: 2, language: "French", ...french },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+test("direct play only when the browser's first audio track is the one Plex plays", async () => {
+  // A <video> plays an MP4's first audio track and cannot switch: French 7 needs the transcoder.
+  const cases = [
+    { item: bilingual({ default: true }, { selected: true }), kind: "Hls" },
+    { item: bilingual({}, { default: true }), kind: "Hls" },
+    { item: bilingual({ selected: true }, {}), kind: "Direct" },
+    { item: bilingual({ default: true, selected: true }, {}), kind: "Direct" },
+    { item: bilingual({}, {}), kind: "Direct" },
+  ] as const;
+  const planned = await Promise.all(
+    cases.map(async ({ item, kind }) => ({
+      kind,
+      intent: Result.getOrThrow(await plan(item, env(true))),
+    })),
+  );
+  for (const { kind, intent } of planned) {
+    expect(intent.kind).toBe(kind);
+    if (intent.kind !== "Hls") continue;
+    expect(intent.session?.media).toBe("video");
+    expect(Object.fromEntries(new URL(intent.url).searchParams)).toMatchObject({
+      path: "/library/metadata/9",
+      directPlay: "0",
+      directStream: "1",
+    });
+  }
+  // A single audio track always direct plays, whatever its flags.
+  const mono: MediaItem = {
+    ...movie,
+    Media: [
+      {
+        container: "mp4",
+        videoCodec: "h264",
+        audioCodec: "aac",
+        Part: [
+          {
+            key: "/library/parts/9/file.mp4",
+            container: "mp4",
+            Stream: [{ id: 5, streamType: 2 }],
+          },
+        ],
+      },
+    ],
+  };
+  expect(Result.getOrThrow(await plan(mono, env(true))).kind).toBe("Direct");
 });
 
 const planTracks = (subtitles: "off" | "burn") =>

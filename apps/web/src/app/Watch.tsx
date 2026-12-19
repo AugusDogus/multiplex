@@ -221,15 +221,14 @@ type ClientPlan = Extract<SubtitlePlan, { readonly kind: "Client" }>;
 /**
  * Stops the transcode behind the playing intent whenever playback moves off it: a re-plan
  * (quality, audio, subtitles) replaces it, closing the player or switching episodes unmounts it,
- * and `pagehide` ends it as the page goes. A page restored from the back/forward cache re-plans
- * at the playhead, because its old session was stopped.
+ * and `pagehide` ends it as the page goes. A page restored from the back/forward cache calls
+ * `onRestore` to re-plan at the playhead, because its old session was stopped.
  */
 function useTranscodeSession(args: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly planned: Planned | null;
-  readonly handle: RefObject<TransportHandle | null>;
-  readonly onReplanned: (planned: Planned, resume: Resume) => void;
+  readonly onRestore: () => void;
   readonly onError: (message: string) => void;
 }) {
   const latest = useRef(args);
@@ -245,16 +244,7 @@ function useTranscodeSession(args: {
   );
 
   useEffect(
-    () =>
-      TranscodeSessions.onPageExit(window, sessions, () => {
-        const { client, server, planned, handle, onReplanned, onError } = latest.current;
-        if (!planned) return;
-        const resume = resumeFrom(handle);
-        void runResult(planFor(client, server, planned.item, planned.prefs)).then((result) => {
-          if (Result.isFailure(result)) onError(describe(result.failure));
-          else onReplanned({ ...planned, intent: result.success }, resume);
-        });
-      }),
+    () => TranscodeSessions.onPageExit(window, sessions, () => latest.current.onRestore()),
     [sessions],
   );
 
@@ -267,12 +257,22 @@ function useTranscodeSession(args: {
   }, [sessions, session]);
 }
 
-/** Settings popover groups plus the client-rendered subtitle track, if one is showing. */
+/**
+ * Settings popover groups plus the client-rendered subtitle track, if one is showing. `restore`
+ * re-plans what plays after the back/forward cache restored the page (its transcode was stopped).
+ */
 type TrackSettings = {
   readonly groups: readonly SettingsGroup[];
   readonly textTrack: TextTrackSource | undefined;
+  readonly restore: () => void;
 };
-const noSettings: TrackSettings = { groups: [], textTrack: undefined };
+const noSettings: TrackSettings = { groups: [], textTrack: undefined, restore: () => {} };
+
+/**
+ * Why a switch runs: a track pick re-plans only when the streamed tracks change; a quality change
+ * and a page restore always re-plan what plays, putting its pair back on the server first.
+ */
+type SwitchReason = "Track" | "Quality" | "PageRestore";
 
 /**
  * Audio, subtitle and quality pickers for the settings popover. External SRT/ASS/VTT subtitles
@@ -351,9 +351,6 @@ function useTrackSettings(args: {
   if (!planned) return noSettings;
   const { item, intent, prefs } = planned;
   const textTrack = clientTrack ?? undefined;
-  if (intent.kind === "Image" || intent.media !== "video" || (intent.kind === "Hls" && intent.live))
-    return { groups: [], textTrack };
-
   const audio = Streams.choices(Streams.audio(item));
   const subtitles = Streams.choices(Streams.subtitles(item));
   const partId = Streams.partId(item);
@@ -380,10 +377,12 @@ function useTrackSettings(args: {
    * streams it and no newer pick has started; a failure keeps the playing tracks selected.
    *
    * Every switch saves the complete audio and subtitle pair of `to` through the switcher's queue
-   * whenever the server holds another pair: a quality change (`to` is what plays) thereby puts
-   * back what plays before it plans, and no re-plan starts while an earlier write is in flight.
+   * whenever the server holds another pair: a quality change or page restore (`to` is what plays)
+   * thereby puts back what plays before it plans, and no re-plan starts while an earlier write is
+   * in flight.
    */
-  function switchTo(to: TrackSelection, next: Prefs, replan: Replan, commit: () => void) {
+  function switchTo(to: TrackSelection, next: Prefs, reason: SwitchReason, commit: () => void) {
+    const replan: Replan = reason === "Track" ? "IfChanged" : "Always";
     // `selectStreams` and planning fail differently; both carry a reader-facing message.
     void switcher
       .run<PlaybackIntent, { readonly message: string }>({
@@ -403,7 +402,11 @@ function useTrackSettings(args: {
           case "Superseded":
             return;
           case "Failed":
-            if (replan === "Always")
+            if (reason === "PageRestore")
+              return args.onError(
+                `${describe(outcome.error)} The stream stopped while this page was hidden and was not restarted, so it cannot start with other audio or subtitles than those shown. Pick a quality to retry.`,
+              );
+            if (reason === "Quality")
               return args.onError(
                 `${describe(outcome.error)} Playback continues at the current quality with the current audio and subtitles; pick the quality again to retry.`,
               );
@@ -423,6 +426,12 @@ function useTrackSettings(args: {
       });
   }
 
+  // The restored page re-plans through the switcher like a quality change, so the server holds
+  // what plays (a dropped write may have left another pair) before the new transcode starts.
+  const restore = () => switchTo(playing, prefs, "PageRestore", () => {});
+  if (intent.kind === "Image" || intent.media !== "video" || (intent.kind === "Hls" && intent.live))
+    return { groups: [], textTrack, restore };
+
   const groups: SettingsGroup[] = [];
   if (partId !== undefined && audio.length > 1)
     groups.push({
@@ -433,11 +442,8 @@ function useTrackSettings(args: {
       onSelect: (id) => {
         const subtitle = Subtitles.plan(subtitleStream(subtitleSelected)?.stream);
         const tracks = Subtitles.delivery(subtitle, true);
-        switchTo(
-          { ...playing, delivery: tracks, audioId: id },
-          { ...prefs, tracks },
-          "IfChanged",
-          () => setChosen((c) => ({ ...c, audio: id })),
+        switchTo({ ...playing, delivery: tracks, audioId: id }, { ...prefs, tracks }, "Track", () =>
+          setChosen((c) => ({ ...c, audio: id })),
         );
       },
     });
@@ -459,7 +465,7 @@ function useTrackSettings(args: {
         switchTo(
           { ...playing, delivery: tracks, subtitleId: id },
           { ...prefs, tracks },
-          "IfChanged",
+          "Track",
           () => {
             setChosen((c) => ({ ...c, subtitle: id }));
             if (plan.kind === "Client" && choice) void showClient(plan, choice.label);
@@ -478,10 +484,10 @@ function useTrackSettings(args: {
     selected: Quality.id(prefs.quality),
     onSelect: (id) => {
       const quality = Quality.presets.find((q) => Quality.id(q) === id);
-      if (quality) switchTo(playing, { ...prefs, quality }, "Always", () => {});
+      if (quality) switchTo(playing, { ...prefs, quality }, "Quality", () => {});
     },
   });
-  return { groups, textTrack };
+  return { groups, textTrack, restore };
 }
 
 function PlayerNotice(props: { readonly message: string | null; readonly onDismiss: () => void }) {
@@ -528,7 +534,13 @@ export function SoloPlayer(props: {
     onReplanned,
     onError: setNotice,
   });
-  useTranscodeSession({ client, server, planned, handle, onReplanned, onError: setNotice });
+  useTranscodeSession({
+    client,
+    server,
+    planned,
+    onRestore: settings.restore,
+    onError: setNotice,
+  });
 
   useEffect(() => {
     if (item.type !== "episode") return;
@@ -621,7 +633,13 @@ export function TogetherSession(props: {
     onReplanned,
     onError: setNotice,
   });
-  useTranscodeSession({ client, server, planned, handle, onReplanned, onError: setNotice });
+  useTranscodeSession({
+    client,
+    server,
+    planned,
+    onRestore: settings.restore,
+    onError: setNotice,
+  });
 
   useEffect(() => {
     probe.current = () => handle.current?.positionMs();

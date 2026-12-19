@@ -1002,6 +1002,39 @@ describe("track switch ordering and rollback", () => {
   });
 });
 
+/**
+ * Audio 5 plays on transcode `s-1`; PUT audio=7 lands on PMS but its reply drops. Watch wires
+ * a bfcache restore to the switcher exactly like this: a switch to what plays that always
+ * re-plans (`switchTo(playing, prefs, "PageRestore")`).
+ */
+async function droppedSaveThenHidden() {
+  const initial = pick(delivery("off"), "off", "5");
+  const switcher = TrackSwitch.make();
+  const part = fakePairPart(initial);
+  const web = webPicker(initial);
+  const { stops, sessions } = recorder();
+  const page = fakeWindow();
+  const restores: Promise<Awaited<ReturnType<TrackSwitch["run"]>>>[] = [];
+  TranscodeSessions.onPageExit(page, sessions, () => {
+    restores.push(switcher.run(part.request(initial, initial, "Always")).then(web.show));
+  });
+  sessions.attach(video("s-1"));
+
+  const audio7 = switcher.run(part.request(initial, { ...initial, audioId: "7" })).then(web.show);
+  await settle();
+  part.state.saved = { audioStreamID: 7, subtitleStreamID: 0 };
+  expect(part.fail("connection reset")).toBe(true);
+  expect(await audio7).toMatchObject({ kind: "Failed", selection: initial });
+  expect(switcher.server()).toEqual({ kind: "Unknown" });
+
+  page.fire("pagehide");
+  expect(stops).toEqual([{ session: video("s-1"), keepalive: true }]);
+  page.fire("pageshow", true);
+  expect(restores).toHaveLength(1);
+  await settle();
+  return { initial, switcher, part, web, restores };
+}
+
 describe("transcode session lifetime", () => {
   test("pagehide stops the active session with a keepalive request, auth in the query", () => {
     const { stops, sessions, flush } = recorder();
@@ -1036,6 +1069,73 @@ describe("transcode session lifetime", () => {
       "X-Plex-Token": "server-token",
       "X-Plex-Client-Identifier": "switch-test",
     });
+  });
+
+  test("a bfcache restore after a dropped save puts the playing audio back before re-planning", async () => {
+    const { initial, switcher, part, web, restores } = await droppedSaveThenHidden();
+    // PMS is asked for audio 5 again, and no replacement transcode is planned until it lands.
+    expect(part.requests).toEqual([
+      { audioStreamID: 7, subtitleStreamID: 0 },
+      { audioStreamID: 5, subtitleStreamID: 0 },
+    ]);
+    expect(part.state.plans).toBe(0);
+    expect(part.land()).toBe(true);
+    expect(await restores[0]).toMatchObject({ kind: "Replanned", selection: initial });
+    expect(part.state.plans).toBe(1);
+    expect(part.state.saved).toEqual({ audioStreamID: 5, subtitleStreamID: 0 });
+    expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+    expect(switcher.server()).toEqual({ kind: "Confirmed", streams: part.state.saved });
+  });
+
+  test("a bfcache restore whose reconciling PUT fails plans no mismatched transcode", async () => {
+    const { initial, part, restores } = await droppedSaveThenHidden();
+    expect(part.fail("network unreachable")).toBe(true);
+    expect(await restores[0]).toEqual({
+      kind: "Failed",
+      selection: initial,
+      error: { message: "network unreachable" },
+    });
+    expect(part.state.plans).toBe(0);
+    expect(part.requests).toHaveLength(2);
+    expect(part.state.saved).toEqual({ audioStreamID: 7, subtitleStreamID: 0 });
+  });
+
+  test("a bfcache restore of a part in sync re-plans with no PUT", async () => {
+    const initial = pick(delivery("off"), "off", "5");
+    const page = fakeWindow();
+    const { sessions } = recorder();
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const restores: Promise<Awaited<ReturnType<TrackSwitch["run"]>>>[] = [];
+    let plays = initial;
+    TranscodeSessions.onPageExit(page, sessions, () => {
+      restores.push(switcher.run(part.request(plays, plays, "Always")));
+    });
+
+    // Never switched (server state unset): restore plans with no PUT.
+    sessions.attach(video("s-1"));
+    page.fire("pagehide");
+    page.fire("pageshow", true);
+    expect(await restores[0]).toMatchObject({ kind: "Replanned", selection: initial });
+
+    // Confirmed on what plays after a switch that landed: restore again sends no PUT.
+    const audio7 = { ...initial, audioId: "7" };
+    const switched = switcher.run(part.request(initial, audio7));
+    await settle();
+    expect(part.land()).toBe(true);
+    expect(await switched).toMatchObject({ kind: "Replanned", selection: audio7 });
+    expect(switcher.server()).toEqual({
+      kind: "Confirmed",
+      streams: TrackSelection.streams(audio7),
+    });
+    plays = audio7;
+    sessions.attach(video("s-2"));
+    page.fire("pagehide");
+    page.fire("pageshow", true);
+    expect(restores).toHaveLength(2);
+    expect(await restores[1]).toMatchObject({ kind: "Replanned", selection: audio7 });
+    expect(part.requests).toEqual([{ audioStreamID: 7, subtitleStreamID: 0 }]);
+    expect(part.state.plans).toBe(3);
   });
 
   test("closing the player stops its session; a StrictMode remount of the same session does not", () => {

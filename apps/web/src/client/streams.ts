@@ -93,6 +93,13 @@ export const Streams = {
       audio.find((s) => s.selected === true) ?? audio.find((s) => s.default === true) ?? audio[0]
     );
   },
+  /**
+   * Whether a browser playing the file directly plays `currentAudio`: a `<video>` element plays
+   * the file's first audio track and cannot switch embedded tracks, so a selected or default track
+   * past the first is only heard through the transcoder.
+   */
+  directPlaysCurrentAudio: (item: MediaItem) =>
+    Streams.currentAudio(item)?.id === Streams.audio(item)[0]?.id,
   /** The subtitle Plex has selected for the part; subtitles are off when none is. */
   selectedSubtitle: (item: MediaItem) => Streams.subtitles(item).find((s) => s.selected === true),
   /**
