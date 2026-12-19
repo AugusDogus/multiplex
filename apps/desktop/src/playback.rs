@@ -89,9 +89,28 @@ pub struct PlaybackTelemetry {
     pub media_kind: MediaKind,
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// Playable time cached ahead of the current position.
+    pub buffered_ms: u64,
+    pub volume: u8,
+    pub muted: bool,
     pub playback_rate: f64,
     pub presented_frames: u64,
     pub interop: ZeroCopyInteropHandle,
+}
+
+pub(crate) enum SeekTarget {
+    Relative(i64),
+    Absolute(u64),
+}
+
+impl SeekTarget {
+    pub fn resolve(self, tel: &PlaybackTelemetry) -> u64 {
+        match self {
+            Self::Relative(delta) => tel.position_ms.saturating_add_signed(delta),
+            Self::Absolute(position) => position,
+        }
+        .min(tel.duration_ms)
+    }
 }
 
 /// Surface contract exposing a Rune [`NativeSurface`] that receives video frames.
@@ -151,6 +170,8 @@ pub struct MockVideoSurface {
     position_ms: u64,
     duration_ms: u64,
     playback_rate: f64,
+    pub(crate) volume: u8,
+    pub(crate) muted: bool,
     presented_frames: u64,
     base_frame: Vec<u8>,
 }
@@ -170,6 +191,8 @@ impl MockVideoSurface {
             media_kind: MediaKind::Movie,
             position_ms: 1_845_000,
             duration_ms: 9_780_000,
+            volume: 75,
+            muted: false,
             playback_rate: 1.0,
             presented_frames: 0,
             base_frame: Vec::new(),
@@ -313,6 +336,10 @@ impl PlaybackBackend for MockVideoSurface {
             media_kind: self.media_kind,
             position_ms: self.position_ms,
             duration_ms: self.duration_ms,
+            buffered_ms: (self.duration_ms / 10)
+                .min(self.duration_ms.saturating_sub(self.position_ms)),
+            volume: self.volume,
+            muted: self.muted,
             playback_rate: self.playback_rate,
             presented_frames: self.presented_frames,
             interop: self.interop_handle(),
@@ -519,7 +546,7 @@ impl MpvIpcBackend {
             pipe.set_write_timeout(Some(Duration::from_secs(2)))
                 .map_err(|_| PlaybackError::Ipc)?;
         }
-        Ok(Self {
+        let mut player = Self {
             pipe: BufReader::new(pipe),
             _process: process,
             _dir: dir,
@@ -532,11 +559,22 @@ impl MpvIpcBackend {
                 media_kind: MediaKind::Movie,
                 position_ms: 0,
                 duration_ms: 0,
+                buffered_ms: 0,
+                volume: 100,
+                muted: false,
                 playback_rate: 1.0,
                 presented_frames: 0,
                 interop: ZeroCopyInteropHandle::ExternalWindow,
             },
-        })
+        };
+        // Read updates alongside existing IPC replies without extra round trips per frame.
+        for (id, name) in ["volume", "mute", "demuxer-cache-duration"]
+            .iter()
+            .enumerate()
+        {
+            player.command("observe playback", json!(["observe_property", id, name]))?;
+        }
+        Ok(player)
     }
 
     fn receive(&mut self) -> Result<Value, PlaybackError> {
@@ -545,6 +583,25 @@ impl MpvIpcBackend {
             .read_line(&mut line)
             .map_err(|_| PlaybackError::Ipc)?;
         let value: Value = serde_json::from_str(&line).map_err(|_| PlaybackError::Ipc)?;
+        if value["event"] == "property-change" {
+            let data = &value["data"];
+            match value["name"].as_str() {
+                Some("volume") => {
+                    if let Some(level) = data.as_f64() {
+                        self.info.volume = level.round().clamp(0.0, 100.0) as u8;
+                    }
+                }
+                Some("mute") => {
+                    if let Some(muted) = data.as_bool() {
+                        self.info.muted = muted;
+                    }
+                }
+                Some("demuxer-cache-duration") => {
+                    self.info.buffered_ms = (data.as_f64().unwrap_or_default() * 1000.0) as u64;
+                }
+                _ => {}
+            }
+        }
         if value["event"] == "end-file" {
             self.info.state = TransportState::Idle;
             if value["reason"] == "error" {
@@ -579,6 +636,11 @@ impl MpvIpcBackend {
         let seconds = reply.as_f64().ok_or(PlaybackError::Ipc)?;
         self.info.position_ms = (seconds * 1000.0).round() as u64;
         Ok(Some(self.info.position_ms))
+    }
+    pub(crate) fn set_audio(&mut self, volume: u8, muted: bool) -> Result<(), PlaybackError> {
+        self.command("volume", json!(["set_property", "volume", volume]))?;
+        self.command("mute", json!(["set_property", "mute", muted]))?;
+        Ok(())
     }
     pub fn audio_track(&mut self, id: u32) -> Result<(), PlaybackError> {
         self.command("audio track", json!(["set_property", "aid", id]))?;

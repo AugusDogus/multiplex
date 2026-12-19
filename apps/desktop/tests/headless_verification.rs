@@ -128,6 +128,49 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
 }
 
 #[test]
+fn transport_dock_centers_playback_and_keeps_audio_local() -> Result<(), String> {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
+    rt.frame(0.0);
+
+    let center_x = |key: &str| {
+        rt.find(key)
+            .map(|p| p.0)
+            .ok_or_else(|| format!("Missing {key}"))
+    };
+    let center = center_x("multiplex-transport")?;
+    let play = center_x("transport-play-pause")?;
+    assert!((play - center).abs() <= 1.0);
+    assert!(center_x("transport-seek-back")? < play);
+    assert!(center_x("transport-seek-forward")? > play);
+    assert!(rt.find_by_role("button", "Pause").is_ok());
+    rt.click("transport-play-pause");
+    assert!(rt.find_by_role("button", "Play").is_ok());
+    let position = rt.state.video.telemetry().position_ms;
+    send_key(&mut rt, Key::Left);
+    send_key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.video.telemetry().position_ms, position - 15_000);
+    rt.click("transport-seek-forward");
+    assert_eq!(rt.state.video.telemetry().position_ms, position);
+    rt.click("transport-scrubber");
+    let tel = rt.state.video.telemetry();
+    assert_eq!(tel.position_ms, tel.duration_ms / 2);
+
+    let command = rt.state.room.syncplay.snapshot().command_id;
+    rt.click("transport-volume");
+    assert_eq!(rt.state.volume, 50);
+    rt.click("transport-mute");
+    assert!(rt.state.muted);
+    assert!(rt.find_by_role("button", "Unmute").is_ok());
+    rt.click("transport-mute");
+    assert!(!rt.state.muted);
+    assert_eq!(rt.state.volume, 50);
+    rt.click("transport-toggle-room");
+    assert!(!rt.state.show_room_panel);
+    assert_eq!(rt.state.room.syncplay.snapshot().command_id, command);
+    Ok(())
+}
+
+#[test]
 fn scripted_dpad_and_keyboard_navigation_drives_focus_and_syncplay() -> Result<(), String> {
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
     rt.frame(0.0);

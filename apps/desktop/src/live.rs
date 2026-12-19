@@ -4,7 +4,7 @@ use crate::{
     artwork::{ArtworkCache, prefetch_artwork, take_staged},
     catalog::Catalog,
     net::{Client, Error, Result, Room, Session, room_rating_key},
-    playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, TransportState},
+    playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     state::{WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
 };
@@ -23,7 +23,8 @@ pub(crate) enum Command {
     Join(String),
     Leave,
     Toggle,
-    Seek(i64),
+    Seek(SeekTarget),
+    Audio { volume: u8, muted: bool },
     Chat(String),
     React(String),
     Track(bool),
@@ -190,11 +191,12 @@ fn run(
                     send(Update::Stopped);
                     send(Update::Status(e.to_string()));
                 } else {
-                    let tel = player.telemetry();
+                    let mut tel = player.telemetry();
                     if tel.state == TransportState::Idle {
                         worker.player = None;
                         send(Update::Stopped);
                     } else {
+                        tel.media_key.clone_from(&worker.playing_key);
                         send(Update::Player(worker.playing.clone(), tel));
                     }
                 }
@@ -334,6 +336,11 @@ impl Worker<'_> {
             }
             Command::Chat(body) => self.room_mut()?.chat(&body)?,
             Command::React(emoji) => self.room_mut()?.react(&emoji)?,
+            Command::Audio { volume, muted } => self
+                .player
+                .as_mut()
+                .ok_or(Error::Media)?
+                .set_audio(volume, muted)?,
             Command::Track(audio) => self
                 .player
                 .as_mut()
@@ -344,11 +351,8 @@ impl Worker<'_> {
                 player.tick(0)?;
                 let tel = player.telemetry();
                 player.set_rate(1.0)?;
-                let (position, pause) = if let Command::Seek(delta) = cmd {
-                    let position = tel
-                        .position_ms
-                        .saturating_add_signed(delta)
-                        .min(tel.duration_ms);
+                let (position, pause) = if let Command::Seek(target) = cmd {
+                    let position = target.resolve(&tel);
                     player.seek_ms(position)?;
                     (position, None)
                 } else {

@@ -8,10 +8,10 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use mpx_protocol::{MediaItem, MediaKind, Participant};
 use mpx_tokens::{Palette, Rgba8, TIER1, TypeRole, focus, primitive};
-use rune::{Color, Cx, El, Icon, SurfaceFit, TextStyle, col, el, icon, row, text};
+use rune::{Color, Cx, El, Icon, Phase, SurfaceFit, TextStyle, col, el, icon, row, text};
 
 use crate::artwork::{ArtSlot, Artwork};
-use crate::playback::{PlaybackBackend, TransportState, VideoSurface};
+use crate::playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, VideoSurface};
 use crate::state::{
     DesktopState, FocusTarget, TransportControl, media_item_progress_pct, media_item_subtitle,
     media_item_title, media_kind_badge,
@@ -27,7 +27,7 @@ const HEADER_H: f32 = space::XL + space::LG;
 /// Tier 1 poster height rescaled to the desktop window, tightened like the type scale.
 const POSTER_H: f32 =
     TIER1.poster_height as f32 * VIEW_H / TIER1.logical_height as f32 * SHELF_DENSITY;
-const SHELF_DENSITY: f32 = 0.72;
+const SHELF_DENSITY: f32 = 0.68;
 /// Landscape shelves (stills, channels, albums, photos) share one row height.
 const LANDSCAPE_H: f32 = POSTER_H * 5.0 / 8.0;
 const AVATAR: f32 = VIEW_H * primitive::ROOM_AVATAR_VH / 100.0 * SHELF_DENSITY;
@@ -39,6 +39,42 @@ static MULTIPLEX_LOGO: Icon = Icon {
     name: "multiplex-logo",
     view: 24.0,
     body: r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+static ICON_PLAY: Icon = Icon {
+    name: "play",
+    view: 24.0,
+    body: r#"<path d="M6 4a1 1 0 0 1 1.5-.86l13 8a1 1 0 0 1 0 1.72l-13 8A1 1 0 0 1 6 20Z" fill="currentColor"/>"#,
+};
+static ICON_PAUSE: Icon = Icon {
+    name: "pause",
+    view: 24.0,
+    body: r#"<path d="M5 4h5v16H5zM14 4h5v16h-5z" fill="currentColor"/>"#,
+};
+static ICON_SKIP_BACK: Icon = Icon {
+    name: "skip-back",
+    view: 24.0,
+    body: r#"<path d="M19 20 9 12l10-8v16ZM5 19V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_SKIP_FORWARD: Icon = Icon {
+    name: "skip-forward",
+    view: 24.0,
+    body: r#"<path d="M5 4l10 8-10 8V4ZM19 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_VOLUME: Icon = Icon {
+    name: "volume-2",
+    view: 24.0,
+    body: r#"<path d="M11 5 6 9H2v6h4l5 4V5ZM15.54 8.46a5 5 0 0 1 0 7.08M19.07 4.93a10 10 0 0 1 0 14.14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#,
+};
+static ICON_VOLUME_MUTE: Icon = Icon {
+    name: "volume-x",
+    view: 24.0,
+    body: r#"<path d="M11 5 6 9H2v6h4l5 4V5ZM16 9l6 6m0-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#,
+};
+static ICON_USERS: Icon = Icon {
+    name: "users",
+    view: 24.0,
+    body: r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 fn c(token: Rgba8) -> Color {
@@ -342,7 +378,7 @@ fn header_bar(s: &DesktopState) -> El {
             "Watch Together: {headline}, sync #{}",
             sync_snap.command_id
         ))
-        .on_press(|s: &mut DesktopState| s.show_room_panel = !s.show_room_panel)
+        .on_press(DesktopState::toggle_room_panel)
         .items_center()
         .gap(space::SM + space::XS / 2.0)
         .pl(space::XS + space::XS / 2.0)
@@ -454,7 +490,7 @@ fn hero_section(s: &DesktopState) -> El {
         .key("hero-room")
         .role("button")
         .label("Toggle Watch Together Room")
-        .on_press(|state: &mut DesktopState| state.show_room_panel = !state.show_room_panel)
+        .on_press(DesktopState::toggle_room_panel)
         .px(space::XL)
         .py(space::SM + space::XS / 2.0)
         .radius(PILL)
@@ -559,6 +595,7 @@ fn shelves_section(s: &DesktopState) -> El {
         .key("multiplex-shelves")
         .role("region")
         .label("Library Shelves")
+        .clip_y()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -581,6 +618,12 @@ fn shelves_section(s: &DesktopState) -> El {
             } else {
                 LANDSCAPE_H
             };
+            // Split the dock's extra timeline row between the two visible shelves.
+            let row_h = if s.show_transport_overlay {
+                row_h - space::MD
+            } else {
+                row_h
+            };
             col()
                 .key(format!("shelf-{}", shelf.shelf_id))
                 .role("group")
@@ -598,17 +641,9 @@ fn shelves_section(s: &DesktopState) -> El {
                         .w_full()
                         .items_start()
                         .gap(space::LG)
-                        .children(
-                            shelf
-                                .items
-                                .iter()
-                                .enumerate()
-                                .skip(start)
-                                .take(count)
-                                .map(|(tile_idx, item)| {
-                                    tile_card(s, shelf_idx, tile_idx, item, row_h)
-                                }),
-                        ),
+                        .children(shelf.items.iter().enumerate().skip(start).take(count).map(
+                            |(tile_idx, item)| tile_card(s, shelf_idx, tile_idx, item, row_h),
+                        )),
                 )
         }))
 }
@@ -1007,12 +1042,182 @@ fn room_panel(s: &DesktopState) -> El {
     .child(footnote)
 }
 
+fn transport_button(s: &DesktopState, ctrl: TransportControl) -> El {
+    let (glyph, label) = match ctrl {
+        TransportControl::PlayPause if s.is_paused() => (&ICON_PLAY, "Play"),
+        TransportControl::PlayPause => (&ICON_PAUSE, "Pause"),
+        TransportControl::SeekBack => (&ICON_SKIP_BACK, ctrl.label()),
+        TransportControl::SeekForward => (&ICON_SKIP_FORWARD, ctrl.label()),
+        TransportControl::ToggleMute if s.muted => (&ICON_VOLUME_MUTE, "Unmute"),
+        TransportControl::ToggleMute => (&ICON_VOLUME, "Mute"),
+        TransportControl::ToggleRoom => (&ICON_USERS, ctrl.label()),
+    };
+    let size = match ctrl {
+        TransportControl::ToggleMute | TransportControl::ToggleRoom => space::LG + space::XS,
+        _ => space::XL,
+    };
+    let mut button = el()
+        .key(ctrl.key())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(size + space::LG, size + space::LG)
+        .center()
+        .radius(PILL)
+        .motion(tokens::lift_spring())
+        .hover_scale(focus::HOVER_SCALE)
+        .hover_fill(a(P.text_primary, veil::RAISED))
+        .on_press(move |state: &mut DesktopState| {
+            state.focus = FocusTarget::Transport(ctrl);
+            state.activate_focused();
+        })
+        .child(icon(glyph, size).color(c(P.text_primary)));
+
+    if ctrl == TransportControl::PlayPause {
+        button = button
+            .size(DOCK_THUMB_H, DOCK_THUMB_H)
+            .fill(a(P.text_primary, veil::SOFT));
+    } else if ctrl == TransportControl::ToggleRoom {
+        button = button
+            .w(space::GUTTER + space::MD)
+            .checked(s.show_room_panel)
+            .fill(a(
+                P.text_primary,
+                if s.show_room_panel {
+                    veil::RAISED
+                } else {
+                    veil::FAINT
+                },
+            ))
+            .hover_fill(a(P.text_primary, veil::TRACK));
+    }
+    if s.focus == FocusTarget::Transport(ctrl) {
+        button = button
+            .scale(focus::SCALE)
+            .outline(
+                tokens::focus_outline_width() - space::LINE,
+                space::XS / 2.0,
+                c(focus::OUTLINE_COLOR),
+            )
+            .shadow(0.0, tokens::focus_glow_radius(), c(focus::GLOW_COLOR));
+    }
+    button
+}
+
+fn transport_progress(tel: &PlaybackTelemetry) -> El {
+    let duration = tel.duration_ms;
+    let position = tel.position_ms.min(duration);
+    let fraction = |ms: u64| ms.min(duration) as f32 / duration.max(1) as f32;
+    let time = |ms| {
+        text(format_mmss(ms))
+            .font(font(TypeRole::Overline, 100.0).mono())
+            .color(c(P.text_secondary))
+    };
+    let track = el()
+        .w_full()
+        .h(space::XS + space::LINE)
+        .radius(PILL)
+        .fill(a(P.text_primary, veil::FAINT))
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_frac(fraction(position.saturating_add(tel.buffered_ms)))
+                .h_full()
+                .radius(PILL)
+                .fill(a(P.text_primary, veil::RAISED)),
+        )
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_frac(fraction(position))
+                .h_full()
+                .radius(PILL)
+                .fill(c(P.accent))
+                .shadow(0.0, space::SM, c(P.accent_glow)),
+        );
+
+    row()
+        .w_full()
+        .items_center()
+        .gap(space::MD)
+        .child(time(position))
+        .child(
+            el().key("transport-scrubber")
+                .role("slider")
+                .label("Playback position")
+                .range_value(position as f64, 0.0, duration as f64)
+                .range_step(15_000.0)
+                .a11y_value(format_mmss(position))
+                .disabled(duration == 0)
+                .grow(1.0)
+                .h(space::XL)
+                .center()
+                .on_step(|state: &mut DesktopState, delta, _| {
+                    state.seek_relative_ms(i64::from(delta) * 15_000)
+                })
+                .on_drag(move |state: &mut DesktopState, drag, _| {
+                    if drag.phase == Phase::Up && !drag.cancelled() && drag.w > 0.0 {
+                        let target = (f64::from((drag.x / drag.w).clamp(0.0, 1.0))
+                            * duration as f64)
+                            .round();
+                        state.seek(SeekTarget::Absolute(target as u64));
+                    }
+                })
+                .child(track),
+        )
+        .child(time(duration))
+}
+
+fn volume_slider(s: &DesktopState) -> El {
+    let level = s.audible_volume();
+    el().key("transport-volume")
+        .role("slider")
+        .label("Volume")
+        .range_value(f64::from(level), 0.0, 100.0)
+        .range_step(5.0)
+        .a11y_value(format!("{level}%"))
+        .w(space::GUTTER * 2.0)
+        .shrink()
+        .h(space::XL)
+        .center()
+        .on_step(move |state: &mut DesktopState, delta, _| {
+            state.set_volume((i32::from(level) + delta * 5).clamp(0, 100) as u8);
+        })
+        .on_drag(|state: &mut DesktopState, drag, _| {
+            if drag.phase == Phase::Down {
+                drag.data = f32::from(state.audible_volume());
+            }
+            if drag.cancelled() {
+                state.set_volume(drag.data as u8);
+            } else if drag.w > 0.0 {
+                state.set_volume(((drag.x / drag.w).clamp(0.0, 1.0) * 100.0).round() as u8);
+            }
+        })
+        .child(
+            el().w_full()
+                .h(space::XS)
+                .radius(PILL)
+                .fill(a(P.text_primary, veil::RAISED))
+                .child(
+                    el().w_frac(f32::from(level) / 100.0)
+                        .h_full()
+                        .radius(PILL)
+                        .fill(c(P.accent)),
+                ),
+        )
+}
+
 fn transport_overlay(s: &DesktopState) -> El {
     let (playing, tel) = s
         .player
         .clone()
         .unwrap_or_else(|| (s.active_title.clone(), s.video.telemetry()));
-    let featured = s.featured_item();
+    let featured = if s.player.is_some() {
+        s.shelves
+            .iter()
+            .flat_map(|shelf| &shelf.items)
+            .find(|item| item.key() == tel.media_key)
+    } else {
+        s.featured_item()
+    };
     let thumb_w = DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32;
 
     let thumb = match (s.is_live(), featured) {
@@ -1034,140 +1239,21 @@ fn transport_overlay(s: &DesktopState) -> El {
     .border(space::LINE, a(P.text_primary, veil::FAINT))
     .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS));
 
-    let frac = if tel.duration_ms > 0 {
-        (tel.position_ms.min(tel.duration_ms) as f32) / (tel.duration_ms as f32)
-    } else {
-        0.0
-    };
-    let knob = space::MD - space::XS / 2.0;
-    let scrubber = row()
-        .w_full()
+    let detail = s.server_name.as_ref().map_or_else(
+        || String::from("4K HDR10  ·  Direct Play"),
+        |server| format!("On {server}"),
+    );
+    let info = row()
+        .grow(1.0)
+        .flex_basis(0.0)
+        .min_w(0.0)
         .items_center()
         .gap(space::MD)
+        .child(thumb)
         .child(
-            text(format_mmss(tel.position_ms))
-                .font(font(TypeRole::Overline, 100.0))
-                .color(c(P.text_secondary)),
-        )
-        .child(
-            row()
-                .key("transport-scrubber")
-                .grow(1.0)
-                .h(space::XS - space::LINE)
-                .radius(PILL)
-                .fill(a(P.text_primary, veil::RAISED))
-                .child(
-                    row()
-                        .w_frac(frac.max(0.01))
-                        .h_full()
-                        .radius(PILL)
-                        .fill(c(P.accent))
-                        .shadow(0.0, space::MD, c(P.accent_glow))
-                        .items_center()
-                        .justify_end()
-                        .child(
-                            el().size(knob, knob)
-                                .mr(-knob / 2.0)
-                                .radius(PILL)
-                                .fill(c(P.text_primary))
-                                .shadow(0.0, space::SM, c(P.accent_glow)),
-                        ),
-                ),
-        )
-        .child(
-            text(format!(
-                "-{}",
-                format_mmss(tel.duration_ms.saturating_sub(tel.position_ms))
-            ))
-            .font(font(TypeRole::Overline, 100.0))
-            .color(c(P.text_tertiary)),
-        );
-
-    let controls = row()
-        .key("transport-controls")
-        .items_center()
-        .gap(space::XS + space::XS / 2.0)
-        .children(TransportControl::ALL.into_iter().map(|ctrl| {
-            let focused = s.focus == FocusTarget::Transport(ctrl);
-            let primary = ctrl == TransportControl::PlayPause;
-            let caption = match ctrl {
-                TransportControl::PlayPause => {
-                    if tel.state == TransportState::Paused {
-                        "Play"
-                    } else {
-                        "Pause"
-                    }
-                }
-                TransportControl::SeekBack => "-15s",
-                TransportControl::SeekForward => "+15s",
-                TransportControl::ToggleRoom => {
-                    if s.show_room_panel {
-                        "Hide Room"
-                    } else {
-                        "Room"
-                    }
-                }
-            };
-
-            let mut btn = el()
-                .key(ctrl.key())
-                .role("button")
-                .label(ctrl.label())
-                .focusable(true)
-                .px(space::MD + space::XS)
-                .py(space::XS + space::XS / 2.0)
-                .radius(PILL)
-                .fill(if primary {
-                    c(P.text_primary)
-                } else {
-                    a(P.text_primary, veil::SOFT)
-                })
-                .motion(tokens::lift_spring())
-                .hover_scale(focus::HOVER_SCALE)
-                .on_press(move |state: &mut DesktopState| {
-                    state.focus = FocusTarget::Transport(ctrl);
-                    state.activate_focused();
-                })
-                .child(
-                    text(caption)
-                        .font(font(TypeRole::Overline, 300.0))
-                        .color(c(if primary { P.on_accent } else { P.text_primary })),
-                );
-
-            if focused {
-                btn = btn
-                    .scale(focus::SCALE)
-                    .outline(
-                        tokens::focus_outline_width() - space::LINE,
-                        space::XS / 2.0,
-                        c(focus::OUTLINE_COLOR),
-                    )
-                    .shadow(0.0, tokens::focus_glow_radius() * 2.0, c(focus::GLOW_COLOR));
-            }
-            btn
-        }));
-
-    let detail = if s.player.is_some() {
-        format!(
-            "{}  ·  {:.2}x  ·  A audio  ·  S subtitles",
-            s.server_name.as_deref().unwrap_or("mpv"),
-            tel.playback_rate
-        )
-    } else if let Some(server) = &s.server_name {
-        format!("On {server}")
-    } else {
-        String::from("4K HDR10  ·  Direct Play")
-    };
-
-    let info_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(space::SM)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(space::SM)
+            col()
+                .shrink()
+                .gap(space::XS)
                 .child(
                     text(playing)
                         .truncate()
@@ -1180,23 +1266,47 @@ fn transport_overlay(s: &DesktopState) -> El {
                         .font(font(TypeRole::Overline, 0.0))
                         .color(c(P.text_tertiary)),
                 ),
-        )
-        .child(scrubber);
+        );
+
+    let controls = row()
+        .key("transport-controls")
+        .items_center()
+        .gap(space::MD)
+        .child(transport_button(s, TransportControl::SeekBack))
+        .child(transport_button(s, TransportControl::PlayPause))
+        .child(transport_button(s, TransportControl::SeekForward));
+    let audio_room = row()
+        .grow(1.0)
+        .flex_basis(0.0)
+        .min_w(0.0)
+        .items_center()
+        .justify_end()
+        .gap(space::SM)
+        .child(transport_button(s, TransportControl::ToggleMute))
+        .child(volume_slider(s))
+        .child(transport_button(s, TransportControl::ToggleRoom).ml(space::LG));
 
     glass(
-        row()
+        col()
             .key("multiplex-transport")
             .role("region")
             .label("Transport Player")
             .w_full()
-            .padding(space::SM + space::XS / 2.0)
-            .pr(space::LG)
-            .gap(space::LG)
-            .items_center()
+            .px(space::LG)
+            .pt(space::SM)
+            .pb(space::MD)
+            .gap(space::SM)
             .shadow(space::LG, space::XL * 2.0, a(P.canvas, veil::SCRIM)),
         tokens::sheet_radius() + space::XS,
     )
-    .child(thumb)
-    .child(info_col)
-    .child(controls)
+    .child(transport_progress(&tel))
+    .child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(space::MD)
+            .child(info)
+            .child(controls)
+            .child(audio_room),
+    )
 }

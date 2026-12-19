@@ -34,6 +34,14 @@ function artwork(server: VerifiedServer, item: MediaItem) {
   return item.thumb ? Library.imageUrl(server, item.thumb, 600, 600) : undefined;
 }
 
+/** The player's metadata line, e.g. `1957 · 96 min`. Plex durations are milliseconds. */
+function meta(item: MediaItem): readonly string[] {
+  return [
+    ...(item.year === undefined ? [] : [String(item.year)]),
+    ...(item.duration === undefined ? [] : [`${Math.round(item.duration / 60_000)} min`]),
+  ];
+}
+
 export function SoloPlayer(props: {
   readonly server: VerifiedServer;
   readonly planned: Planned;
@@ -45,6 +53,7 @@ export function SoloPlayer(props: {
     <Transport
       intent={intent}
       title={item.title}
+      meta={meta(item)}
       {...(art ? { artworkUrl: art } : {})}
       startAtSeconds={(item.viewOffset ?? 0) / 1000}
       drift={{ kind: "Solo" }}
@@ -137,6 +146,7 @@ export function TogetherSession(props: {
     <Transport
       intent={intent}
       title={item.title}
+      meta={meta(item)}
       subtitle={`Watching together · ${view.seats.length} in room`}
       {...(art ? { artworkUrl: art } : {})}
       startAtSeconds={0}

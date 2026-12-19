@@ -182,6 +182,52 @@ describe("Transport", () => {
     expect(photo).not.toContain('aria-label="Play"');
   });
 
+  test("VOD renders the cinema controls: seek slider, skips, play, volume, fullscreen, close", () => {
+    const solo = renderToStaticMarkup(
+      <Transport
+        intent={{ ...live, live: false }}
+        title="Wild Strawberries"
+        meta={["1957", "91 min"]}
+        startAtSeconds={0}
+        drift={{ kind: "Solo" }}
+        onSeek={noop}
+        onPlayPause={noop}
+        onClose={noop}
+      />,
+    );
+    expect(solo).toMatch(/role="slider"[^>]*aria-label="Seek"/);
+    expect(solo).toMatch(/role="slider"[^>]*aria-label="Volume"[^>]*aria-valuenow="100"/);
+    expect(solo).toContain('aria-label="Skip back 10 seconds"');
+    expect(solo).toContain('aria-label="Play"');
+    expect(solo).toContain('aria-label="Skip forward 10 seconds"');
+    expect(solo).toContain('aria-label="Mute"');
+    expect(solo).toContain('aria-label="Fullscreen"');
+    expect(solo).toContain('aria-label="Close"');
+    expect(solo).toContain("Wild Strawberries");
+    expect(solo).toContain("1957 · 91 min");
+    expect(solo).toContain('data-layer="buffered"');
+    expect(solo).toContain('data-layer="played"');
+    // Solo playback: no room controls, no drift badge, no seat dots.
+    expect(solo).not.toContain('aria-label="Reactions"');
+    expect(solo).not.toContain('aria-label="Chat"');
+    expect(solo).not.toContain("mpx-drift");
+    expect(solo).not.toContain("mpx-seat-dots");
+    // Stroke icons are decorative; the buttons carry the labels.
+    expect(solo).toContain('stroke-linecap="round"');
+  });
+
+  test("live video cannot skip; photos keep only the title chrome and close", () => {
+    const html = renderToStaticMarkup(<Transport {...base} intent={live} />);
+    expect(html).toMatch(/aria-label="Skip back 10 seconds"[^>]*disabled=""/);
+    expect(html).not.toContain('aria-label="Seek"');
+    const photo = renderToStaticMarkup(
+      <Transport {...base} intent={{ kind: "Image", url: "http://pms/photo.jpg" }} />,
+    );
+    expect(photo).toContain('aria-label="Close"');
+    expect(photo).not.toContain('role="slider"');
+    expect(photo).not.toContain("Skip back");
+  });
+
   test("drift status follows arbiter actions", () => {
     expect(DriftStatus.fromAction({ kind: "none" })).toEqual({ kind: "InSync" });
     expect(DriftStatus.fromAction({ kind: "hard_seek", driftMs: -900, positionMs: 1 })).toEqual({

@@ -15,7 +15,9 @@ use mpx_protocol::{
 use mpx_tokens::primitive;
 use rune::Key;
 
-use crate::playback::{MockVideoSurface, PlaybackBackend, PlaybackError, TransportState};
+use crate::playback::{
+    MockVideoSurface, PlaybackBackend, PlaybackError, SeekTarget, TransportState,
+};
 
 /// Focusable controls in the bottom Transport overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,14 +25,16 @@ pub enum TransportControl {
     PlayPause,
     SeekBack,
     SeekForward,
+    ToggleMute,
     ToggleRoom,
 }
 
 impl TransportControl {
-    pub const ALL: [Self; 4] = [
-        Self::PlayPause,
+    pub const ALL: [Self; 5] = [
         Self::SeekBack,
+        Self::PlayPause,
         Self::SeekForward,
+        Self::ToggleMute,
         Self::ToggleRoom,
     ];
 
@@ -40,6 +44,7 @@ impl TransportControl {
             Self::PlayPause => "transport-play-pause",
             Self::SeekBack => "transport-seek-back",
             Self::SeekForward => "transport-seek-forward",
+            Self::ToggleMute => "transport-mute",
             Self::ToggleRoom => "transport-toggle-room",
         }
     }
@@ -50,6 +55,7 @@ impl TransportControl {
             Self::PlayPause => "Play or Pause",
             Self::SeekBack => "Seek Back 15s",
             Self::SeekForward => "Seek Forward 15s",
+            Self::ToggleMute => "Mute or Unmute",
             Self::ToggleRoom => "Toggle Watch Together Room",
         }
     }
@@ -266,6 +272,8 @@ pub struct DesktopState {
     pub selection: (usize, usize),
     pub details: bool,
     pub player: Option<(String, PlaybackTelemetry)>,
+    pub volume: u8,
+    pub muted: bool,
     pub shelves: Vec<LibraryShelf>,
     pub room: WatchTogetherState,
     pub video: MockVideoSurface,
@@ -296,6 +304,8 @@ impl DesktopState {
             selection: (0, 0),
             details: false,
             player: None,
+            volume: video.volume,
+            muted: video.muted,
             shelves,
             room,
             video,
@@ -370,6 +380,10 @@ impl DesktopState {
                     if self.player.is_none() {
                         self.show_transport_overlay = true;
                     }
+                    if tel.volume > 0 {
+                        self.volume = tel.volume;
+                    }
+                    self.muted = tel.muted || tel.volume == 0;
                     self.player = Some((title, tel));
                 }
             }
@@ -591,6 +605,11 @@ impl DesktopState {
                 self.browse(tab, index)
             }
             Key::Up if matches!(self.focus, FocusTarget::Transport(_)) => self.browse(tab, index),
+            Key::Enter | Key::Left | Key::Right
+                if matches!(self.focus, FocusTarget::Transport(_)) =>
+            {
+                return false;
+            }
             Key::Enter if self.details => self.play_selected(),
             Key::Left | Key::Right if self.details => {
                 self.seek_relative_ms(if *key == Key::Left { -15_000 } else { 15_000 })
@@ -700,20 +719,46 @@ impl DesktopState {
 
     /// Seeks playback relative to the current position and broadcasts via `SyncplayMachine`.
     pub fn seek_relative_ms(&mut self, delta_ms: i64) {
+        self.seek(SeekTarget::Relative(delta_ms));
+    }
+
+    pub(crate) fn seek(&mut self, target: SeekTarget) {
         if self.is_live() {
-            self.send(Command::Seek(delta_ms));
+            self.send(Command::Seek(target));
             return;
         }
-        let tel = self.video.telemetry();
-        let next = if delta_ms >= 0 {
-            tel.position_ms
-                .saturating_add(delta_ms as u64)
-                .min(tel.duration_ms)
-        } else {
-            tel.position_ms.saturating_sub(delta_ms.unsigned_abs())
-        };
+        let next = target.resolve(&self.video.telemetry());
         let _ = self.video.seek_ms(next);
         let _ = self.room.local_seek(next);
+    }
+
+    pub fn toggle_room_panel(&mut self) {
+        self.show_room_panel = !self.show_room_panel;
+    }
+
+    #[must_use]
+    pub fn audible_volume(&self) -> u8 {
+        if self.muted { 0 } else { self.volume }
+    }
+
+    /// Keep the last audible level when the slider reaches silence.
+    pub fn set_volume(&mut self, percent: u8) {
+        if self.audible_volume() == percent {
+            return;
+        }
+        if percent > 0 {
+            self.volume = percent.min(100);
+        }
+        self.muted = percent == 0;
+        if self.is_live() {
+            self.send(Command::Audio {
+                volume: self.volume,
+                muted: self.muted,
+            });
+        } else {
+            self.video.volume = self.volume;
+            self.video.muted = self.muted;
+        }
     }
 
     /// Activates whichever UI target currently holds D-pad / keyboard focus.
@@ -735,9 +780,10 @@ impl DesktopState {
                 TransportControl::PlayPause => self.toggle_playback(),
                 TransportControl::SeekBack => self.seek_relative_ms(-15_000),
                 TransportControl::SeekForward => self.seek_relative_ms(15_000),
-                TransportControl::ToggleRoom => {
-                    self.show_room_panel = !self.show_room_panel;
+                TransportControl::ToggleMute => {
+                    self.set_volume(if self.muted { self.volume } else { 0 })
                 }
+                TransportControl::ToggleRoom => self.toggle_room_panel(),
             },
         }
     }
@@ -779,7 +825,7 @@ impl DesktopState {
                     true
                 }
                 "r" | "R" => {
-                    self.show_room_panel = !self.show_room_panel;
+                    self.toggle_room_panel();
                     true
                 }
                 "p" | "P" if !self.is_live() || self.player.is_some() => {

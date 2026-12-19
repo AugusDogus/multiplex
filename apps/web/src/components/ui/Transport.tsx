@@ -1,7 +1,17 @@
-import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import type { PlaybackIntent } from "../../client/playback";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
+import { PlayerIcon } from "./PlayerIcon";
 import { ReactionPicker, type ReactionName, SeatDots, type SeatView } from "./Room";
+import { clock, SeekBar, VolumeSlider } from "./Scrubber";
 
 export type DriftStatus =
   | { readonly kind: "Solo" }
@@ -47,6 +57,8 @@ export type TransportHandle = { readonly positionMs: () => number | undefined };
 export type TransportProps = {
   readonly intent: PlaybackIntent;
   readonly title: string;
+  /** Metadata line under the title, e.g. `["1957", "96 min"]`; joined with the subtitle. */
+  readonly meta?: readonly string[];
   readonly subtitle?: string;
   readonly artworkUrl?: string;
   /** Resume point in seconds; HLS timelines start at zero so this is a seek, not a URL offset. */
@@ -65,25 +77,40 @@ export type TransportProps = {
   readonly children?: ReactNode;
 };
 
-function clock(seconds: number) {
-  if (!Number.isFinite(seconds)) return "0:00";
-  const s = Math.max(0, Math.floor(seconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = String(s % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
-}
+type Clock = {
+  readonly current: number;
+  readonly duration: number;
+  readonly buffered: number;
+  readonly paused: boolean;
+};
+type Volume = { readonly level: number; readonly muted: boolean };
 
-type Clock = { readonly current: number; readonly duration: number; readonly paused: boolean };
+/** Player behaviour, not styling: how long chrome lingers while playing, and the skip size. */
+const Player = { chromeIdleMs: 3000, skipSeconds: 10 } as const;
+
+function bufferedEnd(el: HTMLMediaElement) {
+  const t = el.currentTime;
+  for (let i = 0; i < el.buffered.length; i++)
+    if (el.buffered.start(i) <= t && t <= el.buffered.end(i)) return el.buffered.end(i);
+  return 0;
+}
 
 export function Transport(props: TransportProps) {
   const { intent, command, startAtSeconds } = props;
+  const root = useRef<HTMLElement>(null);
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
-  const [time, setTime] = useState<Clock>({ current: 0, duration: 0, paused: true });
+  const [time, setTime] = useState<Clock>({ current: 0, duration: 0, buffered: 0, paused: true });
+  const [volume, setVolume] = useState<Volume>({ level: 1, muted: false });
   const [scrub, setScrub] = useState<number | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
+  const [waiting, setWaiting] = useState(true);
   const [picker, setPicker] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  /** Recent pointer or key activity; lapses after `Player.chromeIdleMs`. */
+  const [awake, setAwake] = useState(true);
+  /** Keyboard focus is inside the chrome, so it must stay on screen. */
+  const [chromeFocus, setChromeFocus] = useState(false);
 
   useImperativeHandle(props.handle, () => ({
     positionMs: () => (media.current ? media.current.currentTime * 1000 : undefined),
@@ -188,10 +215,39 @@ export function Transport(props: TransportProps) {
   };
   useEffect(() => apply(command), [command]);
 
+  const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  function wake() {
+    setAwake(true);
+    clearTimeout(idle.current);
+    idle.current = setTimeout(() => setAwake(false), Player.chromeIdleMs);
+  }
+  useEffect(() => {
+    idle.current = setTimeout(() => setAwake(false), Player.chromeIdleMs);
+    return () => clearTimeout(idle.current);
+  }, []);
+
+  useEffect(() => {
+    const update = () => setFullscreen(document.fullscreenElement !== null);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+
   const sync = () => {
     const el = media.current;
-    if (el) setTime({ current: el.currentTime, duration: el.duration, paused: el.paused });
+    if (el)
+      setTime({
+        current: el.currentTime,
+        duration: el.duration,
+        buffered: bufferedEnd(el),
+        paused: el.paused,
+      });
   };
+  const syncVolume = () => {
+    const el = media.current;
+    if (el) setVolume({ level: el.volume, muted: el.muted });
+  };
+
+  const live = intent.kind === "Hls" && intent.live;
 
   function togglePlay() {
     const el = media.current;
@@ -206,31 +262,158 @@ export function Transport(props: TransportProps) {
     props.onPlayPause(paused, el.currentTime * 1000);
   }
 
-  function commit() {
-    const el = media.current;
-    if (!el || scrub === null) return;
-    el.currentTime = scrub;
-    props.onSeek(scrub * 1000);
+  function seekTo(seconds: number) {
     setScrub(null);
+    const el = media.current;
+    if (!el || live || !Number.isFinite(el.duration)) return;
+    const target = Math.min(el.duration, Math.max(0, seconds));
+    el.currentTime = target;
+    // Hold the fill at the target until the element reports it, so it never snaps back.
+    setTime((t) => ({ ...t, current: target }));
+    props.onSeek(target * 1000);
   }
 
-  const live = intent.kind === "Hls" && intent.live;
-  const shown = scrub ?? time.current;
+  const skip = (seconds: number) => {
+    const el = media.current;
+    if (el) seekTo(el.currentTime + seconds);
+  };
+
+  function toggleMute() {
+    const el = media.current;
+    if (el) el.muted = !el.muted;
+  }
+
+  function changeVolume(level: number) {
+    const el = media.current;
+    if (!el) return;
+    el.volume = level;
+    el.muted = level === 0;
+  }
+
+  function toggleFullscreen() {
+    const el = root.current;
+    // Headless and embedded contexts may not offer fullscreen; the button is then a no-op.
+    if (!el || !document.fullscreenEnabled) return;
+    const request = document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen();
+    // A refused request leaves the page as it was; resync the icon with reality.
+    request.catch(() => setFullscreen(document.fullscreenElement !== null));
+  }
+
+  const onKey = useRef<(event: KeyboardEvent) => void>(() => {});
+  onKey.current = (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input, textarea, select, [contenteditable]")) return;
+    wake();
+    const onSlider = Boolean(target?.closest('[role="slider"]'));
+    const onButton = Boolean(target?.closest("button"));
+    switch (event.key) {
+      case " ":
+        // Space on a focused button activates that button instead.
+        if (onButton || onSlider) return;
+        togglePlay();
+        break;
+      case "k":
+      case "K":
+        togglePlay();
+        break;
+      case "ArrowLeft":
+        if (onSlider) return;
+        skip(-Player.skipSeconds);
+        break;
+      case "ArrowRight":
+        if (onSlider) return;
+        skip(Player.skipSeconds);
+        break;
+      case "m":
+      case "M":
+        toggleMute();
+        break;
+      case "f":
+      case "F":
+        toggleFullscreen();
+        break;
+      case "Escape":
+        if (picker) setPicker(false);
+        else if (props.chatOpen === true) return;
+        else props.onClose();
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKey.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const video = intent.kind !== "Image" && intent.media === "video";
+  // Only video hides its chrome: photos and music have nothing behind it to reveal.
+  const chromeShown =
+    !video ||
+    time.paused ||
+    scrub !== null ||
+    picker ||
+    props.chatOpen === true ||
+    awake ||
+    chromeFocus ||
+    blocked ||
+    failure !== null;
+
+  /** A touch tap on hidden chrome reveals it rather than toggling playback. */
+  const tapRevealed = useRef(false);
+  const chromeFocusEvents = {
+    onFocus: (event: FocusEvent<HTMLElement>) =>
+      setChromeFocus(event.target.matches(":focus-visible")),
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setChromeFocus(false);
+    },
+  };
+
+  const metaLine = [...(props.meta ?? []), ...(props.subtitle ? [props.subtitle] : [])].join(" · ");
   const mediaEvents = {
-    onLoadedMetadata: () => apply(latest.current),
+    onLoadedMetadata: () => {
+      apply(latest.current);
+      sync();
+      syncVolume();
+    },
     onTimeUpdate: sync,
     onDurationChange: sync,
+    onProgress: sync,
     onPlay: sync,
     onPause: sync,
-    onError: () =>
-      setFailure("The browser could not decode this media. Try another item or browser."),
+    onVolumeChange: syncVolume,
+    onLoadStart: () => setWaiting(true),
+    onWaiting: () => setWaiting(true),
+    onCanPlay: () => setWaiting(false),
+    onSeeked: () => setWaiting(false),
+    onPlaying: () => {
+      setWaiting(false);
+      sync();
+    },
+    onError: () => {
+      setWaiting(false);
+      setFailure("The browser could not decode this media. Try another item or browser.");
+    },
   };
 
   return (
     <section
+      ref={root}
       className="mpx-transport"
       data-media={intent.kind === "Image" ? "photo" : intent.media}
+      data-chrome={chromeShown ? "shown" : "hidden"}
+      data-chat={props.chatOpen === true ? "open" : "closed"}
       aria-label={`Now playing: ${props.title}`}
+      onPointerDown={(event) => {
+        tapRevealed.current = event.pointerType === "touch" && !chromeShown;
+        wake();
+      }}
+      onPointerMove={(event) => {
+        if (event.pointerType !== "touch") wake();
+      }}
     >
       <div className="mpx-transport__stage">
         {intent.kind === "Image" ? (
@@ -243,15 +426,24 @@ export function Transport(props: TransportProps) {
             <audio ref={media} {...mediaEvents} />
           </>
         ) : (
-          <video ref={media} playsInline {...mediaEvents} />
+          <video
+            ref={media}
+            playsInline
+            onClick={() => {
+              if (!tapRevealed.current) togglePlay();
+            }}
+            {...mediaEvents}
+          />
         )}
         {props.children}
       </div>
-      {failure ? (
-        <p className="mpx-transport__error" role="alert">
-          {failure}
-        </p>
-      ) : null}
+      {intent.kind === "Image" ? null : (
+        <span
+          className="mpx-transport__spinner"
+          data-visible={waiting && failure === null && !blocked}
+          aria-hidden="true"
+        />
+      )}
       {blocked ? (
         <button
           type="button"
@@ -262,97 +454,141 @@ export function Transport(props: TransportProps) {
           Tap to play
         </button>
       ) : null}
-      <div className="mpx-transport__bar">
+      <header className="mpx-transport__chrome" data-edge="top" {...chromeFocusEvents}>
         <div className="mpx-transport__heading">
-          <div>
-            <p className="mpx-transport__title">{props.title}</p>
-            {props.subtitle ? <p className="mpx-transport__subtitle">{props.subtitle}</p> : null}
-          </div>
-          {live ? (
-            <span className="mpx-live-badge">
-              <span className="mpx-live-dot" aria-hidden="true" />
-              Live
-            </span>
-          ) : null}
-          {props.drift.kind !== "Solo" ? (
-            <span className="mpx-drift" data-state={props.drift.kind} role="status">
-              {DriftStatus.label(props.drift)}
-            </span>
-          ) : null}
-          {props.seats && props.seats.length > 0 ? <SeatDots seats={props.seats} /> : null}
+          <h2 className="mpx-transport__title">{props.title}</h2>
+          {metaLine ? <p className="mpx-transport__meta">{metaLine}</p> : null}
         </div>
-        {intent.kind === "Image" ? null : (
-          <div className="mpx-transport__controls">
-            <button
-              type="button"
-              className="mpx-icon-button"
-              data-size="large"
-              onClick={togglePlay}
-              aria-label={time.paused ? "Play" : "Pause"}
-            >
-              {time.paused ? "▶" : "❚❚"}
-            </button>
-            {live ? (
+        <button
+          type="button"
+          className="mpx-icon-button"
+          aria-label="Close"
+          onClick={props.onClose}
+        >
+          <PlayerIcon name="close" />
+        </button>
+      </header>
+      {intent.kind === "Image" ? null : (
+        <div className="mpx-transport__chrome" data-edge="bottom" {...chromeFocusEvents}>
+          {failure ? (
+            <p className="mpx-transport__error" role="alert">
+              {failure}
+            </p>
+          ) : null}
+          {live ? (
+            <div className="mpx-transport__progress">
+              <span className="mpx-live-badge">
+                <span className="mpx-live-dot" aria-hidden="true" />
+                Live
+              </span>
               <span className="mpx-transport__time">{clock(time.current)}</span>
-            ) : (
-              <>
-                <span className="mpx-transport__time">{clock(shown)}</span>
-                <input
-                  className="mpx-scrubber"
-                  type="range"
-                  min={0}
-                  max={Number.isFinite(time.duration) ? time.duration : 0}
-                  step={0.1}
-                  value={shown}
-                  aria-label="Seek"
-                  aria-valuetext={clock(shown)}
-                  onChange={(e) => setScrub(Number(e.target.value))}
-                  onPointerUp={commit}
-                  onKeyUp={commit}
-                />
-                <span className="mpx-transport__time">{clock(time.duration)}</span>
-              </>
-            )}
-          </div>
-        )}
-        <div className="mpx-transport__actions">
-          {props.onReact ? (
-            <>
+            </div>
+          ) : (
+            <SeekBar
+              current={scrub ?? time.current}
+              duration={time.duration}
+              buffered={time.buffered}
+              onScrub={setScrub}
+              onCommit={seekTo}
+            />
+          )}
+          <div className="mpx-transport__controls">
+            <div className="mpx-transport__side" data-side="start">
+              {props.seats && props.seats.length > 0 ? <SeatDots seats={props.seats} /> : null}
+              {props.drift.kind !== "Solo" ? (
+                <span className="mpx-drift" data-state={props.drift.kind} role="status">
+                  {DriftStatus.label(props.drift)}
+                </span>
+              ) : null}
+            </div>
+            <div className="mpx-transport__center">
               <button
                 type="button"
                 className="mpx-icon-button"
-                aria-expanded={picker}
-                aria-label="Reactions"
-                onClick={() => setPicker((open) => !open)}
+                aria-label={`Skip back ${Player.skipSeconds} seconds`}
+                disabled={live}
+                onClick={() => skip(-Player.skipSeconds)}
               >
-                🍿
+                <PlayerIcon name="skipBack" />
               </button>
-              {picker ? (
-                <ReactionPicker
-                  onReact={(emoji) => {
-                    props.onReact?.(emoji);
-                    setPicker(false);
-                  }}
-                />
+              <button
+                type="button"
+                className="mpx-icon-button"
+                data-size="large"
+                aria-label={time.paused ? "Play" : "Pause"}
+                onClick={togglePlay}
+              >
+                <PlayerIcon name={time.paused ? "play" : "pause"} />
+              </button>
+              <button
+                type="button"
+                className="mpx-icon-button"
+                aria-label={`Skip forward ${Player.skipSeconds} seconds`}
+                disabled={live}
+                onClick={() => skip(Player.skipSeconds)}
+              >
+                <PlayerIcon name="skipForward" />
+              </button>
+            </div>
+            <div className="mpx-transport__side" data-side="end">
+              <div className="mpx-transport__volume">
+                <button
+                  type="button"
+                  className="mpx-icon-button"
+                  aria-label={volume.muted ? "Unmute" : "Mute"}
+                  onClick={toggleMute}
+                >
+                  <PlayerIcon
+                    name={volume.muted || volume.level === 0 ? "volumeOff" : "volume"}
+                    small
+                  />
+                </button>
+                <VolumeSlider level={volume.level} muted={volume.muted} onChange={changeVolume} />
+              </div>
+              {props.onReact ? (
+                <div className="mpx-transport__react">
+                  <button
+                    type="button"
+                    className="mpx-icon-button"
+                    aria-expanded={picker}
+                    aria-label="Reactions"
+                    onClick={() => setPicker((open) => !open)}
+                  >
+                    <PlayerIcon name="smile" small />
+                  </button>
+                  {picker ? (
+                    <ReactionPicker
+                      onReact={(emoji) => {
+                        props.onReact?.(emoji);
+                        setPicker(false);
+                      }}
+                    />
+                  ) : null}
+                </div>
               ) : null}
-            </>
-          ) : null}
-          {props.onToggleChat ? (
-            <button
-              type="button"
-              className="mpx-icon-button"
-              aria-pressed={props.chatOpen === true}
-              aria-label="Chat"
-              onClick={props.onToggleChat}
-            >
-              💬
-            </button>
-          ) : null}
-          <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onClose}>
-            Close
-          </button>
+              {props.onToggleChat ? (
+                <button
+                  type="button"
+                  className="mpx-icon-button"
+                  aria-pressed={props.chatOpen === true}
+                  aria-label="Chat"
+                  onClick={props.onToggleChat}
+                >
+                  <PlayerIcon name="chat" small />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="mpx-icon-button"
+                aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+                onClick={toggleFullscreen}
+              >
+                <PlayerIcon name={fullscreen ? "minimize" : "maximize"} small />
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }
