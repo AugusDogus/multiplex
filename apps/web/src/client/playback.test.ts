@@ -4,7 +4,7 @@ import { ClientIdentity, Endpoints } from "./config";
 import { PlaybackUnsupported } from "./errors";
 import { candidates, type Resource, type VerifiedServer } from "./discovery";
 import type { MediaItem, Stream } from "./library";
-import { type MediaEnvironment, planPlayback, Quality } from "./playback";
+import { type MediaEnvironment, type PlaybackIntent, planPlayback, Quality } from "./playback";
 
 const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("planner-test") };
 const server: VerifiedServer = {
@@ -70,12 +70,13 @@ test("direct play when MediaCapabilities says the file decodes smoothly", async 
     {
       type: "file",
       video: {
-        contentType: 'video/mp4; codecs="avc1.640028, mp4a.40.2"',
+        contentType: 'video/mp4; codecs="avc1.640028"',
         width: 1920,
         height: 1080,
         bitrate: 6_000_000,
         framerate: 24,
       },
+      audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' },
     },
   ]);
 });
@@ -190,9 +191,66 @@ test("direct play only when the browser's first audio track is the one Plex play
   expect(Result.getOrThrow(await plan(mono, env(true))).kind).toBe("Direct");
 });
 
-const planTracks = (subtitles: "off" | "burn") =>
+/** The movie as an H.264 MP4 whose media reports `audioCodec` and whose part holds `audio`. */
+const withAudio = (audioCodec: string, audio: readonly Partial<Stream>[]): MediaItem => ({
+  ...movie,
+  Media: [
+    {
+      container: "mp4",
+      videoCodec: "h264",
+      audioCodec,
+      Part: [
+        {
+          key: "/library/parts/9/file.mp4",
+          container: "mp4",
+          Stream: [
+            { id: 1, streamType: 1 },
+            ...audio.map((stream, i) => ({ id: 5 + i, streamType: 2, ...stream })),
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+const audioParams = (intent: PlaybackIntent) => {
+  if (intent.kind !== "Hls") throw new Error(`expected HLS, got ${intent.kind}`);
+  const params = new URL(intent.url).searchParams;
+  return {
+    directPlay: params.get("directPlay"),
+    directStreamAudio: params.get("directStreamAudio"),
+  };
+};
+
+test("DTS audio never direct plays, even when the browser decodes the H.264 video", async () => {
+  const cases = [
+    // The media and its first selected stream both report DTS.
+    withAudio("dts", [{ codec: "dts", selected: true }]),
+    // The aggregate says AAC, but the track Plex plays is DTS.
+    withAudio("aac", [{ codec: "dts", selected: true }]),
+  ];
+  const planned = await Promise.all(cases.map((item) => plan(item, env(true))));
+  for (const result of planned)
+    expect(audioParams(Result.getOrThrow(result))).toEqual({
+      directPlay: "0",
+      directStreamAudio: "0",
+    });
+});
+
+test("AAC audio still direct plays and is copied as is when the quality is capped", async () => {
+  const aac = withAudio("aac", [{ codec: "aac", selected: true }]);
+  expect(Result.getOrThrow(await plan(aac, env(true))).kind).toBe("Direct");
+  const capped = Quality.presets.find((q) => Quality.id(q) === "720p");
+  if (!capped) throw new Error("720p preset");
+  const intent = await Effect.runPromise(
+    planPlayback(ctx, server, aac, env(true), { offsetSeconds: 0, viewport, quality: capped }),
+  );
+  expect(audioParams(intent)).toEqual({ directPlay: "0", directStreamAudio: "1" });
+});
+
+const planTracks = (subtitles: "off" | "burn", item: MediaItem = movie) =>
   Effect.runPromise(
-    planPlayback(ctx, server, movie, env(true), {
+    planPlayback(ctx, server, item, env(true), {
       offsetSeconds: 0,
       viewport,
       tracks: { kind: "Transcoded", subtitles },
@@ -210,6 +268,11 @@ test("burned subtitles set directPlay=0, directStream=0, subtitleSize=100; Off a
     subtitleSize: "100",
   });
   expect(new URL(off.url).searchParams.get("subtitles")).toBe("none");
+});
+
+test("burned subtitles over DTS audio ask the transcoder to convert the audio", async () => {
+  const burned = await planTracks("burn", withAudio("dts", [{ codec: "dts", selected: true }]));
+  expect(audioParams(burned)).toEqual({ directPlay: "0", directStreamAudio: "0" });
 });
 
 test("Safari-style native HLS is used only without MSE", async () => {

@@ -78,6 +78,12 @@ export type TrackDelivery =
  */
 export type TranscodeSession = { readonly id: string; readonly media: "video" | "audio" };
 
+/**
+ * What the video transcoder does with the current audio: `Copy` it as is (`directStreamAudio=1`)
+ * when the browser decodes its codec, else `Convert` it (`directStreamAudio=0`).
+ */
+type AudioDelivery = "Copy" | "Convert";
+
 const transcoderRoot = (media: "video" | "audio") =>
   media === "video" ? "/video/:/transcode/universal" : "/music/:/transcode/universal";
 
@@ -158,7 +164,11 @@ export function transcodeUrl(
   item: MediaItem,
   media: "video" | "audio",
   offsetSeconds: number,
-  options: { readonly quality?: Quality; readonly tracks?: TrackDelivery } = {},
+  options: {
+    readonly quality?: Quality;
+    readonly tracks?: TrackDelivery;
+    readonly audio: AudioDelivery;
+  },
 ): { readonly url: string; readonly session: TranscodeSession } {
   const session: TranscodeSession = { id: crypto.randomUUID(), media };
   const url = new URL(`${transcoderRoot(media)}/start.m3u8`, server.uri);
@@ -170,7 +180,8 @@ export function transcodeUrl(
   url.searchParams.set("directStream", "1");
   url.searchParams.set("offset", String(offsetSeconds));
   url.searchParams.set("waitForSegments", "1");
-  const { quality, tracks } = options;
+  const { quality, tracks, audio } = options;
+  if (media === "video") url.searchParams.set("directStreamAudio", audio === "Copy" ? "1" : "0");
   if (media === "video" && quality?.kind === "Capped") {
     url.searchParams.set("maxVideoBitrate", String(quality.maxVideoBitrateKbps));
     url.searchParams.set("videoResolution", quality.videoResolution);
@@ -184,7 +195,6 @@ export function transcodeUrl(
         url.searchParams.set("directStream", "0");
         url.searchParams.set("subtitles", "burn");
         url.searchParams.set("subtitleSize", "100");
-        url.searchParams.set("directStreamAudio", "1");
         break;
       case "off":
         // The part may still have a subtitle selected (rendered client-side); never burn it.
@@ -278,9 +288,10 @@ const unsupported = (item: MediaItem, why: string) =>
   });
 
 /**
- * Decide how this browser plays an item: direct when `navigator.mediaCapabilities`
- * says the file decodes smoothly and its first audio track is the one Plex plays for the part,
- * HLS (native or hls.js) otherwise, images for photos.
+ * Decide how this browser plays an item: direct when `navigator.mediaCapabilities` says the
+ * file's video and current audio decode smoothly and its first audio track is the one Plex plays
+ * for the part, HLS (native or hls.js) otherwise, images for photos. An audio codec the browser is
+ * not known to decode never direct plays a video; the transcoder converts it.
  */
 export function planPlayback(
   ctx: PlexContext,
@@ -308,9 +319,23 @@ export function planPlayback(
     const kind = isAudio ? "audio" : "video";
     const live = item.type === "channel" || (container === "m3u8" && !item.duration);
     const offsetSeconds = live ? 0 : Math.max(0, options.offsetSeconds);
-    const transcodeOptions: { readonly quality: Quality; readonly tracks: TrackDelivery } = {
+    // The codec Plex plays for the part: the current audio track's, which the media's aggregate
+    // `audioCodec` can misreport when the part carries several tracks.
+    const audioName = [Streams.currentAudio(item)?.codec, media.audioCodec]
+      .map((codec) => codec?.trim().toLowerCase())
+      .find((codec) => codec !== undefined && codec !== "");
+    const audioCodec = audioName === undefined ? undefined : audioCodecs[audioName];
+    // No audio needs no decoder; an unmapped codec (DTS, TrueHD, AC-3) is never assumed decodable.
+    // Music files are judged by `decodingInfo` on their own MIME type instead.
+    const audioDecodable = audioName === undefined || audioCodec !== undefined;
+    const transcodeOptions: {
+      readonly quality: Quality;
+      readonly tracks: TrackDelivery;
+      readonly audio: AudioDelivery;
+    } = {
       quality: options.quality ?? Quality.original,
       tracks: options.tracks ?? { kind: "ServerDefault" },
+      audio: audioDecodable ? "Copy" : "Convert",
     };
     // A quality cap or a track choice only takes effect through the universal transcoder.
     const mustTranscode =
@@ -336,7 +361,6 @@ export function planPlayback(
 
     const mime = isAudio ? audioMime[container] : videoMime[container];
     const videoCodec = media.videoCodec ? videoCodecs[media.videoCodec] : undefined;
-    const audioCodec = media.audioCodec ? audioCodecs[media.audioCodec] : undefined;
     const config: MediaDecodingConfiguration | undefined = !mime
       ? undefined
       : isAudio
@@ -344,16 +368,24 @@ export function planPlayback(
         : videoCodec
           ? {
               type: "file",
+              // MediaCapabilities takes one codec per configuration: audio is checked on its own.
               video: {
-                contentType: `${mime}; codecs="${[videoCodec, audioCodec].filter(Boolean).join(", ")}"`,
+                contentType: `${mime}; codecs="${videoCodec}"`,
                 width: media.width ?? 1920,
                 height: media.height ?? 1080,
                 bitrate: (media.bitrate ?? 8000) * 1000,
                 framerate: 24,
               },
+              ...(audioCodec === undefined
+                ? {}
+                : {
+                    audio: {
+                      contentType: `${mime.replace("video/", "audio/")}; codecs="${audioCodec}"`,
+                    },
+                  }),
             }
           : undefined;
-    if (config && mime && !mustTranscode && directAudioMatches) {
+    if (config && mime && !mustTranscode && directAudioMatches && (isAudio || audioDecodable)) {
       const info = yield* Effect.promise(() =>
         env.decodingInfo(config).catch(() => ({ supported: false, smooth: false })),
       );

@@ -372,6 +372,13 @@ function useTrackSettings(args: {
     });
   };
 
+  // Images, music and live streams offer no quality picker (nor any other settings).
+  const hasQualityPicker = !(
+    intent.kind === "Image" ||
+    intent.media !== "video" ||
+    (intent.kind === "Hls" && intent.live)
+  );
+
   /**
    * Move playback to `to` (planned with `next`). `commit` records the pick only once the server
    * streams it and no newer pick has started; a failure keeps the playing tracks selected.
@@ -404,7 +411,7 @@ function useTrackSettings(args: {
           case "Failed":
             if (reason === "PageRestore")
               return args.onError(
-                `${describe(outcome.error)} The stream stopped while this page was hidden and was not restarted, so it cannot start with other audio or subtitles than those shown. Pick a quality to retry.`,
+                `${describe(outcome.error)} The stream stopped while this page was hidden and was not restarted, so it cannot start with other audio or subtitles than those shown. ${hasQualityPicker ? "Pick a quality to retry." : "Reload the page to retry."}`,
               );
             if (reason === "Quality")
               return args.onError(
@@ -429,8 +436,7 @@ function useTrackSettings(args: {
   // The restored page re-plans through the switcher like a quality change, so the server holds
   // what plays (a dropped write may have left another pair) before the new transcode starts.
   const restore = () => switchTo(playing, prefs, "PageRestore", () => {});
-  if (intent.kind === "Image" || intent.media !== "video" || (intent.kind === "Hls" && intent.live))
-    return { groups: [], textTrack, restore };
+  if (!hasQualityPicker) return { groups: [], textTrack, restore };
 
   const groups: SettingsGroup[] = [];
   if (partId !== undefined && audio.length > 1)
