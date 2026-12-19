@@ -21,7 +21,7 @@ class AndroidDecoderSupport : DecoderSupport {
         if (container !in containers) return false
         if (media.audioCodec?.let(::supportsAudio) == false) return false
         if (track == MediaTrack.Audio) return true
-        val videoMime = media.videoCodec?.let { VIDEO_MIME[it] } ?: return false
+        val videoMime = media.videoCodec?.let { VIDEO_MIME[it.lowercase()] } ?: return false
         val width = media.width ?: 0
         val height = media.height ?: 0
         return decoders.any { info ->
