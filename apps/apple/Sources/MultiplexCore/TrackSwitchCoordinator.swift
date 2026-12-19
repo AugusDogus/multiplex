@@ -66,6 +66,14 @@ public struct TrackStreamSelection: Sendable, Equatable {
     }
 }
 
+/// Known state of Plex Media Server's persisted stream selection for the active item session.
+public enum ServerPersistence: Equatable, Sendable {
+    /// PMS is known to have this stream selection active (initial server-reported state or last confirmed `PUT`).
+    case confirmed(TrackStreamSelection)
+    /// A `PUT` failed with an ambiguous outcome (PMS may have applied the write before the response dropped).
+    case unknown
+}
+
 /// Final outcome of one serialized track-switch ticket.
 public enum TrackSwitchOutcome: Sendable, Equatable {
     /// Server selection persisted and committed with no stream reload required.
@@ -104,9 +112,16 @@ public final class TrackSwitchCoordinator: Sendable {
     public private(set) var generation: UInt64 = 0
     public private(set) var committedState: TrackSwitchState
     public private(set) var activeState: TrackSwitchState
-    /// Last stream pair known to have succeeded on PMS during the active item session,
-    /// including any superseded `PUT` that landed on the server.
-    public private(set) var persistedSelection: TrackStreamSelection?
+    /// Known state of PMS's persisted stream selection during the active item session,
+    /// including any superseded `PUT` that landed on the server or an ambiguous failed `PUT`.
+    public private(set) var serverPersistence: ServerPersistence
+    /// Last stream pair confirmed on PMS during the active item session, or `nil` when `serverPersistence` is `.unknown`.
+    public var persistedSelection: TrackStreamSelection? {
+        if case let .confirmed(selection) = serverPersistence {
+            return selection
+        }
+        return nil
+    }
 
     private var sessionID: UInt64 = 0
     private var pendingSelection = TrackStreamSelection()
@@ -116,13 +131,27 @@ public final class TrackSwitchCoordinator: Sendable {
     public init(initialState: TrackSwitchState = TrackSwitchState()) {
         self.committedState = initialState
         self.activeState = initialState
+        self.serverPersistence = .confirmed(initialState.streamSelection)
     }
 
     private func recordPersisted(_ payload: TrackStreamSelection, session: UInt64) {
         guard sessionID == session else { return }
-        var next = persistedSelection ?? committedState.streamSelection
-        next.merge(payload)
-        persistedSelection = next
+        switch serverPersistence {
+        case var .confirmed(current):
+            current.merge(payload)
+            serverPersistence = .confirmed(current)
+        case .unknown:
+            let coversAudio = payload.audioStreamID != nil || committedState.selectedAudioID == nil
+            let coversSubtitle = payload.subtitleStreamID != nil
+            if coversAudio, coversSubtitle {
+                serverPersistence = .confirmed(payload)
+            }
+        }
+    }
+
+    private func recordConfirmed(_ selection: TrackStreamSelection, session: UInt64) {
+        guard sessionID == session else { return }
+        serverPersistence = .confirmed(selection)
     }
 
     /// Returns whether moving from `committed` to `proposed` requires reloading the media stream.
@@ -148,19 +177,23 @@ public final class TrackSwitchCoordinator: Sendable {
         committedState = state
         activeState = state
         pendingSelection = TrackStreamSelection()
-        persistedSelection = nil
+        serverPersistence = .confirmed(state.streamSelection)
     }
 
     /// Updates committed/active Plex stream IDs when item metadata finishes enriching without an intervening switch.
     ///
-    /// Preserves any existing `persistedSelection` drift so a subsequent barrier or failed switch
-    /// still reconciles PMS if a superseded write already landed during the active item session.
-    /// `persistedSelection` is only cleared on `reset(to:)` for a new item.
+    /// Preserves any existing `serverPersistence` drift or `.unknown` state so a subsequent barrier or failed switch
+    /// still reconciles PMS if a superseded write landed or a prior `PUT` failed ambiguously during the active session.
+    /// `serverPersistence` only advances with metadata when PMS was still confirmed at the prior committed baseline.
     public func syncCommitted(audioID: Int?, subtitleID: Int?) {
+        let previousCommitted = committedState.streamSelection
         committedState.selectedAudioID = audioID
         committedState.selectedSubtitleID = subtitleID
         activeState.selectedAudioID = audioID
         activeState.selectedSubtitleID = subtitleID
+        if serverPersistence == .confirmed(previousCommitted) {
+            serverPersistence = .confirmed(committedState.streamSelection)
+        }
     }
 
     /// Aligns committed/active subtitle delivery flags when playback planning forces a transcode
@@ -172,9 +205,22 @@ public final class TrackSwitchCoordinator: Sendable {
         activeState.subtitleDeliveryMode = mode
     }
 
-    /// Commits a local-only (offline) switch immediately, superseding any earlier async switch.
+    /// Commits a local-only (offline) switch immediately, superseding any earlier async switch
+    /// while preserving `serverPersistence` and `sessionID` so a subsequent reconnect + barrier
+    /// detects the divergence and reconciles PMS.
     public func commitLocal(_ state: TrackSwitchState) {
-        reset(to: state)
+        generation &+= 1
+        committedState = state
+        activeState = state
+        pendingSelection = TrackStreamSelection()
+    }
+
+    /// Supersedes any queued or in-flight switch or barrier without resetting `sessionID` or
+    /// `serverPersistence`, rolling `activeState` back to `committedState`.
+    public func supersedePending() {
+        generation &+= 1
+        activeState = committedState
+        pendingSelection = TrackStreamSelection()
     }
 
     /// Serializes a non-`PUT` barrier (such as a quality switch or reload retry) strictly after any
@@ -184,11 +230,11 @@ public final class TrackSwitchCoordinator: Sendable {
     /// 1. Advances `generation` immediately to supersede queued (not-yet-started) switches and suppress
     ///    stale reloads from any currently in-flight `PUT`.
     /// 2. Awaits any currently in-flight `tailTask` before reading live playback state or mutating state.
-    /// 3. If a superseded `PUT` drifted PMS away from `committedState.streamSelection`, runs a
-    ///    compensating `reconcilePersist` with `committedState`'s full pair before completing. If
-    ///    reconciliation fails, leaves `persistedSelection` drifted, resets `activeState` to
-    ///    `committedState`, aborts without calling `transformState`/`readLiveSnapshot`, and returns
-    ///    `.reconciliationFailed(rolledBackTo: committedState, error: error)`.
+    /// 3. If `serverPersistence` is not `.confirmed(committedState.streamSelection)` (due to a superseded
+    ///    `PUT`, an ambiguous failed `PUT`, or an offline `commitLocal`), runs a compensating `reconcilePersist`
+    ///    with `committedState`'s full pair before completing. If reconciliation fails, sets `serverPersistence`
+    ///    to `.unknown`, resets `activeState` to `committedState`, aborts without calling
+    ///    `transformState`/`readLiveSnapshot`, and returns `.reconciliationFailed(rolledBackTo: committedState, error: error)`.
     /// 4. Chains onto `tailTask` so any subsequent `submit` or barrier runs strictly after this barrier.
     @discardableResult
     public func enqueueBarrier(
@@ -229,17 +275,19 @@ public final class TrackSwitchCoordinator: Sendable {
 
             let expectedSelection = self.committedState.streamSelection
             if let reconcilePersist,
-               let persisted = self.persistedSelection,
-               persisted != expectedSelection {
+               self.serverPersistence != .confirmed(expectedSelection) {
                 do throws(PlexError) {
                     try await reconcilePersist(expectedSelection)
-                    self.recordPersisted(expectedSelection, session: mySession)
+                    self.recordConfirmed(expectedSelection, session: mySession)
                 } catch {
+                    if self.sessionID == mySession {
+                        self.serverPersistence = .unknown
+                    }
                     guard self.generation == ticket, isContextValid() else {
                         onComplete(.superseded)
                         return .superseded
                     }
-                    // Keep `persistedSelection` at its drifted value so a subsequent retry reconciles PMS.
+                    // Keep `serverPersistence` `.unknown` so a subsequent retry reconciles PMS.
                     let rolledBack = self.committedState
                     self.activeState = rolledBack
                     self.pendingSelection = TrackStreamSelection()
@@ -319,26 +367,44 @@ public final class TrackSwitchCoordinator: Sendable {
                 try await persist(payload)
                 self.recordPersisted(payload, session: mySession)
             } catch let persistError {
+                let expectedSelection = self.committedState.streamSelection
+                let hadConfirmedDrift: Bool = if self.sessionID == mySession,
+                                                 case let .confirmed(persisted) = self.serverPersistence,
+                                                 persisted != expectedSelection {
+                    true
+                } else {
+                    false
+                }
                 guard self.generation == ticket, isContextValid() else {
+                    if self.sessionID == mySession {
+                        self.serverPersistence = .unknown
+                    }
                     onComplete(.superseded)
                     return .superseded
                 }
                 self.pendingSelection = TrackStreamSelection()
-                let expectedSelection = self.committedState.streamSelection
                 var restoreError: PlexError?
-                if let persisted = self.persistedSelection, persisted != expectedSelection {
+                if hadConfirmedDrift {
                     do throws(PlexError) {
                         try await persist(expectedSelection)
-                        self.recordPersisted(expectedSelection, session: mySession)
+                        self.recordConfirmed(expectedSelection, session: mySession)
                     } catch let compensatingError {
-                        // Compensating restore failed; leave `persistedSelection` at the drifted
-                        // value so a later barrier or switch reconciles PMS, and surface the error.
+                        // Compensating restore failed; mark server state `.unknown`
+                        // so a later barrier or switch reconciles PMS, and surface the error.
+                        if self.sessionID == mySession {
+                            self.serverPersistence = .unknown
+                        }
                         restoreError = compensatingError
                     }
                     guard self.generation == ticket, isContextValid() else {
                         onComplete(.superseded)
                         return .superseded
                     }
+                } else if self.sessionID == mySession {
+                    // Normal single failed PUT (or already unknown): PMS may have applied the
+                    // write before the connection dropped. Mark `.unknown` without firing a
+                    // redundant immediate restore PUT while potentially offline.
+                    self.serverPersistence = .unknown
                 }
                 let rolledBack = self.committedState
                 self.activeState = rolledBack

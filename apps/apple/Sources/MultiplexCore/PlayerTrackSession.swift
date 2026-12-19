@@ -102,6 +102,7 @@ public final class PlayerTrackSession: Sendable {
     public var generation: UInt64 { coordinator.generation }
     public var committedState: TrackSwitchState { coordinator.committedState }
     public var activeState: TrackSwitchState { coordinator.activeState }
+    public var serverPersistence: ServerPersistence { coordinator.serverPersistence }
     public var persistedSelection: TrackStreamSelection? { coordinator.persistedSelection }
 
     public var selectedAudioID: Int? { coordinator.activeState.selectedAudioID }
@@ -244,6 +245,12 @@ public final class PlayerTrackSession: Sendable {
         onReload: @escaping @MainActor (TrackSwitchState, LivePlaybackSnapshot) -> Void = { _, _ in }
     ) -> Task<TrackSwitchBarrierOutcome, Never>? {
         guard next != (pendingQuality ?? quality) else { return nil }
+        if next == quality, pendingQuality != nil {
+            pendingQualityState = nil
+            coordinator.supersedePending()
+            notifyVisibleStateChanged()
+            return nil
+        }
         guard let serverName,
               let item,
               isVideoPresentation,

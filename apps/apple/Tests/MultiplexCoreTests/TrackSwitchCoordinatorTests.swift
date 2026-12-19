@@ -4,15 +4,20 @@ import Testing
 
 /// Controlled gate to coordinate deterministic async interleavings without real sleeps.
 private actor PersistGate {
+    struct Completion: Sendable {
+        let result: Result<Void, PlexError>
+        let appliedOnServer: Bool
+    }
+
     struct Entry {
         let selection: TrackStreamSelection
-        let continuation: CheckedContinuation<Result<Void, PlexError>, Never>
+        let continuation: CheckedContinuation<Completion, Never>
     }
 
     private var activeCount = 0
     private(set) var maxConcurrent = 0
     private(set) var received: [TrackStreamSelection] = []
-    /// Simulates PMS's persisted stream pair (updated only when a PUT succeeds).
+    /// Simulates PMS's persisted stream pair (updated when a PUT lands on the server).
     private(set) var serverSelection: TrackStreamSelection?
     private var pending: [Entry] = []
     private var entryWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -25,16 +30,18 @@ private actor PersistGate {
         activeCount += 1
         maxConcurrent = max(maxConcurrent, activeCount)
         received.append(selection)
-        let result: Result<Void, PlexError> = await withCheckedContinuation { continuation in
+        let completion = await withCheckedContinuation { continuation in
             pending.append(Entry(selection: selection, continuation: continuation))
             flushWaiters()
         }
         activeCount -= 1
-        switch result {
-        case .success:
+        if completion.appliedOnServer {
             var next = serverSelection ?? TrackStreamSelection()
             next.merge(selection)
             serverSelection = next
+        }
+        switch completion.result {
+        case .success:
             return
         case let .failure(error):
             throw error
@@ -48,10 +55,20 @@ private actor PersistGate {
         }
     }
 
-    func finishNext(with result: Result<Void, PlexError> = .success(())) {
+    func finishNext(
+        with result: Result<Void, PlexError> = .success(()),
+        appliedOnServer: Bool? = nil
+    ) {
         precondition(!pending.isEmpty, "No pending persist call to finish")
         let next = pending.removeFirst()
-        next.continuation.resume(returning: result)
+        let didApply: Bool = if let appliedOnServer {
+            appliedOnServer
+        } else if case .success = result {
+            true
+        } else {
+            false
+        }
+        next.continuation.resume(returning: Completion(result: result, appliedOnServer: didApply))
     }
 
     private func flushWaiters() {
@@ -675,10 +692,11 @@ private actor PersistGate {
         let itemB = TrackSwitchState(selectedAudioID: 50, selectedSubtitleID: nil)
         coordinator.reset(to: itemB)
 
-        // Item A's PUT completes after reset -> must NOT pollute Item B's persistedSelection.
+        // Item A's PUT completes after reset -> must NOT pollute Item B's serverPersistence.
         await gate.finishNext(with: .success(()))
         #expect(await t1.value == .superseded)
-        #expect(coordinator.persistedSelection == nil)
+        #expect(coordinator.serverPersistence == .confirmed(itemB.streamSelection))
+        #expect(coordinator.persistedSelection == itemB.streamSelection)
 
         // A barrier on Item B must NOT issue a bogus reconcile PUT.
         let barrierB = coordinator.enqueueBarrier(
@@ -1172,8 +1190,9 @@ private actor PersistGate {
         #expect(probe.failedErrors == [reconcileError])
         #expect(coordinator.committedState == initial)
         #expect(coordinator.activeState == initial)
-        // Drift is preserved so the next retry reconciles PMS again.
-        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        // Ambiguous reconciliation failure marks serverPersistence `.unknown` so retry reconciles PMS again.
+        #expect(coordinator.serverPersistence == .unknown)
+        #expect(coordinator.persistedSelection == nil)
         #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
 
         // 4. User retries 720p -> reconcile PUT runs again, succeeds, and barrier executes!
@@ -1256,14 +1275,14 @@ private actor PersistGate {
         await gate.finishNext(with: .failure(reconcileError))
         #expect(await t1.value == .superseded)
         #expect(await failedBarrier.value == .reconciliationFailed(rolledBackTo: initial, error: reconcileError))
-        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        #expect(coordinator.serverPersistence == .unknown)
 
-        // 2. Metadata enrichment completes and calls syncCommitted -> must NOT clear known drift!
+        // 2. Metadata enrichment completes and calls syncCommitted -> must NOT clear `.unknown`!
         coordinator.syncCommitted(audioID: 1, subtitleID: 20)
-        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        #expect(coordinator.serverPersistence == .unknown)
         #expect(coordinator.committedState.streamSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20))
 
-        // 3. Subsequent barrier still sees drift and reconciles PMS back to (1, 20).
+        // 3. Subsequent barrier still sees `.unknown` and reconciles PMS back to (1, 20).
         let retryBarrier = coordinator.enqueueBarrier(
             reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 2_000, autoplay: true) }
@@ -1274,14 +1293,15 @@ private actor PersistGate {
             state: initial,
             snapshot: LivePlaybackSnapshot(positionMs: 2_000, autoplay: true)
         ))
+        #expect(coordinator.serverPersistence == .confirmed(initial.streamSelection))
         #expect(coordinator.persistedSelection == initial.streamSelection)
         #expect(await gate.serverSelection == initial.streamSelection)
 
-        // 4. On a fresh item with nil persistedSelection, syncCommitted leaves it nil (zero extra PUTs).
+        // 4. On a fresh item with confirmed baseline, syncCommitted advances the confirmed baseline (zero extra PUTs).
         let freshCoordinator = TrackSwitchCoordinator(initialState: TrackSwitchState())
         let freshGate = PersistGate()
         freshCoordinator.syncCommitted(audioID: 7, subtitleID: nil)
-        #expect(freshCoordinator.persistedSelection == nil)
+        #expect(freshCoordinator.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0)))
         let freshBarrier = freshCoordinator.enqueueBarrier(
             reconcilePersist: { selection throws(PlexError) in try await freshGate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 0, autoplay: true) }
@@ -1337,8 +1357,9 @@ private actor PersistGate {
         #expect(await t2.value == .failed(rolledBackTo: initial, error: persistError, restoreError: restoreError))
         #expect(coordinator.committedState == initial)
         #expect(coordinator.activeState == initial)
-        // Drift must remain recorded so the next barrier reconciles PMS back to (1, 20).
-        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        // Failed compensating restore marks serverPersistence `.unknown` so the next barrier reconciles PMS back to (1, 20).
+        #expect(coordinator.serverPersistence == .unknown)
+        #expect(coordinator.persistedSelection == nil)
         #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
 
         // Next barrier detects drift and reconciles PMS cleanly.
@@ -1743,7 +1764,8 @@ private actor PersistGate {
         #expect(picker.notices.count == 1)
         #expect(session.lastNotice == picker.notices.first)
         #expect(session.lastNotice?.userMessage.contains("Quality stayed at Original") == true)
-        #expect(session.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        #expect(session.serverPersistence == .unknown)
+        #expect(session.persistedSelection == nil)
 
         // 5. Retrying 720p reconciles subtitle 20 on PMS, succeeds, and updates visible quality to .p720 with visible subtitle 20.
         let maybeBarrier2 = session.setQuality(
@@ -1996,5 +2018,460 @@ private actor PersistGate {
         #expect(latestVisible == PlayerVisibleTrackState(trackState: expectedBurnState, quality: .original, pendingQuality: nil))
         #expect(reloadCount == 1)
         #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20))
+    }
+
+    @Test func ambiguousPutFailureReassertsCommittedStreamOnQualityBarrierThenSendsZeroExtraPuts() async throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "700",
+            "key": "/library/metadata/700",
+            "type": "movie",
+            "title": "Ambiguous PUT Failure Reproducer",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 7001,
+                    "key": "/library/parts/7001/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 11, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 12, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "selected": false],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let nativeAudio = [
+            MediaTrackDescriptor(id: "av-aud-0", index: 0, displayName: "English", languageCode: "en"),
+            MediaTrackDescriptor(id: "av-aud-1", index: 1, displayName: "Japanese", languageCode: "ja"),
+        ]
+        let initial = TrackSwitchState(selectedAudioID: 11, selectedSubtitleID: nil)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        var latestVisible = session.visibleState
+        var reloads: [(PlaybackQuality, TrackSwitchState, TrackStreamSelection?)] = []
+        session.onVisibleStateChanged = { latestVisible = $0 }
+
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0))
+        let networkDropError = PlexError.transport(
+            operation: "Select media streams for part 7001",
+            url: "https://server.plex.direct/library/parts/7001",
+            reason: "The network connection was lost."
+        )
+
+        #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0)))
+
+        // 1. Playing (11, 0) -> select audio 12. PMS applies 12, then connection closes before response arrives.
+        let maybeSwitch = session.selectAudioStream(
+            12,
+            in: item,
+            nativeAudioTracks: nativeAudio,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 7001,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
+        )
+        let switchTask = try #require(maybeSwitch)
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .failure(networkDropError), appliedOnServer: true)
+
+        // 2. Switch fails, visible/committed audio stays 11, serverPersistence is .unknown, and only 1 PUT occurred.
+        #expect(await switchTask.value == .failed(rolledBackTo: initial, error: networkDropError, restoreError: nil))
+        #expect(session.committedState == initial)
+        #expect(session.activeState == initial)
+        #expect(latestVisible.selectedAudioID == 11)
+        #expect(session.serverPersistence == .unknown)
+        #expect(await gate.received == [TrackStreamSelection(audioStreamID: 12, subtitleStreamID: 0)])
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 12, subtitleStreamID: 0))
+
+        // 3. Reconnect and request 720p quality barrier -> PMS receives reassert PUT (11, 0) BEFORE reload!
+        let maybeBarrier720 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) },
+            onReload: { state, _ in
+                reloads.append((session.quality, state, session.persistedSelection))
+            }
+        )
+        let barrier720 = try #require(maybeBarrier720)
+        await gate.waitForReceivedCount(2)
+        // Reload has NOT happened yet while reassert PUT is still in flight.
+        #expect(reloads.isEmpty)
+        await gate.finishNext(with: .success(()))
+
+        #expect(await barrier720.value == .executed(
+            state: initial,
+            snapshot: LivePlaybackSnapshot(positionMs: 12_000, autoplay: true)
+        ))
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0))
+        #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0)))
+        #expect(await gate.received == [
+            TrackStreamSelection(audioStreamID: 12, subtitleStreamID: 0),
+            TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0),
+        ])
+        #expect(reloads.count == 1)
+        #expect(reloads.first?.0 == .p720)
+        #expect(reloads.first?.1 == initial)
+        #expect(reloads.first?.2 == TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0))
+        #expect(latestVisible.quality == .p720)
+        #expect(latestVisible.pendingQuality == nil)
+
+        // 4. Subsequent 480p quality change sends ZERO extra PUTs.
+        let maybeBarrier480 = session.setQuality(
+            .p480,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 14_000, autoplay: true) },
+            onReload: { state, _ in
+                reloads.append((session.quality, state, session.persistedSelection))
+            }
+        )
+        let barrier480 = try #require(maybeBarrier480)
+        #expect(await barrier480.value == .executed(
+            state: initial,
+            snapshot: LivePlaybackSnapshot(positionMs: 14_000, autoplay: true)
+        ))
+        #expect(await gate.received.count == 2)
+        #expect(reloads.count == 2)
+        #expect(latestVisible.quality == .p480)
+    }
+
+    @Test func ambiguousPutFailureAbortsBarrierWhenStillOfflineThenSucceedsOnRetry() async throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "701",
+            "key": "/library/metadata/701",
+            "type": "movie",
+            "title": "Ambiguous PUT Offline Retry Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 7002,
+                    "key": "/library/parts/7002/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 11, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 12, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "selected": false],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let nativeAudio = [
+            MediaTrackDescriptor(id: "av-aud-0", index: 0, displayName: "English", languageCode: "en"),
+            MediaTrackDescriptor(id: "av-aud-1", index: 1, displayName: "Japanese", languageCode: "ja"),
+        ]
+        let initial = TrackSwitchState(selectedAudioID: 11, selectedSubtitleID: nil)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        var latestVisible = session.visibleState
+        var reloadCount = 0
+        session.onVisibleStateChanged = { latestVisible = $0 }
+
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0))
+        let dropError = PlexError.transport(
+            operation: "Select media streams for part 7002",
+            url: "https://server.plex.direct/library/parts/7002",
+            reason: "The network connection was lost."
+        )
+        let offlineError = PlexError.transport(
+            operation: "Select media streams for part 7002",
+            url: "https://server.plex.direct/library/parts/7002",
+            reason: "The Internet connection appears to be offline."
+        )
+
+        // 1. Ambiguous PUT failure leaves PMS on (12, 0) and client on (11, 0) with .unknown persistence.
+        let maybeSwitch = session.selectAudioStream(
+            12,
+            in: item,
+            nativeAudioTracks: nativeAudio,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 7002,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
+        )
+        let switchTask = try #require(maybeSwitch)
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .failure(dropError), appliedOnServer: true)
+        #expect(await switchTask.value == .failed(rolledBackTo: initial, error: dropError, restoreError: nil))
+        #expect(session.serverPersistence == .unknown)
+
+        // 2. User requests 720p while still offline -> reassert PUT fails -> barrier aborts with zero reload and keeps .original.
+        let maybeBarrierFail = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let barrierFail = try #require(maybeBarrierFail)
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(offlineError))
+
+        #expect(await barrierFail.value == .reconciliationFailed(rolledBackTo: initial, error: offlineError))
+        #expect(reloadCount == 0)
+        #expect(session.quality == .original)
+        #expect(session.pendingQuality == nil)
+        #expect(latestVisible == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
+        #expect(session.serverPersistence == .unknown)
+
+        // 3. Network recovers -> retrying 720p reasserts (11, 0), reloads once, and confirms PMS state.
+        let maybeBarrierRetry = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let barrierRetry = try #require(maybeBarrierRetry)
+        await gate.waitForReceivedCount(3)
+        await gate.finishNext(with: .success(()))
+
+        #expect(await barrierRetry.value == .executed(
+            state: initial,
+            snapshot: LivePlaybackSnapshot(positionMs: 12_000, autoplay: true)
+        ))
+        #expect(reloadCount == 1)
+        #expect(session.quality == .p720)
+        #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0)))
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0))
+    }
+
+    @Test func offlineCommitLocalPreservesServerPersistenceAndReconcilesOnReconnectQualityBarrier() async throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "702",
+            "key": "/library/metadata/702",
+            "type": "movie",
+            "title": "Offline CommitLocal Reconcile Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 7003,
+                    "key": "/library/parts/7003/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 11, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 12, "streamType": 2, "codec": "aac", "language": "Japanese", "languageCode": "jpn", "selected": false],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let nativeAudio = [
+            MediaTrackDescriptor(id: "av-aud-0", index: 0, displayName: "English", languageCode: "en"),
+            MediaTrackDescriptor(id: "av-aud-1", index: 1, displayName: "Japanese", languageCode: "ja"),
+        ]
+        let initial = TrackSwitchState(selectedAudioID: 11, selectedSubtitleID: nil)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0))
+        var localSelectedTrackID: String?
+        var reloadCount = 0
+
+        // 1. Offline local audio change (serverName: nil, persist: nil) commits locally via commitLocal.
+        let offlineTask = session.selectAudioStream(
+            12,
+            in: item,
+            nativeAudioTracks: nativeAudio,
+            nativeSubtitleTracks: [],
+            serverName: nil,
+            partID: 7003,
+            persist: nil,
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) },
+            onLocalAudioSelect: { localSelectedTrackID = $0 }
+        )
+        #expect(offlineTask == nil)
+        #expect(localSelectedTrackID == "av-aud-1")
+        #expect(session.committedState.selectedAudioID == 12)
+        #expect(session.activeState.selectedAudioID == 12)
+        // Server persistence remains at the prior confirmed selection (11, 0), NOT wiped to (12, 0).
+        #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 11, subtitleStreamID: 0)))
+
+        // 2. User reconnects and selects 720p -> barrier detects (11, 0) != (12, 0) and reconciles PMS to (12, 0).
+        let maybeBarrier720 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let barrier720 = try #require(maybeBarrier720)
+        await gate.waitForReceivedCount(1)
+        #expect(reloadCount == 0)
+        await gate.finishNext(with: .success(()))
+
+        let expectedLocalState = TrackSwitchState(selectedAudioID: 12, selectedSubtitleID: nil)
+        #expect(await barrier720.value == .executed(
+            state: expectedLocalState,
+            snapshot: LivePlaybackSnapshot(positionMs: 8_000, autoplay: true)
+        ))
+        #expect(reloadCount == 1)
+        #expect(session.quality == .p720)
+        #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 12, subtitleStreamID: 0)))
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 12, subtitleStreamID: 0))
+        #expect(await gate.received == [TrackStreamSelection(audioStreamID: 12, subtitleStreamID: 0)])
+
+        // 3. Subsequent 480p barrier sends zero extra PUTs now that PMS matches (12, 0).
+        let maybeBarrier480 = session.setQuality(
+            .p480,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 9_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let barrier480 = try #require(maybeBarrier480)
+        #expect(await barrier480.value == .executed(
+            state: expectedLocalState,
+            snapshot: LivePlaybackSnapshot(positionMs: 9_000, autoplay: true)
+        ))
+        #expect(reloadCount == 2)
+        #expect(await gate.received.count == 1)
+    }
+
+    @Test func rapidOriginalTo720pBackToOriginalCancelsPendingQualityWithZeroWastedReload() async throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "703",
+            "key": "/library/metadata/703",
+            "type": "movie",
+            "title": "Cancel Pending Quality Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 7004,
+                    "key": "/library/parts/7004/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 1, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 10, "streamType": 3, "codec": "pgs", "language": "English", "languageCode": "eng", "selected": false],
+                        ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "selected": true],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let session = PlayerTrackSession(initialState: initial, quality: .original)
+        var visibleHistory: [PlayerVisibleTrackState] = []
+        var reloadCount = 0
+        session.onVisibleStateChanged = { visibleHistory.append($0) }
+
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+
+        // 1. Start a track switch so the 720p barrier waits in flight behind it.
+        let maybeSubTask = session.selectSubtitleStream(
+            10,
+            in: item,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 7004,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 5_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let subTask = try #require(maybeSubTask)
+        await gate.waitForReceivedCount(1)
+
+        // 2. Tap 720p while the track switch PUT is in flight.
+        let maybeBarrier720 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 6_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let barrier720 = try #require(maybeBarrier720)
+        #expect(session.quality == .original)
+        #expect(session.pendingQuality == .p720)
+        #expect(visibleHistory.last?.pendingQuality == .p720)
+
+        // 3. Rapidly tap Original before 720p executes -> cancels pending 720p with ZERO wasted .original reload.
+        let generationBeforeCancel = session.generation
+        let cancelResult = session.setQuality(
+            .original,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 7_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        #expect(cancelResult == nil)
+        #expect(session.generation > generationBeforeCancel)
+        #expect(session.quality == .original)
+        #expect(session.pendingQuality == nil)
+        #expect(visibleHistory.last == PlayerVisibleTrackState(trackState: initial, quality: .original, pendingQuality: nil))
+
+        // 4. Release the in-flight subtitle PUT -> both subTask and barrier720 resolve .superseded, ZERO reloads!
+        await gate.finishNext(with: .success(()))
+        #expect(await subTask.value == .superseded)
+        #expect(await barrier720.value == .superseded)
+        #expect(reloadCount == 0)
+        #expect(session.quality == .original)
+        #expect(session.pendingQuality == nil)
+        // Server drift from the superseded subtitle PUT is still tracked for any future barrier.
+        #expect(session.serverPersistence == .confirmed(TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10)))
+
+        // 5. Same cancellation also works when 720p has no prior PUT in flight (immediately queued).
+        let maybeImmediate720 = session.setQuality(
+            .p720,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_000, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        let immediate720 = try #require(maybeImmediate720)
+        #expect(session.pendingQuality == .p720)
+        let immediateCancel = session.setQuality(
+            .original,
+            for: item,
+            isVideoPresentation: true,
+            serverName: "Home PMS",
+            activeItem: { item },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_500, autoplay: true) },
+            onReload: { _, _ in reloadCount += 1 }
+        )
+        #expect(immediateCancel == nil)
+        #expect(await immediate720.value == .superseded)
+        #expect(reloadCount == 0)
+        #expect(session.quality == .original)
+        #expect(session.pendingQuality == nil)
     }
 }
