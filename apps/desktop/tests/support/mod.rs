@@ -72,6 +72,17 @@ fn playable(id: &str, kind: &str, title: &str, path: &str) -> Value {
         "Media":[{"container":"mp3","Part":[{"key":path}]}]}]}})
 }
 
+/// Scripts the reply to the next `PUT /library/parts/42`. Unscripted PUTs succeed.
+#[allow(dead_code, reason = "only the worker unit tests script PMS faults")]
+pub enum PutReply {
+    /// PMS applies the selection and replies 200.
+    Apply,
+    /// PMS applies the selection, then the connection drops before any response.
+    Drop,
+    /// PMS refuses the selection with this HTTP status.
+    Refuse(u16),
+}
+
 pub fn serve(listener: TcpListener) -> Result {
     serve_with_download(listener, None)
 }
@@ -79,12 +90,13 @@ pub fn serve_with_download(
     listener: TcpListener,
     clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
 ) -> Result {
-    serve_with_requests(listener, clip, None)
+    serve_with_requests(listener, clip, None, None)
 }
 pub fn serve_with_requests(
     listener: TcpListener,
     clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
     requests: Option<std::sync::mpsc::Sender<String>>,
+    puts: Option<std::sync::mpsc::Receiver<PutReply>>,
 ) -> Result {
     let mut logins = 0;
     let addr = listener.local_addr()?;
@@ -210,11 +222,26 @@ pub fn serve_with_requests(
                 }
             }
             ("PUT", "/library/parts/42") => {
-                selections.push(query.to_owned());
                 if let Some(tx) = &requests {
                     tx.send(target.to_owned())?;
                 }
-                json!({})
+                match puts.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                    Some(PutReply::Refuse(status)) => {
+                        write!(
+                            stream,
+                            "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )?;
+                        continue;
+                    }
+                    Some(PutReply::Drop) => {
+                        selections.push(query.to_owned());
+                        continue;
+                    }
+                    Some(PutReply::Apply) | None => {
+                        selections.push(query.to_owned());
+                        json!({})
+                    }
+                }
             }
             ("GET", "/video/:/transcode/universal/stop") => {
                 assert_eq!(header("x-plex-token:"), Some("pms"));
@@ -233,12 +260,15 @@ pub fn serve_with_requests(
                     assert_eq!(query["state"], "stopped");
                     assert_eq!(query["duration"], "6000");
                     tx.send(query["time"].to_string())?;
-                } else if !selections.is_empty() {
-                    assert_eq!(query["state"], "stopped");
-                    assert_eq!(query["time"], "25000");
-                } else {
-                    assert_eq!(query["state"], "paused");
-                    assert_eq!(query["duration"], "120000");
+                } else if requests.is_none() {
+                    // Worker tests that watch requests stop playback at any position.
+                    if !selections.is_empty() {
+                        assert_eq!(query["state"], "stopped");
+                        assert_eq!(query["time"], "25000");
+                    } else {
+                        assert_eq!(query["state"], "paused");
+                        assert_eq!(query["duration"], "120000");
+                    }
                 }
                 offset = query["time"].parse()?;
                 json!({})
@@ -397,7 +427,8 @@ pub fn serve_with_requests(
                         selections,
                         [
                             "subtitleStreamID=9",
-                            "audioStreamID=7",
+                            // Subtitles are off locally, so the audio PUT also clears subtitle 9.
+                            "audioStreamID=7&subtitleStreamID=0",
                             "subtitleStreamID=8",
                             "subtitleStreamID=9",
                             "subtitleStreamID=0"
