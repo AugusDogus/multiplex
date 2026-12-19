@@ -471,6 +471,10 @@ public enum MediaStreamMatcher {
     ) -> MediaTrackDescriptor? {
         guard !tracks.isEmpty else { return nil }
 
+        if stream.kind == .audio {
+            return matchAudio(stream: stream, in: tracks, plexStreams: plexStreams)
+        }
+
         // 1. Flag compatibility is mandatory for subtitles (forced and SDH must match).
         let flagCompatible: [MediaTrackDescriptor] = tracks.filter { track in
             if stream.kind == .subtitle {
@@ -608,6 +612,252 @@ public enum MediaStreamMatcher {
         return nil
     }
 
+    /// Deterministic 1-to-1 audio matcher guaranteeing two distinct Plex audio streams never collide
+    /// onto the same native AVPlayer audio track.
+    private static func matchAudio(
+        stream: MediaStream,
+        in tracks: [MediaTrackDescriptor],
+        plexStreams: [MediaStream]
+    ) -> MediaTrackDescriptor? {
+        var plexAudio = plexStreams.filter { $0.kind == .audio }
+        if !plexAudio.contains(where: { $0.id == stream.id }) {
+            plexAudio.append(stream)
+        }
+        let assignments = assignAudioTracks(plexAudio: plexAudio, nativeTracks: tracks)
+        return assignments[stream.id]
+    }
+
+    private static func assignAudioTracks(
+        plexAudio: [MediaStream],
+        nativeTracks: [MediaTrackDescriptor]
+    ) -> [Int: MediaTrackDescriptor] {
+        var assigned: [Int: MediaTrackDescriptor] = [:]
+        var usedTrackIDs: Set<String> = []
+
+        // Pass 1a: Unambiguous 1-to-1 exact non-generic title / display-name match.
+        assignUniqueAudioMatches(
+            plexAudio: plexAudio,
+            nativeTracks: nativeTracks,
+            assigned: &assigned,
+            usedTrackIDs: &usedTrackIDs
+        ) { stream, track in
+            guard languageCompatible(stream: stream, track: track),
+                  scriptCompatible(stream: stream, track: track),
+                  titleMatchesIfDistinct(stream: stream, track: track)
+            else { return false }
+            let desiredNames = nonGenericCandidateNames(for: stream)
+            guard !desiredNames.isEmpty else { return false }
+            let trackNames = [track.rawDisplayName, track.displayName].map(normalize)
+            return desiredNames.contains { trackNames.contains($0) }
+        }
+
+        // Pass 1b: Unambiguous 1-to-1 non-generic title substring match (e.g. Commentary).
+        assignUniqueAudioMatches(
+            plexAudio: plexAudio,
+            nativeTracks: nativeTracks,
+            assigned: &assigned,
+            usedTrackIDs: &usedTrackIDs
+        ) { stream, track in
+            guard languageCompatible(stream: stream, track: track),
+                  scriptCompatible(stream: stream, track: track),
+                  let normTitle = nonGenericTitle(for: stream)
+            else { return false }
+            return normalize(track.rawDisplayName).contains(normTitle)
+                || normalize(track.displayName).contains(normTitle)
+        }
+
+        // Pass 1c: Unambiguous 1-to-1 accessibility or channel layout disambiguator match.
+        assignUniqueAudioMatches(
+            plexAudio: plexAudio,
+            nativeTracks: nativeTracks,
+            assigned: &assigned,
+            usedTrackIDs: &usedTrackIDs
+        ) { stream, track in
+            guard languageMatchesStrictly(stream: stream, track: track),
+                  scriptCompatible(stream: stream, track: track),
+                  titleMatchesIfDistinct(stream: stream, track: track)
+            else { return false }
+            let trackAD = audioAccessibilityHint(for: track)
+            let streamAD = audioAccessibilityHint(for: stream)
+            if trackAD {
+                return streamAD
+            }
+            if streamAD {
+                return false
+            }
+            if let trackChannel = audioChannelHint(for: track) {
+                return audioChannelHint(for: stream) == trackChannel
+            }
+            return false
+        }
+
+        // Pass 2: Exact 1-to-1 positional index alignment when Plex and native expose equal counts.
+        if plexAudio.count == nativeTracks.count {
+            for index in plexAudio.indices {
+                let stream = plexAudio[index]
+                let track = nativeTracks[index]
+                guard assigned[stream.id] == nil, !usedTrackIDs.contains(track.id) else { continue }
+                guard languageCompatible(stream: stream, track: track),
+                      scriptCompatible(stream: stream, track: track),
+                      audioAccessibilityHint(for: track) == audioAccessibilityHint(for: stream)
+                else { continue }
+                if let trackChannel = audioChannelHint(for: track),
+                   let streamChannel = audioChannelHint(for: stream),
+                   trackChannel != streamChannel {
+                    continue
+                }
+                assigned[stream.id] = track
+                usedTrackIDs.insert(track.id)
+            }
+        }
+
+        // Pass 3: Same-language ordinal position matching among remaining unassigned streams and
+        // remaining unused native tracks. Never allows two Plex streams to collide on one track.
+        var orderedGroupKeys: [String] = []
+        var plexGroups: [String: [MediaStream]] = [:]
+        for stream in plexAudio where assigned[stream.id] == nil {
+            let langKey = canonicalLanguage(code: stream.languageCode, name: stream.language)
+                ?? normalize(stream.language ?? "")
+            guard !langKey.isEmpty else { continue }
+            let groupKey = "\(langKey)|\(scriptHint(for: stream) ?? "")"
+            if plexGroups[groupKey] == nil {
+                orderedGroupKeys.append(groupKey)
+            }
+            plexGroups[groupKey, default: []].append(stream)
+        }
+
+        for groupKey in orderedGroupKeys {
+            guard let groupPlex = plexGroups[groupKey], let representative = groupPlex.first else {
+                continue
+            }
+            let groupNative = nativeTracks.filter { track in
+                !usedTrackIDs.contains(track.id)
+                    && languageMatchesStrictly(stream: representative, track: track)
+                    && scriptCompatible(stream: representative, track: track)
+            }
+            for (ordinal, peer) in groupPlex.enumerated() {
+                guard groupNative.indices.contains(ordinal) else { break }
+                let candidate = groupNative[ordinal]
+                guard titleMatchesIfDistinct(stream: peer, track: candidate),
+                      audioAccessibilityHint(for: candidate) == audioAccessibilityHint(for: peer)
+                else { continue }
+                if let trackChannel = audioChannelHint(for: candidate),
+                   let streamChannel = audioChannelHint(for: peer),
+                   trackChannel != streamChannel {
+                    continue
+                }
+                assigned[peer.id] = candidate
+                usedTrackIDs.insert(candidate.id)
+            }
+        }
+
+        return assigned
+    }
+
+    private static func assignUniqueAudioMatches(
+        plexAudio: [MediaStream],
+        nativeTracks: [MediaTrackDescriptor],
+        assigned: inout [Int: MediaTrackDescriptor],
+        usedTrackIDs: inout Set<String>,
+        predicate: (MediaStream, MediaTrackDescriptor) -> Bool
+    ) {
+        let unassignedStreams = plexAudio.filter { assigned[$0.id] == nil }
+        let unusedTracks = nativeTracks.filter { !usedTrackIDs.contains($0.id) }
+        guard !unassignedStreams.isEmpty, !unusedTracks.isEmpty else { return }
+
+        var streamToTracks: [Int: [MediaTrackDescriptor]] = [:]
+        var trackToStreamCount: [String: Int] = [:]
+
+        for stream in unassignedStreams {
+            let matches = unusedTracks.filter { predicate(stream, $0) }
+            guard !matches.isEmpty else { continue }
+            streamToTracks[stream.id] = matches
+            for track in matches {
+                trackToStreamCount[track.id, default: 0] += 1
+            }
+        }
+
+        for stream in unassignedStreams {
+            guard let matches = streamToTracks[stream.id],
+                  matches.count == 1,
+                  let onlyTrack = matches.first,
+                  trackToStreamCount[onlyTrack.id] == 1
+            else { continue }
+            assigned[stream.id] = onlyTrack
+            usedTrackIDs.insert(onlyTrack.id)
+        }
+    }
+
+    private static func nonGenericTitle(for stream: MediaStream) -> String? {
+        guard let rawTitle = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawTitle.isEmpty,
+              !isGenericLanguageTitle(rawTitle, stream: stream)
+        else { return nil }
+        return normalize(rawTitle)
+    }
+
+    private static func titleMatchesIfDistinct(stream: MediaStream, track: MediaTrackDescriptor) -> Bool {
+        guard let normTitle = nonGenericTitle(for: stream) else { return true }
+        return normalize(track.rawDisplayName).contains(normTitle)
+            || normalize(track.displayName).contains(normTitle)
+    }
+
+    private static func nonGenericCandidateNames(for stream: MediaStream) -> [String] {
+        candidateNames(for: stream).filter { !isGenericLanguageTitle($0, stream: stream) }
+    }
+
+    private static func audioAccessibilityHint(for stream: MediaStream) -> Bool {
+        if stream.isSDH { return true }
+        let combined = [stream.title, stream.displayTitle, stream.extendedDisplayTitle]
+            .compactMap { $0 }
+            .joined(separator: " ")
+        return mentionsAudioDescription(combined)
+    }
+
+    private static func audioAccessibilityHint(for track: MediaTrackDescriptor) -> Bool {
+        if track.isSDH { return true }
+        return mentionsAudioDescription("\(track.rawDisplayName) \(track.displayName)")
+    }
+
+    private static func mentionsAudioDescription(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("audio description")
+            || lower.contains("descriptive")
+            || lower.contains("visually impaired")
+            || lower.contains("(ad)")
+            || lower.contains("[ad]")
+    }
+
+    private static func audioChannelHint(for stream: MediaStream) -> String? {
+        if let channels = stream.channels {
+            switch channels {
+            case 1: return "1.0"
+            case 2: return "2.0"
+            case 6: return "5.1"
+            case 8: return "7.1"
+            default: return "\(channels)ch"
+            }
+        }
+        let combined = [stream.title, stream.displayTitle, stream.extendedDisplayTitle]
+            .compactMap { $0 }
+            .joined(separator: " ")
+        return audioChannelHint(in: combined)
+    }
+
+    private static func audioChannelHint(for track: MediaTrackDescriptor) -> String? {
+        audioChannelHint(in: "\(track.rawDisplayName) \(track.displayName)")
+    }
+
+    private static func audioChannelHint(in text: String) -> String? {
+        let lower = text.lowercased()
+        let tokens = Set(lower.split { !$0.isLetter && !$0.isNumber && $0 != "." }.map(String.init))
+        if tokens.contains("7.1") || tokens.contains("8ch") { return "7.1" }
+        if tokens.contains("5.1") || tokens.contains("6ch") { return "5.1" }
+        if tokens.contains("2.0") || tokens.contains("stereo") || tokens.contains("2ch") { return "2.0" }
+        if tokens.contains("1.0") || tokens.contains("mono") || tokens.contains("1ch") { return "1.0" }
+        return nil
+    }
+
     private static func candidateNames(for stream: MediaStream) -> [String] {
         var names: [String] = []
         for raw in [stream.title, stream.displayTitle, stream.extendedDisplayTitle, stream.label] {
@@ -624,9 +874,20 @@ public enum MediaStreamMatcher {
         value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private static let genericLanguageNames: Set<String> = [
+        "english", "spanish", "español", "french", "français", "german", "deutsch",
+        "italian", "italiano", "portuguese", "português", "russian", "japanese",
+        "korean", "chinese", "arabic", "hindi", "dutch", "swedish", "norwegian",
+        "danish", "finnish", "polish", "turkish", "czech", "hungarian", "greek",
+        "hebrew", "thai", "vietnamese", "indonesian", "ukrainian", "romanian",
+        "undetermined", "unknown",
+    ]
+
     private static func isGenericLanguageTitle(_ title: String, stream: MediaStream) -> Bool {
         let norm = normalize(title)
         if let lang = stream.language, normalize(lang) == norm { return true }
+        if let code = stream.languageCode, normalize(code) == norm { return true }
+        if genericLanguageNames.contains(norm) { return true }
         return norm == "sdh" || norm == "forced" || norm == "default"
     }
 

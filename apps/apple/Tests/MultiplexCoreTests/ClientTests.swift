@@ -550,6 +550,105 @@ struct PlaybackTests {
         }
         #expect(query(summaryURL)["directPlay"] == "0")
         #expect(query(summaryURL)["directStream"] == "1")
+        #expect(query(summaryURL)["directStreamAudio"] == "0")
+    }
+
+    @Test func transcodeURLEmitsDirectStreamAudioZeroWhenAudioTranscodesAndOneWhenStreamCopyable() throws {
+        let dtsItem = try Fixtures.makeTestItem(
+            ratingKey: "920",
+            partID: 9201,
+            title: "DTS Audio Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 1, "streamType": 1, "codec": "h264", "selected": true],
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "dts", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        let englishAAC = try #require(dtsItem.audioStreams.first(where: { $0.id == 5 }))
+        let frenchDTS = try #require(dtsItem.audioStreams.first(where: { $0.id == 7 }))
+
+        // 1. Unsupported DTS at Original -> directStream=1 (copy video), directStreamAudio=0 (transcode audio).
+        let dtsOriginal = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: dtsItem,
+            decoder: .avFoundation,
+            offsetSeconds: 30,
+            viewport: (1920, 1080),
+            quality: .original,
+            selectedAudio: frenchDTS
+        )
+        guard case let .hls(dtsOriginalURL, _, _, _) = dtsOriginal else {
+            Issue.record("expected HLS for DTS at Original, got \(dtsOriginal)")
+            return
+        }
+        let qDtsOriginal = query(dtsOriginalURL)
+        #expect(qDtsOriginal["directPlay"] == "0")
+        #expect(qDtsOriginal["directStream"] == "1")
+        #expect(qDtsOriginal["directStreamAudio"] == "0")
+
+        // 2. Unsupported DTS at 720p -> directStream=0 (transcode video), directStreamAudio=0 (transcode audio).
+        let dts720 = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: dtsItem,
+            decoder: .avFoundation,
+            offsetSeconds: 30,
+            viewport: (1920, 1080),
+            quality: .p720,
+            selectedAudio: frenchDTS
+        )
+        guard case let .hls(dts720URL, _, _, _) = dts720 else {
+            Issue.record("expected HLS for DTS at 720p, got \(dts720)")
+            return
+        }
+        let qDts720 = query(dts720URL)
+        #expect(qDts720["directPlay"] == "0")
+        #expect(qDts720["directStream"] == "0")
+        #expect(qDts720["directStreamAudio"] == "0")
+
+        // 3. Forced HLS audio remux on supported AAC -> directStream=1, directStreamAudio=0.
+        let forcedRemuxAAC = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: dtsItem,
+            decoder: .avFoundation,
+            offsetSeconds: 30,
+            viewport: (1920, 1080),
+            quality: .original,
+            selectedAudio: englishAAC,
+            forceHLSAudioRemux: true
+        )
+        guard case let .hls(forcedRemuxURL, _, _, _) = forcedRemuxAAC else {
+            Issue.record("expected HLS for forceHLSAudioRemux, got \(forcedRemuxAAC)")
+            return
+        }
+        let qForcedRemux = query(forcedRemuxURL)
+        #expect(qForcedRemux["directPlay"] == "0")
+        #expect(qForcedRemux["directStream"] == "1")
+        #expect(qForcedRemux["directStreamAudio"] == "0")
+
+        // 4. Supported AAC at 720p without forced audio remux -> directStream=0 (scale video), directStreamAudio=1 (copy audio).
+        let aac720 = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: dtsItem,
+            decoder: .avFoundation,
+            offsetSeconds: 30,
+            viewport: (1920, 1080),
+            quality: .p720,
+            selectedAudio: englishAAC,
+            forceHLSAudioRemux: false
+        )
+        guard case let .hls(aac720URL, _, _, _) = aac720 else {
+            Issue.record("expected HLS for AAC at 720p, got \(aac720)")
+            return
+        }
+        let qAac720 = query(aac720URL)
+        #expect(qAac720["directPlay"] == "0")
+        #expect(qAac720["directStream"] == "0")
+        #expect(qAac720["directStreamAudio"] == "1")
     }
 
     @Test func mpvDirectPlaysWhatAVFoundationCannot() throws {

@@ -1051,23 +1051,23 @@ public final class PlayerModel {
             canTriggerAudioRemuxFallback: targetServerForPlayback != nil && item.playable != .live && !isPlayingLocalFile
         )
 
-        var triggeredAudioRemuxFallback = false
         switch audioAction {
         case .none:
             break
         case let .selectNativeAudio(trackID):
             controller.selectAudioTrack(id: trackID)
         case let .triggerAudioRemuxFallback(audioID):
-            triggeredAudioRemuxFallback = true
-            triggerOneShotAudioRemuxFallback(for: item, audioID: audioID)
+            if triggerOneShotAudioRemuxFallback(for: item, audioID: audioID) {
+                return
+            }
         case let .unavailableNatively(audioID, streamLabel):
             trackSession.reportUnavailableNativeAudio(for: item, audioID: audioID, streamLabel: streamLabel)
         }
 
-        if triggeredAudioRemuxFallback {
-            return
-        }
+        applyNativeSubtitlesAfterLoad(for: item)
+    }
 
+    private func applyNativeSubtitlesAfterLoad(for item: MediaItem) {
         let nativeSubtitleTracks = controller.state.subtitleTracks
         let selectedNativeSubtitleIDs = Set(nativeSubtitleTracks.filter(\.isSelected).map(\.id))
         let action = trackSession.evaluateSubtitleTracks(
@@ -1090,15 +1090,17 @@ public final class PlayerModel {
         }
     }
 
-    private func triggerOneShotAudioRemuxFallback(for item: MediaItem, audioID: Int) {
+    @discardableResult
+    private func triggerOneShotAudioRemuxFallback(for item: MediaItem, audioID: Int) -> Bool {
         guard let targetServer = targetServerForPlayback,
               case .video = presentation,
               item.playable != .live,
               !isPlayingLocalFile
-        else { return }
+        else { return false }
 
         let ratingKey = item.ratingKey
         let serverID = targetServer.machineIdentifier
+        let generation = trackSession.generation
         let reconcile = makeReconcilePersist(for: item, server: targetServer)
 
         trackSession.triggerOneShotAudioRemuxFallback(
@@ -1118,8 +1120,18 @@ public final class PlayerModel {
             onReload: { [weak self] state, snapshot in
                 guard let self else { return }
                 self.reloadAfterBarrier(for: item, state: state, snapshot: snapshot)
+            },
+            onReconciliationFailed: { [weak self] in
+                guard let self,
+                      case let .video(currentItem) = self.presentation,
+                      currentItem.ratingKey == ratingKey,
+                      self.targetServerForPlayback?.machineIdentifier == serverID,
+                      self.trackSession.generation == generation
+                else { return }
+                self.applyNativeSubtitlesAfterLoad(for: currentItem)
             }
         )
+        return true
     }
 
     private func triggerOneShotBurnFallback(for item: MediaItem, subtitleID: Int) {

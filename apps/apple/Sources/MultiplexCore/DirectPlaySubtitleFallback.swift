@@ -166,8 +166,7 @@ public struct DirectPlaySubtitleFallback: Sendable, Equatable {
         }
 
         guard let audioID = selectedAudioID,
-              let stream = plexAudioStreams.first(where: { $0.id == audioID }),
-              !nativeAudioTracks.isEmpty
+              let stream = plexAudioStreams.first(where: { $0.id == audioID })
         else { return .none }
 
         if let matched = MediaStreamMatcher.match(

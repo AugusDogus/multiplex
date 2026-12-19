@@ -135,16 +135,17 @@ public enum PlaybackPlanner {
         server: VerifiedServer,
         item: MediaItem,
         media: PlaybackMedia,
+        decoder: DecoderProfile = .avFoundation,
         offsetSeconds: Double = 0,
         quality: PlaybackQuality = .original,
         burnSubtitles: Bool = false,
         subtitleMode: SubtitleDeliveryMode? = nil,
+        selectedAudio: MediaStream? = nil,
         forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
         session: String = UUID().uuidString
     ) throws(PlexError) -> URL {
         _ = offsetSeconds
-        _ = forceHLSAudioRemux
         let effectiveSubtitleMode: SubtitleDeliveryMode? = subtitleMode ?? (burnSubtitles ? .burn : nil)
         let path = media == .video
             ? "/video/:/transcode/universal/start.m3u8"
@@ -154,11 +155,25 @@ public enum PlaybackPlanner {
         let mustTranscode = (media == .video && quality.forceTranscode)
             || effectiveSubtitleMode == .burn
             || forceTranscode
+        // Emit `directStreamAudio=0` whenever audio must be transcoded (forced HLS audio remux or
+        // effective audio codec unsupported by the active decoder), and `1` only when stream-copyable.
+        let audioCodecUnsupported: Bool = if let found = item.firstPart,
+                                             let audioCodec = effectiveAudioCodec(
+                                                 selectedAudio: selectedAudio,
+                                                 part: found.part,
+                                                 media: found.media
+                                             ) {
+            !decoder.supportsAudioCodec(audioCodec)
+        } else {
+            false
+        }
+        let mustTranscodeAudio = forceHLSAudioRemux || audioCodecUnsupported
         var items: [(String, String)] = [
             ("path", item.key),
             ("protocol", "hls"),
             ("directPlay", "0"),
             ("directStream", mustTranscode ? "0" : "1"),
+            ("directStreamAudio", mustTranscodeAudio ? "0" : "1"),
             ("offset", "0"),
             ("waitForSegments", "1"),
             ("session", session),
@@ -283,10 +298,12 @@ public enum PlaybackPlanner {
                 server: server,
                 item: item,
                 media: kind,
+                decoder: decoder,
                 offsetSeconds: 0,
                 quality: quality,
                 burnSubtitles: burnSubtitles,
                 subtitleMode: effectiveSubtitleMode,
+                selectedAudio: selectedAudio,
                 forceHLSAudioRemux: forceHLSAudioRemux,
                 forceTranscode: forceTranscode,
                 session: transcodeSession

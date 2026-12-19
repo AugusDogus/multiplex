@@ -3151,7 +3151,9 @@ private actor PersistGate {
         #expect(action == .triggerAudioRemuxFallback(audioID: 7))
         #expect(session.attemptedAudioFallbackIDs == [7])
 
-        // 3. Barrier reconciliation PUT(7, 0) fails -> preserves playback (0 reloads), rolls back visible state, emits notice.
+        // 3. Barrier reconciliation PUT(7, 0) fails -> preserves playback (0 reloads), rolls back visible state, emits notice,
+        //    and invokes onReconciliationFailed so subtitle evaluation still runs on the current load.
+        var reconciliationFailedCallbackCount = 0
         let fallbackBarrier = session.triggerOneShotAudioRemuxFallback(
             for: item,
             audioID: 7,
@@ -3159,12 +3161,14 @@ private actor PersistGate {
             activeItem: { item },
             reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) },
-            onReload: { _, _ in reloadCount += 1 }
+            onReload: { _, _ in reloadCount += 1 },
+            onReconciliationFailed: { reconciliationFailedCallbackCount += 1 }
         )
         await gate.waitForReceivedCount(2)
         await gate.finishNext(with: .failure(reconcileError))
 
         #expect(await fallbackBarrier.value == .reconciliationFailed(rolledBackTo: baseline, error: reconcileError))
+        #expect(reconciliationFailedCallbackCount == 1)
         #expect(reloadCount == 0)
         #expect(!session.forceHLSAudioRemux)
         #expect(session.committedState == baseline)
@@ -3187,5 +3191,238 @@ private actor PersistGate {
             TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0),
             TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 0),
         ])
+    }
+
+    @Test func twoToOneSameLanguageEnglishAudioNeverCollidesAndTriggersOneShotRemuxFallback() async throws {
+        func query(_ url: URL) -> [String: String] {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+        }
+
+        // Exact 2-to-1 English reproducer: Plex has two English AAC streams (5 and 7, selected 7),
+        // while AVPlayer exposes ONLY ONE native English option (native-0).
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "914",
+            partID: 9105,
+            title: "Dual English Audio Reproducer",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "displayTitle": "English"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "displayTitle": "English", "selected": true],
+            ]
+        )
+        let stream5 = try #require(item.audioStreams.first(where: { $0.id == 5 }))
+        let stream7 = try #require(item.audioStreams.first(where: { $0.id == 7 }))
+        let singleNativeEnglish = [
+            MediaTrackDescriptor(id: "native-0", index: 0, displayName: "English", languageCode: "en"),
+        ]
+
+        // Ordinal 0 (stream 5) matches native-0; ordinal 1 (stream 7) returns nil and NEVER steals native-0!
+        #expect(MediaStreamMatcher.match(stream: stream5, in: singleNativeEnglish, plexStreams: item.audioStreams)?.id == "native-0")
+        #expect(MediaStreamMatcher.match(stream: stream7, in: singleNativeEnglish, plexStreams: item.audioStreams) == nil)
+
+        // Disambiguator guards: when a native track explicitly identifies commentary or channel layout,
+        // only the uniquely matching Plex stream claims it and the other returns nil (zero collisions).
+        let commentaryStreams = [
+            MediaStream(id: 5, streamType: 2, codec: "aac", language: "English", languageCode: "eng", displayTitle: "English", channels: 6),
+            MediaStream(id: 7, streamType: 2, codec: "aac", language: "English", languageCode: "eng", displayTitle: "English (Commentary)", title: "Commentary", channels: 2),
+        ]
+        let nativeCommentaryOnly = [
+            MediaTrackDescriptor(id: "native-0", index: 0, displayName: "English - Commentary", languageCode: "en"),
+        ]
+        #expect(MediaStreamMatcher.match(stream: commentaryStreams[1], in: nativeCommentaryOnly, plexStreams: commentaryStreams)?.id == "native-0")
+        #expect(MediaStreamMatcher.match(stream: commentaryStreams[0], in: nativeCommentaryOnly, plexStreams: commentaryStreams) == nil)
+
+        let channelStreams = [
+            MediaStream(id: 5, streamType: 2, codec: "aac", language: "English", languageCode: "eng", channels: 6),
+            MediaStream(id: 7, streamType: 2, codec: "aac", language: "English", languageCode: "eng", channels: 2),
+        ]
+        let nativeStereoOnly = [
+            MediaTrackDescriptor(id: "native-0", index: 0, displayName: "English Stereo", languageCode: "en"),
+        ]
+        #expect(MediaStreamMatcher.match(stream: channelStreams[1], in: nativeStereoOnly, plexStreams: channelStreams)?.id == "native-0")
+        #expect(MediaStreamMatcher.match(stream: channelStreams[0], in: nativeStereoOnly, plexStreams: channelStreams) == nil)
+
+        // PlayerTrackSession + DirectPlaySubtitleFallback detect stream 7 as unmatched and trigger one-shot HLS remux.
+        let session = PlayerTrackSession(quality: .original)
+        var reloads: [TrackSwitchState] = []
+        session.resetForItem(item)
+        session.beginLoad()
+        session.markTracksLoaded()
+
+        let firstAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: singleNativeEnglish,
+            selectedNativeAudioIDs: ["native-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(firstAction == .triggerAudioRemuxFallback(audioID: 7))
+        #expect(session.unmatchedAudioIDs == [7])
+        #expect(session.attemptedAudioFallbackIDs == [7])
+
+        // Re-evaluating does not loop.
+        let repeatAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: singleNativeEnglish,
+            selectedNativeAudioIDs: ["native-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(repeatAction == .none)
+
+        let fallbackTask = session.triggerOneShotAudioRemuxFallback(
+            for: item,
+            audioID: 7,
+            serverName: "Home PMS",
+            activeItem: { item },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 8_000, autoplay: true) },
+            onReload: { state, _ in reloads.append(state) }
+        )
+        let expectedRemux = TrackSwitchState(
+            selectedAudioID: 7,
+            selectedSubtitleID: nil,
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            forceHLSAudioRemux: true
+        )
+        #expect(await fallbackTask.value == .executed(
+            state: expectedRemux,
+            snapshot: LivePlaybackSnapshot(positionMs: 8_000, autoplay: true)
+        ))
+        #expect(reloads == [expectedRemux])
+
+        let remuxIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 8,
+            viewport: (1920, 1080),
+            quality: session.quality,
+            selectedAudio: stream7,
+            forceHLSAudioRemux: session.forceHLSAudioRemux
+        )
+        guard case let .hls(remuxURL, _, _, _) = remuxIntent else {
+            Issue.record("expected HLS audio remux for unmatched second English AAC stream, got \(remuxIntent)")
+            return
+        }
+        #expect(query(remuxURL)["directPlay"] == "0")
+        #expect(query(remuxURL)["directStream"] == "1")
+        #expect(query(remuxURL)["directStreamAudio"] == "0")
+    }
+
+    @Test func completedLoadWithEmptyNativeAudioTracksTriggersOneShotRemuxAndResetsOnNewItem() throws {
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "915",
+            partID: 9106,
+            title: "Empty Native Audio Load Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+
+        let session = PlayerTrackSession(quality: .original)
+        session.resetForItem(item)
+        session.beginLoad()
+
+        // 1. Before onTracksLoaded completes, an empty native audio list must NOT trigger fallback.
+        let beforeLoad = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: [],
+            selectedNativeAudioIDs: [],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(beforeLoad == .none)
+        #expect(session.unmatchedAudioIDs.isEmpty)
+        #expect(session.attemptedAudioFallbackIDs.isEmpty)
+
+        // 2. Once onTracksLoaded completes with nativeAudioTracks == [] and selected audio 7 -> triggers one-shot fallback.
+        session.markTracksLoaded()
+        let firstAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: [],
+            selectedNativeAudioIDs: [],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(firstAction == .triggerAudioRemuxFallback(audioID: 7))
+        #expect(session.unmatchedAudioIDs == [7])
+        #expect(session.attemptedAudioFallbackIDs == [7])
+
+        // 3. Subsequent evaluation on the same item must NOT loop.
+        let secondAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: [],
+            selectedNativeAudioIDs: [],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(secondAction == .none)
+
+        // 4. Switching to a new item resets fallback state so an empty load on the new item triggers once cleanly.
+        let nextItem = try Fixtures.makeTestItem(
+            ratingKey: "916",
+            partID: 9107,
+            title: "Next Empty Native Audio Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        session.resetForItem(nextItem)
+        #expect(session.unmatchedAudioIDs.isEmpty)
+        #expect(session.attemptedAudioFallbackIDs.isEmpty)
+
+        session.beginLoad()
+        session.markTracksLoaded()
+        let nextItemAction = session.evaluateAudioTracks(
+            plexAudioStreams: nextItem.audioStreams,
+            nativeAudioTracks: [],
+            selectedNativeAudioIDs: [],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(nextItemAction == .triggerAudioRemuxFallback(audioID: 7))
+
+        // 5. On local files, empty native audio list after load emits .unavailableNatively once (never loops).
+        let localSession = PlayerTrackSession(quality: .original)
+        localSession.resetForItem(item, isLocalFile: true)
+        localSession.beginLoad()
+        localSession.markTracksLoaded()
+        let localFirst = localSession.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: [],
+            selectedNativeAudioIDs: [],
+            hasActiveTranscodeSession: false,
+            isLocalFile: true,
+            canTriggerAudioRemuxFallback: false
+        )
+        guard case let .unavailableNatively(audioID, label) = localFirst else {
+            Issue.record("expected .unavailableNatively for local file with empty native audio tracks, got \(localFirst)")
+            return
+        }
+        #expect(audioID == 7)
+        #expect(label.contains("French"))
+        #expect(localSession.attemptedAudioFallbackIDs.isEmpty)
+
+        let localSecond = localSession.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: [],
+            selectedNativeAudioIDs: [],
+            hasActiveTranscodeSession: false,
+            isLocalFile: true,
+            canTriggerAudioRemuxFallback: false
+        )
+        #expect(localSecond == .none)
     }
 }
