@@ -75,7 +75,8 @@ public enum TrackSwitchOutcome: Sendable, Equatable {
     /// A newer switch or session reset superseded this ticket; caller must ignore it.
     case superseded
     /// Server persistence failed; active state was rolled back to the last committed state with zero reload.
-    case failed(rolledBackTo: TrackSwitchState, error: PlexError)
+    /// `restoreError` is non-nil when a compensating PUT to undo prior PMS drift also failed.
+    case failed(rolledBackTo: TrackSwitchState, error: PlexError, restoreError: PlexError?)
 }
 
 /// Final outcome of a serialized barrier operation (such as a quality switch or reload retry).
@@ -84,6 +85,8 @@ public enum TrackSwitchBarrierOutcome: Sendable, Equatable {
     case executed(state: TrackSwitchState, snapshot: LivePlaybackSnapshot)
     /// A newer switch, barrier, or session reset superseded this barrier before it ran.
     case superseded
+    /// Compensating PMS reconciliation failed; caller must abort the barrier and preserve existing playback.
+    case reconciliationFailed(PlexError)
 }
 
 /// Serializes Plex track-switch persistence (`PUT /library/parts/{id}`) with a monotonic generation counter.
@@ -148,12 +151,15 @@ public final class TrackSwitchCoordinator: Sendable {
     }
 
     /// Updates committed/active Plex stream IDs when item metadata finishes enriching without an intervening switch.
+    ///
+    /// Preserves any existing `persistedSelection` drift so a subsequent barrier or failed switch
+    /// still reconciles PMS if a superseded write already landed during the active item session.
+    /// `persistedSelection` is only cleared on `reset(to:)` for a new item.
     public func syncCommitted(audioID: Int?, subtitleID: Int?) {
         committedState.selectedAudioID = audioID
         committedState.selectedSubtitleID = subtitleID
         activeState.selectedAudioID = audioID
         activeState.selectedSubtitleID = subtitleID
-        persistedSelection = nil
     }
 
     /// Aligns committed/active subtitle delivery flags when playback planning forces a transcode
@@ -178,14 +184,15 @@ public final class TrackSwitchCoordinator: Sendable {
     ///    stale reloads from any currently in-flight `PUT`.
     /// 2. Awaits any currently in-flight `tailTask` before reading live playback state or mutating state.
     /// 3. If a superseded `PUT` drifted PMS away from `committedState.streamSelection`, runs a
-    ///    compensating `reconcilePersist` with `committedState`'s full pair before completing.
+    ///    compensating `reconcilePersist` with `committedState`'s full pair before completing. If
+    ///    reconciliation fails, leaves `persistedSelection` drifted, aborts without mutating state
+    ///    or calling `transformState`/`readLiveSnapshot`, and returns `.reconciliationFailed(error)`.
     /// 4. Chains onto `tailTask` so any subsequent `submit` or barrier runs strictly after this barrier.
     @discardableResult
     public func enqueueBarrier(
         transformState: @escaping @MainActor (TrackSwitchState) -> TrackSwitchState = { $0 },
         isContextValid: @escaping @MainActor () -> Bool = { true },
         reconcilePersist: (@Sendable (TrackStreamSelection) async throws(PlexError) -> Void)? = nil,
-        onReconcileError: (@MainActor (PlexError) -> Void)? = nil,
         readLiveSnapshot: @escaping @MainActor () -> LivePlaybackSnapshot,
         onComplete: @escaping @MainActor (TrackSwitchBarrierOutcome) -> Void = { _ in }
     ) -> Task<TrackSwitchBarrierOutcome, Never> {
@@ -226,9 +233,16 @@ public final class TrackSwitchCoordinator: Sendable {
                     try await reconcilePersist(expectedSelection)
                     self.recordPersisted(expectedSelection, session: mySession)
                 } catch {
-                    if self.generation == ticket, isContextValid() {
-                        onReconcileError?(error)
+                    guard self.generation == ticket, isContextValid() else {
+                        onComplete(.superseded)
+                        return .superseded
                     }
+                    // Keep `persistedSelection` at its drifted value so a subsequent retry reconciles PMS.
+                    self.activeState = self.committedState
+                    self.pendingSelection = TrackStreamSelection()
+                    let outcome: TrackSwitchBarrierOutcome = .reconciliationFailed(error)
+                    onComplete(outcome)
+                    return outcome
                 }
                 guard self.generation == ticket, isContextValid() else {
                     onComplete(.superseded)
@@ -305,13 +319,15 @@ public final class TrackSwitchCoordinator: Sendable {
                 }
                 self.pendingSelection = TrackStreamSelection()
                 let expectedSelection = self.committedState.streamSelection
+                var restoreError: PlexError?
                 if let persisted = self.persistedSelection, persisted != expectedSelection {
                     do throws(PlexError) {
                         try await persist(expectedSelection)
                         self.recordPersisted(expectedSelection, session: mySession)
-                    } catch {
-                        // Best-effort compensating persist failed; leave `persistedSelection`
-                        // at the drifted value so a later barrier or switch reconciles PMS.
+                    } catch let compensatingError {
+                        // Compensating restore failed; leave `persistedSelection` at the drifted
+                        // value so a later barrier or switch reconciles PMS, and surface the error.
+                        restoreError = compensatingError
                     }
                     guard self.generation == ticket, isContextValid() else {
                         onComplete(.superseded)
@@ -321,7 +337,11 @@ public final class TrackSwitchCoordinator: Sendable {
                 let rolledBack = self.committedState
                 self.activeState = rolledBack
                 self.pendingSelection = TrackStreamSelection()
-                let outcome: TrackSwitchOutcome = .failed(rolledBackTo: rolledBack, error: persistError)
+                let outcome: TrackSwitchOutcome = .failed(
+                    rolledBackTo: rolledBack,
+                    error: persistError,
+                    restoreError: restoreError
+                )
                 onComplete(outcome)
                 return outcome
             }

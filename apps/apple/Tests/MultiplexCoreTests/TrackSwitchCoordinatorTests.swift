@@ -196,7 +196,7 @@ private actor PersistGate {
         await gate.finishNext(with: .failure(serverError))
 
         let outcome = await task.value
-        #expect(outcome == .failed(rolledBackTo: initial, error: serverError))
+        #expect(outcome == .failed(rolledBackTo: initial, error: serverError, restoreError: nil))
         #expect(snapshotReads == 0)
         #expect(coordinator.activeState == initial)
         #expect(coordinator.committedState == initial)
@@ -644,7 +644,7 @@ private actor PersistGate {
         await gate.finishNext(with: .success(()))
 
         #expect(await t1.value == .superseded)
-        #expect(await t2.value == .failed(rolledBackTo: initial, error: serverError))
+        #expect(await t2.value == .failed(rolledBackTo: initial, error: serverError, restoreError: nil))
         #expect(coordinator.committedState == initial)
         #expect(coordinator.activeState == initial)
         #expect(coordinator.persistedSelection == initial.streamSelection)
@@ -1089,5 +1089,535 @@ private actor PersistGate {
             Issue.record("expected Direct Play for matched mov_text returning to Original, got \(plannedDirectAtOriginal)")
             return
         }
+    }
+
+    @Test func barrierAbortsAndPreservesStateWhenReconcileFailsThenSucceedsOnRetry() async {
+        @MainActor
+        final class QualityBarrierProbe {
+            var quality: PlaybackQuality = .original
+            var transformCalls = 0
+            var snapshotCalls = 0
+            var reloadCalls = 0
+            var failedErrors: [PlexError] = []
+        }
+
+        let movText = MediaStream(id: 20, streamType: 3, codec: "mov_text", language: "English")
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: movText.id)
+        let coordinator = TrackSwitchCoordinator(initialState: initial)
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+        let probe = QualityBarrierProbe()
+        let reconcileError = PlexError.httpStatus(
+            operation: "Select media streams for part 88",
+            url: "https://server.plex.direct/library/parts/88",
+            status: 503
+        )
+
+        let inFlightProposal = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: 10,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+
+        // 1. Start t1 (sub 10) and wait until its PUT is in flight on PMS.
+        let t1 = coordinator.submit(
+            selection: inFlightProposal.streamSelection,
+            proposedState: inFlightProposal,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(1)
+
+        // 2. Enqueue quality change to 720p while t1 is in flight (quality is NOT mutated eagerly).
+        let b1 = coordinator.enqueueBarrier(
+            transformState: { committed in
+                probe.transformCalls += 1
+                var updated = committed
+                let mode = PlaybackPlanner.effectiveSubtitleMode(for: movText, quality: .p720)
+                updated.subtitleDeliveryMode = mode
+                updated.isBurningSubtitles = (mode == .burn)
+                return updated
+            },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: {
+                probe.snapshotCalls += 1
+                return LivePlaybackSnapshot(positionMs: 12_000, autoplay: true)
+            },
+            onComplete: { outcome in
+                switch outcome {
+                case .executed:
+                    probe.quality = .p720
+                    probe.reloadCalls += 1
+                case let .reconciliationFailed(error):
+                    probe.failedErrors.append(error)
+                case .superseded:
+                    break
+                }
+            }
+        )
+
+        // 3. t1 succeeds on PMS (drifting PMS to sub 10), then barrier's reconcile PUT fails with 503.
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(reconcileError))
+
+        #expect(await t1.value == .superseded)
+        #expect(await b1.value == .reconciliationFailed(reconcileError))
+        // Barrier aborted cleanly: transformState, readLiveSnapshot, reload, and quality mutation never ran.
+        #expect(probe.transformCalls == 0)
+        #expect(probe.snapshotCalls == 0)
+        #expect(probe.reloadCalls == 0)
+        #expect(probe.quality == .original)
+        #expect(probe.failedErrors == [reconcileError])
+        #expect(coordinator.committedState == initial)
+        #expect(coordinator.activeState == initial)
+        // Drift is preserved so the next retry reconciles PMS again.
+        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+
+        // 4. User retries 720p -> reconcile PUT runs again, succeeds, and barrier executes!
+        let b2 = coordinator.enqueueBarrier(
+            transformState: { committed in
+                probe.transformCalls += 1
+                var updated = committed
+                let mode = PlaybackPlanner.effectiveSubtitleMode(for: movText, quality: .p720)
+                updated.subtitleDeliveryMode = mode
+                updated.isBurningSubtitles = (mode == .burn)
+                return updated
+            },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: {
+                probe.snapshotCalls += 1
+                return LivePlaybackSnapshot(positionMs: 14_000, autoplay: true)
+            },
+            onComplete: { outcome in
+                if case .executed = outcome {
+                    probe.quality = .p720
+                    probe.reloadCalls += 1
+                }
+            }
+        )
+        await gate.waitForReceivedCount(3)
+        await gate.finishNext(with: .success(()))
+
+        let expectedBurnState = TrackSwitchState(
+            selectedAudioID: 1,
+            selectedSubtitleID: movText.id,
+            isBurningSubtitles: true,
+            subtitleDeliveryMode: .burn
+        )
+        #expect(await b2.value == .executed(
+            state: expectedBurnState,
+            snapshot: LivePlaybackSnapshot(positionMs: 14_000, autoplay: true)
+        ))
+        #expect(probe.transformCalls == 1)
+        #expect(probe.snapshotCalls == 1)
+        #expect(probe.reloadCalls == 1)
+        #expect(probe.quality == .p720)
+        #expect(coordinator.committedState == expectedBurnState)
+        #expect(coordinator.activeState == expectedBurnState)
+        #expect(coordinator.persistedSelection == initial.streamSelection)
+        #expect(await gate.serverSelection == initial.streamSelection)
+        #expect(await gate.received == [
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20),
+            TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20),
+        ])
+        #expect(await gate.maxConcurrent == 1)
+    }
+
+    @Test func syncCommittedPreservesPersistedSelectionDriftAcrossMetadataRefresh() async {
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let coordinator = TrackSwitchCoordinator(initialState: initial)
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+        let reconcileError = PlexError.httpStatus(
+            operation: "Select media streams for part 99",
+            url: "https://server.plex.direct/library/parts/99",
+            status: 503
+        )
+
+        // 1. Drift PMS via superseded PUT followed by failed barrier reconciliation.
+        let sub10 = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 10, isBurningSubtitles: true, subtitleDeliveryMode: .burn)
+        let t1 = coordinator.submit(
+            selection: sub10.streamSelection,
+            proposedState: sub10,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 1_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(1)
+
+        let failedBarrier = coordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 1_500, autoplay: true) }
+        )
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(reconcileError))
+        #expect(await t1.value == .superseded)
+        #expect(await failedBarrier.value == .reconciliationFailed(reconcileError))
+        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+
+        // 2. Metadata enrichment completes and calls syncCommitted -> must NOT clear known drift!
+        coordinator.syncCommitted(audioID: 1, subtitleID: 20)
+        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        #expect(coordinator.committedState.streamSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 20))
+
+        // 3. Subsequent barrier still sees drift and reconciles PMS back to (1, 20).
+        let retryBarrier = coordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 2_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(3)
+        await gate.finishNext(with: .success(()))
+        #expect(await retryBarrier.value == .executed(
+            state: initial,
+            snapshot: LivePlaybackSnapshot(positionMs: 2_000, autoplay: true)
+        ))
+        #expect(coordinator.persistedSelection == initial.streamSelection)
+        #expect(await gate.serverSelection == initial.streamSelection)
+
+        // 4. On a fresh item with nil persistedSelection, syncCommitted leaves it nil (zero extra PUTs).
+        let freshCoordinator = TrackSwitchCoordinator(initialState: TrackSwitchState())
+        let freshGate = PersistGate()
+        freshCoordinator.syncCommitted(audioID: 7, subtitleID: nil)
+        #expect(freshCoordinator.persistedSelection == nil)
+        let freshBarrier = freshCoordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await freshGate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 0, autoplay: true) }
+        )
+        #expect(await freshBarrier.value == .executed(
+            state: TrackSwitchState(selectedAudioID: 7, selectedSubtitleID: nil),
+            snapshot: LivePlaybackSnapshot(positionMs: 0, autoplay: true)
+        ))
+        #expect(await freshGate.received.isEmpty)
+    }
+
+    @Test func failedSaveAndFailedCompensatingRestoreReportsBothErrorsAndRetainsDrift() async {
+        let initial = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 20)
+        let coordinator = TrackSwitchCoordinator(initialState: initial)
+        let gate = PersistGate(initialServerSelection: initial.streamSelection)
+        let persistError = PlexError.httpStatus(
+            operation: "Select media streams for part 77",
+            url: "https://server.plex.direct/library/parts/77",
+            status: 503
+        )
+        let restoreError = PlexError.httpStatus(
+            operation: "Select media streams for part 77",
+            url: "https://server.plex.direct/library/parts/77",
+            status: 502
+        )
+
+        let sub10 = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 10, isBurningSubtitles: true, subtitleDeliveryMode: .burn)
+        let sub11 = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 11, isBurningSubtitles: true, subtitleDeliveryMode: .burn)
+
+        let t1 = coordinator.submit(
+            selection: sub10.streamSelection,
+            proposedState: sub10,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(1)
+
+        let t2 = coordinator.submit(
+            selection: sub11.streamSelection,
+            proposedState: sub11,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) }
+        )
+
+        // t1 lands on PMS (drifting PMS to sub 10), t2 fails with 503, compensating restore fails with 502.
+        await gate.finishNext(with: .success(()))
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(persistError))
+        await gate.waitForReceivedCount(3)
+        await gate.finishNext(with: .failure(restoreError))
+
+        #expect(await t1.value == .superseded)
+        #expect(await t2.value == .failed(rolledBackTo: initial, error: persistError, restoreError: restoreError))
+        #expect(coordinator.committedState == initial)
+        #expect(coordinator.activeState == initial)
+        // Drift must remain recorded so the next barrier reconciles PMS back to (1, 20).
+        #expect(coordinator.persistedSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+        #expect(await gate.serverSelection == TrackStreamSelection(audioStreamID: 1, subtitleStreamID: 10))
+
+        // Next barrier detects drift and reconciles PMS cleanly.
+        let barrier = coordinator.enqueueBarrier(
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) }
+        )
+        await gate.waitForReceivedCount(4)
+        await gate.finishNext(with: .success(()))
+        #expect(await barrier.value == .executed(
+            state: initial,
+            snapshot: LivePlaybackSnapshot(positionMs: 12_000, autoplay: true)
+        ))
+        #expect(coordinator.persistedSelection == initial.streamSelection)
+        #expect(await gate.serverSelection == initial.streamSelection)
+        #expect(await gate.maxConcurrent == 1)
+    }
+
+    @Test func directPlayUnmatchedSubtitleFallbackFiresOncePersistsAcrossQualityReloadAndResetsOnNewItem() async throws {
+        func query(_ url: URL) -> [String: String] {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+        }
+
+        // Direct-playable MP4 carrying an embedded ASS subtitle (id 42) that AVPlayer does not expose natively.
+        let itemJSON: [String: Any] = [
+            "ratingKey": "500",
+            "key": "/library/metadata/500",
+            "type": "movie",
+            "title": "Direct Play Fallback Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 5001,
+                    "key": "/library/parts/5001/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 1, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 42, "streamType": 3, "codec": "ass", "language": "English", "languageCode": "eng", "selected": true],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let assStream = try #require(item.subtitleStreams.first(where: { $0.id == 42 }))
+
+        var fallback = DirectPlaySubtitleFallback()
+        let coordinator = TrackSwitchCoordinator(initialState: TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 42))
+
+        // 1. Before native tracks finish loading, evaluateSubtitleTracks must NOT fire fallback or mark unmatched.
+        fallback.beginLoad()
+        let preLoadAction = fallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 42,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [],
+            selectedNativeSubtitleIDs: [],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: true
+        )
+        #expect(preLoadAction == .none)
+        #expect(fallback.unmatchedEmbeddedSubtitleIDs.isEmpty)
+        #expect(fallback.attemptedBurnFallbackIDs.isEmpty)
+
+        // 2. onTracksLoaded fires with zero matching AVPlayer subtitle tracks -> triggers one-shot burn fallback.
+        fallback.markTracksLoaded()
+        let firstAction = fallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 42,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [],
+            selectedNativeSubtitleIDs: [],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: true
+        )
+        #expect(firstAction == .triggerBurnFallback(subtitleID: 42))
+        #expect(fallback.unmatchedEmbeddedSubtitleIDs == [42])
+        #expect(fallback.attemptedBurnFallbackIDs == [42])
+
+        // 3. Repeated evaluation for the same unmatched subtitle ID must NOT re-trigger (guarded by attempted set).
+        let secondAction = fallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 42,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [],
+            selectedNativeSubtitleIDs: [],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: true
+        )
+        #expect(secondAction == .none)
+
+        // 4. Execute the one-shot burn fallback barrier -> upgrades state to `.burn` and plans HLS burn-in.
+        let burnBarrier = coordinator.enqueueBarrier(
+            transformState: { committed in
+                DirectPlaySubtitleFallback.applyBurnFallback(to: committed, subtitleID: 42)
+            },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 15_000, autoplay: true) }
+        )
+        guard case let .executed(burnedState, _) = await burnBarrier.value else {
+            Issue.record("expected one-shot burn fallback barrier to execute")
+            return
+        }
+        #expect(burnedState.isBurningSubtitles)
+        #expect(burnedState.subtitleDeliveryMode == .burn)
+        fallback.beginLoad()
+
+        // 5. Quality reload Original -> 720p -> Original preserves unmatched subtitle ID 42 and keeps burning!
+        let p720State = fallback.reconciledTrackState(burnedState, for: item, quality: .p720)
+        #expect(p720State.isBurningSubtitles)
+        #expect(p720State.subtitleDeliveryMode == .burn)
+        fallback.beginLoad()
+
+        let backToOriginalState = fallback.reconciledTrackState(p720State, for: item, quality: .original)
+        #expect(backToOriginalState.isBurningSubtitles)
+        #expect(backToOriginalState.subtitleDeliveryMode == .burn)
+        #expect(!fallback.isNativeTrackMatched(for: 42))
+
+        let plannedOriginal = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 20,
+            viewport: (1920, 1080),
+            quality: .original,
+            burnSubtitles: backToOriginalState.isBurningSubtitles,
+            subtitleMode: backToOriginalState.subtitleDeliveryMode,
+            selectedSubtitle: assStream
+        )
+        guard case let .hls(burnURL, _, _, _) = plannedOriginal else {
+            Issue.record("expected HLS burn when returning 720p -> Original for unmatched subtitle 42, got \(plannedOriginal)")
+            return
+        }
+        #expect(query(burnURL)["subtitles"] == "burn")
+        #expect(query(burnURL)["subtitleSize"] == "100")
+        #expect(query(burnURL)["directStream"] == "0")
+
+        // 6. New item reset() clears unmatched & attempted sets and tracksLoaded flag cleanly.
+        fallback.reset()
+        #expect(fallback.unmatchedEmbeddedSubtitleIDs.isEmpty)
+        #expect(fallback.attemptedBurnFallbackIDs.isEmpty)
+        #expect(!fallback.tracksLoadedForCurrentLoad)
+        #expect(fallback.isNativeTrackMatched(for: 42))
+
+        // On the new item, an unmatched subtitle can trigger its one-shot fallback fresh.
+        fallback.markTracksLoaded()
+        let freshItemAction = fallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 42,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [],
+            selectedNativeSubtitleIDs: [],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: true
+        )
+        #expect(freshItemAction == .triggerBurnFallback(subtitleID: 42))
+    }
+
+    @Test func directPlaySubtitleFallbackNeverFiresWhenNativeAVTrackMatchedAndRestoresDirectPlayOnOriginal() throws {
+        let itemJSON: [String: Any] = [
+            "ratingKey": "501",
+            "key": "/library/metadata/501",
+            "type": "movie",
+            "title": "Native Matched Subtitle Movie",
+            "duration": 6_000_000,
+            "Media": [[
+                "videoCodec": "h264",
+                "audioCodec": "aac",
+                "width": 1920,
+                "height": 1080,
+                "Part": [[
+                    "id": 5002,
+                    "key": "/library/parts/5002/file",
+                    "container": "mp4",
+                    "Stream": [
+                        ["id": 1, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                        ["id": 43, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "selected": true],
+                    ],
+                ]],
+            ]],
+        ]
+        let item = try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: itemJSON))
+        let movTextStream = try #require(item.subtitleStreams.first(where: { $0.id == 43 }))
+        let nativeTrack = MediaTrackDescriptor(id: "av-sub-0", index: 0, displayName: "English", languageCode: "en")
+
+        var fallback = DirectPlaySubtitleFallback()
+        fallback.beginLoad()
+        fallback.markTracksLoaded()
+
+        // 1. Native track matches -> selects AVPlayer track directly and NEVER triggers burn fallback.
+        let action = fallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 43,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [nativeTrack],
+            selectedNativeSubtitleIDs: [],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: true
+        )
+        #expect(action == .selectNativeSubtitle(trackID: "av-sub-0"))
+        #expect(fallback.unmatchedEmbeddedSubtitleIDs.isEmpty)
+        #expect(fallback.attemptedBurnFallbackIDs.isEmpty)
+
+        // Already-selected native track is a no-op.
+        let alreadySelected = fallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 43,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [nativeTrack],
+            selectedNativeSubtitleIDs: ["av-sub-0"],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: true
+        )
+        #expect(alreadySelected == .none)
+
+        // 2. Quality reload 720p -> Original restores Direct Play because track 43 matched natively.
+        let initialState = TrackSwitchState(selectedAudioID: 1, selectedSubtitleID: 43)
+        let p720State = fallback.reconciledTrackState(initialState, for: item, quality: .p720)
+        #expect(p720State.isBurningSubtitles)
+        #expect(p720State.subtitleDeliveryMode == .burn)
+
+        let backToOriginalState = fallback.reconciledTrackState(p720State, for: item, quality: .original)
+        #expect(!backToOriginalState.isBurningSubtitles)
+        #expect(backToOriginalState.subtitleDeliveryMode == nil)
+
+        let plannedOriginal = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 20,
+            viewport: (1920, 1080),
+            quality: .original,
+            burnSubtitles: backToOriginalState.isBurningSubtitles,
+            subtitleMode: backToOriginalState.subtitleDeliveryMode,
+            selectedSubtitle: movTextStream
+        )
+        guard case .direct = plannedOriginal else {
+            Issue.record("expected Direct Play when returning 720p -> Original for matched mov_text, got \(plannedOriginal)")
+            return
+        }
+
+        // 3. Offline / Live TV (`canTriggerBurnFallback: false`) never fires burn fallback or populates attempted set.
+        var offlineFallback = DirectPlaySubtitleFallback()
+        offlineFallback.markTracksLoaded()
+        let offlineAction = offlineFallback.evaluateSubtitleTracks(
+            selectedSubtitleID: 43,
+            plexSubtitleStreams: item.subtitleStreams,
+            nativeSubtitleTracks: [],
+            selectedNativeSubtitleIDs: [],
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            quality: .original,
+            forceHLSAudioRemux: false,
+            hasActiveTranscodeSession: false,
+            canTriggerBurnFallback: false
+        )
+        #expect(offlineAction == .none)
+        #expect(offlineFallback.attemptedBurnFallbackIDs.isEmpty)
     }
 }
