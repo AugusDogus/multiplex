@@ -619,16 +619,23 @@ impl Session {
             ..self.clone()
         })
     }
-    pub(crate) fn select_stream(&self, part: u64, kind: u8, id: u64) -> Result<()> {
-        let field = match kind {
-            2 => "audioStreamID",
-            3 => "subtitleStreamID",
-            _ => return Err(Error::Media),
-        };
+    pub(crate) fn select_streams(
+        &self,
+        part: u64,
+        audio_stream_id: Option<u64>,
+        subtitle_stream_id: Option<u64>,
+    ) -> Result<()> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(id) = audio_stream_id {
+            query.append_pair("audioStreamID", &id.to_string());
+        }
+        if let Some(id) = subtitle_stream_id {
+            query.append_pair("subtitleStreamID", &id.to_string());
+        }
         self.client.request(
             "PUT",
             &self.endpoint.connection.uri,
-            &format!("/library/parts/{part}?{field}={id}"),
+            &format!("/library/parts/{part}?{}", query.finish()),
             Some(&self.server_token),
             None,
         )?;

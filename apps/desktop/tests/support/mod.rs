@@ -79,6 +79,13 @@ pub fn serve_with_download(
     listener: TcpListener,
     clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
 ) -> Result {
+    serve_with_requests(listener, clip, None)
+}
+pub fn serve_with_requests(
+    listener: TcpListener,
+    clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
+    requests: Option<std::sync::mpsc::Sender<String>>,
+) -> Result {
     let mut logins = 0;
     let addr = listener.local_addr()?;
     let mut current = 0;
@@ -204,12 +211,18 @@ pub fn serve_with_download(
             }
             ("PUT", "/library/parts/42") => {
                 selections.push(query.to_owned());
+                if let Some(tx) = &requests {
+                    tx.send(target.to_owned())?;
+                }
                 json!({})
             }
             ("GET", "/video/:/transcode/universal/stop") => {
                 assert_eq!(header("x-plex-token:"), Some("pms"));
                 let id = uuid::Uuid::parse_str(query.strip_prefix("session=").ok_or("session")?)?;
                 assert!(stopped.insert(id));
+                if let Some(tx) = &requests {
+                    tx.send(target.to_owned())?;
+                }
                 json!({})
             }
             ("GET", "/:/timeline") => {
@@ -379,7 +392,7 @@ pub fn serve_with_download(
                 room.clone()
             }
             ("DELETE", "/rooms/room-1") => {
-                if !selections.is_empty() || !stopped.is_empty() {
+                if requests.is_none() && (!selections.is_empty() || !stopped.is_empty()) {
                     assert_eq!(
                         selections,
                         [

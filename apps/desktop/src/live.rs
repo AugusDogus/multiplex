@@ -392,6 +392,8 @@ struct Worker {
     direct: Option<url::Url>,
     fallback: bool,
     transcode: Option<uuid::Uuid>,
+    missing_audio: Option<u64>,
+    server_audio: Option<u64>,
     server_subtitle: Option<u64>,
     quality: Quality,
     apply_tracks: bool,
@@ -426,6 +428,8 @@ impl Worker {
             direct: None,
             fallback: false,
             transcode: None,
+            missing_audio: None,
+            server_audio: None,
             server_subtitle: None,
             quality: Quality::Original,
             apply_tracks: false,
@@ -497,6 +501,24 @@ impl Worker {
         }
     }
 
+    // Direct Play changes tracks locally. PMS transcodes the selections saved on the part.
+    fn persist_streams(&mut self, audio: Option<u64>, subtitle: Option<u64>) -> Result<()> {
+        let audio = audio.filter(|id| Some(*id) != self.server_audio);
+        let subtitle = subtitle.filter(|id| Some(*id) != self.server_subtitle);
+        if audio.is_none() && subtitle.is_none() {
+            return Ok(());
+        }
+        self.session
+            .select_streams(self.details.part_id.ok_or(Error::Media)?, audio, subtitle)?;
+        if let Some(id) = audio {
+            self.server_audio = Some(id);
+        }
+        if let Some(id) = subtitle {
+            self.server_subtitle = (id != 0).then_some(id);
+        }
+        Ok(())
+    }
+
     fn plan(&mut self, quality: Quality, force_hls: bool) -> Result<url::Url> {
         let direct = self.direct.as_ref().ok_or(Error::Media)?;
         let subtitles = Subtitles::for_details(&self.details);
@@ -509,18 +531,13 @@ impl Worker {
             || direct.path() == "/video/:/transcode/universal/start.m3u8";
         let id = uuid::Uuid::new_v4();
         let url = if use_hls {
-            // Direct Play track changes are local. PMS burns the selection saved on the part.
-            if subtitles == Subtitles::Burn
-                && let Some(stream) = self.details.selected(3)
-                && self.server_subtitle != Some(stream.id)
-            {
-                self.session.select_stream(
-                    self.details.part_id.ok_or(Error::Media)?,
-                    3,
-                    stream.id,
-                )?;
-                self.server_subtitle = Some(stream.id);
-            }
+            self.persist_streams(
+                self.details.selected(2).map(|stream| stream.id),
+                self.details
+                    .selected(3)
+                    .filter(|_| subtitles == Subtitles::Burn)
+                    .map(|stream| stream.id),
+            )?;
             self.session
                 .hls(&self.playing_key, quality, id, subtitles)?
         } else {
@@ -644,12 +661,23 @@ impl Worker {
                 Err(Error::Playback(crate::playback::PlaybackError::MissingTrack)) => true,
                 Err(error) => return Err(error),
             };
+        let restore_direct = matches!(setting, Setting::Subtitle(None))
+            && self.quality == Quality::Original
+            && self.transcode.is_some()
+            && Subtitles::for_details(&self.details) == Subtitles::Burn
+            && self
+                .details
+                .selected(2)
+                .is_none_or(|s| self.missing_audio != Some(s.id));
         if replan {
-            self.session
-                .select_stream(self.details.part_id.ok_or(Error::Media)?, kind, id)?;
-            if kind == 3 {
-                self.server_subtitle = (id != 0).then_some(id);
+            if kind == 2 {
+                self.persist_streams(Some(id), None)?;
+            } else {
+                self.persist_streams(self.details.selected(2).map(|stream| stream.id), Some(id))?;
             }
+        }
+        if kind == 2 && !hls {
+            self.missing_audio = replan.then_some(id);
         }
         for s in &mut self.details.streams {
             if s.stream_type == kind {
@@ -657,7 +685,7 @@ impl Worker {
             }
         }
         if replan {
-            self.change_quality(self.quality, true)?;
+            self.change_quality(self.quality, !restore_direct)?;
         }
         Ok(())
     }
@@ -742,6 +770,8 @@ impl Worker {
                 Box::new(InWindowPlayer::new(surface.clone())?)
             };
         let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
+        self.missing_audio = None;
+        self.server_audio = details.selected(2).map(|stream| stream.id);
         self.server_subtitle = details.selected(3).map(|stream| stream.id);
         self.details = details.clone();
         self.playing_key = item.key().to_owned();
@@ -1035,7 +1065,7 @@ mod tests {
         }
         fn configure(&mut self, setting: Setting) -> std::result::Result<(), PlaybackError> {
             match setting {
-                Setting::Subtitle(None | Some(1)) => Ok(()),
+                Setting::Audio(1 | 2) | Setting::Subtitle(None | Some(1)) => Ok(()),
                 _ => Err(PlaybackError::MissingTrack),
             }
         }
@@ -1043,6 +1073,96 @@ mod tests {
             Err(Error::Media)
         }
     }
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn with_direct_play(
+        test: impl FnOnce(&mut Worker, Receiver<String>) -> TestResult,
+    ) -> TestResult {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || support::serve_with_requests(listener, None, Some(tx)));
+        let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        let catalog = session.catalog()?;
+        let mut worker = Worker::new(session, catalog, Arc::new(|_| {}), false);
+        worker.playing_key = "101".into();
+        worker.direct = Some(worker.session.stream("/library/parts/42/video.mp4")?);
+        worker.details.part_id = Some(42);
+        worker.details.streams = serde_json::from_value(serde_json::json!([
+            {"id":5,"streamType":2},{"id":6,"streamType":2,"selected":true},{"id":7,"streamType":2},
+            {"id":8,"streamType":3,"codec":"pgs"},{"id":9,"streamType":3,"codec":"srt"}
+        ]))?;
+        worker.server_audio = Some(6);
+        let direct = worker.plan(Quality::Original, false)?;
+        let mut player = MockVideoSurface::new(16, 16)?;
+        player.load(direct.as_str(), MediaKind::Movie, 120000)?;
+        worker.player = Some(Box::new(player));
+        let result = test(&mut worker, rx);
+        worker.session.delete("room-1")?;
+        server
+            .join()
+            .map_err(|_| "fixture thread")?
+            .map_err(|e| e.to_string())?;
+        result
+    }
+
+    #[test]
+    fn lowering_quality_persists_local_audio_and_subtitles_before_hls() -> TestResult {
+        for (subtitle, query) in [
+            (None, "audioStreamID=7"),
+            (Some(1), "audioStreamID=7&subtitleStreamID=9"),
+        ] {
+            with_direct_play(|worker, requests| {
+                worker.switch_track(Setting::Audio(2))?;
+                if let Some(index) = subtitle {
+                    worker.switch_track(Setting::Subtitle(Some(index)))?;
+                }
+                assert!(worker.transcode.is_none());
+                assert!(requests.try_recv().is_err());
+
+                worker.change_quality(Quality::P720, false)?;
+                assert_eq!(requests.try_recv()?, format!("/library/parts/42?{query}"));
+                let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+                let url = url::Url::parse(&tel.media_key)?;
+                assert_eq!(url.path(), "/video/:/transcode/universal/start.m3u8");
+
+                let session = worker.transcode.ok_or("missing HLS session")?;
+                worker.change_quality(Quality::P480, false)?;
+                assert_eq!(
+                    requests.try_recv()?,
+                    format!("/video/:/transcode/universal/stop?session={session}")
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_burned_subtitles_at_original_stops_hls_and_restores_direct_play() -> TestResult {
+        with_direct_play(|worker, requests| {
+            worker.switch_track(Setting::Subtitle(Some(0)))?;
+            let burn = worker.transcode.ok_or("missing burn session")?;
+            assert_eq!(requests.try_recv()?, "/library/parts/42?subtitleStreamID=8");
+
+            worker.switch_track(Setting::Subtitle(None))?;
+            worker.restore_tracks()?;
+            let tel = worker.player.as_ref().ok_or("player")?.telemetry();
+            assert_eq!(
+                url::Url::parse(&tel.media_key)?.path(),
+                "/library/parts/42/video.mp4"
+            );
+            assert!(worker.transcode.is_none());
+            assert_eq!(requests.try_recv()?, "/library/parts/42?subtitleStreamID=0");
+            assert_eq!(
+                requests.try_recv()?,
+                format!("/video/:/transcode/universal/stop?session={burn}")
+            );
+            Ok(())
+        })
+    }
+
     #[test]
     fn missing_audio_and_transcoded_subtitles_replace_sessions_at_the_current_time()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
