@@ -122,6 +122,8 @@ public protocol PlaybackController: AnyObject, Sendable {
     var state: PlaybackState { get }
     /// Called once when the current item plays to its end (music queue advance, rotation).
     var onEnded: (@MainActor () -> Void)? { get set }
+    /// Called when the loaded asset finishes discovering its native audio and subtitle tracks.
+    var onTracksLoaded: (@MainActor () -> Void)? { get set }
 
     func load(_ intent: PlaybackIntent, resumeAtMs: UInt64, autoplay: Bool)
     func play()

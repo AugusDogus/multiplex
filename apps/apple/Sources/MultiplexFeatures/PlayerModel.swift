@@ -67,6 +67,7 @@ public final class PlayerModel {
     @ObservationIgnored private var didAutoScrobble = false
     @ObservationIgnored private var activeTranscodeSession: (id: String, server: VerifiedServer)?
     @ObservationIgnored private var activeDownloadKey: DownloadKey?
+    @ObservationIgnored private var loadedQuality: PlaybackQuality = .original
     @ObservationIgnored private var forceHLSAudioRemux = false
     @ObservationIgnored private var subtitleDeliveryMode: SubtitleDeliveryMode?
     @ObservationIgnored private let trackSwitchCoordinator = TrackSwitchCoordinator()
@@ -85,6 +86,7 @@ public final class PlayerModel {
         self.tier = tier
         controller = PlaybackEngines.make(backend)
         controller.onEnded = { [weak self] in self?.itemEnded() }
+        controller.onTracksLoaded = { [weak self] in self?.applyNativeTracksAfterLoad() }
     }
 
     public var current: MediaItem? {
@@ -297,6 +299,7 @@ public final class PlayerModel {
            let localURL = downloads?.localFileURL(for: key) {
             let mediaKind: PlaybackMedia = item.playable == .audio ? .audio : .video
             let intent = PlaybackIntent.direct(url: localURL, media: mediaKind, container: localURL.pathExtension.lowercased())
+            loadedQuality = .original
             error = nil
             self.presentation = presentation
             if !preserveTrackSelection {
@@ -321,6 +324,11 @@ public final class PlayerModel {
             )
             return
         }
+        let selectedSubtitle: MediaStream? = if preserveTrackSelection {
+            selectedPlexSubtitleID.flatMap { id in item.subtitleStreams.first(where: { $0.id == id }) }
+        } else {
+            item.subtitleStreams.first(where: \.selected)
+        }
         do throws(PlexError) {
             let intent = try PlaybackPlanner.plan(
                 identity: identity,
@@ -335,16 +343,44 @@ public final class PlayerModel {
                 quality: quality,
                 burnSubtitles: isBurningSubtitles,
                 subtitleMode: subtitleDeliveryMode,
+                selectedSubtitle: selectedSubtitle,
                 forceHLSAudioRemux: forceHLSAudioRemux
             )
             if let sessionID = intent.transcodeSessionID {
                 activeTranscodeSession = (id: sessionID, server: targetServer)
             }
+            loadedQuality = quality
             error = nil
             self.presentation = presentation
             if !preserveTrackSelection {
                 syncSelectedPlexStreams(from: item)
+                if item.playable == .video {
+                    let mode = PlaybackPlanner.effectiveSubtitleMode(
+                        for: selectedSubtitle,
+                        quality: quality,
+                        forceHLSAudioRemux: forceHLSAudioRemux,
+                        forceTranscode: intent.transcodeSessionID != nil && !quality.forceTranscode && !forceHLSAudioRemux,
+                        nativeTrackMatched: true
+                    )
+                    subtitleDeliveryMode = mode
+                    isBurningSubtitles = (mode == .burn)
+                }
                 trackSwitchCoordinator.reset(to: currentTrackSwitchState)
+            } else if item.playable == .video, intent.transcodeSessionID != nil, selectedSubtitle != nil {
+                // Keep delivery flags aligned when an incompatible container (e.g. MKV) forces transcode
+                // even on `.original` quality and upgrades an active embedded subtitle to `.burn`.
+                let mode = PlaybackPlanner.effectiveSubtitleMode(
+                    for: selectedSubtitle,
+                    quality: quality,
+                    forceHLSAudioRemux: forceHLSAudioRemux,
+                    forceTranscode: true,
+                    nativeTrackMatched: !isBurningSubtitles
+                )
+                if subtitleDeliveryMode != mode || isBurningSubtitles != (mode == .burn) {
+                    subtitleDeliveryMode = mode
+                    isBurningSubtitles = (mode == .burn)
+                    trackSwitchCoordinator.syncSubtitleDelivery(isBurning: isBurningSubtitles, mode: subtitleDeliveryMode)
+                }
             }
             controller.load(intent, resumeAtMs: resumeAtMs, autoplay: autoplay)
             if !isRoomActive && playbackSpeed != 1.0 {
@@ -423,6 +459,7 @@ public final class PlayerModel {
                        self.sidecarSubtitles?.streamID != subID {
                         self.loadSidecarSubtitle(streamID: subID, key: key, server: server)
                     }
+                    self.applyNativeTracksAfterLoad()
                 }
             }
 
@@ -718,35 +755,105 @@ public final class PlayerModel {
         controller.setRate(speed)
     }
 
-    /// Switches playback quality (Original / 1080p / 720p / 480p) and reloads at the current position.
+    /// Switches playback quality (Original / 1080p / 720p / 480p) and reloads at the current position,
+    /// serialized strictly behind any in-flight `PUT /library/parts/{id}` stream switch.
     public func setQuality(_ next: PlaybackQuality) {
         guard next != quality else { return }
         quality = next
-        guard targetServerForPlayback != nil, let item = current, case .video = presentation, item.playable != .live else { return }
-        resetTrackSwitchesPreservingCommitted()
-        let live = livePlaybackSnapshot()
-        start(
-            item,
-            presentation: presentation,
-            resumeAtMs: live.positionMs,
-            autoplay: live.autoplay,
-            preserveScrobble: true,
-            preserveTrackSelection: true
+        guard let targetServer = targetServerForPlayback,
+              let item = current,
+              case .video = presentation,
+              item.playable != .live
+        else { return }
+
+        let ratingKey = item.ratingKey
+        let serverID = targetServer.machineIdentifier
+        let targetQuality = next
+
+        trackSwitchCoordinator.enqueueBarrier(
+            transformState: { [weak self] committed in
+                guard let self else { return committed }
+                let activeItem = self.current ?? item
+                return self.reconciledTrackState(committed, for: activeItem, quality: targetQuality)
+            },
+            isContextValid: { [weak self] in
+                guard let self else { return false }
+                return self.current?.ratingKey == ratingKey
+                    && self.targetServerForPlayback?.machineIdentifier == serverID
+                    && self.quality == targetQuality
+            },
+            readLiveSnapshot: { [weak self] in
+                self?.livePlaybackSnapshot() ?? LivePlaybackSnapshot(positionMs: 0, autoplay: false)
+            },
+            onComplete: { [weak self] outcome in
+                guard let self else { return }
+                switch outcome {
+                case let .executed(state, snapshot):
+                    self.applyTrackSwitchState(state)
+                    let activeItem = self.current ?? item
+                    if state.isBurningSubtitles {
+                        self.subtitleTask?.cancel()
+                        self.sidecarSubtitles = nil
+                        self.controller.selectSubtitleTrack(id: nil)
+                    }
+                    self.start(
+                        activeItem,
+                        presentation: self.presentation,
+                        resumeAtMs: snapshot.positionMs,
+                        autoplay: snapshot.autoplay,
+                        preserveScrobble: true,
+                        preserveTrackSelection: true
+                    )
+                case .superseded:
+                    break
+                }
+            }
         )
     }
 
-    /// Retries loading the active item at the current position (e.g. after switching quality).
+    /// Retries loading the active item at the current position (e.g. after switching quality),
+    /// serialized strictly behind any in-flight `PUT /library/parts/{id}` stream switch.
     public func retryCurrent() {
         guard let item = current else { return }
-        resetTrackSwitchesPreservingCommitted()
-        let resumeMs = controller.state.positionMs
-        start(
-            item,
-            presentation: presentation,
-            resumeAtMs: resumeMs,
-            autoplay: true,
-            preserveScrobble: true,
-            preserveTrackSelection: true
+        let ratingKey = item.ratingKey
+        let downloadKey = activeDownloadKey
+
+        trackSwitchCoordinator.enqueueBarrier(
+            transformState: { [weak self] committed in
+                guard let self, self.targetServerForPlayback != nil else { return committed }
+                let activeItem = self.current ?? item
+                return self.reconciledTrackState(committed, for: activeItem, quality: self.quality)
+            },
+            isContextValid: { [weak self] in
+                guard let self else { return false }
+                return self.current?.ratingKey == ratingKey && self.activeDownloadKey == downloadKey
+            },
+            readLiveSnapshot: { [weak self] in
+                LivePlaybackSnapshot(positionMs: self?.controller.state.positionMs ?? 0, autoplay: true)
+            },
+            onComplete: { [weak self] outcome in
+                guard let self else { return }
+                switch outcome {
+                case let .executed(state, snapshot):
+                    self.applyTrackSwitchState(state)
+                    let activeItem = self.current ?? item
+                    if state.isBurningSubtitles {
+                        self.subtitleTask?.cancel()
+                        self.sidecarSubtitles = nil
+                        self.controller.selectSubtitleTrack(id: nil)
+                    }
+                    self.start(
+                        activeItem,
+                        presentation: self.presentation,
+                        resumeAtMs: snapshot.positionMs,
+                        autoplay: snapshot.autoplay,
+                        preserveScrobble: true,
+                        preserveTrackSelection: true
+                    )
+                case .superseded:
+                    break
+                }
+            }
         )
     }
 
@@ -856,6 +963,20 @@ public final class PlayerModel {
             return
         }
 
+        if let subID = proposed.selectedSubtitleID,
+           let subtitleStream = item.subtitleStreams.first(where: { $0.id == subID }) {
+            let nativeSubMatched = !proposed.isBurningSubtitles
+                || matchAVTrack(for: subtitleStream, in: controller.state.subtitleTracks, plexStreams: item.subtitleStreams) != nil
+            let mode = PlaybackPlanner.effectiveSubtitleMode(
+                for: subtitleStream,
+                quality: quality,
+                forceHLSAudioRemux: proposed.forceHLSAudioRemux,
+                nativeTrackMatched: nativeSubMatched
+            )
+            proposed.subtitleDeliveryMode = mode
+            proposed.isBurningSubtitles = (mode == .burn)
+        }
+
         submitTrackSwitch(
             for: item,
             server: targetServer,
@@ -938,40 +1059,33 @@ public final class PlayerModel {
             return
         }
 
-        // Embedded text subtitle: switch natively when matched in AVMediaSelectionGroup,
+        // Embedded text subtitle: switch natively when Direct Playing and matched in AVMediaSelectionGroup,
         // otherwise force HLS transcode with `subtitles=burn` and a fresh session UUID
         // (live PMS rejects `subtitles=sidecar` on `X-Plex-Platform=iOS` with HTTP 400).
         let matchedAV = matchAVTrack(for: stream, in: controller.state.subtitleTracks, plexStreams: item.subtitleStreams)
-        if let matchedAV {
-            proposed.selectedSubtitleID = streamID
-            proposed.isBurningSubtitles = false
-            proposed.subtitleDeliveryMode = nil
-
-            guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else {
+        guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else {
+            if let matchedAV {
+                proposed.selectedSubtitleID = streamID
+                proposed.isBurningSubtitles = false
+                proposed.subtitleDeliveryMode = nil
                 trackSwitchCoordinator.commitLocal(proposed)
                 applyTrackSwitchState(proposed)
                 subtitleTask?.cancel()
                 sidecarSubtitles = nil
                 controller.selectSubtitleTrack(id: matchedAV.id)
-                return
             }
-
-            submitTrackSwitch(
-                for: item,
-                server: targetServer,
-                partID: partID,
-                selection: TrackStreamSelection(subtitleStreamID: streamID),
-                proposedState: proposed,
-                noticeKeyPrefix: "streams-sub",
-                failureMessage: "Could not switch subtitles on \(targetServer.name). Current subtitles keep playing; try again."
-            )
             return
         }
 
-        guard let targetServer = targetServerForPlayback, let partID = item.firstPart?.part.id else { return }
+        let mode = PlaybackPlanner.effectiveSubtitleMode(
+            for: stream,
+            quality: quality,
+            forceHLSAudioRemux: proposed.forceHLSAudioRemux,
+            nativeTrackMatched: matchedAV != nil
+        )
         proposed.selectedSubtitleID = streamID
-        proposed.isBurningSubtitles = true
-        proposed.subtitleDeliveryMode = .burn
+        proposed.isBurningSubtitles = (mode == .burn)
+        proposed.subtitleDeliveryMode = mode
 
         submitTrackSwitch(
             for: item,
@@ -1007,10 +1121,58 @@ public final class PlayerModel {
         applyTrackSwitchState(state)
     }
 
-    private func resetTrackSwitchesPreservingCommitted() {
-        let committed = trackSwitchCoordinator.committedState
-        trackSwitchCoordinator.reset(to: committed)
-        applyTrackSwitchState(committed)
+    private func reconciledTrackState(
+        _ state: TrackSwitchState,
+        for item: MediaItem,
+        quality: PlaybackQuality
+    ) -> TrackSwitchState {
+        var updated = state
+        let selectedSubtitle = state.selectedSubtitleID.flatMap { id in
+            item.subtitleStreams.first(where: { $0.id == id })
+        }
+        let mode = PlaybackPlanner.effectiveSubtitleMode(
+            for: selectedSubtitle,
+            quality: quality,
+            forceHLSAudioRemux: state.forceHLSAudioRemux,
+            nativeTrackMatched: true
+        )
+        updated.subtitleDeliveryMode = mode
+        updated.isBurningSubtitles = (mode == .burn)
+        return updated
+    }
+
+    private func applyNativeTracksAfterLoad() {
+        guard case let .video(item) = presentation else { return }
+
+        if !forceHLSAudioRemux,
+           activeTranscodeSession == nil,
+           let audioID = selectedPlexAudioID,
+           let stream = item.audioStreams.first(where: { $0.id == audioID }),
+           let matchedAV = matchAVTrack(for: stream, in: controller.state.audioTracks, plexStreams: item.audioStreams),
+           !matchedAV.isSelected {
+            controller.selectAudioTrack(id: matchedAV.id)
+        }
+
+        if isBurningSubtitles || subtitleDeliveryMode == .burn {
+            if controller.state.subtitleTracks.contains(where: \.isSelected) {
+                controller.selectSubtitleTrack(id: nil)
+            }
+            return
+        }
+
+        guard let subID = selectedPlexSubtitleID,
+              let stream = item.subtitleStreams.first(where: { $0.id == subID })
+        else { return }
+
+        if stream.isSidecarTextSubtitle {
+            if controller.state.subtitleTracks.contains(where: \.isSelected) {
+                controller.selectSubtitleTrack(id: nil)
+            }
+        } else if !stream.isImageSubtitle,
+                  let matchedAV = matchAVTrack(for: stream, in: controller.state.subtitleTracks, plexStreams: item.subtitleStreams),
+                  !matchedAV.isSelected {
+            controller.selectSubtitleTrack(id: matchedAV.id)
+        }
     }
 
     private func livePlaybackSnapshot() -> LivePlaybackSnapshot {
@@ -1039,6 +1201,10 @@ public final class PlayerModel {
             proposedState: proposedState,
             isTranscoding: { [weak self] in
                 self?.activeTranscodeSession != nil
+            },
+            forceReload: { [weak self] in
+                guard let self else { return false }
+                return self.quality != self.loadedQuality
             },
             isContextValid: { [weak self] in
                 guard let self else { return false }

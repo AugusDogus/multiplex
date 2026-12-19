@@ -16,6 +16,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public let backend = PlaybackBackend.avFoundation
     public private(set) var state = PlaybackState()
     @ObservationIgnored public var onEnded: (@MainActor () -> Void)?
+    @ObservationIgnored public var onTracksLoaded: (@MainActor () -> Void)?
     @ObservationIgnored public let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
@@ -306,6 +307,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             self.audibleGroup = groups.value.audible
             self.legibleGroup = groups.value.legible
             self.publishTrackOptions(for: currentItem)
+            self.onTracksLoaded?()
         }
     }
 

@@ -173,6 +173,33 @@ public enum PlaybackPlanner {
         return try PlexURL.make(server.uri, path: path, items: items, operation: "Build transcode URL for \(item.title)")
     }
 
+    /// Resolves the PMS subtitle delivery mode for a selected subtitle stream under the active
+    /// quality, audio-remux, transcode, and native-track matching state.
+    ///
+    /// - Off (`nil`) or non-subtitle stream -> `nil` (`subtitles=none`).
+    /// - External client-rendered sidecar text subtitle (`isSidecarTextSubtitle`) -> `nil` (`subtitles=none`).
+    /// - Bitmap/image subtitle (PGS, VobSub, DVB) -> `.burn` regardless of quality.
+    /// - Embedded text subtitle (`mov_text`, `srt`, `ass`, etc.):
+    ///   - `.burn` whenever video goes through an HLS transcode (`quality.forceTranscode`,
+    ///     `forceHLSAudioRemux`, or `forceTranscode`) so PMS does not drop active captions.
+    ///   - `nil` when Direct Playing on `.original` and `nativeTrackMatched` is `true`.
+    ///   - `.burn` when `!nativeTrackMatched`.
+    public static func effectiveSubtitleMode(
+        for subtitle: MediaStream?,
+        quality: PlaybackQuality = .original,
+        forceHLSAudioRemux: Bool = false,
+        forceTranscode: Bool = false,
+        nativeTrackMatched: Bool = true
+    ) -> SubtitleDeliveryMode? {
+        guard let subtitle, subtitle.kind == .subtitle else { return nil }
+        if subtitle.isSidecarTextSubtitle { return nil }
+        if subtitle.isImageSubtitle { return .burn }
+        if quality.forceTranscode || forceHLSAudioRemux || forceTranscode {
+            return .burn
+        }
+        return nativeTrackMatched ? nil : .burn
+    }
+
     /// Decides direct play vs HLS (native or transcode) vs image for one item.
     public static func plan(
         identity: ClientIdentity,
@@ -184,6 +211,7 @@ public enum PlaybackPlanner {
         quality: PlaybackQuality = .original,
         burnSubtitles: Bool = false,
         subtitleMode: SubtitleDeliveryMode? = nil,
+        selectedSubtitle: MediaStream? = nil,
         forceHLSAudioRemux: Bool = false,
         forceTranscode: Bool = false,
         transcodeSession: String = UUID().uuidString
@@ -205,7 +233,20 @@ public enum PlaybackPlanner {
         case .video, .audio:
             let kind: PlaybackMedia = playable == .audio ? .audio : .video
             let offset = max(0, offsetSeconds)
-            let effectiveSubtitleMode: SubtitleDeliveryMode? = kind == .video ? (subtitleMode ?? (burnSubtitles ? .burn : nil)) : nil
+            let canDirect = canDirectPlay(media: media, container: container, kind: kind, decoder: decoder)
+            let explicitSubtitleMode: SubtitleDeliveryMode? = kind == .video ? (subtitleMode ?? (burnSubtitles ? .burn : nil)) : nil
+            let resolvedStreamSubtitleMode: SubtitleDeliveryMode? = if kind == .video, let selectedSubtitle {
+                effectiveSubtitleMode(
+                    for: selectedSubtitle,
+                    quality: quality,
+                    forceHLSAudioRemux: forceHLSAudioRemux,
+                    forceTranscode: forceTranscode || (container != "m3u8" && !canDirect),
+                    nativeTrackMatched: explicitSubtitleMode != .burn
+                )
+            } else {
+                nil
+            }
+            let effectiveSubtitleMode = explicitSubtitleMode ?? resolvedStreamSubtitleMode
             let requiresHLS = forceHLSAudioRemux
                 || forceTranscode
                 || (kind == .video && (quality.forceTranscode || effectiveSubtitleMode != nil))
@@ -215,7 +256,7 @@ public enum PlaybackPlanner {
                 let url = try PlexURL.server(server.uri, key: part.key, items: items, operation: op)
                 return .hls(url: url, media: kind, live: false, startSeconds: offset)
             }
-            if !requiresHLS, canDirectPlay(media: media, container: container, kind: kind, decoder: decoder) {
+            if !requiresHLS, canDirect {
                 let url = try PlexURL.server(server.uri, key: part.key, items: [("X-Plex-Token", server.accessToken)], operation: op)
                 return .direct(url: url, media: kind, container: container)
             }
