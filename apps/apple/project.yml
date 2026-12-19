@@ -1,0 +1,44 @@
+name: MultiplexApp
+options:
+  bundleIdPrefix: gg.multiplex
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+
+packages:
+  Multiplex:
+    path: .
+
+targets:
+  MultiplexiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Apps/MultiplexiOS
+    info:
+      path: Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: Multiplex
+        PRODUCT_BUNDLE_IDENTIFIER: gg.multiplex.ios
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Multiplex
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - package: Multiplex
+        product: MultiplexFeatures
+      - package: Multiplex
+        product: MultiplexDesign
+      - package: Multiplex
+        product: MultiplexDesignTokens
+    scheme:
+      testTargets: []

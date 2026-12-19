@@ -66,4 +66,10 @@ export class PlaybackUnsupported extends S.TaggedError<PlaybackUnsupported>()(
   },
 ) {}
 
+/** The DVR guide has no on-air program with a playable stream for this channel right now. */
+export class LiveTvUnavailable extends S.TaggedError<LiveTvUnavailable>()("LiveTvUnavailable", {
+  channelId: S.String,
+  message: S.String,
+}) {}
+
 export type RequestError = NetworkError | HttpStatusError | DecodeError;

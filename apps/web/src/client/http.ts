@@ -100,7 +100,13 @@ export function requestJson<A>(
 
 /** A call whose body we do not need (for example `204 No Content`). */
 export function requestVoid(operation: string, url: URL, options: RequestOptions) {
-  return send(operation, url, options).pipe(Effect.asVoid);
+  return send(operation, url, options).pipe(
+    // Drain the body so the connection is released; its content is irrelevant.
+    Effect.flatMap((response) =>
+      Effect.promise(() => response.arrayBuffer().catch(() => undefined)),
+    ),
+    Effect.asVoid,
+  );
 }
 
 export function redact(url: URL) {

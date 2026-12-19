@@ -18,10 +18,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let port = if let Some(i) = args.iter().position(|a| a == "--mcp-port") {
+        args.remove(i);
+        if i == args.len() {
+            return Err("--mcp-port requires a loopback port".into());
+        }
+        Some(args.remove(i))
+    } else {
+        std::env::var("MPX_DESKTOP_MCP_PORT").ok()
+    };
     let tooling = args.iter().any(|a| {
         matches!(
             a.as_str(),
-            "--snap" | "--tree" | "--scene" | "--help" | "--list-scenes" | "--audit"
+            "--snap"
+                | "--tree"
+                | "--scene"
+                | "--help"
+                | "--list-scenes"
+                | "--audit"
+                | "--plan"
+                | "--html"
+                | "--video"
+                | "--out"
+                | "--trace"
+                | "--strip"
         )
     });
     let spec = build_app_spec();
@@ -53,7 +73,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         state
     } else {
-        DesktopState::interactive_with_token(client, token)
+        let mut state = DesktopState::interactive_with_token(client.with_credentials()?, token);
+        if let Some(value) = port {
+            state.enable_mcp(value.parse::<std::num::NonZeroU16>()?.get())?;
+        }
+        state
     };
     spec.with_state(state).args(args).try_run()?;
     Ok(())

@@ -151,14 +151,20 @@ export function order(participants: readonly (typeof candidate.Type)[]) {
         (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0),
     );
 }
-export function log(events: readonly (typeof message.Type)[], capacity: number) {
+export function socialLog(capacity: number) {
   const chats = new Map<string, string>();
   const reactions = new Map<string, string>();
-  for (const event of events) {
+  function append(event: typeof message.Type) {
     const ring = event.kind === "chat" ? chats : reactions;
-    if (ring.has(event.id)) continue;
+    if (ring.has(event.id)) return;
     ring.set(event.id, event.kind === "chat" ? event.body : event.emoji);
     if (ring.size > capacity) ring.delete(ring.keys().next().value ?? "");
   }
+  return { chats, reactions, append };
+}
+
+export function log(events: readonly (typeof message.Type)[], capacity: number) {
+  const { chats, reactions, append } = socialLog(capacity);
+  for (const event of events) append(event);
   return { chats, reactions };
 }

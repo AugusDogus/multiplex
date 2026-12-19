@@ -214,6 +214,23 @@
   inset-block-end: var(--web-space-2);
   inset-inline-end: var(--web-space-2);
 }
+.mpx-tile__watched {
+  position: absolute;
+  inset-block-start: var(--web-space-2);
+  inset-inline-end: var(--web-space-2);
+  display: grid;
+  place-items: center;
+  inline-size: calc(var(--mpx-poster-gap) * 1.25);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--web-scrim);
+  color: var(--mpx-color-text-primary);
+  box-shadow: 0 0 0 var(--mpx-min-stroke) var(--mpx-color-surface4);
+}
+.mpx-tile__watched .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.75);
+  block-size: calc(var(--mpx-poster-gap) * 0.75);
+}
 .mpx-tile__progress {
   position: absolute;
   inset-inline: 0;
@@ -281,6 +298,55 @@
   font-size: var(--mpx-font-size-title);
   font-weight: 700;
 }
+.mpx-shelf__link {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.mpx-shelf__link > span {
+  color: var(--mpx-color-text-tertiary);
+  transition: color var(--mpx-duration-lift) var(--mpx-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .mpx-shelf__link:hover > span {
+    color: var(--mpx-color-text-primary);
+  }
+}
+/* "See all" end cap: same footprint as a poster tile so the row ends cleanly. */
+.mpx-shelf__more {
+  inline-size: var(--mpx-poster-width);
+  aspect-ratio: var(--mpx-tile-poster-aspect);
+  display: grid;
+  place-items: center;
+  border: var(--web-hairline);
+  border-radius: var(--mpx-tile-radius);
+  background: var(--mpx-color-surface1);
+  color: var(--mpx-color-text-secondary);
+  font: inherit;
+  font-size: var(--mpx-font-size-caption);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform var(--mpx-duration-lift) var(--mpx-ease),
+    color var(--mpx-duration-lift) var(--mpx-ease);
+}
+.mpx-shelf__more:focus-visible {
+  outline: none;
+  transform: scale(var(--mpx-focus-scale));
+  color: var(--mpx-color-text-primary);
+  box-shadow:
+    0 0 0 var(--mpx-focus-outline-width) var(--mpx-focus-outline-color),
+    var(--web-glow);
+}
+@media (hover: hover) and (pointer: fine) {
+  .mpx-shelf__more:hover {
+    color: var(--mpx-color-text-primary);
+    transform: scale(var(--mpx-focus-hover-scale));
+  }
+}
 .mpx-shelf__row {
   display: grid;
   grid-auto-flow: column;
@@ -306,7 +372,8 @@
   position: relative;
   display: grid;
   align-items: end;
-  min-block-size: calc(var(--mpx-hero-height-vh) * 1vh);
+  /* A little under the token height so the first shelf peeks above the fold. */
+  min-block-size: calc(var(--mpx-hero-height-vh) * 0.85vh);
   overflow: hidden;
   isolation: isolate;
   background: var(--mpx-color-surface1);
@@ -348,7 +415,7 @@
     calc(var(--mpx-hero-logo-max-width-pct) * 1%),
     calc(var(--mpx-poster-width) * 3)
   );
-  padding: var(--web-space-5) var(--web-gutter) var(--web-space-4);
+  padding: var(--web-space-4) var(--web-gutter) var(--web-space-3);
 }
 .mpx-hero__overline {
   margin: 0;
@@ -375,6 +442,11 @@
 .mpx-hero__synopsis {
   font-size: var(--mpx-font-size-body);
   text-wrap: pretty;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 .mpx-hero__actions {
   display: flex;
@@ -493,14 +565,18 @@
   place-items: center;
   overflow: hidden;
 }
+/* Media fills the viewport and letterboxes inside it: no box, padding or offset of its own. */
 .mpx-transport__stage video,
 .mpx-transport__photo {
   position: absolute;
   inset: 0;
   inline-size: 100%;
   block-size: 100%;
+  margin: 0;
+  display: block;
   object-fit: contain;
-  background: var(--mpx-color-canvas);
+  object-position: center;
+  background: transparent;
 }
 .mpx-transport__artwork {
   inline-size: min(60vmin, calc(var(--mpx-poster-width) * 2));
@@ -795,6 +871,144 @@
   --drift: var(--mpx-color-warning);
 }
 
+/* Settings popover: radio lists for audio, subtitles, quality and speed. */
+.mpx-settings {
+  position: absolute;
+  inset-block-end: calc(100% + var(--web-space-2));
+  inset-inline-end: 0;
+  z-index: 2;
+  display: grid;
+  gap: var(--web-space-3);
+  inline-size: max-content;
+  min-inline-size: calc(var(--mpx-poster-width) * 1.4);
+  max-inline-size: min(calc(100vw - var(--web-space-5)), calc(var(--mpx-poster-width) * 2.4));
+  max-block-size: 60dvh;
+  overflow-y: auto;
+  padding: var(--web-space-3);
+  border-radius: var(--mpx-sheet-radius);
+  border: var(--web-hairline);
+  background: color-mix(in srgb, var(--mpx-color-surface1) 94%, transparent);
+  box-shadow: var(--web-glow);
+  transform-origin: bottom right;
+  transition:
+    transform var(--mpx-duration-lift) var(--mpx-ease),
+    opacity var(--mpx-duration-lift) var(--mpx-ease);
+}
+@starting-style {
+  .mpx-settings {
+    transform: scale(0.95);
+    opacity: 0;
+  }
+}
+.mpx-settings__group {
+  display: grid;
+  gap: var(--web-space-1);
+}
+.mpx-settings__group [role="radiogroup"] {
+  display: grid;
+}
+.mpx-settings__label,
+.mpx-settings__empty {
+  margin: 0;
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 700;
+  color: var(--mpx-color-text-tertiary);
+}
+.mpx-settings__choice {
+  display: flex;
+  align-items: center;
+  gap: var(--web-space-2);
+  padding: var(--web-space-1) var(--web-space-2);
+  border: 0;
+  border-radius: var(--web-radius-control);
+  background: transparent;
+  color: var(--mpx-color-text-secondary);
+  font: inherit;
+  font-size: var(--mpx-font-size-caption);
+  text-align: start;
+  cursor: pointer;
+}
+.mpx-settings__choice::before {
+  content: "";
+  flex: none;
+  inline-size: var(--web-space-2);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 var(--mpx-min-stroke) var(--mpx-color-text-tertiary);
+}
+.mpx-settings__choice[aria-checked="true"] {
+  color: var(--mpx-color-text-primary);
+  font-weight: 600;
+}
+.mpx-settings__choice[aria-checked="true"]::before {
+  background: var(--mpx-color-accent);
+  box-shadow: none;
+}
+.mpx-settings__choice:focus-visible {
+  outline: var(--web-focus-ring);
+  outline-offset: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .mpx-settings__choice:hover {
+    background: var(--transport-wash);
+  }
+}
+
+/* Skip Intro / Up Next float above the controls and stay visible while the chrome hides. */
+.mpx-transport__prompts {
+  position: absolute;
+  inset-inline-end: var(--web-gutter);
+  inset-block-end: calc(var(--mpx-poster-gap) * 7);
+  z-index: 1;
+  display: grid;
+  justify-items: end;
+  gap: var(--web-space-3);
+  transition: inset-inline-end var(--mpx-duration-sheet) var(--mpx-ease);
+}
+.mpx-transport[data-chat="open"] .mpx-transport__prompts {
+  inset-inline-end: calc(var(--web-chat-drawer) + var(--web-space-4));
+}
+.mpx-button.mpx-transport__skip {
+  padding: var(--web-space-2) var(--web-space-4);
+  border: var(--mpx-min-stroke) solid var(--mpx-color-text-primary);
+  background: color-mix(in srgb, var(--mpx-color-canvas) 70%, transparent);
+  backdrop-filter: blur(var(--mpx-focus-glow-radius));
+}
+@media (hover: hover) and (pointer: fine) {
+  .mpx-button.mpx-transport__skip:hover {
+    background: var(--mpx-color-accent);
+    color: var(--mpx-color-on-accent);
+  }
+}
+.mpx-up-next {
+  display: grid;
+  gap: var(--web-space-1);
+  inline-size: min(calc(100vw - var(--web-space-5)), calc(var(--mpx-poster-width) * 2));
+  padding: var(--web-space-3);
+  border-radius: var(--mpx-sheet-radius);
+  border: var(--web-hairline);
+  background: color-mix(in srgb, var(--mpx-color-surface1) 92%, transparent);
+  backdrop-filter: blur(var(--mpx-focus-glow-radius));
+}
+.mpx-up-next__label,
+.mpx-up-next__detail {
+  margin: 0;
+  font-size: var(--mpx-font-size-overline);
+  color: var(--mpx-color-text-tertiary);
+}
+.mpx-up-next__title {
+  margin: 0;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mpx-up-next__actions {
+  display: flex;
+  gap: var(--web-space-2);
+  margin-block-start: var(--web-space-2);
+}
+
 .mpx-reaction-picker {
   position: absolute;
   inset-block-end: calc(100% + var(--web-space-2));
@@ -991,6 +1205,8 @@
   .mpx-icon-button,
   .mpx-sheet__panel,
   .mpx-reaction-picker,
+  .mpx-settings,
+  .mpx-shelf__more,
   .mpx-seat__avatar,
   .mpx-transport__chrome,
   .mpx-scrubber,
@@ -1003,6 +1219,8 @@
   .mpx-tile:focus-visible .mpx-tile__art,
   .mpx-tile:active .mpx-tile__art,
   .mpx-tile:hover .mpx-tile__art,
+  .mpx-shelf__more:focus-visible,
+  .mpx-shelf__more:hover,
   .mpx-button:active:not(:disabled),
   .mpx-icon-button:active:not(:disabled) {
     transform: none;

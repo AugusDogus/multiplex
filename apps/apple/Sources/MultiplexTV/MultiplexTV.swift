@@ -24,6 +24,7 @@ struct MultiplexTV: App {
 private enum Destination: Hashable {
     case media(MediaKind)
     case together
+    case search
 }
 
 private struct TVShell: View {
@@ -41,6 +42,9 @@ private struct TVShell: View {
             }
             Tab("Watch Together", systemImage: "person.2.fill", value: Destination.together) {
                 WatchTogetherView()
+            }
+            Tab("Search", systemImage: "magnifyingglass", value: Destination.search, role: .search) {
+                SearchView()
             }
         }
         .overlay(alignment: .bottomTrailing) {

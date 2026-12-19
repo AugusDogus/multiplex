@@ -1,6 +1,7 @@
 import {
   type FocusEvent,
   type ReactNode,
+  type SyntheticEvent,
   type Ref,
   useEffect,
   useImperativeHandle,
@@ -10,6 +11,7 @@ import {
 import type { PlaybackIntent } from "../../client/playback";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { PlayerIcon } from "./PlayerIcon";
+import { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
 import { ReactionPicker, type ReactionName, SeatDots, type SeatView } from "./Room";
 import { clock, SeekBar, VolumeSlider } from "./Scrubber";
 
@@ -51,6 +53,40 @@ export type SyncCommand = {
   readonly action: ArbiterAction;
 };
 
+/** What the media element reports, for progress tracking. Times are milliseconds. */
+export type PlaybackSample = {
+  readonly kind: "Tick" | "Seeked";
+  readonly paused: boolean;
+  readonly positionMs: number;
+  readonly durationMs: number;
+};
+
+/** A floating "Skip Intro" style button shown while the playhead is inside a span. */
+export type SkipPrompt = {
+  readonly label: string;
+  readonly startMs: number;
+  readonly endMs: number;
+};
+
+/** The next item card, shown in the last stretch of playback or once credits begin. */
+export type UpNextPrompt = {
+  readonly title: string;
+  readonly detail?: string;
+  /** Show the card from here (for example the credits marker) instead of only near the end. */
+  readonly fromMs?: number;
+  readonly onPlay: () => void;
+};
+
+export const UpNext = {
+  leadSeconds: 30,
+  /** In the last `leadSeconds` of a known duration, or once `fromMs` (credits) is reached. */
+  visible: (prompt: UpNextPrompt, currentSeconds: number, durationSeconds: number) =>
+    Number.isFinite(durationSeconds) &&
+    durationSeconds > 0 &&
+    (durationSeconds - currentSeconds <= UpNext.leadSeconds ||
+      (prompt.fromMs !== undefined && currentSeconds * 1000 >= prompt.fromMs)),
+} as const;
+
 /** Measured player position for drift correction, exposed to the Watch Together layer. */
 export type TransportHandle = { readonly positionMs: () => number | undefined };
 
@@ -73,6 +109,11 @@ export type TransportProps = {
   readonly onToggleChat?: () => void;
   readonly onClose: () => void;
   readonly handle?: Ref<TransportHandle>;
+  /** Track pickers (audio, subtitles, quality). Speed is added for solo VOD playback. */
+  readonly settings?: readonly SettingsGroup[];
+  readonly skips?: readonly SkipPrompt[];
+  readonly upNext?: UpNextPrompt;
+  readonly onSample?: (sample: PlaybackSample) => void;
   /** Room overlay (chat drawer, reaction bursts). */
   readonly children?: ReactNode;
 };
@@ -86,7 +127,11 @@ type Clock = {
 type Volume = { readonly level: number; readonly muted: boolean };
 
 /** Player behaviour, not styling: how long chrome lingers while playing, and the skip size. */
-const Player = { chromeIdleMs: 3000, skipSeconds: 10 } as const;
+const Player = {
+  chromeIdleMs: 3000,
+  skipSeconds: 10,
+  rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
+} as const;
 
 function bufferedEnd(el: HTMLMediaElement) {
   const t = el.currentTime;
@@ -106,6 +151,9 @@ export function Transport(props: TransportProps) {
   const [blocked, setBlocked] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const [picker, setPicker] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   /** Recent pointer or key activity; lapses after `Player.chromeIdleMs`. */
   const [awake, setAwake] = useState(true);
@@ -191,6 +239,7 @@ export function Transport(props: TransportProps) {
 
   const latest = useRef(command);
   latest.current = command;
+  const appliedSeq = useRef<number | undefined>(undefined);
   const nudgeReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(nudgeReset.current), []);
   const apply = (target: SyncCommand | undefined) => {
@@ -198,7 +247,10 @@ export function Transport(props: TransportProps) {
     // Before metadata loads, seeks and play() are lost; onLoadedMetadata re-applies.
     if (!el || !target || el.readyState < HTMLMediaElement.HAVE_METADATA) return;
     const { action } = target;
-    if (action.kind === "hard_seek") el.currentTime = action.positionMs / 1000;
+    // A reload (track or quality change) re-runs this on new metadata; never replay an old seek.
+    if (action.kind === "hard_seek" && appliedSeq.current !== target.seq)
+      el.currentTime = action.positionMs / 1000;
+    appliedSeq.current = target.seq;
     clearTimeout(nudgeReset.current);
     el.playbackRate = action.kind === "soft_nudge" ? action.rate : 1;
     // A nudge closes its drift in bounded time; then return to 1.0x rather than overshooting.
@@ -232,6 +284,19 @@ export function Transport(props: TransportProps) {
     return () => document.removeEventListener("fullscreenchange", update);
   }, []);
 
+  const onSample = useRef(props.onSample);
+  onSample.current = props.onSample;
+  const sample = (kind: PlaybackSample["kind"]) => {
+    const el = media.current;
+    if (el)
+      onSample.current?.({
+        kind,
+        paused: el.paused,
+        positionMs: el.currentTime * 1000,
+        durationMs: el.duration * 1000,
+      });
+  };
+
   const sync = () => {
     const el = media.current;
     if (el)
@@ -248,6 +313,41 @@ export function Transport(props: TransportProps) {
   };
 
   const live = intent.kind === "Hls" && intent.live;
+  // Rate changes would fight Watch Together drift correction, so only solo VOD offers them.
+  const speedAllowed = props.drift.kind === "Solo" && !live && intent.kind !== "Image";
+  useEffect(() => {
+    const el = media.current;
+    if (el && speedAllowed) el.playbackRate = rate;
+  }, [rate, speedAllowed]);
+  const settingsGroups: readonly SettingsGroup[] = [
+    ...(props.settings ?? []),
+    ...(speedAllowed
+      ? [
+          {
+            id: "speed",
+            label: "Speed",
+            choices: Player.rates.map((r) => ({
+              id: String(r),
+              label: r === 1 ? "Normal" : `${r}×`,
+            })),
+            selected: String(rate),
+            onSelect: (id: string) => setRate(Number(id)),
+          },
+        ]
+      : []),
+  ];
+  const hasSettings = settingsGroups.some((g) => g.choices.length > 1);
+
+  const positionMs = time.current * 1000;
+  const skipPrompt = live
+    ? undefined
+    : props.skips?.find((s) => s.startMs <= positionMs && positionMs < s.endMs);
+  const { upNext } = props;
+  const upNextShown =
+    upNext !== undefined &&
+    !upNextDismissed &&
+    !live &&
+    UpNext.visible(upNext, time.current, time.duration);
 
   function togglePlay() {
     const el = media.current;
@@ -334,7 +434,8 @@ export function Transport(props: TransportProps) {
         toggleFullscreen();
         break;
       case "Escape":
-        if (picker) setPicker(false);
+        if (settingsOpen) setSettingsOpen(false);
+        else if (picker) setPicker(false);
         else if (props.chatOpen === true) return;
         else props.onClose();
         break;
@@ -356,6 +457,7 @@ export function Transport(props: TransportProps) {
     time.paused ||
     scrub !== null ||
     picker ||
+    settingsOpen ||
     props.chatOpen === true ||
     awake ||
     chromeFocus ||
@@ -374,21 +476,34 @@ export function Transport(props: TransportProps) {
 
   const metaLine = [...(props.meta ?? []), ...(props.subtitle ? [props.subtitle] : [])].join(" · ");
   const mediaEvents = {
-    onLoadedMetadata: () => {
+    onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
+      if (speedAllowed) event.currentTarget.playbackRate = rate;
       apply(latest.current);
       sync();
       syncVolume();
     },
-    onTimeUpdate: sync,
+    onTimeUpdate: () => {
+      sync();
+      sample("Tick");
+    },
     onDurationChange: sync,
     onProgress: sync,
-    onPlay: sync,
-    onPause: sync,
+    onPlay: () => {
+      sync();
+      sample("Tick");
+    },
+    onPause: () => {
+      sync();
+      sample("Tick");
+    },
     onVolumeChange: syncVolume,
     onLoadStart: () => setWaiting(true),
     onWaiting: () => setWaiting(true),
     onCanPlay: () => setWaiting(false),
-    onSeeked: () => setWaiting(false),
+    onSeeked: () => {
+      setWaiting(false);
+      sample("Seeked");
+    },
     onPlaying: () => {
       setWaiting(false);
       sync();
@@ -453,6 +568,44 @@ export function Transport(props: TransportProps) {
         >
           Tap to play
         </button>
+      ) : null}
+      {skipPrompt || upNextShown ? (
+        <div className="mpx-transport__prompts">
+          {skipPrompt ? (
+            <button
+              type="button"
+              className="mpx-button mpx-transport__skip"
+              onClick={() => seekTo(skipPrompt.endMs / 1000)}
+            >
+              {skipPrompt.label}
+            </button>
+          ) : null}
+          {upNextShown ? (
+            <section className="mpx-up-next" aria-label="Up next">
+              <p className="mpx-up-next__label">Up Next</p>
+              <p className="mpx-up-next__title">{upNext.title}</p>
+              {upNext.detail ? <p className="mpx-up-next__detail">{upNext.detail}</p> : null}
+              <div className="mpx-up-next__actions">
+                <button
+                  type="button"
+                  className="mpx-button"
+                  data-variant="primary"
+                  onClick={upNext.onPlay}
+                >
+                  Play Now
+                </button>
+                <button
+                  type="button"
+                  className="mpx-button"
+                  data-variant="ghost"
+                  onClick={() => setUpNextDismissed(true)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </section>
+          ) : null}
+        </div>
       ) : null}
       <header className="mpx-transport__chrome" data-edge="top" {...chromeFocusEvents}>
         <div className="mpx-transport__heading">
@@ -552,7 +705,10 @@ export function Transport(props: TransportProps) {
                     className="mpx-icon-button"
                     aria-expanded={picker}
                     aria-label="Reactions"
-                    onClick={() => setPicker((open) => !open)}
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      setPicker((open) => !open);
+                    }}
                   >
                     <PlayerIcon name="smile" small />
                   </button>
@@ -576,6 +732,23 @@ export function Transport(props: TransportProps) {
                 >
                   <PlayerIcon name="chat" small />
                 </button>
+              ) : null}
+              {hasSettings ? (
+                <div className="mpx-transport__react">
+                  <button
+                    type="button"
+                    className="mpx-icon-button"
+                    aria-expanded={settingsOpen}
+                    aria-label="Settings"
+                    onClick={() => {
+                      setPicker(false);
+                      setSettingsOpen((open) => !open);
+                    }}
+                  >
+                    <PlayerIcon name="settings" small />
+                  </button>
+                  {settingsOpen ? <PlayerSettings groups={settingsGroups} /> : null}
+                </div>
               ) : null}
               <button
                 type="button"

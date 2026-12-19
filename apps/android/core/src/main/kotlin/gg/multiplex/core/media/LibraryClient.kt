@@ -1,6 +1,7 @@
 package gg.multiplex.core.media
 
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.net.HttpMethod
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
@@ -23,6 +24,20 @@ private data class Container<T>(@SerialName("MediaContainer") val container: T)
 
 @Serializable
 private data class MetadataBody(@SerialName("Metadata") val metadata: List<MediaItem> = emptyList())
+
+@Serializable
+private data class PagedMetadataBody(
+    val totalSize: Int? = null,
+    val offset: Int? = null,
+    @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
+)
+
+/** Some PMS versions wrap hub items in `Hub`, others (`/hubs/.../items`) return `Metadata` directly. */
+@Serializable
+private data class HubsBody(
+    @SerialName("Hub") val hubs: List<Hub> = emptyList(),
+    @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
+)
 
 @Serializable
 private data class SectionsBody(@SerialName("Directory") val directory: List<Section> = emptyList())
@@ -53,6 +68,14 @@ private data class RawChannel(
 @Serializable
 private data class ChannelBody(@SerialName("Channel") val channels: List<RawChannel> = emptyList())
 
+/** `/:/timeline` playback states. */
+enum class TimelineState(val wire: String) {
+    Playing("playing"),
+    Paused("paused"),
+    Buffering("buffering"),
+    Stopped("stopped"),
+}
+
 /** Direct Plex Media Server browsing for all five media kinds. */
 class LibraryClient(private val http: PlexHttp) {
     private suspend fun <T> pms(server: VerifiedServer, operation: String, path: String, body: KSerializer<T>): PlexResult<T> =
@@ -63,8 +86,55 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun sections(server: VerifiedServer): PlexResult<List<Section>> =
         pms(server, "List library sections", "/library/sections", SectionsBody.serializer()).map { it.directory }
 
+    private suspend fun pmsAction(server: VerifiedServer, operation: String, path: String): PlexResult<Unit> =
+        resolveUrl(operation, server.uri, path).flatMap { url -> http.empty(operation, url, token = server.accessToken, method = HttpMethod.GET) }
+
     suspend fun items(server: VerifiedServer, sectionKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all", MetadataBody.serializer()).map { it.metadata }
+
+    /** One [page] of a section, optionally sorted server-side, with the reported total for infinite scroll. */
+    suspend fun items(server: VerifiedServer, sectionKey: String, page: Page, sort: LibrarySort? = null): PlexResult<ItemsPage> {
+        val query = buildList {
+            add("X-Plex-Container-Start=${page.start}")
+            add("X-Plex-Container-Size=${page.size}")
+            sort?.let { add("sort=${encode(it.wire)}") }
+        }.joinToString("&")
+        return pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all?$query", PagedMetadataBody.serializer())
+            .map { ItemsPage(it.metadata, it.offset ?: page.start, it.totalSize) }
+    }
+
+    /** Full metadata for one item, including `Media.Part.Stream` tracks and intro / credits markers. */
+    suspend fun metadata(server: VerifiedServer, ratingKey: String): PlexResult<MediaItem> =
+        item(server, "/library/metadata/${encode(ratingKey)}?includeMarkers=1")
+
+    /** In-progress items across every library, newest first, from `/hubs/continueWatching`. */
+    suspend fun continueWatching(server: VerifiedServer): PlexResult<List<MediaItem>> =
+        pms(server, "Load Continue Watching", "/hubs/continueWatching", HubsBody.serializer())
+            .map { body -> (body.hubs.flatMap { it.items } + body.metadata).distinctBy { it.ratingKey } }
+
+    /** Global search; each non-empty hub is one result type (movies, shows, episodes, artists, photos...). */
+    suspend fun search(server: VerifiedServer, query: String): PlexResult<List<Hub>> =
+        pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=0", HubsBody.serializer())
+            .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
+
+    /** Reports the playhead to PMS so resume points, Continue Watching and "Now Playing" stay current. */
+    suspend fun timeline(server: VerifiedServer, ratingKey: String, state: TimelineState, timeMs: Long, durationMs: Long?): PlexResult<Unit> {
+        val key = encode("/library/metadata/$ratingKey")
+        val duration = durationMs?.let { "&duration=$it" } ?: ""
+        return pmsAction(
+            server,
+            "Report playback progress for $ratingKey",
+            "/:/timeline?ratingKey=${encode(ratingKey)}&key=$key&state=${state.wire}&time=${maxOf(0, timeMs)}$duration",
+        )
+    }
+
+    /** Marks an item (or every leaf of a show/season) as watched. */
+    suspend fun scrobble(server: VerifiedServer, ratingKey: String): PlexResult<Unit> =
+        pmsAction(server, "Mark $ratingKey as watched", "/:/scrobble?identifier=$LIBRARY_IDENTIFIER&key=${encode(ratingKey)}")
+
+    /** Marks an item (or every leaf of a show/season) as unwatched. */
+    suspend fun unscrobble(server: VerifiedServer, ratingKey: String): PlexResult<Unit> =
+        pmsAction(server, "Mark $ratingKey as unwatched", "/:/unscrobble?identifier=$LIBRARY_IDENTIFIER&key=${encode(ratingKey)}")
 
     suspend fun children(server: VerifiedServer, ratingKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List children of $ratingKey", "/library/metadata/${encode(ratingKey)}/children", MetadataBody.serializer()).map { it.metadata }
@@ -108,6 +178,9 @@ class LibraryClient(private val http: PlexHttp) {
         ).map { EpgAiring.fromGrid(it.metadata) }
 
     companion object {
+        private const val LIBRARY_IDENTIFIER = "com.plexapp.plugins.library"
+        private const val SEARCH_LIMIT = 20
+
         private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
 
         /** Server-side image transcode for posters, stills, album art and photos. */

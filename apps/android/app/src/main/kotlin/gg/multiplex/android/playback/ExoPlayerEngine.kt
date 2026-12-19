@@ -10,11 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 
@@ -42,6 +46,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private val _status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
     override val status: StateFlow<PlaybackStatus> = _status.asStateFlow()
 
+    private val _tracks = MutableStateFlow(PlayerTracks.None)
+    override val tracks: StateFlow<PlayerTracks> = _tracks.asStateFlow()
+
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
     private var queue: List<QueueEntry> = emptyList()
@@ -55,6 +62,10 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             playing.value = isPlaying
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            _tracks.value = tracks.toPlayerTracks()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -79,8 +90,8 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                     while (pending.isNotEmpty()) pending.removeFirst().invoke(player)
                 } catch (e: ExecutionException) {
                     _status.value = PlaybackStatus.Failed("Could not start the playback service (${e.cause?.message}). Restart the app to retry.")
-                } catch (e: CancellationException) {
-                    Unit
+                } catch (_: CancellationException) {
+                    // Released while still connecting; there is no controller to keep.
                 }
             },
             ContextCompat.getMainExecutor(context),
@@ -127,6 +138,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         val seekMs = if (first is PlaybackIntent.Hls && first.live) 0 else startMs
         val items = queue.map { it.toMediaItem() }
         withPlayer { player ->
+            // Track choices belong to one item; never carry an override into the next.
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverrides()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
             player.setMediaItems(items, startIndex, seekMs)
             player.prepare()
             player.playWhenReady = autoPlay
@@ -150,6 +166,22 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         it.clearMediaItems()
         queue = emptyList()
         _status.value = PlaybackStatus.Idle
+        _tracks.value = PlayerTracks.None
+    }
+
+    override fun selectTrack(option: TrackOption) = withPlayer { player ->
+        val group = player.currentTracks.groups.getOrNull(option.groupIndex) ?: return@withPlayer
+        if (option.trackIndex !in 0 until group.length) return@withPlayer
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(group.type, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+            .build()
+    }
+
+    override fun disableSubtitles() = withPlayer { player ->
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
     }
 
     @OptIn(UnstableApi::class)
@@ -187,5 +219,24 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
     private companion object {
         const val POSITION_SAMPLE_MS = 250L
+
+        fun Tracks.toPlayerTracks(): PlayerTracks {
+            fun options(type: TrackType, trackType: Int): List<TrackOption> =
+                groups.withIndex().filter { it.value.type == trackType }.flatMap { (groupIndex, group) ->
+                    (0 until group.length).filter(group::isTrackSupported).map { trackIndex ->
+                        val format = group.getTrackFormat(trackIndex)
+                        val language = format.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }
+                        TrackOption(
+                            type = type,
+                            groupIndex = groupIndex,
+                            trackIndex = trackIndex,
+                            label = format.label ?: language?.let { Locale.forLanguageTag(it).displayLanguage.ifBlank { it } } ?: "Track ${trackIndex + 1}",
+                            language = language,
+                            selected = group.isTrackSelected(trackIndex),
+                        )
+                    }
+                }
+            return PlayerTracks(options(TrackType.Audio, C.TRACK_TYPE_AUDIO), options(TrackType.Subtitle, C.TRACK_TYPE_TEXT))
+        }
     }
 }

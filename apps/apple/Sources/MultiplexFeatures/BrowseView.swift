@@ -4,7 +4,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Hero plus shelves for Movies, TV Shows or Music, with drill-in details.
+/// Hero plus shelves for Movies, TV Shows or Music, with Continue Watching and drill-in details.
 public struct BrowseView: View {
     let kind: MediaKind
     @State private var path: [MediaItem] = []
@@ -24,9 +24,28 @@ public struct BrowseView: View {
                     if let featured = all.first(where: { $0.art != nil }) ?? all.first {
                         FeaturedHero(item: featured, reveal: { reveal($0) })
                     }
-                    let resume = all.filter { ($0.viewOffset ?? 0) > 0 }
+                    let resume = continueWatchingItems(fallbackFrom: all)
                     if !resume.isEmpty {
-                        shelf("Continue", resume)
+                        MultiplexShelf("Continue Watching", items: resume) { item in
+                            ItemTile(item: item, shape: .still) {
+                                if item.playable != nil {
+                                    app.play(item)
+                                } else {
+                                    reveal(item)
+                                }
+                            }
+                            .contextMenu {
+                                Button("Details", systemImage: "info.circle") { reveal(item) }
+                                if item.playable != nil {
+                                    Button("Watch Together", systemImage: "person.2.fill") {
+                                        Task { await app.room.start(watching: item) }
+                                    }
+                                }
+                                Button("Mark Watched", systemImage: "checkmark") {
+                                    Task { await app.setWatched(true, for: item) }
+                                }
+                            }
+                        }
                     }
                     ForEach(libraries) { library in
                         shelf(library.section.title, library.items)
@@ -50,8 +69,25 @@ public struct BrowseView: View {
                     MultiplexLogo(size: theme.size(.title))
                         .foregroundStyle(theme.palette.textPrimary.color)
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ServerSwitcherMenu()
+                }
             }
             #endif
+        }
+    }
+
+    private func continueWatchingItems(fallbackFrom all: [MediaItem]) -> [MediaItem] {
+        switch kind {
+        case .movies:
+            if !app.continueWatching.isEmpty { return app.continueWatching }
+            return all.filter { ($0.viewOffset ?? 0) > 0 }
+        case .tv:
+            let tvHub = app.continueWatching.filter { $0.type == "episode" || $0.type == "show" }
+            if !tvHub.isEmpty { return tvHub }
+            return all.filter { ($0.viewOffset ?? 0) > 0 }
+        case .music, .liveTV, .photos:
+            return []
         }
     }
 
@@ -82,8 +118,10 @@ struct FeaturedHero: View {
             backdrop: app.artwork(item.art ?? item.thumb, width: height * CGFloat(aspect.ratio) * displayScale, aspect: aspect)
         ) {
             if item.playable != nil {
-                Button("Play", systemImage: "play.fill") { app.play(item) }
-                    .multiplexGlassButton(prominent: true)
+                Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {
+                    app.play(item)
+                }
+                .multiplexGlassButton(prominent: true)
                 Button("Watch Together", systemImage: "person.2.fill") {
                     Task { await app.room.start(watching: item) }
                 }
@@ -97,36 +135,89 @@ struct FeaturedHero: View {
     }
 }
 
-/// Item detail: shows drill into seasons and episodes, artists and albums into tracks.
+/// Item detail: shows use `ShowDetailView` (season picker + vertical episode list);
+/// artists and albums drill into tracks; movies/episodes expose watched state & metadata.
 struct DetailView: View {
     let item: MediaItem
     let reveal: (MediaItem) -> Void
+    @State private var detailedItem: MediaItem?
     @State private var children: [MediaItem] = []
+    @State private var isWatchedOverride: Bool?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
+    private var activeItem: MediaItem { detailedItem ?? item }
+    private var isWatched: Bool { isWatchedOverride ?? activeItem.isWatched }
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: theme.gap) {
-                FeaturedHero(item: item, reveal: reveal)
-                if children.contains(where: { $0.type == "track" }) {
-                    TrackList(tracks: children)
-                } else if !children.isEmpty {
-                    MultiplexShelf(childTitle, items: children) { child in
-                        if child.playable != nil {
-                            ItemTile(item: child, shape: child.type == "episode" ? .still : .poster) { app.play(child) }
-                        } else {
-                            ItemTile(item: child, shape: child.type == "album" ? .album : .poster) { reveal(child) }
+        if item.type == "show" {
+            ShowDetailView(show: item)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: theme.gap) {
+                    FeaturedHero(item: activeItem, reveal: reveal)
+                    if activeItem.playable == .video {
+                        metadataBar
+                    }
+                    if children.contains(where: { $0.type == "track" }) {
+                        TrackList(tracks: children)
+                    } else if !children.isEmpty {
+                        MultiplexShelf(childTitle, items: children) { child in
+                            if child.playable != nil {
+                                ItemTile(item: child, shape: child.type == "episode" ? .still : .poster) {
+                                    app.play(child, episodeQueue: child.type == "episode" ? children : [])
+                                }
+                            } else {
+                                ItemTile(item: child, shape: child.type == "album" ? .album : .poster) { reveal(child) }
+                            }
                         }
                     }
                 }
             }
+            .navigationTitle(activeItem.title)
+            .task(id: item.ratingKey) {
+                if item.playable == .video {
+                    detailedItem = await app.metadata(for: item.ratingKey)
+                } else {
+                    children = await app.children(of: item)
+                }
+            }
         }
-        .navigationTitle(item.title)
-        .task(id: item.ratingKey) {
-            guard item.playable == nil else { return }
-            children = await app.children(of: item)
+    }
+
+    private var metadataBar: some View {
+        HStack(spacing: theme.gap) {
+            if let year = activeItem.year {
+                Text(String(year))
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            if let duration = DurationFormat.short(activeItem.duration) {
+                Text(duration)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            if isWatched {
+                Label("Watched", systemImage: "checkmark.circle.fill")
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            Spacer()
+            Button(
+                isWatched ? "Mark Unwatched" : "Mark Watched",
+                systemImage: isWatched ? "eye.slash" : "checkmark"
+            ) {
+                Task {
+                    let target = !isWatched
+                    if await app.setWatched(target, for: activeItem) {
+                        isWatchedOverride = target
+                    }
+                }
+            }
+            .font(theme.font(.caption))
+            .multiplexGlassButton()
         }
+        .padding(.horizontal, theme.edgeInset)
     }
 
     private var childTitle: String {

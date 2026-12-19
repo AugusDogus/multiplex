@@ -1,6 +1,7 @@
-# Nintendo GameCube (DOL-001 + DOL-015 BBA) - devkitPPC + libogc2 + Mbed TLS 3.6.7
+# Nintendo GameCube (DOL-001 + DOL-015 BBA) - devkitPPC + libogc
 DEVKITPPC ?= /opt/devkitpro/devkitPPC
 LIBOGC ?= /opt/devkitpro/libogc
+DEVKITPPC_IMAGE ?= docker.io/devkitpro/devkitppc:latest
 PREFIX := $(DEVKITPPC)/bin/powerpc-eabi-
 CC := $(PREFIX)gcc
 ELF2DOL := /opt/devkitpro/tools/bin/elf2dol
@@ -11,11 +12,11 @@ GX_DIR := $(CURDIR)/../gx-common
 BUILD_DIR := $(CURDIR)/build
 
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
-	-D__GAMECUBE__ -DGEKKO -mrvl -mogc -mcpu=750 -meabi -mhard-float \
-	-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_gx_config.h\" \
-	-I$(CORE_DIR)/include -I$(GX_DIR) -I$(LIBOGC)/include
+	-D__GAMECUBE__ -DGEKKO -mogc -mcpu=750 -meabi -mhard-float \
+	-ffunction-sections -fdata-sections \
+	-I$(CORE_DIR)/include -I$(GX_DIR) -isystem $(LIBOGC)/include
 
-LDFLAGS := -mogc -mcpu=750 -meabi -mhard-float -L$(LIBOGC)/lib/cube
+LDFLAGS := -mogc -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L$(LIBOGC)/lib/cube
 LIBS := -logc -lm
 
 SRCS := \
@@ -30,18 +31,17 @@ SRCS := \
 
 .PHONY: all clean podman-build
 
-all: $(BUILD_DIR)/multiplex-gamecube.dol
+all: $(BUILD_DIR)/multiplex-gc.dol
 
-$(BUILD_DIR)/multiplex-gamecube.elf: $(SRCS)
+$(BUILD_DIR)/multiplex-gc.elf: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
-$(BUILD_DIR)/multiplex-gamecube.dol: $(BUILD_DIR)/multiplex-gamecube.elf
+$(BUILD_DIR)/multiplex-gc.dol: $(BUILD_DIR)/multiplex-gc.elf
 	$(ELF2DOL) $< $@
 
 podman-build:
-	podman build -f $(GX_DIR)/Containerfile -t multiplex-devkitppc $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkitppc make -C apps/consoles/gamecube
+	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/gamecube
 
 clean:
 	rm -rf $(BUILD_DIR)

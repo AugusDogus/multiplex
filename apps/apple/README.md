@@ -49,19 +49,39 @@ xtool dev              # build, sign and install MultiplexApp to a connected dev
 `xtool.yml` names the `MultiplexApp` product and merges `Resources/Info.plist` (background
 audio, local network usage, `NSAllowsLocalNetworking` for the emulator).
 
-## macOS Simulator CI (iOS and tvOS)
+## macOS / Xcode 26 Simulator Build (`iOS 26.0`)
+
+`apps/apple` includes both a self-contained `MultiplexApp.xcodeproj` (shared scheme `MultiplexiOS`,
+bundle ID `gg.multiplex.ios`) and an XcodeGen spec (`project.yml`) wrapping `MultiplexFeatures`:
 
 ```sh
 cd apps/apple
-swift test                                                     # core on the host
-xcodebuild -scheme Multiplex-Package -destination 'platform=iOS Simulator,name=iPhone 17' test
+swift test                                                                                   # core on the host
+xcodebuild -project MultiplexApp.xcodeproj -scheme MultiplexiOS \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+```
+
+If you regenerate the project with [XcodeGen](https://github.com/yonaskolb/XcodeGen):
+
+```sh
+cd apps/apple
+xcodegen generate
+```
+
+For SwiftPM target builds across iOS and tvOS:
+
+```sh
+cd apps/apple
+xcodebuild -scheme Multiplex-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 xcodebuild -scheme MultiplexApp -destination 'generic/platform=iOS Simulator' build
 xcodebuild -scheme MultiplexTV -destination 'generic/platform=tvOS Simulator' build
 ```
 
-Installable app bundles need an app target: in Xcode, add an iOS app target and a tvOS app
-target with no sources of their own, link the `MultiplexApp` or `MultiplexTV` product, and use
-`Resources/Info.plist`. tvOS bundles require Xcode.
+## Debug Launch-Env Bootstrap (`#if DEBUG`)
+
+For automated simulator testing in Debug builds only, set `MPX_DEBUG_TOKEN` in the process
+environment (for example via `SIMCTL_CHILD_MPX_DEBUG_TOKEN=...`). The token is kept in memory only,
+never written to Keychain or logged, and compiled out of Release builds.
 
 ## Pointing at the local emulator
 

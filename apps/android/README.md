@@ -45,7 +45,13 @@ cd apps/android
 ./gradlew :app:installDebug -Pmultiplex.emulatorOrigin=http://10.0.2.2:32401
 ```
 
-Plain HTTP to a media server is allowed only when an emulator origin is configured and the server does not set `httpsRequired`. Against live Plex, only HTTPS candidates are tried. Debug builds ship `app/src/debug/res/xml/network_security_config.xml`, which permits cleartext only to `10.0.2.2` and `127.0.0.1`; release builds allow no cleartext at all. Saved tokens are scoped per environment (`live` or the canonical emulator origin), so switching to the emulator never sends a live Plex token. Sign in with the code shown at `plex.tv/link`. After that, check the five library tabs, Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from the Together tab).
+Plain HTTP to a media server is allowed only when an emulator origin is configured and the server does not set `httpsRequired`. Against live Plex, only HTTPS candidates are tried. Debug builds ship `app/src/debug/res/xml/network_security_config.xml`, which permits cleartext only to `10.0.2.2` and `127.0.0.1`; release builds allow no cleartext at all. Saved tokens are scoped per environment (`live` or the canonical emulator origin), so switching to the emulator never sends a live Plex token. Sign in with the code shown at `plex.tv/link`. Debug builds can skip the PIN flow with a token you already have (never commit it; the extra is dropped after use and never logged, and release builds compile this path out):
+
+```sh
+adb shell am start -n gg.multiplex.android/.MainActivity --es mpx_debug_token "$PLEX_TOKEN"
+```
+
+After that, check the five library tabs, Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from the Together tab).
 
 ## Playback
 

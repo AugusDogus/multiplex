@@ -37,10 +37,190 @@ public struct LibrarySection: Codable, Sendable, Equatable, Identifiable {
     public var id: String { key }
 }
 
+/// One audio, video or subtitle stream on a `MediaPart`.
+public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
+    public enum Kind: Sendable, Hashable {
+        case video
+        case audio
+        case subtitle
+        case other(Int)
+    }
+
+    public let id: Int
+    public let streamType: Int
+    public let codec: String?
+    public let language: String?
+    public let languageCode: String?
+    public let displayTitle: String?
+    public let extendedDisplayTitle: String?
+    public let title: String?
+    public let channels: Int?
+    public let width: Int?
+    public let height: Int?
+    public let selected: Bool
+    public let forced: Bool
+    public let isDefault: Bool
+
+    public var kind: Kind {
+        switch streamType {
+        case 1: .video
+        case 2: .audio
+        case 3: .subtitle
+        default: .other(streamType)
+        }
+    }
+
+    public var label: String {
+        if let extendedDisplayTitle, !extendedDisplayTitle.isEmpty { return extendedDisplayTitle }
+        if let displayTitle, !displayTitle.isEmpty { return displayTitle }
+        var parts: [String] = []
+        if let language, !language.isEmpty { parts.append(language) }
+        if let title, !title.isEmpty, title != language { parts.append(title) }
+        if let codec, !codec.isEmpty { parts.append(codec.uppercased()) }
+        if forced { parts.append("Forced") }
+        return parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · ")
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, streamType, codec, language, languageCode, displayTitle, extendedDisplayTitle
+        case title, channels, width, height, selected, forced
+        case isDefault = "default"
+    }
+
+    public init(
+        id: Int,
+        streamType: Int,
+        codec: String? = nil,
+        language: String? = nil,
+        languageCode: String? = nil,
+        displayTitle: String? = nil,
+        extendedDisplayTitle: String? = nil,
+        title: String? = nil,
+        channels: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        selected: Bool = false,
+        forced: Bool = false,
+        isDefault: Bool = false
+    ) {
+        self.id = id
+        self.streamType = streamType
+        self.codec = codec
+        self.language = language
+        self.languageCode = languageCode
+        self.displayTitle = displayTitle
+        self.extendedDisplayTitle = extendedDisplayTitle
+        self.title = title
+        self.channels = channels
+        self.width = width
+        self.height = height
+        self.selected = selected
+        self.forced = forced
+        self.isDefault = isDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeFlexibleInt(forKey: .id)
+        streamType = try c.decodeFlexibleInt(forKey: .streamType)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        languageCode = try c.decodeIfPresent(String.self, forKey: .languageCode)
+        displayTitle = try c.decodeIfPresent(String.self, forKey: .displayTitle)
+        extendedDisplayTitle = try c.decodeIfPresent(String.self, forKey: .extendedDisplayTitle)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        channels = try c.decodeIfPresent(Int.self, forKey: .channels)
+        width = try c.decodeIfPresent(Int.self, forKey: .width)
+        height = try c.decodeIfPresent(Int.self, forKey: .height)
+        selected = try c.decodeFlexibleBool(forKey: .selected)
+        forced = try c.decodeFlexibleBool(forKey: .forced)
+        isDefault = try c.decodeFlexibleBool(forKey: .isDefault)
+    }
+}
+
+/// Intro or credits time window returned when `?includeMarkers=1` is requested.
+public struct MediaMarker: Codable, Sendable, Hashable, Identifiable {
+    public enum Kind: Sendable, Hashable {
+        case intro
+        case credits
+        case other(String)
+    }
+
+    public let type: String
+    public let startTimeOffset: UInt64
+    public let endTimeOffset: UInt64
+    public let isFinal: Bool
+
+    public var id: String { "\(type)-\(startTimeOffset)-\(endTimeOffset)" }
+
+    public var kind: Kind {
+        switch type.lowercased() {
+        case "intro": .intro
+        case "credits": .credits
+        default: .other(type)
+        }
+    }
+
+    public func contains(positionMs: UInt64) -> Bool {
+        positionMs >= startTimeOffset && positionMs < endTimeOffset
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case type, startTimeOffset, endTimeOffset
+        case isFinal = "final"
+    }
+
+    public init(type: String, startTimeOffset: UInt64, endTimeOffset: UInt64, isFinal: Bool = false) {
+        self.type = type
+        self.startTimeOffset = startTimeOffset
+        self.endTimeOffset = endTimeOffset
+        self.isFinal = isFinal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decode(String.self, forKey: .type)
+        startTimeOffset = UInt64(max(0, try c.decode(Int64.self, forKey: .startTimeOffset)))
+        endTimeOffset = UInt64(max(0, try c.decode(Int64.self, forKey: .endTimeOffset)))
+        isFinal = try c.decodeFlexibleBool(forKey: .isFinal)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeFlexibleBool(forKey key: Key) throws -> Bool {
+        if let value = try? decodeIfPresent(Bool.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return value != 0 }
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return value == "1" || value.lowercased() == "true" }
+        return false
+    }
+
+    func decodeFlexibleInt(forKey key: Key) throws -> Int {
+        if let value = try? decode(Int.self, forKey: key) { return value }
+        let raw = try decode(String.self, forKey: key)
+        if let parsed = Int(raw) { return parsed }
+        throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Expected integer for \(key.stringValue), got '\(raw)'")
+    }
+}
+
 public struct MediaPart: Codable, Sendable, Hashable {
+    public let id: Int?
     public let key: String
     public let container: String?
     public let duration: Double?
+    public let streams: [MediaStream]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, key, container, duration
+        case streams = "Stream"
+    }
+
+    public init(id: Int? = nil, key: String, container: String? = nil, duration: Double? = nil, streams: [MediaStream]? = nil) {
+        self.id = id
+        self.key = key
+        self.container = container
+        self.duration = duration
+        self.streams = streams
+    }
 }
 
 /// One `Media` entry of a Plex item. EPG grid entries also carry channel and airing fields.
@@ -81,18 +261,28 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let parentIndex: Int?
     public let duration: Double?
     public let viewOffset: Double?
+    public let viewCount: Int?
+    public let lastViewedAt: Int?
     public let parentTitle: String?
     public let grandparentTitle: String?
     public let parentRatingKey: String?
     public let grandparentRatingKey: String?
+    public let grandparentThumb: String?
+    public let grandparentArt: String?
+    public let leafCount: Int?
+    public let viewedLeafCount: Int?
     public let media: [MediaInfo]?
+    public let markers: [MediaMarker]?
 
     public var id: String { ratingKey }
 
     enum CodingKeys: String, CodingKey {
         case ratingKey, key, type, title, summary, thumb, art, year, index, parentIndex, duration, viewOffset
+        case viewCount, lastViewedAt
         case parentTitle, grandparentTitle, parentRatingKey, grandparentRatingKey
+        case grandparentThumb, grandparentArt, leafCount, viewedLeafCount
         case media = "Media"
+        case markers = "Marker"
     }
 
     public enum Playable: Sendable, Equatable {
@@ -105,6 +295,34 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public var firstPart: (media: MediaInfo, part: MediaPart)? {
         guard let media = media?.first, let part = media.parts.first else { return nil }
         return (media, part)
+    }
+
+    public var isWatched: Bool {
+        if let viewCount, viewCount > 0 { return true }
+        if let leafCount, let viewedLeafCount, leafCount > 0, viewedLeafCount >= leafCount { return true }
+        return false
+    }
+
+    public var progressFraction: Double? {
+        guard let offset = viewOffset, offset > 0, let duration, duration > 0 else { return nil }
+        return min(1, offset / duration)
+    }
+
+    public var streams: [MediaStream] {
+        firstPart?.part.streams ?? []
+    }
+
+    public var audioStreams: [MediaStream] {
+        streams.filter { $0.kind == .audio }
+    }
+
+    public var subtitleStreams: [MediaStream] {
+        streams.filter { $0.kind == .subtitle }
+    }
+
+    /// Returns the intro or credits marker covering `positionMs`, if any.
+    public func activeMarker(at positionMs: UInt64) -> MediaMarker? {
+        markers?.first { $0.contains(positionMs: positionMs) && ($0.kind == .intro || $0.kind == .credits) }
     }
 
     /// How this item plays, or `nil` for containers such as shows, seasons and albums.
@@ -302,6 +520,72 @@ public struct MusicQueue: Sendable, Equatable {
     }
 }
 
+/// Playback state reported to PMS `/:/timeline`.
+public enum TimelineState: String, Sendable, Equatable, Codable {
+    case playing
+    case paused
+    case stopped
+}
+
+/// One grouped result hub from `/hubs/search`.
+public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
+    public let hubIdentifier: String?
+    public let type: String?
+    public let title: String
+    public let size: Int?
+    public let items: [MediaItem]
+
+    public var id: String { hubIdentifier ?? "\(type ?? "hub"):\(title)" }
+
+    public var kind: MediaKind? {
+        switch type {
+        case "movie": .movies
+        case "show", "season", "episode": .tv
+        case "artist", "album", "track": .music
+        case "photo", "photoalbum": .photos
+        case "channel": .liveTV
+        default: nil
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hubIdentifier, type, title, size
+        case items = "Metadata"
+    }
+
+    public init(hubIdentifier: String? = nil, type: String? = nil, title: String, size: Int? = nil, items: [MediaItem]) {
+        self.hubIdentifier = hubIdentifier
+        self.type = type
+        self.title = title
+        self.size = size
+        self.items = items
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hubIdentifier = try c.decodeIfPresent(String.self, forKey: .hubIdentifier)
+        type = try c.decodeIfPresent(String.self, forKey: .type)
+        title = try c.decode(String.self, forKey: .title)
+        size = try c.decodeIfPresent(Int.self, forKey: .size)
+        items = try c.decodeIfPresent([MediaItem].self, forKey: .items) ?? []
+    }
+}
+
+/// One paginated slice of a library section.
+public struct LibraryPage: Sendable, Equatable {
+    public let items: [MediaItem]
+    public let offset: Int
+    public let totalSize: Int
+
+    public var hasMore: Bool { offset + items.count < totalSize }
+
+    public init(items: [MediaItem], offset: Int, totalSize: Int) {
+        self.items = items
+        self.offset = offset
+        self.totalSize = totalSize
+    }
+}
+
 /// A section the app presents, with its items.
 public struct Library: Sendable, Equatable, Identifiable {
     public let kind: MediaKind
@@ -310,11 +594,27 @@ public struct Library: Sendable, Equatable, Identifiable {
     public var id: String { section.key }
 }
 
+/// Alias matching the cross-platform Plex library namespace.
+public typealias PlexLibrary = LibraryClient
+
 /// Plex Media Server library access over a verified endpoint.
 public enum LibraryClient {
+    static let libraryIdentifier = "com.plexapp.plugins.library"
+
     private struct Metadata: Decodable {
         struct Container: Decodable {
             let Metadata: [MediaItem]?
+            let offset: Int?
+            let totalSize: Int?
+            let size: Int?
+        }
+        let MediaContainer: Container
+    }
+
+    private struct HubMetadata: Decodable {
+        struct Container: Decodable {
+            let Metadata: [MediaItem]?
+            let Hub: [SearchHub]?
         }
         let MediaContainer: Container
     }
@@ -358,18 +658,181 @@ public enum LibraryClient {
         ).MediaContainer.Metadata ?? []
     }
 
-    public static func children(_ ctx: PlexContext, _ server: VerifiedServer, of ratingKey: String) async throws(PlexError) -> [MediaItem] {
-        try await get(
+    /// Paginated slice of a library section with optional Plex `sort` (e.g. `"titleSort:asc"`, `"addedAt:desc"`).
+    public static func itemsPage(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        sectionKey: String,
+        start: Int = 0,
+        size: Int = 50,
+        sort: String? = nil
+    ) async throws(PlexError) -> LibraryPage {
+        var query: [(String, String)] = [
+            ("X-Plex-Container-Start", String(max(0, start))),
+            ("X-Plex-Container-Size", String(max(0, size))),
+        ]
+        if let sort, !sort.isEmpty {
+            query.append(("sort", sort))
+        }
+        let container = try await get(
+            ctx, server, "List library section \(sectionKey) page",
+            path: "/library/sections/\(PlexURL.encode(sectionKey))/all",
+            query: query,
+            as: Metadata.self
+        ).MediaContainer
+        let items = container.Metadata ?? []
+        let offset = container.offset ?? max(0, start)
+        let total = container.totalSize ?? (offset + items.count)
+        return LibraryPage(items: items, offset: offset, totalSize: total)
+    }
+
+    public static func children(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        of ratingKey: String,
+        includeMarkers: Bool = true
+    ) async throws(PlexError) -> [MediaItem] {
+        let query: [(String, String)] = includeMarkers ? [("includeMarkers", "1")] : []
+        return try await get(
             ctx, server, "List children of \(ratingKey)",
-            path: "/library/metadata/\(PlexURL.encode(ratingKey))/children", as: Metadata.self
+            path: "/library/metadata/\(PlexURL.encode(ratingKey))/children",
+            query: query,
+            as: Metadata.self
         ).MediaContainer.Metadata ?? []
     }
 
+    /// Full metadata for one ratingKey, requesting intro/credits markers and stream info.
+    public static func metadata(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        ratingKey: String,
+        includeMarkers: Bool = true
+    ) async throws(PlexError) -> MediaItem {
+        try await item(
+            ctx,
+            server,
+            key: "/library/metadata/\(PlexURL.encode(ratingKey))",
+            includeMarkers: includeMarkers
+        )
+    }
+
     /// One item by metadata key, for example the one a Watch Together room points at.
-    public static func item(_ ctx: PlexContext, _ server: VerifiedServer, key: String) async throws(PlexError) -> MediaItem {
-        let found = try await get(ctx, server, "Load \(key)", path: key, as: Metadata.self).MediaContainer.Metadata?.first
+    public static func item(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        key: String,
+        includeMarkers: Bool = true
+    ) async throws(PlexError) -> MediaItem {
+        let query: [(String, String)] = includeMarkers ? [("includeMarkers", "1")] : []
+        let found = try await get(ctx, server, "Load \(key)", path: key, query: query, as: Metadata.self)
+            .MediaContainer.Metadata?.first
         guard let found else { throw .itemNotFound(key: key, server: server.name) }
         return found
+    }
+
+    /// Continue Watching hub (`/hubs/continueWatching`). Supports both flat `Metadata` and nested `Hub` responses.
+    public static func continueWatching(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [MediaItem] {
+        let container = try await get(
+            ctx, server, "Load Continue Watching",
+            path: "/hubs/continueWatching",
+            as: HubMetadata.self
+        ).MediaContainer
+        if let direct = container.Metadata {
+            return direct
+        }
+        return container.Hub?.flatMap(\.items) ?? []
+    }
+
+    /// Global search across all library hubs (`/hubs/search?query=...`).
+    public static func search(_ ctx: PlexContext, _ server: VerifiedServer, query: String) async throws(PlexError) -> [SearchHub] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let hubs = try await get(
+            ctx, server, "Search \(server.name)",
+            path: "/hubs/search",
+            query: [("query", trimmed)],
+            as: HubMetadata.self
+        ).MediaContainer.Hub ?? []
+        return hubs.filter { !$0.items.isEmpty }
+    }
+
+    /// Reports playback progress to PMS (`/:/timeline`).
+    public static func timeline(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        ratingKey: String,
+        state: TimelineState,
+        timeMs: UInt64,
+        durationMs: UInt64
+    ) async throws(PlexError) {
+        let op = "Update playback timeline for \(ratingKey)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/:/timeline",
+            items: [
+                ("ratingKey", ratingKey),
+                ("key", "/library/metadata/\(PlexURL.encode(ratingKey))"),
+                ("identifier", libraryIdentifier),
+                ("state", state.rawValue),
+                ("time", String(timeMs)),
+                ("duration", String(durationMs)),
+            ],
+            operation: op
+        )
+        _ = try await ctx.send(op, .get, url: url, token: server.accessToken)
+    }
+
+    /// Marks an item as watched (`/:/scrobble`).
+    public static func scrobble(_ ctx: PlexContext, _ server: VerifiedServer, ratingKey: String) async throws(PlexError) {
+        let op = "Mark \(ratingKey) watched"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/:/scrobble",
+            items: [
+                ("identifier", libraryIdentifier),
+                ("key", ratingKey),
+            ],
+            operation: op
+        )
+        _ = try await ctx.send(op, .get, url: url, token: server.accessToken)
+    }
+
+    /// Marks an item as unwatched (`/:/unscrobble`).
+    public static func unscrobble(_ ctx: PlexContext, _ server: VerifiedServer, ratingKey: String) async throws(PlexError) {
+        let op = "Mark \(ratingKey) unwatched"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/:/unscrobble",
+            items: [
+                ("identifier", libraryIdentifier),
+                ("key", ratingKey),
+            ],
+            operation: op
+        )
+        _ = try await ctx.send(op, .get, url: url, token: server.accessToken)
+    }
+
+    /// Persists active audio/subtitle stream selection on a Plex media part (`PUT /library/parts/{partID}`).
+    /// Pass `subtitleStreamID: 0` to turn subtitles off.
+    public static func selectStreams(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        partID: Int,
+        audioStreamID: Int? = nil,
+        subtitleStreamID: Int? = nil
+    ) async throws(PlexError) {
+        var items: [(String, String)] = []
+        if let audioStreamID { items.append(("audioStreamID", String(audioStreamID))) }
+        if let subtitleStreamID { items.append(("subtitleStreamID", String(subtitleStreamID))) }
+        guard !items.isEmpty else { return }
+        let op = "Select media streams for part \(partID)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/library/parts/\(partID)",
+            items: items,
+            operation: op
+        )
+        _ = try await ctx.send(op, .put, url: url, token: server.accessToken)
     }
 
     /// Every section Multiplex presents, with its items, fetched concurrently in section order.

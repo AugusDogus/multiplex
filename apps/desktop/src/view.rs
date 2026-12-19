@@ -7,7 +7,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use mpx_protocol::{MediaItem, MediaKind, Participant};
-use mpx_tokens::{Palette, Rgba8, TIER1, TypeRole, focus, primitive};
+use mpx_tokens::{Palette, Rgba8, TypeRole, focus, primitive};
 use rune::{Color, Cx, El, Icon, Phase, SurfaceFit, TextStyle, col, el, icon, row, text};
 
 use crate::artwork::{ArtSlot, Artwork};
@@ -17,6 +17,7 @@ use crate::state::{
     media_item_title, media_kind_badge,
 };
 use crate::tokens::{self, space, veil};
+use crate::{in_window::Setting, live::Command, state::Panel};
 
 const P: Palette = tokens::desktop_palette(false);
 const VIEW_W: f32 = crate::DEFAULT_WINDOW_SIZE.0;
@@ -24,12 +25,7 @@ const VIEW_H: f32 = crate::DEFAULT_WINDOW_SIZE.1;
 /// Full-bleed backdrop height from `primitive::HERO_HEIGHT_VH`.
 const HERO_H: f32 = VIEW_H * primitive::HERO_HEIGHT_VH / 100.0;
 const HEADER_H: f32 = space::XL + space::LG;
-/// Tier 1 poster height rescaled to the desktop window, tightened like the type scale.
-const POSTER_H: f32 =
-    TIER1.poster_height as f32 * VIEW_H / TIER1.logical_height as f32 * SHELF_DENSITY;
 const SHELF_DENSITY: f32 = 0.68;
-/// Landscape shelves (stills, channels, albums, photos) share one row height.
-const LANDSCAPE_H: f32 = POSTER_H * 5.0 / 8.0;
 const AVATAR: f32 = VIEW_H * primitive::ROOM_AVATAR_VH / 100.0 * SHELF_DENSITY;
 const DOCK_THUMB_H: f32 = space::XL + space::LG + space::XS;
 const PILL: f32 = VIEW_H;
@@ -168,14 +164,29 @@ fn lift_focus(e: El, glow: Rgba8) -> El {
 }
 
 /// Root Multiplex desktop view driven by [`DesktopState`].
-pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+    if let Some((title, tel)) = &s.player
+        && !matches!(
+            tel.interop,
+            crate::playback::ZeroCopyInteropHandle::ExternalWindow
+        )
+    {
+        return player_view(s, title, tel);
+    }
+    let width = cx.window_size().0
+        - space::GUTTER * 2.
+        - if s.show_room_panel {
+            VIEW_W * primitive::CHAT_DRAWER_WIDTH_PCT / 100. + space::XL
+        } else {
+            0.
+        };
     let catalog_column = col()
         .key("multiplex-catalog")
         .grow(1.0)
         .min_w(0.0)
         .gap(space::MD + space::XS)
         .child(hero_section(s))
-        .child(shelves_section(s));
+        .child(shelves_section(s, width));
 
     let mut body = row()
         .key("multiplex-body")
@@ -215,7 +226,7 @@ pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         content = content.child(transport_overlay(s));
     }
 
-    col()
+    let root = col()
         .key("multiplex-root")
         .role("main")
         .label("Multiplex Desktop")
@@ -223,7 +234,8 @@ pub fn view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         .h_full()
         .fill(c(P.canvas))
         .child(hero_backdrop(s))
-        .child(content)
+        .child(content);
+    panel(s, root)
 }
 
 fn hero_backdrop(s: &DesktopState) -> El {
@@ -374,11 +386,18 @@ fn header_bar(s: &DesktopState) -> El {
     let presence = row()
         .key("header-sync-status")
         .role("button")
-        .label(format!(
-            "Watch Together: {headline}, sync #{}",
-            sync_snap.command_id
-        ))
-        .on_press(DesktopState::toggle_room_panel)
+        .label(if s.servers.is_empty() {
+            format!("Watch Together: {headline}, sync #{}", sync_snap.command_id)
+        } else {
+            format!("Plex servers · {headline}")
+        })
+        .on_press(|state: &mut DesktopState| {
+            if state.servers.is_empty() {
+                state.toggle_room_panel();
+            } else {
+                state.panel = Panel::Servers;
+            }
+        })
         .items_center()
         .gap(space::SM + space::XS / 2.0)
         .pl(space::XS + space::XS / 2.0)
@@ -421,6 +440,14 @@ fn header_bar(s: &DesktopState) -> El {
                 ),
         );
 
+    let brand = if s.is_live() && s.server_name.is_some() {
+        let label = s
+            .search_text()
+            .map_or_else(|| "Search  /".into(), |q| format!("{q}_"));
+        brand.child(action("search", label, DesktopState::begin_search).max_w(VIEW_W / 7.))
+    } else {
+        brand
+    };
     row()
         .key("multiplex-header")
         .role("banner")
@@ -443,8 +470,10 @@ fn hero_section(s: &DesktopState) -> El {
     let featured = s.featured_item();
     let cta_focused = s.focus == FocusTarget::HeroCta;
 
-    let action = if !s.is_live() {
+    let cta_label = if !s.is_live() {
         "Play Featured"
+    } else if featured.is_some_and(|item| crate::catalog::resume_ms(item) > 0) {
+        "Resume"
     } else if s.active_kind == MediaKind::Photo {
         "Open photo"
     } else {
@@ -453,7 +482,7 @@ fn hero_section(s: &DesktopState) -> El {
     let mut cta = row()
         .key("hero-cta")
         .role("button")
-        .label(action)
+        .label(cta_label)
         .focusable(true)
         .items_center()
         .gap(space::SM)
@@ -471,7 +500,7 @@ fn hero_section(s: &DesktopState) -> El {
                 .color(c(P.on_accent)),
         )
         .child(
-            text(action)
+            text(cta_label)
                 .font(font(TypeRole::Caption, 300.0))
                 .color(c(P.on_accent)),
         );
@@ -534,12 +563,42 @@ fn hero_section(s: &DesktopState) -> El {
     {
         copy = copy.child(
             text(summary)
-                .truncate()
+                .wrap()
+                .max_lines(2)
                 .font(font(TypeRole::Caption, 0.0))
                 .color(c(P.text_tertiary)),
         );
     }
 
+    let mut actions = row()
+        .items_center()
+        .gap(space::MD)
+        .child(cta)
+        .child(room_button);
+    if s.is_live()
+        && let Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) = featured
+    {
+        let key = item.key().to_owned();
+        let watched = s.watched.contains(&key);
+        actions = actions.child(action(
+            "watched",
+            if watched {
+                "Mark unwatched"
+            } else {
+                "Mark watched"
+            },
+            move |s| s.send(Command::Watched(key.clone(), !watched)),
+        ));
+        if let MediaItem::Tv(ep) = item
+            && !ep.series_rating_key.is_empty()
+        {
+            let id = ep.series_rating_key.clone();
+            let title = ep.series_title.clone();
+            actions = actions.child(action("episodes", "Episodes", move |s| {
+                s.send(Command::Children(id.clone(), title.clone()))
+            }));
+        }
+    }
     col()
         .key("multiplex-hero")
         .role("region")
@@ -547,16 +606,10 @@ fn hero_section(s: &DesktopState) -> El {
         .w_full()
         .gap(space::MD)
         .child(copy)
-        .child(
-            row()
-                .items_center()
-                .gap(space::MD)
-                .child(cta)
-                .child(room_button),
-        )
+        .child(actions)
 }
 
-fn shelves_section(s: &DesktopState) -> El {
+fn shelves_section(s: &DesktopState, width: f32) -> El {
     let visible: Vec<(usize, &mpx_protocol::LibraryShelf)> = if s.is_live() {
         let mut out = Vec::new();
         if let Some(active) = s.shelves.get(s.selection.0)
@@ -565,9 +618,6 @@ fn shelves_section(s: &DesktopState) -> El {
             out.push((s.selection.0, active));
         }
         for (i, shelf) in s.shelves.iter().enumerate() {
-            if out.len() >= 2 {
-                break;
-            }
             if i != s.selection.0 && !shelf.items.is_empty() {
                 out.push((i, shelf));
             }
@@ -577,16 +627,11 @@ fn shelves_section(s: &DesktopState) -> El {
         s.shelves.iter().enumerate().collect()
     };
 
-    let both_posters = visible.len() == 2
-        && visible
-            .iter()
-            .all(|(_, shelf)| matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv));
-
     col()
         .key("multiplex-shelves")
         .role("region")
         .label("Library Shelves")
-        .clip_y()
+        .scroll(rune::ScrollSpec::default())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -596,7 +641,7 @@ fn shelves_section(s: &DesktopState) -> El {
             let count = if s.show_room_panel {
                 4
             } else if is_poster {
-                10
+                7
             } else {
                 6
             };
@@ -610,27 +655,17 @@ fn shelves_section(s: &DesktopState) -> El {
             } else {
                 0
             };
-            let row_h = if is_poster {
-                if both_posters {
-                    (POSTER_H * 0.78).round()
-                } else {
-                    POSTER_H
-                }
-            } else {
-                LANDSCAPE_H
-            };
-            // Split the dock's extra timeline row between the two visible shelves.
-            let row_h = if s.show_transport_overlay {
-                row_h - space::MD
-            } else {
-                row_h
-            };
+            let art_w = ((width + space::LG) / count as f32 - space::LG)
+                .floor()
+                .max(space::XL);
+            let aspect = Artwork::tile_aspect(shelf.kind);
+            let row_h = art_w * aspect.h as f32 / aspect.w as f32;
             col()
                 .key(format!("shelf-{}", shelf.shelf_id))
                 .role("group")
                 .label(shelf.title.clone())
                 .w_full()
-                .gap(space::SM)
+                .gap(space::LG)
                 .child(
                     text(shelf.title.as_str())
                         .font(font(TypeRole::Caption, 400.0))
@@ -643,7 +678,9 @@ fn shelves_section(s: &DesktopState) -> El {
                         .items_start()
                         .gap(space::LG)
                         .children(display_items.into_iter().skip(start).take(count).map(
-                            |(tile_idx, item)| tile_card(s, shelf_idx, tile_idx, item, row_h),
+                            |(tile_idx, item)| {
+                                tile_card(s, shelf_idx, tile_idx, item, art_w, row_h)
+                            },
                         )),
                 )
         }))
@@ -654,11 +691,11 @@ fn tile_card(
     shelf_idx: usize,
     tile_idx: usize,
     item: &MediaItem,
+    art_w: f32,
     row_h: f32,
 ) -> El {
     let kind = item.media_kind();
-    let aspect = Artwork::tile_aspect(kind);
-    let art_w = (row_h * aspect.w as f32 / aspect.h as f32).round();
+
     let focused = s.focus
         == FocusTarget::ShelfTile {
             shelf_idx,
@@ -917,6 +954,8 @@ fn room_panel(s: &DesktopState) -> El {
         .key("room-seats")
         .role("list")
         .label("Watch Together Seats")
+        .max_h(VIEW_H / 4.)
+        .scroll(rune::ScrollSpec::default())
         .w_full()
         .gap(space::XS + space::XS / 2.0)
         .children(
@@ -932,6 +971,7 @@ fn room_panel(s: &DesktopState) -> El {
         .key("room-chat")
         .role("log")
         .label("Room Chat")
+        .scroll(rune::ScrollSpec::stick_bottom())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -941,49 +981,44 @@ fn room_panel(s: &DesktopState) -> El {
                 .font(font(TypeRole::Overline, 300.0))
                 .color(c(P.text_tertiary)),
         )
-        .children(
-            messages
-                .iter()
-                .skip(messages.len().saturating_sub(3))
-                .map(|msg| {
-                    let tint = author_color(s, msg.user_id);
-                    row()
-                        .key(format!("chat-{}", msg.id))
-                        .w_full()
-                        .items_start()
-                        .gap(space::SM)
-                        .child(avatar(&msg.author, tint, space::XL))
+        .children(messages.iter().map(|msg| {
+            let tint = author_color(s, msg.user_id);
+            row()
+                .key(format!("chat-{}", msg.id))
+                .w_full()
+                .items_start()
+                .gap(space::SM)
+                .child(avatar(&msg.author, tint, space::XL))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(space::XS)
+                        .child(
+                            text(msg.author.as_str())
+                                .font(font(TypeRole::Overline, 300.0))
+                                .color(c(tint)),
+                        )
                         .child(
                             col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(space::XS)
+                                .w_full()
+                                .px(space::MD)
+                                .py(space::SM)
+                                .corners([space::XS, space::LG, space::LG, space::LG])
+                                .fill(a(P.text_primary, veil::SOFT))
+                                .border(space::LINE, a(P.text_primary, veil::FAINT))
                                 .child(
-                                    text(msg.author.as_str())
-                                        .font(font(TypeRole::Overline, 300.0))
-                                        .color(c(tint)),
-                                )
-                                .child(
-                                    col()
+                                    text(msg.body.as_str())
+                                        .role("note")
+                                        .label(msg.body.clone())
+                                        .font(font(TypeRole::Caption, 0.0))
+                                        .color(c(P.text_primary))
                                         .w_full()
-                                        .px(space::MD)
-                                        .py(space::SM)
-                                        .corners([space::XS, space::LG, space::LG, space::LG])
-                                        .fill(a(P.text_primary, veil::SOFT))
-                                        .border(space::LINE, a(P.text_primary, veil::FAINT))
-                                        .child(
-                                            text(msg.body.as_str())
-                                                .role("note")
-                                                .label(msg.body.clone())
-                                                .font(font(TypeRole::Caption, 0.0))
-                                                .color(c(P.text_primary))
-                                                .w_full()
-                                                .wrap(),
-                                        ),
+                                        .wrap(),
                                 ),
-                        )
-                }),
-        );
+                        ),
+                )
+        }));
 
     let reaction_bar = row()
         .key("room-reactions")
@@ -1127,26 +1162,31 @@ fn transport_progress(tel: &PlaybackTelemetry) -> El {
             .font(font(TypeRole::Overline, 100.0).mono())
             .color(c(P.text_secondary))
     };
-    let track = el()
+    let mut track = el()
         .w_full()
         .h(space::XS + space::LINE)
         .radius(PILL)
-        .fill(a(P.text_primary, veil::FAINT))
-        .child(
-            el().absolute(0.0, 0.0)
+        .fill(a(P.text_primary, veil::FAINT));
+    if tel.buffered_ms > 0 {
+        track = track.child(
+            el().key("transport-buffered")
+                .absolute(0., 0.)
                 .w_frac(fraction(position.saturating_add(tel.buffered_ms)))
                 .h_full()
                 .radius(PILL)
-                .fill(a(P.text_primary, veil::RAISED)),
-        )
-        .child(
-            el().absolute(0.0, 0.0)
+                .fill(a(P.text_secondary, veil::TRACK)),
+        );
+    }
+    if position > 0 {
+        track = track.child(
+            el().key("transport-played")
+                .absolute(0., 0.)
                 .w_frac(fraction(position))
                 .h_full()
                 .radius(PILL)
-                .fill(c(P.accent))
-                .shadow(0.0, space::SM, c(P.accent_glow)),
+                .fill(c(P.text_primary)),
         );
+    }
 
     row()
         .w_full()
@@ -1323,4 +1363,279 @@ fn transport_overlay(s: &DesktopState) -> El {
             .child(controls)
             .child(audio_room),
     )
+}
+
+fn action(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let label = label.into();
+    el().key(key.into())
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .on_press(press)
+        .px(space::LG)
+        .py(space::SM)
+        .radius(PILL)
+        .fill(a(P.surface1, veil::SCRIM))
+        .border(space::LINE, a(P.text_primary, veil::RAISED))
+        .hover(c(P.surface3))
+        .child(
+            text(label)
+                .font(font(TypeRole::Caption, 200.))
+                .color(c(P.text_primary))
+                .truncate(),
+        )
+}
+
+fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry) -> El {
+    let mut root = col()
+        .key("multiplex-root")
+        .role("main")
+        .label("Multiplex Player")
+        .w_full()
+        .h_full()
+        .fill(c(P.canvas))
+        .child(
+            el().key("video-surface")
+                .role("img")
+                .label("Active Video Surface")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .native_surface(&s.cinema.surface, SurfaceFit::Fit),
+        );
+    let mut chrome = col()
+        .key("player-overlay")
+        .w_full()
+        .h_full()
+        .padding(space::XL)
+        .gap(space::LG);
+    if s.show_transport_overlay {
+        chrome = chrome.child(
+            glass(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(space::LG)
+                    .padding(space::SM),
+                tokens::sheet_radius(),
+            )
+            .child(action("player-back", "‹  Back", |s| {
+                s.send(Command::Close)
+            }))
+            .child(
+                text(title.to_owned())
+                    .font(font(TypeRole::Body, 200.))
+                    .color(c(P.text_primary))
+                    .grow(1.)
+                    .truncate(),
+            )
+            .child(action(
+                "player-settings",
+                "Audio   ·   Subtitles   ·   Quality",
+                |s| s.panel = Panel::Settings,
+            )),
+        );
+    }
+    let mut body = row()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .justify_end()
+        .gap(space::LG);
+    if let Some(end) = s.cinema.details.intro_end(tel.position_ms) {
+        body = body.child(col().h_full().justify_end().child(action(
+            "skip-intro",
+            "Skip Intro  ›",
+            move |s| s.seek(SeekTarget::Absolute(end)),
+        )));
+    }
+    if s.show_room_panel {
+        body = body.child(room_panel(s));
+    }
+    chrome = chrome.child(body);
+    if s.has_active_prompt() || (s.show_room_panel && s.is_live()) {
+        chrome = chrome.child(
+            text(s.prompt())
+                .key("live-status")
+                .font(font(TypeRole::Caption, 100.))
+                .color(c(P.text_primary))
+                .fill(a(P.canvas, veil::SCRIM))
+                .padding(space::SM)
+                .radius(tokens::tile_radius()),
+        );
+    }
+    if s.show_transport_overlay {
+        chrome = chrome.child(transport_overlay(s));
+    }
+    root = root.child(chrome);
+    panel(s, root)
+}
+
+fn settings(s: &DesktopState, mut list: El) -> El {
+    let heading = |title: &'static str| {
+        text(title)
+            .mt(space::MD)
+            .font(font(TypeRole::Body, 300.))
+            .color(c(P.text_primary))
+    };
+    let option = |key: String, title: String, selected: bool, setting: Setting| {
+        action(
+            key,
+            if selected {
+                format!("✓   {title}")
+            } else {
+                title
+            },
+            move |s| s.send(Command::Configure(setting)),
+        )
+        .w_full()
+    };
+    for (kind, title) in [(2, "Audio"), (3, "Subtitles")] {
+        list = list.child(heading(title));
+        if kind == 3 {
+            list = list.child(option(
+                "sub-off".into(),
+                "Off".into(),
+                s.cinema.subtitle.is_none(),
+                Setting::Subtitle(None),
+            ));
+        }
+        let mut count = 0;
+        for stream in s
+            .cinema
+            .details
+            .streams
+            .iter()
+            .filter(|t| t.stream_type == kind && t.key.is_none())
+        {
+            let (selected, setting) = if kind == 2 {
+                (s.cinema.audio == count, Setting::Audio(count))
+            } else {
+                (
+                    s.cinema.subtitle == Some(count),
+                    Setting::Subtitle(Some(count)),
+                )
+            };
+            list = list.child(option(
+                format!("stream-{}", stream.id),
+                stream.label(),
+                selected,
+                setting,
+            ));
+            count += 1;
+        }
+        if count == 0 && kind == 2 {
+            list = list.child(
+                text("Default track")
+                    .font(font(TypeRole::Caption, 100.))
+                    .color(c(P.text_secondary)),
+            );
+        }
+    }
+    list = list.child(heading("Quality · display limit"));
+    for h in [480, 720, 1080] {
+        list = list.child(option(
+            format!("quality-{h}"),
+            format!("{h}p"),
+            s.cinema.quality == h,
+            Setting::Quality(h),
+        ));
+    }
+    list
+}
+
+fn panel(s: &DesktopState, root: El) -> El {
+    let mut list = col()
+        .key("picker-list")
+        .w_full()
+        .min_h(0.)
+        .grow(1.)
+        .gap(space::SM)
+        .scroll(rune::ScrollSpec::default());
+    let title = match &s.panel {
+        Panel::Closed => return root,
+        Panel::Servers => {
+            for (i, name) in s.servers.iter().enumerate() {
+                list = list.child(
+                    action(format!("server-{i}"), name.clone(), move |s| {
+                        s.panel = Panel::Closed;
+                        s.send(Command::Switch(i));
+                    })
+                    .w_full(),
+                );
+            }
+            list = list
+                .child(action("sign-out", "Sign Out", |s| s.send(Command::SignOut)).mt(space::LG));
+            "Plex servers"
+        }
+        Panel::List {
+            title,
+            entries,
+            cursor,
+        } => {
+            if entries.is_empty() {
+                list = list.child(
+                    text("No results")
+                        .font(font(TypeRole::Body, 100.))
+                        .color(c(P.text_secondary)),
+                );
+            }
+            for (i, entry) in entries.iter().enumerate() {
+                let mut label = entry.title();
+                if matches!(entry, crate::catalog::Entry::Folder { .. }) {
+                    label.push_str("   ›");
+                }
+                let button =
+                    action(format!("result-{i}"), label, move |s| s.choose_entry(i)).w_full();
+                list = list.child(if i == *cursor {
+                    button.fill(c(P.surface3))
+                } else {
+                    button
+                });
+            }
+            title.as_str()
+        }
+        Panel::Settings => {
+            list = settings(s, list);
+            "Playback"
+        }
+    };
+    let sheet = col()
+        .key("picker")
+        .role("dialog")
+        .label(title.to_owned())
+        .pin(None, Some(space::XL), Some(space::XL), Some(space::XL))
+        .w(VIEW_W * primitive::CHAT_DRAWER_WIDTH_PCT / 100. + space::XL)
+        .padding(space::LG)
+        .gap(space::LG)
+        .radius(tokens::sheet_radius())
+        .fill(c(P.surface1))
+        .border(space::LINE, a(P.text_primary, veil::RAISED))
+        .child(
+            row()
+                .items_center()
+                .w_full()
+                .gap(space::MD)
+                .child(
+                    text(title.to_owned())
+                        .font(font(TypeRole::Title, 300.))
+                        .color(c(P.text_primary))
+                        .grow(1.)
+                        .truncate(),
+                )
+                .child(action("close-picker", "Close", |s| s.panel = Panel::Closed)),
+        )
+        .child(list);
+    root.child(
+        el().absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .fill(a(P.canvas, veil::GLASS))
+            .on_press(|s: &mut DesktopState| s.panel = Panel::Closed),
+    )
+    .child(sheet)
 }

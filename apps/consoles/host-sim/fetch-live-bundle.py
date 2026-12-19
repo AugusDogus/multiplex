@@ -34,9 +34,10 @@ from PIL import Image, ImageOps
 
 PLEX_USER_URL = "https://clients.plex.tv/api/v2/user"
 PLEX_RESOURCES_URL = "https://clients.plex.tv/api/v2/resources?includeHttps=1&includeRelay=1"
+TOGETHER_ROOMS_URL = "https://together.plex.tv/rooms"
 SHELF_DEFAULTS = (
     (0, "movie", "Movies"),
-    (1, "show", "Shows"),
+    (1, "show", "TV Shows"),
     (2, "livetv", "Live TV"),
     (3, "artist", "Music"),
     (4, "photo", "Photos"),
@@ -381,6 +382,44 @@ def fetch_live_tv_channels(
     return channels[:MAX_ITEMS_PER_SHELF]
 
 
+def fetch_together_room(
+    room_id: str,
+    account_token: str,
+    client_id: str,
+    timeout: float,
+) -> dict[str, Any]:
+    encoded_id = urllib.parse.quote(room_id, safe="")
+    url = f"{TOGETHER_ROOMS_URL}/{encoded_id}"
+    headers = build_headers(client_id, account_token)
+    payload = http_get_json(url, headers=headers, timeout=timeout)
+    if not isinstance(payload, dict) or not isinstance(payload.get("id"), str):
+        raise RuntimeError(f"Unexpected together.plex.tv room payload for {room_id!r}")
+    return payload
+
+
+def resolve_shelf_heading(
+    matched_sections: list[dict[str, Any]],
+    selected_entries: list[tuple[dict[str, Any], str]],
+    default_title: str,
+) -> str:
+    """Return an honest shelf heading without mislabeling pooled sections.
+
+    When items come from multiple Plex sections (e.g. Anime + TV Shows), label
+    the pooled shelf with the shared category default ("TV Shows") rather than
+    arbitrarily adopting matched_sections[0]'s title.
+    """
+    contributing = {sec_title for _, sec_title in selected_entries if sec_title}
+    if len(contributing) == 1:
+        return sanitize_tsv(next(iter(contributing)), 31) or default_title
+    if len(contributing) > 1:
+        return default_title
+    if len(matched_sections) == 1:
+        only_title = sanitize_tsv(str(matched_sections[0].get("title") or ""), 31)
+        if only_title:
+            return only_title
+    return default_title
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Fetch a live Plex Media Server bundle for apps/consoles/host-sim."
@@ -395,6 +434,11 @@ def main() -> int:
         "--client-id",
         default=None,
         help="Optional X-Plex-Client-Identifier (defaults to a random UUID)",
+    )
+    parser.add_argument(
+        "--room-id",
+        default=None,
+        help="Optional together.plex.tv Watch Together room ID to load live room seats",
     )
     parser.add_argument(
         "--timeout",
@@ -499,17 +543,14 @@ def main() -> int:
             continue
 
         matched_sections = sections_by_type.get(plex_type, [])
-        if matched_sections:
-            primary_title = sanitize_tsv(str(matched_sections[0].get("title") or default_title), 31)
-            if primary_title:
-                shelf_headings[shelf_idx] = primary_title
 
-        collected: list[dict[str, Any]] = []
+        collected: list[tuple[dict[str, Any], str]] = []
         seen_keys: set[str] = set()
         for sec in matched_sections[:4]:
             sec_key = urllib.parse.quote(str(sec.get("key") or ""), safe="")
             if not sec_key:
                 continue
+            sec_title = sanitize_tsv(str(sec.get("title") or default_title), 31)
             path = (
                 f"/library/sections/{sec_key}/all"
                 f"?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size={MAX_ITEMS_PER_SHELF}"
@@ -529,13 +570,21 @@ def main() -> int:
                 if not rk or rk in seen_keys:
                     continue
                 seen_keys.add(rk)
-                collected.append(item)
+                collected.append((item, sec_title))
 
         collected.sort(
-            key=lambda it: int(it.get("addedAt")) if isinstance(it.get("addedAt"), (int, float)) else 0,
+            key=lambda entry: (
+                int(entry[0].get("addedAt"))
+                if isinstance(entry[0].get("addedAt"), (int, float))
+                else 0
+            ),
             reverse=True,
         )
-        for idx, item in enumerate(collected[:MAX_ITEMS_PER_SHELF]):
+        selected = collected[:MAX_ITEMS_PER_SHELF]
+        shelf_headings[shelf_idx] = resolve_shelf_heading(
+            matched_sections, selected, default_title
+        )
+        for idx, (item, _sec_title) in enumerate(selected):
             title, subtitle, meta, synopsis, progress = format_library_item(item, plex_type)
             poster_id = (shelf_idx + 1) * 100 + (idx + 1)
             backdrop_id = poster_id + 1000
@@ -623,8 +672,34 @@ def main() -> int:
                     )
                 )
             )
-    if featured_item is not None:
-        lines.append(f"ROOM\tMPX-LIVE\t{featured_item['title']}\t8")
+    live_room: dict[str, Any] | None = None
+    if args.room_id:
+        try:
+            live_room = fetch_together_room(args.room_id, account_token, client_id, args.timeout)
+        except RuntimeError as exc:
+            print(f"ERROR: failed to load Watch Together room {args.room_id!r}: {exc}", file=sys.stderr)
+            return 1
+
+    if live_room is not None:
+        room_code = sanitize_tsv(str(live_room.get("id") or args.room_id), 15)
+        room_title = sanitize_tsv(
+            str(live_room.get("title") or (featured_item["title"] if featured_item else "Watch Together")),
+            47,
+        )
+        lines.append(f"ROOM\t{room_code}\t{room_title}\t0\tlive")
+        raw_users = live_room.get("users")
+        if isinstance(raw_users, list):
+            for u_idx, user in enumerate(raw_users[:8]):
+                if not isinstance(user, dict):
+                    continue
+                uid = user.get("id")
+                uid_int = int(uid) if isinstance(uid, int) and uid >= 0 else (1000 + u_idx)
+                uname = sanitize_tsv(str(user.get("title") or f"Viewer {u_idx + 1}"), 23)
+                can_create = 1 if u_idx == 0 else 0
+                lines.append(f"SEAT\t{uid_int}\t{uname}\t{can_create}\t1")
+    elif featured_item is not None:
+        # Honest local room preview when no real --room-id from together.plex.tv is provided.
+        lines.append(f"ROOM\tLocal Room\t{featured_item['title']}\t0\tpreview")
 
     manifest_path = out_dir / "manifest.tsv"
     tmp_manifest = out_dir / "manifest.tsv.tmp"

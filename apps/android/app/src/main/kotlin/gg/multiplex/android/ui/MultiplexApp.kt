@@ -71,6 +71,26 @@ import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CancellationException
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.style.TextOverflow
+import gg.multiplex.android.playback.TrackLabels
+import gg.multiplex.android.ui.screens.DetailsSheet
+import gg.multiplex.android.ui.screens.PromptPill
+import gg.multiplex.android.ui.screens.SearchScreen
+import gg.multiplex.android.ui.screens.ServerSheet
+import gg.multiplex.android.ui.screens.ShowScreen
+import gg.multiplex.android.ui.screens.SpeedSheet
+import gg.multiplex.android.ui.screens.TrackSheet
+import gg.multiplex.android.ui.screens.speedLabel
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.playback.PlayerPrompt
 
 enum class Destination(val label: String, val icon: ImageVector, val kind: MediaKind?) {
     Movies("Movies", Icons.Default.Movie, MediaKind.Movies),
@@ -79,6 +99,16 @@ enum class Destination(val label: String, val icon: ImageVector, val kind: Media
     Music("Music", Icons.Default.MusicNote, MediaKind.Music),
     Photos("Photos", Icons.Default.PhotoLibrary, MediaKind.Photos),
     Together("Together", Icons.Default.Groups, null),
+}
+
+/** Full-screen browsing layered over the tabs: a show's seasons, or any other item's details sheet. */
+private sealed interface Browse {
+    data class Show(val show: MediaItem) : Browse
+    data class Details(val item: MediaItem) : Browse
+
+    companion object {
+        fun of(item: MediaItem): Browse = if (item.type == "show") Show(item) else Details(item)
+    }
 }
 
 @Composable
@@ -100,6 +130,9 @@ fun MultiplexApp(viewModel: AppViewModel) {
 private fun Shell(viewModel: AppViewModel, home: Home) {
     var destination by rememberSaveable { mutableStateOf(Destination.Movies) }
     var playerOpen by remember { mutableStateOf(false) }
+    var browse by remember { mutableStateOf<Browse?>(null) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var serversOpen by remember { mutableStateOf(false) }
     val haze = rememberHazeState()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
@@ -113,6 +146,8 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     val roomId = (together as? TogetherState.InRoom)?.room?.id
     LaunchedEffect(roomId) {
         if (roomId != null) {
+            browse = null
+            searching = false
             destination = Destination.Together
             playerOpen = true
         }
@@ -128,8 +163,18 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     else -> LibraryScreen(
                         kind = destination.kind ?: MediaKind.Movies,
                         libraries = home.libraries,
+                        continueWatching = home.continueWatching,
                         viewModel = viewModel,
                         onPlay = { playerOpen = true },
+                        onOpen = { browse = Browse.of(it) },
+                    )
+                }
+                if (destination.kind != null && destination != Destination.Live) {
+                    TopChrome(
+                        serverName = home.server.name,
+                        onServers = { serversOpen = true },
+                        onSearch = { searching = true },
+                        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(spacing.half),
                     )
                 }
             }
@@ -184,6 +229,14 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             }
         }
 
+        (browse as? Browse.Show)?.let { b ->
+            ShowScreen(b.show, viewModel, onBack = { browse = null }, onPlay = { playerOpen = true })
+        }
+
+        if (searching) {
+            SearchScreen(viewModel, onClose = { searching = false }, onOpen = { browse = Browse.of(it) })
+        }
+
         if (playerOpen) {
             val synced = together is TogetherState.InRoom
             PlayerSlot(viewModel, synced = synced, onClose = {
@@ -194,6 +247,36 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
         }
 
         lightbox?.let { LightboxOverlay(it, viewModel) }
+
+        (browse as? Browse.Details)?.let { b ->
+            DetailsSheet(
+                b.item,
+                viewModel,
+                onDismiss = { browse = null },
+                onPlay = {
+                    browse = null
+                    playerOpen = true
+                },
+                onOpenShow = { browse = Browse.Show(it) },
+            )
+        }
+
+        if (serversOpen) {
+            ServerSheet(
+                home,
+                onPick = {
+                    serversOpen = false
+                    browse = null
+                    playerOpen = false
+                    viewModel.switchServer(it)
+                },
+                onSignOut = {
+                    serversOpen = false
+                    viewModel.signOut()
+                },
+                onDismiss = { serversOpen = false },
+            )
+        }
 
         notice?.let { message ->
             Snackbar(
@@ -225,10 +308,37 @@ private fun PlayerSlot(viewModel: AppViewModel, synced: Boolean, onClose: () -> 
     }
 }
 
-/** Full-screen video with the shared transport; predictive back shrinks the surface as you swipe. */
+/** Server switcher and search, floating over library screens. */
+@Composable
+private fun TopChrome(serverName: String, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
+        FilledTonalButton(onClick = onServers) {
+            Icon(Icons.Default.Dns, null)
+            Text(serverName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        FilledTonalIconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
+    }
+}
+
+private enum class PlayerSheet { Tracks, Speed }
+
+/**
+ * Full-screen video with the shared transport; predictive back shrinks the surface as you swipe.
+ * Adds Skip Intro / Credits and Up Next prompts from Plex markers, an audio and subtitle picker,
+ * and a speed picker that is hidden in Watch Together, where SyncPlay owns the rate.
+ */
 @Composable
 private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, synced: Boolean, onClose: () -> Unit) {
     var backProgress by remember { mutableFloatStateOf(0f) }
+    var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
+    val details by viewModel.playing.collectAsStateWithLifecycle()
+    val rawTracks by viewModel.engine.tracks.collectAsStateWithLifecycle()
+    val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
+    val tracks = TrackLabels.withPlex(rawTracks, playing?.item?.firstPart)
+    // In a room everyone plays the room's item; personal Up Next would desync the group.
+    val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
+    val spacing = Multiplex.spacing
+
     PredictiveBackHandler { progress ->
         try {
             progress.collect { backProgress = it.progress }
@@ -248,13 +358,35 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             .background(Multiplex.palette.canvas),
     ) {
         viewModel.engine.VideoSurface(Modifier.fillMaxSize())
-        MultiplexTransport(
-            status = status,
-            synced = synced,
-            onPlayPause = { viewModel.setPaused(!status.paused, status.positionMs) },
-            onSeek = viewModel::seek,
-            onClose = onClose,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
-        )
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), horizontalAlignment = Alignment.End) {
+            PromptPill(
+                prompt,
+                onSkipTo = viewModel::seek,
+                onPlayNext = { viewModel.open(it) },
+                modifier = Modifier.padding(horizontal = spacing.gutter),
+            )
+            MultiplexTransport(
+                status = status,
+                synced = synced,
+                onPlayPause = { viewModel.setPaused(!status.paused, status.positionMs) },
+                onSeek = viewModel::seek,
+                onClose = onClose,
+            ) {
+                if (tracks.audio.size > 1 || tracks.subtitles.isNotEmpty()) {
+                    IconButton(onClick = { sheet = PlayerSheet.Tracks }) { Icon(Icons.Default.Subtitles, "Audio and subtitles", tint = Multiplex.palette.textPrimary) }
+                }
+                if (!synced && !status.nowPlaying.live) {
+                    TextButton(onClick = { sheet = PlayerSheet.Speed }) {
+                        Icon(Icons.Default.Speed, null)
+                        Text(speedLabel(status.rate.toDouble()))
+                    }
+                }
+            }
+        }
+    }
+    when (sheet) {
+        PlayerSheet.Tracks -> TrackSheet(tracks, onSelect = viewModel::selectTrack, onSubtitlesOff = viewModel::disableSubtitles, onDismiss = { sheet = null })
+        PlayerSheet.Speed -> if (!synced) SpeedSheet(status.rate, onPick = viewModel::setSpeed, onDismiss = { sheet = null })
+        null -> Unit
     }
 }

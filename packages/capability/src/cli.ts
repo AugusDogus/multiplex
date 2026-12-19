@@ -2,12 +2,18 @@ import { Option, Result, Schema as S } from "effect";
 import { dispatch, type Registry } from "./registry";
 
 const parse = S.decodeUnknownOption(S.fromJsonString(S.Json));
-const fields = S.decodeUnknownOption(
-  S.Struct({ properties: S.Record(S.String, S.Struct({ type: S.optionalKey(S.String) })) }),
-);
+const object = S.Struct({
+  properties: S.Record(S.String, S.Struct({ type: S.optionalKey(S.String) })),
+});
+const fields = S.decodeUnknownOption(S.Union([object, S.Struct({ anyOf: S.Array(object) })]));
 
 function args(values: readonly string[], schema: unknown) {
-  const props = Option.getOrUndefined(fields(schema))?.properties;
+  const decoded = Option.getOrUndefined(fields(schema));
+  const variants = decoded === undefined ? [] : "anyOf" in decoded ? decoded.anyOf : [decoded];
+  const fieldType = (key: string) => {
+    const types = new Set(variants.flatMap(({ properties }) => properties[key]?.type ?? []));
+    return types.size === 1 ? types.values().next().value : undefined;
+  };
   const entries = new Map<string, S.Json>();
   for (let i = 0; i < values.length; i++) {
     const match = /^--([\w.-]+)(?:=(.*))?$/.exec(values[i] ?? "");
@@ -17,12 +23,12 @@ function args(values: readonly string[], schema: unknown) {
     const value =
       match?.[2] ?? (next !== undefined && !next.startsWith("--") ? values[++i] : undefined);
     if (value === undefined) {
-      if (props?.[key]?.type !== "boolean") return;
+      if (fieldType(key) !== "boolean") return;
       entries.set(key, true);
     } else {
       entries.set(
         key,
-        props?.[key]?.type === "string" ? value : Option.getOrElse(parse(value), () => value),
+        fieldType(key) === "string" ? value : Option.getOrElse(parse(value), () => value),
       );
     }
   }

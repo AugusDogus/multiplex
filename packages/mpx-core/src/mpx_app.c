@@ -892,7 +892,7 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
   int16_t nav_h = is_t4 ? 28 : (app->tier == MPX_TIER_3 ? 38 : 48);
 
   /* Brand mark: crisp monochrome white Multiplex ⌘ logo + wordmark */
-  int16_t left_pad = is_t4 ? 4 : 16;
+  int16_t left_pad = is_t4 ? 2 : 16;
   int16_t brand_end_x = 0;
   MpxStatus st = render_brand_mark(app, list, (int16_t)(safe.x + left_pad),
                                    nav_y, nav_h, 4u, &brand_end_x);
@@ -903,8 +903,8 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
   /* Quiet translucent pill tabs (NO boxes on inactive tabs!) */
   static const char *const k_nav_labels[MPX_APP_SHELF_COUNT] = {
       "Movies", "Shows", "Live TV", "Music", "Photos"};
-  int16_t tab_pad_x = is_t4 ? 10 : (app->tier == MPX_TIER_3 ? 14 : 20);
-  int16_t tab_gap = is_t4 ? 4 : (app->tier == MPX_TIER_3 ? 8 : 14);
+  int16_t tab_pad_x = is_t4 ? 8 : (app->tier == MPX_TIER_3 ? 14 : 20);
+  int16_t tab_gap = is_t4 ? 2 : (app->tier == MPX_TIER_3 ? 8 : 14);
   int16_t pill_h = is_t4 ? 24 : (app->tier == MPX_TIER_3 ? 34 : 44);
   int16_t pill_y = even_i16(nav_y + (nav_h - pill_h) / 2);
 
@@ -933,10 +933,10 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
                            wt_pad);
   int16_t wt_h = is_t4 ? 28 : (app->tier == MPX_TIER_3 ? 36 : 44);
   int16_t wt_y = even_i16(nav_y + (nav_h - wt_h) / 2);
-  int16_t wt_x = (int16_t)(safe.x + safe.w - wt_w - (is_t4 ? 4 : 16));
+  int16_t wt_x = (int16_t)(safe.x + safe.w - wt_w - (is_t4 ? 2 : 16));
 
-  int32_t mid_start = brand_end_x + (is_t4 ? 8 : 28);
-  int32_t mid_end = wt_x - (is_t4 ? 10 : 28);
+  int32_t mid_start = brand_end_x + (is_t4 ? 12 : 28);
+  int32_t mid_end = wt_x - (is_t4 ? 14 : 28);
   int32_t tab_x = mid_start + ((mid_end - mid_start) - total_tabs_w) / 2;
   if (tab_x < mid_start) {
     tab_x = mid_start;
@@ -1875,8 +1875,13 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   size_t elected = mpx_elect_leaders(parts, app->seat_count, order, 8u);
 
   char room_sub[48];
-  snprintf(room_sub, sizeof(room_sub), "\xC2\xB7  Room %s",
-           app->room_code[0] != '\0' ? app->room_code : "MPX");
+  if (strcmp(app->room_code, "Local Room") == 0 ||
+      strcmp(app->room_code, "Preview") == 0) {
+    snprintf(room_sub, sizeof(room_sub), "\xC2\xB7  %s", app->room_code);
+  } else {
+    snprintf(room_sub, sizeof(room_sub), "\xC2\xB7  Room %s",
+             app->room_code[0] != '\0' ? app->room_code : "MPX");
+  }
   char sync_pill[48];
   snprintf(sync_pill, sizeof(sync_pill), "SyncPlay  \xC2\xB7  %+" PRId32 "ms",
            app->last_drift_ms);

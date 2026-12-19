@@ -55,42 +55,53 @@ export function resources(url: URL, accessToken: string, stale: boolean) {
   const address = url.hostname;
   const port = stale ? 1 : Number(url.port);
   const date = "2024-01-01T00:00:00Z";
-  return [
-    {
-      name: "Multiplex Local",
-      product: "Plex Media Server",
-      productVersion: "1.40.0",
-      platform: "Linux",
-      platformVersion: "1",
-      device: "Server",
-      clientIdentifier: machineIdentifier,
-      createdAt: date,
-      lastSeenAt: date,
-      provides: "server",
-      ownerId: null,
-      sourceTitle: null,
-      publicAddress: address,
-      accessToken,
-      owned: true,
-      home: false,
-      synced: false,
-      relay: false,
-      presence: !stale,
-      httpsRequired: false,
-      publicAddressMatches: true,
-      connections: [
+  const primary = {
+    name: "Multiplex Local",
+    product: "Plex Media Server",
+    productVersion: "1.40.0",
+    platform: "Linux",
+    platformVersion: "1",
+    device: "Server",
+    clientIdentifier: machineIdentifier,
+    createdAt: date,
+    lastSeenAt: date,
+    provides: "server",
+    ownerId: null,
+    sourceTitle: null,
+    publicAddress: address,
+    accessToken,
+    owned: true,
+    home: false,
+    synced: false,
+    relay: false,
+    presence: !stale,
+    httpsRequired: false,
+    publicAddressMatches: true,
+    connections: [
+      {
+        protocol: "http",
+        address,
+        port,
+        uri: `http://${address}:${port}`,
+        local: true,
+        relay: false,
+        IPv6: false,
+      },
+    ],
+  };
+  // The stale fixture models one unreachable server. Healthy discovery also
+  // advertises a shared server whose identity must be independently verified.
+  return stale
+    ? [primary]
+    : [
+        primary,
         {
-          protocol: "http",
-          address,
-          port,
-          uri: `http://${address}:${port}`,
-          local: true,
-          relay: false,
-          IPv6: false,
+          ...primary,
+          name: "Multiplex Archive",
+          owned: false,
+          clientIdentifier: "multiplex-archive-pms",
         },
-      ],
-    },
-  ];
+      ];
 }
 export function auth() {
   const pins = new Map<

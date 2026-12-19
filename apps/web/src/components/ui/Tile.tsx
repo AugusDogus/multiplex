@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from "react";
+import { PlayerIcon } from "./PlayerIcon";
 
 /** Each shape maps to one Multiplex aspect token; only channels carry a badge. */
 export type TileShape =
@@ -15,6 +16,8 @@ export type TileProps = {
   readonly imageUrl?: string;
   /** Watched fraction, 0..1. Hidden when absent or zero. */
   readonly progress?: number;
+  /** Fully watched: shows a checkmark badge. */
+  readonly watched?: boolean;
   /** Seat dots for Watch Together rooms playing this item. */
   readonly seats?: ReactNode;
   readonly onSelect: () => void;
@@ -37,7 +40,9 @@ export function Tile(props: TileProps) {
       ref={props.ref}
       onClick={props.onSelect}
       onFocus={props.onFocus}
-      aria-label={props.subtitle ? `${props.title}, ${props.subtitle}` : props.title}
+      aria-label={[props.title, props.subtitle, props.watched === true ? "watched" : undefined]
+        .filter(Boolean)
+        .join(", ")}
     >
       <span className="mpx-tile__art">
         {props.imageUrl ? (
@@ -54,6 +59,11 @@ export function Tile(props: TileProps) {
           </span>
         ) : null}
         {props.seats ? <span className="mpx-tile__seats">{props.seats}</span> : null}
+        {props.watched === true ? (
+          <span className="mpx-tile__watched" aria-hidden="true">
+            <PlayerIcon name="check" small />
+          </span>
+        ) : null}
         {shown !== undefined ? (
           <span
             className="mpx-tile__progress"

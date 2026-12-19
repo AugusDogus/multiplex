@@ -1,23 +1,6 @@
-import { createVirtualClock } from "@anomaly/tear/host/system";
-import { ChoiceRng } from "@anomaly/tear/pbt";
+import { simulateChaos } from "./chaos.tear";
+import { simulation } from "./simulation";
 import { apply, order, type Playback, type Suite } from "./model";
-
-function timeline() {
-  const clock = createVirtualClock(0n);
-  const tasks: { time: number; run: () => void }[] = [];
-  return {
-    now: () => Number(clock.nowNs() / 1000000n),
-    at(time: number, run: () => void) {
-      tasks.push({ time, run });
-    },
-    drain() {
-      for (const { time, run } of tasks.toSorted((a, b) => a.time - b.time)) {
-        clock.setNowNs(BigInt(time) * 1000000n);
-        run();
-      }
-    },
-  };
-}
 
 function peer(localDeviceId: string, drift: Suite["drift"]) {
   let state: Playback = {
@@ -36,17 +19,13 @@ function peer(localDeviceId: string, drift: Suite["drift"]) {
   return { deliver, read: () => state };
 }
 
-export function simulate(seed: number, { drift, rotation }: Suite) {
-  const rng = new ChoiceRng(BigInt(seed));
-  const draw = (bound: number) => Number(rng.below(BigInt(bound)));
-  const time = timeline();
+export function simulate(seed: number, suite: Suite) {
+  const { drift, rotation } = suite;
+  const time = simulation(seed);
+  const { draw, check, failures } = time;
   const a = peer("a", drift),
     b = peer("b", drift),
     isolated = peer("c", drift);
-  const failures: string[] = [];
-  const check = (ok: boolean, reason: string) => {
-    if (!ok) failures.push(reason);
-  };
   // Both writers replace an outstanding seek before the first acknowledgement arrives.
   const seek = (positionMs: number) =>
     ({ kind: "local_seek", nowMs: time.now(), positionMs }) as const;
@@ -183,6 +162,6 @@ export function simulate(seed: number, { drift, rotation }: Suite) {
     positionMs: winner.positionMs,
     leader: leader ?? "none",
     electedAt,
-    failures,
+    failures: failures.concat(simulateChaos(seed, suite).failures),
   };
 }

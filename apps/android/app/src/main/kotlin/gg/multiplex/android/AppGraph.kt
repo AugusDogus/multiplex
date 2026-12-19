@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit
 class CredentialStore(context: Context, endpoints: Endpoints) {
     private val prefs = context.getSharedPreferences("multiplex", Context.MODE_PRIVATE)
     private val tokenKey = tokenKey(endpoints)
+    private val serverKey = "$KEY_SERVER:$tokenKey"
 
     init {
         // Pre-scoping builds stored one token whose environment is unknown; never reuse it.
@@ -40,8 +41,16 @@ class CredentialStore(context: Context, endpoints: Endpoints) {
             prefs.edit().apply { if (value == null) remove(tokenKey) else putString(tokenKey, value) }.apply()
         }
 
+    /** Machine identifier of the last server the user picked; not a secret. */
+    var preferredServer: String?
+        get() = prefs.getString(serverKey, null)
+        set(value) {
+            prefs.edit().apply { if (value == null) remove(serverKey) else putString(serverKey, value) }.apply()
+        }
+
     companion object {
         private const val KEY_CLIENT = "clientIdentifier"
+        private const val KEY_SERVER = "preferredServer"
         private const val LEGACY_TOKEN = "plexToken"
 
         /** `plexToken:live`, or `plexToken:emulator:<origin>` for one canonical emulator origin. */

@@ -17,6 +17,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var readyObserver: NSKeyValueObservation?
     @ObservationIgnored private var hdrTask: Task<Void, Never>?
+    @ObservationIgnored private var tracksTask: Task<Void, Never>?
+    @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
     private static let log = Logger(subsystem: "gg.multiplex", category: "AVPlayerPlaybackEngine")
 
     public init() {
@@ -35,6 +38,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     private func removeObservers() {
         hdrTask?.cancel()
         hdrTask = nil
+        tracksTask?.cancel()
+        tracksTask = nil
+        audibleGroup = nil
+        legibleGroup = nil
         readyObserver?.invalidate()
         readyObserver = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
@@ -68,7 +75,11 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
         readyObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let ready = item.status == .readyToPlay
-            Task { @MainActor [weak self] in self?.state.isReadyToPlay = ready }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.state.isReadyToPlay = ready
+                if ready { self.refreshMediaTracks() }
+            }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -106,11 +117,93 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         state.rate = rate
     }
 
+    public func selectAudioTrack(id: String) {
+        guard let item = player.currentItem,
+              let group = audibleGroup,
+              let index = Self.trackIndex(from: id, prefix: "av-audio-"),
+              group.options.indices.contains(index)
+        else { return }
+        item.select(group.options[index], in: group)
+        publishTrackOptions(for: item)
+    }
+
+    public func selectSubtitleTrack(id: String?) {
+        guard let item = player.currentItem, let group = legibleGroup else { return }
+        if let id,
+           let index = Self.trackIndex(from: id, prefix: "av-sub-"),
+           group.options.indices.contains(index) {
+            item.select(group.options[index], in: group)
+        } else {
+            item.select(nil, in: group)
+        }
+        publishTrackOptions(for: item)
+    }
+
     public func stop() {
         removeObservers()
         player.pause()
+        player.defaultRate = 1
         player.replaceCurrentItem(with: nil)
         state = PlaybackState()
+    }
+
+    private func refreshMediaTracks() {
+        guard let item = player.currentItem else { return }
+        tracksTask?.cancel()
+        let assetBox = UncheckedSendableBox(value: item.asset)
+        tracksTask = Task { [weak self] in
+            let groups = await Self.loadMediaGroups(from: assetBox)
+            guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            self.audibleGroup = groups.value.audible
+            self.legibleGroup = groups.value.legible
+            self.publishTrackOptions(for: item)
+        }
+    }
+
+    nonisolated private static func loadMediaGroups(
+        from assetBox: UncheckedSendableBox<AVAsset>
+    ) async -> UncheckedSendableBox<(audible: AVMediaSelectionGroup?, legible: AVMediaSelectionGroup?)> {
+        let asset = assetBox.value
+        let audible = try? await asset.loadMediaSelectionGroup(for: .audible)
+        let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+        return UncheckedSendableBox(value: (audible, legible))
+    }
+
+    private func publishTrackOptions(for item: AVPlayerItem) {
+        let selection = item.currentMediaSelection
+        if let audibleGroup {
+            let selected = selection.selectedMediaOption(in: audibleGroup)
+            state.audioTracks = audibleGroup.options.enumerated().map { index, option in
+                MediaTrackOption(
+                    id: "av-audio-\(index)",
+                    displayName: option.displayName,
+                    languageCode: option.extendedLanguageTag,
+                    isSelected: option == selected
+                )
+            }
+        } else {
+            state.audioTracks = []
+        }
+
+        if let legibleGroup {
+            let selected = selection.selectedMediaOption(in: legibleGroup)
+            state.subtitleTracks = legibleGroup.options.enumerated().compactMap { index, option in
+                // Exclude forced-only tracks only if they have no display name; keep real subtitle tracks.
+                MediaTrackOption(
+                    id: "av-sub-\(index)",
+                    displayName: option.displayName,
+                    languageCode: option.extendedLanguageTag,
+                    isSelected: option == selected
+                )
+            }
+        } else {
+            state.subtitleTracks = []
+        }
+    }
+
+    private static func trackIndex(from id: String, prefix: String) -> Int? {
+        guard id.hasPrefix(prefix) else { return nil }
+        return Int(id.dropFirst(prefix.count))
     }
 
     private func tick(_ time: CMTime) {
@@ -123,7 +216,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         } else {
             state.durationMs = nil
         }
-        state.rate = Double(player.rate)
+        if player.rate > 0 {
+            state.rate = Double(player.rate)
+        }
         if case .ended = state.status { return }
         if let error = player.currentItem?.error {
             state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
@@ -154,5 +249,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         guard let tracks = try? await asset.loadTracks(withMediaCharacteristic: .containsHDRVideo) else { return false }
         return !tracks.isEmpty
     }
+}
+
+/// Transfers thread-safe AVFoundation references loaded asynchronously back to the main actor.
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
 }
 #endif

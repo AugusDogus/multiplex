@@ -2,6 +2,8 @@ import { Schema as S } from "effect";
 import { isDeepStrictEqual } from "node:util";
 import raw from "../../../spec/conformance/syncplay.vectors.json";
 import { Suite, apply, order, log } from "./model";
+export { simulateTimeline } from "./timeline.tear";
+export { simulateChaos } from "./chaos.tear";
 export { simulate } from "./syncplay.tear";
 
 // Unknown event kinds and newly added vector groups must fail loudly instead of being skipped.

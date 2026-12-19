@@ -27,6 +27,17 @@ public struct LiveTVView: View {
             }
             .navigationTitle(MediaKind.liveTV.label)
             .refreshable { await app.refreshGuide() }
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    MultiplexLogo(size: theme.size(.title))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ServerSwitcherMenu()
+                }
+            }
+            #endif
         }
     }
 
@@ -99,9 +110,20 @@ public struct PhotosView: View {
                 .navigationDestination(for: MediaItem.self) { album in
                     AlbumGrid(album: album, reveal: { reveal($0) })
                 }
+                #if os(iOS)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        MultiplexLogo(size: theme.size(.title))
+                            .foregroundStyle(theme.palette.textPrimary.color)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ServerSwitcherMenu()
+                    }
+                }
+                #endif
         }
         .fullScreenCover(item: $lightbox) { photo in
-            Lightbox(photo: photo) { lightbox = nil }
+            PhotoLightboxView(photo: photo) { lightbox = nil }
         }
     }
 
@@ -140,7 +162,7 @@ private struct PhotoGrid: View {
     }
 }
 
-private struct Lightbox: View {
+struct PhotoLightboxView: View {
     let photo: MediaItem
     let close: () -> Void
     @Environment(AppModel.self) private var app

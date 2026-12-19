@@ -111,8 +111,16 @@ test("PIN, discovery, five libraries, room, two SyncPlay peers and social fan-ou
   const resources = await (await request("/api/v2/resources", a)).json();
   expect(resources).toMatchObject([
     {
+      name: "Multiplex Local",
+      owned: true,
       accessToken: a,
       clientIdentifier: "multiplex-local-pms",
+      connections: [{ uri: server.url.origin }],
+    },
+    {
+      name: "Multiplex Archive",
+      owned: false,
+      clientIdentifier: "multiplex-archive-pms",
       connections: [{ uri: server.url.origin }],
     },
   ]);
@@ -276,5 +284,186 @@ test("faults and reset are isolated to one server", async () => {
     rooms: 0,
     clients: 0,
     fault: {},
+  });
+});
+
+test("timeline persists progress, orders recent items and marks watched at 90%", async () => {
+  const token = await approve();
+  const hub = async () => (await request("/hubs/continueWatching", token)).json();
+  expect(await hub()).toMatchObject({
+    MediaContainer: { size: 1, Metadata: [{ ratingKey: "101", viewOffset: 30000 }] },
+  });
+  const update = (key: string, state: string, time: number, method = "GET") =>
+    request(
+      `/:/timeline?ratingKey=${key}&state=${state}&time=${time}&duration=120000`,
+      token,
+      method,
+    );
+  expect((await update("204", "playing", 2000)).ok).toBe(true);
+  expect((await update("203", "paused", 107999, "POST")).ok).toBe(true);
+  expect(await hub()).toMatchObject({
+    MediaContainer: {
+      size: 3,
+      Metadata: [
+        { ratingKey: "203", viewOffset: 107999, viewCount: 0, lastViewedAt: expect.any(Number) },
+        { ratingKey: "204", viewOffset: 2000 },
+        { ratingKey: "101" },
+      ],
+    },
+  });
+  expect((await update("203", "stopped", 108000)).ok).toBe(true);
+  expect(await (await request("/library/metadata/203", token)).json()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
+  expect(await hub()).toMatchObject({ MediaContainer: { size: 2 } });
+  await request("/emulate/reset", "", "POST");
+  expect(await (await request("/hubs/continueWatching", await approve())).json()).toMatchObject({
+    MediaContainer: { size: 1, Metadata: [{ ratingKey: "101" }] },
+  });
+});
+
+test("scrobble and unscrobble handle both verbs and reject malformed updates", async () => {
+  const token = await approve();
+  const mark = (action: string, method: string) =>
+    request(`/:/${action}?identifier=com.plexapp.plugins.library&key=101`, token, method);
+  const movie = async () => (await request("/library/metadata/101", token)).json();
+  expect((await mark("scrobble", "GET")).ok).toBe(true);
+  expect((await mark("scrobble", "POST")).ok).toBe(true);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
+  });
+  expect((await mark("unscrobble", "POST")).ok).toBe(true);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 0, viewOffset: 0 }] },
+  });
+  expect((await mark("scrobble", "POST")).ok).toBe(true);
+  expect((await mark("unscrobble", "GET")).ok).toBe(true);
+  expect((await request("/:/timeline?ratingKey=101&state=playing&time=2&duration=10")).status).toBe(
+    401,
+  );
+  expect((await request("/:/scrobble?key=101&identifier=wrong", token)).status).toBe(400);
+  expect(
+    (await request("/:/scrobble?key=999&identifier=com.plexapp.plugins.library", token)).status,
+  ).toBe(404);
+  await Promise.all(
+    [
+      "state=invalid&time=10&duration=10",
+      "state=playing&time=-1&duration=10",
+      "state=stopped&time=1&duration=0",
+      "state=playing&duration=1",
+    ].map(async (query) => {
+      expect((await request(`/:/timeline?ratingKey=101&${query}`, token)).status).toBe(400);
+    }),
+  );
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 0, viewOffset: 0 }] },
+  });
+});
+
+test("search groups matching titles across the catalog", async () => {
+  const token = await approve();
+  const search = async (query: string) =>
+    (await request("/hubs/search?query=" + query, token)).json();
+  expect(await search("ORbit")).toMatchObject({
+    MediaContainer: {
+      size: 2,
+      Hub: [
+        { type: "show", title: "TV Shows", size: 1, Metadata: [{ title: "Orbital" }] },
+        { type: "episode", title: "Episodes", size: 4 },
+      ],
+    },
+  });
+  await Promise.all(
+    [
+      ["First", "movie"],
+      ["Harmonic", "track"],
+      ["Aperture", "photo"],
+      ["Multiplex", "channel"],
+    ].map(async ([query, type]) => {
+      expect(await search(query ?? "")).toMatchObject({
+        MediaContainer: { Hub: [{ type, size: 1 }] },
+      });
+    }),
+  );
+  expect(await search("absent")).toEqual({ MediaContainer: { size: 0, Hub: [] } });
+});
+
+test("sections sort before paging and episodes expose streams, art and markers", async () => {
+  const token = await approve();
+  const page = await fetch(new URL("/library/sections/5/all?sort=titleSort:asc", server.url), {
+    headers: { "X-Plex-Token": token, "X-Plex-Container-Start": "1", "X-Plex-Container-Size": "1" },
+  });
+  expect(await page.json()).toMatchObject({
+    MediaContainer: { size: 1, offset: 1, totalSize: 3, Metadata: [{ title: "Test Images" }] },
+  });
+  const read = async (path: string) => (await request(path, token)).json();
+  expect(
+    await read(
+      "/library/sections/5/all?sort=title:desc&X-Plex-Container-Start=2&X-Plex-Container-Size=5",
+    ),
+  ).toMatchObject({
+    MediaContainer: { size: 1, totalSize: 3, offset: 2, Metadata: [{ title: "Aperture" }] },
+  });
+  expect((await request("/library/sections/1/all?X-Plex-Container-Size=-1", token)).status).toBe(
+    400,
+  );
+  expect(
+    await read("/library/sections/1/all?sort=year:desc&X-Plex-Container-Size=1"),
+  ).toMatchObject({
+    MediaContainer: { size: 1, totalSize: 2, Metadata: [{ title: "Afterglow" }] },
+  });
+  expect(
+    await read("/library/sections/1/all?sort=addedAt:desc&X-Plex-Container-Size=1"),
+  ).toMatchObject({
+    MediaContainer: { size: 1, totalSize: 2, Metadata: [{ title: "First Light" }] },
+  });
+  expect(await read("/library/metadata/201/children")).toMatchObject({
+    MediaContainer: { Metadata: [{ ratingKey: "202" }, { ratingKey: "205" }] },
+  });
+  const Marker = [
+    { type: "intro", startTimeOffset: 5000, endTimeOffset: 45000 },
+    { type: "credits", startTimeOffset: 100000, endTimeOffset: 120000 },
+  ];
+  expect(await read("/library/metadata/205/children?includeMarkers=1")).toMatchObject({
+    MediaContainer: {
+      Metadata: [
+        {
+          ratingKey: "206",
+          grandparentThumb: "/fixtures/still.png",
+          grandparentArt: "/fixtures/still.png",
+          Marker,
+        },
+        { ratingKey: "207", Marker },
+      ],
+    },
+  });
+  expect(await read("/library/metadata/101")).toMatchObject({
+    MediaContainer: {
+      Metadata: [
+        {
+          Marker,
+          Media: [
+            {
+              Part: [
+                {
+                  Stream: [
+                    { streamType: 1, codec: "h264", height: 1080 },
+                    { streamType: 2, codec: "ac3", language: "English", channels: 6 },
+                    { streamType: 2, codec: "aac", language: "Japanese", channels: 2 },
+                    { streamType: 3, codec: "srt", language: "English" },
+                    { streamType: 3, forced: true },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  expect(await read("/livetv/epg/channels")).toMatchObject({
+    MediaContainer: {
+      Channel: [{ type: "channel", Media: [{ Part: [{ key: "/livetv/301/live.m3u8" }] }] }],
+    },
   });
 });

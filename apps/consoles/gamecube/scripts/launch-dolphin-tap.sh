@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-DOL=${1:-"$APP_DIR/build/multiplex-gamecube.dol"}
+DOL=${1:-"$APP_DIR/build/multiplex-gc.dol"}
 USER_DIR="$APP_DIR/build/dolphin-user"
 
 if [ ! -s "$DOL" ]; then

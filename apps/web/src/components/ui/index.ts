@@ -13,13 +13,19 @@ export {
   type RoomProps,
   type SeatView,
 } from "./Room";
+export { PlayerIcon, type PlayerIconName } from "./PlayerIcon";
+export { PlayerSettings, type SettingsChoice, type SettingsGroup } from "./PlayerSettings";
 export { Sheet, type SheetProps } from "./Sheet";
 export { Shelf, ShelfFocusProvider, type ShelfProps, type ShelfTileNav } from "./Shelf";
 export { Tile, type TileProps, type TileShape } from "./Tile";
 export {
   DriftStatus,
   Transport,
+  type PlaybackSample,
+  type SkipPrompt,
   type SyncCommand,
+  UpNext,
+  type UpNextPrompt,
   type TransportHandle,
   type TransportProps,
 } from "./Transport";

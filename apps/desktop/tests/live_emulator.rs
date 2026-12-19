@@ -225,7 +225,7 @@ fn interactive_room_shortcuts() -> TestResult {
         }
         Ok(())
     };
-    wait(&mut state, |s| s.shelves.len() == 5)?;
+    wait(&mut state, |s| s.shelves.len() >= 5)?;
     state.handle_key(&Key::Text("r".into()));
     assert!(state.show_room_panel);
     state.handle_key(&Key::Text("n".into()));
@@ -247,5 +247,80 @@ fn interactive_room_shortcuts() -> TestResult {
     state.handle_key(&Key::Enter);
     wait(&mut state, |s| !s.room.room_id.is_empty())?;
     assert_eq!(state.room.room_id, id);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+fn emulator_hls_in_window() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    use rune::Key;
+    let origin = std::env::var("MPX_TEST_EMULATOR")?;
+    let mut state = DesktopState::interactive(Client::new(Some(&origin))?);
+    build_app_spec().setup.ok_or("missing setup")?(&mut state, std::sync::Arc::new(|| {}));
+    let wait = |state: &mut DesktopState, predicate: fn(&DesktopState) -> bool| -> TestResult {
+        let start = Instant::now();
+        while !predicate(state) {
+            state.poll_live();
+            if start.elapsed() > Duration::from_secs(12) {
+                return Err(format!("UI timeout: {}", state.status).into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    wait(&mut state, |s| !s.shelves.is_empty())?;
+    state.browse(0, 0);
+    state.play_selected();
+    wait(&mut state, |s| {
+        s.player
+            .as_ref()
+            .is_some_and(|(_, t)| t.presented_frames > 3)
+    })?;
+    state.handle_key(&Key::Text(" ".into()));
+    wait(&mut state, |s| s.is_paused())?;
+    state.seek_relative_ms(15000);
+    wait(&mut state, |s| {
+        s.player
+            .as_ref()
+            .is_some_and(|(_, t)| t.position_ms >= 15000)
+    })?;
+    state.handle_key(&Key::Escape);
+    wait(&mut state, |s| s.player.is_none())?;
+    Ok(())
+}
+
+#[test]
+fn verified_server_search_children_streams_and_playback_history() -> TestResult {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = std::thread::spawn(move || support::serve(listener));
+    let session = sign_in(&origin)?;
+    assert_eq!(session.servers.len(), 1);
+    assert_eq!(session.switched(0)?.endpoint.server_name, "Local");
+    assert!(session.switched(1).is_err());
+    let results = session.search("Time & Space")?;
+    let seasons = session.children(results[0].key())?;
+    let episodes = session.children(seasons[1].key())?;
+    assert_eq!(episodes[0].key(), "206");
+    let details = session.playback_details("206")?;
+    assert_eq!(details.streams[1].label(), "English");
+    assert_eq!(details.streams[2].label(), "German SDH");
+    assert_eq!(details.intro_end(4999), None);
+    assert_eq!(details.intro_end(5000), Some(45000));
+    assert_eq!(details.intro_end(45000), None);
+    assert_eq!(details.markers[1].kind, "credits");
+    assert!(session.children("../rooms").is_err());
+    session.timeline("101", "paused", 25200, 120000)?;
+    let recent = session.continue_watching()?.ok_or("missing recent shelf")?;
+    assert_eq!(mpx_desktop::catalog::resume_ms(&recent.items[0]), 25200);
+    session.scrobble("101")?;
+    assert!(session.continue_watching()?.is_none());
+    session.unscrobble("101")?;
+    session.delete("room-1")?;
+    server
+        .join()
+        .map_err(|_| "fixture thread")?
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -317,3 +317,26 @@ fn playback_backends_honor_deterministic_mock_and_feature_gated_mpv_contracts() 
 
     Ok(())
 }
+
+#[test]
+fn full_window_player_keeps_buffered_time_separate_from_playback() -> Result<(), String> {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    let mut tel = rt.state.video.telemetry();
+    tel.position_ms = 0;
+    tel.buffered_ms = 10_000;
+    rt.state.player = Some(("First Light".into(), tel.clone()));
+    rt.frame(0.);
+    assert!(rt.find("multiplex-hero").is_none());
+    assert!(rt.find("video-surface").is_some());
+    assert!(rt.find("transport-buffered").is_some());
+    assert!(rt.find("transport-played").is_none());
+    rt.click("player-settings");
+    rt.frame(0.);
+    assert!(rt.find("quality-720").is_some());
+    rt.click("close-picker");
+    tel.position_ms = 25000;
+    rt.update(|s, _| s.player = Some(("First Light".into(), tel)));
+    rt.frame(0.);
+    assert!(rt.find("transport-played").is_some());
+    Ok(())
+}

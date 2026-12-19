@@ -22,7 +22,9 @@ public final class AppModel {
 
     public private(set) var phase: Phase = .restoring
     public private(set) var session: PlexSession?
+    public private(set) var servers: [VerifiedServer] = []
     public private(set) var server: VerifiedServer?
+    public private(set) var continueWatching: [MediaItem] = []
     public private(set) var libraries: [Library] = []
     public private(set) var dvr: DVR?
     public private(set) var channels: [LiveChannel] = []
@@ -37,6 +39,11 @@ public final class AppModel {
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     @ObservationIgnored private let startupError: PlexError?
+    #if DEBUG
+    @ObservationIgnored private let debugToken: String?
+    #endif
+
+    private static let selectedServerDefaultsKey = "gg.multiplex.selectedServerMachineID"
 
     /// `MULTIPLEX_EMULATOR_ORIGIN` (for example `http://127.0.0.1:8787`) points every client
     /// call at `bun run emulate`; otherwise the app talks to live Plex.
@@ -55,12 +62,20 @@ public final class AppModel {
             }
         }
         self.startupError = startupError
+        #if DEBUG
+        let rawDebugToken = environment["MPX_DEBUG_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        debugToken = (rawDebugToken?.isEmpty == false) ? rawDebugToken : nil
+        #endif
         let identity = ClientIdentity(clientIdentifier: InstallIdentity.clientIdentifier(), platform: platform, device: device)
         context = PlexContext(endpoints: endpoints, identity: identity)
         store = TokenStore(scope: endpoints.credentialScope)
-        player = PlayerModel(identity: identity, tier: tier)
+        player = PlayerModel(context: context, identity: identity, tier: tier)
         room = RoomModel(context: context)
         room.player = player
+        player.onProgressCommitted = { [weak self] in
+            guard let self else { return }
+            Task { await self.refreshContinueWatching() }
+        }
     }
 
     // MARK: Sign-in
@@ -70,11 +85,17 @@ public final class AppModel {
             phase = .failed(startupError)
             return
         }
+        #if DEBUG
+        if let debugToken {
+            await finishSignIn(token: debugToken, persist: false)
+            return
+        }
+        #endif
         guard let token = store.load() else {
             phase = .signedOut
             return
         }
-        await finishSignIn(token: token)
+        await finishSignIn(token: token, persist: true)
     }
 
     public func beginSignIn() {
@@ -84,7 +105,7 @@ public final class AppModel {
                 let pin = try await PlexAuth.createPin(context)
                 phase = .linking(code: pin.code, link: context.endpoints.link)
                 let token = try await PlexAuth.waitForToken(context, pin: pin)
-                await finishSignIn(token: token)
+                await finishSignIn(token: token, persist: true)
             } catch {
                 if case .cancelled = error { return }
                 phase = .failed(error)
@@ -102,33 +123,59 @@ public final class AppModel {
         player.stop()
         room.leave()
         session = nil
+        servers = []
         server = nil
+        continueWatching = []
         libraries = []
+        dvr = nil
         channels = []
         guide = []
         phase = .signedOut
     }
 
-    private func finishSignIn(token: String) async {
+    private func finishSignIn(token: String, persist: Bool) async {
         phase = .connecting
         do throws(PlexError) {
             let session = try await PlexAuth.signIn(context, token: token)
-            let saved = store.save(token)
-            if saved != errSecSuccess {
-                notice = "Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch."
+            if persist {
+                let saved = store.save(token)
+                if saved != errSecSuccess {
+                    notice = "Signed in, but your Plex sign-in could not be saved to the Keychain (status \(saved)). You will need to link again next launch."
+                }
             }
-            let server = try await Discovery.firstServer(context, token: token)
+            let discovered = try await Discovery.allServers(context, token: token)
+            let preferredID = UserDefaults.standard.string(forKey: Self.selectedServerDefaultsKey)
+            guard let selected = discovered.first(where: { $0.machineIdentifier == preferredID }) ?? discovered.first else {
+                throw .noServerFound
+            }
             self.session = session
-            self.server = server
-            player.server = server
+            self.servers = discovered
+            self.server = selected
+            player.server = selected
             room.session = session
-            room.server = server
+            room.server = selected
             try await reload()
             phase = .ready
         } catch {
-            if case .httpStatus(_, _, 401) = error { store.clear() }
+            if persist, case .httpStatus(_, _, 401) = error { store.clear() }
             phase = .failed(error)
         }
+    }
+
+    public func switchServer(_ next: VerifiedServer) async {
+        guard next.machineIdentifier != server?.machineIdentifier else { return }
+        player.stop()
+        room.leave()
+        server = next
+        player.server = next
+        room.server = next
+        continueWatching = []
+        libraries = []
+        dvr = nil
+        channels = []
+        guide = []
+        UserDefaults.standard.set(next.machineIdentifier, forKey: Self.selectedServerDefaultsKey)
+        await refresh()
     }
 
     // MARK: Library
@@ -136,7 +183,11 @@ public final class AppModel {
     public func reload() async throws(PlexError) {
         guard let server else { return }
         libraries = try await LibraryClient.all(context, server)
+        await refreshContinueWatching()
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
+        dvr = nil
+        channels = []
+        guide = []
         do throws(PlexError) {
             guard let dvr = try await LibraryClient.dvrs(context, server).first else { return }
             self.dvr = dvr
@@ -150,10 +201,21 @@ public final class AppModel {
         await refreshGuide()
     }
 
-    /// Pull-to-refresh: reloads libraries and guide, reporting failures as a notice.
+    /// Pull-to-refresh: reloads libraries, continue watching and guide, reporting failures as a notice.
     public func refresh() async {
         do throws(PlexError) {
             try await reload()
+        } catch {
+            notice = error.description
+        }
+    }
+
+    public func refreshContinueWatching() async {
+        guard let server else { return }
+        do throws(PlexError) {
+            continueWatching = try await PlexLibrary.continueWatching(context, server)
+        } catch let .httpStatus(_, _, status) where status == 404 {
+            continueWatching = []
         } catch {
             notice = error.description
         }
@@ -178,6 +240,16 @@ public final class AppModel {
         libraries.filter { $0.kind == kind }
     }
 
+    public func search(_ query: String) async -> [SearchHub] {
+        guard let server else { return [] }
+        do throws(PlexError) {
+            return try await PlexLibrary.search(context, server, query: query)
+        } catch {
+            notice = error.description
+            return []
+        }
+    }
+
     public func children(of item: MediaItem) async -> [MediaItem] {
         guard let server else { return [] }
         do throws(PlexError) {
@@ -188,6 +260,16 @@ public final class AppModel {
         }
     }
 
+    public func metadata(for ratingKey: String) async -> MediaItem? {
+        guard let server else { return nil }
+        do throws(PlexError) {
+            return try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
+        } catch {
+            notice = error.description
+            return nil
+        }
+    }
+
     public func item(forKey key: String) async -> MediaItem? {
         guard let server else { return nil }
         do throws(PlexError) {
@@ -195,6 +277,23 @@ public final class AppModel {
         } catch {
             notice = error.description
             return nil
+        }
+    }
+
+    @discardableResult
+    public func setWatched(_ watched: Bool, for item: MediaItem) async -> Bool {
+        guard let server else { return false }
+        do throws(PlexError) {
+            if watched {
+                try await PlexLibrary.scrobble(context, server, ratingKey: item.ratingKey)
+            } else {
+                try await PlexLibrary.unscrobble(context, server, ratingKey: item.ratingKey)
+            }
+            await refreshContinueWatching()
+            return true
+        } catch {
+            notice = error.description
+            return false
         }
     }
 
@@ -213,8 +312,8 @@ public final class AppModel {
 
     // MARK: Playback (routes through Watch Together when a room is active)
 
-    public func play(_ item: MediaItem, queue: [MediaItem] = []) {
-        player.play(item, queue: queue)
+    public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = []) {
+        player.play(item, queue: queue, episodeQueue: episodeQueue)
     }
 
     public func togglePlay() {
@@ -223,13 +322,21 @@ public final class AppModel {
             room.requestPause(paused, at: player.controller.state.positionMs)
         } else if paused {
             player.controller.pause()
+            player.reportTimelineNow(state: .paused)
         } else {
             player.controller.play()
+            player.reportTimelineNow(state: .playing)
         }
     }
 
     public func seek(to positionMs: UInt64) {
-        if room.isActive { room.requestSeek(to: positionMs) } else { player.controller.seek(toMs: positionMs) }
+        if room.isActive {
+            room.requestSeek(to: positionMs)
+        } else {
+            player.controller.seek(toMs: positionMs)
+            let state: TimelineState = player.controller.state.status == .playing ? .playing : .paused
+            player.reportTimelineNow(state: state)
+        }
     }
 }
 #endif

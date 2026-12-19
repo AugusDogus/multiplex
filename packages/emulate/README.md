@@ -35,3 +35,26 @@ POST `{"latencyMs":50,"dropNext":1,"staleResources":true}` to
 request (503) or incoming WebSocket frame (discarded). Stale discovery
 advertises an offline resource. POST `{}` to clear faults, or POST to
 `/emulate/reset` to disconnect peers and clear accounts, rooms and faults.
+
+## Library and playback
+
+Discovery advertises Multiplex Local and Multiplex Archive at one origin.
+Only Local matches `/identity`. The stale resource fault advertises a single
+unreachable Local server.
+
+- Page section results with `X-Plex-Container-Start` and `X-Plex-Container-Size`
+  in headers or query parameters. Sorting, for example `sort=titleSort:asc`
+  or `sort=year:desc`, happens before paging.
+- Follow `/library/metadata/201/children` to the seasons of Orbital. Movie
+  and episode details include stream descriptions and intro/credits markers.
+  Add `includeMarkers=1` to include markers in listings. Stream descriptions
+  are synthetic and the underlying HLS fixture stays the same.
+- Search with `/hubs/search?query=Orbit`. Resume from `/hubs/continueWatching`.
+  The initial position in First Light is 30 seconds.
+- Send GET or POST to `/:/timeline?ratingKey=101&state=paused&time=40000&duration=120000`.
+  Time and duration are milliseconds. At 90% or later, the item counts as
+  watched and its resume position clears. Use `/:/scrobble` or `/:/unscrobble`
+  with `identifier=com.plexapp.plugins.library&key=101` to set watched state.
+  Progress is shared within an emulator instance. Reset restores the seed.
+- An approved token can read active room summaries at `/emulate/rooms`.
+  The regular `/rooms` listing still requires membership.

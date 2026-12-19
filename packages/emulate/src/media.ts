@@ -1,99 +1,9 @@
+import { channel, item, items, markers, sections, thumb, transcode } from "./catalog";
+import { playbackHistory, unsigned } from "./history";
 import { tunerStream } from "./transport";
 
 export const machineIdentifier = "multiplex-local-pms";
 const epg = "tv.plex.providers.epg.xmltv:71";
-const thumb = "/fixtures/still.png";
-const transcode = "/video/:/transcode/universal/start.m3u8";
-const channel = {
-  id: "301",
-  gridKey: "301",
-  vcn: "1",
-  callSign: "MPX",
-  title: "Multiplex TV",
-  thumb,
-};
-const sections = [
-  ["1", "movie", "Movies"],
-  ["2", "show", "TV Shows"],
-  ["3", "livetv", "Live TV"],
-  ["4", "artist", "Music"],
-  ["5", "photo", "Photos"],
-].map(([key, type, title]) => ({
-  key,
-  type,
-  title,
-  uuid: `section-${key}`,
-  scanner: "Multiplex",
-  agent: "multiplex",
-  allowSync: true,
-}));
-function item(id: string, type: string, title: string, parentRatingKey?: string) {
-  return {
-    ratingKey: id,
-    key: `/library/metadata/${id}`,
-    guid: `plex://${type}/${id}`,
-    type,
-    title,
-    thumb,
-    addedAt: 1700000000,
-    ...(parentRatingKey ? { parentRatingKey } : {}),
-  };
-}
-function playable(
-  id: string,
-  type: string,
-  title: string,
-  key: string,
-  container: string,
-  duration: number,
-  parent?: string,
-) {
-  return {
-    ...item(id, type, title, parent),
-    duration,
-    Media: [
-      { id: Number(id), duration, container, Part: [{ id: Number(id), key, container, duration }] },
-    ],
-  };
-}
-function episode(id: string, i: number) {
-  return {
-    ...playable(
-      id,
-      "episode",
-      `Orbit ${i + 1}`,
-      transcode + `?path=/library/metadata/${id}`,
-      "m3u8",
-      120000,
-      "202",
-    ),
-    grandparentRatingKey: "201",
-    index: i + 1,
-  };
-}
-const items = [
-  playable(
-    "101",
-    "movie",
-    "First Light",
-    transcode + "?path=/library/metadata/101",
-    "m3u8",
-    120000,
-  ),
-  item("201", "show", "Orbital"),
-  item("202", "season", "Season 1", "201"),
-  ...["203", "204"].map(episode),
-  {
-    ...playable("301", "channel", channel.title, "/livetv/301/live.m3u8", "m3u8", 0),
-    stream: "/livetv/301/live.ts",
-  },
-  item("401", "artist", "The Oscillators"),
-  item("402", "album", "Signals", "401"),
-  playable("403", "track", "Third Harmonic", "/fixtures/tone.mp3", "mp3", 3000, "402"),
-  item("501", "photoalbum", "Test Images"),
-  playable("502", "photo", "Test Pattern", thumb, "png", 0, "501"),
-  playable("503", "photo", "Aperture", "/fixtures/photo.svg", "svg", 0, "501"),
-];
 function metadata(Metadata: readonly unknown[]) {
   return Response.json({ MediaContainer: { size: Metadata.length, Metadata } });
 }
@@ -172,19 +82,113 @@ function guide(path: string, url: URL) {
     ]);
   }
 }
-export function library(url: URL) {
-  const path = url.pathname;
-  if (path === "/library/sections")
-    return Response.json({ MediaContainer: { size: sections.length, Directory: sections } });
-  const section = /^\/library\/sections\/(\d+)\/all$/.exec(path)?.[1];
-  if (section && sections.some((s) => s.key === section))
-    return metadata(items.filter((i) => i.ratingKey.startsWith(section)));
-  const match = /^\/library\/metadata\/(\d+)(\/children)?$/.exec(path);
-  if (match && items.some((i) => i.ratingKey === match[1]))
-    return metadata(
-      items.filter((i) => (match[2] ? i.parentRatingKey === match[1] : i.ratingKey === match[1])),
+const hubTitles = new Map([
+  ["movie", "Movies"],
+  ["show", "TV Shows"],
+  ["episode", "Episodes"],
+  ["channel", "Live TV"],
+  ["artist", "Artists"],
+  ["album", "Albums"],
+  ["track", "Tracks"],
+  ["photo", "Photos"],
+  ["photoalbum", "Photo Albums"],
+]);
+
+function page(
+  req: Request,
+  q: URLSearchParams,
+  entries: Array<
+    ReturnType<typeof item> & {
+      lastViewedAt: number;
+      viewCount: number;
+      year?: number;
+      rating?: number;
+      duration?: number;
+    }
+  >,
+) {
+  const param = (name: string) => q.get(name) ?? req.headers.get(name);
+  const offset = unsigned(param("X-Plex-Container-Start") ?? "0");
+  const limit = unsigned(param("X-Plex-Container-Size") ?? String(entries.length));
+  if (offset === undefined || limit === undefined)
+    return Response.json(
+      { error: "Container start and size must be nonnegative integers." },
+      { status: 400 },
     );
-  return guide(path, url);
+  const sort = param("sort");
+  if (sort) {
+    const [field, direction = "asc"] = sort.split(":");
+    const sign = direction === "desc" ? -1 : 1;
+    entries.sort((a, b) => {
+      switch (field) {
+        case "title":
+        case "titleSort":
+          return sign * a.title.localeCompare(b.title);
+        case "year":
+        case "rating":
+        case "duration":
+        case "addedAt":
+        case "lastViewedAt":
+        case "viewCount":
+          return sign * ((a[field] ?? 0) - (b[field] ?? 0));
+        case "ratingKey":
+          return sign * (Number(a.ratingKey) - Number(b.ratingKey));
+        default:
+          return 0;
+      }
+    });
+  }
+  const Metadata = entries.slice(offset, offset + limit);
+  return Response.json({
+    MediaContainer: { totalSize: entries.length, offset, size: Metadata.length, Metadata },
+  });
+}
+
+export function library() {
+  const history = playbackHistory();
+  return (req: Request, url: URL) => {
+    const { pathname: path, searchParams: q } = url;
+    if (req.method === "GET" || req.method === "POST") {
+      const result = history.update(url);
+      if (result) return result;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") return;
+    if (path === "/library/sections")
+      return Response.json({ MediaContainer: { size: sections.length, Directory: sections } });
+    const match = /^\/library\/metadata\/(\d+)(\/children)?$/.exec(path);
+    const includeMarkers = q.get("includeMarkers") === "1" || (match && !match[2]);
+    const decorate = (entry: (typeof items)[number]) => ({
+      ...entry,
+      ...history.get(entry.ratingKey),
+      ...(includeMarkers && (entry.type === "movie" || entry.type === "episode")
+        ? { Marker: markers }
+        : {}),
+    });
+    if (path === "/hubs/continueWatching")
+      return metadata(
+        history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
+      );
+    if (path === "/hubs/search") {
+      const query = q.get("query")?.trim().toLowerCase();
+      if (!query) return Response.json({ error: "Supply a search query." }, { status: 400 });
+      const matches = items.filter((i) => i.title.toLowerCase().includes(query));
+      const Hub = Array.from(hubTitles).flatMap(([type, title]) => {
+        const Metadata = matches.filter((i) => i.type === type).map(decorate);
+        return Metadata.length ? [{ type, title, size: Metadata.length, Metadata }] : [];
+      });
+      return Response.json({ MediaContainer: { size: Hub.length, Hub } });
+    }
+    const section = /^\/library\/sections\/(\d+)\/all$/.exec(path)?.[1];
+    if (section && sections.some((s) => s.key === section))
+      return page(req, q, items.filter((i) => i.ratingKey.startsWith(section)).map(decorate));
+    if (match && items.some((i) => i.ratingKey === match[1]))
+      return metadata(
+        items
+          .filter((i) => (match[2] ? i.parentRatingKey === match[1] : i.ratingKey === match[1]))
+          .map(decorate),
+      );
+    return guide(path, url);
+  };
 }
 
 const fixture = (name: string) => Bun.file(new URL("../fixtures/" + name, import.meta.url));

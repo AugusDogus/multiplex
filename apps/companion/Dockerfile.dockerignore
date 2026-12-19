@@ -6,3 +6,4 @@
 !apps/companion/src/
 !packages/capability/src/
 !packages/tokens/generated/multiplex.css
+!spec/tokens/multiplex.tokens.json

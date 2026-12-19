@@ -18,8 +18,10 @@ let package = Package(
     platforms: [.iOS(.v26), .tvOS(.v26), .macOS(.v26)],
     products: [
         .library(name: "MultiplexCore", targets: ["MultiplexCore"]),
+        .library(name: "MultiplexDesignTokens", targets: ["MultiplexDesignTokens"]),
         .library(name: "MultiplexDesign", targets: ["MultiplexDesign"]),
         .library(name: "MultiplexMedia", targets: ["MultiplexMedia"]),
+        .library(name: "MultiplexFeatures", targets: ["MultiplexFeatures"]),
         // xtool builds an app bundle from a library product whose target owns `@main`.
         .library(name: "MultiplexApp", targets: ["MultiplexApp"]),
         .library(name: "MultiplexTV", targets: ["MultiplexTV"]),

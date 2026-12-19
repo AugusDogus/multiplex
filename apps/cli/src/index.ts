@@ -2,6 +2,7 @@ import { Effect, Schema as S } from "effect";
 import { createRegistry, defineContract, implement } from "@multiplex/capability";
 import { defaultPort, Status } from "@multiplex/emulate";
 import { simulate, suite, vectors, verify } from "@multiplex/tear";
+import { plexCapabilities } from "./plex";
 
 const empty = S.Record(S.String, S.Never);
 const failed = S.TaggedStruct("ChecksFailed", { failures: S.Array(S.String) });
@@ -85,6 +86,7 @@ export function capabilities(port = defaultPort) {
       });
     }),
     implement(run, ({ seed }) => checked(simulate(seed ?? 1, suite))),
+    ...plexCapabilities,
   ]);
 }
 

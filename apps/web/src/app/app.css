@@ -191,3 +191,179 @@ code {
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* Server switcher: a pill-shaped native select, so keyboard and screen readers just work. */
+.web-server-pill select {
+  font: inherit;
+  font-size: var(--mpx-font-size-caption);
+  font-weight: 600;
+  color: var(--mpx-color-text-secondary);
+  background: var(--mpx-color-surface2);
+  border: var(--web-hairline);
+  border-radius: var(--web-radius-pill);
+  padding: var(--web-space-1) var(--web-space-3);
+  max-inline-size: calc(var(--mpx-poster-width) * 1.5);
+  cursor: pointer;
+}
+.web-server-pill select:focus-visible {
+  outline: var(--web-focus-ring);
+  outline-offset: var(--mpx-min-stroke);
+}
+
+.web-synopsis {
+  margin: 0;
+  color: var(--mpx-color-text-secondary);
+  font-size: var(--mpx-font-size-body);
+  text-wrap: pretty;
+}
+
+/* Full library browse. */
+.web-library {
+  display: grid;
+  gap: var(--web-space-4);
+  padding: var(--web-space-3) var(--web-gutter) var(--web-space-5);
+}
+.web-library__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--web-space-3);
+}
+.web-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--mpx-poster-width), 1fr));
+  gap: var(--web-space-4) var(--mpx-poster-gap);
+  margin: 0;
+  padding: var(--web-space-2) 0 0;
+  list-style: none;
+}
+.web-grid .mpx-tile {
+  inline-size: 100%;
+}
+.web-library__more {
+  display: flex;
+  justify-content: center;
+}
+
+/* Search. */
+.web-search {
+  display: grid;
+  gap: var(--web-space-3);
+}
+.web-search__input {
+  font-size: var(--mpx-font-size-body);
+  padding: var(--web-space-3) var(--web-space-4);
+  border-radius: var(--web-radius-pill);
+}
+.web-search .mpx-shelf__title,
+.web-search .mpx-shelf__row {
+  padding-inline: 0;
+}
+
+/* Show page: season tabs and an episode list. */
+.web-seasons {
+  display: grid;
+  gap: var(--web-space-3);
+}
+.web-tabs {
+  display: flex;
+  gap: var(--web-space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-block-end: var(--web-space-1);
+}
+.web-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-1);
+  font: inherit;
+  font-size: var(--mpx-font-size-caption);
+  font-weight: 600;
+  color: var(--mpx-color-text-secondary);
+  background: transparent;
+  border: var(--web-hairline);
+  border-radius: var(--web-radius-pill);
+  padding: var(--web-space-1) var(--web-space-3);
+  cursor: pointer;
+}
+.web-tab[aria-selected="true"] {
+  color: var(--mpx-color-on-accent);
+  background: var(--mpx-color-accent);
+  border-color: var(--mpx-color-accent);
+}
+.web-tab__check {
+  display: inline-grid;
+}
+.web-tab__check .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.75);
+  block-size: calc(var(--mpx-poster-gap) * 0.75);
+}
+.web-episodes {
+  display: grid;
+  gap: var(--web-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.web-episode {
+  display: grid;
+  grid-template-columns: minmax(0, calc(var(--mpx-poster-width) * 1.4)) 1fr;
+  gap: var(--web-space-3);
+  align-items: start;
+  padding: var(--web-space-2);
+  border-radius: var(--web-radius-control);
+  background: var(--mpx-color-surface2);
+}
+.web-episode__art {
+  position: relative;
+  display: block;
+  aspect-ratio: var(--mpx-tile-still-aspect);
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mpx-tile-radius);
+  overflow: hidden;
+  background: var(--mpx-color-surface3);
+  cursor: pointer;
+}
+.web-episode__art img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+.web-episode__body {
+  display: grid;
+  gap: var(--web-space-1);
+  min-inline-size: 0;
+}
+.web-episode__title {
+  font: inherit;
+  font-weight: 700;
+  color: var(--mpx-color-text-primary);
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: start;
+  cursor: pointer;
+}
+.web-episode__summary {
+  margin: 0;
+  font-size: var(--mpx-font-size-caption);
+  color: var(--mpx-color-text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.web-episode .web-actions {
+  margin-block-start: var(--web-space-1);
+}
+@media (max-width: 40em) {
+  .web-episode {
+    grid-template-columns: 1fr;
+  }
+}

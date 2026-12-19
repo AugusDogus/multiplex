@@ -1,5 +1,5 @@
 # Build from the repository root.
-FROM docker.io/oven/bun:1.3.14-alpine AS build
+FROM docker.io/oven/bun:1.4.4-alpine AS build
 WORKDIR /repo
 COPY package.json bun.lock ./
 COPY apps/companion/package.json apps/companion/
@@ -12,9 +12,10 @@ COPY packages/tokens/package.json packages/tokens/
 RUN bun ci --production --filter @multiplex/companion
 COPY packages/capability/src packages/capability/src
 COPY apps/companion/src apps/companion/src
+COPY spec/tokens/multiplex.tokens.json spec/tokens/
 RUN bun build apps/companion/src/main.ts --target=bun --outfile=/out/main.js
 
-FROM docker.io/oven/bun:1.3.14-alpine
+FROM docker.io/oven/bun:1.4.4-alpine
 WORKDIR /app/apps/companion/src
 COPY --from=build /out/main.js ./
 COPY apps/companion/src/room.css apps/companion/src/watch-together.png ./

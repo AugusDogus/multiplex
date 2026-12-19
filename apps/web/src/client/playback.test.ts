@@ -4,7 +4,7 @@ import { ClientIdentity, Endpoints } from "./config";
 import { PlaybackUnsupported } from "./errors";
 import { candidates, type Resource, type VerifiedServer } from "./discovery";
 import type { MediaItem } from "./library";
-import { type MediaEnvironment, planPlayback } from "./playback";
+import { type MediaEnvironment, planPlayback, Quality } from "./playback";
 
 const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("planner-test") };
 const server: VerifiedServer = {
@@ -93,6 +93,48 @@ test("falls back to universal HLS with waitForSegments=1 and the resume offset",
     "X-Plex-Token": "server-token",
     "X-Plex-Client-Identifier": "planner-test",
   });
+});
+
+test("a quality cap skips direct play and asks the transcoder for that bitrate and size", async () => {
+  const capped = Quality.presets.find((q) => Quality.id(q) === "720p");
+  if (!capped) throw new Error("720p preset");
+  const e = env(true);
+  const intent = Result.getOrThrow(
+    await Effect.runPromise(
+      Effect.result(
+        planPlayback(ctx, server, movie, e, { offsetSeconds: 0, viewport, quality: capped }),
+      ),
+    ),
+  );
+  expect(e.asked).toEqual([]);
+  if (intent.kind !== "Hls") throw new Error("expected HLS");
+  expect(Object.fromEntries(new URL(intent.url).searchParams)).toMatchObject({
+    maxVideoBitrate: "4000",
+    videoResolution: "1280x720",
+  });
+  expect(Quality.presets.map(Quality.label)).toEqual([
+    "Original",
+    "1080p · 12 Mbps",
+    "720p · 4 Mbps",
+    "480p · 1.5 Mbps",
+  ]);
+});
+
+const planTracks = (subtitles: "off" | "burn") =>
+  Effect.runPromise(
+    planPlayback(ctx, server, movie, env(true), {
+      offsetSeconds: 0,
+      viewport,
+      tracks: { kind: "Transcoded", subtitles },
+    }),
+  );
+
+test("a chosen subtitle track is burned in through the transcoder; Off is not", async () => {
+  const burned = await planTracks("burn");
+  const off = await planTracks("off");
+  if (burned.kind !== "Hls" || off.kind !== "Hls") throw new Error("expected HLS");
+  expect(new URL(burned.url).searchParams.get("subtitles")).toBe("burn");
+  expect(new URL(off.url).searchParams.has("subtitles")).toBe(false);
 });
 
 test("Safari-style native HLS is used only without MSE", async () => {

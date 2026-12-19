@@ -2,6 +2,21 @@
 import Foundation
 import MultiplexCore
 
+/// One selectable audio or subtitle track reported by the active playback engine.
+public struct MediaTrackOption: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let displayName: String
+    public let languageCode: String?
+    public let isSelected: Bool
+
+    public init(id: String, displayName: String, languageCode: String? = nil, isSelected: Bool = false) {
+        self.id = id
+        self.displayName = displayName
+        self.languageCode = languageCode
+        self.isSelected = isSelected
+    }
+}
+
 /// Observable player state shared by every backend.
 public struct PlaybackState: Sendable, Equatable {
     public enum Status: Sendable, Equatable {
@@ -24,6 +39,10 @@ public struct PlaybackState: Sendable, Equatable {
     public var isReadyToPlay = false
     /// `PlaybackState.clockMs()` when `positionMs` was sampled from the player.
     public var sampledAtMs: UInt64 = 0
+    /// Audio tracks exposed by the active media asset (`AVMediaSelectionGroup` or mpv).
+    public var audioTracks: [MediaTrackOption] = []
+    /// Subtitle / closed-caption tracks exposed by the active media asset.
+    public var subtitleTracks: [MediaTrackOption] = []
 
     public init() {}
 
@@ -73,9 +92,17 @@ public protocol PlaybackController: AnyObject, Sendable {
     func play()
     func pause()
     func seek(toMs positionMs: UInt64)
-    /// SyncPlay soft-nudge: temporary rate within `DriftConfig` bounds.
+    /// SyncPlay soft-nudge or user playback speed.
     func setRate(_ rate: Double)
+    func selectAudioTrack(id: String)
+    /// Pass `nil` to disable subtitles.
+    func selectSubtitleTrack(id: String?)
     func stop()
+}
+
+public extension PlaybackController {
+    func selectAudioTrack(id: String) {}
+    func selectSubtitleTrack(id: String?) {}
 }
 
 extension PlaybackIntent {

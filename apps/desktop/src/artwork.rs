@@ -649,26 +649,19 @@ fn references(item: &MediaItem) -> &ArtworkRef {
 }
 
 pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
-    let mut items = catalog
-        .shelves
-        .iter()
-        .flat_map(|s| {
-            crate::catalog::shelf_display_items(s)
-                .into_iter()
-                .map(|(_, item)| item)
-                .take(10)
-        })
-        .peekable();
     let mut requests = Vec::new();
-    if let Some(&hero) = items.peek() {
-        let art = references(hero);
-        if let Some(path) = art.art.as_ref().or(art.thumb.as_ref()) {
-            requests.push((hero, ArtSlot::Backdrop, path));
+    for shelf in &catalog.shelves {
+        let display = crate::catalog::shelf_display_items(shelf);
+        if let Some((_, hero)) = display.first() {
+            let art = references(hero);
+            if let Some(path) = art.art.as_ref().or(art.thumb.as_ref()) {
+                requests.push((*hero, ArtSlot::Backdrop, path));
+            }
         }
-    }
-    for item in items {
-        if let Some(path) = &references(item).thumb {
-            requests.push((item, ArtSlot::Tile, path));
+        for (_, item) in display.into_iter().take(10) {
+            if let Some(path) = &references(item).thumb {
+                requests.push((item, ArtSlot::Tile, path));
+            }
         }
     }
     // Keep connections and buffered responses bounded even for large libraries.

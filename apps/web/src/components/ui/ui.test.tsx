@@ -9,6 +9,7 @@ import {
   MultiplexLimits,
   MultiplexLogo,
   multiplexLogoPath,
+  PlayerSettings,
   ReactionBursts,
   Room,
   type RoomProps,
@@ -19,6 +20,7 @@ import {
   Tile,
   Transport,
   type TransportProps,
+  UpNext,
 } from "./index";
 
 const noop = () => {};
@@ -235,6 +237,149 @@ describe("Transport", () => {
       driftMs: -900,
     });
     expect(DriftStatus.label({ kind: "Seeking", driftMs: -900 })).toBe("Resyncing 0.9s");
+  });
+});
+
+describe("Player settings, skips and up next", () => {
+  const vod: PlaybackIntent = {
+    kind: "Hls",
+    engine: "hls.js",
+    media: "video",
+    url: "http://pms/video.m3u8",
+    live: false,
+    startSeconds: 0,
+  };
+  const solo = {
+    title: "Orbit 1",
+    startAtSeconds: 0,
+    drift: { kind: "Solo" },
+    onSeek: noop,
+    onPlayPause: noop,
+    onClose: noop,
+  } satisfies Omit<TransportProps, "intent">;
+
+  test("gear button sits beside volume and fullscreen for solo VOD", () => {
+    const html = renderToStaticMarkup(<Transport {...solo} intent={vod} />);
+    expect(html).toMatch(/aria-label="Mute".*aria-label="Settings".*aria-label="Fullscreen"/s);
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test("Watch Together offers no speed, so no gear without track pickers", () => {
+    const together = renderToStaticMarkup(
+      <Transport {...solo} drift={{ kind: "InSync" }} intent={vod} />,
+    );
+    expect(together).not.toContain('aria-label="Settings"');
+    const withTracks = renderToStaticMarkup(
+      <Transport
+        {...solo}
+        drift={{ kind: "InSync" }}
+        intent={vod}
+        settings={[
+          {
+            id: "audio",
+            label: "Audio",
+            choices: [
+              { id: "1", label: "English" },
+              { id: "2", label: "Commentary" },
+            ],
+            selected: "1",
+            onSelect: noop,
+          },
+        ]}
+      />,
+    );
+    expect(withTracks).toContain('aria-label="Settings"');
+  });
+
+  test("settings popover lists radio choices and omits groups with nothing to pick", () => {
+    const html = renderToStaticMarkup(
+      <PlayerSettings
+        groups={[
+          {
+            id: "subtitles",
+            label: "Subtitles",
+            choices: [
+              { id: "off", label: "Off" },
+              { id: "4", label: "English (SRT)" },
+            ],
+            selected: "4",
+            onSelect: noop,
+          },
+          {
+            id: "audio",
+            label: "Audio",
+            choices: [{ id: "2", label: "Only track" }],
+            selected: "2",
+            onSelect: noop,
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toMatch(/role="radio"[^>]*aria-checked="false"[^>]*>Off</);
+    expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>English \(SRT\)</);
+    expect(html).not.toContain("Only track");
+  });
+
+  test("Skip Intro shows only while the playhead is inside the marker", () => {
+    const at = (startMs: number) =>
+      renderToStaticMarkup(
+        <Transport
+          {...solo}
+          intent={vod}
+          skips={[{ label: "Skip Intro", startMs, endMs: startMs + 60_000 }]}
+        />,
+      );
+    expect(at(0)).toContain(">Skip Intro</button>");
+    expect(at(10_000)).not.toContain("Skip Intro");
+    expect(
+      renderToStaticMarkup(
+        <Transport
+          {...solo}
+          intent={{ ...vod, live: true }}
+          skips={[{ label: "Skip Intro", startMs: 0, endMs: 60_000 }]}
+        />,
+      ),
+    ).not.toContain("Skip Intro");
+  });
+
+  test("Up Next appears in the last 30 seconds or once credits start", () => {
+    const prompt = { title: "S01E02 · Orbit 2", onPlay: noop };
+    expect(UpNext.visible(prompt, 0, 0)).toBe(false);
+    expect(UpNext.visible(prompt, 100, 140)).toBe(false);
+    expect(UpNext.visible(prompt, 110, 140)).toBe(true);
+    expect(UpNext.visible({ ...prompt, fromMs: 90_000 }, 95, 140)).toBe(true);
+    expect(UpNext.visible(prompt, 0, Number.POSITIVE_INFINITY)).toBe(false);
+  });
+});
+
+describe("Watched and See all", () => {
+  test("completed tiles carry a checkmark badge", () => {
+    const html = renderToStaticMarkup(
+      <Tile shape={{ kind: "poster" }} title="First Light" watched onSelect={noop} />,
+    );
+    expect(html).toContain("mpx-tile__watched");
+    expect(html).toContain('aria-label="First Light, watched"');
+    expect(
+      renderToStaticMarkup(<Tile shape={{ kind: "poster" }} title="New" onSelect={noop} />),
+    ).not.toContain("mpx-tile__watched");
+  });
+
+  test("a shelf with See all links its title and ends with a See all cap", () => {
+    const html = renderToStaticMarkup(
+      <Shelf
+        id="movies"
+        title="Movies"
+        items={["a", "b"]}
+        itemKey={(i) => i}
+        renderTile={(i, nav) => (
+          <Tile shape={{ kind: "poster" }} title={i} onSelect={noop} {...nav} />
+        )}
+        onSeeAll={noop}
+      />,
+    );
+    expect(html).toContain('class="mpx-shelf__link"');
+    expect(html).toMatch(/class="mpx-shelf__more" data-index="2" tabindex="-1"[^>]*>See all</);
   });
 });
 

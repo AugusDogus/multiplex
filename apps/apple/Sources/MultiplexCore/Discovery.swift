@@ -62,6 +62,7 @@ public struct ServerResource: Codable, Sendable, Equatable {
     public let clientIdentifier: String
     public let accessToken: String?
     public let httpsRequired: Bool?
+    public let owned: Bool?
     public let connections: [ServerConnection]
 
     public init(
@@ -71,6 +72,7 @@ public struct ServerResource: Codable, Sendable, Equatable {
         clientIdentifier: String,
         accessToken: String? = nil,
         httpsRequired: Bool? = nil,
+        owned: Bool? = nil,
         connections: [ServerConnection]
     ) {
         self.name = name
@@ -79,6 +81,7 @@ public struct ServerResource: Codable, Sendable, Equatable {
         self.clientIdentifier = clientIdentifier
         self.accessToken = accessToken
         self.httpsRequired = httpsRequired
+        self.owned = owned
         self.connections = connections
     }
 
@@ -86,21 +89,33 @@ public struct ServerResource: Codable, Sendable, Equatable {
 }
 
 /// A Plex Media Server whose `/identity` answered with the machine ID plex.tv advertised.
-public struct VerifiedServer: Sendable, Equatable {
+public struct VerifiedServer: Sendable, Equatable, Identifiable {
     public let name: String
     public let machineIdentifier: String
     public let uri: URL
     public let accessToken: String
     public let local: Bool
     public let relay: Bool
+    public let owned: Bool
 
-    public init(name: String, machineIdentifier: String, uri: URL, accessToken: String, local: Bool, relay: Bool) {
+    public var id: String { machineIdentifier }
+
+    public init(
+        name: String,
+        machineIdentifier: String,
+        uri: URL,
+        accessToken: String,
+        local: Bool,
+        relay: Bool,
+        owned: Bool = false
+    ) {
         self.name = name
         self.machineIdentifier = machineIdentifier
         self.uri = uri
         self.accessToken = accessToken
         self.local = local
         self.relay = relay
+        self.owned = owned
     }
 }
 
@@ -161,7 +176,8 @@ public enum Discovery {
             uri: uri,
             accessToken: resource.accessToken ?? fallbackToken,
             local: connection.local,
-            relay: connection.relay
+            relay: connection.relay,
+            owned: resource.owned ?? false
         )
     }
 
@@ -218,11 +234,67 @@ public enum Discovery {
         throw .serverUnreachable(name: resource.name, machineIdentifier: resource.clientIdentifier, attempts: attempts)
     }
 
+    /// Discovers and verifies every reachable media server on the account, owned servers first.
+    public static func allServers(_ ctx: PlexContext, token: String) async throws(PlexError) -> [VerifiedServer] {
+        let servers = try await resources(ctx, token: token)
+        guard !servers.isEmpty else { throw .noServerFound }
+        // Stable partition: owned servers first, preserving plex.tv order within each group.
+        let ordered = servers.filter { $0.owned == true } + servers.filter { $0.owned != true }
+
+        enum ProbeOutcome: Sendable {
+            case verified(VerifiedServer)
+            case unreachable(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])
+            case failed(PlexError)
+        }
+
+        let results = await withTaskGroup(of: (Int, ProbeOutcome).self) { group in
+            for (offset, resource) in ordered.enumerated() {
+                group.addTask {
+                    do throws(PlexError) {
+                        let server = try await connect(ctx, resource: resource, token: token)
+                        return (offset, .verified(server))
+                    } catch let .serverUnreachable(name, machineIdentifier, attempts) {
+                        return (offset, .unreachable(name: name, machineIdentifier: machineIdentifier, attempts: attempts))
+                    } catch {
+                        return (offset, .failed(error))
+                    }
+                }
+            }
+            var collected: [(Int, ProbeOutcome)] = []
+            for await entry in group { collected.append(entry) }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+
+        var verified: [VerifiedServer] = []
+        var failures: [(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])] = []
+        for result in results {
+            switch result {
+            case let .verified(server):
+                verified.append(server)
+            case let .unreachable(name, machineIdentifier, attempts):
+                failures.append((name, machineIdentifier, attempts))
+            case let .failed(error):
+                if case .cancelled = error { throw error }
+            }
+        }
+        if !verified.isEmpty { return verified }
+        guard let first = failures.first else { throw .noServerFound }
+        if failures.count == 1 {
+            throw .serverUnreachable(name: first.name, machineIdentifier: first.machineIdentifier, attempts: first.attempts)
+        }
+        throw .serverUnreachable(
+            name: failures.map(\.name).joined(separator: ", "),
+            machineIdentifier: first.machineIdentifier,
+            attempts: failures.flatMap(\.attempts)
+        )
+    }
+
     /// Discovers and verifies the first media server on the account, trying each in order.
     public static func firstServer(_ ctx: PlexContext, token: String) async throws(PlexError) -> VerifiedServer {
         let servers = try await resources(ctx, token: token)
+        let ordered = servers.filter { $0.owned == true } + servers.filter { $0.owned != true }
         var failures: [(name: String, machineIdentifier: String, attempts: [ConnectionAttempt])] = []
-        for resource in servers {
+        for resource in ordered {
             do throws(PlexError) {
                 return try await connect(ctx, resource: resource, token: token)
             } catch let .serverUnreachable(name, machineIdentifier, attempts) {

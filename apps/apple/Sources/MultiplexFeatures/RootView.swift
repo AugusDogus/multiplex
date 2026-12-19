@@ -136,10 +136,16 @@ struct ItemTile: View {
 
     var body: some View {
         let width = MultiplexTile.width(for: shape, theme: theme)
+        let artPath: String? = switch shape {
+        case .poster, .album:
+            item.thumb ?? item.grandparentThumb
+        case .still, .channel, .photo:
+            item.art ?? item.thumb ?? item.grandparentArt ?? item.grandparentThumb
+        }
         MultiplexTile(
             title: item.title,
             subtitle: subtitle,
-            artwork: app.artwork(shape == .poster || shape == .album ? item.thumb : (item.art ?? item.thumb), width: width * displayScale, aspect: shape.aspect),
+            artwork: app.artwork(artPath, width: width * displayScale, aspect: shape.aspect),
             shape: shape,
             progress: progress,
             badge: item.playable == .live ? .live : nil,

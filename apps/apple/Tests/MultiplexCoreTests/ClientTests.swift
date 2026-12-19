@@ -138,6 +138,47 @@ struct DiscoveryTests {
             Issue.record("unexpected \(error)")
         }
     }
+
+    @Test func allServersReturnsVerifiedServersWithOwnedFirst() async throws {
+        let http = FakeHTTP([
+            "plex.tv/api/v2/resources": FakeHTTP.json(#"""
+            [
+              {"name":"Friend Server","product":"Plex Media Server","provides":"server","clientIdentifier":"m-shared","owned":false,"connections":[{"protocol":"https","address":"a","port":32400,"uri":"https://shared.plex.direct:32400","local":false,"relay":false}]},
+              {"name":"Offline Owned","product":"Plex Media Server","provides":"server","clientIdentifier":"m-down","owned":true,"connections":[{"protocol":"https","address":"b","port":32400,"uri":"https://down.plex.direct:32400","local":true,"relay":false}]},
+              {"name":"Augie's Haus","product":"Plex Media Server","provides":"server","clientIdentifier":"m-home","owned":true,"connections":[{"protocol":"https","address":"c","port":32400,"uri":"https://home.plex.direct:32400","local":true,"relay":false}]}
+            ]
+            """#),
+            "shared.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"m-shared"}}"#),
+            "home.plex.direct/identity": FakeHTTP.json(#"{"MediaContainer":{"machineIdentifier":"m-home"}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let servers = try await Discovery.allServers(ctx, token: "user-token")
+        #expect(servers.map(\.machineIdentifier) == ["m-home", "m-shared"])
+        #expect(servers.map(\.owned) == [true, false])
+    }
+
+    @Test func allServersThrowsWhenNoneFoundOrAllUnreachable() async {
+        let empty = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
+            "plex.tv/api/v2/resources": FakeHTTP.json("[]"),
+        ]))
+        await #expect(throws: PlexError.noServerFound) {
+            try await Discovery.allServers(empty, token: "t")
+        }
+
+        let unreachable = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
+            "plex.tv/api/v2/resources": FakeHTTP.json(#"""
+            [{"name":"Down","product":"Plex Media Server","provides":"server","clientIdentifier":"m-down","owned":true,"connections":[{"protocol":"https","address":"a","port":32400,"uri":"https://down.plex.direct:32400","local":true,"relay":false}]}]
+            """#),
+        ]))
+        do throws(PlexError) {
+            _ = try await Discovery.allServers(unreachable, token: "t")
+            Issue.record("expected serverUnreachable")
+        } catch let .serverUnreachable(name, machine, attempts) {
+            #expect(name == "Down" && machine == "m-down" && attempts.count == 1)
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+    }
 }
 
 @Suite("Playback planner")
@@ -322,6 +363,185 @@ struct MediaTests {
     @Test func credentialsAreScopedPerEnvironment() throws {
         #expect(Endpoints.live.credentialScope == "live")
         #expect(try Endpoints.emulator(origin: builtIn("http://127.0.0.1:32401/")).credentialScope == "emulator:http://127.0.0.1:32401")
+    }
+}
+
+@Suite("Daily-driver library APIs")
+struct DailyDriverLibraryTests {
+    func query(_ url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+    }
+
+    @Test func timelineReportsProgressAndSurfacesTypedErrors() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        try await PlexLibrary.timeline(ctx, Fixtures.server, ratingKey: "101", state: .playing, timeMs: 30_000, durationMs: 120_000)
+
+        let req = try #require(await http.requests.first)
+        #expect(req.method == .get)
+        #expect(req.headers["X-Plex-Token"] == "server-token")
+        let q = query(req.url)
+        #expect(q["ratingKey"] == "101")
+        #expect(q["key"] == "/library/metadata/101")
+        #expect(q["identifier"] == "com.plexapp.plugins.library")
+        #expect(q["state"] == "playing")
+        #expect(q["time"] == "30000")
+        #expect(q["duration"] == "120000")
+
+        let failing = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
+            "10-0-0-2.abc.plex.direct/:/timeline": FakeHTTP.json(#"{"error":"bad"}"#, status: 400),
+        ]))
+        do throws(PlexError) {
+            try await PlexLibrary.timeline(failing, Fixtures.server, ratingKey: "101", state: .stopped, timeMs: 0, durationMs: 0)
+            Issue.record("expected httpStatus")
+        } catch let .httpStatus(_, _, status) {
+            #expect(status == 400)
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+    }
+
+    @Test func scrobbleAndUnscrobbleSendLibraryIdentifier() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/:/scrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+            "10-0-0-2.abc.plex.direct/:/unscrobble": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        try await PlexLibrary.scrobble(ctx, Fixtures.server, ratingKey: "203")
+        try await PlexLibrary.unscrobble(ctx, Fixtures.server, ratingKey: "203")
+
+        let requests = await http.requests
+        #expect(requests.count == 2)
+        #expect(requests[0].url.path == "/:/scrobble")
+        #expect(query(requests[0].url) == ["identifier": "com.plexapp.plugins.library", "key": "203"])
+        #expect(requests[1].url.path == "/:/unscrobble")
+        #expect(query(requests[1].url) == ["identifier": "com.plexapp.plugins.library", "key": "203"])
+
+        let unauthorized = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: FakeHTTP([
+            "10-0-0-2.abc.plex.direct/:/scrobble": FakeHTTP.json("", status: 401),
+        ]))
+        do throws(PlexError) {
+            try await PlexLibrary.scrobble(unauthorized, Fixtures.server, ratingKey: "203")
+            Issue.record("expected 401")
+        } catch let .httpStatus(_, _, status) {
+            #expect(status == 401)
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+    }
+
+    @Test func continueWatchingDecodesDirectMetadataAndNestedHubs() async throws {
+        let directHTTP = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/hubs/continueWatching": FakeHTTP.json(#"""
+            {"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"101","key":"/library/metadata/101","type":"movie","title":"First Light","duration":120000,"viewOffset":30000,"viewCount":0}]}}
+            """#),
+        ])
+        let directCtx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: directHTTP)
+        let directItems = try await PlexLibrary.continueWatching(directCtx, Fixtures.server)
+        #expect(directItems.map(\.ratingKey) == ["101"])
+        #expect(directItems.first?.progressFraction == 0.25)
+
+        let hubHTTP = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/hubs/continueWatching": FakeHTTP.json(#"""
+            {"MediaContainer":{"Hub":[{"hubIdentifier":"continueWatching","title":"Continue Watching","Metadata":[{"ratingKey":"203","key":"/library/metadata/203","type":"episode","title":"Orbit 1","duration":120000,"viewOffset":60000}]}]}}
+            """#),
+        ])
+        let hubCtx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: hubHTTP)
+        let hubItems = try await PlexLibrary.continueWatching(hubCtx, Fixtures.server)
+        #expect(hubItems.map(\.ratingKey) == ["203"])
+        #expect(hubItems.first?.progressFraction == 0.5)
+    }
+
+    @Test func searchGroupsHubsAndSkipsEmptyQueries() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/hubs/search": FakeHTTP.json(#"""
+            {"MediaContainer":{"size":3,"Hub":[
+              {"type":"show","title":"TV Shows","size":1,"Metadata":[{"ratingKey":"201","key":"/library/metadata/201","type":"show","title":"Orbital"}]},
+              {"type":"movie","title":"Movies","size":0,"Metadata":[]},
+              {"type":"episode","title":"Episodes","size":1,"Metadata":[{"ratingKey":"203","key":"/library/metadata/203","type":"episode","title":"Orbit 1"}]}
+            ]}}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        #expect(try await PlexLibrary.search(ctx, Fixtures.server, query: "   ").isEmpty)
+        #expect(await http.requests.isEmpty)
+
+        let hubs = try await PlexLibrary.search(ctx, Fixtures.server, query: "orbit")
+        #expect(hubs.map(\.title) == ["TV Shows", "Episodes"])
+        #expect(hubs.map(\.kind) == [.tv, .tv])
+        let req = try #require(await http.requests.first)
+        #expect(query(req.url)["query"] == "orbit")
+    }
+
+    @Test func metadataParsesStreamsAndMarkersWithIncludeMarkers() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/library/metadata/101": FakeHTTP.json(#"""
+            {"MediaContainer":{"Metadata":[{
+              "ratingKey":"101","key":"/library/metadata/101","type":"movie","title":"First Light","duration":120000,"viewCount":1,
+              "Marker":[
+                {"type":"intro","startTimeOffset":5000,"endTimeOffset":45000},
+                {"type":"credits","startTimeOffset":100000,"endTimeOffset":120000,"final":1}
+              ],
+              "Media":[{"container":"mkv","duration":120000,"Part":[{
+                "id":55,"key":"/library/parts/55/file.mkv","container":"mkv","duration":120000,
+                "Stream":[
+                  {"id":1,"streamType":1,"codec":"h264","width":1920,"height":1080,"displayTitle":"1080p (H.264)","selected":true},
+                  {"id":2,"streamType":2,"codec":"ac3","channels":6,"language":"English","languageCode":"eng","displayTitle":"English (AC3 5.1)","selected":1},
+                  {"id":3,"streamType":2,"codec":"aac","channels":2,"language":"Japanese","languageCode":"jpn","displayTitle":"Japanese (AAC Stereo)"},
+                  {"id":4,"streamType":3,"codec":"srt","language":"English","languageCode":"eng","displayTitle":"English (SRT)","forced":false},
+                  {"id":5,"streamType":3,"codec":"srt","language":"English","languageCode":"eng","forced":1}
+                ]
+              }]}]
+            }]}}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let item = try await PlexLibrary.metadata(ctx, Fixtures.server, ratingKey: "101")
+        let req = try #require(await http.requests.first)
+        #expect(query(req.url)["includeMarkers"] == "1")
+        #expect(item.isWatched)
+        #expect(item.firstPart?.part.id == 55)
+        #expect(item.audioStreams.map(\.id) == [2, 3])
+        #expect(item.audioStreams.first?.selected == true)
+        #expect(item.subtitleStreams.map(\.id) == [4, 5])
+        #expect(item.subtitleStreams.last?.forced == true)
+        #expect(item.activeMarker(at: 4_999) == nil)
+        #expect(item.activeMarker(at: 5_000)?.kind == .intro)
+        #expect(item.activeMarker(at: 105_000)?.kind == .credits)
+        #expect(item.activeMarker(at: 105_000)?.isFinal == true)
+    }
+
+    @Test func itemsPageSendsSortAndPaginationParameters() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/library/sections/2/all": FakeHTTP.json(#"""
+            {"MediaContainer":{"size":1,"offset":1,"totalSize":3,"Metadata":[
+              {"ratingKey":"201","key":"/library/metadata/201","type":"show","title":"Orbital","leafCount":4,"viewedLeafCount":4}
+            ]}}
+            """#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let page = try await PlexLibrary.itemsPage(ctx, Fixtures.server, sectionKey: "2", start: 1, size: 1, sort: "titleSort:asc")
+        #expect(page.offset == 1 && page.totalSize == 3 && page.hasMore)
+        #expect(page.items.first?.isWatched == true)
+        let req = try #require(await http.requests.first)
+        let q = query(req.url)
+        #expect(q["X-Plex-Container-Start"] == "1")
+        #expect(q["X-Plex-Container-Size"] == "1")
+        #expect(q["sort"] == "titleSort:asc")
+    }
+
+    @Test func selectStreamsSendsPutRequestToPartEndpoint() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/library/parts/55": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        try await PlexLibrary.selectStreams(ctx, Fixtures.server, partID: 55, audioStreamID: 3, subtitleStreamID: 0)
+        let req = try #require(await http.requests.first)
+        #expect(req.method == .put)
+        #expect(query(req.url) == ["audioStreamID": "3", "subtitleStreamID": "0"])
     }
 }
 

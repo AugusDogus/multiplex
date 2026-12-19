@@ -6,15 +6,29 @@ import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackBackend
 import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.QueueEntry
+import gg.multiplex.android.playback.TrackLabels
+import gg.multiplex.android.playback.TrackOption
+import gg.multiplex.android.playback.TrackType
+import gg.multiplex.android.ui.screens.PlaybackSpeeds
+import gg.multiplex.android.ui.screens.aspectForType
+import gg.multiplex.android.ui.screens.connectionLabel
+import gg.multiplex.android.ui.screens.episodeNumber
+import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.primitives.ReactionKind
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.glassAvailable
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.Stream
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.tokens.MultiplexTier
+import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
@@ -104,5 +118,45 @@ class AppUnitTest {
         assertEquals(10_250L, status.positionAt(1_250))
         assertEquals(10_000L, status.copy(paused = true).positionAt(1_250))
         assertEquals(10_000L, status.copy(buffering = true).positionAt(1_250))
+    }
+
+    private fun option(type: TrackType, index: Int, label: String, selected: Boolean = false) =
+        TrackOption(type, groupIndex = index, trackIndex = 0, label = label, language = null, selected = selected)
+
+    @Test
+    fun `plex stream titles relabel player tracks only when the streams line up`() {
+        val part = Part(
+            key = "/library/parts/1/file.mkv",
+            streams = listOf(
+                Stream(id = 1, streamType = 2, displayTitle = "English (EAC3 5.1)"),
+                Stream(id = 2, streamType = 2, displayTitle = "Japanese (AAC Stereo)"),
+                Stream(id = 3, streamType = 3, displayTitle = "English (SRT)"),
+            ),
+        )
+        val tracks = PlayerTracks(
+            audio = listOf(option(TrackType.Audio, 0, "English", selected = true), option(TrackType.Audio, 1, "Japanese")),
+            subtitles = listOf(option(TrackType.Subtitle, 2, "en"), option(TrackType.Subtitle, 3, "fr")),
+        )
+        val labeled = TrackLabels.withPlex(tracks, part)
+        assertEquals(listOf("English (EAC3 5.1)", "Japanese (AAC Stereo)"), labeled.audio.map { it.label })
+        assertEquals(listOf("en", "fr"), labeled.subtitles.map { it.label })
+        assertTrue(labeled.audio.first().selected)
+        assertTrue(labeled.subtitlesOff)
+        assertEquals(tracks, TrackLabels.withPlex(tracks, null))
+    }
+
+    @Test
+    fun `server, speed and episode labels`() {
+        val server = VerifiedServer("Haus", "m", "https://a.plex.direct", "t", local = true, relay = false, owned = true)
+        assertEquals("Owned · Local", connectionLabel(server))
+        assertEquals("Shared · Relay", connectionLabel(server.copy(owned = false, relay = true)))
+        assertEquals("Shared · Remote", connectionLabel(server.copy(owned = false, local = false)))
+        assertEquals(listOf("0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"), PlaybackSpeeds.map(::speedLabel))
+        val episode = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "episode", title = "Pilot", index = 3, parentIndex = 1)
+        assertEquals("S1 · E3", episodeNumber(episode))
+        assertEquals(null, episodeNumber(episode.copy(type = "movie")))
+        assertEquals(MultiplexTokens.Primitive.TileStill, aspectForType("episode"))
+        assertEquals(MultiplexTokens.Primitive.TileAlbum, aspectForType("track"))
+        assertEquals(MultiplexTokens.Primitive.TilePoster, aspectForType("show"))
     }
 }

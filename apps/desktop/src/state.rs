@@ -1,7 +1,8 @@
 //! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, Entry, PlaybackDetails},
+    in_window::Setting,
     live::{Command, Controller, Update},
     net::Client,
     playback::PlaybackTelemetry,
@@ -249,6 +250,7 @@ enum Mode {
     Demo,
     Starting(Client, Option<String>),
     Online(Controller),
+    SignedOut(Client),
     Snapshot,
 }
 
@@ -259,12 +261,41 @@ enum Input {
     Join(String),
     Invite(String),
     Chat(String),
+    Search(String),
+}
+
+#[derive(Default)]
+pub(crate) enum Panel {
+    #[default]
+    Closed,
+    Servers,
+    Settings,
+    List {
+        title: String,
+        entries: Vec<Entry>,
+        cursor: usize,
+    },
+}
+#[derive(Default)]
+pub(crate) struct Cinema {
+    pub surface: rune::NativeSurface,
+    revision: u64,
+    pub details: PlaybackDetails,
+    pub audio: i32,
+    pub subtitle: Option<i32>,
+    pub quality: i32,
 }
 
 /// Desktop application state and Rune input routing.
 pub struct DesktopState {
     mode: Mode,
     input: Input,
+    wake: Option<rune::Waker>,
+    mcp: Option<crate::mcp::Control>,
+    pub(crate) panel: Panel,
+    pub(crate) cinema: Cinema,
+    pub(crate) servers: Vec<String>,
+    pub(crate) watched: std::collections::HashSet<String>,
     pub status: String,
     pub server_name: Option<String>,
     pub user_name: Option<String>,
@@ -297,6 +328,12 @@ impl DesktopState {
         Ok(Self {
             mode: Mode::Demo,
             input: Input::Browse,
+            mcp: None,
+            wake: None,
+            panel: Panel::Closed,
+            cinema: Cinema::default(),
+            servers: vec![],
+            watched: Default::default(),
             status: String::new(),
             server_name: None,
             user_name: None,
@@ -355,30 +392,120 @@ impl DesktopState {
         state
     }
 
+    pub fn enable_mcp(&mut self, port: u16) -> std::io::Result<()> {
+        self.mcp = Some(crate::mcp::Control::bind(port)?);
+        Ok(())
+    }
     pub(crate) fn setup(&mut self, wake: rune::Waker) {
+        if let Some(control) = &mut self.mcp {
+            control.start(wake.clone());
+        }
+        self.wake = Some(wake.clone());
         if let Mode::Starting(client, token) = &mut self.mode {
             self.mode = Mode::Online(Controller::start(client.clone(), token.take(), wake));
         }
     }
 
     pub fn poll_live(&mut self) -> bool {
+        let revision = self.cinema.surface.revision();
+        let mut handled = self.player.is_some() && self.cinema.revision != revision;
+        self.cinema.revision = revision;
+        while let Some(call) = self.mcp.as_ref().and_then(|m| m.calls.try_recv().ok()) {
+            call.apply(self);
+            handled = true;
+        }
         let Mode::Online(controller) = &self.mode else {
-            return false;
+            return handled;
         };
         let updates: Vec<_> = controller.updates.try_iter().collect();
-        let changed = !updates.is_empty();
+        let changed = handled || !updates.is_empty();
         for update in updates {
             match update {
                 Update::Status(message) => self.status = message,
-                Update::Library(catalog, art) => self.install(catalog, art),
+                Update::Library(catalog, art, servers) => {
+                    self.servers = servers;
+                    self.install(*catalog, art);
+                }
+                Update::SignedOut(client) => {
+                    self.mode = Mode::SignedOut(client);
+                    self.status = "Signed out. Press Enter to sign in.".into();
+                    self.server_name = None;
+                    self.user_name = None;
+                    self.servers.clear();
+                    self.shelves.clear();
+                    self.guide.clear();
+                    self.watched.clear();
+                    self.panel = Panel::Closed;
+                    self.input = Input::Browse;
+                    self.room = WatchTogetherState::empty("", &[]);
+                    self.show_room_panel = false;
+                    self.art = Default::default();
+                    self.active_title = "Multiplex".into();
+                    self.active_subtitle.clear();
+                }
+                Update::Entries(title, entries) => {
+                    self.panel = Panel::List {
+                        title,
+                        entries,
+                        cursor: 0,
+                    }
+                }
+                Update::Watched(key, watched) => {
+                    if watched {
+                        self.watched.insert(key.clone());
+                    } else {
+                        self.watched.remove(&key);
+                    }
+                    self.set_offset(&key, 0);
+                }
+                Update::Recent(shelf) => {
+                    self.shelves.truncate(crate::catalog::TABS.len());
+                    if let Some(shelf) = shelf {
+                        for item in &shelf.items {
+                            self.set_offset(item.key(), crate::catalog::resume_ms(item));
+                        }
+                        self.shelves.push(shelf);
+                    }
+                    if self.selection.0 >= crate::catalog::TABS.len() {
+                        self.browse(
+                            if self.shelves.len() > crate::catalog::TABS.len() {
+                                crate::catalog::TABS.len()
+                            } else {
+                                0
+                            },
+                            0,
+                        );
+                    }
+                }
+                Update::Details(details, surface) => {
+                    if let Some(wake) = &self.wake {
+                        surface.set_waker(wake.clone());
+                    }
+                    self.cinema = Cinema {
+                        surface,
+                        details,
+                        quality: 720,
+                        ..Default::default()
+                    };
+                    self.panel = Panel::Closed;
+                }
+                Update::Setting(setting) => match setting {
+                    Setting::Audio(i) => self.cinema.audio = i,
+                    Setting::Subtitle(i) => self.cinema.subtitle = i,
+                    Setting::Quality(h) => self.cinema.quality = h,
+                },
                 Update::Room(room) => self.room = *room,
                 Update::Stopped => {
                     self.show_transport_overlay = false;
                     self.player = None;
+                    self.cinema = Cinema::default();
+                    self.panel = Panel::Closed;
+                    self.browse(self.selection.0, self.selection.1);
                 }
                 Update::Player(title, tel) => {
                     if self.player.is_none() {
                         self.show_transport_overlay = true;
+                        self.focus = FocusTarget::Transport(TransportControl::PlayPause);
                     }
                     if tel.volume > 0 {
                         self.volume = tel.volume;
@@ -420,6 +547,9 @@ impl DesktopState {
     }
 
     fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
+        self.panel = Panel::Closed;
+        self.input = Input::Browse;
+        self.watched = catalog.watched;
         self.art = art;
         self.server_name = catalog.server_name;
         self.user_name = catalog.user_name;
@@ -431,6 +561,11 @@ impl DesktopState {
             .iter()
             .position(|s| !s.items.is_empty())
             .unwrap_or(0);
+        let first = self
+            .shelves
+            .iter()
+            .position(|s| s.shelf_id == "recent")
+            .unwrap_or(first);
         self.browse(first, 0);
     }
 
@@ -457,6 +592,7 @@ impl DesktopState {
 
     pub fn prompt(&self) -> String {
         match &self.input {
+            Input::Search(q) => format!("Search  {q}_    Enter to search"),
             Input::Invite(id) => format!("Invite Plex user ID  {id}_"),
             Input::Join(id) => format!("Room ID  {id}_"),
             Input::Chat(body) => format!("Message  {body}_"),
@@ -467,7 +603,81 @@ impl DesktopState {
             Input::Browse => "C  Chat    F  React    L  Leave    A/S  Tracks".into(),
         }
     }
-    fn send(&mut self, cmd: Command) {
+    fn set_offset(&mut self, key: &str, offset: u64) {
+        for item in self
+            .shelves
+            .iter_mut()
+            .flat_map(|s| &mut s.items)
+            .filter(|i| i.key() == key)
+        {
+            match item {
+                MediaItem::Movie(m) => m.view_offset_ms = offset,
+                MediaItem::Tv(e) => e.view_offset_ms = offset,
+                _ => {}
+            }
+        }
+    }
+    pub(crate) fn begin_search(&mut self) {
+        self.panel = Panel::Closed;
+        self.input = Input::Search(String::new());
+    }
+    pub(crate) fn search_text(&self) -> Option<&str> {
+        if let Input::Search(q) = &self.input {
+            Some(q)
+        } else {
+            None
+        }
+    }
+    pub(crate) fn choose_entry(&mut self, index: usize) {
+        let Panel::List { entries, .. } = &self.panel else {
+            return;
+        };
+        let Some(entry) = entries.get(index).cloned() else {
+            return;
+        };
+        match entry {
+            Entry::Folder { key, title } => self.send(Command::Children(key, title)),
+            Entry::Playable(item) => {
+                let Some(tab) = crate::catalog::TABS
+                    .iter()
+                    .position(|(k, _)| *k == item.media_kind())
+                else {
+                    return;
+                };
+                let Some(shelf) = self.shelves.get_mut(tab) else {
+                    return;
+                };
+                let index = if let Some(i) = shelf.items.iter().position(|i| i.key() == item.key())
+                {
+                    shelf.items[i] = *item;
+                    i
+                } else {
+                    shelf.items.push(*item);
+                    shelf.items.len() - 1
+                };
+                // The TV shelf keeps one poster per series. Show the episode
+                // selected in the picker on that poster.
+                let index = if let Some(MediaItem::Tv(ep)) = shelf.items.get(index)
+                    && !ep.series_rating_key.is_empty()
+                {
+                    let first=shelf.items.iter().position(|item|matches!(item, MediaItem::Tv(other) if other.series_rating_key==ep.series_rating_key)).unwrap_or(index);
+                    shelf.items.swap(first, index);
+                    first
+                } else {
+                    index
+                };
+                self.panel = Panel::Closed;
+                self.browse(tab, index);
+                self.details = true;
+            }
+        }
+    }
+    fn create_room(&mut self, users: Vec<u64>) {
+        if let Some(item) = self.featured_item() {
+            self.send(Command::Create(Box::new(item.clone()), users));
+        }
+    }
+    pub(crate) fn send(&mut self, cmd: Command) {
         if let Mode::Online(controller) = &self.mode
             && controller.commands.send(cmd).is_err()
         {
@@ -484,6 +694,7 @@ impl DesktopState {
         let Some(shelf) = self.shelves.get(tab) else {
             return;
         };
+        self.panel = Panel::Closed;
         self.selection = (tab, index);
         self.details = false;
         self.focus = FocusTarget::ShelfTile {
@@ -492,6 +703,7 @@ impl DesktopState {
         };
         self.active_kind = shelf.kind;
         if let Some(item) = shelf.items.get(index) {
+            self.active_kind = item.media_kind();
             self.active_title = media_item_title(item);
             self.active_subtitle = media_item_subtitle(item);
             if let MediaItem::LiveTv(channel) = item
@@ -516,24 +728,34 @@ impl DesktopState {
     }
     pub fn play_selected(&mut self) {
         if self.is_live() {
-            self.send(Command::Play(self.selection.0, self.selection.1));
+            if let Some(item) = self.featured_item() {
+                self.send(Command::Play(Box::new(item.clone())));
+            }
         } else {
             self.select_tile(0, 0);
         }
     }
     fn live_key(&mut self, key: &Key) -> bool {
+        if let Mode::SignedOut(client) = &self.mode {
+            if *key == Key::Enter
+                && let Some(wake) = self.wake.clone()
+            {
+                self.mode = Mode::Online(Controller::start(client.clone(), None, wake));
+                self.status = "Requesting Plex PIN".into();
+            }
+            return true;
+        }
         if !matches!(self.input, Input::Browse) {
             match key {
                 Key::Escape => self.input = Input::Browse,
                 Key::Enter => match std::mem::take(&mut self.input) {
                     Input::Invite(id) => match id.trim().parse::<u64>() {
-                        Ok(user) if user > 0 => self.send(Command::Create(
-                            self.selection.0,
-                            self.selection.1,
-                            vec![user],
-                        )),
+                        Ok(user) if user > 0 => self.create_room(vec![user]),
                         _ => self.status = "Press I and enter a numeric Plex user ID.".into(),
                     },
+                    Input::Search(query) if !query.trim().is_empty() => {
+                        self.send(Command::Search(query))
+                    }
                     Input::Chat(body) if !body.trim().is_empty() => self.send(Command::Chat(body)),
                     Input::Join(id) if !id.trim().is_empty() => {
                         self.send(Command::Join(id.trim().to_owned()))
@@ -541,8 +763,10 @@ impl DesktopState {
                     _ => {}
                 },
                 _ => {
-                    if let Input::Chat(text) | Input::Join(text) | Input::Invite(text) =
-                        &mut self.input
+                    if let Input::Search(text)
+                    | Input::Chat(text)
+                    | Input::Join(text)
+                    | Input::Invite(text) = &mut self.input
                     {
                         match key {
                             Key::Backspace => {
@@ -555,6 +779,51 @@ impl DesktopState {
                 }
             }
             return true;
+        }
+        if !matches!(self.panel, Panel::Closed) {
+            if *key == Key::Escape {
+                self.panel = Panel::Closed;
+                return true;
+            }
+            if let Panel::List {
+                entries, cursor, ..
+            } = &mut self.panel
+            {
+                match key {
+                    Key::Up => *cursor = cursor.saturating_sub(1),
+                    Key::Down => *cursor = (*cursor + 1).min(entries.len().saturating_sub(1)),
+                    Key::Enter => {
+                        let idx = *cursor;
+                        self.choose_entry(idx);
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+        }
+        if self.player.is_some() {
+            match key {
+                Key::Escape => {
+                    self.send(Command::Close);
+                    return true;
+                }
+                Key::Left | Key::Right => {
+                    self.seek_relative_ms(if *key == Key::Left { -15000 } else { 15000 });
+                    return true;
+                }
+                Key::Enter => {
+                    self.toggle_playback();
+                    return true;
+                }
+                Key::Text(t) if t == " " => {
+                    self.toggle_playback();
+                    return true;
+                }
+                Key::Text(t) if matches!(t.as_str(), "1" | "2" | "3" | "4" | "5" | "/") => {
+                    return true;
+                }
+                _ => {}
+            }
         }
         let (tab, index) = self.selection;
         let in_room = !self.room.room_id.is_empty();
@@ -573,7 +842,7 @@ impl DesktopState {
             Key::Text(t) => match t.to_ascii_lowercase().as_str() {
                 "n" if !in_room => {
                     self.show_room_panel = true;
-                    self.send(Command::Create(tab, index, vec![]));
+                    self.create_room(vec![]);
                 }
                 "i" if !in_room => {
                     self.show_room_panel = true;
@@ -589,7 +858,8 @@ impl DesktopState {
                 }
                 "f" if in_room => self.react("CLAP"),
                 "l" if in_room => self.send(Command::Leave),
-                "a" | "s" => self.send(Command::Track(t.eq_ignore_ascii_case("a"))),
+                "/" => self.begin_search(),
+                "a" | "s" if self.player.is_some() => self.panel = Panel::Settings,
                 "1" | "2" | "3" | "4" | "5" => self.browse(usize::from(t.as_bytes()[0] - b'1'), 0),
                 " " if self.player.is_none() => self.play_selected(),
                 _ => return false,
@@ -611,9 +881,6 @@ impl DesktopState {
                 return false;
             }
             Key::Enter if self.details => self.play_selected(),
-            Key::Left | Key::Right if self.details => {
-                self.seek_relative_ms(if *key == Key::Left { -15_000 } else { 15_000 })
-            }
             Key::Up | Key::Down
                 if matches!(
                     self.focus,
@@ -624,24 +891,24 @@ impl DesktopState {
                     if *key == Key::Up {
                         tab.saturating_sub(1)
                     } else {
-                        (tab + 1).min(4)
+                        (tab + 1).min(self.shelves.len().saturating_sub(1))
                     },
                     0,
                 )
             }
             Key::Left | Key::Right if matches!(self.focus, FocusTarget::ShelfTile { .. }) => {
-                let max = self
-                    .shelves
-                    .get(tab)
-                    .map_or(0, |s| s.items.len().saturating_sub(1));
-                self.browse(
-                    tab,
-                    if *key == Key::Left {
-                        index.saturating_sub(1)
+                if let Some(shelf) = self.shelves.get(tab) {
+                    let items = crate::catalog::shelf_display_items(shelf);
+                    let pos = items.iter().position(|(i, _)| *i == index).unwrap_or(0);
+                    let next = if *key == Key::Left {
+                        pos.saturating_sub(1)
                     } else {
-                        (index + 1).min(max)
-                    },
-                )
+                        pos + 1
+                    };
+                    if let Some(&(i, _)) = items.get(next) {
+                        self.browse(tab, i);
+                    }
+                }
             }
             _ => return false,
         }
@@ -685,10 +952,10 @@ impl DesktopState {
         if self.is_live() {
             self.browse(shelf_idx, tile_idx);
             self.details = true;
-            if let MediaItem::Movie(m) = item
-                && let Some(summary) = m.summary
+            if let MediaItem::Tv(ep) = item
+                && !ep.series_rating_key.is_empty()
             {
-                self.active_subtitle = summary;
+                self.send(Command::Children(ep.series_rating_key, ep.series_title));
             }
             return;
         }

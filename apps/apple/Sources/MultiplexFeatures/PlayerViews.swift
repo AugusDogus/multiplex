@@ -1,17 +1,20 @@
 #if os(iOS) || os(tvOS)
+import Foundation
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
 import MultiplexMedia
 import SwiftUI
 
-/// Full-screen video with Multiplex transport and, in a room, the Watch Together drawer.
-/// Chrome hides on idle and never puts Liquid Glass over HDR frames.
+/// Full-screen video with Multiplex transport, track & speed pickers, Skip Intro/Credits pill,
+/// Up Next card, and Watch Together room drawer. Chrome hides on idle and never puts Liquid Glass
+/// over HDR frames.
 public struct PlayerScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @State private var chromeVisible = true
     @State private var roomVisible = false
+    @State private var tracksVisible = false
 
     /// Idle time before playback chrome hides. Behavioural, not a motion token.
     static let chromeIdle = Duration.seconds(4)
@@ -21,31 +24,63 @@ public struct PlayerScreen: View {
     public var body: some View {
         let controller = app.player.controller
         let state = controller.state
+        let isLive = state.durationMs == nil && app.player.current?.playable == .live
         ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+            theme.palette.canvas.color.ignoresSafeArea()
             PlayerSurface(controller: controller)
                 .ignoresSafeArea()
                 .accessibilityLabel(app.player.current?.title ?? "Video")
-            if chromeVisible {
-                MultiplexTransport(
-                    title: app.player.current?.title ?? "",
-                    positionMs: state.positionMs,
-                    durationMs: state.durationMs,
-                    isPlaying: state.status == .playing,
-                    sync: app.room.isActive ? app.room.sync : .solo,
-                    onTogglePlay: { app.togglePlay() },
-                    onSeek: { app.seek(to: $0) }
-                ) {
-                    #if os(iOS)
-                    AirPlayButton()
-                        .frame(width: theme.size(.title), height: theme.size(.title))
-                    #endif
-                    Button("Watch Together", systemImage: "person.2.fill") { roomVisible.toggle() }
-                        .labelStyle(.iconOnly)
-                    Button("Close", systemImage: "xmark") { app.player.stop() }
-                        .labelStyle(.iconOnly)
+
+            VStack(alignment: .trailing, spacing: theme.gap / 2) {
+                if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
+                    UpNextCard(
+                        episode: next,
+                        onPlay: { app.player.playUpNext() },
+                        onDismiss: { app.player.upNextDismissed = true }
+                    )
+                    .padding(.horizontal, theme.edgeInset)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                if let marker = app.player.activeMarker {
+                    SkipMarkerPill(marker: marker) {
+                        app.player.skipActiveMarker()
+                    }
+                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.bottom, chromeVisible ? 0 : theme.edgeInset)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if chromeVisible {
+                    MultiplexTransport(
+                        title: app.player.current?.title ?? "",
+                        positionMs: state.positionMs,
+                        durationMs: state.durationMs,
+                        isPlaying: state.status == .playing,
+                        sync: app.room.isActive ? app.room.sync : .solo,
+                        onTogglePlay: { app.togglePlay() },
+                        onSeek: { app.seek(to: $0) }
+                    ) {
+                        if !app.room.isActive && !isLive {
+                            speedControl
+                        }
+                        if hasSelectableTracks {
+                            Button("Audio & Subtitles", systemImage: "captions.bubble") {
+                                tracksVisible = true
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                        #if os(iOS)
+                        AirPlayButton()
+                            .frame(width: theme.size(.title), height: theme.size(.title))
+                        #endif
+                        Button("Watch Together", systemImage: "person.2.fill") { roomVisible.toggle() }
+                            .labelStyle(.iconOnly)
+                        Button("Close", systemImage: "xmark") { app.player.stop() }
+                            .labelStyle(.iconOnly)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .overlay(alignment: .trailing) {
@@ -57,14 +92,20 @@ public struct PlayerScreen: View {
                     .transition(.move(edge: .trailing))
             }
         }
+        .multiplexSheet(isPresented: $tracksVisible) {
+            TrackPickerSheet(dismiss: { tracksVisible = false })
+                .environment(app)
+        }
         .environment(\.chromeBackdrop, state.isHDR ? .hdrVideo : .sdrVideo)
         .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: chromeVisible)
         .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: roomVisible)
+        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.activeMarker?.id)
+        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.shouldShowUpNext)
         .task(id: chromeVisible) {
             // Chrome fades after a few seconds of playback; any interaction brings it back.
             guard chromeVisible, state.status == .playing else { return }
             try? await Task.sleep(for: Self.chromeIdle)
-            if !Task.isCancelled { chromeVisible = false }
+            if !Task.isCancelled && !tracksVisible && !roomVisible { chromeVisible = false }
         }
         #if os(iOS)
         .onTapGesture { chromeVisible.toggle() }
@@ -75,6 +116,206 @@ public struct PlayerScreen: View {
         .onExitCommand { if chromeVisible { app.player.stop() } else { chromeVisible = true } }
         .onMoveCommand { _ in chromeVisible = true }
         #endif
+    }
+
+    private var hasSelectableTracks: Bool {
+        let state = app.player.controller.state
+        if !state.audioTracks.isEmpty || !state.subtitleTracks.isEmpty { return true }
+        guard let item = app.player.current else { return false }
+        return !item.audioStreams.isEmpty || !item.subtitleStreams.isEmpty
+    }
+
+    private var speedControl: some View {
+        Menu {
+            ForEach(PlayerModel.availableSpeeds, id: \.self) { speed in
+                Button {
+                    app.player.setPlaybackSpeed(speed)
+                } label: {
+                    if speed == app.player.playbackSpeed {
+                        Label(Self.speedLabel(speed), systemImage: "checkmark")
+                    } else {
+                        Text(Self.speedLabel(speed))
+                    }
+                }
+            }
+        } label: {
+            Text(Self.speedLabel(app.player.playbackSpeed))
+                .font(theme.font(.caption).monospacedDigit())
+        }
+        .accessibilityLabel("Playback speed \(Self.speedLabel(app.player.playbackSpeed))")
+    }
+
+    static func speedLabel(_ speed: Double) -> String {
+        if speed.rounded() == speed {
+            return "\(Int(speed))×"
+        }
+        return "\(speed)×"
+    }
+}
+
+private struct SkipMarkerPill: View {
+    let marker: MediaMarker
+    let action: () -> Void
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Button(action: action) {
+            Label(marker.kind == .credits ? "Skip Credits" : "Skip Intro", systemImage: "forward.end.fill")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .padding(.horizontal, theme.gap)
+                .padding(.vertical, theme.gap / 2)
+                .multiplexGlass(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct UpNextCard: View {
+    let episode: MediaItem
+    let onPlay: () -> Void
+    let onDismiss: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let aspect = MultiplexTokens.Primitive.tileStill
+        let thumbWidth = theme.posterWidth * 0.9
+        HStack(spacing: theme.gap / 2) {
+            AsyncImage(
+                url: app.artwork(
+                    episode.thumb ?? episode.art ?? episode.grandparentArt,
+                    width: thumbWidth * displayScale,
+                    aspect: aspect
+                )
+            ) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                theme.palette.surface3.color
+            }
+            .frame(width: thumbWidth, height: thumbWidth / CGFloat(aspect.ratio))
+            .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+
+            VStack(alignment: .leading, spacing: theme.gap / 4) {
+                Text("Up Next")
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                Text(episodeTitle)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(2)
+                HStack(spacing: theme.gap / 2) {
+                    Button("Play Now", systemImage: "play.fill", action: onPlay)
+                        .multiplexGlassButton(prominent: true)
+                    Button("Dismiss", systemImage: "xmark", action: onDismiss)
+                        .labelStyle(.iconOnly)
+                        .multiplexGlassButton()
+                }
+                .font(theme.font(.caption))
+            }
+        }
+        .padding(theme.gap / 2)
+        .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius), interactive: true)
+        .frame(maxWidth: theme.posterWidth * 3)
+    }
+
+    private var episodeTitle: String {
+        if let season = episode.parentIndex, let number = episode.index {
+            return "S\(season) · E\(number) \(episode.title)"
+        }
+        return episode.title
+    }
+}
+
+private struct TrackPickerSheet: View {
+    let dismiss: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let state = app.player.controller.state
+        let plexAudio = app.player.current?.audioStreams ?? []
+        let plexSubtitles = app.player.current?.subtitleStreams ?? []
+        let usesAVAudio = !state.audioTracks.isEmpty
+        let usesAVSubtitles = !state.subtitleTracks.isEmpty
+
+        NavigationStack {
+            List {
+                if usesAVAudio || !plexAudio.isEmpty {
+                    Section("Audio") {
+                        if usesAVAudio {
+                            ForEach(state.audioTracks) { track in
+                                trackRow(title: track.displayName, selected: track.isSelected) {
+                                    app.player.selectAVAudioTrack(id: track.id)
+                                }
+                            }
+                        } else {
+                            ForEach(plexAudio) { stream in
+                                trackRow(
+                                    title: stream.label,
+                                    selected: app.player.selectedPlexAudioID == stream.id
+                                ) {
+                                    app.player.selectPlexAudioStream(stream.id)
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if usesAVSubtitles || !plexSubtitles.isEmpty {
+                    Section("Subtitles") {
+                        if usesAVSubtitles {
+                            let noneSelected = !state.subtitleTracks.contains(where: \.isSelected)
+                            trackRow(title: "Off", selected: noneSelected) {
+                                app.player.selectAVSubtitleTrack(id: nil)
+                            }
+                            ForEach(state.subtitleTracks) { track in
+                                trackRow(title: track.displayName, selected: track.isSelected) {
+                                    app.player.selectAVSubtitleTrack(id: track.id)
+                                }
+                            }
+                        } else {
+                            trackRow(title: "Off", selected: app.player.selectedPlexSubtitleID == nil) {
+                                app.player.selectPlexSubtitleStream(nil)
+                                dismiss()
+                            }
+                            ForEach(plexSubtitles) { stream in
+                                trackRow(
+                                    title: stream.label,
+                                    selected: app.player.selectedPlexSubtitleID == stream.id
+                                ) {
+                                    app.player.selectPlexSubtitleStream(stream.id)
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Audio & Subtitles")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: dismiss)
+                }
+            }
+        }
+    }
+
+    private func trackRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(theme.font(.body))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(theme.palette.accent.color)
+                }
+            }
+        }
     }
 }
 
@@ -190,6 +431,17 @@ public struct WatchTogetherView: View {
             .navigationTitle("Watch Together")
             .task { await app.room.refreshRooms() }
             .refreshable { await app.room.refreshRooms() }
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    MultiplexLogo(size: theme.size(.title))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ServerSwitcherMenu()
+                }
+            }
+            #endif
         }
     }
 }

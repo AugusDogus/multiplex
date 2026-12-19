@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,6 +64,7 @@ fun MultiplexTransport(
     onSeek: (Long) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
@@ -107,7 +109,9 @@ fun MultiplexTransport(
                 if (duration != null) "${formatClock(status.positionMs)} / ${formatClock(duration)}" else formatClock(status.positionMs),
                 style = MaterialTheme.typography.labelLarge,
                 color = palette.textSecondary,
+                modifier = Modifier.weight(1f),
             )
+            actions()
         }
     }
 }

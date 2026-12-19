@@ -10,6 +10,7 @@ import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
+import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.core.auth.PinStatus
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
@@ -17,17 +18,23 @@ import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.EpgGrid
+import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
+import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.playback.ProgressSample
+import gg.multiplex.core.playback.ProgressTracker
 import gg.multiplex.core.playback.Viewport
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncplayAction
@@ -46,7 +53,25 @@ import kotlinx.coroutines.launch
 
 data class LiveTv(val dvr: Dvr, val channels: List<Channel>, val guide: List<EpgAiring>, val windowStartMs: Long, val windowEndMs: Long)
 
-data class Home(val session: Session, val server: VerifiedServer, val libraries: List<Library>, val liveTv: LiveTv?)
+data class Home(
+    val session: Session,
+    val server: VerifiedServer,
+    /** Every verified server on the account, owned first; [server] is one of them. */
+    val servers: List<VerifiedServer>,
+    val libraries: List<Library>,
+    val continueWatching: List<MediaItem>,
+    val liveTv: LiveTv?,
+)
+
+sealed interface SearchState {
+    data object Idle : SearchState
+    data class Searching(val query: String) : SearchState
+    data class Results(val query: String, val hubs: List<Hub>) : SearchState
+    data class Failed(val query: String, val error: PlexError) : SearchState
+}
+
+/** Full metadata (streams, markers) of the playing video and what plays after it, if anything. */
+data class PlayingDetails(val item: MediaItem, val next: MediaItem?)
 
 sealed interface SignInStep {
     data object Idle : SignInStep
@@ -89,12 +114,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
+    private val _search = MutableStateFlow<SearchState>(SearchState.Idle)
+    val search: StateFlow<SearchState> = _search.asStateFlow()
+
+    private val _playing = MutableStateFlow<PlayingDetails?>(null)
+    val playing: StateFlow<PlayingDetails?> = _playing.asStateFlow()
+
+    /** Bumps whenever watch state may have changed on the server, so open lists can reload. */
+    private val _progressVersion = MutableStateFlow(0)
+    val progressVersion: StateFlow<Int> = _progressVersion.asStateFlow()
+
     private var roomJob: Job? = null
     private var nudgeReset: Job? = null
+    private var connectJob: Job? = null
+    private var searchJob: Job? = null
+    private var detailsJob: Job? = null
+
+    private var progress: ProgressTracker = ProgressTracker.Idle
+    private var playbackServer: VerifiedServer? = null
+    private var progressFailedFor: String? = null
 
     init {
         exo.connect()
         viewModelScope.launch { exo.samplePositions() }
+        viewModelScope.launch {
+            while (true) {
+                stepProgress(progressSample())
+                delay(PROGRESS_TICK_MS)
+            }
+        }
         val token = graph.credentials.token
         if (token == null) _phase.value = Phase.SignIn(SignInStep.Idle) else connect(token)
     }
@@ -129,17 +177,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _phase.value = Phase.SignIn(SignInStep.Code(code, Endpoints.Live.LINK_URL))
             when (val token = graph.auth.waitForToken(pin.id, intervalMs = PIN_POLL_MS, timeoutMs = PIN_TIMEOUT_MS)) {
                 is PlexResult.Err -> fail(token.error, Retry.SignIn)
-                is PlexResult.Ok -> {
-                    graph.credentials.token = token.value
-                    connect(token.value)
-                }
+                is PlexResult.Ok -> signInWithToken(token.value)
             }
         }
+    }
+
+    /** Stores a plex.tv token and connects with it. Also the debug-build `mpx_debug_token` entry point. */
+    fun signInWithToken(token: String) {
+        graph.credentials.token = token
+        connect(token)
     }
 
     fun signOut() {
         leaveRoom()
         engine.stop()
+        flushProgress()
+        clearSearch()
         graph.credentials.token = null
         _phase.value = Phase.SignIn(SignInStep.Idle)
     }
@@ -149,23 +202,64 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun connect(token: String) {
-        viewModelScope.launch {
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch {
             _phase.value = Phase.Connecting("Signing in to Plex")
             val session = when (val signedIn = graph.auth.signIn(token)) {
                 is PlexResult.Err -> return@launch fail(signedIn.error, if (signedIn.error is PlexError.Http) Retry.SignIn else Retry.Connect)
                 is PlexResult.Ok -> signedIn.value
             }
-            _phase.value = Phase.Connecting("Finding your Plex Media Server")
-            val server = when (val found = graph.discovery.firstServer(token)) {
+            _phase.value = Phase.Connecting("Finding your Plex Media Servers")
+            val servers = when (val found = graph.discovery.allServers(token)) {
                 is PlexResult.Err -> return@launch fail(found.error, Retry.Connect)
                 is PlexResult.Ok -> found.value
             }
-            _phase.value = Phase.Connecting("Loading ${server.name}")
-            val libraries = when (val loaded = graph.library.all(server)) {
-                is PlexResult.Err -> return@launch fail(loaded.error, Retry.Connect)
-                is PlexResult.Ok -> loaded.value
+            val preferred = servers.firstOrNull { it.machineIdentifier == graph.credentials.preferredServer } ?: servers.firstOrNull()
+                ?: return@launch fail(PlexError.NoServerFound("No media server on this account could be verified. Check a server is online, then retry."), Retry.Connect)
+            loadServer(session, servers, preferred)
+        }
+    }
+
+    private suspend fun loadServer(session: Session, servers: List<VerifiedServer>, server: VerifiedServer) {
+        _phase.value = Phase.Connecting("Loading ${server.name}")
+        val libraries = when (val loaded = graph.library.all(server)) {
+            is PlexResult.Err -> return fail(loaded.error, Retry.Connect)
+            is PlexResult.Ok -> loaded.value
+        }
+        val resume = when (val loaded = graph.library.continueWatching(server)) {
+            is PlexResult.Ok -> loaded.value
+            is PlexResult.Err -> {
+                _notice.value = "Continue Watching is unavailable: ${loaded.error.message}"
+                emptyList()
             }
-            _phase.value = Phase.Ready(Home(session, server, libraries, loadLiveTv(server)))
+        }
+        _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, loadLiveTv(server)))
+    }
+
+    /** Switches every screen to another verified server; playback and rooms on the old one end first. */
+    fun switchServer(server: VerifiedServer) {
+        val h = home ?: return
+        if (server.machineIdentifier == h.server.machineIdentifier) return
+        leaveRoom()
+        engine.stop()
+        flushProgress()
+        clearSearch()
+        graph.credentials.preferredServer = server.machineIdentifier
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch { loadServer(h.session, h.servers, server) }
+    }
+
+    private fun refreshContinueWatching() {
+        _progressVersion.value += 1
+        val server = home?.server ?: return
+        viewModelScope.launch {
+            val loaded = graph.library.continueWatching(server)
+            val current = home ?: return@launch
+            if (current.server.machineIdentifier != server.machineIdentifier) return@launch
+            when (loaded) {
+                is PlexResult.Ok -> _phase.value = Phase.Ready(current.copy(continueWatching = loaded.value))
+                is PlexResult.Err -> _notice.value = "Continue Watching could not refresh: ${loaded.error.message}"
+            }
         }
     }
 
@@ -198,6 +292,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Marks an item watched or unwatched on the server; returns whether the server accepted it. */
+    suspend fun setWatched(item: MediaItem, watched: Boolean): Boolean {
+        val h = home ?: return false
+        val result = if (watched) graph.library.scrobble(h.server, item.ratingKey) else graph.library.unscrobble(h.server, item.ratingKey)
+        return when (result) {
+            is PlexResult.Ok -> {
+                refreshContinueWatching()
+                true
+            }
+            is PlexResult.Err -> {
+                _notice.value = result.error.message
+                false
+            }
+        }
+    }
+
+    // Search
+
+    /** Debounced global search across every library on the current server. */
+    fun search(query: String) {
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        val h = home
+        if (trimmed.isEmpty() || h == null) {
+            _search.value = SearchState.Idle
+            return
+        }
+        _search.value = SearchState.Searching(trimmed)
+        searchJob = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            _search.value = when (val found = graph.library.search(h.server, trimmed)) {
+                is PlexResult.Ok -> SearchState.Results(trimmed, found.value)
+                is PlexResult.Err -> SearchState.Failed(trimmed, found.error)
+            }
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _search.value = SearchState.Idle
+    }
+
     fun imageUrl(path: String, widthPx: Float, heightPx: Float): String? =
         home?.let { LibraryClient.imageUrl(it.server, path, widthPx, heightPx) }
 
@@ -213,7 +349,83 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val entries = queue.mapNotNull { entry -> plan(h, entry) }
         val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
         if (start < 0) return
+        playbackServer = h.server
         engine.load(entries, start, startMs, autoPlay)
+        loadPlayingDetails(h, item)
+    }
+
+    /** Loads streams and markers for the player, and the next episode for Up Next. */
+    private fun loadPlayingDetails(h: Home, item: MediaItem) {
+        detailsJob?.cancel()
+        _playing.value = PlayingDetails(item, next = null)
+        if (item.type != "movie" && item.type != "episode") return
+        detailsJob = viewModelScope.launch {
+            val full = when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
+                is PlexResult.Ok -> loaded.value
+                is PlexResult.Err -> {
+                    _notice.value = "Skip Intro and track names are unavailable for \"${item.title}\": ${loaded.error.message}"
+                    item
+                }
+            }
+            val next = if (full.type == "episode") nextEpisode(h, full) else null
+            _playing.value = PlayingDetails(full, next)
+        }
+    }
+
+    /** The next episode in the season, or the first episode of the next season. */
+    private suspend fun nextEpisode(h: Home, episode: MediaItem): MediaItem? {
+        fun List<MediaItem>.after(index: Int): MediaItem? = filter { (it.index ?: -1) > index }.minByOrNull { it.index ?: Int.MAX_VALUE }
+        val season = episode.parentRatingKey ?: return null
+        val index = episode.index ?: return null
+        graph.library.children(h.server, season).valueOrNull().orEmpty().after(index)?.let { return it }
+        val show = episode.grandparentRatingKey ?: return null
+        val seasonIndex = episode.parentIndex ?: return null
+        val nextSeason = graph.library.children(h.server, show).valueOrNull().orEmpty().after(seasonIndex) ?: return null
+        return graph.library.children(h.server, nextSeason.ratingKey).valueOrNull().orEmpty().minByOrNull { it.index ?: Int.MAX_VALUE }
+    }
+
+    // Watch progress
+
+    private fun progressSample(): ProgressSample? {
+        val active = engine.status.value as? PlaybackStatus.Active ?: return null
+        if (active.nowPlaying.live) return null
+        val state = when {
+            active.buffering -> TimelineState.Buffering
+            active.paused -> TimelineState.Paused
+            else -> TimelineState.Playing
+        }
+        val now = SystemClock.elapsedRealtime()
+        return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now)
+    }
+
+    private fun stepProgress(sample: ProgressSample?) {
+        val step = progress.step(sample)
+        progress = step.tracker
+        val server = playbackServer ?: return
+        if (step.actions.isEmpty()) return
+        viewModelScope.launch { step.actions.forEach { send(server, it) } }
+    }
+
+    /** Sends the final `stopped` report now, before the server or account changes. */
+    private fun flushProgress() = stepProgress(null)
+
+    private suspend fun send(server: VerifiedServer, action: ProgressAction) {
+        val (ratingKey, result) = when (action) {
+            is ProgressAction.Timeline -> action.ratingKey to graph.library.timeline(server, action.ratingKey, action.state, action.timeMs, action.durationMs)
+            is ProgressAction.Scrobble -> action.ratingKey to graph.library.scrobble(server, action.ratingKey)
+        }
+        when (result) {
+            is PlexResult.Err -> if (progressFailedFor != ratingKey) {
+                // One notice per item; the next report retries silently with the latest position.
+                progressFailedFor = ratingKey
+                _notice.value = "Watch progress is not reaching ${server.name}; your resume point may be behind. ${result.error.message}"
+            }
+            is PlexResult.Ok -> {
+                if (progressFailedFor == ratingKey) progressFailedFor = null
+                val settled = action is ProgressAction.Scrobble || (action is ProgressAction.Timeline && action.state == TimelineState.Stopped)
+                if (settled) refreshContinueWatching()
+            }
+        }
     }
 
     fun openLightboxUrl(photo: MediaItem, widthPx: Float, heightPx: Float): String? {
@@ -282,6 +494,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPlayback() = engine.stop()
+
+    fun selectTrack(option: TrackOption) = engine.selectTrack(option)
+
+    fun disableSubtitles() = engine.disableSubtitles()
+
+    /** Playback speed is personal; inside a Watch Together room SyncPlay owns the rate. */
+    fun setSpeed(rate: Double) {
+        if (_together.value is TogetherState.InRoom) return
+        engine.setRate(rate)
+    }
 
     // Watch Together
 
@@ -414,5 +636,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val PIN_TIMEOUT_MS = 15 * 60_000L
         const val GUIDE_HOURS = 4
         const val ART_PX = 512f
+        const val PROGRESS_TICK_MS = 1_000L
+        const val SEARCH_DEBOUNCE_MS = 300L
     }
 }

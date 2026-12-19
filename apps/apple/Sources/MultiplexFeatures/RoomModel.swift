@@ -94,6 +94,7 @@ public final class RoomModel {
             try await syncPlay.connect()
             self.room = room
             self.syncPlay = syncPlay
+            player?.isRoomActive = true
             error = nil
             if let key = room.source?.key, let player, let item = await itemForRoom(key: key) {
                 player.prepareForRoom(item)
@@ -148,6 +149,7 @@ public final class RoomModel {
         let leaving = (syncPlay, room, session)
         syncPlay = nil
         room = nil
+        player?.isRoomActive = false
         seats = []
         messages = []
         bursts = []

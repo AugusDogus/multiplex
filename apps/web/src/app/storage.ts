@@ -1,7 +1,8 @@
 import { Result, Schema as S } from "effect";
 
 /**
- * Per-browser conveniences only: a stable Plex client identifier and the last sign-in.
+ * Per-browser conveniences only: a stable Plex client identifier, the last sign-in and the
+ * last chosen server.
  * Storage may be unavailable (private mode); every access degrades to "nothing saved".
  */
 const Saved = S.Union([
@@ -11,7 +12,11 @@ const Saved = S.Union([
 export type SavedSession = typeof Saved.Type;
 
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
-const keys = { clientId: "mpx.clientId", session: "mpx.session" } as const;
+const keys = {
+  clientId: "mpx.clientId",
+  session: "mpx.session",
+  server: "mpx.server",
+} as const;
 
 function read(key: string) {
   try {
@@ -46,4 +51,7 @@ export const Storage = {
   },
   saveSession: (session: SavedSession | null) =>
     write(keys.session, session === null ? null : JSON.stringify(session)),
+  /** Machine identifier of the server last chosen in the switcher. */
+  server: () => read(keys.server) ?? undefined,
+  saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
 } as const;

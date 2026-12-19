@@ -1,19 +1,16 @@
-import { Result } from "effect";
-import { useEffect, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
-import type { WebClient } from "../client/index";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
-import { Hero, Shelf, Tile, type TileShape } from "../components/ui";
-import { describe, runResult } from "./run";
+import { Hero, Shelf, type ShelfTileNav, Tile, type TileShape } from "../components/ui";
 
 export type Catalog = {
   readonly server: VerifiedServer;
   readonly libraries: readonly Library[];
   readonly channels: readonly Channel[];
+  readonly continueWatching: readonly MediaItem[];
 };
 
 /** Which item types a kind's shelf shows; containers (seasons, albums) open from their parent. */
-const shelfTypes: Record<MediaKind, readonly string[]> = {
+export const shelfTypes: Record<MediaKind, readonly string[]> = {
   movies: ["movie"],
   tv: ["show"],
   liveTv: ["channel"],
@@ -51,21 +48,18 @@ function subtitle(item: MediaItem) {
 export const canWatchTogether = (item: MediaItem) =>
   Library.isPlayable(item) && ["movie", "episode", "channel", "clip"].includes(item.type);
 
-function ItemTile(props: {
+export function ItemTile(props: {
   readonly server: VerifiedServer;
   readonly item: MediaItem;
   readonly channels: readonly Channel[];
   readonly onSelect: (item: MediaItem) => void;
-  readonly nav?: {
-    readonly index: number;
-    readonly tabIndex: number;
-    readonly onFocus: () => void;
-  };
+  readonly nav?: ShelfTileNav;
 }) {
   const { item, server } = props;
   const shape = tileShape(item, props.channels);
   const wide = shape.kind === "still" || shape.kind === "channel";
   const sub = subtitle(item);
+  const progress = Library.progress(item);
   return (
     <Tile
       shape={shape}
@@ -74,7 +68,41 @@ function ItemTile(props: {
       {...(item.thumb
         ? { imageUrl: Library.imageUrl(server, item.thumb, wide ? 640 : 400, wide ? 360 : 600) }
         : {})}
-      {...(item.viewOffset && item.duration ? { progress: item.viewOffset / item.duration } : {})}
+      {...(progress === undefined ? {} : { progress })}
+      watched={Library.isWatched(item)}
+      onSelect={() => props.onSelect(item)}
+      {...props.nav}
+    />
+  );
+}
+
+/**
+ * Continue Watching tile: always a 16:9 still. Episodes show their still with the show as the
+ * title; movies use their backdrop so the row stays one shape.
+ */
+function ResumeTile(props: {
+  readonly server: VerifiedServer;
+  readonly item: MediaItem;
+  readonly onSelect: (item: MediaItem) => void;
+  readonly nav: ShelfTileNav;
+}) {
+  const { item, server } = props;
+  const episode = item.type === "episode";
+  const image = episode ? (item.thumb ?? item.grandparentArt) : (item.art ?? item.thumb);
+  const code = Library.episodeCode(item);
+  const sub = episode
+    ? [code, item.title].filter(Boolean).join(" · ")
+    : item.year === undefined
+      ? undefined
+      : String(item.year);
+  const progress = Library.progress(item);
+  return (
+    <Tile
+      shape={{ kind: "still" }}
+      title={episode ? (item.grandparentTitle ?? item.title) : item.title}
+      {...(sub ? { subtitle: sub } : {})}
+      {...(image ? { imageUrl: Library.imageUrl(server, image, 640, 360) } : {})}
+      {...(progress === undefined ? {} : { progress })}
       onSelect={() => props.onSelect(item)}
       {...props.nav}
     />
@@ -86,8 +114,10 @@ export function Home(props: {
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
+  readonly onTune: (channel: Channel) => void;
+  readonly onSeeAll: (library: Library) => void;
 }) {
-  const { server, libraries, channels } = props.catalog;
+  const { server, libraries, channels, continueWatching } = props.catalog;
   const featured = libraries.flatMap((l) => l.items).find(canWatchTogether);
   return (
     <main className="web-home">
@@ -113,6 +143,17 @@ export function Home(props: {
           secondary={{ label: "Watch Together", onPress: () => props.onWatchTogether(featured) }}
         />
       ) : null}
+      {continueWatching.length > 0 ? (
+        <Shelf
+          id="shelf-continue-watching"
+          title="Continue Watching"
+          items={continueWatching}
+          itemKey={(i) => i.ratingKey}
+          renderTile={(item, nav) => (
+            <ResumeTile server={server} item={item} onSelect={props.onSelect} nav={nav} />
+          )}
+        />
+      ) : null}
       {libraries.map((library) => {
         const items = library.items.filter((i) => shelfTypes[library.kind].includes(i.type));
         if (items.length === 0) return null;
@@ -132,6 +173,7 @@ export function Home(props: {
                 nav={nav}
               />
             )}
+            {...(library.kind === "liveTv" ? {} : { onSeeAll: () => props.onSeeAll(library) })}
           />
         );
       })}
@@ -147,92 +189,12 @@ export function Home(props: {
               title={ch.title}
               {...(ch.callSign && ch.callSign !== ch.title ? { subtitle: ch.callSign } : {})}
               {...(ch.thumb ? { imageUrl: Library.imageUrl(server, ch.thumb, 640, 360) } : {})}
-              onSelect={() => {}}
+              onSelect={() => props.onTune(ch)}
               {...nav}
             />
           )}
         />
       ) : null}
     </main>
-  );
-}
-
-/** Body of the details sheet: actions for playables, children for containers. */
-export function Details(props: {
-  readonly client: WebClient;
-  readonly catalog: Catalog;
-  readonly item: MediaItem;
-  readonly onSelect: (item: MediaItem) => void;
-  readonly onPlay: (item: MediaItem) => void;
-  readonly onWatchTogether: (item: MediaItem) => void;
-}) {
-  const { client, catalog, item } = props;
-  const [children, setChildren] = useState<readonly MediaItem[] | string | null>(null);
-  const playable = Library.isPlayable(item);
-
-  useEffect(() => {
-    if (playable) return;
-    let cancelled = false;
-    setChildren(null);
-    runResult(client.children(catalog.server, item.ratingKey)).then((result) => {
-      if (!cancelled)
-        setChildren(Result.isSuccess(result) ? result.success : describe(result.failure));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, catalog.server, item.ratingKey, playable]);
-
-  return (
-    <>
-      {item.summary ? <p className="web-muted">{item.summary}</p> : null}
-      {playable ? (
-        <div className="web-actions">
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="primary"
-            onClick={() => props.onPlay(item)}
-          >
-            ▶ Play
-          </button>
-          {canWatchTogether(item) ? (
-            <button
-              type="button"
-              className="mpx-button"
-              data-variant="secondary"
-              onClick={() => props.onWatchTogether(item)}
-            >
-              Watch Together
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      {typeof children === "string" ? (
-        <p className="web-notice" role="alert">
-          {children}
-        </p>
-      ) : children === null ? (
-        playable ? null : (
-          <p className="web-muted">Loading…</p>
-        )
-      ) : (
-        <Shelf
-          id={`children-${item.ratingKey}`}
-          title={children.length === 1 ? "1 item" : `${children.length} items`}
-          items={children}
-          itemKey={(i) => i.ratingKey}
-          renderTile={(child, nav) => (
-            <ItemTile
-              server={catalog.server}
-              item={child}
-              channels={catalog.channels}
-              onSelect={props.onSelect}
-              nav={nav}
-            />
-          )}
-        />
-      )}
-    </>
   );
 }

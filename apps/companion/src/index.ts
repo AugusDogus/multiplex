@@ -4,7 +4,8 @@ import { Config, Effect, Option, Redacted, Schema as S } from "effect";
 import { RoomId } from "./fields";
 import { guestCapabilities } from "./guest";
 import { consoleCapability, consoleProfile } from "./lan";
-import { makePreviews, renderRoom } from "./preview";
+import { makePreviews, renderCard, renderRoom } from "./preview";
+import { makeWellKnown } from "./well-known";
 
 const health = defineContract({
   name: "companion.health",
@@ -51,6 +52,7 @@ export const makeCompanion = Effect.gen(function* () {
     new URL(origin).origin,
     new URL(webOrigin).origin,
   );
+  const wellKnown = yield* makeWellKnown;
   const registry = createRegistry([
     implement(health, () => Effect.succeed({ ok: true as const })),
     capability,
@@ -73,6 +75,20 @@ export const makeCompanion = Effect.gen(function* () {
         return new Response(Bun.file(new URL("./room.css", import.meta.url)));
       if (path === "/watch-together.png")
         return new Response(Bun.file(new URL("./watch-together.png", import.meta.url)));
+      const known = wellKnown(path);
+      if (known) return known;
+      if (path.startsWith("/watch/")) {
+        const roomId = path.slice(7);
+        if (!S.is(RoomId)(roomId))
+          return Response.json({ message: "Supply a valid roomId." }, { status: 400 });
+        return new Response(null, { status: 308, headers: { location: "/r/" + roomId } });
+      }
+      if (path.startsWith("/og/") && path.endsWith(".svg")) {
+        const roomId = path.slice(4, -4);
+        if (!S.is(RoomId)(roomId))
+          return Response.json({ message: "Supply a valid roomId." }, { status: 400 });
+        return renderCard(await Effect.runPromise(unfurl(roomId)));
+      }
       if (path.startsWith("/r/") || path === "/api/unfurl") {
         const roomId = path.startsWith("/r/") ? path.slice(3) : url.searchParams.get("roomId");
         if (!S.is(RoomId)(roomId))

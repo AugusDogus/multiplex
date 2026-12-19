@@ -7,7 +7,12 @@ import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
+import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.resolveUrl
+import gg.multiplex.core.net.valueOrNull
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -39,6 +44,7 @@ data class Resource(
     val provides: String,
     val clientIdentifier: String,
     val accessToken: String? = null,
+    val owned: Boolean = false,
     val httpsRequired: Boolean = false,
     val connections: List<Connection> = emptyList(),
 ) {
@@ -61,6 +67,8 @@ data class VerifiedServer(
     val accessToken: String,
     val local: Boolean,
     val relay: Boolean,
+    /** Owned by the signed-in account rather than shared with it. */
+    val owned: Boolean = false,
 )
 
 @Serializable
@@ -135,7 +143,15 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                                 attempts += ConnectionAttempt(uri, "machine ID mismatch: expected ${resource.clientIdentifier}, got $observed")
                             } else {
                                 return PlexResult.ok(
-                                    VerifiedServer(resource.name, resource.clientIdentifier, uri, accessToken, candidate.connection.local, candidate.connection.relay),
+                                    VerifiedServer(
+                                        resource.name,
+                                        resource.clientIdentifier,
+                                        uri,
+                                        accessToken,
+                                        candidate.connection.local,
+                                        candidate.connection.relay,
+                                        resource.owned,
+                                    ),
                                 )
                             }
                         }
@@ -163,21 +179,36 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
                 is PlexResult.Err -> (connected.error as? PlexError.ServerUnreachable)?.let(failures::add) ?: return@flatMap connected
             }
         }
-        val first = failures.firstOrNull()
-            ?: return@flatMap PlexResult.err(
-                PlexError.NoServerFound("This Plex account has no media servers. Add or share a server at plex.tv, then sign in again."),
-            )
-        if (failures.size == 1) {
-            PlexResult.err(first)
+        PlexResult.err(noneVerified(failures))
+    }
+
+    /**
+     * Every advertised media server that verifies, probed concurrently. Owned servers come first,
+     * then shared ones, each group in plex.tv order. Unreachable servers are skipped; the call
+     * only fails when none verify.
+     */
+    suspend fun allServers(token: String): PlexResult<List<VerifiedServer>> = resources(token).flatMap { servers ->
+        val results = coroutineScope { servers.map { async { connect(it, token) } }.awaitAll() }
+        val verified = results.mapNotNull { it.valueOrNull() }.sortedByDescending { it.owned }
+        if (verified.isNotEmpty()) {
+            PlexResult.ok(verified)
         } else {
-            PlexResult.err(
-                PlexError.ServerUnreachable(
-                    failures.joinToString { it.name },
-                    first.machineIdentifier,
-                    failures.flatMap { it.attempts },
-                    "None of your ${failures.size} media servers could be verified on any advertised connection. " +
-                        "Your account and libraries are unchanged; check a server is online, then retry.",
-                ),
+            PlexResult.err(noneVerified(results.mapNotNull { it.errorOrNull() as? PlexError.ServerUnreachable }))
+        }
+    }
+
+    private fun noneVerified(failures: List<PlexError.ServerUnreachable>): PlexError {
+        val first = failures.firstOrNull()
+            ?: return PlexError.NoServerFound("This Plex account has no media servers. Add or share a server at plex.tv, then sign in again.")
+        return if (failures.size == 1) {
+            first
+        } else {
+            PlexError.ServerUnreachable(
+                failures.joinToString { it.name },
+                first.machineIdentifier,
+                failures.flatMap { it.attempts },
+                "None of your ${failures.size} media servers could be verified on any advertised connection. " +
+                    "Your account and libraries are unchanged; check a server is online, then retry.",
             )
         }
     }

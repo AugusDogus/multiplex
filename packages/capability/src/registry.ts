@@ -26,12 +26,15 @@ export class DispatchError extends S.TaggedError<DispatchError>()("DispatchError
 
 const strict = { onExcessProperty: "error" } as const;
 
+// MCP requires an explicit object type even when the input schema is a union.
+const objectUnion = S.is(S.Struct({ anyOf: S.Array(S.Struct({ type: S.Literal("object") })) }));
+
 function document(schema: S.Top) {
   const { schema: root, definitions } = S.toJsonSchemaDocument(schema, {
     ...strict,
     referencePolicy: () => undefined,
   });
-  return { ...root, $defs: definitions };
+  return { ...root, ...(objectUnion(root) ? { type: "object" } : {}), $defs: definitions };
 }
 
 // Close over each handler's concrete types before putting it in a heterogeneous registry.

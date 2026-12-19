@@ -1,40 +1,148 @@
 /*
- * Native GX Hardware Quad & Clean-Room MIT TEV YUV420->RGB HAL
+ * Native GX Hardware Quad, I8 Inter Font Atlas & Clean-Room MIT TEV YUV420->RGB HAL
  * Shared by Nintendo GameCube (DOL-001) and Nintendo Wii (RVL-001).
  *
  * ZERO CPU 640x480 RGBA framebuffer rasterization: every UI primitive in
  * MpxDrawList is emitted directly as GX_QUADS vertex streams into the GPU FIFO.
+ * Unimplemented subsystems (network, media decode, audio, storage) explicitly
+ * return MPX_ERR_UNSUPPORTED until hardware-proven.
  */
 #include "gx_hal.h"
+#include "mpx_font_atlas.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
+#include <stdalign.h>
 #include <string.h>
 
 #if defined(__GAMECUBE__) || defined(__WII__)
 #include <gccore.h>
-#include <ogc/gx.h>
-#include <ogc/pad.h>
-#include <ogc/video.h>
-#include <network.h>
 #if defined(__WII__)
 #include <wiiuse/wpad.h>
 #endif
 
-static uint8_t g_gx_fifo[MPX_GX_FIFO_SIZE_BYTES] __attribute__((aligned(32)));
+enum {
+  GX_FONT_TEX_W = 512,
+  GX_FONT_TEX_H = 512,
+  GX_FONT_TIERS = 4
+};
+
+typedef struct GxGlyphUv {
+  float u0;
+  float v0;
+  float u1;
+  float v1;
+  bool valid;
+} GxGlyphUv;
+
+_Alignas(32) static uint8_t g_gx_fifo[MPX_GX_FIFO_SIZE_BYTES];
+_Alignas(32) static uint8_t g_font_i8_sheet[GX_FONT_TEX_W * GX_FONT_TEX_H];
+static GxGlyphUv g_font_uvs[GX_FONT_TIERS][MPX_FONT_GLYPH_COUNT];
+static GXTexObj g_font_tex;
+static bool g_font_ready = false;
+
 static void *g_xfb[2] = {NULL, NULL};
 static uint8_t g_xfb_idx = 0u;
 static GXRModeObj *g_rmode = NULL;
 
+static void gx_i8_set_pixel(uint8_t *tiled, uint32_t w, uint32_t x,
+                            uint32_t y, uint8_t val) {
+  uint32_t tile_x = x >> 3;
+  uint32_t tile_y = y >> 2;
+  uint32_t tiles_per_row = w >> 3;
+  uint32_t tile_idx = tile_y * tiles_per_row + tile_x;
+  uint32_t in_tile = ((y & 3u) << 3) | (x & 7u);
+  tiled[(tile_idx << 5) + in_tile] = val;
+}
+
+static uint8_t gx_font_tier_slot(uint8_t requested_px) {
+  if (requested_px <= 13u) {
+    return 0u;
+  }
+  if (requested_px <= 15u) {
+    return 1u;
+  }
+  if (requested_px <= 22u) {
+    return 2u;
+  }
+  return 3u;
+}
+
+/*
+ * Packs all 4 Tier-4 Inter Display / Inter faces (13px, 14px, 18px, 28px,
+ * including the ⌘ Multiplex glyph) from .rodata into one 32-byte-aligned
+ * 512x512 GX_TF_I8 tiled texture sheet for native Flipper/Hollywood GPU blits.
+ */
+static void gx_init_font_atlas(void) {
+  static const uint8_t k_probe_px[GX_FONT_TIERS] = {12u, 14u, 18u, 28u};
+  const uint8_t *alpha_src = mpx_font_atlas_pixels();
+  memset(g_font_i8_sheet, 0, sizeof(g_font_i8_sheet));
+  memset(g_font_uvs, 0, sizeof(g_font_uvs));
+
+  uint32_t pen_x = 1u;
+  uint32_t pen_y = 1u;
+  uint32_t row_h = 0u;
+
+  for (uint8_t f = 0u; f < GX_FONT_TIERS; ++f) {
+    uint16_t scale_q8 = 256u;
+    const MpxFontFace *face =
+        mpx_font_atlas_select(k_probe_px[f], 1u, &scale_q8);
+    (void)scale_q8;
+    for (size_t gi = 0u; gi < MPX_FONT_GLYPH_COUNT; ++gi) {
+      const MpxFontGlyph *g = &face->glyphs[gi];
+      if (g->width == 0u || g->height == 0u) {
+        continue;
+      }
+      if (pen_x + (uint32_t)g->width + 1u >= GX_FONT_TEX_W) {
+        pen_x = 1u;
+        pen_y += row_h + 1u;
+        row_h = 0u;
+      }
+      if (pen_y + (uint32_t)g->height + 1u >= GX_FONT_TEX_H) {
+        continue;
+      }
+      const uint8_t *src = alpha_src + g->offset;
+      for (uint32_t gy = 0u; gy < g->height; ++gy) {
+        for (uint32_t gx = 0u; gx < g->width; ++gx) {
+          gx_i8_set_pixel(g_font_i8_sheet, GX_FONT_TEX_W, pen_x + gx,
+                          pen_y + gy, src[(size_t)gy * g->width + gx]);
+        }
+      }
+      g_font_uvs[f][gi].u0 = (float)pen_x / (float)GX_FONT_TEX_W;
+      g_font_uvs[f][gi].v0 = (float)pen_y / (float)GX_FONT_TEX_H;
+      g_font_uvs[f][gi].u1 =
+          (float)(pen_x + (uint32_t)g->width) / (float)GX_FONT_TEX_W;
+      g_font_uvs[f][gi].v1 =
+          (float)(pen_y + (uint32_t)g->height) / (float)GX_FONT_TEX_H;
+      g_font_uvs[f][gi].valid = true;
+
+      pen_x += (uint32_t)g->width + 1u;
+      if ((uint32_t)g->height > row_h) {
+        row_h = g->height;
+      }
+    }
+  }
+
+  DCFlushRange(g_font_i8_sheet, sizeof(g_font_i8_sheet));
+  GX_InitTexObj(&g_font_tex, g_font_i8_sheet, GX_FONT_TEX_W, GX_FONT_TEX_H,
+                GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+  GX_InitTexObjFilterMode(&g_font_tex, GX_LINEAR, GX_LINEAR);
+  GX_InvalidateTexAll();
+  g_font_ready = true;
+}
+
 static void gx_emit_gradient_quad(MpxRect r, MpxColor tl, MpxColor tr,
                                   MpxColor bl, MpxColor br) {
+  if (r.w <= 0 || r.h <= 0) {
+    return;
+  }
   GX_SetNumChans(1);
   GX_SetNumTexGens(0);
   GX_SetNumTevStages(1);
   GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
   GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+  GX_ClearVtxDesc();
   GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
   GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-  GX_SetVtxDesc(GX_VA_TEX0, GX_NONE);
 
   GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
   GX_Position2s16(r.x, r.y);
@@ -53,7 +161,191 @@ static void gx_emit_gradient_quad(MpxRect r, MpxColor tl, MpxColor tr,
 }
 
 static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
+  if ((rgba & 0xFFu) == 0u) {
+    return;
+  }
   gx_emit_gradient_quad(r, rgba, rgba, rgba, rgba);
+}
+
+static void gx_emit_rect_with_border(MpxRect r, MpxColor fill, MpxColor border,
+                                     uint8_t stroke_px) {
+  if (stroke_px == 0u || (border & 0xFFu) == 0u) {
+    gx_emit_solid_quad(r, fill);
+    return;
+  }
+  int16_t s = (int16_t)stroke_px;
+  if (r.w <= s * 2 || r.h <= s * 2) {
+    gx_emit_solid_quad(r, border);
+    return;
+  }
+  MpxRect inner = {(int16_t)(r.x + s), (int16_t)(r.y + s),
+                   (int16_t)(r.w - s * 2), (int16_t)(r.h - s * 2)};
+  gx_emit_solid_quad(inner, fill);
+
+  MpxRect top = {r.x, r.y, r.w, s};
+  MpxRect bot = {r.x, (int16_t)(r.y + r.h - s), r.w, s};
+  MpxRect left = {r.x, (int16_t)(r.y + s), s, (int16_t)(r.h - s * 2)};
+  MpxRect right = {(int16_t)(r.x + r.w - s), (int16_t)(r.y + s), s,
+                   (int16_t)(r.h - s * 2)};
+  gx_emit_solid_quad(top, border);
+  gx_emit_solid_quad(bot, border);
+  gx_emit_solid_quad(left, border);
+  gx_emit_solid_quad(right, border);
+}
+
+static void gx_emit_cinema_texture_quad(MpxRect r, uint32_t texture_id) {
+  if (texture_id >= 1000u) {
+    /* Atmospheric monochrome hero backdrop gradient */
+    gx_emit_gradient_quad(r, UINT32_C(0x0B0D12FF), UINT32_C(0x2A3240FF),
+                          UINT32_C(0x0A0A0AFF), UINT32_C(0x161B24FF));
+    return;
+  }
+  static const MpxColor k_poster_grad[6][4] = {
+      {UINT32_C(0x121620FF), UINT32_C(0x3A4556FF), UINT32_C(0x0B0D12FF),
+       UINT32_C(0x1D2430FF)},
+      {UINT32_C(0x0B1E28FF), UINT32_C(0x285A6AFF), UINT32_C(0x09171FFF),
+       UINT32_C(0x14333FFF)},
+      {UINT32_C(0x2C122EFF), UINT32_C(0xA83A32FF), UINT32_C(0x160B10FF),
+       UINT32_C(0x521E24FF)},
+      {UINT32_C(0x221C30FF), UINT32_C(0x98562EFF), UINT32_C(0x140E14FF),
+       UINT32_C(0x462620FF)},
+      {UINT32_C(0x0C162EFF), UINT32_C(0x284C82FF), UINT32_C(0x0A1020FF),
+       UINT32_C(0x1A2E52FF)},
+      {UINT32_C(0x0A1826FF), UINT32_C(0x28785CFF), UINT32_C(0x08101AFF),
+       UINT32_C(0x1A2E3EFF)},
+  };
+  size_t idx = (size_t)((texture_id > 0u ? (texture_id - 1u) : 0u) % 6u);
+  gx_emit_gradient_quad(r, k_poster_grad[idx][0], k_poster_grad[idx][1],
+                        k_poster_grad[idx][2], k_poster_grad[idx][3]);
+}
+
+static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
+  if (!g_font_ready || cmd->data.glyph_run.text_len == 0u) {
+    return;
+  }
+  const char *text = &list->text_arena[cmd->data.glyph_run.text_offset];
+  size_t len = cmd->data.glyph_run.text_len;
+  uint8_t font_px = cmd->data.glyph_run.font_size_px;
+  uint8_t tier_slot = gx_font_tier_slot(font_px);
+
+  uint16_t scale_q8 = 256u;
+  const MpxFontFace *face = mpx_font_atlas_select(font_px, 1u, &scale_q8);
+  (void)scale_q8;
+
+  int32_t total_w = mpx_font_measure_text_px(text, len, font_px, 1u);
+  int32_t start_x = cmd->rect.x;
+  if (cmd->data.glyph_run.align == (uint8_t)MPX_ALIGN_CENTER) {
+    start_x = cmd->rect.x + (cmd->rect.w - total_w) / 2;
+  } else if (cmd->data.glyph_run.align == (uint8_t)MPX_ALIGN_RIGHT) {
+    start_x = cmd->rect.x + cmd->rect.w - total_w;
+  }
+  if (start_x < cmd->rect.x) {
+    start_x = cmd->rect.x;
+  }
+
+  int32_t baseline_y =
+      cmd->rect.y + ((int32_t)cmd->rect.h + (int32_t)face->cap_height) / 2;
+  int32_t max_x = (int32_t)cmd->rect.x + (int32_t)cmd->rect.w;
+  int32_t max_y = (int32_t)cmd->rect.y + (int32_t)cmd->rect.h;
+
+  /* First pass: count visible glyph quads for one batched GX_Begin(GX_QUADS) */
+  uint16_t quad_count = 0u;
+  {
+    const char *p = text;
+    const char *end = text + len;
+    int32_t pen_x = start_x;
+    while (p < end && pen_x < max_x) {
+      uint32_t cp = mpx_utf8_next(&p, end);
+      size_t slot = mpx_font_atlas_slot(cp);
+      const MpxFontGlyph *g = &face->glyphs[slot];
+      if (g->width > 0u && g->height > 0u && g_font_uvs[tier_slot][slot].valid) {
+        int32_t x0 = pen_x + (int32_t)g->bearing_x;
+        int32_t y0 = baseline_y + (int32_t)g->bearing_y;
+        int32_t x1 = x0 + (int32_t)g->width;
+        int32_t y1 = y0 + (int32_t)g->height;
+        if (x1 > cmd->rect.x && x0 < max_x && y1 > cmd->rect.y && y0 < max_y) {
+          quad_count++;
+        }
+      }
+      pen_x += (int32_t)g->advance_px;
+    }
+  }
+  if (quad_count == 0u) {
+    return;
+  }
+
+  /* Configure 1-stage TEV: RGB = vertex color, Alpha = vertex alpha * I8 texel */
+  GX_LoadTexObj(&g_font_tex, GX_TEXMAP0);
+  GX_SetNumChans(1);
+  GX_SetNumTexGens(1);
+  GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+  GX_SetNumTevStages(1);
+  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC);
+  GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+                   GX_TEVPREV);
+  GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_RASA, GX_CA_TEXA, GX_CA_ZERO);
+  GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+                   GX_TEVPREV);
+
+  GX_ClearVtxDesc();
+  GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+  GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+  GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+
+  uint8_t cr = (uint8_t)((cmd->color >> 24) & 0xFFu);
+  uint8_t cg = (uint8_t)((cmd->color >> 16) & 0xFFu);
+  uint8_t cb = (uint8_t)((cmd->color >> 8) & 0xFFu);
+  uint8_t ca = (uint8_t)(cmd->color & 0xFFu);
+
+  GX_Begin(GX_QUADS, GX_VTXFMT2, (u16)(quad_count * 4u));
+  const char *p = text;
+  const char *end = text + len;
+  int32_t pen_x = start_x;
+  while (p < end && pen_x < max_x) {
+    uint32_t cp = mpx_utf8_next(&p, end);
+    size_t slot = mpx_font_atlas_slot(cp);
+    const MpxFontGlyph *g = &face->glyphs[slot];
+    const GxGlyphUv *uv = &g_font_uvs[tier_slot][slot];
+    if (g->width > 0u && g->height > 0u && uv->valid) {
+      int32_t gx0 = pen_x + (int32_t)g->bearing_x;
+      int32_t gy0 = baseline_y + (int32_t)g->bearing_y;
+      int32_t gx1 = gx0 + (int32_t)g->width;
+      int32_t gy1 = gy0 + (int32_t)g->height;
+      int32_t cx0 = gx0 < cmd->rect.x ? cmd->rect.x : gx0;
+      int32_t cy0 = gy0 < cmd->rect.y ? cmd->rect.y : gy0;
+      int32_t cx1 = gx1 > max_x ? max_x : gx1;
+      int32_t cy1 = gy1 > max_y ? max_y : gy1;
+      if (cx1 > cx0 && cy1 > cy0) {
+        float inv_w = 1.0f / (float)g->width;
+        float inv_h = 1.0f / (float)g->height;
+        float du = uv->u1 - uv->u0;
+        float dv = uv->v1 - uv->v0;
+        float tu0 = uv->u0 + du * ((float)(cx0 - gx0) * inv_w);
+        float tv0 = uv->v0 + dv * ((float)(cy0 - gy0) * inv_h);
+        float tu1 = uv->u0 + du * ((float)(cx1 - gx0) * inv_w);
+        float tv1 = uv->v0 + dv * ((float)(cy1 - gy0) * inv_h);
+
+        GX_Position2s16((s16)cx0, (s16)cy0);
+        GX_Color4u8(cr, cg, cb, ca);
+        GX_TexCoord2f32(tu0, tv0);
+
+        GX_Position2s16((s16)cx1, (s16)cy0);
+        GX_Color4u8(cr, cg, cb, ca);
+        GX_TexCoord2f32(tu1, tv0);
+
+        GX_Position2s16((s16)cx1, (s16)cy1);
+        GX_Color4u8(cr, cg, cb, ca);
+        GX_TexCoord2f32(tu1, tv1);
+
+        GX_Position2s16((s16)cx0, (s16)cy1);
+        GX_Color4u8(cr, cg, cb, ca);
+        GX_TexCoord2f32(tu0, tv1);
+      }
+    }
+    pen_x += (int32_t)g->advance_px;
+  }
+  GX_End();
 }
 
 /*
@@ -145,10 +437,16 @@ static void gx_configure_tev_yuv420_bt601(void) {
                    GX_TEVPREV);
 }
 
-static void gx_emit_video_quad(MpxRect r) {
+static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
+  if (ctx->decode_hook.pull_frame == NULL) {
+    /* No hardware/external YUV420p decoder attached yet: draw cinema slate */
+    gx_emit_gradient_quad(r, UINT32_C(0x10141DFF), UINT32_C(0x283244FF),
+                          UINT32_C(0x0A0A0AFF), UINT32_C(0x141820FF));
+    return;
+  }
   gx_configure_tev_yuv420_bt601();
+  GX_ClearVtxDesc();
   GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-  GX_SetVtxDesc(GX_VA_CLR0, GX_NONE);
   GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
 
   GX_Begin(GX_QUADS, GX_VTXFMT1, 4);
@@ -176,9 +474,9 @@ static MpxStatus gx_begin_frame(void *vctx, MpxRect *out_viewport) {
   ctx->submitted_quads = 0u;
   ctx->submitted_video_planes = 0u;
 #if defined(__GAMECUBE__) || defined(__WII__)
-  GX_SetViewport(0.0f, 0.0f, (f32)ctx->fb_width, (f32)ctx->fb_height, 0.0f,
-                 1.0f);
-  GX_SetScissor(0u, 0u, ctx->fb_width, ctx->fb_height);
+  GX_SetViewport(0.0f, 0.0f, (f32)g_rmode->fbWidth, (f32)g_rmode->efbHeight,
+                 0.0f, 1.0f);
+  GX_SetScissor(0u, 0u, g_rmode->fbWidth, g_rmode->efbHeight);
 #endif
   return MPX_OK;
 }
@@ -193,49 +491,92 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
     return vst;
   }
 
-  for (size_t i = 0u; i < list->cmd_count; ++i) {
-    const MpxDrawCmd *c = &list->cmds[i];
-    switch ((MpxDrawCmdType)c->type) {
-    case MPX_DRAW_FILL_RECT:
-    case MPX_DRAW_ROUND_RECT_9SLICE:
-    case MPX_DRAW_SHADOW_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-      gx_emit_solid_quad(c->rect, c->color);
+  MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
+  int clip_top = 0;
+  clip_stack[0].x = 0;
+  clip_stack[0].y = 0;
+  clip_stack[0].w = (int16_t)g_rmode->fbWidth;
+  clip_stack[0].h = (int16_t)g_rmode->efbHeight;
 #endif
-      ctx->submitted_quads += 1u;
-      break;
-    case MPX_DRAW_GRADIENT_QUAD:
+
+  for (uint8_t layer = 0u; layer <= 31u; ++layer) {
+    for (size_t i = 0u; i < list->cmd_count; ++i) {
+      const MpxDrawCmd *c = &list->cmds[i];
+      if (c->layer != layer) {
+        continue;
+      }
+      switch ((MpxDrawCmdType)c->type) {
+      case MPX_DRAW_FILL_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-      gx_emit_gradient_quad(c->rect, c->data.gradient_quad.color_tl,
-                            c->data.gradient_quad.color_tr,
-                            c->data.gradient_quad.color_bl,
-                            c->data.gradient_quad.color_br);
+        gx_emit_rect_with_border(c->rect, c->color,
+                                 c->data.fill_rect.border_color, c->stroke_px);
 #endif
-      ctx->submitted_quads += 1u;
-      break;
-    case MPX_DRAW_TEXTURE_QUAD:
-    case MPX_DRAW_GLYPH_RUN:
-      /* Submitted as textured GX_QUADS against pre-uploaded atlas / poster TMEM */
-      ctx->submitted_quads += 1u;
-      break;
-    case MPX_DRAW_VIDEO_PLANE:
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_ROUND_RECT_9SLICE:
 #if defined(__GAMECUBE__) || defined(__WII__)
-      gx_emit_video_quad(c->rect);
+        gx_emit_rect_with_border(c->rect, c->color,
+                                 c->data.round_rect.border_color, c->stroke_px);
 #endif
-      ctx->submitted_video_planes += 1u;
-      ctx->submitted_quads += 1u;
-      break;
-    case MPX_DRAW_CLIP_PUSH:
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_SHADOW_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-      GX_SetScissor((u32)c->rect.x, (u32)c->rect.y, (u32)c->rect.w,
-                    (u32)c->rect.h);
+        /* Subtle attenuated shadow quad under elevated cards on GX */
+        gx_emit_solid_quad(
+            c->rect,
+            (c->color & UINT32_C(0xFFFFFF00)) | ((c->color & 0xFFu) >> 2));
 #endif
-      break;
-    case MPX_DRAW_CLIP_POP:
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_GRADIENT_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-      GX_SetScissor(0u, 0u, ctx->fb_width, ctx->fb_height);
+        gx_emit_gradient_quad(c->rect, c->data.gradient_quad.color_tl,
+                              c->data.gradient_quad.color_tr,
+                              c->data.gradient_quad.color_bl,
+                              c->data.gradient_quad.color_br);
 #endif
-      break;
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_TEXTURE_QUAD:
+#if defined(__GAMECUBE__) || defined(__WII__)
+        gx_emit_cinema_texture_quad(c->rect, c->data.texture_quad.texture_id);
+#endif
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_GLYPH_RUN:
+#if defined(__GAMECUBE__) || defined(__WII__)
+        gx_emit_glyph_run(list, c);
+#endif
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_VIDEO_PLANE:
+#if defined(__GAMECUBE__) || defined(__WII__)
+        gx_emit_video_quad(ctx, c->rect);
+#endif
+        ctx->submitted_video_planes += 1u;
+        ctx->submitted_quads += 1u;
+        break;
+      case MPX_DRAW_CLIP_PUSH:
+#if defined(__GAMECUBE__) || defined(__WII__)
+        if (clip_top < MPX_MAX_CLIP_DEPTH) {
+          clip_stack[++clip_top] = c->rect;
+          GX_SetScissor((u32)c->rect.x, (u32)c->rect.y, (u32)c->rect.w,
+                        (u32)c->rect.h);
+        }
+#endif
+        break;
+      case MPX_DRAW_CLIP_POP:
+#if defined(__GAMECUBE__) || defined(__WII__)
+        if (clip_top > 0) {
+          clip_top--;
+          MpxRect cr = clip_stack[clip_top];
+          GX_SetScissor((u32)cr.x, (u32)cr.y, (u32)cr.w, (u32)cr.h);
+        }
+#endif
+        break;
+      }
     }
   }
   return MPX_OK;
@@ -301,11 +642,13 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
 #if defined(__GAMECUBE__) || defined(__WII__)
   PAD_ScanPads();
   u16 held = PAD_ButtonsHeld(0);
+  s8 sx = PAD_StickX(0);
+  s8 sy = PAD_StickY(0);
   uint32_t mapped = 0u;
-  if (held & PAD_BUTTON_UP) mapped |= MPX_BTN_UP;
-  if (held & PAD_BUTTON_DOWN) mapped |= MPX_BTN_DOWN;
-  if (held & PAD_BUTTON_LEFT) mapped |= MPX_BTN_LEFT;
-  if (held & PAD_BUTTON_RIGHT) mapped |= MPX_BTN_RIGHT;
+  if ((held & PAD_BUTTON_UP) || sy > 48) mapped |= MPX_BTN_UP;
+  if ((held & PAD_BUTTON_DOWN) || sy < -48) mapped |= MPX_BTN_DOWN;
+  if ((held & PAD_BUTTON_LEFT) || sx < -48) mapped |= MPX_BTN_LEFT;
+  if ((held & PAD_BUTTON_RIGHT) || sx > 48) mapped |= MPX_BTN_RIGHT;
   if (held & PAD_BUTTON_A) mapped |= MPX_BTN_ACCEPT;
   if (held & PAD_BUTTON_B) mapped |= MPX_BTN_BACK;
   if (held & PAD_BUTTON_START) mapped |= MPX_BTN_PLAY_PAUSE;
@@ -327,8 +670,8 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
   out_state->buttons_held = mapped;
   out_state->buttons_pressed = mapped & ~ctx->last_buttons_held;
   ctx->last_buttons_held = mapped;
-  out_state->stick_x = (int16_t)(PAD_StickX(0) * 256);
-  out_state->stick_y = (int16_t)(PAD_StickY(0) * 256);
+  out_state->stick_x = (int16_t)(sx * 256);
+  out_state->stick_y = (int16_t)(sy * 256);
   return MPX_OK;
 #else
   return MPX_ERR_UNSUPPORTED;
@@ -503,22 +846,61 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   VIDEO_SetBlack(FALSE);
   VIDEO_Flush();
   VIDEO_WaitVSync();
+  if ((g_rmode->viTVMode & VI_NON_INTERLACE) != 0) {
+    VIDEO_WaitVSync();
+  }
 
+  memset(g_gx_fifo, 0, sizeof(g_gx_fifo));
   GX_Init(g_gx_fifo, sizeof(g_gx_fifo));
   GXColor bg = {(uint8_t)(MPX_COLOR_CANVAS_RGBA8 >> 24),
                 (uint8_t)(MPX_COLOR_CANVAS_RGBA8 >> 16),
                 (uint8_t)(MPX_COLOR_CANVAS_RGBA8 >> 8), 0xFFu};
   GX_SetCopyClear(bg, GX_MAX_Z24);
+  GX_SetViewport(0.0f, 0.0f, (f32)g_rmode->fbWidth, (f32)g_rmode->efbHeight,
+                 0.0f, 1.0f);
+  f32 yscale = GX_GetYScaleFactor(g_rmode->efbHeight, g_rmode->xfbHeight);
+  u32 xfb_h = GX_SetDispCopyYScale(yscale);
+  GX_SetScissor(0u, 0u, g_rmode->fbWidth, g_rmode->efbHeight);
+  GX_SetDispCopySrc(0u, 0u, g_rmode->fbWidth, g_rmode->efbHeight);
+  GX_SetDispCopyDst(g_rmode->fbWidth, (u16)xfb_h);
   GX_SetCopyFilter(g_rmode->aa, g_rmode->sample_pattern, GX_TRUE,
                    g_rmode->vfilter);
+  GX_SetFieldMode(g_rmode->field_rendering,
+                  ((g_rmode->viHeight == 2 * g_rmode->xfbHeight) ? GX_ENABLE
+                                                                 : GX_DISABLE));
+  GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
+  GX_SetCullMode(GX_CULL_NONE);
+  GX_SetDispCopyGamma(GX_GM_1_0);
+  GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+  GX_SetColorUpdate(GX_TRUE);
+  GX_SetAlphaUpdate(GX_TRUE);
+  GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+  GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE,
+                 GX_AF_NONE);
+
   GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_S16, 0);
   GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+
   GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XY, GX_S16, 0);
   GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+
+  GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_POS, GX_POS_XY, GX_S16, 0);
+  GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+  GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+
+  Mtx mv;
+  guMtxIdentity(mv);
+  GX_LoadPosMtxImm(mv, GX_PNMTX0);
+  GX_SetCurrentMtx(GX_PNMTX0);
+
   Mtx44 ortho;
-  guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f, (f32)ctx->fb_width, 0.0f,
-          300.0f);
+  guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f, (f32)ctx->fb_width, -1.0f,
+          1.0f);
   GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
+
+  gx_init_font_atlas();
+  GX_CopyDisp(g_xfb[0], GX_TRUE);
+  GX_Flush();
 #endif
 
   out_hal->gfx.ctx = ctx;

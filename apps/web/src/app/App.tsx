@@ -2,17 +2,29 @@ import { Effect, Result } from "effect";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
+import type { VerifiedServer } from "../client/discovery";
 import { createWebClient, type WebClient } from "../client/index";
-import type { MediaItem } from "../client/library";
+import type { Channel, Library, MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
-import { MultiplexLimits, MultiplexLogo, Sheet } from "../components/ui";
-import { type Catalog, Details, Home } from "./Home";
+import { MultiplexLimits, MultiplexLogo, PlayerIcon, Sheet } from "../components/ui";
+import { Details } from "./Details";
+import { type Catalog, Home } from "./Home";
+import { LibraryView } from "./LibraryView";
 import { describe, runCancellable, runResult } from "./run";
+import { Search } from "./Search";
 import { Storage } from "./storage";
-import { type Planned, type PositionProbe, planFor, SoloPlayer, TogetherSession } from "./Watch";
+import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession } from "./Watch";
 
-type Ready = { readonly client: WebClient; readonly session: Session; readonly catalog: Catalog };
+type Ready = {
+  readonly client: WebClient;
+  readonly session: Session;
+  /** Every verified server, owned first; `catalog.server` is the one being browsed. */
+  readonly servers: readonly VerifiedServer[];
+  readonly catalog: Catalog;
+};
+
+type View = { readonly kind: "Home" } | { readonly kind: "Library"; readonly library: Library };
 
 type Screen =
   | { readonly kind: "Connect"; readonly error: string | null }
@@ -25,42 +37,67 @@ type Joined = {
   readonly sync: SyncPlaySession;
   readonly item: MediaItem;
   readonly probe: PositionProbe;
+  /** The server the room's item plays from; may differ from the one being browsed. */
+  readonly server: VerifiedServer;
 };
 
 type Overlay =
   | { readonly kind: "None" }
   | { readonly kind: "Details"; readonly item: MediaItem }
   | { readonly kind: "Rooms" }
+  | { readonly kind: "Search" }
   | { readonly kind: "Settings" }
   | { readonly kind: "Playing"; readonly planned: Planned }
   | { readonly kind: "Together"; readonly joined: Joined };
 
 const defaultEmulator = "http://127.0.0.1:32401";
 const none: Overlay = { kind: "None" };
+const home: View = { kind: "Home" };
 
 function makeClient(endpoints: Endpoints) {
   return createWebClient({ endpoints, identity: ClientIdentity.make(Storage.clientIdentifier()) });
 }
 
+/** Libraries are required; Live TV and Continue Watching are optional on a server. */
+function loadCatalog(client: WebClient, server: VerifiedServer) {
+  return Effect.all(
+    [
+      client.libraries(server),
+      Effect.result(client.channels(server)),
+      Effect.result(client.continueWatching(server)),
+    ],
+    { concurrency: 3 },
+  ).pipe(
+    Effect.map(([libraries, channels, resume]) => {
+      const catalog: Catalog = {
+        server,
+        libraries,
+        channels: Result.getOrElse(channels, () => []),
+        continueWatching: Result.getOrElse(resume, () => []),
+      };
+      // Say what is missing instead of failing the whole sign-in.
+      const notices = [
+        ...(Result.isFailure(channels)
+          ? [`Live TV guide unavailable: ${describe(channels.failure)}`]
+          : []),
+        ...(Result.isFailure(resume)
+          ? [`Continue Watching unavailable: ${describe(resume.failure)}`]
+          : []),
+      ];
+      return { catalog, notice: notices.length > 0 ? notices.join(" ") : null };
+    }),
+  );
+}
+
 function load(client: WebClient, token: string) {
   return Effect.gen(function* () {
     const session = yield* client.signIn(token);
-    const server = yield* client.discover(session);
-    const [libraries, channels] = yield* Effect.all(
-      [client.libraries(server), Effect.result(client.channels(server))],
-      { concurrency: 2 },
-    );
-    return {
-      ready: {
-        client,
-        session,
-        catalog: { server, libraries, channels: Result.getOrElse(channels, () => []) },
-      },
-      // Live TV is optional on a server; say so instead of failing the whole sign-in.
-      notice: Result.isFailure(channels)
-        ? `Live TV guide unavailable: ${describe(channels.failure)}`
-        : null,
-    };
+    const servers = yield* client.servers(session);
+    const saved = Storage.server();
+    const server = servers.find((s) => s.machineIdentifier === saved) ?? servers[0];
+    const { catalog, notice } = yield* loadCatalog(client, server);
+    const ready: Ready = { client, session, servers, catalog };
+    return { ready, notice };
   });
 }
 
@@ -75,6 +112,8 @@ function save(endpoints: Endpoints, token: string) {
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "Connect", error: null });
   const [overlay, setOverlay] = useState<Overlay>(none);
+  const [view, setView] = useState<View>(home);
+  const [switching, setSwitching] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
 
@@ -97,6 +136,21 @@ export function App() {
     finish(makeClient(endpoints), saved.token);
   }, [finish]);
 
+  // `/` opens search from anywhere on the home screens.
+  const searchable = screen.kind === "Ready" && overlay.kind === "None";
+  useEffect(() => {
+    if (!searchable) return;
+    const listener = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      setOverlay({ kind: "Search" });
+    };
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, [searchable]);
+
   async function link(endpoints: Endpoints) {
     const client = makeClient(endpoints);
     setScreen({ kind: "Loading", label: "Requesting a PIN from Plex…" });
@@ -118,7 +172,9 @@ export function App() {
   function signOut() {
     if (overlay.kind === "Together") overlay.joined.sync.close();
     Storage.saveSession(null);
+    Storage.saveServer(null);
     setOverlay(none);
+    setView(home);
     setNotice(null);
     setScreen({ kind: "Connect", error: null });
   }
@@ -201,15 +257,67 @@ export function App() {
   }
 
   const { ready } = screen;
-  const { client, session, catalog } = ready;
+  const { client, session, catalog, servers } = ready;
 
   async function play(item: MediaItem) {
-    const result = await runResult(planFor(client, catalog.server, item));
+    const result = await runResult(prepare(client, catalog.server, item));
     if (Result.isFailure(result)) setNotice(describe(result.failure));
-    else setOverlay({ kind: "Playing", planned: { item, intent: result.success } });
+    else setOverlay({ kind: "Playing", planned: result.success });
   }
 
-  async function enter(room: RoomData, item: MediaItem) {
+  async function tune(channel: Channel) {
+    const result = await runResult(
+      client
+        .liveStream(catalog.server, channel)
+        .pipe(Effect.flatMap((item) => prepare(client, catalog.server, item))),
+    );
+    if (Result.isFailure(result)) setNotice(describe(result.failure));
+    else setOverlay({ kind: "Playing", planned: result.success });
+  }
+
+  /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
+  async function refresh() {
+    const { server } = catalog;
+    const result = await runResult(
+      Effect.all([client.libraries(server), client.continueWatching(server)], { concurrency: 2 }),
+    );
+    if (Result.isFailure(result))
+      return setNotice(
+        `Could not refresh ${server.name}: ${describe(result.failure)} What you see may be out of date.`,
+      );
+    const [libraries, continueWatching] = result.success;
+    setScreen((current) =>
+      current.kind === "Ready" &&
+      current.ready.catalog.server.machineIdentifier === server.machineIdentifier
+        ? {
+            kind: "Ready",
+            ready: {
+              ...current.ready,
+              catalog: { ...current.ready.catalog, libraries, continueWatching },
+            },
+          }
+        : current,
+    );
+  }
+
+  async function switchServer(machineIdentifier: string) {
+    const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
+    if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
+    setSwitching(server.name);
+    const result = await runResult(loadCatalog(client, server));
+    setSwitching(null);
+    if (Result.isFailure(result))
+      return setNotice(
+        `Could not open ${server.name}: ${describe(result.failure)} You are still browsing ${catalog.server.name}.`,
+      );
+    Storage.saveServer(server.machineIdentifier);
+    setNotice(result.success.notice);
+    setView(home);
+    setOverlay(none);
+    setScreen({ kind: "Ready", ready: { ...ready, catalog: result.success.catalog } });
+  }
+
+  async function enter(room: RoomData, item: MediaItem, server: VerifiedServer = catalog.server) {
     const probe: PositionProbe = { current: () => undefined };
     const sync = await runResult(
       client.syncplay(session, room, {
@@ -218,7 +326,8 @@ export function App() {
       }),
     );
     if (Result.isFailure(sync)) setNotice(describe(sync.failure));
-    else setOverlay({ kind: "Together", joined: { room, sync: sync.success, item, probe } });
+    else
+      setOverlay({ kind: "Together", joined: { room, sync: sync.success, item, probe, server } });
   }
 
   async function watchTogether(item: MediaItem) {
@@ -238,13 +347,16 @@ export function App() {
     const source = room.success.sourceUri
       ? Together.parseSourceUri(room.success.sourceUri)
       : undefined;
-    if (!source || source.machineIdentifier !== catalog.server.machineIdentifier)
+    const server = source
+      ? servers.find((s) => s.machineIdentifier === source.machineIdentifier)
+      : undefined;
+    if (!source || !server)
       return setNotice(
         `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
       );
-    const item = await runResult(client.item(catalog.server, source.key));
+    const item = await runResult(client.item(server, source.key));
     if (Result.isFailure(item)) return setNotice(describe(item.failure));
-    await enter(room.success, item.success);
+    await enter(room.success, item.success, server);
   }
 
   async function leave(joined: Joined) {
@@ -266,8 +378,27 @@ export function App() {
           <MultiplexLogo />
           Multiplex
         </span>
-        <span className="web-muted">{catalog.server.name}</span>
+        {servers.length > 1 ? (
+          <ServerSwitcher servers={servers} current={catalog.server} onSwitch={switchServer} />
+        ) : (
+          <span className="web-muted">{catalog.server.name}</span>
+        )}
+        {switching ? (
+          <span className="web-muted" role="status">
+            Opening {switching}…
+          </span>
+        ) : null}
         <span className="web-spacer" />
+        <button
+          type="button"
+          className="mpx-icon-button"
+          aria-label="Search"
+          aria-keyshortcuts="/"
+          title="Search (/)"
+          onClick={() => setOverlay({ kind: "Search" })}
+        >
+          <PlayerIcon name="search" small />
+        </button>
         <button
           type="button"
           className="mpx-button"
@@ -298,12 +429,42 @@ export function App() {
           </button>
         </p>
       ) : null}
-      <Home
-        catalog={catalog}
-        onSelect={(item) => setOverlay({ kind: "Details", item })}
-        onPlay={play}
-        onWatchTogether={watchTogether}
-      />
+      {view.kind === "Library" ? (
+        <LibraryView
+          key={`${catalog.server.machineIdentifier}-${view.library.section.key}`}
+          client={client}
+          catalog={catalog}
+          library={view.library}
+          onSelect={(item) => setOverlay({ kind: "Details", item })}
+          onBack={() => setView(home)}
+        />
+      ) : (
+        <Home
+          catalog={catalog}
+          onSelect={(item) => setOverlay({ kind: "Details", item })}
+          onPlay={play}
+          onWatchTogether={watchTogether}
+          onTune={tune}
+          onSeeAll={(library) => {
+            setView({ kind: "Library", library });
+            window.scrollTo({ top: 0 });
+          }}
+        />
+      )}
+      <Sheet
+        open={overlay.kind === "Search"}
+        title="Search"
+        placement="bottom"
+        onClose={() => setOverlay(none)}
+      >
+        {overlay.kind === "Search" ? (
+          <Search
+            client={client}
+            catalog={catalog}
+            onSelect={(item) => setOverlay({ kind: "Details", item })}
+          />
+        ) : null}
+      </Sheet>
       <Sheet
         open={overlay.kind === "Details"}
         title={overlay.kind === "Details" ? overlay.item.title : ""}
@@ -312,12 +473,14 @@ export function App() {
       >
         {overlay.kind === "Details" ? (
           <Details
+            key={overlay.item.ratingKey}
             client={client}
             catalog={catalog}
             item={overlay.item}
             onSelect={(item) => setOverlay({ kind: "Details", item })}
             onPlay={play}
             onWatchTogether={watchTogether}
+            onChanged={refresh}
           />
         ) : null}
       </Sheet>
@@ -337,26 +500,33 @@ export function App() {
         placement="side"
         onClose={() => setOverlay(none)}
       >
-        {overlay.kind === "Settings" ? <Settings ready={ready} onSignOut={signOut} /> : null}
+        {overlay.kind === "Settings" ? (
+          <Settings ready={ready} onSwitch={switchServer} onSignOut={signOut} />
+        ) : null}
       </Sheet>
       {overlay.kind === "Playing" ? (
         <SoloPlayer
+          key={overlay.planned.item.ratingKey}
+          client={client}
           server={catalog.server}
           planned={overlay.planned}
           onClose={() => setOverlay(none)}
+          onPlayNext={play}
+          onProgressSaved={refresh}
         />
       ) : null}
       {overlay.kind === "Together" ? (
         <TogetherSession
           key={overlay.joined.room.id}
           client={client}
-          server={catalog.server}
+          server={overlay.joined.server}
           session={session}
           room={overlay.joined.room}
           sync={overlay.joined.sync}
           item={overlay.joined.item}
           probe={overlay.joined.probe}
           onLeave={() => leave(overlay.joined)}
+          onProgressSaved={refresh}
         />
       ) : null}
     </div>
@@ -497,8 +667,38 @@ function Rooms(props: {
 
 type Theme = "system" | "light" | "dark";
 
-function Settings(props: { readonly ready: Ready; readonly onSignOut: () => void }) {
-  const { session, catalog, client } = props.ready;
+/** Header pill for picking which verified server to browse. */
+function ServerSwitcher(props: {
+  readonly servers: readonly VerifiedServer[];
+  readonly current: VerifiedServer;
+  readonly onSwitch: (machineIdentifier: string) => void;
+}) {
+  return (
+    <label className="web-server-pill">
+      <span className="mpx-visually-hidden">Server</span>
+      <select
+        value={props.current.machineIdentifier}
+        onChange={(e) => props.onSwitch(e.target.value)}
+      >
+        {props.servers.map((server) => (
+          <option key={server.machineIdentifier} value={server.machineIdentifier}>
+            {server.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+const connectionLabel = (server: VerifiedServer) =>
+  server.local ? "local" : server.relay ? "relay" : "remote";
+
+function Settings(props: {
+  readonly ready: Ready;
+  readonly onSwitch: (machineIdentifier: string) => void;
+  readonly onSignOut: () => void;
+}) {
+  const { session, catalog, client, servers } = props.ready;
   const [theme, setTheme] = useState<Theme>(() => {
     const current = document.documentElement.dataset.mpxTheme;
     return current === "light" || current === "dark" ? current : "system";
@@ -515,8 +715,7 @@ function Settings(props: { readonly ready: Ready; readonly onSignOut: () => void
         <dd>{session.user.title}</dd>
         <dt>Server</dt>
         <dd>
-          {catalog.server.name} (
-          {catalog.server.local ? "local" : catalog.server.relay ? "relay" : "remote"})
+          {catalog.server.name} ({connectionLabel(catalog.server)})
         </dd>
         <dt>Machine ID</dt>
         <dd>
@@ -529,6 +728,34 @@ function Settings(props: { readonly ready: Ready; readonly onSignOut: () => void
             : `Local emulator (${client.ctx.endpoints.origin})`}
         </dd>
       </dl>
+      {servers.length > 1 ? (
+        <fieldset className="web-field">
+          <legend>Servers</legend>
+          <ul className="web-list">
+            {servers.map((server) => {
+              const current = server.machineIdentifier === catalog.server.machineIdentifier;
+              return (
+                <li key={server.machineIdentifier} className="web-row">
+                  <span>
+                    <strong>{server.name}</strong>
+                    <span className="web-muted"> · {connectionLabel(server)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="mpx-button"
+                    data-variant={current ? "primary" : "secondary"}
+                    aria-pressed={current}
+                    disabled={current}
+                    onClick={() => props.onSwitch(server.machineIdentifier)}
+                  >
+                    {current ? "Browsing" : "Switch"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </fieldset>
+      ) : null}
       <fieldset className="web-field">
         <legend>Appearance</legend>
         <div className="web-row">

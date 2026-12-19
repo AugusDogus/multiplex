@@ -2,8 +2,14 @@ import { Effect } from "effect";
 import { Auth, type Session } from "./auth";
 import type { PlexContext } from "./config";
 import { Discovery, type VerifiedServer } from "./discovery";
-import { Library, type MediaItem } from "./library";
-import { type MediaEnvironment, planPlayback } from "./playback";
+import {
+  type Channel,
+  Library,
+  type LibrarySort,
+  type MediaItem,
+  type TimelineReport,
+} from "./library";
+import { type MediaEnvironment, type PlanOptions, planPlayback } from "./playback";
 import { connectSyncPlay } from "./syncplay/session";
 import { type Room, type RoomInput, Together } from "./together";
 
@@ -19,17 +25,35 @@ export function createWebClient(ctx: PlexContext) {
       Auth.waitForToken(ctx, pinId, options),
     signIn: (token: string) => Auth.signIn(ctx, token),
     discover: (session: Session) => Discovery.firstServer(ctx, session.token),
+    servers: (session: Session) => Discovery.allServers(ctx, session.token),
     libraries: (server: VerifiedServer) => Library.all(ctx, server),
+    page: (
+      server: VerifiedServer,
+      sectionKey: string,
+      options: { readonly start: number; readonly size: number; readonly sort: LibrarySort },
+    ) => Library.page(ctx, server, sectionKey, options),
     item: (server: VerifiedServer, key: string) => Library.item(ctx, server, key),
+    details: (server: VerifiedServer, ratingKey: string) => Library.details(ctx, server, ratingKey),
     children: (server: VerifiedServer, ratingKey: string) =>
       Library.children(ctx, server, ratingKey),
-    channels: (server: VerifiedServer) => Library.channels(ctx, server),
-    plan: (
+    continueWatching: (server: VerifiedServer) => Library.continueWatching(ctx, server),
+    search: (server: VerifiedServer, query: string) => Library.search(ctx, server, query),
+    timeline: (server: VerifiedServer, report: TimelineReport) =>
+      Library.timeline(ctx, server, report),
+    scrobble: (server: VerifiedServer, ratingKey: string) =>
+      Library.scrobble(ctx, server, ratingKey),
+    unscrobble: (server: VerifiedServer, ratingKey: string) =>
+      Library.unscrobble(ctx, server, ratingKey),
+    selectStreams: (
       server: VerifiedServer,
-      item: MediaItem,
-      env: MediaEnvironment,
-      options: Parameters<typeof planPlayback>[4],
-    ) => planPlayback(ctx, server, item, env, options),
+      partId: number,
+      choice: Parameters<typeof Library.selectStreams>[3],
+    ) => Library.selectStreams(ctx, server, partId, choice),
+    channels: (server: VerifiedServer) => Library.channels(ctx, server),
+    liveStream: (server: VerifiedServer, channel: Channel) =>
+      Library.liveStream(ctx, server, channel),
+    plan: (server: VerifiedServer, item: MediaItem, env: MediaEnvironment, options: PlanOptions) =>
+      planPlayback(ctx, server, item, env, options),
     rooms: {
       create: (session: Session, input: RoomInput) => Together.create(ctx, session, input),
       list: (session: Session) => Together.list(ctx, session),

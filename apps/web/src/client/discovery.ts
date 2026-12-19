@@ -19,6 +19,7 @@ export const Resource = S.Struct({
   provides: S.String,
   clientIdentifier: S.String,
   accessToken: S.optionalKey(S.NullOr(S.String)),
+  owned: S.optionalKey(S.Boolean),
   presence: S.optionalKey(S.Boolean),
   httpsRequired: S.optionalKey(S.Boolean),
   connections: S.Array(Connection),
@@ -178,18 +179,48 @@ export const Discovery = {
         if (Result.isSuccess(result)) return result.success;
         failures.push(result.failure);
       }
-      const [first, ...rest] = failures;
-      if (!first)
-        return yield* new NoServerFound({
-          message:
-            "This Plex account has no media servers. Add or share a server at plex.tv, then sign in again.",
-        });
-      if (rest.length === 0) return yield* first;
-      return yield* new ServerUnreachable({
-        name: failures.map((f) => f.name).join(", "),
-        machineIdentifier: first.machineIdentifier,
-        attempts: failures.flatMap((f) => f.attempts),
-        message: `None of your ${failures.length} media servers could be verified on any advertised connection. Your account and libraries are unchanged; check a server is online, then retry.`,
-      });
+      return yield* noneVerified(failures);
+    }),
+
+  /**
+   * Every media server that verifies, probed concurrently. Owned servers come first, then
+   * shared ones, each group in plex.tv order. Fails only when none verify.
+   */
+  allServers: (ctx: PlexContext, token: string) =>
+    Effect.gen(function* () {
+      const resources = yield* Discovery.resources(ctx, token);
+      const ordered = resources.toSorted(
+        (a, b) => Number(b.owned === true) - Number(a.owned === true),
+      );
+      const results = yield* Effect.forEach(
+        ordered,
+        (resource) => Effect.result(Discovery.connect(ctx, resource, token)),
+        { concurrency: 4 },
+      );
+      const [first, ...rest] = results.flatMap((r) => (Result.isSuccess(r) ? [r.success] : []));
+      if (first) return [first, ...rest] satisfies readonly [VerifiedServer, ...VerifiedServer[]];
+      return yield* noneVerified(results.flatMap((r) => (Result.isFailure(r) ? [r.failure] : [])));
     }),
 } as const;
+
+function noneVerified(
+  failures: readonly ServerUnreachable[],
+): Effect.Effect<never, NoServerFound | ServerUnreachable> {
+  const [first, ...rest] = failures;
+  if (!first)
+    return Effect.fail(
+      new NoServerFound({
+        message:
+          "This Plex account has no media servers. Add or share a server at plex.tv, then sign in again.",
+      }),
+    );
+  if (rest.length === 0) return Effect.fail(first);
+  return Effect.fail(
+    new ServerUnreachable({
+      name: failures.map((f) => f.name).join(", "),
+      machineIdentifier: first.machineIdentifier,
+      attempts: failures.flatMap((f) => f.attempts),
+      message: `None of your ${failures.length} media servers could be verified on any advertised connection. Your account and libraries are unchanged; check a server is online, then retry.`,
+    }),
+  );
+}

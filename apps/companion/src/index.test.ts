@@ -291,3 +291,115 @@ test("a client can open the planned playlist directly on an allowlisted Plex emu
     await server.stop();
   }
 });
+
+test("well-known files associate share paths with the native apps", async () => {
+  const fingerprint = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0")).join(
+    ":",
+  );
+  const { fetch } = await Effect.runPromise(
+    app({ APPLE_TEAM_ID: "TEAM123456", ANDROID_SHA256_CERT_FINGERPRINTS: ` ${fingerprint} ,` }),
+  );
+  const aasa = await fetch(get("/.well-known/apple-app-site-association"));
+  expect(aasa.status).toBe(200);
+  expect(aasa.headers.get("content-type")).toBe("application/json");
+  expect(await aasa.json()).toEqual({
+    applinks: {
+      details: [
+        {
+          appIDs: ["TEAM123456.gg.multiplex.app"],
+          components: [{ "/": "/r/*" }, { "/": "/watch/*" }],
+        },
+      ],
+    },
+  });
+  const links = await fetch(get("/.well-known/assetlinks.json"));
+  expect(links.headers.get("content-type")).toBe("application/json");
+  expect(await links.json()).toEqual([
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: "gg.multiplex.android",
+        sha256_cert_fingerprints: [fingerprint.toUpperCase()],
+      },
+    },
+  ]);
+  const watch = await fetch(get("/watch/film-night"));
+  expect(watch.status).toBe(308);
+  expect(watch.headers.get("location")).toBe("/r/film-night");
+  expect((await fetch(get("/watch/%3Cx%3E"))).status).toBe(400);
+});
+
+test("well-known defaults use a placeholder team and claim no Android app", async () => {
+  const { fetch } = await Effect.runPromise(app());
+  expect(await (await fetch(get("/.well-known/apple-app-site-association"))).json()).toMatchObject({
+    applinks: { details: [{ appIDs: ["ABCDE12345.gg.multiplex.app"] }] },
+  });
+  expect(await (await fetch(get("/.well-known/assetlinks.json"))).json()).toEqual([]);
+});
+
+test("malformed app identifiers prevent startup", async () => {
+  await Promise.all(
+    [
+      ["APPLE_TEAM_ID", "team/../x"],
+      ["ANDROID_SHA256_CERT_FINGERPRINTS", "AB:CD"],
+    ].map(async ([name = "", value = ""]) => {
+      const failure = await Effect.runPromise(Effect.flip(app({ [name]: value })));
+      expect(failure.message).toContain(name);
+    }),
+  );
+});
+
+test("room page renders the logo, dark palette and native handoff", async () => {
+  const { fetch } = await Effect.runPromise(app());
+  await fetch(
+    post("/api/rooms/preview", {
+      roomId: "film-night",
+      title: "Heat",
+      hostName: "Sam",
+      roomName: "Friday",
+      participantCount: 3,
+    }),
+  );
+  const html = await (await fetch(get("/r/film-night"))).text();
+  expect(html).toContain('data-mpx-theme="dark"');
+  expect(html).toContain('aria-label="Multiplex"');
+  expect(html).toContain('d="M15 6v12a3 3 0 1 0 3-3H6');
+  expect(html).toContain('<meta name="theme-color" content="#0a0a0a">');
+  expect(html).toContain("Join Sam in Friday on Multiplex. 3 watching.");
+  expect(html).toContain('<meta property="og:url" content="https://multiplex.gg/r/film-night">');
+  expect(html).toContain(
+    '<meta property="og:image" content="https://multiplex.gg/og/film-night.svg">',
+  );
+  expect(html).toContain('<meta name="twitter:title" content="Heat">');
+  expect(html).toContain('<a href="multiplex://room/film-night">Open in Multiplex</a>');
+});
+
+test("OpenGraph card escapes every dynamic field as XML", async () => {
+  const { fetch } = await Effect.runPromise(app());
+  const attack = `<script>&"'</script>\u0000`;
+  await fetch(
+    post("/api/rooms/preview", {
+      roomId: "film-night",
+      title: attack,
+      hostName: attack,
+      roomName: "Room",
+      participantCount: 12,
+    }),
+  );
+  const response = await fetch(get("/og/film-night.svg"));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("image/svg+xml; charset=utf-8");
+  const svg = await response.text();
+  expect(svg).not.toContain("<script");
+  expect(svg).not.toContain("\u0000");
+  expect(svg).toContain("&lt;script&gt;&amp;&quot;&#x27;&lt;/script&gt;");
+  expect(svg).toContain("Hosted by &lt;script&gt;");
+  expect(svg).toContain("12 watching");
+  expect(svg).toContain('fill="#0a0a0a"');
+  expect(svg).toContain('stroke="#f5f5f5"');
+  const generic = await (await fetch(get("/og/unknown-room.svg"))).text();
+  expect(generic).toContain("Watch Together on Multiplex");
+  expect(generic).not.toContain("watching");
+  expect((await fetch(get("/og/%3Cx%3E.svg"))).status).toBe(400);
+});

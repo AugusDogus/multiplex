@@ -26,6 +26,7 @@ export const Status = S.Struct({
 
 export function startEmulator(port = defaultPort) {
   let session = auth();
+  let catalog = library();
   const watch = rooms();
   let fault: typeof Fault.Type = {};
   function drop() {
@@ -38,6 +39,7 @@ export function startEmulator(port = defaultPort) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (req.method === "POST" && path === "/emulate/reset") {
       session = auth();
+      catalog = library();
       watch.reset();
       fault = {};
       return Response.json({ reset: true });
@@ -73,11 +75,11 @@ export function startEmulator(port = defaultPort) {
       if (path === "/api/v2/user") return Response.json(user(id, token));
       if (path === "/api/v2/resources")
         return Response.json(resources(url, token, fault.staleResources ?? false));
-      const response = library(url);
-      if (response) return response;
     }
     return (
-      (await watch.route(req, url, id)) ?? Response.json({ error: "Unknown path" }, { status: 404 })
+      catalog(req, url) ??
+      (await watch.route(req, url, id)) ??
+      Response.json({ error: "Unknown path" }, { status: 404 })
     );
   }
   const server = Bun.serve<{ userId: number }>({

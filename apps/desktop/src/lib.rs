@@ -4,8 +4,11 @@
 
 pub mod artwork;
 pub mod catalog;
+mod credentials;
 pub mod headless;
+pub mod in_window;
 mod live;
+mod mcp;
 pub mod net;
 pub mod playback;
 pub mod state;
@@ -23,8 +26,12 @@ pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (
     mpx_tokens::TIER1.logical_height as f32 * 2.0 / 3.0,
 );
 
-fn on_key(state: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    state.handle_key(&ev.key)
+fn on_key(state: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let handled = state.handle_key(&ev.key);
+    if handled && let state::Panel::List { cursor, .. } = &state.panel {
+        tx.scroll_into_view(format!("result-{cursor}"));
+    }
+    handled
 }
 
 /// Constructs the canonical Rune [`AppSpec`] with named headless scenes (`home`, `room`, `player`).
@@ -52,6 +59,9 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
                 s.show_room_panel = true;
                 s.show_transport_overlay = true;
                 s.select_tile(1, 0);
+                use playback::{PlaybackBackend, VideoSurface};
+                s.cinema.surface = s.video.native_surface().clone();
+                s.player = Some((s.active_title.clone(), s.video.telemetry()));
                 s.focus = FocusTarget::Transport(state::TransportControl::PlayPause);
             }),
         ],

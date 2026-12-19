@@ -77,6 +77,7 @@ pub fn serve(listener: TcpListener) -> Result {
     let mut current = 0;
     let mut approved = false;
     let mut movie_pages = 0;
+    let mut offset = 0_u64;
     let mut grids = 0;
     let mut host = None;
     let mut guest = None;
@@ -117,6 +118,8 @@ pub fn serve(listener: TcpListener) -> Result {
         reader.read_exact(&mut body)?;
         assert!(header("x-plex-client-identifier:").is_some());
         if path.starts_with("/library/")
+            || path.starts_with("/hubs/")
+            || path.starts_with("/:/")
             || path.starts_with("/livetv/")
             || path == "/photo/:/transcode"
         {
@@ -157,6 +160,48 @@ pub fn serve(listener: TcpListener) -> Result {
             ("GET", "/identity") => {
                 assert!(header("x-plex-token:").is_none());
                 json!({"MediaContainer":{"machineIdentifier":"multiplex-local-pms"}})
+            }
+            ("GET", "/hubs/continueWatching") => {
+                if offset == 0 {
+                    json!({"MediaContainer":{"Metadata":[]}})
+                } else {
+                    let mut page = playable("101", "movie", "First Light", "/movie.m3u8");
+                    page["MediaContainer"]["Metadata"][0]["viewOffset"] = json!(offset);
+                    page
+                }
+            }
+            ("GET", "/:/timeline") => {
+                let query: std::collections::HashMap<_, _> =
+                    url::form_urlencoded::parse(query.as_bytes()).collect();
+                assert_eq!(query["ratingKey"], "101");
+                assert_eq!(query["state"], "paused");
+                assert_eq!(query["duration"], "120000");
+                offset = query["time"].parse()?;
+                json!({})
+            }
+            ("GET", "/:/scrobble" | "/:/unscrobble") => {
+                assert_eq!(query, "key=101&identifier=com.plexapp.plugins.library");
+                offset = 0;
+                json!({})
+            }
+            ("GET", "/hubs/search") => {
+                assert_eq!(query, "query=Time+%26+Space");
+                json!({"MediaContainer":{"Hub":[{"Metadata":[{"type":"show","ratingKey":"201","title":"Time & Space"}]}]}})
+            }
+            ("GET", "/library/metadata/201/children") => json!({"MediaContainer":{"Metadata":[
+                {"type":"season","ratingKey":"202","title":"Season 1"},
+                {"type":"season","ratingKey":"205","title":"Season 2"}
+            ]}}),
+            ("GET", "/library/metadata/205/children") => {
+                playable("206", "episode", "Pilot", "/pilot.mp4")
+            }
+            ("GET", "/library/metadata/206") => {
+                assert_eq!(query, "includeMarkers=1");
+                let mut page = playable("206", "episode", "Pilot", "/pilot.mp4");
+                let item = &mut page["MediaContainer"]["Metadata"][0];
+                item["Marker"] = json!([{"type":"intro","startTimeOffset":5000,"endTimeOffset":45000},{"type":"credits","startTimeOffset":100000,"endTimeOffset":120000}]);
+                item["Media"][0]["Part"][0]["Stream"] = json!([{"id":1,"streamType":1,"codec":"h264"},{"id":2,"streamType":2,"language":"English"},{"id":3,"streamType":3,"displayTitle":"German SDH"}]);
+                page
             }
             ("GET", "/library/sections") => {
                 json!({"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"show"},{"key":"4","type":"artist"},{"key":"5","type":"photo"}]}})

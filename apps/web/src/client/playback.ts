@@ -16,6 +16,65 @@ export type MediaEnvironment = {
 
 export type HlsEngine = "native" | "hls.js";
 
+/** A playback quality ceiling. `Capped` always goes through the universal transcoder. */
+export type Quality =
+  | { readonly kind: "Original" }
+  | {
+      readonly kind: "Capped";
+      readonly id: string;
+      readonly label: string;
+      readonly maxVideoBitrateKbps: number;
+      readonly videoResolution: string;
+    };
+
+const original: Quality = { kind: "Original" };
+
+export const Quality = {
+  original,
+  presets: [
+    original,
+    {
+      kind: "Capped",
+      id: "1080p",
+      label: "1080p · 12 Mbps",
+      maxVideoBitrateKbps: 12_000,
+      videoResolution: "1920x1080",
+    },
+    {
+      kind: "Capped",
+      id: "720p",
+      label: "720p · 4 Mbps",
+      maxVideoBitrateKbps: 4_000,
+      videoResolution: "1280x720",
+    },
+    {
+      kind: "Capped",
+      id: "480p",
+      label: "480p · 1.5 Mbps",
+      maxVideoBitrateKbps: 1_500,
+      videoResolution: "720x480",
+    },
+  ] satisfies readonly Quality[],
+  id: (quality: Quality) => (quality.kind === "Original" ? "original" : quality.id),
+  label: (quality: Quality) => (quality.kind === "Original" ? "Original" : quality.label),
+} as const;
+
+/**
+ * How the viewer's audio/subtitle choice reaches the picture. Browsers cannot switch tracks
+ * of a direct-played file, so a choice moves playback onto the transcoder, which reads the
+ * part's selected streams and can burn subtitles into the video.
+ */
+export type TrackDelivery =
+  | { readonly kind: "ServerDefault" }
+  | { readonly kind: "Transcoded"; readonly subtitles: "off" | "burn" };
+
+export type PlanOptions = {
+  readonly offsetSeconds: number;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly quality?: Quality;
+  readonly tracks?: TrackDelivery;
+};
+
 export type PlaybackIntent =
   | {
       readonly kind: "Hls";
@@ -80,6 +139,7 @@ export function transcodeUrl(
   item: MediaItem,
   media: "video" | "audio",
   offsetSeconds: number,
+  options: { readonly quality?: Quality; readonly tracks?: TrackDelivery } = {},
 ) {
   const path =
     media === "video"
@@ -91,6 +151,14 @@ export function transcodeUrl(
   url.searchParams.set("directStream", "1");
   url.searchParams.set("offset", String(offsetSeconds));
   url.searchParams.set("waitForSegments", "1");
+  const { quality, tracks } = options;
+  if (media === "video" && quality?.kind === "Capped") {
+    url.searchParams.set("maxVideoBitrate", String(quality.maxVideoBitrateKbps));
+    url.searchParams.set("videoResolution", quality.videoResolution);
+    url.searchParams.set("videoQuality", "100");
+  }
+  if (media === "video" && tracks?.kind === "Transcoded" && tracks.subtitles === "burn")
+    url.searchParams.set("subtitles", "burn");
   sessionParams(url, ctx, server);
   return url.href;
 }
@@ -132,10 +200,7 @@ export function planPlayback(
   server: VerifiedServer,
   item: MediaItem,
   env: MediaEnvironment,
-  options: {
-    readonly offsetSeconds: number;
-    readonly viewport: { readonly width: number; readonly height: number };
-  },
+  options: PlanOptions,
 ): Effect.Effect<PlaybackIntent, PlaybackUnsupported> {
   return Effect.gen(function* () {
     const media = item.Media?.[0];
@@ -156,8 +221,17 @@ export function planPlayback(
     const kind = isAudio ? "audio" : "video";
     const live = item.type === "channel" || (container === "m3u8" && !item.duration);
     const offsetSeconds = live ? 0 : Math.max(0, options.offsetSeconds);
+    const transcodeOptions: { readonly quality: Quality; readonly tracks: TrackDelivery } = {
+      quality: options.quality ?? Quality.original,
+      tracks: options.tracks ?? { kind: "ServerDefault" },
+    };
+    // A quality cap or a track choice only takes effect through the universal transcoder.
+    const mustTranscode =
+      !isAudio &&
+      !live &&
+      (transcodeOptions.quality.kind === "Capped" || transcodeOptions.tracks.kind === "Transcoded");
 
-    if (container === "m3u8") {
+    if (container === "m3u8" && !mustTranscode) {
       const engine = hlsEngine(env);
       if (!engine)
         return yield* unsupported(item, "this browser supports neither MSE nor native HLS");
@@ -190,7 +264,7 @@ export function planPlayback(
               },
             }
           : undefined;
-    if (config && mime) {
+    if (config && mime && !mustTranscode) {
       const info = yield* Effect.promise(() =>
         env.decodingInfo(config).catch(() => ({ supported: false, smooth: false })),
       );
@@ -213,7 +287,7 @@ export function planPlayback(
       kind: "Hls",
       engine,
       media: kind,
-      url: transcodeUrl(ctx, server, item, kind, offsetSeconds),
+      url: transcodeUrl(ctx, server, item, kind, offsetSeconds, transcodeOptions),
       live: false,
       startSeconds: offsetSeconds,
     } satisfies PlaybackIntent;

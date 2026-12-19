@@ -6,6 +6,7 @@ import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayStep
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** What is loaded, for the transport, mini-player and media notification. */
@@ -42,6 +43,29 @@ sealed interface PlaybackStatus {
 
 enum class PlaybackBackend { ExoPlayer, Mpv }
 
+enum class TrackType { Audio, Subtitle }
+
+/** One selectable track as the player sees it; [groupIndex]/[trackIndex] address it in the player. */
+data class TrackOption(
+    val type: TrackType,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String?,
+    val selected: Boolean,
+)
+
+/** Selectable audio and subtitle tracks of the current item. */
+data class PlayerTracks(val audio: List<TrackOption>, val subtitles: List<TrackOption>) {
+    val subtitlesOff: Boolean get() = subtitles.none { it.selected }
+
+    companion object {
+        val None = PlayerTracks(emptyList(), emptyList())
+    }
+}
+
+private val NoTracks: StateFlow<PlayerTracks> = MutableStateFlow(PlayerTracks.None)
+
 /** One playback backend. ExoPlayer is the default; libmpv is an opt-in alternative. */
 interface PlaybackEngine {
     val backend: PlaybackBackend
@@ -55,6 +79,13 @@ interface PlaybackEngine {
     fun skipNext()
     fun skipPrevious()
     fun stop()
+
+    /** Audio and subtitle tracks of the loaded item. Backends without track control report none. */
+    val tracks: StateFlow<PlayerTracks> get() = NoTracks
+
+    fun selectTrack(option: TrackOption) = Unit
+
+    fun disableSubtitles() = Unit
 
     /** Video output. ExoPlayer renders into a `SurfaceView` for HDR and secure-path playback. */
     @Composable

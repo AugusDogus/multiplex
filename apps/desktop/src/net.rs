@@ -15,6 +15,10 @@ use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error(
+        "Cannot access multiplex/session.json. Check your config directory and file permissions."
+    )]
+    Credentials,
     #[error("Use a loopback emulator origin such as http://127.0.0.1:32401")]
     Origin,
     #[error("Plex request failed for {0}. Check the connection and retry.")]
@@ -119,9 +123,18 @@ pub struct Client {
     agent: Agent,
     emulator: Option<String>,
     device: String,
+    pub(crate) credentials: Option<crate::credentials::Store>,
 }
 
+#[derive(Clone)]
+pub struct VerifiedServerCandidate {
+    pub endpoint: VerifiedEndpoint,
+    token: String,
+}
+
+#[derive(Clone)]
 pub struct Session {
+    pub servers: Vec<VerifiedServerCandidate>,
     client: Client,
     pub user: User,
     pub endpoint: VerifiedEndpoint,
@@ -157,6 +170,7 @@ impl Client {
         Ok(Self {
             agent,
             emulator,
+            credentials: None,
             device: Uuid::new_v4().to_string(),
         })
     }
@@ -276,64 +290,110 @@ impl Client {
         } else {
             ConnectionSchemePolicy::HttpsOnly
         };
+        let mut unique_servers: Vec<PlexServerResource> = vec![];
         for resource in resources {
             if !resource.provides.split(',').any(|s| s == "server")
                 || resource.client_identifier.is_empty()
+                || unique_servers
+                    .iter()
+                    .any(|s| s.machine_identifier == resource.client_identifier)
             {
                 continue;
             }
-            let server = PlexServerResource {
+            unique_servers.push(PlexServerResource {
                 name: resource.name,
                 machine_identifier: resource.client_identifier,
                 product_version: resource.product_version,
                 owned: resource.owned,
                 access_token: resource.access_token,
                 connections: resource.connections,
-            };
-            let expected = &server.machine_identifier;
-            let Ok(candidates) = rank_connections(&server, expected, policy) else {
-                continue;
-            };
-            for candidate in candidates {
-                let mut conn = candidate.connection;
-                conn.uri = conn.uri.trim_end_matches('/').to_owned();
-                if self
-                    .emulator
-                    .as_ref()
-                    .is_some_and(|origin| origin != &conn.uri)
-                    || !Url::parse(&conn.uri)
-                        .is_ok_and(|u| u.origin().ascii_serialization() == conn.uri)
-                {
-                    continue;
-                }
-                let start = Instant::now();
-                let Ok(identity) = self.get::<Value>(&conn.uri, "/identity", None) else {
-                    continue;
-                };
-                let Some(observed) = identity["MediaContainer"]["machineIdentifier"].as_str()
-                else {
-                    continue;
-                };
-                if let Ok(endpoint) = verify_endpoint(
-                    &server.name,
-                    conn,
-                    observed,
-                    expected,
-                    policy,
-                    start.elapsed().as_millis() as u32,
-                    now_ms(),
-                ) {
-                    return Ok(Session {
-                        client: self.clone(),
-                        user,
-                        endpoint,
-                        server_token: server.access_token.unwrap_or_else(|| token.to_owned()),
-                        account_token: token.to_owned(),
-                    });
-                }
-            }
+            });
         }
-        Err(Error::Discovery)
+        // Probe all ranked connections across every server concurrently so unreachable
+        // LAN/remote candidates on shared servers never stall discovery.
+        let servers: Vec<VerifiedServerCandidate> = std::thread::scope(|scope| {
+            let handles: Vec<_> = unique_servers
+                .iter()
+                .map(|server| {
+                    scope.spawn(move || {
+                        let expected = &server.machine_identifier;
+                        let Ok(candidates) = rank_connections(server, expected, policy) else {
+                            return None;
+                        };
+                        let valid: Vec<_> = candidates
+                            .into_iter()
+                            .filter_map(|candidate| {
+                                let mut conn = candidate.connection;
+                                conn.uri = conn.uri.trim_end_matches('/').to_owned();
+                                if self
+                                    .emulator
+                                    .as_ref()
+                                    .is_some_and(|origin| origin != &conn.uri)
+                                    || !Url::parse(&conn.uri)
+                                        .is_ok_and(|u| u.origin().ascii_serialization() == conn.uri)
+                                {
+                                    return None;
+                                }
+                                Some(conn)
+                            })
+                            .collect();
+                        std::thread::scope(|inner| {
+                            let probes: Vec<_> = valid
+                                .into_iter()
+                                .map(|conn| {
+                                    inner.spawn(move || {
+                                        let start = Instant::now();
+                                        let identity =
+                                            self.get::<Value>(&conn.uri, "/identity", None).ok()?;
+                                        let observed = identity["MediaContainer"]
+                                            ["machineIdentifier"]
+                                            .as_str()?;
+                                        verify_endpoint(
+                                            &server.name,
+                                            conn,
+                                            observed,
+                                            expected,
+                                            policy,
+                                            start.elapsed().as_millis() as u32,
+                                            now_ms(),
+                                        )
+                                        .ok()
+                                    })
+                                })
+                                .collect();
+                            probes
+                                .into_iter()
+                                .find_map(|h| h.join().ok().flatten())
+                                .map(|endpoint| VerifiedServerCandidate {
+                                    endpoint,
+                                    token: server
+                                        .access_token
+                                        .clone()
+                                        .unwrap_or_else(|| token.to_owned()),
+                                })
+                        })
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok().flatten())
+                .collect()
+        });
+        let first = servers.first().ok_or(Error::Discovery)?;
+        Ok(Session {
+            client: self.clone(),
+            user,
+            endpoint: first.endpoint.clone(),
+            server_token: first.token.clone(),
+            account_token: token.to_owned(),
+            servers,
+        })
+    }
+
+    pub fn with_credentials(mut self) -> Result<Self> {
+        self.credentials = Some(crate::credentials::Store::new(self.emulator.as_deref())?);
+        Ok(self)
     }
 
     pub fn is_emulator(&self) -> bool {
@@ -349,6 +409,73 @@ fn syncplay_host_allowed(host: &str) -> bool {
 }
 
 impl Session {
+    pub(crate) fn persist(&self) -> Result<()> {
+        if let Some(store) = &self.client.credentials {
+            store.update(Some(&self.account_token))?;
+        }
+        Ok(())
+    }
+    pub(crate) fn sign_out(&self) -> Result<()> {
+        if let Some(store) = &self.client.credentials {
+            store.update(None)?;
+        }
+        Ok(())
+    }
+    pub fn switched(&self, index: usize) -> Result<Self> {
+        let choice = self.servers.get(index).ok_or(Error::Discovery)?;
+        Ok(Self {
+            endpoint: choice.endpoint.clone(),
+            server_token: choice.token.clone(),
+            ..self.clone()
+        })
+    }
+    fn report(&self, operation: &str, params: &[(&str, &str)]) -> Result<()> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(params)
+            .finish();
+        self.client.request(
+            "GET",
+            &self.endpoint.connection.uri,
+            &format!("/:/{operation}?{query}"),
+            Some(&self.server_token),
+            None,
+        )?;
+        Ok(())
+    }
+    pub fn timeline(
+        &self,
+        rating_key: &str,
+        state: &str,
+        time_ms: u64,
+        duration_ms: u64,
+    ) -> Result<()> {
+        if !matches!(state, "playing" | "paused" | "stopped" | "buffering") {
+            return Err(Error::Invalid("timeline state".into()));
+        }
+        self.report(
+            "timeline",
+            &[
+                ("ratingKey", rating_key),
+                ("key", &format!("/library/metadata/{rating_key}")),
+                ("state", state),
+                ("time", &time_ms.to_string()),
+                ("duration", &duration_ms.to_string()),
+            ],
+        )
+    }
+    pub fn scrobble(&self, key: &str) -> Result<()> {
+        self.watched("scrobble", key)
+    }
+    pub fn unscrobble(&self, key: &str) -> Result<()> {
+        self.watched("unscrobble", key)
+    }
+    fn watched(&self, op: &str, key: &str) -> Result<()> {
+        self.report(
+            op,
+            &[("key", key), ("identifier", "com.plexapp.plugins.library")],
+        )
+    }
+
     pub(crate) fn pms<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.client.get(
             &self.endpoint.connection.uri,

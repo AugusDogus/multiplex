@@ -174,10 +174,44 @@ static double smoothstep(double e0, double e1, double x) {
   return t * t * (3.0 - 2.0 * t);
 }
 
+/* 4x4 Bayer ordered dithering offset in [-0.46875, +0.46875] LSB (+/- 1/255 ramp) */
+static double bayer4x4_dither(int32_t x, int32_t y) {
+  static const uint8_t k_bayer4[4][4] = {
+      {0u, 8u, 2u, 10u},
+      {12u, 4u, 14u, 6u},
+      {3u, 11u, 1u, 9u},
+      {15u, 7u, 13u, 5u},
+  };
+  uint32_t bx = (uint32_t)x & 3u;
+  uint32_t by = (uint32_t)y & 3u;
+  return ((double)k_bayer4[by][bx] + 0.5) / 16.0 - 0.5;
+}
+
+static uint32_t quantize_u8_dither(double v255, double dither) {
+  double s = v255 + dither + 0.5;
+  if (s <= 0.0) {
+    return 0u;
+  }
+  if (s >= 255.0) {
+    return 255u;
+  }
+  return (uint32_t)s;
+}
+
 static uint32_t pack_rgba(double r, double g, double b, double a) {
   uint32_t ir = (uint32_t)(clamp01(r) * 255.0 + 0.5);
   uint32_t ig = (uint32_t)(clamp01(g) * 255.0 + 0.5);
   uint32_t ib = (uint32_t)(clamp01(b) * 255.0 + 0.5);
+  uint32_t ia = (uint32_t)(clamp01(a) * 255.0 + 0.5);
+  return (ir << 24) | (ig << 16) | (ib << 8) | ia;
+}
+
+static uint32_t pack_rgba_dither(double r, double g, double b, double a,
+                                 int32_t x, int32_t y) {
+  double d = bayer4x4_dither(x, y);
+  uint32_t ir = quantize_u8_dither(clamp01(r) * 255.0, d);
+  uint32_t ig = quantize_u8_dither(clamp01(g) * 255.0, d);
+  uint32_t ib = quantize_u8_dither(clamp01(b) * 255.0, d);
   uint32_t ia = (uint32_t)(clamp01(a) * 255.0 + 0.5);
   return (ir << 24) | (ig << 16) | (ib << 8) | ia;
 }
@@ -358,18 +392,30 @@ static double fbm(double x, double y, uint32_t seed) {
   return sum;
 }
 
-/* Separable box blur for genuine atmospheric cinema lens bokeh */
+/* Separable box blur for genuine atmospheric cinema lens bokeh (float-precision) */
 static void blur_texture(uint32_t *px, uint32_t w, uint32_t h, int32_t rad,
-                         int passes) {
-  uint32_t *tmp = (uint32_t *)malloc((size_t)w * (size_t)h * sizeof(uint32_t));
-  if (tmp == NULL) {
+                         int passes, bool dither_output) {
+  size_t total = (size_t)w * (size_t)h;
+  RgbF *cur = (RgbF *)malloc(total * sizeof(RgbF));
+  RgbF *tmp = (RgbF *)malloc(total * sizeof(RgbF));
+  if (cur == NULL || tmp == NULL) {
+    free(cur);
+    free(tmp);
     return;
+  }
+  for (size_t i = 0u; i < total; ++i) {
+    uint32_t c = px[i];
+    cur[i].r = (double)((c >> 24) & 0xFFu);
+    cur[i].g = (double)((c >> 16) & 0xFFu);
+    cur[i].b = (double)((c >> 8) & 0xFFu);
   }
   for (int p = 0; p < passes; ++p) {
     /* Horizontal pass */
     for (uint32_t y = 0u; y < h; ++y) {
+      const RgbF *row_in = cur + (size_t)y * w;
+      RgbF *row_out = tmp + (size_t)y * w;
       for (uint32_t x = 0u; x < w; ++x) {
-        uint32_t sr = 0u, sg = 0u, sb = 0u, cnt = 0u;
+        double sr = 0.0, sg = 0.0, sb = 0.0;
         int32_t x0 = (int32_t)x - rad;
         int32_t x1 = (int32_t)x + rad;
         if (x0 < 0) {
@@ -378,15 +424,15 @@ static void blur_texture(uint32_t *px, uint32_t w, uint32_t h, int32_t rad,
         if (x1 >= (int32_t)w) {
           x1 = (int32_t)w - 1;
         }
+        double inv = 1.0 / (double)(x1 - x0 + 1);
         for (int32_t ix = x0; ix <= x1; ++ix) {
-          uint32_t c = px[(size_t)y * w + (size_t)ix];
-          sr += (c >> 24) & 0xFFu;
-          sg += (c >> 16) & 0xFFu;
-          sb += (c >> 8) & 0xFFu;
-          cnt++;
+          sr += row_in[ix].r;
+          sg += row_in[ix].g;
+          sb += row_in[ix].b;
         }
-        tmp[(size_t)y * w + x] =
-            ((sr / cnt) << 24) | ((sg / cnt) << 16) | ((sb / cnt) << 8) | 0xFFu;
+        row_out[x].r = sr * inv;
+        row_out[x].g = sg * inv;
+        row_out[x].b = sb * inv;
       }
     }
     /* Vertical pass */
@@ -399,21 +445,34 @@ static void blur_texture(uint32_t *px, uint32_t w, uint32_t h, int32_t rad,
       if (y1 >= (int32_t)h) {
         y1 = (int32_t)h - 1;
       }
+      double inv = 1.0 / (double)(y1 - y0 + 1);
+      RgbF *row_out = cur + (size_t)y * w;
       for (uint32_t x = 0u; x < w; ++x) {
-        uint32_t sr = 0u, sg = 0u, sb = 0u, cnt = 0u;
+        double sr = 0.0, sg = 0.0, sb = 0.0;
         for (int32_t iy = y0; iy <= y1; ++iy) {
-          uint32_t c = tmp[(size_t)iy * w + x];
-          sr += (c >> 24) & 0xFFu;
-          sg += (c >> 16) & 0xFFu;
-          sb += (c >> 8) & 0xFFu;
-          cnt++;
+          const RgbF *p_in = &tmp[(size_t)iy * w + x];
+          sr += p_in->r;
+          sg += p_in->g;
+          sb += p_in->b;
         }
-        px[(size_t)y * w + x] =
-            ((sr / cnt) << 24) | ((sg / cnt) << 16) | ((sb / cnt) << 8) | 0xFFu;
+        row_out[x].r = sr * inv;
+        row_out[x].g = sg * inv;
+        row_out[x].b = sb * inv;
       }
     }
   }
+  for (uint32_t y = 0u; y < h; ++y) {
+    for (uint32_t x = 0u; x < w; ++x) {
+      const RgbF *c = &cur[(size_t)y * w + x];
+      double d = dither_output ? bayer4x4_dither((int32_t)x, (int32_t)y) : 0.0;
+      uint32_t r = quantize_u8_dither(c->r, d);
+      uint32_t g = quantize_u8_dither(c->g, d);
+      uint32_t b = quantize_u8_dither(c->b, d);
+      px[(size_t)y * w + x] = (r << 24) | (g << 16) | (b << 8) | 0xFFu;
+    }
+  }
   free(tmp);
+  free(cur);
 }
 
 /* Soft studio poster synthesis per item ID */
@@ -760,16 +819,19 @@ static uint32_t *generate_cinema_texture(uint32_t tex_id, bool is_video,
         c.g *= vig;
         c.b *= vig;
       }
-      buf[(size_t)y * w + x] = pack_rgba(c.r, c.g, c.b, 1.0);
+      buf[(size_t)y * w + x] =
+          is_backdrop
+              ? pack_rgba_dither(c.r, c.g, c.b, 1.0, (int32_t)x, (int32_t)y)
+              : pack_rgba(c.r, c.g, c.b, 1.0);
     }
   }
 
   /* Hero backdrop gets lush pre-blurred atmospheric cinema bokeh */
   if (is_backdrop) {
-    blur_texture(buf, w, h, 7, 3);
+    blur_texture(buf, w, h, 7, 3, true);
   } else if (deflicker_480i) {
     /* Gentle 1px smoothing for CRT 480i deflicker parity */
-    blur_texture(buf, w, h, 1, 1);
+    blur_texture(buf, w, h, 1, 1, false);
   }
   return buf;
 }
@@ -796,9 +858,12 @@ typedef struct LiveBundle {
   char server_name[64];
   char user_name[64];
   bool has_room;
+  bool room_is_live;
   char room_code[MPX_APP_ROOM_CODE_MAX];
   char room_title[MPX_APP_TITLE_MAX];
   int32_t room_drift_ms;
+  MpxRoomSeat room_seats[8];
+  size_t room_seat_count;
 
   char shelf_headings[MPX_APP_SHELF_COUNT][32];
   bool shelf_heading_set[MPX_APP_SHELF_COUNT];
@@ -1039,7 +1104,30 @@ static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
         if (parse_i32_strict(cols[3], &drift)) {
           b->room_drift_ms = drift;
         }
+        b->room_is_live = (ncols >= 5u && strcmp(cols[4], "live") == 0);
         b->has_room = true;
+      }
+    } else if (strcmp(cols[0], "SEAT") == 0) {
+      if (ncols >= 5u && b->room_seat_count < 8u) {
+        uint32_t uid = 0u;
+        uint32_t can_create = 0u;
+        uint32_t present = 0u;
+        if (parse_u32_strict(cols[1], &uid) &&
+            parse_u32_strict(cols[3], &can_create) &&
+            parse_u32_strict(cols[4], &present)) {
+          MpxRoomSeat *seat = &b->room_seats[b->room_seat_count];
+          memset(seat, 0, sizeof(*seat));
+          seat->participant.plex_user_id = uid;
+          snprintf(seat->participant.device_id,
+                   sizeof(seat->participant.device_id), "together-user-%u",
+                   (unsigned int)uid);
+          seat->participant.can_create_room = (can_create != 0u);
+          seat->participant.is_present = (present != 0u);
+          copy_str_bounded(seat->display_name, sizeof(seat->display_name),
+                           cols[2]);
+          seat->ready = (present != 0u);
+          b->room_seat_count++;
+        }
       }
     }
   }
@@ -1143,43 +1231,55 @@ static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
   }
   app->player_paused = false;
 
-  /* Watch Together room wired to real server, user, and featured movie */
+  /* Watch Together room: real together.plex.tv seats when live, else honest Local Room preview */
+  const char *default_room_label = b->room_is_live ? "MPX" : "Local Room";
   copy_str_bounded(
       app->room_code, sizeof(app->room_code),
-      (b->has_room && b->room_code[0] != '\0') ? b->room_code : "MPX-LIVE");
-  int32_t drift_ms = b->has_room ? b->room_drift_ms : 8;
+      (b->has_room && b->room_code[0] != '\0') ? b->room_code
+                                               : default_room_label);
+  int32_t drift_ms = b->has_room ? b->room_drift_ms : 0;
   (void)mpx_sync_init(&app->sync, local_dev, 12u, false, app->player_pos_ms,
                       app->now_ms, mpx_drift_config_default());
   app->last_drift_ms = drift_ms;
   app->sync_ok = (drift_ms >= -250 && drift_ms <= 250);
 
   memset(&app->seats, 0, sizeof(app->seats));
-  app->seat_count = 2u;
   app->local_seat_index = 0u;
-
-  app->seats[0].participant.plex_user_id = 101u;
-  copy_str_bounded(app->seats[0].participant.device_id,
-                   sizeof(app->seats[0].participant.device_id), local_dev);
-  app->seats[0].participant.can_create_room = false;
-  app->seats[0].participant.is_present = true;
-  if (b->user_name[0] != '\0') {
-    snprintf(app->seats[0].display_name, sizeof(app->seats[0].display_name),
-             "%s \xC2\xB7 Console", b->user_name);
+  if (b->room_is_live && b->room_seat_count > 0u) {
+    app->seat_count = b->room_seat_count;
+    for (size_t i = 0u; i < b->room_seat_count && i < 8u; ++i) {
+      app->seats[i] = b->room_seats[i];
+    }
   } else {
-    copy_str_bounded(app->seats[0].display_name,
-                     sizeof(app->seats[0].display_name), "You \xC2\xB7 Console");
-  }
-  app->seats[0].ready = true;
+    app->seat_count = 2u;
+    app->seats[0].participant.plex_user_id = 101u;
+    copy_str_bounded(app->seats[0].participant.device_id,
+                     sizeof(app->seats[0].participant.device_id), local_dev);
+    app->seats[0].participant.can_create_room = false;
+    app->seats[0].participant.is_present = true;
+    if (b->user_name[0] != '\0') {
+      snprintf(app->seats[0].display_name, sizeof(app->seats[0].display_name),
+               "%s \xC2\xB7 %s", b->user_name,
+               b->room_is_live ? "Console" : "Preview");
+    } else {
+      copy_str_bounded(app->seats[0].display_name,
+                       sizeof(app->seats[0].display_name),
+                       b->room_is_live ? "You \xC2\xB7 Console"
+                                       : "Local \xC2\xB7 Preview");
+    }
+    app->seats[0].ready = true;
 
-  app->seats[1].participant.plex_user_id = 100u;
-  copy_str_bounded(app->seats[1].participant.device_id,
-                   sizeof(app->seats[1].participant.device_id), "plex-pms-host");
-  app->seats[1].participant.can_create_room = true;
-  app->seats[1].participant.is_present = true;
-  copy_str_bounded(app->seats[1].display_name,
-                   sizeof(app->seats[1].display_name),
-                   b->server_name[0] != '\0' ? b->server_name : "Plex Host");
-  app->seats[1].ready = true;
+    app->seats[1].participant.plex_user_id = 100u;
+    copy_str_bounded(app->seats[1].participant.device_id,
+                     sizeof(app->seats[1].participant.device_id),
+                     "plex-pms-host");
+    app->seats[1].participant.can_create_room = true;
+    app->seats[1].participant.is_present = true;
+    copy_str_bounded(app->seats[1].display_name,
+                     sizeof(app->seats[1].display_name),
+                     b->server_name[0] != '\0' ? b->server_name : "Plex PMS");
+    app->seats[1].ready = true;
+  }
 
   (void)mpx_social_init(&app->social, 16u, 8u);
   MpxChatMessage c1;
@@ -1188,8 +1288,13 @@ static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
   c1.user_id = 100u;
   copy_str_bounded(c1.author, sizeof(c1.author),
                    b->server_name[0] != '\0' ? b->server_name : "Plex");
-  snprintf(c1.body, sizeof(c1.body), "Direct stream synced (%+" PRId32 "ms)",
-           drift_ms);
+  if (b->room_is_live) {
+    snprintf(c1.body, sizeof(c1.body), "together.plex.tv room ready (%zu seats)",
+             app->seat_count);
+  } else {
+    copy_str_bounded(c1.body, sizeof(c1.body),
+                     "Local Room preview (pass --room-id for live)");
+  }
   c1.sent_at_ms = app->now_ms;
   (void)mpx_social_push_chat(&app->social, &c1);
 
@@ -1285,7 +1390,7 @@ static void deflicker_texture_480i(uint32_t *px, uint32_t w, uint32_t h) {
   free(tmp);
 }
 
-/* Cinema bokeh + editorial top/left exposure grade so real Plex art meets WCAG */
+/* Cinema bokeh + editorial top/left exposure grade with 4x4 Bayer dithering */
 static void grade_live_backdrop(uint32_t *px, uint32_t w, uint32_t h) {
   if (px == NULL || w == 0u || h == 0u) {
     return;
@@ -1297,7 +1402,7 @@ static void grade_live_backdrop(uint32_t *px, uint32_t w, uint32_t h) {
   if (blur_rad > 6) {
     blur_rad = 6;
   }
-  blur_texture(px, w, h, blur_rad, 2);
+  blur_texture(px, w, h, blur_rad, 2, true);
 
   for (uint32_t y = 0u; y < h; ++y) {
     double v = ((double)y + 0.5) / (double)h;
@@ -1306,10 +1411,11 @@ static void grade_live_backdrop(uint32_t *px, uint32_t w, uint32_t h) {
       double u = ((double)x + 0.5) / (double)w;
       double left_gain = 0.26 + 0.62 * smoothstep(0.0, 0.78, u);
       double gain = top_gain < left_gain ? top_gain : left_gain;
+      double d = bayer4x4_dither((int32_t)x, (int32_t)y);
       uint32_t c = px[(size_t)y * w + x];
-      uint32_t r = (uint32_t)((double)((c >> 24) & 0xFFu) * gain + 0.5);
-      uint32_t g = (uint32_t)((double)((c >> 16) & 0xFFu) * gain + 0.5);
-      uint32_t b = (uint32_t)((double)((c >> 8) & 0xFFu) * gain + 0.5);
+      uint32_t r = quantize_u8_dither((double)((c >> 24) & 0xFFu) * gain, d);
+      uint32_t g = quantize_u8_dither((double)((c >> 16) & 0xFFu) * gain, d);
+      uint32_t b = quantize_u8_dither((double)((c >> 8) & 0xFFu) * gain, d);
       px[(size_t)y * w + x] = (r << 24) | (g << 16) | (b << 8) | 0xFFu;
     }
   }
@@ -1617,7 +1723,45 @@ static void draw_rect_aa(SimRaster *r, MpxRect rc, uint32_t fill,
   }
 }
 
-/* 4-corner hardware gradient quad with optional anti-aliased rounded corners */
+static void put_pixel_clipped_dither(SimRaster *r, int32_t x, int32_t y,
+                                     double sr, double sg, double sb,
+                                     double sa, bool mark_ui) {
+  if (sa <= 0.0) {
+    return;
+  }
+  MpxRect c = current_clip(r);
+  if (x < c.x || x >= c.x + c.w || y < c.y || y >= c.y + c.h || x < 0 ||
+      y < 0 || (uint32_t)x >= r->w || (uint32_t)y >= r->h) {
+    return;
+  }
+  size_t idx = (size_t)y * r->w + (size_t)x;
+  double d = bayer4x4_dither(x, y);
+  double out_r, out_g, out_b;
+  if (sa >= 254.999) {
+    out_r = sr;
+    out_g = sg;
+    out_b = sb;
+  } else {
+    uint32_t dst = r->fb[idx];
+    double dr = (double)((dst >> 24) & 0xFFu);
+    double dg = (double)((dst >> 16) & 0xFFu);
+    double db = (double)((dst >> 8) & 0xFFu);
+    double a = sa / 255.0;
+    double inv = 1.0 - a;
+    out_r = sr * a + dr * inv;
+    out_g = sg * a + dg * inv;
+    out_b = sb * a + db * inv;
+  }
+  uint32_t qr = quantize_u8_dither(out_r, d);
+  uint32_t qg = quantize_u8_dither(out_g, d);
+  uint32_t qb = quantize_u8_dither(out_b, d);
+  r->fb[idx] = (qr << 24) | (qg << 16) | (qb << 8) | 0xFFu;
+  if (mark_ui) {
+    r->ui_mask[idx] = 1u;
+  }
+}
+
+/* 4-corner hardware gradient quad with 4x4 Bayer ordered dithering */
 static void draw_gradient_quad_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
   MpxRect rc = cmd->rect;
   bool mark_ui = (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u;
@@ -1666,13 +1810,12 @@ static void draw_gradient_quad_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
       double w01 = (1.0 - tx) * ty;
       double w11 = tx * ty;
 
-      uint32_t cr = (uint32_t)(tlr * w00 + trr * w10 + blr * w01 + brr * w11 + 0.5);
-      uint32_t cg = (uint32_t)(tlg * w00 + trg * w10 + blg * w01 + brg * w11 + 0.5);
-      uint32_t cb = (uint32_t)(tlb * w00 + trb * w10 + blb * w01 + brb * w11 + 0.5);
-      uint32_t ca = (uint32_t)((tla * w00 + tra * w10 + bla * w01 + bra * w11) * cov + 0.5);
-      if (ca > 0u) {
-        put_pixel_clipped(r, x, y, (cr << 24) | (cg << 16) | (cb << 8) | ca,
-                          mark_ui);
+      double cr = tlr * w00 + trr * w10 + blr * w01 + brr * w11;
+      double cg = tlg * w00 + trg * w10 + blg * w01 + brg * w11;
+      double cb = tlb * w00 + trb * w10 + blb * w01 + brb * w11;
+      double ca = (tla * w00 + tra * w10 + bla * w01 + bra * w11) * cov;
+      if (ca > 0.001) {
+        put_pixel_clipped_dither(r, x, y, cr, cg, cb, ca, mark_ui);
       }
     }
   }
@@ -1715,7 +1858,7 @@ static void draw_shadow_rect_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
 }
 
 /* Bilinear-sampled texture quad with anti-aliased rounded corners */
-static uint32_t sample_bilinear(const SimTexture *tex, double u, double v) {
+static RgbF sample_bilinear_f(const SimTexture *tex, double u, double v) {
   double fx = clamp01(u) * (double)(tex->w - 1u);
   double fy = clamp01(v) * (double)(tex->h - 1u);
   uint32_t x0 = (uint32_t)fx;
@@ -1735,12 +1878,21 @@ static uint32_t sample_bilinear(const SimTexture *tex, double u, double v) {
   double w01 = (1.0 - tx) * ty;
   double w11 = tx * ty;
 
-  uint32_t r = (uint32_t)(((c00 >> 24) & 0xFFu) * w00 + ((c10 >> 24) & 0xFFu) * w10 +
-                          ((c01 >> 24) & 0xFFu) * w01 + ((c11 >> 24) & 0xFFu) * w11 + 0.5);
-  uint32_t g = (uint32_t)(((c00 >> 16) & 0xFFu) * w00 + ((c10 >> 16) & 0xFFu) * w10 +
-                          ((c01 >> 16) & 0xFFu) * w01 + ((c11 >> 16) & 0xFFu) * w11 + 0.5);
-  uint32_t b = (uint32_t)(((c00 >> 8) & 0xFFu) * w00 + ((c10 >> 8) & 0xFFu) * w10 +
-                          ((c01 >> 8) & 0xFFu) * w01 + ((c11 >> 8) & 0xFFu) * w11 + 0.5);
+  RgbF out;
+  out.r = ((c00 >> 24) & 0xFFu) * w00 + ((c10 >> 24) & 0xFFu) * w10 +
+          ((c01 >> 24) & 0xFFu) * w01 + ((c11 >> 24) & 0xFFu) * w11;
+  out.g = ((c00 >> 16) & 0xFFu) * w00 + ((c10 >> 16) & 0xFFu) * w10 +
+          ((c01 >> 16) & 0xFFu) * w01 + ((c11 >> 16) & 0xFFu) * w11;
+  out.b = ((c00 >> 8) & 0xFFu) * w00 + ((c10 >> 8) & 0xFFu) * w10 +
+          ((c01 >> 8) & 0xFFu) * w01 + ((c11 >> 8) & 0xFFu) * w11;
+  return out;
+}
+
+static uint32_t sample_bilinear(const SimTexture *tex, double u, double v) {
+  RgbF c = sample_bilinear_f(tex, u, v);
+  uint32_t r = (uint32_t)(c.r + 0.5);
+  uint32_t g = (uint32_t)(c.g + 0.5);
+  uint32_t b = (uint32_t)(c.b + 0.5);
   return (r << 24) | (g << 16) | (b << 8) | 0xFFu;
 }
 
@@ -1777,11 +1929,16 @@ static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
         }
       }
       double u = u0 + (u1 - u0) * (px / (double)rc.w);
-      uint32_t col = sample_bilinear(tex, u, v);
-      if (cov < 0.998) {
-        col = scale_alpha(col, (uint32_t)(cov * 255.0 + 0.5));
+      if (!mark_ui) {
+        RgbF cf = sample_bilinear_f(tex, u, v);
+        put_pixel_clipped_dither(r, x, y, cf.r, cf.g, cf.b, cov * 255.0, false);
+      } else {
+        uint32_t col = sample_bilinear(tex, u, v);
+        if (cov < 0.998) {
+          col = scale_alpha(col, (uint32_t)(cov * 255.0 + 0.5));
+        }
+        put_pixel_clipped(r, x, y, col, true);
       }
-      put_pixel_clipped(r, x, y, col, mark_ui);
     }
   }
 }

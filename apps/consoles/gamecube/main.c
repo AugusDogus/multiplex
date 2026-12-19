@@ -20,6 +20,14 @@ int main(void) {
     return 1;
   }
 
+  /*
+   * Network/BBA TLS HAL is intentionally MPX_ERR_UNSUPPORTED until hardware-
+   * proven; seed the offline Multiplex showcase catalog so Dolphin and real
+   * DOL-001 hardware immediately render Home, Room, Detail & Player with full
+   * GameCube PAD D-pad/stick navigation over GX.
+   */
+  (void)mpx_app_seed_demo(&g_app);
+
   uint64_t frame_ms = 0u;
   char perf_buf[384];
   for (;;) {

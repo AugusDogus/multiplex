@@ -95,3 +95,30 @@ test("encoded values cross the wire and implementations see decoded values", asy
     stdout: '"43"',
   });
 });
+
+test("CLI preserves numeric strings for object union variants exposed to MCP", async () => {
+  const edit = defineContract({
+    name: "edit",
+    description: "Edit an entry",
+    input: S.Union([
+      S.Struct({ id: S.String, count: S.Int }),
+      S.Struct({ id: S.String, remove: S.Boolean }),
+    ]),
+    output: S.String,
+    error: S.Never,
+  });
+  const edits = createRegistry([implement(edit, ({ id }) => Effect.succeed(id))]);
+  expect(await toCli(edits)(["edit", "--id", "101", "--count", "42"])).toEqual({
+    exitCode: 0,
+    stdout: "101",
+  });
+  expect(await toCli(edits)(["edit", "--id", "102", "--remove"])).toEqual({
+    exitCode: 0,
+    stdout: "102",
+  });
+  expect(
+    await toMcpServer(edits).handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  ).toMatchObject({
+    result: { tools: [{ inputSchema: { type: "object", anyOf: expect.any(Array) } }] },
+  });
+});

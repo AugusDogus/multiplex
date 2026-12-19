@@ -28,8 +28,69 @@ enum class MediaKind(val label: String) {
 @Serializable
 data class Section(val key: String, val type: String, val title: String)
 
+/** Plex `Stream.streamType`: 1 video, 2 audio, 3 subtitle. Other stream types are ignored. */
+enum class StreamKind(val wire: Int) {
+    Video(1),
+    Audio(2),
+    Subtitle(3),
+    ;
+
+    companion object {
+        fun fromWire(type: Int): StreamKind? = entries.firstOrNull { it.wire == type }
+    }
+}
+
+/** One `Media.Part.Stream` as reported by `/library/metadata/{id}`. */
 @Serializable
-data class Part(val key: String, val container: String? = null)
+data class Stream(
+    val id: Long,
+    val streamType: Int,
+    val index: Int? = null,
+    val codec: String? = null,
+    val language: String? = null,
+    val languageCode: String? = null,
+    val title: String? = null,
+    val displayTitle: String? = null,
+    val extendedDisplayTitle: String? = null,
+    val selected: Boolean = false,
+    val default: Boolean = false,
+    val forced: Boolean = false,
+) {
+    val kind: StreamKind? get() = StreamKind.fromWire(streamType)
+
+    /** Human label, preferring Plex's rendered titles over raw language codes. */
+    val label: String get() = extendedDisplayTitle ?: displayTitle ?: title ?: language ?: languageCode ?: codec ?: "Track $id"
+}
+
+@Serializable
+data class Part(
+    val key: String,
+    val container: String? = null,
+    val id: Long? = null,
+    @SerialName("Stream") val streams: List<Stream> = emptyList(),
+) {
+    fun streams(kind: StreamKind): List<Stream> = streams.filter { it.kind == kind }
+}
+
+/** Plex chapter markers. Only intros and credits drive skip prompts; others are kept for display. */
+enum class MarkerKind { Intro, Credits, Other }
+
+/** `Marker` from `?includeMarkers=1`, offsets in milliseconds on the media timeline. */
+@Serializable
+data class Marker(
+    val type: String,
+    val startTimeOffset: Long,
+    val endTimeOffset: Long,
+) {
+    val kind: MarkerKind
+        get() = when (type) {
+            "intro" -> MarkerKind.Intro
+            "credits" -> MarkerKind.Credits
+            else -> MarkerKind.Other
+        }
+
+    fun contains(positionMs: Long): Boolean = positionMs in startTimeOffset until endTimeOffset
+}
 
 /** Plex `Media` element. EPG grid entries reuse it with channel and airing fields. */
 @Serializable
@@ -69,9 +130,26 @@ data class MediaItem(
     val viewOffset: Long? = null,
     val parentRatingKey: String? = null,
     val grandparentRatingKey: String? = null,
+    val grandparentThumb: String? = null,
+    val grandparentArt: String? = null,
+    val viewCount: Int? = null,
+    val leafCount: Int? = null,
+    val viewedLeafCount: Int? = null,
     @SerialName("Media") val media: List<MediaInfo> = emptyList(),
+    @SerialName("Marker") val markers: List<Marker> = emptyList(),
 ) {
     val firstPart: Part? get() = media.firstOrNull()?.parts?.firstOrNull()
+
+    /** Fully watched: a played leaf, or a container whose every leaf has been played. */
+    val isWatched: Boolean
+        get() {
+            val leaves = leafCount
+            return if (leaves != null && leaves > 0) (viewedLeafCount ?: 0) >= leaves else (viewCount ?: 0) > 0
+        }
+
+    /** The intro or credits marker covering [positionMs], if any. */
+    fun activeMarker(positionMs: Long): Marker? =
+        markers.firstOrNull { it.kind != MarkerKind.Other && it.contains(positionMs) }
 
     val isPlayable: Boolean get() = type in PLAYABLE_TYPES && firstPart != null
 
@@ -90,6 +168,33 @@ data class MediaItem(
 
 /** A presented library: one Plex section mapped to a Multiplex media kind. */
 data class Library(val kind: MediaKind, val section: Section, val items: List<MediaItem>)
+
+/** A `/hubs/...` row (Continue Watching, or one search result type such as `movie` or `episode`). */
+@Serializable
+data class Hub(
+    val hubIdentifier: String? = null,
+    val title: String,
+    val type: String? = null,
+    val size: Int? = null,
+    @SerialName("Metadata") val items: List<MediaItem> = emptyList(),
+)
+
+/** `X-Plex-Container-Start` / `X-Plex-Container-Size` window over a section listing. */
+data class Page(val start: Int, val size: Int) {
+    init {
+        require(start >= 0 && size > 0) { "Page needs start >= 0 and size > 0, got start=$start size=$size" }
+    }
+}
+
+/** Plex `sort=` value over an attribute such as `titleSort`, `addedAt` or `originallyAvailableAt`. */
+data class LibrarySort(val attribute: String, val descending: Boolean = false) {
+    val wire: String get() = if (descending) "$attribute:desc" else attribute
+}
+
+/** A window of a section listing plus the total the server reported, for infinite scroll. */
+data class ItemsPage(val items: List<MediaItem>, val start: Int, val totalSize: Int?) {
+    val hasMore: Boolean get() = totalSize != null && start + items.size < totalSize
+}
 
 // Live TV
 

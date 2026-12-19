@@ -26,6 +26,8 @@ export type ShelfProps<T> = {
   readonly items: readonly T[];
   readonly itemKey: (item: T) => string;
   readonly renderTile: (item: T, nav: ShelfTileNav) => ReactNode;
+  /** Opens the full collection: the title becomes a link and the row ends with a "See all" cap. */
+  readonly onSeeAll?: () => void;
 };
 
 function focusTile(root: Element | null, index: number) {
@@ -43,10 +45,22 @@ export function Shelf<T>(props: ShelfProps<T>) {
   const [active, setActive] = useState(() => memory.get(props.id));
   const list = useRef<HTMLDivElement>(null);
   const titleId = `${props.id}-title`;
+  const { onSeeAll } = props;
+  // The "See all" cap is one more roving stop after the last tile.
+  const length = props.items.length + (onSeeAll ? 1 : 0);
+  const stop = Math.min(active, length - 1);
+  const nav = (index: number) => ({
+    index,
+    tabIndex: index === stop ? 0 : -1,
+    onFocus: () => {
+      memory.set(props.id, index);
+      setActive(index);
+    },
+  });
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!ShelfNav.isNavKey(event.key)) return;
-    const next = ShelfNav.within(active, event.key, props.items.length);
+    const next = ShelfNav.within(active, event.key, length);
     if (next !== undefined) {
       event.preventDefault();
       focusTile(list.current, next);
@@ -66,21 +80,35 @@ export function Shelf<T>(props: ShelfProps<T>) {
   return (
     <section className="mpx-shelf" data-mpx-shelf={props.id} aria-labelledby={titleId}>
       <h2 className="mpx-shelf__title" id={titleId}>
-        {props.title}
+        {onSeeAll ? (
+          <button type="button" className="mpx-shelf__link" onClick={onSeeAll}>
+            {props.title}
+            <span aria-hidden="true"> ›</span>
+          </button>
+        ) : (
+          props.title
+        )}
       </h2>
       <div className="mpx-shelf__row" ref={list} role="list" onKeyDown={onKeyDown}>
         {props.items.map((item, index) => (
           <div role="listitem" key={props.itemKey(item)}>
-            {props.renderTile(item, {
-              index,
-              tabIndex: index === Math.min(active, props.items.length - 1) ? 0 : -1,
-              onFocus: () => {
-                memory.set(props.id, index);
-                setActive(index);
-              },
-            })}
+            {props.renderTile(item, nav(index))}
           </div>
         ))}
+        {onSeeAll ? (
+          <div role="listitem">
+            <button
+              type="button"
+              className="mpx-shelf__more"
+              data-index={props.items.length}
+              tabIndex={nav(props.items.length).tabIndex}
+              onFocus={nav(props.items.length).onFocus}
+              onClick={onSeeAll}
+            >
+              See all
+            </button>
+          </div>
+        ) : null}
       </div>
     </section>
   );

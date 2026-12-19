@@ -28,6 +28,8 @@ use thiserror::Error;
 /// Typed errors returned by playback backends and video surfaces.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PlaybackError {
+    #[error("GStreamer could not {0}. Check the media and installed playback plugins.")]
+    Pipeline(&'static str),
     #[error(
         "invalid video surface dimensions: {width}x{height} (must be non-zero even dimensions)"
     )]
@@ -336,8 +338,7 @@ impl PlaybackBackend for MockVideoSurface {
             media_kind: self.media_kind,
             position_ms: self.position_ms,
             duration_ms: self.duration_ms,
-            buffered_ms: (self.duration_ms / 10)
-                .min(self.duration_ms.saturating_sub(self.position_ms)),
+            buffered_ms: 0,
             volume: self.volume,
             muted: self.muted,
             playback_rate: self.playback_rate,

@@ -24,9 +24,18 @@ p {
   color: var(--mpx-color-text-secondary);
 }
 
-p:first-child {
+header {
+  display: flex;
+  align-items: center;
+  gap: var(--mpx-min-text);
   color: var(--mpx-color-accent);
   font-size: var(--mpx-font-size-caption);
+  padding-block-end: var(--mpx-min-text);
+}
+
+.logo {
+  width: var(--mpx-font-size-title);
+  height: var(--mpx-font-size-title);
 }
 
 nav {

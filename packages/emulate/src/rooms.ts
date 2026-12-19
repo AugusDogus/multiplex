@@ -204,6 +204,15 @@ export function rooms() {
   let next = 1;
   async function route(req: Request, url: URL, userId: number) {
     const { pathname: path } = url;
+    // Control clients use fresh synthetic accounts. Expose only room summaries
+    // here, keeping /rooms and SyncPlay scoped to membership.
+    if (path === "/emulate/rooms" && req.method === "GET")
+      return Response.json({
+        rooms: Array.from(all.values(), (room) => {
+          const { id, title, type } = room.snapshot();
+          return { id, title, type };
+        }),
+      });
     if (path === "/rooms") {
       if (req.method === "GET")
         return Response.json({
