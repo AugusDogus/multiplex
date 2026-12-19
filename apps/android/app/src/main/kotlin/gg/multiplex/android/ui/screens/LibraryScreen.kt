@@ -92,7 +92,7 @@ fun LibraryScreen(kind: MediaKind, libraries: List<Library>, viewModel: AppViewM
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter)) {
             hero?.let { item ->
                 item(key = "hero") {
-                    MultiplexHero(item.title, item.art ?: item.thumb, overline = kind.label, summary = item.summary) {
+                    MultiplexHero(item.title, item.art ?: item.thumb, summary = item.summary) {
                         Button(onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else details = item }) {
                             Icon(Icons.Default.PlayArrow, null)
                             Text(if (item.isPlayable) "Play" else "Open")

@@ -93,7 +93,6 @@ export function Home(props: {
     <main className="web-home">
       {featured ? (
         <Hero
-          overline={`On ${server.name}`}
           title={featured.title}
           meta={[
             featured.year,

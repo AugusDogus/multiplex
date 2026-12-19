@@ -78,7 +78,6 @@ struct FeaturedHero: View {
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         MultiplexHero(
             title: item.title,
-            overline: item.year.map(String.init),
             summary: item.summary,
             backdrop: app.artwork(item.art ?? item.thumb, width: height * CGFloat(aspect.ratio) * displayScale, aspect: aspect)
         ) {

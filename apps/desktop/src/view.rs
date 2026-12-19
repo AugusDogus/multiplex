@@ -507,15 +507,6 @@ fn hero_section(s: &DesktopState) -> El {
             .color(c(P.text_primary)),
         );
 
-    let overline = if !s.is_live() {
-        "FEATURED IN WATCH TOGETHER".to_owned()
-    } else if s.details {
-        "DETAILS    ·    ENTER TO PLAY    ·    ESC TO RETURN".to_owned()
-    } else if let Some(server) = &s.server_name {
-        format!("ON {}    ·    ENTER FOR DETAILS", server.to_uppercase())
-    } else {
-        "LIBRARY    ·    ENTER FOR DETAILS".to_owned()
-    };
     let meta = s.active_subtitle.replace(" | ", "   ·   ");
     let synopsis = match featured {
         Some(MediaItem::Movie(m)) => m.summary.clone(),
@@ -525,11 +516,6 @@ fn hero_section(s: &DesktopState) -> El {
     let mut copy = col()
         .gap(space::XS + space::XS / 2.0)
         .max_w(VIEW_W * primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.0 * 1.4)
-        .child(
-            text(overline)
-                .font(font(TypeRole::Overline, 300.0))
-                .color(c(P.accent)),
-        )
         .child(
             text(s.active_title.as_str())
                 .truncate()

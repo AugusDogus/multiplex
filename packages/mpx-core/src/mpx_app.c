@@ -1516,18 +1516,8 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   int16_t hero_x = (int16_t)(safe.x + (is_t4 ? 8 : 16));
   int16_t hero_text_w = (int16_t)((safe.w * 62) / 100);
 
-  /* Quiet featured eyebrow in crisp monochrome silver */
-  MpxRect eyebrow_r = {hero_x, even_i16(safe.y + (is_t4 ? 44 : 104)),
-                       hero_text_w, is_t4 ? 16 : 24};
-  st = mpx_draw_glyph_run(list, eyebrow_r, "FEATURED  \xC2\xB7  DIRECT PLAY",
-                          MPX_COLOR_TEXT_SECONDARY_RGBA8, ts.caption,
-                          MPX_ALIGN_LEFT, 5u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
   /* Hero Display Title (Inter Display Bold) */
-  MpxRect title_r = {hero_x, even_i16(eyebrow_r.y + eyebrow_r.h + (is_t4 ? 2 : 6)),
+  MpxRect title_r = {hero_x, even_i16(safe.y + (is_t4 ? 62 : 134)),
                      hero_text_w, is_t4 ? 34 : (is_t2 ? 68 : 48)};
   st = mpx_draw_glyph_run_ellipsized(list, title_r, feat->title,
                                      MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.display,
