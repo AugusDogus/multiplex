@@ -624,8 +624,16 @@ impl Worker {
     }
 
     fn change_quality(&mut self, quality: Quality, force_hls: bool) -> Result<()> {
+        let switching = self.pending_switch.is_some();
         let details = self.active_details().clone();
-        self.replan(&details, quality, force_hls)
+        self.replan(&details, quality, force_hls).map_err(|error| {
+            // A failed reload stops the pending pipeline. Planning errors leave it intact.
+            if switching && self.player.is_none() {
+                self.abandon_switch(error)
+            } else {
+                error
+            }
+        })
     }
 
     // Playback continues if planning fails. A failed load stops it, because the
@@ -719,7 +727,6 @@ impl Worker {
 
     fn restore_tracks(&mut self) -> Result<()> {
         if self.transcode.is_none()
-            && self.details.selected(2).is_some()
             && let Some(index) = self.details.selected_index(2)
         {
             self.switch_track(Setting::Audio(index))?;
@@ -1370,7 +1377,7 @@ mod tests {
             ));
             assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=7");
             assert_eq!(requests.try_recv()?, "/library/parts/42?audioStreamID=6");
-            assert_eq!(worker.details.selected(2).map(|s| s.id), Some(6));
+            assert_eq!(audio(worker), Some(6));
             assert_eq!(worker.server_tracks, confirmed(6, None));
             assert!(worker.player.is_some());
 
@@ -1386,7 +1393,7 @@ mod tests {
                 format!("/video/:/transcode/universal/stop?session={old_session}")
             );
             assert_eq!(worker.server_tracks, confirmed(6, None));
-            assert_eq!(worker.details.selected(2).map(|s| s.id), Some(6));
+            assert_eq!(audio(worker), Some(6));
             Ok(())
         })
     }
@@ -1399,7 +1406,7 @@ mod tests {
     }
 
     fn audio(worker: &Worker) -> Option<u64> {
-        worker.details.selected(2).map(|stream| stream.id)
+        worker.details.effective_audio().map(|stream| stream.id)
     }
 
     fn stop_request(worker: &Worker) -> std::result::Result<String, &'static str> {
@@ -1407,6 +1414,135 @@ mod tests {
         Ok(format!(
             "/video/:/transcode/universal/stop?session={session}"
         ))
+    }
+
+    fn default_french_audio() -> serde_json::Value {
+        serde_json::json!([
+            {"id":5,"streamType":2,"language":"English"},
+            {"id":6,"streamType":2,"language":"French","default":true}
+        ])
+    }
+
+    #[test]
+    fn direct_play_restores_default_french_audio_on_playbin() -> TestResult {
+        use gstreamer::prelude::ObjectExt;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("bilingual.mp4");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64"])
+                .args(["-f", "lavfi", "-i", "sine=frequency=440"])
+                .args(["-f", "lavfi", "-i", "sine=frequency=880"])
+                .args(["-map", "0:v", "-map", "1:a", "-map", "2:a"])
+                .args([
+                    "-metadata:s:a:0",
+                    "language=eng",
+                    "-metadata:s:a:1",
+                    "language=fra"
+                ])
+                .args(["-disposition:a:0", "0", "-disposition:a:1", "default"])
+                .args(["-c:v", "libx264", "-c:a", "aac", "-t", "2"])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        with_direct_play(|worker, requests| {
+            worker.details.streams = serde_json::from_value(default_french_audio())?;
+            worker.server_tracks = ServerTracks::from_details(&worker.details);
+            let mut player = InWindowPlayer::new(rune::NativeSurface::new())?;
+            let playbin = player.playbin();
+            let sink = gstreamer::ElementFactory::make("fakesink")
+                .property("sync", true)
+                .build()?;
+            playbin.set_property("audio-sink", &sink);
+            let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+            player.load(url.as_str(), MediaKind::Movie, 2000)?;
+            let start = Instant::now();
+            while !player.ready() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(6),
+                    "audio preroll timed out"
+                );
+                thread::sleep(Duration::from_millis(10));
+                player.tick(0)?;
+            }
+            assert_eq!(playbin.property::<i32>("n-audio"), 2);
+            let wait_for_audio = |index| {
+                let start = Instant::now();
+                while playbin.property::<i32>("current-audio") != index
+                    && start.elapsed() < Duration::from_secs(3)
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(playbin.property::<i32>("current-audio"), index);
+            };
+            // Force a real switch even if the demuxer already honored the container default.
+            player.configure(Setting::Audio(0))?;
+            wait_for_audio(0);
+            player.pause()?;
+            worker.player = Some(Box::new(player));
+            worker.restore_tracks()?;
+            // playbin reports the new track once audio buffers flow again.
+            worker.player.as_mut().ok_or("player")?.play()?;
+            wait_for_audio(1);
+            assert!(worker.transcode.is_none());
+            assert!(requests.try_recv().is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn picker_direct_play_and_pms_recovery_use_the_same_audio() -> TestResult {
+        let selected = serde_json::json!([
+            {"id":5,"streamType":2,"default":true},{"id":6,"streamType":2,"selected":true}
+        ]);
+        let unflagged = serde_json::json!([{"id":5,"streamType":2},{"id":7,"streamType":2}]);
+        for (streams, index, id, other) in [
+            (selected, 1, 6, 5),
+            (default_french_audio(), 1, 6, 5),
+            (unflagged, 0, 5, 7),
+        ] {
+            with_fixture(|worker, fx| {
+                worker.details.streams = serde_json::from_value(streams)?;
+                worker.server_tracks = ServerTracks::from_details(&worker.details);
+                let picker =
+                    crate::state::Cinema::new(rune::NativeSurface::new(), worker.details.clone());
+                assert_eq!(picker.audio, index);
+                let configured = std::rc::Rc::new(std::cell::Cell::new(None));
+                worker.player = Some(Box::new(AsyncPlayer {
+                    surface: MockVideoSurface::new(16, 16)?,
+                    preroll: std::rc::Rc::new(std::cell::Cell::new(Preroll::Ready)),
+                    configured_audio: configured.clone(),
+                }));
+                worker.restore_tracks()?;
+                assert_eq!(configured.get(), Some(index));
+                assert!(worker.transcode.is_none());
+                assert!(fx.requests.try_recv().is_err());
+
+                worker.change_quality(Quality::P720, false)?;
+                fx.puts.send(support::PutReply::Drop)?;
+                assert!(matches!(
+                    worker.switch_track(Setting::Audio(1 - index)),
+                    Err(Error::TrackSwitch {
+                        plex: PlexTracks::Committed,
+                        ..
+                    })
+                ));
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    format!("/library/parts/42?audioStreamID={other}")
+                );
+                assert_eq!(
+                    fx.requests.try_recv()?,
+                    format!("/library/parts/42?audioStreamID={id}")
+                );
+                assert_eq!(worker.server_tracks, confirmed(id, None));
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -1599,12 +1735,14 @@ mod tests {
         Ready,
         Loading,
         Fails,
+        FailLoad,
     }
 
     /// Prerolls every load until the test resolves it, like the GStreamer player.
     struct AsyncPlayer {
         surface: MockVideoSurface,
         preroll: std::rc::Rc<std::cell::Cell<Preroll>>,
+        configured_audio: std::rc::Rc<std::cell::Cell<Option<i32>>>,
     }
     impl PlaybackBackend for AsyncPlayer {
         fn load(
@@ -1613,6 +1751,9 @@ mod tests {
             kind: MediaKind,
             duration_ms: u64,
         ) -> std::result::Result<(), PlaybackError> {
+            if self.preroll.get() == Preroll::FailLoad {
+                return Err(PlaybackError::Pipeline("load this item"));
+            }
             self.preroll.set(Preroll::Loading);
             self.surface.load(key, kind, duration_ms)
         }
@@ -1647,6 +1788,10 @@ mod tests {
             Ok(())
         }
         fn configure(&mut self, setting: Setting) -> std::result::Result<(), PlaybackError> {
+            if let Setting::Audio(index @ 0..=2) = setting {
+                self.configured_audio.set(Some(index));
+                return Ok(());
+            }
             LivePlayer::configure(&mut self.surface, setting)
         }
         fn external(&mut self, session: &Session, key: &str) -> Result<()> {
@@ -1666,6 +1811,7 @@ mod tests {
         worker.player = Some(Box::new(AsyncPlayer {
             surface: MockVideoSurface::new(16, 16)?,
             preroll: preroll.clone(),
+            configured_audio: Default::default(),
         }));
         worker.change_quality(Quality::P720, false)?;
         preroll.set(Preroll::Ready);
@@ -1839,6 +1985,7 @@ mod tests {
             worker.player = Some(Box::new(AsyncPlayer {
                 surface: MockVideoSurface::new(16, 16)?,
                 preroll: preroll.clone(),
+                configured_audio: Default::default(),
             }));
             worker.handle(Command::Configure(Setting::Subtitle(None)))?;
             assert!(worker.transcode.is_none());
@@ -1974,6 +2121,35 @@ mod tests {
             })?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn failed_quality_load_during_audio_preroll_restores_committed_pms_audio() -> TestResult {
+        with_fixture(|worker, fx| {
+            let preroll = pending_audio_switch(worker, fx)?;
+            let stop = stop_request(worker)?;
+            preroll.set(Preroll::FailLoad);
+            assert!(matches!(
+                worker.change_quality(Quality::P480, false),
+                Err(Error::TrackSwitch {
+                    playback: TrackPlayback::Stopped,
+                    plex: PlexTracks::Committed,
+                    ..
+                })
+            ));
+            assert_eq!(fx.requests.try_recv()?, stop);
+            assert!(
+                fx.requests
+                    .try_recv()?
+                    .starts_with("/video/:/transcode/universal/stop?session=")
+            );
+            assert_eq!(fx.requests.try_recv()?, "/library/parts/42?audioStreamID=6");
+            assert!(fx.requests.try_recv().is_err());
+            assert_eq!(worker.server_tracks, confirmed(6, None));
+            assert!(worker.player.is_none());
+            assert!(worker.pending_switch.is_none());
+            Ok(())
+        })
     }
 
     #[test]

@@ -274,6 +274,10 @@ impl InWindowPlayer {
         player.subtitle(None)?;
         Ok(player)
     }
+    #[cfg(test)]
+    pub(crate) fn playbin(&self) -> gst::Element {
+        self.pipeline.clone()
+    }
     fn state(&self, state: gst::State) -> Result<()> {
         self.pipeline
             .set_state(state)
