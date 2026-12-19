@@ -305,22 +305,25 @@ function fakePairPart(initial: TrackSelection) {
     plans: 0,
   };
   const requests: SavedStreams[] = [];
-  const pending: (() => void)[] = [];
+  const pending: ((reply: Result.Result<void, Fail>) => void)[] = [];
   const put = (streams: SavedStreams) => {
     requests.push(streams);
     const landed = Promise.withResolvers<Result.Result<void, Fail>>();
-    pending.push(() => {
-      state.saved = { ...state.saved, ...streams };
-      landed.resolve(Result.void);
+    pending.push((reply) => {
+      if (Result.isSuccess(reply)) state.saved = { ...state.saved, ...streams };
+      landed.resolve(reply);
     });
     return landed.promise;
   };
-  /** Delivers the oldest PUT still on the wire; false when none is. */
-  const land = () => {
-    const deliver = pending.shift();
-    deliver?.();
-    return deliver !== undefined;
+  const deliver = (reply: Result.Result<void, Fail>) => {
+    const next = pending.shift();
+    next?.(reply);
+    return next !== undefined;
   };
+  /** Delivers the oldest PUT still on the wire; false when none is. */
+  const land = () => deliver(Result.void);
+  /** Fails the oldest PUT still on the wire without saving it; false when none is. */
+  const fail = (message: string) => deliver(Result.fail({ message }));
   const request = (
     from: TrackSelection,
     to: TrackSelection,
@@ -339,7 +342,7 @@ function fakePairPart(initial: TrackSelection) {
     },
     discard: () => {},
   });
-  return { state, requests, land, request };
+  return { state, requests, land, fail, request };
 }
 
 /** What Web shows: a pick only once its switch applies; failed and stale switches change nothing. */
@@ -351,6 +354,35 @@ function webPicker(initial: TrackSelection) {
     return outcome;
   };
   return { shown, show };
+}
+
+/**
+ * (audio=2, sub=4) plays; PUT sub=5 lands on PMS but audio=3 supersedes it, then PUT audio=3
+ * fails. Returns the outcomes once the restore PUT is on the wire.
+ */
+async function supersededSaveThenFailedSave() {
+  const initial = pick(delivery("burn"), "4", "2");
+  const switcher = TrackSwitch.make();
+  const part = fakePairPart(initial);
+  const web = webPicker(initial);
+
+  const sub5 = switcher.run(part.request(initial, { ...initial, subtitleId: "5" })).then(web.show);
+  await settle();
+  const audio3 = switcher.run(part.request(initial, { ...initial, audioId: "3" })).then(web.show);
+  await settle();
+
+  expect(part.land()).toBe(true);
+  expect(part.state.saved).toEqual({ audioStreamID: 2, subtitleStreamID: 5 });
+  await settle();
+  expect(part.fail("PUT audio=3 failed")).toBe(true);
+  await settle();
+  // PMS drifted to the superseded sub=5 pick, so the failed switch puts back what plays.
+  expect(part.requests).toEqual([
+    { audioStreamID: 2, subtitleStreamID: 5 },
+    { audioStreamID: 3, subtitleStreamID: 4 },
+    { audioStreamID: 2, subtitleStreamID: 4 },
+  ]);
+  return { initial, part, web, sub5, audio3 };
 }
 
 describe("track switch ordering and rollback", () => {
@@ -627,6 +659,54 @@ describe("track switch ordering and rollback", () => {
       { audioStreamID: 2, subtitleStreamID: 4 },
     ]);
     expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+  });
+
+  test("a failed save after a superseded save landed restores the playing pair on PMS", async () => {
+    const { initial, part, web, sub5, audio3 } = await supersededSaveThenFailedSave();
+    expect(part.land()).toBe(true);
+
+    expect(await sub5).toEqual({ kind: "Superseded" });
+    expect(await audio3).toEqual({
+      kind: "Failed",
+      selection: initial,
+      error: { message: "PUT audio=3 failed" },
+    });
+    expect(web.shown.selection).toEqual(initial);
+    expect(part.state.saved).toEqual({ audioStreamID: 2, subtitleStreamID: 4 });
+    expect(part.state.saved).toEqual(TrackSelection.streams(web.shown.selection));
+    expect(part.state.plans).toBe(0);
+  });
+
+  test("a failed restore after a failed save is reported with the save failure", async () => {
+    const { initial, part, web, audio3 } = await supersededSaveThenFailedSave();
+    expect(part.fail("PUT restore failed")).toBe(true);
+
+    expect(await audio3).toEqual({
+      kind: "Failed",
+      selection: initial,
+      error: { message: "PUT audio=3 failed" },
+      restoreError: { message: "PUT restore failed" },
+    });
+    expect(web.shown.selection).toEqual(initial);
+    expect(part.state.saved).toEqual({ audioStreamID: 2, subtitleStreamID: 5 });
+  });
+
+  test("a failed save with no superseded save landed sends no restore", async () => {
+    const initial = pick(delivery("burn"), "4", "2");
+    const switcher = TrackSwitch.make();
+    const part = fakePairPart(initial);
+    const applied = switcher.run(part.request(initial, { ...initial, subtitleId: "5" }));
+    await settle();
+    expect(part.land()).toBe(true);
+    expect(await applied).toMatchObject({ kind: "Replanned", planned: "session-2-5" });
+
+    const next = { ...initial, subtitleId: "5" };
+    const failing = switcher.run(part.request(next, { ...next, audioId: "3" }));
+    await settle();
+    expect(part.fail("PUT audio=3 failed")).toBe(true);
+    expect(await failing).toMatchObject({ kind: "Failed", selection: next });
+    expect(part.requests).toHaveLength(2);
+    expect(part.state.saved).toEqual(TrackSelection.streams(next));
   });
 
   test("a re-plan with nothing to save still waits for an earlier write to land", async () => {

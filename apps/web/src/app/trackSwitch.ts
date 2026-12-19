@@ -12,7 +12,10 @@ export type Replan = "IfChanged" | "Always";
 type Persist<E> = {
   /** Saves the streams of `to`. */
   readonly save: () => Promise<Result.Result<void, E>>;
-  /** Saves the streams of `from` again, after `save` landed but the re-plan failed. */
+  /**
+   * Saves the streams of `from` again: after `save` landed but the re-plan failed, or after `save`
+   * failed while the server still holds an earlier superseded pick.
+   */
   readonly restore: () => Promise<Result.Result<void, E>>;
 };
 
@@ -33,7 +36,7 @@ export type SwitchRequest<A, E> = {
  * - `Kept`: `to` is applied on the playing stream (client-rendered or unchanged tracks).
  * - `Replanned`: `to` is applied by attaching `planned`.
  * - `Failed`: nothing changed; `selection` is still what plays, so the same pick can be retried.
- *   `restoreError` is set when the server kept the failed pick because restoring `from` failed.
+ *   `restoreError` is set when restoring `from` on the server failed, so it still holds another pick.
  * - `Superseded`: a newer switch started; this one's result is ignored.
  */
 type SwitchOutcome<A, E> =
@@ -67,6 +70,11 @@ export const TrackSwitch = {
     let ticket = 0;
     let writes: Promise<unknown> = Promise.resolve();
     /**
+     * The server holds streams no applied switch shows: a save landed for a pick a newer one
+     * superseded, or a restore failed. Updated as each write settles, in server order.
+     */
+    let serverDrifted = false;
+    /**
      * Runs `write` once every earlier write settles, so the server never sees overlapping
      * `selectStreams` requests. Must be called synchronously in ticket order.
      */
@@ -78,6 +86,16 @@ export const TrackSwitch = {
       );
       return done;
     };
+    /**
+     * Saves `from` again so the server holds what plays. Queued when called, so any newer pick's
+     * write still lands after it.
+     */
+    const restore = <E>(persist: Persist<E>) =>
+      serialize(async () => {
+        const result = await persist.restore();
+        serverDrifted = Result.isFailure(result);
+        return result;
+      });
     return {
       run: async (request) => {
         const mine = ++ticket;
@@ -85,12 +103,24 @@ export const TrackSwitch = {
         const { persist } = request;
         // Queued even without a write, so planning waits for every earlier write to land. A newer
         // pick queued behind this one will write its own streams: skip this write.
-        const saved = await serialize(() =>
-          stale() || !persist ? Promise.resolve(undefined) : persist.save(),
-        );
+        const saved = await serialize(async () => {
+          if (stale() || !persist) return undefined;
+          const result = await persist.save();
+          // A save that lands for a stale pick leaves the server on streams Web never applies.
+          if (Result.isSuccess(result)) serverDrifted = stale();
+          return result;
+        });
         if (stale()) return superseded;
-        if (saved !== undefined && Result.isFailure(saved))
-          return { kind: "Failed", selection: request.from, error: saved.failure };
+        if (saved !== undefined && Result.isFailure(saved)) {
+          const failed = { kind: "Failed", selection: request.from, error: saved.failure } as const;
+          // This save never landed, but an earlier superseded one did: put back what plays.
+          if (!persist || !serverDrifted) return failed;
+          const restored = await restore(persist);
+          if (stale()) return superseded;
+          return Result.isFailure(restored)
+            ? { ...failed, restoreError: restored.failure }
+            : failed;
+        }
         if (request.replan === "IfChanged" && TrackSelection.same(request.from, request.to))
           return { kind: "Kept", selection: request.to };
         const planned = await request.plan();
@@ -103,8 +133,8 @@ export const TrackSwitch = {
         const failed = { kind: "Failed", selection: request.from, error: planned.failure } as const;
         if (!persist) return failed;
         // The server saved `to` but `from` keeps playing: save `from` again so a later transcode
-        // renders what plays. Queued now, so any newer pick's write still lands after it.
-        const restored = await serialize(persist.restore);
+        // renders what plays.
+        const restored = await restore(persist);
         if (stale()) return superseded;
         return Result.isFailure(restored) ? { ...failed, restoreError: restored.failure } : failed;
       },
