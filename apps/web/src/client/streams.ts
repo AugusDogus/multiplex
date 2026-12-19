@@ -103,6 +103,36 @@ export const Streams = {
   /** The subtitle Plex has selected for the part; subtitles are off when none is. */
   selectedSubtitle: (item: MediaItem) => Streams.subtitles(item).find((s) => s.selected === true),
   /**
+   * The item as the server holds it once `selectStreams` saved this pair: exactly the named audio
+   * and subtitle streams of the first part are `selected` (`off` selects no subtitle). Other
+   * streams, parts and media are untouched. An empty `audioId` (a part with no audio) leaves
+   * audio flags as they are. Planning reads these flags, so a re-plan must see the new pair.
+   */
+  withSelection: (
+    item: MediaItem,
+    pick: { readonly audioId: string; readonly subtitleId: string },
+  ): MediaItem => {
+    const [media, ...otherMedia] = item.Media ?? [];
+    const [part, ...otherParts] = media?.Part ?? [];
+    if (media === undefined || part === undefined || part.Stream === undefined) return item;
+    const select = (stream: Stream): Stream => {
+      const chosen =
+        stream.streamType === 2 && pick.audioId !== ""
+          ? pick.audioId
+          : stream.streamType === 3
+            ? pick.subtitleId
+            : undefined;
+      return chosen === undefined ? stream : { ...stream, selected: String(stream.id) === chosen };
+    };
+    return {
+      ...item,
+      Media: [
+        { ...media, Part: [{ ...part, Stream: part.Stream.map(select) }, ...otherParts] },
+        ...otherMedia,
+      ],
+    };
+  },
+  /**
    * Plex's richest name first: `extendedDisplayTitle`, then `displayTitle`, then the language.
    * Raw codec tokens are rewritten for viewers (`MOV_TEXT` dropped, `SUBRIP` read as `SRT`).
    */

@@ -5,6 +5,7 @@ import { PlaybackUnsupported } from "./errors";
 import { candidates, type Resource, type VerifiedServer } from "./discovery";
 import type { MediaItem, Stream } from "./library";
 import { type MediaEnvironment, type PlaybackIntent, planPlayback, Quality } from "./playback";
+import { Streams } from "./streams";
 
 const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("planner-test") };
 const server: VerifiedServer = {
@@ -67,6 +68,8 @@ test("direct play when MediaCapabilities says the file decodes smoothly", async 
     mimeType: "video/mp4",
   });
   expect(e.asked).toEqual([
+    // The current audio alone first, then the file as a whole.
+    { type: "file", audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } },
     {
       type: "file",
       video: {
@@ -107,7 +110,10 @@ test("a quality cap skips direct play and asks the transcoder for that bitrate a
       ),
     ),
   );
-  expect(e.asked).toEqual([]);
+  // Only the audio is probed (to copy or convert it); the file is never asked to direct play.
+  expect(e.asked).toEqual([
+    { type: "file", audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } },
+  ]);
   if (intent.kind !== "Hls") throw new Error("expected HLS");
   expect(Object.fromEntries(new URL(intent.url).searchParams)).toMatchObject({
     maxVideoBitrate: "4000",
@@ -136,8 +142,8 @@ const bilingual = (english: Partial<Stream>, french: Partial<Stream>): MediaItem
           container: "mp4",
           Stream: [
             { id: 1, streamType: 1 },
-            { id: 5, streamType: 2, language: "English", ...english },
-            { id: 7, streamType: 2, language: "French", ...french },
+            { id: 5, streamType: 2, codec: "aac", language: "English", ...english },
+            { id: 7, streamType: 2, codec: "aac", language: "French", ...french },
           ],
         },
       ],
@@ -182,7 +188,7 @@ test("direct play only when the browser's first audio track is the one Plex play
           {
             key: "/library/parts/9/file.mp4",
             container: "mp4",
-            Stream: [{ id: 5, streamType: 2 }],
+            Stream: [{ id: 5, streamType: 2, codec: "aac" }],
           },
         ],
       },
@@ -273,6 +279,96 @@ test("burned subtitles set directPlay=0, directStream=0, subtitleSize=100; Off a
 test("burned subtitles over DTS audio ask the transcoder to convert the audio", async () => {
   const burned = await planTracks("burn", withAudio("dts", [{ codec: "dts", selected: true }]));
   expect(audioParams(burned)).toEqual({ directPlay: "0", directStreamAudio: "0" });
+});
+
+/** H.264 video decodes; audio-only probes are answered by `audio` (by its `codecs` value). */
+const rejecting = (audio: (codecs: string) => boolean): MediaEnvironment => ({
+  decodingInfo: (config) => {
+    const codecs = /codecs="([^"]*)"/.exec(config.audio?.contentType ?? "")?.[1];
+    const supported = codecs === undefined || audio(codecs);
+    return Promise.resolve({ supported, smooth: supported });
+  },
+  canPlayNativeHls: false,
+  mseSupported: true,
+});
+
+const planWith = (
+  item: MediaItem,
+  e: MediaEnvironment,
+  options: { readonly quality?: Quality; readonly burn?: boolean } = {},
+) =>
+  Effect.runPromise(
+    planPlayback(ctx, server, item, e, {
+      offsetSeconds: 0,
+      viewport,
+      ...(options.quality === undefined ? {} : { quality: options.quality }),
+      ...(options.burn === true ? { tracks: { kind: "Transcoded", subtitles: "burn" } } : {}),
+    }),
+  );
+
+/** The same H.264 file and audio as an MKV, which browsers never direct play. */
+const asMkv = (item: MediaItem): MediaItem => ({
+  ...item,
+  Media: [
+    {
+      container: "mkv",
+      videoCodec: "h264",
+      Part: [
+        { key: "/library/parts/9/file.mkv", container: "mkv", Stream: [...Streams.all(item)] },
+      ],
+    },
+  ],
+});
+
+test("a mapped audio codec the browser rejects (Opus) is converted, never copied", async () => {
+  const capped = Quality.presets.find((q) => Quality.id(q) === "720p");
+  if (!capped) throw new Error("720p preset");
+  const noOpus = rejecting((codecs) => codecs !== "opus");
+  const opus = withAudio("opus", [{ codec: "opus", selected: true }]);
+  const converted = { directPlay: "0", directStreamAudio: "0" };
+  expect(audioParams(await planWith(opus, noOpus))).toEqual(converted);
+  expect(audioParams(await planWith(asMkv(opus), noOpus))).toEqual(converted);
+  expect(audioParams(await planWith(opus, noOpus, { quality: capped }))).toEqual(converted);
+  expect(audioParams(await planWith(opus, noOpus, { burn: true }))).toEqual(converted);
+  // FLAC is mapped too, and converted just the same when the browser rejects it.
+  const flac = withAudio("flac", [{ codec: "flac", selected: true }]);
+  expect(
+    audioParams(
+      await planWith(
+        flac,
+        rejecting((c) => c !== "flac"),
+      ),
+    ),
+  ).toEqual(converted);
+});
+
+test("audio the browser accepts (AAC) still direct plays and is copied when transcoding", async () => {
+  const capped = Quality.presets.find((q) => Quality.id(q) === "720p");
+  if (!capped) throw new Error("720p preset");
+  const noOpus = rejecting((codecs) => codecs !== "opus");
+  const aac = withAudio("aac", [{ codec: "aac", selected: true }]);
+  const copied = { directPlay: "0", directStreamAudio: "1" };
+  expect((await planWith(aac, noOpus)).kind).toBe("Direct");
+  expect(audioParams(await planWith(asMkv(aac), noOpus))).toEqual(copied);
+  expect(audioParams(await planWith(aac, noOpus, { quality: capped }))).toEqual(copied);
+  expect(audioParams(await planWith(aac, noOpus, { burn: true }))).toEqual(copied);
+});
+
+test("a listed audio track without a codec is converted, never taken from the aggregate", async () => {
+  const blank = withAudio("aac", [{ codec: "", selected: true }]);
+  expect(audioParams(await planWith(blank, env(true)))).toEqual({
+    directPlay: "0",
+    directStreamAudio: "0",
+  });
+  // A file with no audio at all needs no decoder: its (absent) audio is copied.
+  const silent: MediaItem = {
+    ...movie,
+    Media: [{ container: "mkv", videoCodec: "h264", Part: [{ key: "/p.mkv", container: "mkv" }] }],
+  };
+  expect(audioParams(await planWith(silent, env(false)))).toEqual({
+    directPlay: "0",
+    directStreamAudio: "1",
+  });
 });
 
 test("Safari-style native HLS is used only without MSE", async () => {

@@ -328,10 +328,14 @@ function useTrackSettings(args: {
     [clientTrack],
   );
 
-  // A part whose selected subtitle is an external text file shows it at once, untranscoded.
-  const loadedItem = planned?.item;
+  // A part whose selected subtitle is an external text file shows it at once, untranscoded. A
+  // re-plan replaces the item with the pair it saved (same `ratingKey`), which is no new load.
+  const loadedKey = planned?.item.ratingKey;
+  const latestItem = useRef(planned?.item);
+  latestItem.current = planned?.item;
   useEffect(() => {
-    if (!loadedItem) return;
+    const loadedItem = latestItem.current;
+    if (loadedKey === undefined || !loadedItem) return;
     const selected = Streams.selectedSubtitle(loadedItem);
     const plan = Subtitles.plan(selected);
     if (plan.kind !== "Client") return;
@@ -342,11 +346,11 @@ function useTrackSettings(args: {
     return () => {
       request.current++;
     };
-  }, [loadedItem, showClient]);
+  }, [loadedKey, showClient]);
 
   // Leaving the item or the player makes any switch still in flight stale, and the next item's
   // part starts from what it loaded with.
-  useEffect(() => () => switcher.reset(), [switcher, loadedItem]);
+  useEffect(() => () => switcher.reset(), [switcher, loadedKey]);
 
   if (!planned) return noSettings;
   const { item, intent, prefs } = planned;
@@ -390,6 +394,11 @@ function useTrackSettings(args: {
    */
   function switchTo(to: TrackSelection, next: Prefs, reason: SwitchReason, commit: () => void) {
     const replan: Replan = reason === "Track" ? "IfChanged" : "Always";
+    // The server holds `to` once the switcher saved it, and planning reads the part's flags.
+    const nextItem = Streams.withSelection(item, {
+      audioId: to.audioId,
+      subtitleId: to.subtitleId,
+    });
     // `selectStreams` and planning fail differently; both carry a reader-facing message.
     void switcher
       .run<PlaybackIntent, { readonly message: string }>({
@@ -401,7 +410,7 @@ function useTrackSettings(args: {
           : {
               persist: (streams) => runResult(client.selectStreams(server, partId, streams)),
             }),
-        plan: () => runResult(planFor(client, server, item, next)),
+        plan: () => runResult(planFor(client, server, nextItem, next)),
         discard,
       })
       .then((outcome) => {
@@ -425,7 +434,10 @@ function useTrackSettings(args: {
           case "Replanned":
             // The player kept going (or stayed paused) while the new stream was planned: resume
             // from where it is now, in the same play state.
-            args.onReplanned({ item, intent: outcome.planned, prefs: next }, resumeFrom(handle));
+            args.onReplanned(
+              { item: nextItem, intent: outcome.planned, prefs: next },
+              resumeFrom(handle),
+            );
             return commit();
           case "Kept":
             return commit();
@@ -527,6 +539,8 @@ export function SoloPlayer(props: {
   const [next, setNext] = useState<MediaItem | undefined>(undefined);
   const handle = useRef<TransportHandle>(null);
   const { item, intent } = planned;
+  // A re-plan swaps in the item with its new stream pair; the episode itself never changes here.
+  const opened = props.planned.item;
   const progress = useProgress(client, server, item, setNotice);
   const onReplanned = (replanned: Planned, resume: Resume) => {
     setPlanned(replanned);
@@ -549,10 +563,10 @@ export function SoloPlayer(props: {
   });
 
   useEffect(() => {
-    if (item.type !== "episode") return;
+    if (opened.type !== "episode") return;
     let cancelled = false;
     // Next in the season, else the first episode of the next season.
-    runResult(resolveUpNext(item, (ratingKey) => client.children(server, ratingKey))).then(
+    runResult(resolveUpNext(opened, (ratingKey) => client.children(server, ratingKey))).then(
       (result) => {
         if (cancelled) return;
         if (Result.isSuccess(result)) setNext(result.success);
@@ -562,7 +576,7 @@ export function SoloPlayer(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, server, item]);
+  }, [client, server, opened]);
 
   function leave(then: () => void) {
     void progress.stop().then(props.onProgressSaved);

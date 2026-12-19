@@ -290,8 +290,9 @@ const unsupported = (item: MediaItem, why: string) =>
 /**
  * Decide how this browser plays an item: direct when `navigator.mediaCapabilities` says the
  * file's video and current audio decode smoothly and its first audio track is the one Plex plays
- * for the part, HLS (native or hls.js) otherwise, images for photos. An audio codec the browser is
- * not known to decode never direct plays a video; the transcoder converts it.
+ * for the part, HLS (native or hls.js) otherwise, images for photos. A video's current audio is
+ * copied or direct played only when `decodingInfo` confirms the browser decodes its codec on its
+ * own; any other audio (unmapped, missing, or rejected) is converted by the transcoder.
  */
 export function planPlayback(
   ctx: PlexContext,
@@ -319,29 +320,11 @@ export function planPlayback(
     const kind = isAudio ? "audio" : "video";
     const live = item.type === "channel" || (container === "m3u8" && !item.duration);
     const offsetSeconds = live ? 0 : Math.max(0, options.offsetSeconds);
-    // The codec Plex plays for the part: the current audio track's, which the media's aggregate
-    // `audioCodec` can misreport when the part carries several tracks.
-    const audioName = [Streams.currentAudio(item)?.codec, media.audioCodec]
-      .map((codec) => codec?.trim().toLowerCase())
-      .find((codec) => codec !== undefined && codec !== "");
-    const audioCodec = audioName === undefined ? undefined : audioCodecs[audioName];
-    // No audio needs no decoder; an unmapped codec (DTS, TrueHD, AC-3) is never assumed decodable.
-    // Music files are judged by `decodingInfo` on their own MIME type instead.
-    const audioDecodable = audioName === undefined || audioCodec !== undefined;
-    const transcodeOptions: {
-      readonly quality: Quality;
-      readonly tracks: TrackDelivery;
-      readonly audio: AudioDelivery;
-    } = {
-      quality: options.quality ?? Quality.original,
-      tracks: options.tracks ?? { kind: "ServerDefault" },
-      audio: audioDecodable ? "Copy" : "Convert",
-    };
+    const quality: Quality = options.quality ?? Quality.original;
+    const tracks: TrackDelivery = options.tracks ?? { kind: "ServerDefault" };
     // A quality cap or a track choice only takes effect through the universal transcoder.
     const mustTranscode =
-      !isAudio &&
-      !live &&
-      (transcodeOptions.quality.kind === "Capped" || transcodeOptions.tracks.kind === "Transcoded");
+      !isAudio && !live && (quality.kind === "Capped" || tracks.kind === "Transcoded");
     // Direct play would sound the file's first audio track, not the part's selected or default one.
     const directAudioMatches = isAudio || Streams.directPlaysCurrentAudio(item);
 
@@ -358,6 +341,35 @@ export function planPlayback(
         startSeconds: offsetSeconds,
       } satisfies PlaybackIntent;
     }
+
+    // The codec Plex plays for the part: the current audio track's, which the media's aggregate
+    // `audioCodec` can misreport when the part carries several tracks. A listed track without a
+    // codec is unknown, never the aggregate's.
+    const current = Streams.currentAudio(item);
+    const audioName = (current === undefined ? media.audioCodec : current.codec)
+      ?.trim()
+      .toLowerCase();
+    const hasAudio = current !== undefined || (audioName !== undefined && audioName !== "");
+    const audioCodec =
+      audioName === undefined || audioName === "" ? undefined : audioCodecs[audioName];
+    // No audio needs no decoder. Otherwise the browser must confirm it decodes the codec on its
+    // own: an unmapped (DTS, TrueHD, AC-3) or missing codec is never assumed decodable, and a
+    // mapped one (Opus, FLAC) may still be rejected. Music files are judged by `decodingInfo` on
+    // their own MIME type instead.
+    const audioDecodable =
+      isAudio || !hasAudio
+        ? true
+        : audioCodec === undefined
+          ? false
+          : (yield* Effect.promise(() =>
+              env
+                .decodingInfo({
+                  type: "file",
+                  audio: { contentType: `audio/mp4; codecs="${audioCodec}"` },
+                })
+                .catch(() => ({ supported: false, smooth: false })),
+            )).supported;
+    const audio: AudioDelivery = audioDecodable ? "Copy" : "Convert";
 
     const mime = isAudio ? audioMime[container] : videoMime[container];
     const videoCodec = media.videoCodec ? videoCodecs[media.videoCodec] : undefined;
@@ -404,7 +416,11 @@ export function planPlayback(
         item,
         "the file needs transcoding and this browser cannot play HLS",
       );
-    const transcode = transcodeUrl(ctx, server, item, kind, offsetSeconds, transcodeOptions);
+    const transcode = transcodeUrl(ctx, server, item, kind, offsetSeconds, {
+      quality,
+      tracks,
+      audio,
+    });
     return {
       kind: "Hls",
       engine,

@@ -8,6 +8,7 @@ import {
   Playback,
   type PlaybackIntent,
   planPlayback,
+  Quality,
   type TrackDelivery,
   type TranscodeSession,
 } from "../client/playback";
@@ -1148,5 +1149,194 @@ describe("transcode session lifetime", () => {
     sessions.detach(video("s-1"));
     flush();
     expect(stops).toEqual([{ session: video("s-1"), keepalive: false }]);
+  });
+});
+
+/** Whether the transcoder copies the audio as is (`directStreamAudio`). */
+const audioCopy = (intent: PlaybackIntent) => {
+  if (intent.kind !== "Hls") throw new Error(`expected HLS, got ${intent.kind}`);
+  return new URL(intent.url).searchParams.get("directStreamAudio");
+};
+/** Each stream's ID with its `selected` flag. */
+const flags = (item: MediaItem) => Streams.all(item).map((s) => [s.id, s.selected]);
+
+describe("planning after a track switch", () => {
+  /** H.264 MP4 with AAC 5 (selected) then DTS 7, as the server reports it on load. */
+  const dual: MediaItem = {
+    ratingKey: "9",
+    key: "/library/metadata/9",
+    type: "movie",
+    title: "Film",
+    duration: 6_000_000,
+    Media: [
+      {
+        container: "mp4",
+        videoCodec: "h264",
+        audioCodec: "aac",
+        Part: [
+          {
+            id: 90,
+            key: "/library/parts/9/file.mp4",
+            container: "mp4",
+            Stream: [
+              { id: 1, streamType: 1, codec: "h264" },
+              { id: 5, streamType: 2, codec: "aac", selected: true },
+              { id: 7, streamType: 2, codec: "dts", selected: false },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  /** A browser that decodes H.264 and AAC; DTS is unmapped, so it is never copied. */
+  const capable = {
+    decodingInfo: () => Promise.resolve({ supported: true, smooth: true }),
+    canPlayNativeHls: false,
+    mseSupported: true,
+  };
+  const p720 = Quality.presets.find((q) => Quality.id(q) === "720p");
+  type Prefs = { readonly quality: Quality; readonly tracks: TrackDelivery };
+
+  /**
+   * One switch as `Watch` runs it: project `to` onto the playing item, save the pair, plan from
+   * the projection, and keep the projection as the item for the next switch.
+   */
+  const switchTo = async (
+    switcher: TrackSwitch,
+    item: MediaItem,
+    from: TrackSelection,
+    to: TrackSelection,
+    prefs: Prefs,
+    replan: "IfChanged" | "Always",
+  ) => {
+    const next = Streams.withSelection(item, { audioId: to.audioId, subtitleId: to.subtitleId });
+    const outcome = await switcher.run<PlaybackIntent, Fail>({
+      from,
+      to,
+      replan,
+      persist: () => Promise.resolve(Result.void),
+      plan: () =>
+        Effect.runPromise(
+          Effect.result(
+            planPlayback(ctx, server, next, capable, {
+              offsetSeconds: 0,
+              viewport: { width: 1920, height: 1080 },
+              quality: prefs.quality,
+              tracks: prefs.tracks,
+            }),
+          ),
+        ),
+      discard: () => {},
+    });
+    if (outcome.kind !== "Replanned") throw new Error(`expected Replanned, got ${outcome.kind}`);
+    return { item: next, intent: outcome.planned };
+  };
+
+  test("withSelection flags exactly the picked audio and subtitle, leaving the rest", () => {
+    const withSubs: MediaItem = {
+      ...dual,
+      Media: [
+        {
+          container: "mp4",
+          Part: [
+            {
+              key: "/p.mp4",
+              Stream: [
+                { id: 1, streamType: 1, selected: true },
+                { id: 5, streamType: 2, selected: true },
+                { id: 7, streamType: 2 },
+                { id: 30, streamType: 3, selected: true },
+                { id: 31, streamType: 3 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(flags(Streams.withSelection(withSubs, { audioId: "7", subtitleId: "31" }))).toEqual([
+      [1, true],
+      [5, false],
+      [7, true],
+      [30, false],
+      [31, true],
+    ]);
+    expect(flags(Streams.withSelection(withSubs, { audioId: "5", subtitleId: "off" }))).toEqual([
+      [1, true],
+      [5, true],
+      [7, false],
+      [30, false],
+      [31, false],
+    ]);
+    // The input is never mutated.
+    expect(flags(withSubs)).toEqual([
+      [1, true],
+      [5, true],
+      [7, undefined],
+      [30, true],
+      [31, undefined],
+    ]);
+  });
+
+  test("DTS picked over a selected AAC converts its audio on every later plan; AAC back copies", async () => {
+    if (!p720) throw new Error("720p preset");
+    const switcher = TrackSwitch.make();
+    const off = delivery("off");
+    const original: Prefs = { quality: Quality.original, tracks: off };
+    const aac: TrackSelection = {
+      delivery: { kind: "ServerDefault" },
+      audioId: "5",
+      subtitleId: "off",
+    };
+    const dts: TrackSelection = { delivery: off, audioId: "7", subtitleId: "off" };
+
+    // Audio pick: the stale item still flags AAC 5, but the plan must see DTS 7.
+    const picked = await switchTo(switcher, dual, aac, dts, original, "IfChanged");
+    expect(Streams.currentAudio(picked.item)?.id).toBe(7);
+    expect(audioCopy(picked.intent)).toBe("0");
+
+    // A later quality change and a page restore plan from the item the pick left.
+    const capped = await switchTo(
+      switcher,
+      picked.item,
+      dts,
+      dts,
+      { ...original, quality: p720 },
+      "Always",
+    );
+    expect(audioCopy(capped.intent)).toBe("0");
+    const restored = await switchTo(switcher, capped.item, dts, dts, original, "Always");
+    expect(audioCopy(restored.intent)).toBe("0");
+
+    // Back to AAC 5 (no burned subtitles): the file's first track again, so Original direct
+    // plays and a 720p cap copies the audio.
+    const back = await switchTo(
+      switcher,
+      restored.item,
+      dts,
+      aac,
+      { quality: Quality.original, tracks: { kind: "ServerDefault" } },
+      "IfChanged",
+    );
+    expect(Streams.currentAudio(back.item)?.id).toBe(5);
+    expect(back.intent.kind).toBe("Direct");
+    const backCapped = await switchTo(
+      switcher,
+      back.item,
+      aac,
+      aac,
+      { quality: p720, tracks: { kind: "ServerDefault" } },
+      "Always",
+    );
+    expect(audioCopy(backCapped.intent)).toBe("1");
+    // Picked through the Audio menu (subtitles off, transcoded), AAC 5 is copied as is too.
+    const menu = await switchTo(
+      switcher,
+      backCapped.item,
+      aac,
+      { ...aac, delivery: off },
+      original,
+      "IfChanged",
+    );
+    expect(audioCopy(menu.intent)).toBe("1");
   });
 });
