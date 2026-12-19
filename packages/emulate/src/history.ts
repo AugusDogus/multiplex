@@ -47,10 +47,10 @@ export function playbackHistory() {
     let viewCount = history.get(key)?.viewCount ?? 0;
     let completed = pathname === "/:/scrobble";
     let restart = false;
+    const state = q.get("state");
     if (timeline) {
       const time = unsigned(q.get("time"));
       const duration = unsigned(q.get("duration"));
-      const state = q.get("state");
       if (
         time === undefined ||
         !duration ||
@@ -78,11 +78,13 @@ export function playbackHistory() {
     };
     const ok = Response.json({ MediaContainer: { size: 0 } });
     if (id && session.retired.has(id)) return ok;
-    if (timeline && id && id !== session.id) {
+    if (id && id !== session.id) {
+      // A mark takes ownership of the session, but only playing can start a replay.
+      if (timeline && viewCount > 0 && state !== "playing") return ok;
       if (session.id) session.retired.add(session.id);
       session.id = id;
       session.lastSequence = -1;
-      session.completed = false;
+      if (timeline) session.completed = false;
     }
     if (sequence !== undefined) {
       if (sequence <= session.lastSequence) return ok;
@@ -92,10 +94,7 @@ export function playbackHistory() {
       viewCount = 0;
     } else {
       if (session.completed && (session.id !== null || !restart)) return ok;
-      if (completed) {
-        session.id ??= id;
-        viewCount++;
-      }
+      if (completed) viewCount++;
     }
     session.completed = completed;
     sessions.set(key, session);

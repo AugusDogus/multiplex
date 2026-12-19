@@ -20,11 +20,12 @@ export function watchHistory() {
   return {
     deliver(sequence: number | undefined, report: Report, session?: string) {
       if (session && retired.has(session)) return;
-      if (report.path === "/:/timeline" && session && session !== current) {
+      if (session && session !== current) {
+        if (report.path === "/:/timeline" && viewCount > 0 && report.state !== "playing") return;
         if (current) retired.add(current);
         current = session;
         lastSequence = -1;
-        completed = false;
+        if (report.path === "/:/timeline") completed = false;
       }
       if (sequence !== undefined) {
         if (sequence <= lastSequence) return;
@@ -50,7 +51,6 @@ export function watchHistory() {
         }
       }
       if (completed) return;
-      current ??= session;
       viewCount++;
       viewOffset = 0;
       completed = true;
@@ -68,13 +68,18 @@ export function simulateTimeline(seed: number) {
   let sequence = 0;
   let finisher: string | undefined;
 
-  // Recreate each client from durable metadata. No local position survives.
-  function start(device: string, count: number, resumeMs: number) {
+  function expectProgress(event: string, count: number, resumeMs: number) {
     const { viewCount, viewOffset } = history.metadata();
     check(
       viewCount === count && viewOffset === resumeMs,
-      `${device} restarted with count ${viewCount}, offset ${viewOffset}, expected ${count}, ${resumeMs}`,
+      `${event} left count ${viewCount}, offset ${viewOffset}, expected ${count}, ${resumeMs}`,
     );
+  }
+
+  // Recreate each client from durable metadata. No local position survives.
+  function start(device: string, count: number, resumeMs: number) {
+    expectProgress(`${device} restart`, count, resumeMs);
+    const { viewOffset } = history.metadata();
     function send(report: Report, delays: readonly number[]) {
       const id = ++sequence;
       for (const delay of delays) {
@@ -137,5 +142,35 @@ export function simulateTimeline(seed: number) {
   at(250, () => start("desktop", 0, 0).timeline("playing", boundary + 1, 1 + draw(10)));
   drain();
   start("web", 1, 0);
+
+  // A different session marks the item while both players still have reports in flight.
+  const playing = { path: "/:/timeline", state: "playing", time: boundary - 1, duration } as const;
+  const stopped = {
+    ...playing,
+    state: "stopped",
+    time: boundary + draw(duration - boundary),
+  } as const;
+  history.deliver(undefined, stopped, "A");
+  expectProgress("A stop after anonymous completion", 1, 0);
+  history.deliver(undefined, { path: "/:/unscrobble" });
+  const sequenced = draw(2) === 1;
+  history.deliver(sequenced ? 5 : undefined, { ...playing, time: offset }, "A");
+  expectProgress("A playing", 0, offset);
+  history.deliver(sequenced ? 1 : undefined, { path: "/:/scrobble" }, "B");
+  expectProgress("B scrobble", 1, 0);
+  for (const session of ["A", "B"]) {
+    for (const report of [playing, stopped]) {
+      at(now() + draw(20), () => {
+        history.deliver(undefined, report, session);
+        expectProgress(`${session} late ${report.state}`, 1, 0);
+      });
+    }
+  }
+  drain();
+  history.deliver(1, playing, "C");
+  expectProgress("C replay", 1, playing.time);
+  history.deliver(2, stopped, "C");
+  history.deliver(3, playing, "C");
+  expectProgress("C delayed playing after stop", 2, 0);
   return { seed, finisher, duration, offset, failures };
 }

@@ -421,6 +421,41 @@ test.each([
   },
 );
 
+test.each([
+  ["B", "B", "&session=B", ""],
+  ["B", "A", "&session=B", ""],
+  ["unscoped", "B", "", ""],
+  ["sequenced B", "B", "&session=B&sequence=1", "&sequence=5"],
+] as const)(
+  "%s scrobble counts once even when %s stops late",
+  async (_name, stopper, params, sequence) => {
+    const token = await approve();
+    const tick = (session: string, state: "playing" | "stopped", time: number, extra = "") =>
+      request(
+        `/:/timeline?ratingKey=101&state=${state}&time=${time}&duration=100&session=${session}${extra}`,
+        token,
+      );
+    const progress = async (viewCount: number, viewOffset: number) => {
+      expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+        MediaContainer: { Metadata: [{ viewCount, viewOffset }] },
+      });
+    };
+    expect((await tick("A", "playing", 40, sequence)).ok).toBe(true);
+    await progress(0, 40);
+    const mark = `/:/scrobble?identifier=com.plexapp.plugins.library&key=101${params}`;
+    expect((await request(mark, token)).ok).toBe(true);
+    await progress(1, 0);
+    expect((await tick(stopper, "stopped", 95)).ok).toBe(true);
+    await progress(1, 0);
+    expect((await tick("A", "playing", 89)).ok).toBe(true);
+    await progress(1, 0);
+    expect((await tick("C", "playing", 40)).ok).toBe(true);
+    await progress(1, 40);
+    expect((await tick("C", "stopped", 95)).ok).toBe(true);
+    await progress(2, 0);
+  },
+);
+
 test("sequenced restarts reject late updates and retired session IDs", async () => {
   const token = await approve();
   const tick = (time: number, sequence: number, session = "") =>
