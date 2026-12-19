@@ -448,7 +448,7 @@ public final class PlayerTrackSession: Sendable {
         reconcilePersist: (@Sendable (TrackStreamSelection) async throws(PlexError) -> Void)? = nil,
         readLiveSnapshot: @escaping @MainActor () -> LivePlaybackSnapshot,
         onReload: @escaping @MainActor (TrackSwitchState, LivePlaybackSnapshot) -> Void = { _, _ in },
-        onReconciliationFailed: @escaping @MainActor () -> Void = {}
+        onReconciliationFailed: @escaping @MainActor (UInt64) -> Void = { _ in }
     ) -> Task<TrackSwitchBarrierOutcome, Never> {
         let ratingKey = item.ratingKey
         let streamLabel = item.audioStreams.first(where: { $0.id == audioID })?.label ?? "Audio track \(audioID)"
@@ -479,13 +479,15 @@ public final class PlayerTrackSession: Sendable {
                     self.notifyVisibleStateChanged(applying: state)
                     onReload(state, snapshot)
                 case let .reconciliationFailed(rolledBackTo, error):
+                    let barrierGeneration = self.coordinator.generation
                     self.notifyVisibleStateChanged(applying: rolledBackTo)
                     self.emitNotice(PlayerTrackNotice(
                         error: error,
-                        key: "streams-reconcile-audio-remux-\(ratingKey)-\(self.coordinator.generation)",
+                        key: "streams-reconcile-audio-remux-\(ratingKey)-\(barrierGeneration)",
                         userMessage: "Selected audio track \"\(streamLabel)\" is not available natively and could not be synced with \(serverName) for remux. Existing playback was kept; retry track selection or playback."
                     ))
-                    onReconciliationFailed()
+                    guard self.coordinator.generation == barrierGeneration else { return }
+                    onReconciliationFailed(barrierGeneration)
                 case .superseded:
                     break
                 }

@@ -25,6 +25,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var fallbackAudioTracks: [MediaTrackOption] = []
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var pendingResumeSeekMs: UInt64?
     @ObservationIgnored private var pendingAutoplay = false
@@ -58,6 +59,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         tracksTask = nil
         audibleGroup = nil
         legibleGroup = nil
+        fallbackAudioTracks = []
         readyObserver?.invalidate()
         readyObserver = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
@@ -296,6 +298,12 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         state.isPictureInPicturePossible = pipPossible
     }
 
+    private struct LoadedMediaTracks {
+        let audible: AVMediaSelectionGroup?
+        let legible: AVMediaSelectionGroup?
+        let fallbackAudioTracks: [MediaTrackOption]
+    }
+
     private func refreshMediaTracks() {
         guard let item = player.currentItem else { return }
         tracksTask?.cancel()
@@ -306,6 +314,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             guard !Task.isCancelled, let self, self.loadGeneration == generation, let currentItem = self.player.currentItem else { return }
             self.audibleGroup = groups.value.audible
             self.legibleGroup = groups.value.legible
+            self.fallbackAudioTracks = groups.value.fallbackAudioTracks
             self.publishTrackOptions(for: currentItem)
             self.onTracksLoaded?()
         }
@@ -313,16 +322,54 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     nonisolated private static func loadMediaGroups(
         from assetBox: UncheckedSendableBox<AVAsset>
-    ) async -> UncheckedSendableBox<(audible: AVMediaSelectionGroup?, legible: AVMediaSelectionGroup?)> {
+    ) async -> UncheckedSendableBox<LoadedMediaTracks> {
         let asset = assetBox.value
         let audible = try? await asset.loadMediaSelectionGroup(for: .audible)
         let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
-        return UncheckedSendableBox(value: (audible, legible))
+        let fallbackAudioTracks: [MediaTrackOption]
+        if audible == nil || audible?.options.isEmpty == true {
+            let rawAudioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            var mapped: [MediaTrackOption] = []
+            mapped.reserveCapacity(rawAudioTracks.count)
+            for (index, track) in rawAudioTracks.enumerated() {
+                let isPlayable = (try? await track.load(.isPlayable)) ?? true
+                guard isPlayable else { continue }
+                let extendedTag = (try? await track.load(.extendedLanguageTag))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let isoCode = (try? await track.load(.languageCode))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let languageCode = [extendedTag, isoCode]
+                    .compactMap { $0 }
+                    .first { !$0.isEmpty && $0.lowercased() != "und" }
+                let isEnabled = (try? await track.load(.isEnabled)) ?? (index == 0)
+                let title = languageCode.flatMap { Locale.current.localizedString(forIdentifier: $0) }
+                    ?? languageCode
+                    ?? "Audio \(mapped.count + 1)"
+                mapped.append(MediaTrackOption(
+                    id: "av-audio-track-\(mapped.count)",
+                    index: mapped.count,
+                    displayName: title,
+                    rawDisplayName: title,
+                    languageCode: languageCode,
+                    isSelected: isEnabled,
+                    isForced: false,
+                    isSDH: false
+                ))
+            }
+            fallbackAudioTracks = mapped
+        } else {
+            fallbackAudioTracks = []
+        }
+        return UncheckedSendableBox(value: LoadedMediaTracks(
+            audible: audible,
+            legible: legible,
+            fallbackAudioTracks: fallbackAudioTracks
+        ))
     }
 
     private func publishTrackOptions(for item: AVPlayerItem) {
         let selection = item.currentMediaSelection
-        if let audibleGroup {
+        if let audibleGroup, !audibleGroup.options.isEmpty {
             let selected = selection.selectedMediaOption(in: audibleGroup)
             let labels = Self.disambiguatedLabels(for: audibleGroup.options)
             state.audioTracks = audibleGroup.options.enumerated().map { index, option in
@@ -338,7 +385,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 )
             }
         } else {
-            state.audioTracks = []
+            state.audioTracks = fallbackAudioTracks
         }
 
         if let legibleGroup {

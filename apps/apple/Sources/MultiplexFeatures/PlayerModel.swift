@@ -1100,7 +1100,6 @@ public final class PlayerModel {
 
         let ratingKey = item.ratingKey
         let serverID = targetServer.machineIdentifier
-        let generation = trackSession.generation
         let reconcile = makeReconcilePersist(for: item, server: targetServer)
 
         trackSession.triggerOneShotAudioRemuxFallback(
@@ -1121,12 +1120,12 @@ public final class PlayerModel {
                 guard let self else { return }
                 self.reloadAfterBarrier(for: item, state: state, snapshot: snapshot)
             },
-            onReconciliationFailed: { [weak self] in
+            onReconciliationFailed: { [weak self] barrierGeneration in
                 guard let self,
                       case let .video(currentItem) = self.presentation,
                       currentItem.ratingKey == ratingKey,
                       self.targetServerForPlayback?.machineIdentifier == serverID,
-                      self.trackSession.generation == generation
+                      self.trackSession.generation == barrierGeneration
                 else { return }
                 self.applyNativeSubtitlesAfterLoad(for: currentItem)
             }

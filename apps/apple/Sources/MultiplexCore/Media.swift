@@ -735,7 +735,15 @@ public enum MediaStreamMatcher {
                     && languageMatchesStrictly(stream: representative, track: track)
                     && scriptCompatible(stream: representative, track: track)
             }
-            for (ordinal, peer) in groupPlex.enumerated() {
+            let isNativelySupported: (MediaStream) -> Bool = { stream in
+                stream.codec.map { DecoderProfile.avFoundation.supportsAudioCodec($0) } ?? true
+            }
+            let orderedGroupPlex: [MediaStream] = if groupPlex.count > groupNative.count {
+                groupPlex.filter(isNativelySupported) + groupPlex.filter { !isNativelySupported($0) }
+            } else {
+                groupPlex
+            }
+            for (ordinal, peer) in orderedGroupPlex.enumerated() {
                 guard groupNative.indices.contains(ordinal) else { break }
                 let candidate = groupNative[ordinal]
                 guard titleMatchesIfDistinct(stream: peer, track: candidate),

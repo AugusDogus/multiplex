@@ -3162,7 +3162,10 @@ private actor PersistGate {
             reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
             readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) },
             onReload: { _, _ in reloadCount += 1 },
-            onReconciliationFailed: { reconciliationFailedCallbackCount += 1 }
+            onReconciliationFailed: { barrierGeneration in
+                guard session.generation == barrierGeneration else { return }
+                reconciliationFailedCallbackCount += 1
+            }
         )
         await gate.waitForReceivedCount(2)
         await gate.finishNext(with: .failure(reconcileError))
@@ -3424,5 +3427,222 @@ private actor PersistGate {
             canTriggerAudioRemuxFallback: false
         )
         #expect(localSecond == .none)
+    }
+
+    @Test func audioRemuxReconciliationFailureSubtitleRecoveryGenerationGuard() async throws {
+        // Real production guard pattern: PlayerTrackSession + real TrackSwitchCoordinator +
+        // simulated HTTP 503 reconciliation failure with an active embedded mov_text subtitle.
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "917",
+            partID: 9108,
+            title: "Subtitle Recovery Generation Guard Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+                ["id": 20, "streamType": 3, "codec": "mov_text", "language": "English", "languageCode": "eng", "selected": true],
+            ]
+        )
+        let onlyEnglishAV = [
+            MediaTrackDescriptor(id: "av-audio-0", index: 0, displayName: "English", languageCode: "en"),
+        ]
+        let nativeSubtitles = [
+            MediaTrackDescriptor(id: "av-sub-0", index: 0, displayName: "English", languageCode: "en"),
+        ]
+        let dropError = PlexError.transport(
+            operation: "Select media streams for part 9108",
+            url: "https://server.plex.direct/library/parts/9108",
+            reason: "The network connection was lost."
+        )
+        let reconcileError = PlexError.httpStatus(
+            operation: "Select media streams for part 9108",
+            url: "https://server.plex.direct/library/parts/9108",
+            status: 503
+        )
+
+        // Part 1: HTTP 503 reconciliation failure without superseding switch MUST run subtitle evaluation
+        // using the barrier's post-enqueue generation (never the stale pre-enqueue generation).
+        let session = PlayerTrackSession(quality: .original)
+        session.resetForItem(item)
+        session.beginLoad()
+        session.markTracksLoaded()
+
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 20))
+        let maybeDropped = session.selectAudioStream(
+            5,
+            in: item,
+            nativeAudioTracks: onlyEnglishAV,
+            nativeSubtitleTracks: nativeSubtitles,
+            serverName: "Home PMS",
+            partID: 9108,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
+        )
+        let dropped = try #require(maybeDropped)
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .failure(dropError), appliedOnServer: true)
+        _ = await dropped.value
+        #expect(session.serverPersistence == .unknown)
+
+        let audioAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: onlyEnglishAV,
+            selectedNativeAudioIDs: ["av-audio-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(audioAction == .triggerAudioRemuxFallback(audioID: 7))
+
+        let preEnqueueGeneration = session.generation
+        var receivedBarrierGeneration: UInt64?
+        var recoveredSubtitleActions: [DirectPlaySubtitleAction] = []
+        let activeRatingKey = item.ratingKey
+        let activeServerID = Fixtures.server.machineIdentifier
+
+        let fallbackBarrier = session.triggerOneShotAudioRemuxFallback(
+            for: item,
+            audioID: 7,
+            serverName: "Home PMS",
+            activeItem: { item },
+            isContextValid: { activeRatingKey == item.ratingKey && activeServerID == Fixtures.server.machineIdentifier },
+            reconcilePersist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) },
+            onReconciliationFailed: { barrierGeneration in
+                receivedBarrierGeneration = barrierGeneration
+                guard activeRatingKey == item.ratingKey,
+                      activeServerID == Fixtures.server.machineIdentifier,
+                      session.generation == barrierGeneration
+                else { return }
+                let subtitleAction = session.evaluateSubtitleTracks(
+                    plexSubtitleStreams: item.subtitleStreams,
+                    nativeSubtitleTracks: nativeSubtitles,
+                    selectedNativeSubtitleIDs: [],
+                    hasActiveTranscodeSession: false,
+                    canTriggerBurnFallback: true
+                )
+                recoveredSubtitleActions.append(subtitleAction)
+            }
+        )
+        await gate.waitForReceivedCount(2)
+        await gate.finishNext(with: .failure(reconcileError))
+
+        let baseline = TrackSwitchState(selectedAudioID: 7, selectedSubtitleID: 20, subtitleDeliveryMode: nil)
+        #expect(await fallbackBarrier.value == .reconciliationFailed(rolledBackTo: baseline, error: reconcileError))
+        #expect(receivedBarrierGeneration == session.generation)
+        #expect(receivedBarrierGeneration != preEnqueueGeneration)
+        #expect(recoveredSubtitleActions == [.selectNativeSubtitle(trackID: "av-sub-0")])
+
+        // Part 2: If a newer track switch supersedes the barrier while the 503 reconciliation is in flight,
+        // the subtitle recovery callback MUST be suppressed.
+        let supersededSession = PlayerTrackSession(quality: .original)
+        supersededSession.resetForItem(item)
+        supersededSession.beginLoad()
+        supersededSession.markTracksLoaded()
+
+        let gate2 = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 7, subtitleStreamID: 20))
+        let maybeDropped2 = supersededSession.selectAudioStream(
+            5,
+            in: item,
+            nativeAudioTracks: onlyEnglishAV,
+            nativeSubtitleTracks: nativeSubtitles,
+            serverName: "Home PMS",
+            partID: 9108,
+            persist: { selection throws(PlexError) in try await gate2.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 10_000, autoplay: true) }
+        )
+        let dropped2 = try #require(maybeDropped2)
+        await gate2.waitForReceivedCount(1)
+        await gate2.finishNext(with: .failure(dropError), appliedOnServer: true)
+        _ = await dropped2.value
+        #expect(supersededSession.serverPersistence == .unknown)
+
+        var supersededSubtitleCallbackCount = 0
+        let supersededBarrier = supersededSession.triggerOneShotAudioRemuxFallback(
+            for: item,
+            audioID: 7,
+            serverName: "Home PMS",
+            activeItem: { item },
+            reconcilePersist: { selection throws(PlexError) in try await gate2.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 11_000, autoplay: true) },
+            onReconciliationFailed: { barrierGeneration in
+                guard supersededSession.generation == barrierGeneration else { return }
+                supersededSubtitleCallbackCount += 1
+            }
+        )
+        await gate2.waitForReceivedCount(2)
+
+        // User starts a newer track switch while the 503 reconciliation PUT is still in flight.
+        let maybeNewerSwitch = supersededSession.selectAudioStream(
+            5,
+            in: item,
+            nativeAudioTracks: onlyEnglishAV,
+            nativeSubtitleTracks: nativeSubtitles,
+            serverName: "Home PMS",
+            partID: 9108,
+            persist: { selection throws(PlexError) in try await gate2.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 12_000, autoplay: true) }
+        )
+        let newerSwitch = try #require(maybeNewerSwitch)
+
+        // Finish the superseded reconciliation PUT with HTTP 503, then let the newer switch succeed.
+        await gate2.finishNext(with: .failure(reconcileError))
+        await gate2.waitForReceivedCount(3)
+        await gate2.finishNext(with: .success(()))
+
+        #expect(await supersededBarrier.value == .superseded)
+        #expect(supersededSubtitleCallbackCount == 0)
+        #expect(await newerSwitch.value == .committed(
+            state: TrackSwitchState(selectedAudioID: 5, selectedSubtitleID: 20, subtitleDeliveryMode: nil)
+        ))
+    }
+
+    @Test func assignAudioTracksPrefersNativelySupportedCodecWhenNativeTrackCountIsSmaller() throws {
+        // Plex exposes [English DTS (5), English AAC (7, selected)], while AVFoundation drops the
+        // unsupported DTS stream and exposes only 1 native "English" track (native-0).
+        // Pass 3 must prefer supported codecs so AAC 7 matches native-0 and DTS 5 stays unmatched.
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "918",
+            partID: 9109,
+            title: "DTS Plus AAC English Audio Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "dca", "language": "English", "languageCode": "eng", "displayTitle": "English"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "displayTitle": "English", "selected": true],
+            ]
+        )
+        let dtsStream = try #require(item.audioStreams.first(where: { $0.id == 5 }))
+        let aacStream = try #require(item.audioStreams.first(where: { $0.id == 7 }))
+        let singleNativeEnglish = [
+            MediaTrackDescriptor(id: "native-0", index: 0, displayName: "English", languageCode: "en"),
+        ]
+
+        #expect(MediaStreamMatcher.match(stream: aacStream, in: singleNativeEnglish, plexStreams: item.audioStreams)?.id == "native-0")
+        #expect(MediaStreamMatcher.match(stream: dtsStream, in: singleNativeEnglish, plexStreams: item.audioStreams) == nil)
+
+        // Also verify the "dts" codec spelling behaves identically.
+        let dtsAliasStreams = [
+            MediaStream(id: 5, streamType: 2, codec: "dts", language: "English", languageCode: "eng", displayTitle: "English"),
+            MediaStream(id: 7, streamType: 2, codec: "aac", language: "English", languageCode: "eng", displayTitle: "English", selected: true),
+        ]
+        #expect(MediaStreamMatcher.match(stream: dtsAliasStreams[1], in: singleNativeEnglish, plexStreams: dtsAliasStreams)?.id == "native-0")
+        #expect(MediaStreamMatcher.match(stream: dtsAliasStreams[0], in: singleNativeEnglish, plexStreams: dtsAliasStreams) == nil)
+
+        // Direct Play with AAC 7 selected must stay on native-0 with zero audio remux fallback.
+        let session = PlayerTrackSession(quality: .original)
+        session.resetForItem(item)
+        session.beginLoad()
+        session.markTracksLoaded()
+        let action = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: singleNativeEnglish,
+            selectedNativeAudioIDs: ["native-0"],
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(action == .none)
+        #expect(session.unmatchedAudioIDs.isEmpty)
+        #expect(session.attemptedAudioFallbackIDs.isEmpty)
     }
 }
