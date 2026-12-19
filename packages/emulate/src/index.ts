@@ -21,6 +21,7 @@ export const Status = S.Struct({
   machineIdentifier: S.String,
   rooms: S.Int,
   clients: S.Int,
+  activeTranscodes: S.Int,
   fault: Fault,
 });
 
@@ -28,6 +29,7 @@ export function startEmulator(port = defaultPort) {
   let session = auth();
   let catalog = library();
   const watch = rooms();
+  const transcodes = new Set<string>();
   let fault: typeof Fault.Type = {};
   function drop() {
     if (!fault.dropNext) return false;
@@ -40,6 +42,7 @@ export function startEmulator(port = defaultPort) {
     if (req.method === "POST" && path === "/emulate/reset") {
       session = auth();
       catalog = library();
+      transcodes.clear();
       watch.reset();
       fault = {};
       return Response.json({ reset: true });
@@ -55,6 +58,7 @@ export function startEmulator(port = defaultPort) {
       return Response.json({
         machineIdentifier,
         rooms: watch.all.size,
+        activeTranscodes: transcodes.size,
         clients: Array.from(watch.all.values()).reduce((n, r) => n + r.peers.size, 0),
         fault,
       });
@@ -66,7 +70,7 @@ export function startEmulator(port = defaultPort) {
     if (read) {
       if (path === "/identity")
         return Response.json({ MediaContainer: { machineIdentifier, size: 0, version: "1.40.0" } });
-      const media = await streams(url);
+      const media = await streams(url, req.method === "GET" ? transcodes : undefined);
       if (media) return media;
     }
     const id = session.tokens.get(token);
@@ -113,6 +117,7 @@ export function startEmulator(port = defaultPort) {
     port: server.port,
     stop() {
       clearInterval(timer);
+      transcodes.clear();
       watch.reset();
       return server.stop(true);
     },

@@ -324,9 +324,6 @@ test("well-known files associate share paths with the native apps", async () => 
       },
     },
   ]);
-  const watch = await fetch(get("/watch/film-night"));
-  expect(watch.status).toBe(308);
-  expect(watch.headers.get("location")).toBe("/r/film-night");
   const room = await fetch(get("/r/film-night"));
   expect(room.status).toBe(200);
   const html = await room.text();
@@ -357,30 +354,36 @@ test("malformed app identifiers prevent startup", async () => {
   );
 });
 
-test("room page renders the logo, dark palette and native handoff", async () => {
-  const { fetch } = await Effect.runPromise(app());
-  await fetch(
-    post("/api/rooms/preview", {
-      roomId: "film-night",
-      title: "Heat",
-      hostName: "Sam",
-      roomName: "Friday",
-      participantCount: 3,
-    }),
-  );
-  const html = await (await fetch(get("/r/film-night"))).text();
-  expect(html).toContain('data-mpx-theme="dark"');
-  expect(html).toContain('aria-label="Multiplex"');
-  expect(html).toContain('d="M15 6v12a3 3 0 1 0 3-3H6');
-  expect(html).toContain('<meta name="theme-color" content="#0a0a0a">');
-  expect(html).toContain("Join Sam in Friday on Multiplex. 3 watching.");
-  expect(html).toContain('<meta property="og:url" content="https://multiplex.gg/r/film-night">');
-  expect(html).toContain(
-    '<meta property="og:image" content="https://multiplex.gg/og/film-night.svg">',
-  );
-  expect(html).toContain('<meta name="twitter:title" content="Heat">');
-  expect(html).toContain('<a href="multiplex://room/film-night">Open in Multiplex</a>');
-});
+test.each(["/r/", "/watch/"])(
+  "%s renders the dark room page, OG card and native handoff",
+  async (prefix) => {
+    const { fetch } = await Effect.runPromise(app());
+    await fetch(
+      post("/api/rooms/preview", {
+        roomId: "film-night",
+        title: "Heat",
+        hostName: "Sam",
+        roomName: "Friday",
+        participantCount: 3,
+      }),
+    );
+    const room = await fetch(get(prefix + "film-night"));
+    expect(room.status).toBe(200);
+    expect(room.headers.get("content-type")).toContain("text/html");
+    const html = await room.text();
+    expect(html).toContain('data-mpx-theme="dark"');
+    expect(html).toContain('aria-label="Multiplex"');
+    expect(html).toContain('d="M15 6v12a3 3 0 1 0 3-3H6');
+    expect(html).toContain('<meta name="theme-color" content="#0a0a0a">');
+    expect(html).toContain("Join Sam in Friday on Multiplex. 3 watching.");
+    expect(html).toContain('<meta property="og:url" content="https://multiplex.gg/r/film-night">');
+    expect(html).toContain(
+      '<meta property="og:image" content="https://multiplex.gg/og/film-night.svg">',
+    );
+    expect(html).toContain('<meta name="twitter:title" content="Heat">');
+    expect(html).toContain('<a href="multiplex://room/film-night">Open in Multiplex</a>');
+  },
+);
 
 test("OpenGraph card escapes every dynamic field as XML", async () => {
   const { fetch } = await Effect.runPromise(app());

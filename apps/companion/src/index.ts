@@ -77,20 +77,15 @@ export const makeCompanion = Effect.gen(function* () {
         return new Response(Bun.file(new URL("./watch-together.png", import.meta.url)));
       const known = wellKnown(path);
       if (known) return known;
-      if (path.startsWith("/watch/")) {
-        const roomId = path.slice(7);
-        if (!S.is(RoomId)(roomId))
-          return Response.json({ message: "Supply a valid roomId." }, { status: 400 });
-        return new Response(null, { status: 308, headers: { location: "/r/" + roomId } });
-      }
       if (path.startsWith("/og/") && path.endsWith(".svg")) {
         const roomId = path.slice(4, -4);
         if (!S.is(RoomId)(roomId))
           return Response.json({ message: "Supply a valid roomId." }, { status: 400 });
         return renderCard(await Effect.runPromise(unfurl(roomId)));
       }
-      if (path.startsWith("/r/") || path === "/api/unfurl") {
-        const roomId = path.startsWith("/r/") ? path.slice(3) : url.searchParams.get("roomId");
+      const room = /^\/(?:r|watch)\/(.*)$/.exec(path);
+      if (room || path === "/api/unfurl") {
+        const roomId = room ? room[1] : url.searchParams.get("roomId");
         if (!S.is(RoomId)(roomId))
           return Response.json({ message: "Supply a valid roomId." }, { status: 400 });
         const card = await Effect.runPromise(unfurl(roomId));

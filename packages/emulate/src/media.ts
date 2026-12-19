@@ -212,10 +212,13 @@ function photo(q: URLSearchParams) {
   );
 }
 const tsHeaders = { "Content-Type": "video/mp2t" };
-async function playlist(q: URLSearchParams, live: boolean) {
+async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<string>) {
   const offset = Number(q.get("offset") ?? 0);
   if (!Number.isFinite(offset) || offset < 0 || offset >= 120)
     return Response.json({ error: "Offset outside 120 second fixture" }, { status: 416 });
+  // Register before waiting for segments so a concurrent stop or reset wins.
+  const session = q.get("session");
+  if (session) transcodes?.add(session);
   const first = live ? Math.floor(Date.now() / 2000) - 3 : Math.floor(offset / 2);
   const lines = [
     "#EXTM3U",
@@ -237,10 +240,21 @@ async function playlist(q: URLSearchParams, live: boolean) {
     headers: { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store" },
   });
 }
-export async function streams(url: URL) {
+export async function streams(url: URL, transcodes?: Set<string>) {
   const path = url.pathname;
-  if (path === transcode || path === "/livetv/301/live.m3u8")
-    return playlist(url.searchParams, path !== transcode);
+  if (path === transcode || path === "/music/:/transcode/universal/start.m3u8")
+    return playlist(url.searchParams, false, transcodes);
+  if (
+    path === "/video/:/transcode/universal/stop" ||
+    path === "/music/:/transcode/universal/stop"
+  ) {
+    const session = url.searchParams.get("session");
+    if (!session)
+      return Response.json({ error: "Supply the transcode session ID." }, { status: 400 });
+    transcodes?.delete(session);
+    return new Response(null, { status: 200 });
+  }
+  if (path === "/livetv/301/live.m3u8") return playlist(url.searchParams, true);
   const index = /^\/video\/segments\/(\d+)\.ts$/.exec(path)?.[1];
   if (index && Number.isSafeInteger(Number(index)))
     return new Response(clip(Number(index)), { headers: tsHeaders });

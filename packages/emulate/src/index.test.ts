@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Schema as S } from "effect";
-import { startEmulator } from "./index";
+import { startEmulator, Status } from "./index";
 
 let server: ReturnType<typeof startEmulator>;
 beforeEach(() => {
@@ -309,7 +309,29 @@ test("real segment bytes, precise offsets, tuner, live window, music and photos"
     /width="99" height="55".*stdDeviation="4"/,
   );
 });
+test("video and music transcodes close independently without leaking sessions", async () => {
+  const video = "/video/:/transcode/universal";
+  const music = "/music/:/transcode/universal";
+  const active = async () =>
+    S.decodeUnknownSync(Status)(await (await request("/emulate/status")).json()).activeTranscodes;
+  expect((await request(video + "/start.m3u8?session=bad&offset=120")).status).toBe(416);
+  expect((await request(video + "/start.m3u8?session=probe", "", "HEAD")).status).toBe(200);
+  expect(await active()).toBe(0);
+  expect((await request(video + "/start.m3u8?session=film")).status).toBe(200);
+  expect((await request(video + "/start.m3u8?session=film")).status).toBe(200);
+  expect(await active()).toBe(1);
+  expect(await (await request(music + "/start.m3u8?session=track")).text()).toContain("#EXTM3U");
+  expect(await active()).toBe(2);
+  expect((await request(video + "/stop")).status).toBe(400);
+  expect((await request(video + "/stop?session=film")).status).toBe(200);
+  expect((await request(video + "/stop?session=film")).status).toBe(200);
+  expect(await active()).toBe(1);
+  expect((await request(music + "/stop?session=track")).status).toBe(200);
+  expect(await active()).toBe(0);
+});
+
 test("faults and reset are isolated to one server", async () => {
+  await request("/video/:/transcode/universal/start.m3u8?session=film");
   const token = await approve();
   expect((await request("/emulate/fault", "", "POST", { latencyMs: -1 })).status).toBe(400);
   expect(
@@ -330,6 +352,7 @@ test("faults and reset are isolated to one server", async () => {
   expect(await (await request("/emulate/status")).json()).toMatchObject({
     rooms: 0,
     clients: 0,
+    activeTranscodes: 0,
     fault: {},
   });
 });
@@ -369,6 +392,62 @@ test("timeline persists progress, orders recent items and marks watched at 90%",
   });
 });
 
+test.each([
+  ["anonymous", "", ""],
+  ["same ID", "&session=first", "&session=first"],
+  ["missing ID on retry", "&X-Plex-Session-Identifier=first", ""],
+] as const)(
+  "a reordered playing report cannot reopen completed playback (%s)",
+  async (_scenario, session, retry) => {
+    const token = await approve();
+    const tick = (state: string, time: number, params: string) =>
+      request(`/:/timeline?ratingKey=101&state=${state}&time=${time}&duration=100${params}`, token);
+    const progress = async (viewCount: number, viewOffset: number) => {
+      expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+        MediaContainer: { Metadata: [{ viewCount, viewOffset }] },
+      });
+    };
+
+    expect((await tick("playing", 89, session)).status).toBe(200);
+    await progress(0, 89);
+    expect((await tick("stopped", 95, session)).status).toBe(200);
+    await progress(1, 0);
+    expect((await tick("playing", 89, retry)).status).toBe(200);
+    await progress(1, 0);
+    expect(
+      (await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101", token)).status,
+    ).toBe(200);
+    await progress(1, 0);
+  },
+);
+
+test("sequenced restarts reject late updates and retired session IDs", async () => {
+  const token = await approve();
+  const tick = (time: number, sequence: number, session = "") =>
+    request(
+      `/:/timeline?ratingKey=101&state=playing&duration=100&time=${time}&sequence=${sequence}&session=${session}`,
+      token,
+    );
+  const movie = async () => (await request("/library/metadata/101", token)).json();
+  await tick(95, 2);
+  await tick(3, 1);
+  await tick(10, 3);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
+  });
+  await tick(9, 4);
+  await tick(95, 2);
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 9 }] },
+  });
+  await tick(95, 1, "first");
+  await tick(89, 1, "second");
+  await tick(95, 2, "first");
+  expect(await movie()).toMatchObject({
+    MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 89 }] },
+  });
+});
+
 test("auto-scrobble, explicit scrobble and stop count once per playback", async () => {
   const token = await approve();
   const tick = (state: string, time: number) =>
@@ -404,6 +483,7 @@ test("a new Plex session can complete again but seeking in the same session cann
       `/:/timeline?ratingKey=101&state=playing&time=${time}&duration=100&X-Plex-Session-Identifier=${id}`,
       token,
     );
+  await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=101&session=first", token);
   await tick("first", 91);
   await tick("first", 0);
   await tick("first", 99);
@@ -411,6 +491,7 @@ test("a new Plex session can complete again but seeking in the same session cann
     MediaContainer: { Metadata: [{ viewCount: 1, viewOffset: 0 }] },
   });
   await tick("next", 90);
+  await tick("first", 91);
   expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
     MediaContainer: { Metadata: [{ viewCount: 2, viewOffset: 0 }] },
   });
@@ -446,6 +527,7 @@ test("scrobble and unscrobble handle both verbs and reject malformed updates", a
     [
       "state=invalid&time=10&duration=10",
       "state=playing&time=-1&duration=10",
+      "state=playing&time=1&duration=10&sequence=-1",
       "state=stopped&time=1&duration=0",
       "state=playing&duration=1",
     ].map(async (query) => {

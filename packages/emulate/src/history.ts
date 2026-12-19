@@ -2,6 +2,13 @@ import { items } from "./catalog";
 
 type Progress = { viewOffset: number; viewCount: number; lastViewedAt: number };
 
+type PlaybackSession = {
+  id: string | null;
+  retired: Set<string>;
+  lastSequence: number;
+  completed: boolean;
+};
+
 export function unsigned(value: string | null) {
   if (value === null || !/^\d+$/.test(value)) return;
   const n = Number(value);
@@ -13,7 +20,7 @@ export function playbackHistory() {
     ["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000000 }],
   ]);
 
-  const sessions = new Map<string, { id: string | null; completed: boolean }>();
+  const sessions = new Map<string, PlaybackSession>();
 
   function update(req: Request, url: URL) {
     const { pathname, searchParams: q } = url;
@@ -28,12 +35,18 @@ export function playbackHistory() {
     if (!items.some((item) => item.ratingKey === key))
       return Response.json({ error: "Unknown library item." }, { status: 404 });
 
-    const id = req.headers.get("X-Plex-Session-Identifier") ?? q.get("X-Plex-Session-Identifier");
-    const session = sessions.get(key);
+    const id =
+      req.headers.get("X-Plex-Session-Identifier") ||
+      q.get("X-Plex-Session-Identifier") ||
+      q.get("session") ||
+      null;
+    const sequence = unsigned(q.get("sequence"));
+    if (q.has("sequence") && sequence === undefined)
+      return Response.json({ error: "Sequence must be a nonnegative integer." }, { status: 400 });
     let viewOffset = 0;
     let viewCount = history.get(key)?.viewCount ?? 0;
     let completed = pathname === "/:/scrobble";
-    let replay = id !== null && session?.id != null && id !== session.id;
+    let restart = false;
     if (timeline) {
       const time = unsigned(q.get("time"));
       const duration = unsigned(q.get("duration"));
@@ -50,23 +63,46 @@ export function playbackHistory() {
           },
           { status: 400 },
         );
-      completed = time >= duration * 0.9;
+      completed = time * 10 >= duration * 9;
       if (!completed) viewOffset = time;
-      // Web omits session IDs. Only playing below the threshold starts a rewatch.
-      if (id === null && state === "playing" && !completed) replay = true;
+      // Without ordering information only an explicit play from zero signals a restart.
+      restart =
+        state === "playing" && time * 10 < duration && (time === 0 || sequence !== undefined);
+    }
+
+    const session = sessions.get(key) ?? {
+      id: null,
+      retired: new Set<string>(),
+      lastSequence: -1,
+      completed: false,
+    };
+    const ok = Response.json({ MediaContainer: { size: 0 } });
+    if (id && session.retired.has(id)) return ok;
+    if (timeline && id && id !== session.id) {
+      if (session.id) session.retired.add(session.id);
+      session.id = id;
+      session.lastSequence = -1;
+      session.completed = false;
+    }
+    if (sequence !== undefined) {
+      if (sequence <= session.lastSequence) return ok;
+      session.lastSequence = sequence;
     }
     if (pathname === "/:/unscrobble") {
-      sessions.delete(key);
       viewCount = 0;
     } else {
-      if (session?.completed && !replay) return Response.json({ MediaContainer: { size: 0 } });
-      sessions.set(key, { id: replay ? id : (id ?? session?.id ?? null), completed });
-      if (completed) viewCount++;
+      if (session.completed && (session.id !== null || !restart)) return ok;
+      if (completed) {
+        session.id ??= id;
+        viewCount++;
+      }
     }
+    session.completed = completed;
+    sessions.set(key, session);
     // Keep insertion order as a tie breaker for updates in the same Plex timestamp second.
     history.delete(key);
     history.set(key, { viewOffset, viewCount, lastViewedAt: Math.floor(Date.now() / 1000) });
-    return Response.json({ MediaContainer: { size: 0 } });
+    return ok;
   }
 
   function recent() {

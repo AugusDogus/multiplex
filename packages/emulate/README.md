@@ -60,8 +60,15 @@ unreachable Local server.
   Time and duration are milliseconds. At 90% or later, the item counts as
   watched and its resume position clears. Use `/:/scrobble` or `/:/unscrobble`
   with `identifier=com.plexapp.plugins.library&key=101` to set watched state.
-  Completion counts once per playback. Without `X-Plex-Session-Identifier`,
-  a new `playing` report below 90% starts a rewatch.
+  Completion counts once per playback. Use a fresh `X-Plex-Session-Identifier`
+  or `session` for each replay. The optional emulator query parameter `sequence`
+  orders updates within a session. Retries keep their original sequence.
+  Without a session ID, restart with `playing` at zero or a newer sequenced
+  `playing` report below 10%.
   Progress is shared within an emulator instance. Reset restores the seed.
+- Start a tracked HLS session with `GET /video/:/transcode/universal/start.m3u8?session=film`
+  and release it with `GET /video/:/transcode/universal/stop?session=film`.
+  The same routes under `/music/` use the shared HLS fixture. Check
+  `activeTranscodes` at `/emulate/status`. Reset clears all sessions.
 - An approved token can read active room summaries at `/emulate/rooms`.
   The regular `/rooms` listing still requires membership.

@@ -8,18 +8,28 @@ type Timeline = {
 };
 type Report = Timeline | { path: "/:/scrobble" | "/:/unscrobble" };
 
-// One Plex account and rating key. The send sequence belongs to the simulated
-// transport, not the Plex query. Retries carry the original sequence.
-function watchHistory() {
-  let lastSequence = 0;
+// One Plex account and rating key. Retries carry the original send sequence.
+export function watchHistory() {
+  const retired = new Set<string>();
+  let current: string | undefined;
+  let lastSequence = -1;
   let viewCount = 0;
   let viewOffset = 0;
   let completed = false;
 
   return {
-    deliver(sequence: number, report: Report) {
-      if (sequence <= lastSequence) return;
-      lastSequence = sequence;
+    deliver(sequence: number | undefined, report: Report, session?: string) {
+      if (session && retired.has(session)) return;
+      if (report.path === "/:/timeline" && session && session !== current) {
+        if (current) retired.add(current);
+        current = session;
+        lastSequence = -1;
+        completed = false;
+      }
+      if (sequence !== undefined) {
+        if (sequence <= lastSequence) return;
+        lastSequence = sequence;
+      }
       if (report.path === "/:/unscrobble") {
         viewCount = 0;
         viewOffset = 0;
@@ -27,8 +37,12 @@ function watchHistory() {
         return;
       }
       if (report.path === "/:/timeline") {
-        // A fresh play can resume a rewatch. Repeated stops cannot start one.
-        if (completed && report.state !== "playing") return;
+        const restart =
+          !current &&
+          report.state === "playing" &&
+          report.time * 10 < report.duration &&
+          (report.time === 0 || sequence !== undefined);
+        if (completed && !restart) return;
         if (report.time * 10 < report.duration * 9) {
           viewOffset = report.time;
           completed = false;
@@ -36,6 +50,7 @@ function watchHistory() {
         }
       }
       if (completed) return;
+      current ??= session;
       viewCount++;
       viewOffset = 0;
       completed = true;
