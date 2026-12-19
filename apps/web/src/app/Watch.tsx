@@ -25,7 +25,7 @@ import {
 } from "../components/ui";
 import { onPageExit } from "./pageExit";
 import { describe, runResult } from "./run";
-import { TrackSelection } from "./trackSelection";
+import type { TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
 import { useRoom } from "./useRoom";
@@ -344,8 +344,9 @@ function useTrackSettings(args: {
     };
   }, [loadedItem, showClient]);
 
-  // Leaving the item or the player makes any switch still in flight stale.
-  useEffect(() => () => switcher.supersede(), [switcher, loadedItem]);
+  // Leaving the item or the player makes any switch still in flight stale, and the next item's
+  // part starts from what it loaded with.
+  useEffect(() => () => switcher.reset(), [switcher, loadedItem]);
 
   if (!planned) return noSettings;
   const { item, intent, prefs } = planned;
@@ -379,9 +380,9 @@ function useTrackSettings(args: {
    * Move playback to `to` (planned with `next`). `commit` records the pick only once the server
    * streams it and no newer pick has started; a failure keeps the playing tracks selected.
    *
-   * Every switch, quality included, saves the complete audio and subtitle pair of `to` through
-   * the switcher's queue: the server then holds exactly what Web shows whichever write lands
-   * last, and no re-plan starts while an earlier write is in flight.
+   * Every switch saves the complete audio and subtitle pair of `to` through the switcher's queue
+   * whenever the server holds another pair: a quality change (`to` is what plays) thereby puts
+   * back what plays before it plans, and no re-plan starts while an earlier write is in flight.
    */
   function switchTo(to: TrackSelection, next: Prefs, replan: Replan, commit: () => void) {
     // `selectStreams` and planning fail differently; both carry a reader-facing message.
@@ -393,12 +394,7 @@ function useTrackSettings(args: {
         ...(partId === undefined
           ? {}
           : {
-              persist: {
-                save: () =>
-                  runResult(client.selectStreams(server, partId, TrackSelection.streams(to))),
-                restore: () =>
-                  runResult(client.selectStreams(server, partId, TrackSelection.streams(playing))),
-              },
+              persist: (streams) => runResult(client.selectStreams(server, partId, streams)),
             }),
         plan: () => runResult(planFor(client, server, item, next)),
         discard,
@@ -408,10 +404,14 @@ function useTrackSettings(args: {
           case "Superseded":
             return;
           case "Failed":
+            if (replan === "Always")
+              return args.onError(
+                `${describe(outcome.error)} Playback continues at the current quality with the current audio and subtitles; pick the quality again to retry.`,
+              );
             return args.onError(
               outcome.restoreError === undefined
                 ? `${describe(outcome.error)} The current audio and subtitles keep playing; pick again to retry.`
-                : `${describe(outcome.error)} The current audio and subtitles keep playing, but the server could not restore them (${describe(outcome.restoreError)}), so a later quality change may show the failed pick; pick again to retry.`,
+                : `${describe(outcome.error)} The current audio and subtitles keep playing, but the server could not restore them (${describe(outcome.restoreError)}); the next quality change restores them before reloading. Pick again to retry.`,
             );
           case "Replanned":
             // The player kept going (or stayed paused) while the new stream was planned: resume

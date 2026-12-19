@@ -12,6 +12,14 @@ export type TrackSelection = {
 const serverSubtitle = (s: TrackSelection) =>
   s.delivery.kind === "Transcoded" && s.delivery.subtitles !== "off" ? s.subtitleId : undefined;
 
+/** The audio and subtitle pair `selectStreams` saves on a part; `subtitleStreamID: 0` is Off. */
+export type StreamPair = { readonly audioStreamID?: number; readonly subtitleStreamID: number };
+
+export const StreamPair = {
+  same: (a: StreamPair, b: StreamPair) =>
+    a.audioStreamID === b.audioStreamID && a.subtitleStreamID === b.subtitleStreamID,
+} as const;
+
 const sameDelivery = (a: TrackDelivery, b: TrackDelivery) =>
   a.kind === b.kind &&
   (a.kind === "ServerDefault" || (b.kind === "Transcoded" && a.subtitles === b.subtitles));
@@ -32,7 +40,7 @@ export const TrackSelection = {
    * turns subtitles off. Every write carries both, so the server never keeps one axis of an
    * older pick. Audio is omitted only when the part reports no audio stream.
    */
-  streams: (s: TrackSelection) => ({
+  streams: (s: TrackSelection): StreamPair => ({
     ...(s.audioId === "" ? {} : { audioStreamID: Number(s.audioId) }),
     subtitleStreamID: s.subtitleId === "off" ? 0 : Number(s.subtitleId),
   }),
