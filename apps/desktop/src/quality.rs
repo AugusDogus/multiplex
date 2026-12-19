@@ -47,14 +47,13 @@ impl Quality {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Subtitles {
     Off,
-    Sidecar,
     Burn,
 }
 impl Subtitles {
     pub fn for_details(details: &crate::catalog::PlaybackDetails) -> Self {
         match details.selected(3) {
-            Some(stream) if stream.bitmap() => Self::Burn,
-            Some(stream) if stream.key.is_none() => Self::Sidecar,
+            // PMS serves embedded text outside the HLS manifest. Burn it into the video.
+            Some(stream) if stream.key.is_none() || stream.bitmap() => Self::Burn,
             _ => Self::Off,
         }
     }
@@ -90,7 +89,6 @@ impl Session {
                 "subtitles",
                 match subtitles {
                     Subtitles::Off => "none",
-                    Subtitles::Sidecar => "sidecar",
                     Subtitles::Burn => "burn",
                 },
             ),
@@ -101,6 +99,9 @@ impl Session {
             ("X-Plex-Platform", std::env::consts::OS),
             ("X-Plex-Version", env!("CARGO_PKG_VERSION")),
         ]);
+        if subtitles == Subtitles::Burn {
+            url.query_pairs_mut().append_pair("subtitleSize", "100");
+        }
         if let Some((bitrate, resolution)) = quality.cap() {
             url.query_pairs_mut().extend_pairs([
                 ("maxVideoBitrate", bitrate),

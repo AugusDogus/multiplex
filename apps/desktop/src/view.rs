@@ -560,7 +560,6 @@ fn hero_section(s: &DesktopState) -> El {
             .color(c(P.text_primary)),
         );
 
-    let meta = s.active_subtitle.replace(" | ", "   ·   ");
     let synopsis = match featured {
         Some(MediaItem::Movie(m)) => m.summary.clone(),
         _ => None,
@@ -577,7 +576,7 @@ fn hero_section(s: &DesktopState) -> El {
                 .text_shadow(0.0, space::XS / 2.0, space::LG, a(P.canvas, veil::GLASS)),
         )
         .child(
-            text(meta)
+            text(s.active_subtitle.as_str())
                 .truncate()
                 .font(font(TypeRole::Caption, 100.0))
                 .color(c(P.text_secondary)),
@@ -1540,15 +1539,15 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscree
             } else {
                 el()
             })
-            .child(if s.is_offline() {
-                el()
-            } else {
-                action(
-                    "player-settings",
-                    "Audio   ·   Subtitles   ·   Quality",
-                    |s| s.panel = Panel::Settings,
-                )
-            }),
+            .child(action(
+                "player-settings",
+                if s.is_offline() {
+                    "Audio   ·   Subtitles"
+                } else {
+                    "Audio   ·   Subtitles   ·   Quality"
+                },
+                |s| s.panel = Panel::Settings,
+            )),
         );
     }
     let mut body = row()
@@ -1621,7 +1620,6 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscree
                         .role("status")
                         .label(caption.clone())
                         .wrap()
-                        .max_lines(4)
                         .font(font(TypeRole::Title, 200.))
                         .color(c(P.text_primary))
                         .fill(c(P.canvas))

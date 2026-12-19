@@ -7,7 +7,11 @@ use rune::render::{Gpu, Offscreen, Renderer, write_png};
 use rune::{Runtime, a11y};
 use thiserror::Error;
 
-use crate::state::DesktopState;
+use crate::{
+    in_window::{InWindowPlayer, LivePlayer},
+    playback::{PlaybackBackend, PlaybackTelemetry, TransportState},
+    state::DesktopState,
+};
 
 /// Typed errors returned by headless capture and PNG verification helpers.
 #[derive(Debug, Error)]
@@ -174,8 +178,67 @@ pub enum PlayerCaptureError {
     Render(#[from] HeadlessError),
     #[error("Select a playable movie or episode using --rating-key")]
     Selection,
-    #[error("No video frame arrived at the requested position. Check the media and --position-ms.")]
+    #[error("No video frame arrived at the requested position. Check the media and seek time.")]
     Timeout,
+    #[error(
+        "No caption was decoded from embedded track {0} before capture ended. Try a different --seek-secs or --select-subtitle index."
+    )]
+    NoCaption(u32),
+}
+
+pub enum CaptureSubtitle {
+    Text(String),
+    Embedded(u32),
+}
+
+pub(crate) fn capture_frame(
+    player: &mut InWindowPlayer,
+    position: u64,
+    track: Option<u32>,
+) -> Result<(PlaybackTelemetry, Option<String>), PlayerCaptureError> {
+    player.pause()?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut sought = None;
+    loop {
+        player.tick(0)?;
+        let tel = player.telemetry();
+        if player.ready() && tel.presented_frames > 0 && sought.is_none() {
+            if let Some(index) = track {
+                player.subtitle(Some(
+                    i32::try_from(index)
+                        .map_err(|_| crate::playback::PlaybackError::MissingTrack)?,
+                ))?;
+            } else if position == 0 {
+                return Ok((tel, None));
+            }
+            sought = Some(tel.presented_frames);
+            player.seek_ms(position)?;
+            if track.is_some() {
+                // Run the clock through dialogue gaps. Only the text sink supplies this cue.
+                player.play()?;
+            }
+        } else if sought.is_some_and(|before| tel.presented_frames > before) {
+            if track.is_none() && tel.position_ms.abs_diff(position) < 1000 {
+                return Ok((tel, None));
+            }
+            if track.is_some()
+                && tel.position_ms >= position
+                && let Some(cue) = player.caption()
+            {
+                player.pause()?;
+                return Ok((player.telemetry(), Some(cue)));
+            }
+        }
+        if Instant::now() >= deadline || tel.state == TransportState::Idle {
+            if let Some(index) = track
+                && sought.is_some_and(|before| tel.presented_frames > before)
+            {
+                return Err(PlayerCaptureError::NoCaption(index));
+            }
+            return Err(PlayerCaptureError::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Capture the normal cinema view without updating the viewer's PMS timeline.
@@ -194,10 +257,24 @@ pub fn snap_player_with_subtitle(
     path: &Path,
     subtitle_text: Option<String>,
 ) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
+    capture_player(
+        session,
+        key,
+        position,
+        path,
+        subtitle_text.map(CaptureSubtitle::Text),
+    )
+}
+
+pub fn capture_player(
+    session: &crate::net::Session,
+    key: Option<&str>,
+    position: u64,
+    path: &Path,
+    subtitle: Option<CaptureSubtitle>,
+) -> Result<HeadlessCaptureReport, PlayerCaptureError> {
     use crate::{
         DEFAULT_WINDOW_SIZE, headless_runtime,
-        in_window::InWindowPlayer,
-        playback::PlaybackBackend,
         state::{WatchTogetherState, media_item_duration_ms, media_item_title},
     };
     let catalog = session.catalog()?;
@@ -232,7 +309,10 @@ pub fn snap_player_with_subtitle(
         rune::NativeSurface::new(),
         session.playback_details(item.key())?,
     );
-    rt.state.cinema.caption = subtitle_text;
+    let track = match subtitle {
+        Some(CaptureSubtitle::Embedded(index)) => Some(index),
+        _ => None,
+    };
     let transcode =
         (url.path() == "/video/:/transcode/universal/start.m3u8").then(uuid::Uuid::new_v4);
     let url = if let Some(id) = transcode {
@@ -253,27 +333,13 @@ pub fn snap_player_with_subtitle(
             item.media_kind(),
             media_item_duration_ms(&item),
         )?;
-        player.pause()?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut sought = None;
-        loop {
-            player.tick(0)?;
-            let mut tel = player.telemetry();
-            if tel.presented_frames > 0 && sought.is_none() && position > 0 {
-                sought = Some(tel.presented_frames);
-                player.seek_ms(position)?;
-            } else if tel.presented_frames > sought.unwrap_or(0)
-                && tel.position_ms.abs_diff(position) < 1000
-            {
-                tel.media_key = item.key().into();
-                rt.state.player = Some((media_item_title(&item), tel));
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err(PlayerCaptureError::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let (mut tel, caption) = capture_frame(&mut player, position, track)?;
+        rt.state.cinema.caption = match subtitle {
+            Some(CaptureSubtitle::Text(text)) => Some(text),
+            _ => caption,
+        };
+        tel.media_key = item.key().into();
+        rt.state.player = Some((media_item_title(&item), tel));
         Ok(render_headless_png(
             &mut rt,
             DEFAULT_WINDOW_SIZE.0 as u32,

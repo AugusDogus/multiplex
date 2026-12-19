@@ -297,6 +297,21 @@ pub(crate) struct Cinema {
 }
 
 impl Cinema {
+    fn apply_setting(&mut self, setting: Setting) {
+        match setting {
+            Setting::Audio(i) => self.audio = i,
+            Setting::Subtitle(i) => {
+                self.subtitle = i;
+                self.external = None;
+            }
+            Setting::External(id) => {
+                self.external = Some(id);
+                self.subtitle = None;
+            }
+            Setting::Speed(_) => (),
+            Setting::Quality(h) => self.quality = h,
+        }
+    }
     pub(crate) fn new(surface: rune::NativeSurface, details: PlaybackDetails) -> Self {
         Self {
             surface,
@@ -422,7 +437,7 @@ impl DesktopState {
             show_room_panel: true,
             show_transport_overlay: true,
             active_title: String::from("Blade Runner 2049"),
-            active_subtitle: String::from("4K HDR10 | Direct Play | SyncPlay Active"),
+            active_subtitle: String::from("4K HDR10 · Direct Play · SyncPlay Active"),
             active_kind: MediaKind::Movie,
             key_events_handled: 0,
             art: crate::artwork::ArtworkCache::default(),
@@ -625,11 +640,20 @@ impl DesktopState {
         let Some(local) = &mut self.local else {
             return false;
         };
+        let was_ready = local.player.ready();
         if let Err(e) = local.player.tick(0) {
             self.close_local();
             self.status = e.to_string();
             return true;
         }
+        let discovered = !was_ready && local.player.ready();
+        if discovered {
+            self.cinema.details.streams = local.player.local_streams();
+            self.cinema.audio = self.cinema.details.selected_index(2).unwrap_or_default();
+        }
+        let caption = local.player.caption();
+        let caption_changed = self.cinema.caption != caption;
+        self.cinema.caption = caption;
         let tel = local.player.telemetry();
         if tel.state == TransportState::Idle && local.saved.is_some() {
             self.close_local();
@@ -641,7 +665,10 @@ impl DesktopState {
             self.status = e.to_string();
         }
         if let Some((_, old)) = &mut self.player {
-            let changed = old.position_ms != tel.position_ms || old.state != tel.state;
+            let changed = discovered
+                || caption_changed
+                || old.position_ms != tel.position_ms
+                || old.state != tel.state;
             *old = tel;
             return changed;
         }
@@ -850,19 +877,8 @@ impl DesktopState {
                     self.cinema = Cinema::new(surface, details);
                     self.panel = Panel::Closed;
                 }
-                Update::Setting(setting) => match setting {
-                    Setting::Audio(i) => self.cinema.audio = i,
-                    Setting::Subtitle(i) => {
-                        self.cinema.subtitle = i;
-                        self.cinema.external = None;
-                    }
-                    Setting::External(id) => {
-                        self.cinema.external = Some(id);
-                        self.cinema.subtitle = None;
-                    }
-                    Setting::Speed(_) => self.panel = Panel::Closed,
-                    Setting::Quality(h) => self.cinema.quality = h,
-                },
+                Update::Setting(Setting::Speed(_)) => self.panel = Panel::Closed,
+                Update::Setting(setting) => self.cinema.apply_setting(setting),
                 Update::Room(room) => self.room = *room,
                 Update::Stopped => {
                     self.show_transport_overlay = false;
@@ -1105,10 +1121,10 @@ impl DesktopState {
                 Command::Close => player.pause(),
                 Command::Seek(target) => player.seek_ms(target.resolve(&t)),
                 Command::Audio { volume, muted } => player.volume(volume, muted),
-                Command::Configure(setting) => {
+                Command::Configure(setting) => player.configure(setting).map(|()| {
                     self.panel = Panel::Closed;
-                    player.configure(setting)
-                }
+                    self.cinema.apply_setting(setting);
+                }),
                 _ => {
                     self.status = "This action needs a Plex connection.".into();
                     return;
@@ -1174,7 +1190,7 @@ impl DesktopState {
                     .iter()
                     .find(|a| a.channel_key == channel.channel_key && a.is_live)
             {
-                self.active_subtitle = format!("{}  |  {}", channel.title, show.title);
+                self.active_subtitle = format!("{} · {}", channel.title, show.title);
             }
         } else {
             self.active_title = shelf.title.clone();
@@ -1791,14 +1807,14 @@ pub fn media_item_title(item: &MediaItem) -> String {
 pub fn media_item_subtitle(item: &MediaItem) -> String {
     match item {
         MediaItem::Movie(m) => format!(
-            "{} | {}",
+            "{} · {}",
             m.year
                 .map_or_else(|| String::from("Movie"), |y| y.to_string()),
             m.content_rating.as_deref().unwrap_or("Unrated")
         ),
         MediaItem::Tv(ep) => ep.title.clone(),
         MediaItem::LiveTv(ch) => format!(
-            "{} | {}",
+            "{} · {}",
             ch.title,
             if ch.is_hd { "LIVE HD" } else { "LIVE" }
         ),
@@ -1978,6 +1994,87 @@ fn demo_shelves() -> Vec<LibraryShelf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_controls_switch_embedded_tracks_and_poll_captions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("local.mp4");
+        let sub = dir.path().join("spanish.srt");
+        std::fs::write(&sub, "1\n00:00:00,250 --> 00:00:04,000\nHola\n\n")?;
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24"])
+                .args(["-f", "lavfi", "-i", "anullsrc"])
+                .arg("-i")
+                .arg(sub)
+                .args(["-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s"])
+                .args(["-metadata:s:a:0", "language=eng"])
+                .args(["-metadata:s:a:1", "language=spa"])
+                .args(["-metadata:s:s:0", "language=spa"])
+                .args([
+                    "-t", "5", "-c:v", "libx264", "-c:a", "aac", "-c:s", "mov_text"
+                ])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+        rt.state.mode = Mode::Offline;
+        rt.state.room = WatchTogetherState::empty("", &[]);
+        rt.state.start_local(
+            "Test".into(),
+            url::Url::from_file_path(&path).map_err(|_| "local clip")?,
+            None,
+        )?;
+        let start = std::time::Instant::now();
+        while rt.state.local.as_ref().is_some_and(|l| !l.player.ready()) {
+            assert!(start.elapsed().as_secs() < 6);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.state.poll_local();
+        }
+        let streams = &rt.state.cinema.details.streams;
+        assert_eq!(
+            streams
+                .iter()
+                .map(crate::catalog::Stream::label)
+                .collect::<Vec<_>>(),
+            ["English", "Spanish", "Spanish"],
+            "{}",
+            rt.state.status
+        );
+        rt.frame(0.);
+        rt.click("player-settings");
+        rt.frame(0.);
+        assert!(rt.find("sub-off").is_some());
+        assert!(rt.find("quality-720").is_none());
+        rt.click("stream-2");
+        rt.frame(0.);
+        assert_eq!(rt.state.cinema.audio, 1);
+        rt.click("player-settings");
+        rt.frame(0.);
+        rt.click("stream-3");
+        rt.frame(0.);
+        assert_eq!(rt.state.cinema.subtitle, Some(0));
+        rt.state.send(Command::Seek(SeekTarget::Absolute(500)));
+        while rt.state.cinema.caption.is_none() {
+            assert!(start.elapsed().as_secs() < 6, "{}", rt.state.status);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.state.poll_local();
+        }
+        assert_eq!(rt.state.cinema.caption.as_deref(), Some("Hola"));
+        rt.frame(0.);
+        assert!(rt.find("player-subtitle").is_some());
+        rt.click("player-settings");
+        rt.frame(0.);
+        rt.click("sub-off");
+        rt.frame(0.);
+        assert_eq!(rt.state.cinema.subtitle, None);
+        rt.state.poll_local();
+        assert!(rt.state.cinema.caption.is_none());
+        Ok(())
+    }
+
     #[test]
     fn player_controls_wake_and_tracks_follow_plex_selection()
     -> Result<(), Box<dyn std::error::Error>> {

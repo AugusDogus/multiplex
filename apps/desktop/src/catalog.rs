@@ -137,6 +137,22 @@ fn stream_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bo
 }
 
 impl Stream {
+    pub(crate) fn local(id: u64, stream_type: u8, label: String, selected: bool) -> Self {
+        Self {
+            id,
+            stream_type,
+            selected,
+            display_title: Some(label),
+            extended_display_title: None,
+            language: None,
+            codec: None,
+            key: None,
+            forced: false,
+            hearing_impaired: false,
+            sdh: false,
+        }
+    }
+
     pub fn label(&self) -> String {
         let mut label = [
             &self.extended_display_title,

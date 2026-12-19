@@ -6,7 +6,7 @@ use crate::playback::{
 use crate::subtitles::Captions;
 use gstreamer::{self as gst, ClockTime, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks};
-use gstreamer_video::{VideoFrameRef, VideoInfo, prelude::*};
+use gstreamer_video::{VideoColorRange, VideoFormat, VideoFrameRef, VideoInfo, prelude::*};
 use mpx_protocol::MediaKind;
 use rune::{
     NativeSurface,
@@ -69,30 +69,44 @@ fn color_info(c: gstreamer_video::VideoColorimetry) -> ColorInfo {
 }
 
 fn caps() -> gst::Caps {
-    gst::Caps::builder("video/x-raw")
-        .field("format", "BGRA")
-        .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+    // Rune accepts left-aligned 10-bit P010 directly. Both YUV formats need even
+    // dimensions, so retain packed BGRA for odd sizes and RGB sources.
+    let even = gst::IntRange::with_step(2, i32::MAX - 1, 2);
+    let raw = || {
+        gst::Structure::builder("video/x-raw").field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+    };
+    gst::Caps::builder_full()
+        .structure(
+            raw()
+                .field("format", gst::List::new(["NV12", "P010_10LE"]))
+                .field("width", even)
+                .field("height", even)
+                .build(),
+        )
+        .structure(raw().field("format", "BGRA").build())
         .build()
 }
 
 // Rune holds each plane until the last renderer reference drops. Keep three
 // reusable slots and drop a late frame rather than grow the queue under load.
-struct FramePool(Mutex<Vec<Vec<u8>>>);
+type Planes = [Vec<u8>; 2];
+struct FramePool(Mutex<Vec<Planes>>);
 impl Default for FramePool {
     fn default() -> Self {
-        Self(Mutex::new(vec![Vec::new(); 3]))
+        Self(Mutex::new(vec![Planes::default(); 3]))
     }
 }
 impl PlaneRecycler for FramePool {
-    fn recycle(&self, [bytes, _]: [Vec<u8>; 2]) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(bytes);
+    fn recycle(&self, planes: Planes) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(planes);
     }
 }
 impl FramePool {
-    fn take(&self, size: usize) -> Option<Vec<u8>> {
-        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner()).pop()?;
-        bytes.resize(size, 0);
-        Some(bytes)
+    fn take(&self) -> Option<Planes> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pop()
     }
 }
 
@@ -106,21 +120,37 @@ fn present(
     let frame = VideoFrameRef::from_buffer_ref_readable(sample.buffer().ok_or(err)?, &info)
         .map_err(|_| err)?;
     let (width, height) = (info.width(), info.height());
-    let stride = usize::try_from(frame.plane_stride()[0]).map_err(|_| err)?;
-    let row = width as usize * 4;
-    let size = row * height as usize;
-    let data = frame.plane_data(0).map_err(|_| err)?;
-    if stride < row || data.len() < stride * height as usize {
-        return Err(err);
-    }
-    let Some(mut bytes) = pool.take(size) else {
+    let full = info.colorimetry().range() == VideoColorRange::Range0_255;
+    let (format, bpp) = match info.format() {
+        VideoFormat::Bgra => (Format::Bgra, 4),
+        VideoFormat::Nv12 if full => (Format::Nv12Full, 1),
+        VideoFormat::Nv12 => (Format::Nv12Video, 1),
+        VideoFormat::P01010le if full => (Format::P010Full, 2),
+        VideoFormat::P01010le => (Format::P010Video, 2),
+        _ => return Err(err),
+    };
+    let Some(mut planes) = pool.take() else {
         return Ok(gst::FlowSuccess::Ok);
     };
-    if stride == row {
-        bytes.copy_from_slice(&data[..size]);
-    } else {
-        for (dest, pixels) in bytes.chunks_exact_mut(row).zip(data.chunks_exact(stride)) {
-            dest.copy_from_slice(&pixels[..row]);
+    if frame.n_planes() == 1 {
+        planes[1].clear();
+    }
+    let row = width as usize * bpp;
+    for i in 0..frame.n_planes() {
+        let stride = usize::try_from(frame.plane_stride()[i as usize]).map_err(|_| err)?;
+        let rows = frame.plane_height(i) as usize;
+        let data = frame.plane_data(i).map_err(|_| err)?;
+        if stride < row || data.len() < stride * rows {
+            return Err(err);
+        }
+        let bytes = &mut planes[i as usize];
+        bytes.resize(row * rows, 0);
+        if stride == row {
+            bytes.copy_from_slice(&data[..row * rows]);
+        } else {
+            for (dest, pixels) in bytes.chunks_exact_mut(row).zip(data.chunks_exact(stride)) {
+                dest.copy_from_slice(&pixels[..row]);
+            }
         }
     }
     let id = surface.latest().map_or(1, |f| f.id + 1);
@@ -129,15 +159,42 @@ fn present(
             ByteFrame {
                 width,
                 height,
-                format: Format::Bgra,
+                format,
                 color: color_info(info.colorimetry()),
-                planes: [bytes, Vec::new()],
+                planes,
             },
             id,
             pool.clone(),
         )
         .map_err(|_| err)?;
     Ok(gst::FlowSuccess::Ok)
+}
+
+fn track_label(tags: &gst::TagList) -> Option<String> {
+    use gst::tags::{LanguageCode, LanguageName, Title};
+    if let Some(name) = tags.get::<LanguageName>() {
+        return Some(name.get().to_owned());
+    }
+    if let Some(code) = tags.get::<LanguageCode>() {
+        let name = match code.get() {
+            "en" | "eng" => "English",
+            "es" | "spa" => "Spanish",
+            "fr" | "fre" | "fra" => "French",
+            "de" | "ger" | "deu" => "German",
+            "it" | "ita" => "Italian",
+            "pt" | "por" => "Portuguese",
+            "ja" | "jpn" => "Japanese",
+            "ko" | "kor" => "Korean",
+            "zh" | "chi" | "zho" => "Chinese",
+            "ru" | "rus" => "Russian",
+            "ar" | "ara" => "Arabic",
+            "hi" | "hin" => "Hindi",
+            "und" | "" => return tags.get::<Title>().map(|v| v.get().to_owned()),
+            other => other,
+        };
+        return Some(name.to_owned());
+    }
+    tags.get::<Title>().map(|v| v.get().to_owned())
 }
 
 pub struct InWindowPlayer {
@@ -230,6 +287,29 @@ impl InWindowPlayer {
         self.info.volume = volume;
         self.info.muted = muted;
     }
+    pub(crate) fn local_streams(&self) -> Vec<crate::catalog::Stream> {
+        let mut streams = Vec::new();
+        let audio = self.pipeline.property::<i32>("current-audio");
+        for (kind, name, fallback) in [(2, "audio", "Audio"), (3, "text", "Subtitle")] {
+            let count = self.pipeline.property::<i32>(&format!("n-{name}"));
+            for index in 0..count {
+                let tags = self
+                    .pipeline
+                    .emit_by_name::<Option<gst::TagList>>(&format!("get-{name}-tags"), &[&index]);
+                let label = tags
+                    .as_ref()
+                    .and_then(track_label)
+                    .unwrap_or_else(|| format!("{fallback} {}", index + 1));
+                streams.push(crate::catalog::Stream::local(
+                    streams.len() as u64 + 1,
+                    kind,
+                    label,
+                    kind == 2 && index == audio,
+                ));
+            }
+        }
+        streams
+    }
     pub(crate) fn track(&self, audio: bool, index: i32) -> Result<()> {
         let name = if audio { "audio" } else { "text" };
         if !(0..self.pipeline.property::<i32>(&format!("n-{name}"))).contains(&index) {
@@ -307,7 +387,7 @@ impl PlaybackBackend for InWindowPlayer {
         self.pending_seek = None;
         self.info.presented_frames = 0;
         self.pipeline.set_property("uri", key);
-        self.captions.clear();
+        self.subtitle(None)?;
         self.play()
     }
     fn play(&mut self) -> Result<()> {
@@ -431,7 +511,7 @@ impl LivePlayer for InWindowPlayer {
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
         let captions = Captions::default();
         if !captions.sidecar(&session.subtitle_text(key)?) {
-            return Err(PlaybackError::Pipeline("read the subtitle file").into());
+            return Err(PlaybackError::SubtitleFormat.into());
         }
         self.subtitle(None)?;
         self.external = Some(captions);
@@ -484,16 +564,44 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn p010_keeps_ten_bit_samples_and_hdr_metadata()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        gst::init()?;
+        let info = VideoInfo::builder(VideoFormat::P01010le, 4, 2)
+            .colorimetry(&"bt2100-pq".parse()?)
+            .build()?;
+        let negotiated = info.to_caps()?;
+        assert!(caps().can_intersect(&negotiated));
+        let data: Vec<u8> = (65_u16..77).flat_map(|v| (v << 6).to_le_bytes()).collect();
+        let buffer = gst::Buffer::from_slice(data.clone());
+        let sample = gst::Sample::builder()
+            .caps(&negotiated)
+            .buffer(&buffer)
+            .build();
+        let surface = NativeSurface::new();
+        present(&Arc::new(FramePool::default()), &surface, sample)?;
+        let frame = surface.latest().ok_or("missing HDR frame")?;
+        let bytes = frame.bytes().ok_or("missing HDR planes")?;
+        assert_eq!(bytes.format, Format::P010Video);
+        assert_eq!(bytes.color.transfer, rune::image::Transfer::Pq);
+        assert_eq!(bytes.planes[0], data[..16]);
+        assert_eq!(bytes.planes[1], data[16..]);
+        Ok(())
+    }
+
+    #[test]
     fn pool_reuses_planes_only_after_release() -> std::result::Result<(), &'static str> {
         let pool = FramePool::default();
-        let first = pool.take(4096).ok_or("missing frame buffer")?;
-        let ptr = first.as_ptr();
-        let _second = pool.take(4096).ok_or("missing frame buffer")?;
-        let _third = pool.take(4096).ok_or("missing frame buffer")?;
-        assert!(pool.take(4096).is_none());
-        pool.recycle([first, vec![]]);
-        let recycled = pool.take(4096).ok_or("missing frame buffer")?;
-        assert_eq!(recycled.as_ptr(), ptr);
+        let mut first = pool.take().ok_or("missing frame buffer")?;
+        first[0].resize(4096, 0);
+        first[1].resize(2048, 0);
+        let ptrs = first.each_ref().map(|p| p.as_ptr());
+        let _second = pool.take().ok_or("missing frame buffer")?;
+        let _third = pool.take().ok_or("missing frame buffer")?;
+        assert!(pool.take().is_none());
+        pool.recycle(first);
+        let recycled = pool.take().ok_or("missing frame buffer")?;
+        assert_eq!(recycled.each_ref().map(|p| p.as_ptr()), ptrs);
         Ok(())
     }
     #[test]
@@ -504,7 +612,7 @@ mod tests {
         let sub = dir.path().join("embedded.srt");
         std::fs::write(
             &sub,
-            "1\n00:00:00,200 --> 00:00:02,900\nEmbedded subtitle\n\n",
+            "1\n00:00:00,200 --> 00:00:00,950\nEmbedded subtitle\n\n2\n00:00:01,200 --> 00:00:02,900\nAfter seek\n\n",
         )?;
         assert!(
             std::process::Command::new("ffmpeg")
@@ -534,13 +642,8 @@ mod tests {
         );
         let surface = NativeSurface::new();
         let mut player = InWindowPlayer::new(surface.clone())?;
-        player.load(
-            url::Url::from_file_path(path)
-                .map_err(|_| "clip path")?
-                .as_str(),
-            MediaKind::Movie,
-            3000,
-        )?;
+        let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+        player.load(url.as_str(), MediaKind::Movie, 3000)?;
         let start = std::time::Instant::now();
         while player.telemetry().presented_frames < 4 {
             assert!(start.elapsed().as_secs() < 6);
@@ -558,25 +661,26 @@ mod tests {
         player.pause()?;
         let frame = surface.latest().ok_or("no Rune frame")?;
         let bytes = frame.bytes().ok_or("missing pixel planes")?;
-        let mut rgba = bytes.planes[0].clone();
-        for px in rgba.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-        }
-        let pixels = rune::Pixels::from_rgba(bytes.width, bytes.height, rgba);
-        assert_eq!(pixels.size(), (1344, 756));
-        let data = pixels.rgba();
-        assert!(
-            data.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[0] > 180 && p[1] < 80)
-        );
-        assert!(
-            data.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[1] > 180 && p[0] < 80)
-        );
+        assert_eq!((bytes.width, bytes.height), (1344, 756));
+        assert_eq!(bytes.format, Format::Nv12Video);
+        let pixels = bytes.planes[1]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, uv)| {
+                let width = bytes.width as usize;
+                let y = bytes.planes[0][i / (width / 2) * 2 * width + i % (width / 2) * 2];
+                rune_media_surface::native_surface::nv12_reference(
+                    y,
+                    uv[0],
+                    uv[1],
+                    bytes.format,
+                    bytes.color,
+                )
+            });
+        assert!(pixels.clone().any(|[r, g, _]| r > 0.5 && g < 0.1));
+        assert!(pixels.clone().any(|[r, g, _]| g > 0.5 && r < 0.1));
         let sub = dir.path().join("external.srt");
         std::fs::write(
             &sub,
@@ -587,6 +691,12 @@ mod tests {
         player.subtitle(None)?;
         player.external = Some(captions);
         assert_eq!(player.caption().as_deref(), Some("External subtitle"));
+        player.load(url.as_str(), MediaKind::Movie, 3000)?;
+        assert!(player.caption().is_none(), "sidecar leaked across loads");
+        let (tel, cue) = crate::headless::capture_frame(&mut player, 1000, Some(0))?;
+        assert_eq!(tel.state, TransportState::Paused);
+        assert!(tel.position_ms >= 1200);
+        assert_eq!(cue.as_deref(), Some("After seek"));
         player.subtitle(None)?;
         player.set_rate(1.5)?;
         assert_eq!(player.telemetry().playback_rate, 1.5);

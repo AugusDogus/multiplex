@@ -383,12 +383,14 @@ pub fn serve_with_download(
                     assert_eq!(
                         selections,
                         [
+                            "subtitleStreamID=9",
                             "audioStreamID=7",
                             "subtitleStreamID=8",
+                            "subtitleStreamID=9",
                             "subtitleStreamID=0"
                         ]
                     );
-                    assert_eq!(stopped.len(), 3);
+                    assert_eq!(stopped.len(), 5);
                 }
                 write!(
                     stream,

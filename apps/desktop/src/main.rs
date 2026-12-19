@@ -5,6 +5,7 @@
 use mpx_desktop::{
     artwork::prefetch_artwork,
     build_app_spec,
+    headless::{CaptureSubtitle, capture_player},
     net::Client,
     state::{DesktopState, WatchTogetherState},
 };
@@ -75,17 +76,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         if let Some(path) = player {
             let key = option(&mut args, "--rating-key")?;
-            let ms = option(&mut args, "--position-ms")?
-                .map(|s| s.parse::<u64>())
-                .transpose()?
-                .unwrap_or_default();
+            let ms = match (
+                option(&mut args, "--position-ms")?,
+                option(&mut args, "--seek-secs")?,
+            ) {
+                (Some(_), Some(_)) => return Err("Use either --position-ms or --seek-secs.".into()),
+                (Some(ms), None) => ms.parse::<u64>()?,
+                (None, Some(secs)) => secs
+                    .parse::<u64>()?
+                    .checked_mul(1000)
+                    .ok_or("--seek-secs is too large")?,
+                (None, None) => 0,
+            };
+            let subtitle = match (
+                option(&mut args, "--subtitle-text")?,
+                option(&mut args, "--select-subtitle")?,
+            ) {
+                (Some(_), Some(_)) => {
+                    return Err("Use either --subtitle-text or --select-subtitle.".into());
+                }
+                (Some(text), None) => Some(CaptureSubtitle::Text(text)),
+                (None, Some(index)) => Some(CaptureSubtitle::Embedded(index.parse::<u32>()?)),
+                (None, None) => None,
+            };
             let session = session.ok_or("--snap-player requires --emulator or MPX_PLEX_TOKEN")?;
-            mpx_desktop::headless::snap_player_with_subtitle(
+            capture_player(
                 &session,
                 key.as_deref(),
                 ms,
                 std::path::Path::new(&path),
-                option(&mut args, "--subtitle-text")?,
+                subtitle,
             )?;
             return Ok(());
         }

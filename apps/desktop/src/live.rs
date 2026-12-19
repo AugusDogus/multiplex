@@ -392,6 +392,7 @@ struct Worker {
     direct: Option<url::Url>,
     fallback: bool,
     transcode: Option<uuid::Uuid>,
+    server_subtitle: Option<u64>,
     quality: Quality,
     apply_tracks: bool,
     scrobble: Scrobble,
@@ -425,6 +426,7 @@ impl Worker {
             direct: None,
             fallback: false,
             transcode: None,
+            server_subtitle: None,
             quality: Quality::Original,
             apply_tracks: false,
             scrobble: Scrobble::default(),
@@ -500,10 +502,25 @@ impl Worker {
         let subtitles = Subtitles::for_details(&self.details);
         let use_hls = force_hls
             || quality != Quality::Original
-            || subtitles == Subtitles::Burn
+            || self
+                .details
+                .selected(3)
+                .is_some_and(|stream| stream.bitmap())
             || direct.path() == "/video/:/transcode/universal/start.m3u8";
         let id = uuid::Uuid::new_v4();
         let url = if use_hls {
+            // Direct Play track changes are local. PMS burns the selection saved on the part.
+            if subtitles == Subtitles::Burn
+                && let Some(stream) = self.details.selected(3)
+                && self.server_subtitle != Some(stream.id)
+            {
+                self.session.select_stream(
+                    self.details.part_id.ok_or(Error::Media)?,
+                    3,
+                    stream.id,
+                )?;
+                self.server_subtitle = Some(stream.id);
+            }
             self.session
                 .hls(&self.playing_key, quality, id, subtitles)?
         } else {
@@ -574,10 +591,9 @@ impl Worker {
         {
             if stream.key.is_some() {
                 self.local_track(Setting::External(stream.id))?;
-            } else if self.transcode.is_some() {
-                // PMS exposes the chosen rendition as the first text track.
-                self.local_track(Setting::Subtitle(Some(0)))?;
-            } else if let Some(index) = self.details.selected_index(3) {
+            } else if self.transcode.is_none()
+                && let Some(index) = self.details.selected_index(3)
+            {
                 self.switch_track(Setting::Subtitle(Some(index)))?;
             }
         }
@@ -631,6 +647,9 @@ impl Worker {
         if replan {
             self.session
                 .select_stream(self.details.part_id.ok_or(Error::Media)?, kind, id)?;
+            if kind == 3 {
+                self.server_subtitle = (id != 0).then_some(id);
+            }
         }
         for s in &mut self.details.streams {
             if s.stream_type == kind {
@@ -723,6 +742,7 @@ impl Worker {
                 Box::new(InWindowPlayer::new(surface.clone())?)
             };
         let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
+        self.server_subtitle = details.selected(3).map(|stream| stream.id);
         self.details = details.clone();
         self.playing_key = item.key().to_owned();
         self.direct = video.then(|| url.clone());
@@ -1015,7 +1035,7 @@ mod tests {
         }
         fn configure(&mut self, setting: Setting) -> std::result::Result<(), PlaybackError> {
             match setting {
-                Setting::Subtitle(None) => Ok(()),
+                Setting::Subtitle(None | Some(1)) => Ok(()),
                 _ => Err(PlaybackError::MissingTrack),
             }
         }
@@ -1036,18 +1056,45 @@ mod tests {
         worker.direct = Some(worker.session.stream("/library/parts/42/video.mp4")?);
         worker.details.part_id = Some(42);
         worker.details.streams = serde_json::from_value(serde_json::json!([
-            {"id":7,"streamType":2},{"id":8,"streamType":3,"codec":"pgs"}
+            {"id":7,"streamType":2},{"id":8,"streamType":3,"codec":"pgs"},
+            {"id":9,"streamType":3,"codec":"srt","selected":true},
+            {"id":10,"streamType":3,"codec":"ass","key":"/sidecar.ass"}
         ]))?;
+        assert_eq!(
+            worker.plan(Quality::Original, false)?.path(),
+            "/library/parts/42/video.mp4"
+        );
+        worker.details.streams[2].selected = false;
+        worker.details.streams[3].selected = true;
+        let external = worker.session.hls(
+            "101",
+            Quality::P720,
+            uuid::Uuid::new_v4(),
+            Subtitles::for_details(&worker.details),
+        )?;
+        assert!(
+            external
+                .query_pairs()
+                .any(|(k, v)| k == "subtitles" && v == "none")
+        );
+        worker.details.streams[3].selected = false;
         let mut player = MockVideoSurface::new(16, 16)?;
         player.load("101", MediaKind::Movie, 120000)?;
         player.pause()?;
         player.seek_ms(25000)?;
         player.set_rate(1.5)?;
         worker.player = Some(Box::new(player));
+        worker.switch_track(Setting::Subtitle(Some(1)))?;
+        assert!(worker.transcode.is_none());
+        worker.change_quality(Quality::P720, false)?;
+        worker.restore_tracks()?;
+        worker.change_quality(Quality::Original, false)?;
+        worker.switch_track(Setting::Subtitle(None))?;
         let mut previous = None;
         for (setting, copy) in [
             (Setting::Audio(0), "1"),
             (Setting::Subtitle(Some(0)), "0"),
+            (Setting::Subtitle(Some(1)), "0"),
             (Setting::Subtitle(None), "1"),
         ] {
             worker.switch_track(setting)?;
@@ -1059,6 +1106,15 @@ mod tests {
             let url = url::Url::parse(&tel.media_key)?;
             let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
             assert_eq!(params["directStream"], copy);
+            assert_eq!(params["directPlay"], "0");
+            if copy == "0" {
+                assert_eq!(params["subtitles"], "burn");
+                assert_eq!(params["subtitleSize"], "100");
+                // The mock rejects text track zero, which burned HLS does not expose.
+                worker.restore_tracks()?;
+            } else {
+                assert_eq!(params["subtitles"], "none");
+            }
             assert_eq!(
                 worker.transcode,
                 Some(uuid::Uuid::parse_str(&params["session"])?)

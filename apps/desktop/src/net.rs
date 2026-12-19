@@ -33,6 +33,10 @@ pub enum Error {
     RoomId,
     #[error("This room's media isn't available on the verified server")]
     Media,
+    #[error(
+        "Could not read the Plex subtitle file. Check the connection and verify the file is valid text no larger than 8 MiB."
+    )]
+    SubtitleRead,
     #[error("SyncPlay connection failed. Check room membership and rejoin.")]
     Socket,
     #[error("Invalid SyncPlay 1.6.4 frame")]
@@ -562,7 +566,7 @@ impl Session {
             .with_config()
             .limit(8 * 1024 * 1024)
             .read_to_string()
-            .map_err(|_| Error::Invalid("subtitle text".into()))
+            .map_err(|_| Error::SubtitleRead)
     }
     pub(crate) fn download_body(&self, key: &str) -> Result<ureq::Body> {
         let url = self.media_url(key)?;

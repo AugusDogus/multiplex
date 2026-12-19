@@ -30,6 +30,10 @@ use thiserror::Error;
 pub enum PlaybackError {
     #[error("The selected track is missing from this video. Try a different track.")]
     MissingTrack,
+    #[error(
+        "No readable timed captions were found. Choose another track or check that the file is valid SRT, WebVTT, ASS or SSA."
+    )]
+    SubtitleFormat,
     #[error("GStreamer could not {0}. Check the media and installed playback plugins.")]
     Pipeline(&'static str),
     #[error(
