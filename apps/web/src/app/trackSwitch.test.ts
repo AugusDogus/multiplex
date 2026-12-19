@@ -211,24 +211,32 @@ describe("subtitle and audio switching", () => {
 type Fail = { readonly message: string };
 const playing = pick(delivery("burn"), "21");
 const burn22 = pick(delivery("burn"), "22");
+const burn23 = pick(delivery("burn"), "23");
 
 /** A switch from `playing` whose steps answer as scripted, counting calls and discards. */
 function scripted(
   to: TrackSelection,
   steps: {
     readonly persist?: () => Promise<Result.Result<void, Fail>>;
+    readonly restore?: () => Promise<Result.Result<void, Fail>>;
     readonly plan?: () => Promise<Result.Result<string, Fail>>;
   },
 ) {
-  const counts = { persist: 0, plan: 0 };
+  const counts = { persist: 0, plan: 0, restore: 0 };
   const discarded: string[] = [];
   const request: SwitchRequest<string, Fail> = {
     from: playing,
     to,
     replan: "IfChanged",
-    persist: () => {
-      counts.persist++;
-      return steps.persist?.() ?? Promise.resolve(Result.void);
+    persist: {
+      save: () => {
+        counts.persist++;
+        return steps.persist?.() ?? Promise.resolve(Result.void);
+      },
+      restore: () => {
+        counts.restore++;
+        return steps.restore?.() ?? Promise.resolve(Result.void);
+      },
     },
     plan: () => {
       counts.plan++;
@@ -237,6 +245,51 @@ function scripted(
     discard: (stale) => discarded.push(stale),
   };
   return { request, counts, discarded };
+}
+
+/** Lets queued promise chains (the write queue) advance without any real delay. */
+const settle = (turns = 10): Promise<void> =>
+  turns === 0 ? Promise.resolve() : Promise.resolve().then(() => settle(turns - 1));
+
+/**
+ * A media part on a fake PMS whose `PUT /library/parts/{id}` requests land only when the test
+ * delivers them, as a slow network would; it records every request and any overlap.
+ */
+function fakePart() {
+  const state = { persisted: playing.subtitleId, inFlight: 0, overlapped: false };
+  const requests: string[] = [];
+  const pending = new Map<string, () => void>();
+  const put = (subtitleId: string) => {
+    requests.push(subtitleId);
+    if (++state.inFlight > 1) state.overlapped = true;
+    const landed = Promise.withResolvers<Result.Result<void, Fail>>();
+    pending.set(subtitleId, () => {
+      state.persisted = subtitleId;
+      state.inFlight--;
+      landed.resolve(Result.void);
+    });
+    return landed.promise;
+  };
+  /** Delivers the PUT for `subtitleId`; false when no such request was ever sent. */
+  const land = (subtitleId: string) => {
+    const deliver = pending.get(subtitleId);
+    pending.delete(subtitleId);
+    deliver?.();
+    return deliver !== undefined;
+  };
+  const request = (
+    to: TrackSelection,
+    plan: () => Promise<Result.Result<string, Fail>> = () =>
+      Promise.resolve(Result.succeed(`session-${to.subtitleId}`)),
+  ): SwitchRequest<string, Fail> => ({
+    from: playing,
+    to,
+    replan: "IfChanged",
+    persist: { save: () => put(to.subtitleId), restore: () => put(playing.subtitleId) },
+    plan,
+    discard: () => {},
+  });
+  return { state, requests, land, request };
 }
 
 describe("track switch ordering and rollback", () => {
@@ -251,7 +304,7 @@ describe("track switch ordering and rollback", () => {
       selection: playing,
       error: { message: "PUT failed" },
     });
-    expect(failing.counts).toEqual({ persist: 1, plan: 0 });
+    expect(failing.counts).toEqual({ persist: 1, plan: 0, restore: 0 });
 
     // Nothing advanced, so picking the same track again is a real change and re-plans.
     expect(failed.kind === "Failed" && TrackSelection.same(failed.selection, burn22)).toBe(false);
@@ -261,7 +314,7 @@ describe("track switch ordering and rollback", () => {
       selection: burn22,
       planned: "session-22",
     });
-    expect(retry.counts).toEqual({ persist: 1, plan: 1 });
+    expect(retry.counts).toEqual({ persist: 1, plan: 1, restore: 0 });
   });
 
   test("a failed re-plan keeps the playing selection and the same pick re-plans again", async () => {
@@ -280,7 +333,7 @@ describe("track switch ordering and rollback", () => {
 
     const retried = await switcher.run(flaky.request);
     expect(retried).toEqual({ kind: "Replanned", selection: burn22, planned: "session-22" });
-    expect(flaky.counts).toEqual({ persist: 2, plan: 2 });
+    expect(flaky.counts).toEqual({ persist: 2, plan: 2, restore: 1 });
     expect(flaky.discarded).toEqual([]);
   });
 
@@ -292,8 +345,8 @@ describe("track switch ordering and rollback", () => {
 
     const olderOutcome = switcher.run(older.request);
     // Let the older switch reach its re-plan before the newer one starts.
-    await Promise.resolve();
-    expect(older.counts).toEqual({ persist: 1, plan: 1 });
+    await settle();
+    expect(older.counts).toEqual({ persist: 1, plan: 1, restore: 0 });
     const newerOutcome = await switcher.run(newer.request);
     expect(newerOutcome).toMatchObject({ kind: "Replanned", planned: "session-23" });
 
@@ -308,11 +361,16 @@ describe("track switch ordering and rollback", () => {
     const slow = Promise.withResolvers<Result.Result<void, Fail>>();
     const older = scripted(burn22, { persist: () => slow.promise });
     const olderOutcome = switcher.run(older.request);
-    const newer = await switcher.run(scripted(pick(delivery("burn"), "23"), {}).request);
-    expect(newer.kind).toBe("Replanned");
+    await settle();
+    const newer = scripted(pick(delivery("burn"), "23"), {});
+    const newerOutcome = switcher.run(newer.request);
+    await settle();
+    // The newer write waits for the older one to settle.
+    expect(newer.counts.persist).toBe(0);
 
     slow.resolve(Result.fail({ message: "PUT failed" }));
     expect(await olderOutcome).toEqual({ kind: "Superseded" });
+    expect((await newerOutcome).kind).toBe("Replanned");
     expect(older.counts.plan).toBe(0);
   });
 
@@ -321,11 +379,11 @@ describe("track switch ordering and rollback", () => {
     const slow = Promise.withResolvers<Result.Result<string, Fail>>();
     const away = scripted(burn22, { plan: () => slow.promise });
     const awayOutcome = switcher.run(away.request);
-    await Promise.resolve();
+    await settle();
 
     const back = scripted(playing, {});
     expect(await switcher.run(back.request)).toEqual({ kind: "Kept", selection: playing });
-    expect(back.counts).toEqual({ persist: 1, plan: 0 });
+    expect(back.counts).toEqual({ persist: 1, plan: 0, restore: 0 });
 
     slow.resolve(Result.succeed("session-22"));
     expect(await awayOutcome).toEqual({ kind: "Superseded" });
@@ -343,11 +401,107 @@ describe("track switch ordering and rollback", () => {
     const slow = Promise.withResolvers<Result.Result<string, Fail>>();
     const leaving = scripted(burn22, { plan: () => slow.promise });
     const outcome = switcher.run(leaving.request);
-    await Promise.resolve();
+    await settle();
     switcher.supersede();
     slow.resolve(Result.succeed("session-22"));
     expect(await outcome).toEqual({ kind: "Superseded" });
     expect(leaving.discarded).toEqual(["session-22"]);
+  });
+
+  test("a delayed PUT for 22 never lands after the PUT for 23", async () => {
+    const switcher = TrackSwitch.make();
+    const part = fakePart();
+    const outcome22 = switcher.run(part.request(burn22));
+    await settle();
+    const outcome23 = switcher.run(part.request(burn23));
+    await settle();
+    // 23's PUT is held until 22's settles, so the network cannot deliver it first.
+    expect(part.requests).toEqual(["22"]);
+    expect(part.land("23")).toBe(false);
+
+    expect(part.land("22")).toBe(true);
+    await settle();
+    expect(part.requests).toEqual(["22", "23"]);
+    expect(part.land("23")).toBe(true);
+
+    expect(await outcome22).toEqual({ kind: "Superseded" });
+    expect(await outcome23).toEqual({
+      kind: "Replanned",
+      selection: burn23,
+      planned: "session-23",
+    });
+    expect(part.state.persisted).toBe("23");
+    expect(part.state.overlapped).toBe(false);
+  });
+
+  test("a queued pick a newer pick superseded is skipped before it reaches PMS", async () => {
+    const switcher = TrackSwitch.make();
+    const part = fakePart();
+    const outcome22 = switcher.run(part.request(burn22));
+    await settle();
+    const outcome23 = switcher.run(part.request(burn23));
+    const outcome24 = switcher.run(part.request(pick(delivery("burn"), "24")));
+    await settle();
+    expect(part.requests).toEqual(["22"]);
+    expect(part.land("22")).toBe(true);
+    await settle();
+    expect(part.requests).toEqual(["22", "24"]);
+    expect(part.land("24")).toBe(true);
+
+    expect(await outcome22).toEqual({ kind: "Superseded" });
+    expect(await outcome23).toEqual({ kind: "Superseded" });
+    expect(await outcome24).toMatchObject({ kind: "Replanned", planned: "session-24" });
+    expect(part.state.persisted).toBe("24");
+    expect(part.state.overlapped).toBe(false);
+  });
+
+  test("a failed re-plan after a saved pick restores the playing streams on PMS", async () => {
+    const switcher = TrackSwitch.make();
+    const part = fakePart();
+    const outcome = switcher.run(
+      part.request(burn22, () => Promise.resolve(Result.fail({ message: "transcoder busy" }))),
+    );
+    await settle();
+    expect(part.land("22")).toBe(true);
+    await settle();
+    expect(part.requests).toEqual(["22", playing.subtitleId]);
+    expect(part.land(playing.subtitleId)).toBe(true);
+
+    expect(await outcome).toEqual({
+      kind: "Failed",
+      selection: playing,
+      error: { message: "transcoder busy" },
+    });
+    expect(part.state.persisted).toBe(playing.subtitleId);
+  });
+
+  test("a failed restore is reported with the re-plan failure", async () => {
+    const switcher = TrackSwitch.make();
+    const failing = scripted(burn22, {
+      plan: () => Promise.resolve(Result.fail({ message: "transcoder busy" })),
+      restore: () => Promise.resolve(Result.fail({ message: "PUT failed" })),
+    });
+    expect(await switcher.run(failing.request)).toEqual({
+      kind: "Failed",
+      selection: playing,
+      error: { message: "transcoder busy" },
+      restoreError: { message: "PUT failed" },
+    });
+    expect(failing.counts).toEqual({ persist: 1, plan: 1, restore: 1 });
+  });
+
+  test("a superseded failed re-plan leaves PMS on the newer pick", async () => {
+    const switcher = TrackSwitch.make();
+    const slow = Promise.withResolvers<Result.Result<string, Fail>>();
+    const older = scripted(burn22, { plan: () => slow.promise });
+    const olderOutcome = switcher.run(older.request);
+    await settle();
+    const newer = scripted(burn23, {});
+    expect((await switcher.run(newer.request)).kind).toBe("Replanned");
+
+    slow.resolve(Result.fail({ message: "transcoder busy" }));
+    expect(await olderOutcome).toEqual({ kind: "Superseded" });
+    expect(older.counts.restore).toBe(0);
   });
 });
 

@@ -357,6 +357,11 @@ function useTrackSettings(args: {
     audioId: audioSelected,
     subtitleId: subtitleSelected,
   };
+  /** The streams that play now, re-saved on the server when a switch's re-plan fails. */
+  const playingStreams = {
+    ...(audioSelected === "" ? {} : { audioStreamID: Number(audioSelected) }),
+    subtitleStreamID: subtitleStream(subtitleSelected)?.stream.id ?? 0,
+  };
 
   /** A transcode a newer pick made stale was never attached: stop it now. */
   const discard = (stale: PlaybackIntent) => {
@@ -385,7 +390,12 @@ function useTrackSettings(args: {
         replan,
         ...(streams === undefined || partId === undefined
           ? {}
-          : { persist: () => runResult(client.selectStreams(server, partId, streams)) }),
+          : {
+              persist: {
+                save: () => runResult(client.selectStreams(server, partId, streams)),
+                restore: () => runResult(client.selectStreams(server, partId, playingStreams)),
+              },
+            }),
         plan: () => runResult(planFor(client, server, item, next)),
         discard,
       })
@@ -395,7 +405,9 @@ function useTrackSettings(args: {
             return;
           case "Failed":
             return args.onError(
-              `${describe(outcome.error)} The current audio and subtitles keep playing; pick again to retry.`,
+              outcome.restoreError === undefined
+                ? `${describe(outcome.error)} The current audio and subtitles keep playing; pick again to retry.`
+                : `${describe(outcome.error)} The current audio and subtitles keep playing, but the server could not restore them (${describe(outcome.restoreError)}), so a later quality change may show the failed pick; pick again to retry.`,
             );
           case "Replanned":
             // The player kept going while the new stream was planned: resume from where it is now.
