@@ -2063,6 +2063,7 @@ mod tests {
             rt.state.poll_local();
         }
         assert_eq!(rt.state.cinema.caption.as_deref(), Some("Hola"));
+        rt.state.send(Command::Pause(true));
         rt.frame(0.);
         assert!(rt.find("player-subtitle").is_some());
         rt.click("player-settings");
