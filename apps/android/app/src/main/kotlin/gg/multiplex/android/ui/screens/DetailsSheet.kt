@@ -37,9 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.Multiplex
@@ -55,7 +55,7 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
     val item = stack.last()
     var children by remember(item.ratingKey) { mutableStateOf<List<MediaItem>?>(null) }
     LaunchedEffect(item.ratingKey) { if (!item.isPlayable) children = viewModel.children(item) }
-    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloads = LocalDownloads.current
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
 

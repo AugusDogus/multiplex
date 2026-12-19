@@ -63,6 +63,7 @@ fun MultiplexTransport(
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onClose: () -> Unit,
+    onScrubbing: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -91,12 +92,14 @@ fun MultiplexTransport(
             Slider(
                 state = slider,
                 onValueChange = {
+                    onScrubbing(true)
                     scrubbing = it
                     slider.value = it
                 },
                 onValueChangeFinished = {
                     scrubbing?.let { onSeek((it * duration).toLong()) }
                     scrubbing = null
+                    onScrubbing(false)
                 },
                 colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.surface4),
             )

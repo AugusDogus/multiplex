@@ -40,6 +40,8 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexRoom
+import gg.multiplex.android.ui.primitives.MultiplexSheet
+import gg.multiplex.android.ui.primitives.RoomChat
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.net.PlexResult
@@ -154,6 +156,23 @@ private fun FriendChip(friend: Friend, selected: Boolean, onToggle: () -> Unit) 
             selectedLeadingIconColor = palette.onAccent,
         ),
     )
+}
+
+@Composable
+fun RoomChatSheet(viewModel: AppViewModel, onDismiss: () -> Unit) {
+    val together by viewModel.together.collectAsStateWithLifecycle()
+    val room = together as? TogetherState.InRoom ?: return
+    val snapshot by room.session.state.collectAsStateWithLifecycle()
+    MultiplexSheet(onDismiss = onDismiss) {
+        Column(Modifier.padding(Multiplex.spacing.half)) {
+            Text(room.room.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            RoomChat(
+                snapshot,
+                onSend = { report(viewModel, room.session.sendChat(it)) },
+                onReact = { report(viewModel, room.session.react(it.wire)) },
+            )
+        }
+    }
 }
 
 private fun report(viewModel: AppViewModel, result: PlexResult<Unit>) {

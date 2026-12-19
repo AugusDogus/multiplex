@@ -1,11 +1,13 @@
 package gg.multiplex.android.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -23,9 +25,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import gg.multiplex.android.playback.PlayerTracks
+import gg.multiplex.android.playback.SubtitleCue
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
@@ -111,7 +115,7 @@ fun QualitySheet(current: PlaybackQuality, serverName: String, onPick: (Playback
  * scrim, so lines stay legible over bright and dark frames alike.
  */
 @Composable
-fun SubtitleOverlay(lines: List<String>, modifier: Modifier = Modifier) {
+fun SubtitleOverlay(lines: List<SubtitleCue>, modifier: Modifier = Modifier) {
     if (lines.isEmpty()) return
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
@@ -120,7 +124,15 @@ fun SubtitleOverlay(lines: List<String>, modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(spacing.quarter),
     ) {
-        lines.forEach { line ->
+        lines.forEach { cue ->
+            cue.bitmap?.let { bitmap ->
+                Image(
+                    bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.heightIn(max = Multiplex.viewport.height / 3),
+                )
+            }
+            val line = cue.text ?: return@forEach
             Text(
                 line,
                 style = MaterialTheme.typography.titleMedium,

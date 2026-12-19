@@ -142,6 +142,8 @@ class AccountQualityTest {
         MockWebServer().use { pms ->
             pms.start()
             pms.enqueue(json("""{"MediaContainer":{"Metadata":[]}}"""))
+            // An empty grid falls back to the provider's on-now hub.
+            pms.enqueue(json("""{"MediaContainer":{"Metadata":[]}}"""))
             val verified = VerifiedServer("Den", "machine-1", pms.url("/").toString().trimEnd('/'), "secret", local = true, relay = false)
             ok(LibraryClient(PlexHttp(OkHttpClient(), identity)).guide(verified, Dvr("7", "tv.plex.providers.epg.xmltv:73", "lineup://x"), 0, 3_600_000))
             val path = pms.takeRequest().url.encodedPath

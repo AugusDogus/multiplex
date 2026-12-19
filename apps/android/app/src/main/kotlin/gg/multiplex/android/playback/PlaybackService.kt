@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
@@ -12,22 +13,23 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import gg.multiplex.android.MultiplexApplication
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * In-process bridge for ExoPlayer signals that Media3's MediaController IPC does not relay
- * (subtitle cue text and native video aspect ratio).
+ * (text and bitmap cues and native video aspect ratio).
  */
 internal object PlaybackCueBridge {
-    private val _cues = MutableStateFlow<List<String>>(emptyList())
-    val cues: StateFlow<List<String>> = _cues.asStateFlow()
+    private val _cues = MutableStateFlow<List<SubtitleCue>>(emptyList())
+    val cues: StateFlow<List<SubtitleCue>> = _cues.asStateFlow()
 
     private val _videoAspectRatio = MutableStateFlow<Float?>(null)
     val videoAspectRatio: StateFlow<Float?> = _videoAspectRatio.asStateFlow()
 
-    fun publishCues(lines: List<String>) {
+    fun publishCues(lines: List<SubtitleCue>) {
         _cues.value = lines
     }
 
@@ -50,6 +52,7 @@ internal object PlaybackCueBridge {
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
+    private val transcodes get() = (application as MultiplexApplication).graph.transcodes
     private var session: MediaSession? = null
 
     override fun onCreate() {
@@ -68,8 +71,22 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
                 PlaybackCueBridge.publishCues(
-                    cueGroup.cues.mapNotNull { cue -> cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty) },
+                    cueGroup.cues.mapNotNull { cue ->
+                        val text = cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty)
+                        if (text == null && cue.bitmap == null) null else SubtitleCue(text, cue.bitmap)
+                    },
                 )
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                transcodes.transition(mediaItem?.mediaId)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_ENDED, Player.STATE_IDLE -> transcodes.stop()
+                    Player.STATE_BUFFERING -> transcodes.transition(player.currentMediaItem?.mediaId)
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -87,6 +104,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        transcodes.stop()
         PlaybackCueBridge.clear()
         session?.let {
             it.player.release()

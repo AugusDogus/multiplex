@@ -11,6 +11,7 @@ import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.resolveUrl
 import gg.multiplex.core.net.valueOrNull
 import okhttp3.HttpUrl
+import java.util.UUID
 
 enum class MediaTrack { Video, Audio }
 
@@ -37,13 +38,18 @@ sealed interface PlaybackIntent {
         val subtitles: List<SubtitleSidecar> = emptyList(),
     ) : PlaybackIntent
 
-    /** HLS; on-demand playlists always carry `waitForSegments=1` so PMS never serves an empty manifest. */
+    /**
+     * HLS; on-demand playlists always carry `waitForSegments=1` so PMS never serves an empty manifest.
+     * [transcodeSession] names the universal-transcoder session to stop when playback ends; null
+     * for HLS the server already serves as-is (Live TV, `.m3u8` parts).
+     */
     data class Hls(
         val media: MediaTrack,
         val url: String,
         val live: Boolean,
         val startMs: Long,
         val subtitles: List<SubtitleSidecar> = emptyList(),
+        val transcodeSession: String? = null,
     ) : PlaybackIntent
 
     data class Image(val url: String) : PlaybackIntent
@@ -96,6 +102,7 @@ object PlaybackPlanner {
         offsetMs: Long,
         viewport: Viewport,
         quality: PlaybackQuality = PlaybackQuality.Original,
+        newSession: () -> String = { UUID.randomUUID().toString() },
     ): PlexResult<PlaybackIntent> {
         val media = item.media.firstOrNull()
         val part = media?.parts?.firstOrNull()
@@ -133,25 +140,41 @@ object PlaybackPlanner {
         }
 
         val path = if (track == MediaTrack.Video) "/video/:/transcode/universal/start.m3u8" else "/music/:/transcode/universal/start.m3u8"
+        // A fresh id per plan, so replacing a session (quality change, next item) can stop the old one.
+        val transcodeSession = newSession()
+        val burn = track == MediaTrack.Video && burnSubtitles(item)
         val url = session(identity, server, path) { builder ->
+            builder.setQueryParameter("session", transcodeSession)
+            builder.setQueryParameter("X-Plex-Session-Identifier", transcodeSession)
             builder.setQueryParameter("path", item.key)
+            // HLS cannot carry PGS / VobSub tracks, so the selected image subtitle is drawn into the video.
+            if (burn) builder.setQueryParameter("subtitles", "burn")
             builder.setQueryParameter("protocol", "hls")
             builder.setQueryParameter("offset", (startMs / 1_000).toString())
             builder.setQueryParameter("waitForSegments", "1")
-            if (cap == null) {
+            if (cap == null && !burn) {
                 builder.setQueryParameter("directStream", "1")
             } else {
-                // A capped step must re-encode video; audio is still copied when the device can play it.
+                // Bitrate caps and burned subtitles both require encoding the video.
                 builder.setQueryParameter("directPlay", "0")
                 builder.setQueryParameter("directStream", "0")
                 builder.setQueryParameter("directStreamAudio", "1")
+            }
+            if (cap != null) {
                 builder.setQueryParameter("maxVideoBitrate", cap.maxVideoBitrateKbps.toString())
                 builder.setQueryParameter("videoBitrate", cap.maxVideoBitrateKbps.toString())
                 builder.setQueryParameter("videoResolution", cap.resolution)
             }
         } ?: return unsupported(item, "the server address is invalid")
-        return PlexResult.ok(PlaybackIntent.Hls(track, url, live = false, startMs = startMs, subtitles = subtitles))
+        return PlexResult.ok(PlaybackIntent.Hls(track, url, live = false, startMs = startMs, subtitles = subtitles, transcodeSession = transcodeSession))
     }
+
+    /** Image-based subtitle codecs as PMS reports them; these never survive an HLS transcode as text. */
+    private val IMAGE_SUBTITLE_CODECS = setOf("pgs", "pgssub", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub", "dvb_subtitle", "dvbsub")
+
+    /** Whether a transcode of [item] must burn in its selected subtitle (PGS, VobSub, DVB). */
+    fun burnSubtitles(item: MediaItem): Boolean =
+        item.firstPart?.streams(StreamKind.Subtitle).orEmpty().any { it.selected && (it.codec?.lowercase() in IMAGE_SUBTITLE_CODECS || it.format?.lowercase() in IMAGE_SUBTITLE_CODECS) }
 
     /**
      * Sidecar subtitle streams of [item] that the player can side-load, with authenticated URLs.

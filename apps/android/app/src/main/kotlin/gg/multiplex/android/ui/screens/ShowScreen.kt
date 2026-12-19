@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.formatClock
@@ -83,7 +84,7 @@ private sealed interface ShowLayout {
 fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onPlay: () -> Unit) {
     BackHandler(onBack = onBack)
     val version by viewModel.progressVersion.collectAsStateWithLifecycle()
-    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloads = LocalDownloads.current
     var layout by remember(show.ratingKey) { mutableStateOf<ShowLayout>(ShowLayout.Loading) }
     var selected by rememberSaveable(show.ratingKey) { mutableStateOf<String?>(null) }
     var episodes by remember(show.ratingKey) { mutableStateOf<List<MediaItem>?>(null) }
@@ -119,7 +120,7 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
             verticalArrangement = Arrangement.spacedBy(spacing.half),
         ) {
             item(key = "hero") {
-                MultiplexHero(show.title, show.art ?: show.thumb, summary = show.summary) {
+                MultiplexHero(show.title, show.art ?: show.thumb, overline = heroMetadata(show), summary = show.summary) {
                     upNext?.let { episode ->
                         Button(onClick = { play(episode) }) {
                             Icon(Icons.Default.PlayArrow, null)

@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
 import androidx.annotation.OptIn
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -22,7 +24,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
-import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -53,7 +54,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private val _tracks = MutableStateFlow(PlayerTracks.None)
     override val tracks: StateFlow<PlayerTracks> = _tracks.asStateFlow()
 
-    override val cues: StateFlow<List<String>> = PlaybackCueBridge.cues
+    override val cues: StateFlow<List<SubtitleCue>> = PlaybackCueBridge.cues
 
     private val controller = MutableStateFlow<Player?>(null)
     private val pending = ArrayDeque<(Player) -> Unit>()
@@ -72,11 +73,6 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
 
         override fun onTracksChanged(tracks: Tracks) {
             _tracks.value = tracks.toPlayerTracks()
-        }
-
-        override fun onCues(cueGroup: CueGroup) {
-            val lines = cueLines(cueGroup)
-            if (lines.isNotEmpty()) PlaybackCueBridge.publishCues(lines)
         }
     }
 
@@ -128,7 +124,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             nowPlaying = entry.nowPlaying,
             positionMs = player.currentPosition,
             durationMs = duration,
-            paused = !player.playWhenReady,
+            paused = !player.playWhenReady || player.playbackState == Player.STATE_ENDED,
             buffering = player.playbackState == Player.STATE_BUFFERING,
             rate = player.playbackParameters.speed,
             hasNext = player.hasNextMediaItem(),
@@ -138,7 +134,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     }
 
     override fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean) {
-        this.queue = queue
+        PlaybackCueBridge.clear()
         val first = queue.getOrNull(startIndex)?.intent
         val seekMs = if (first is PlaybackIntent.Hls && first.live) 0 else startMs
         val items = queue.map { it.toMediaItem() }
@@ -148,9 +144,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 .clearOverrides()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .build()
+            this.queue = queue
             player.setMediaItems(items, startIndex, seekMs)
             player.prepare()
             player.playWhenReady = autoPlay
+            publish(player)
         }
     }
 
@@ -201,8 +199,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     override fun VideoSurface(modifier: Modifier) {
         val player by controller.collectAsState()
         val aspectRatio by PlaybackCueBridge.videoAspectRatio.collectAsState()
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            val surfaceModifier = aspectRatio?.let { Modifier.fillMaxWidth().aspectRatio(it) } ?: Modifier.fillMaxWidth()
+        BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+            val surfaceModifier = aspectRatio?.let { ratio ->
+                if (maxWidth / maxHeight > ratio) Modifier.fillMaxHeight().aspectRatio(ratio)
+                else Modifier.fillMaxWidth().aspectRatio(ratio)
+            } ?: Modifier.fillMaxSize()
             PlayerSurface(player = player, modifier = surfaceModifier, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
         }
     }
@@ -226,7 +227,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         val builder = MediaItem.Builder().setMediaId(nowPlaying.ratingKey).setMediaMetadata(metadata)
         return when (val i = intent) {
             is PlaybackIntent.Direct -> builder.setUri(i.url).setSubtitleConfigurations(i.subtitles.map(::sidecar)).build()
-            is PlaybackIntent.Hls -> builder.setUri(i.url).setMimeType(MimeTypes.APPLICATION_M3U8)
+            is PlaybackIntent.Hls -> builder.setMediaId(i.transcodeSession ?: nowPlaying.ratingKey).setUri(i.url).setMimeType(MimeTypes.APPLICATION_M3U8)
                 .setSubtitleConfigurations(i.subtitles.map(::sidecar))
                 .apply { if (i.live) setLiveConfiguration(MediaItem.LiveConfiguration.Builder().build()) }
                 .build()
@@ -248,9 +249,6 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                 .setSelectionFlags(flags)
                 .build()
         }
-
-        fun cueLines(group: CueGroup): List<String> =
-            group.cues.mapNotNull { cue -> cue.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
 
         fun describe(error: PlaybackException): String =
             "Playback stopped: ${error.errorCodeName}. The server may have ended the stream or this device cannot decode it. " +

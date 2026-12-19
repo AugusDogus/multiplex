@@ -1,20 +1,65 @@
 package gg.multiplex.android
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.theme.MultiplexTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
 
+    internal var inPictureInPicture by mutableStateOf(false)
+        private set
+    internal val supportsPip by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPictureInPicture = isInPictureInPictureMode
+    }
+
+    private fun pipParams(playing: Boolean) = PictureInPictureParams.Builder().apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setAutoEnterEnabled(playing)
+    }.build()
+
+    internal fun updatePip(playing: Boolean) {
+        if (supportsPip) setPictureInPictureParams(pipParams(playing))
+    }
+
+    internal fun enterPip(playing: Boolean) {
+        if (supportsPip && !isInPictureInPictureMode && !enterPictureInPictureMode(pipParams(playing))) {
+            viewModel.notify("Picture-in-picture is unavailable. Check the app's picture-in-picture permission.")
+        }
+    }
+
+    internal fun fullscreen(enabled: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (enabled) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        inPictureInPicture = isInPictureInPictureMode
         // A recreated activity replays its launch intent; the token and room link were already consumed then.
         if (savedInstanceState == null) handle(intent)
         setContent {

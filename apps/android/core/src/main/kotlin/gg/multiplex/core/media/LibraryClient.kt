@@ -168,18 +168,37 @@ class LibraryClient(private val http: PlexHttp) {
         pms(server, "List channels for DVR ${dvr.key}", "/livetv/epg/channels?lineup=${encode(dvr.lineup)}", ChannelBody.serializer())
             .map { body -> body.channels.map { it.toChannel() } }
 
-    /** EPG airings between [beginsAtMs] and [endsAtMs]. */
-    suspend fun guide(server: VerifiedServer, dvr: Dvr, beginsAtMs: Long, endsAtMs: Long): PlexResult<List<EpgAiring>> =
-        pms(
+    /**
+     * EPG airings overlapping [beginsAtMs, endsAtMs], using Plex range operators
+     * (`beginsAt<=end` and `endsAt>=start`) so programs already on air are included. When the
+     * grid is empty or missing (HTTP 404), falls back to the provider's `/hubs/onnow/all` hub.
+     */
+    suspend fun guide(server: VerifiedServer, dvr: Dvr, beginsAtMs: Long, endsAtMs: Long): PlexResult<List<EpgAiring>> {
+        val provider = epgPath(dvr.epgIdentifier)
+        val operation = "Load guide for DVR ${dvr.key}"
+        val grid = pms(
             server,
-            "Load guide for DVR ${dvr.key}",
-            "${epgPath(dvr.epgIdentifier)}/grid?type=1&beginsAt=${beginsAtMs / 1_000}&endsAt=${endsAtMs / 1_000}",
+            operation,
+            "$provider/grid?type=1&beginsAt<=${endsAtMs / 1_000}&endsAt>=${beginsAtMs / 1_000}",
             MetadataBody.serializer(),
         ).map { EpgAiring.fromGrid(it.metadata) }
+        val missing = grid is PlexResult.Err && (grid.error as? PlexError.Http)?.status == HTTP_NOT_FOUND
+        if (!missing && grid.valueOrNull()?.isEmpty() != true) return grid
+        return pms(server, "Load on-now hub for DVR ${dvr.key}", "$provider/hubs/onnow/all", HubsBody.serializer())
+            .map { body -> EpgAiring.fromOnNow(body.hubs.flatMap { it.items } + body.metadata, beginsAtMs, endsAtMs).distinct() }
+    }
+
+    /**
+     * Ends a universal-transcoder session so PMS frees the transcoder right away instead of
+     * waiting for its idle timeout. Called when playback stops or a new session replaces it.
+     */
+    suspend fun stopTranscode(server: VerifiedServer, sessionId: String): PlexResult<Unit> =
+        pmsAction(server, "Stop transcode session $sessionId", "/video/:/transcode/universal/stop?session=${encode(sessionId)}")
 
     companion object {
         private const val LIBRARY_IDENTIFIER = "com.plexapp.plugins.library"
         private const val SEARCH_LIMIT = 20
+        private const val HTTP_NOT_FOUND = 404
 
         private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
 

@@ -15,6 +15,11 @@ object TrackLabels {
     fun withPlex(tracks: PlayerTracks, part: Part?): PlayerTracks {
         fun relabel(options: List<TrackOption>, kind: StreamKind): List<TrackOption> {
             val streams = part?.streams(kind).orEmpty()
+            if (kind == StreamKind.Subtitle) {
+                val matched = streams.takeIf { it.size == options.size }
+                val labels = unique(options.mapIndexed { i, option -> subtitle(option, matched?.get(i)) }, emptyList())
+                return options.mapIndexed { i, option -> option.copy(label = labels[i]) }
+            }
             return if (streams.isNotEmpty() && streams.size == options.size) {
                 val labels = unique(streams.map { it.label }, streams.map(::streamDetails))
                 options.mapIndexed { i, option -> option.copy(label = labels[i]) }
@@ -24,6 +29,29 @@ object TrackLabels {
             }
         }
         return PlayerTracks(relabel(tracks.audio, StreamKind.Audio), relabel(tracks.subtitles, StreamKind.Subtitle))
+    }
+
+    private val subtitleCodec = Regex(
+        """(?i)\b(?:mov[_ -]?text|tx3g|srt|ass|ssa|webvtt|vtt|pgs|vobsub|hdmv_pgs_subtitle|dvd_subtitle|x-subrip|subrip|text/mp4)\b""",
+    )
+    private val whitespace = Regex("""\s+""")
+
+    /** Keep language and accessibility cues. Container names are useless to a viewer. */
+    private fun subtitle(option: TrackOption, stream: Stream?): String {
+        val language = stream?.language ?: (stream?.languageCode ?: option.language)?.let {
+            Locale.forLanguageTag(it).displayLanguage.ifBlank { it }
+        }
+        val raw = stream?.label ?: option.label
+        val clean = raw.replace(subtitleCodec, "").replace("()", "").replace("[]", "")
+            .trim(' ', '·', '-', ',').replace(whitespace, " ")
+        val base = clean.ifBlank { language ?: "Subtitles" }
+        val title = stream?.title
+        val label = when {
+            base in setOf("SDH", "CC", "Forced") && language != null -> "$language $base"
+            title != null && title in setOf("SDH", "CC") && !base.contains(title, ignoreCase = true) -> "$base $title"
+            else -> base
+        }
+        return if (stream?.forced == true && !label.contains("forced", ignoreCase = true)) "$label Forced" else label
     }
 
     /**

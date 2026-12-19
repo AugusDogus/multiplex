@@ -3,11 +3,15 @@ package gg.multiplex.android.downloads
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexJson
+import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.offline.DownloadRecord
+import gg.multiplex.core.offline.OfflineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,15 +26,18 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
-/** Lifecycle of one offline copy, keyed by rating key in [DownloadManager.states]. */
+/** Lifecycle of one offline copy, keyed by [DownloadKey] in [DownloadManager.states]. */
 sealed interface DownloadState {
     data class Running(val receivedBytes: Long, val totalBytes: Long?) : DownloadState {
         /** 0..1 when the server sent a length; null renders an indeterminate indicator. */
         val fraction: Float? get() = totalBytes?.takeIf { it > 0 }?.let { (receivedBytes.toFloat() / it).coerceIn(0f, 1f) }
     }
 
-    data class Done(val item: MediaItem, val file: File) : DownloadState {
+    data class Done(val record: DownloadRecord, val file: File) : DownloadState {
+        val item: MediaItem get() = record.item
+
         /** `file://` URI the player opens without any network. */
         val uri: String get() = "file://${file.absolutePath}"
         val container: String get() = file.extension
@@ -40,9 +47,10 @@ sealed interface DownloadState {
 }
 
 /**
- * Downloads original media files into [root] (`filesDir/downloads/`) for offline playback.
- * A copy is complete exactly when its `<key>.json` metadata sits next to `<key>.<container>`;
- * bytes stream into `<key>.<container>.part` first, so an interrupted download never looks done.
+ * Downloads original media files for offline playback, scoped by Plex Home profile and server:
+ * `root/<profile>/<server>/<ratingKey>.<container>`. A copy is complete exactly when its
+ * `<ratingKey>.json` [DownloadRecord] sits next to the media file; bytes stream into a `.part`
+ * file first, so an interrupted download never looks done.
  */
 class DownloadManager(
     private val root: File,
@@ -50,63 +58,76 @@ class DownloadManager(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val _states = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
-    val states: StateFlow<Map<String, DownloadState>> = _states.asStateFlow()
-    private val jobs = mutableMapOf<String, Job>()
+    private val _states = MutableStateFlow<Map<DownloadKey, DownloadState>>(emptyMap())
+    val states: StateFlow<Map<DownloadKey, DownloadState>> = _states.asStateFlow()
+    private val jobs = mutableMapOf<DownloadKey, Job>()
 
-    /** Finds completed downloads from earlier sessions. */
+    /**
+     * Finds completed downloads from earlier sessions. Copies from before profile scoping cannot
+     * be attributed to a profile and stay hidden.
+     */
     fun restore(): Job = scope.launch(io) {
-        val found = root.listFiles { file -> file.extension == METADATA }.orEmpty().mapNotNull { meta ->
-            val item = try {
-                PlexJson.decodeFromString(MediaItem.serializer(), meta.readText())
+        val found = root.walkTopDown().maxDepth(SCOPED_DEPTH).filter { it.isFile && it.extension == METADATA }.mapNotNull { meta ->
+            val record = try {
+                PlexJson.decodeFromString(DownloadRecord.serializer(), meta.readText())
             } catch (_: SerializationException) {
+                return@mapNotNull null
+            } catch (_: IllegalArgumentException) {
                 return@mapNotNull null
             } catch (_: IOException) {
                 return@mapNotNull null
             }
-            val media = mediaFile(item)
-            if (media.isFile) item.ratingKey to DownloadState.Done(item, media) else null
-        }
+            if (record.key.ratingKey != record.item.ratingKey) return@mapNotNull null
+            val media = mediaFile(record.key, record.item)
+            // A record only counts where its own key says it lives, so a moved file never changes owner.
+            if (media.isFile && metadataFile(record.key) == meta) record.key to DownloadState.Done(record, media) else null
+        }.toList()
         _states.update { current -> found.toMap() + current }
     }
 
-    /** The completed offline copy of [ratingKey], if there is one. */
-    fun local(ratingKey: String): DownloadState.Done? = _states.value[ratingKey] as? DownloadState.Done
+    /** The completed offline copy for [key], if there is one. */
+    fun local(key: DownloadKey): DownloadState.Done? = _states.value[key] as? DownloadState.Done
 
     /** Starts downloading [item] from the authenticated [url]; a running or finished copy is kept. */
-    fun start(item: MediaItem, url: String) {
-        val key = item.ratingKey
+    fun start(key: DownloadKey, serverName: String, item: MediaItem, url: String) {
+        if (key.ratingKey != item.ratingKey || key.profileUuid.isBlank() || key.serverMachineId.isBlank()) {
+            val error = PlexError.Download(key.ratingKey, "Download ownership could not be verified. Reopen this item from your server and retry.")
+            _states.update { it + (key to DownloadState.Failed(error)) }
+            return
+        }
         val existing = _states.value[key]
         if (existing is DownloadState.Running || existing is DownloadState.Done) return
         _states.update { it + (key to DownloadState.Running(0, null)) }
         jobs[key] = scope.launch(io) {
             val outcome = try {
-                fetch(item, url)
+                fetch(DownloadRecord(key, serverName, item), url)
             } catch (e: CancellationException) {
-                partFile(item).delete()
+                partFile(key, item).delete()
                 throw e
             }
             _states.update { it + (key to outcome) }
         }
     }
 
-    /** Cancels a running download and removes any offline copy of [ratingKey]. */
-    suspend fun delete(ratingKey: String) {
-        jobs.remove(ratingKey)?.cancel()
-        _states.update { it - ratingKey }
+    /** Cancels a running download and removes any offline copy for [key]. */
+    suspend fun delete(key: DownloadKey) {
+        jobs.remove(key)?.cancelAndJoin()
+        _states.update { it - key }
         withContext(io) {
-            val stem = stem(ratingKey)
-            root.listFiles { file -> file.name.startsWith("$stem.") }.orEmpty().forEach(File::delete)
+            val stem = stem(key.ratingKey)
+            scopeDir(key.scope).listFiles { file -> file.name.startsWith("$stem.") }.orEmpty().forEach(File::delete)
         }
     }
 
-    private suspend fun fetch(item: MediaItem, url: String): DownloadState {
+    private suspend fun fetch(record: DownloadRecord, url: String): DownloadState {
+        val (key, _, item) = record
         val host = url.toHttpUrlOrNull()?.host ?: "the server"
         fun failed(why: String) = DownloadState.Failed(
             PlexError.Download(item.ratingKey, "Could not download \"${item.title}\" from $host ($why). Nothing was kept on this device; retry when the connection is stable."),
         )
-        if (!root.isDirectory && !root.mkdirs()) return failed("storage is not writable")
-        val part = partFile(item)
+        val dir = scopeDir(key.scope)
+        if (!dir.isDirectory && !dir.mkdirs()) return failed("storage is not writable")
+        val part = partFile(key, item)
         val call = client.newCall(Request.Builder().url(url).build())
         val job = currentCoroutineContext()[Job]
         val cancelHook = job?.invokeOnCompletion { call.cancel() }
@@ -128,7 +149,7 @@ class DownloadManager(
                             received += read
                             if (received - reported >= PROGRESS_STEP_BYTES) {
                                 reported = received
-                                _states.update { it + (item.ratingKey to DownloadState.Running(received, total)) }
+                                _states.update { it + (key to DownloadState.Running(received, total)) }
                             }
                         }
                     }
@@ -138,13 +159,13 @@ class DownloadManager(
                     return failed("received $received of $total bytes")
                 }
             }
-            val media = mediaFile(item)
+            val media = mediaFile(key, item)
             if (!part.renameTo(media)) {
                 part.delete()
                 return failed("storage is not writable")
             }
-            metadataFile(item.ratingKey).writeText(PlexJson.encodeToString(MediaItem.serializer(), item))
-            return DownloadState.Done(item, media)
+            metadataFile(key).writeText(PlexJson.encodeToString(DownloadRecord.serializer(), record))
+            return DownloadState.Done(record, media)
         } catch (e: IOException) {
             part.delete()
             return failed(e.message ?: e.javaClass.simpleName)
@@ -153,23 +174,49 @@ class DownloadManager(
         }
     }
 
-    /** Stems never contain `.`, so `<stem>.` prefixes only ever match one item's files. */
-    private fun stem(ratingKey: String): String = ratingKey.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.ifEmpty { "item" }
+    private fun scopeDir(scope: OfflineScope): File = File(File(root, stem(scope.profileUuid)), stem(scope.serverMachineId))
 
     private fun extension(item: MediaItem): String {
         val raw = item.firstPart?.container ?: item.media.firstOrNull()?.container
         return raw?.lowercase()?.filter(Char::isLetterOrDigit)?.takeIf { it.isNotEmpty() && it != METADATA } ?: "bin"
     }
 
-    private fun mediaFile(item: MediaItem): File = File(root, "${stem(item.ratingKey)}.${extension(item)}")
+    private fun mediaFile(key: DownloadKey, item: MediaItem): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.${extension(item)}")
 
-    private fun partFile(item: MediaItem): File = File(root, "${stem(item.ratingKey)}.${extension(item)}.part")
+    private fun partFile(key: DownloadKey, item: MediaItem): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.${extension(item)}.part")
 
-    private fun metadataFile(ratingKey: String): File = File(root, "${stem(ratingKey)}.$METADATA")
+    private fun metadataFile(key: DownloadKey): File = File(scopeDir(key.scope), "${stem(key.ratingKey)}.$METADATA")
 
-    private companion object {
-        const val METADATA = "json"
-        const val BUFFER_BYTES = 64 * 1024
-        const val PROGRESS_STEP_BYTES = 512 * 1024L
+    companion object {
+        private const val METADATA = "json"
+        private const val BUFFER_BYTES = 64 * 1024
+        private const val PROGRESS_STEP_BYTES = 512 * 1024L
+        private const val MAX_STEM = 64
+
+        /** `root/<profile>/<server>/<file>`: records sit exactly three levels below the root. */
+        private const val SCOPED_DEPTH = 3
+
+        /**
+         * A file-name-safe, injective stem: ids made only of `[A-Za-z0-9_-]` are used as-is, anything
+         * else is hashed behind a `~` (which plain ids never contain), so two ids never share files.
+         * Stems never contain `.`, so `<stem>.` prefixes only ever match one item's files.
+         */
+        fun stem(id: String): String {
+            val plain = id.isNotEmpty() && id.length <= MAX_STEM && id.all { it.isLetterOrDigit() && it.code < ASCII_LIMIT || it == '-' || it == '_' }
+            if (plain) return id
+            val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
+            return "~" + digest.joinToString("") { "%02x".format(it) }.take(MAX_STEM / 2)
+        }
+
+        private const val ASCII_LIMIT = 128
+
+        /** Copies of [scope] keyed by rating key, which is unique inside one profile on one server. */
+        fun scoped(states: Map<DownloadKey, DownloadState>, scope: OfflineScope): Map<String, DownloadState> =
+            states.filterKeys { it.scope == scope }.mapKeys { it.key.ratingKey }
+
+        /** Every completed copy that belongs to [profileUuid], across all of its servers. */
+        fun completed(states: Map<DownloadKey, DownloadState>, profileUuid: String): List<DownloadState.Done> =
+            states.filterKeys { it.profileUuid == profileUuid }.values.filterIsInstance<DownloadState.Done>()
+                .sortedWith(compareBy({ it.record.serverName.lowercase() }, { (it.item.grandparentTitle ?: it.item.title).lowercase() }, { it.item.parentIndex ?: 0 }, { it.item.index ?: 0 }))
     }
 }

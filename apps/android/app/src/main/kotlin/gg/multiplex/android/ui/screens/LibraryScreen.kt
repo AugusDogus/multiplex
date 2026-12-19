@@ -25,13 +25,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.MultiplexShelf
@@ -69,7 +68,7 @@ private fun bottomClearance() = LocalChromePadding.current.calculateBottomPaddin
  */
 @Composable
 fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit, onLiveTv: () -> Unit, onPhotos: () -> Unit) {
-    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloads = LocalDownloads.current
     val offline = downloads.values.filterIsInstance<DownloadState.Done>().map { it.item }
     val shelves = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv || it.kind == MediaKind.Music }
     val featured = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv }.flatMap { it.items }
@@ -83,14 +82,14 @@ fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: 
         } else {
             item(key = "top") { Spacer(Modifier.height(LocalChromePadding.current.calculateTopPadding())) }
         }
+        if (resume.isNotEmpty()) {
+            item(key = "continue") { ContinueWatchingShelf(resume, onResume = { viewModel.open(it); onPlay() }) }
+        }
         item(key = "kinds") {
             LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
                 item(key = "live") { KindChip(MediaKind.LiveTv.label, Icons.Default.LiveTv, onLiveTv) }
                 item(key = "photos") { KindChip(MediaKind.Photos.label, Icons.Default.PhotoLibrary, onPhotos) }
             }
-        }
-        if (resume.isNotEmpty()) {
-            item(key = "continue") { ContinueWatchingShelf(resume, onResume = { viewModel.open(it); onPlay() }) }
         }
         if (offline.isNotEmpty()) {
             item(key = "downloads") {
@@ -124,7 +123,7 @@ private fun KindChip(label: String, icon: ImageVector, onClick: () -> Unit) {
 
 @Composable
 private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit) {
-    MultiplexHero(item.title, item.art ?: item.thumb, summary = item.summary) {
+    MultiplexHero(item.title, item.art ?: item.thumb, overline = heroMetadata(item), summary = item.summary) {
         Button(onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else onOpen(item) }) {
             Icon(Icons.Default.PlayArrow, null)
             Text(if (item.isPlayable) "Play" else "Open")
@@ -209,7 +208,7 @@ private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) 
     MultiplexShelf("Continue Watching", items, key = { it.ratingKey }) { item ->
         MultiplexTile(
             title = item.grandparentTitle ?: item.title,
-            imagePath = item.thumb ?: item.art,
+            imagePath = continueWatchingArt(item),
             aspect = MultiplexTokens.Primitive.TileStill,
             width = width,
             onClick = { onResume(item) },
@@ -217,6 +216,24 @@ private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) 
             progress = item.progress,
         )
     }
+}
+
+/** PMS movie thumbs and series thumbs are posters. Only episodes have a still in thumb. */
+fun continueWatchingArt(item: MediaItem): String? =
+    if (item.type == "episode") item.thumb?.takeUnless { it == item.grandparentThumb } ?: item.art ?: item.grandparentArt
+    else item.art
+
+fun heroMetadata(item: MediaItem): String? {
+    val parts = if (item.type == "episode") {
+        val number = listOfNotNull(
+            item.parentIndex?.let { "S${it.toString().padStart(2, '0')}" },
+            item.index?.let { "E${it.toString().padStart(2, '0')}" },
+        ).joinToString("").ifEmpty { null }
+        listOfNotNull(item.grandparentTitle, number)
+    } else {
+        listOfNotNull(item.year?.toString(), item.duration?.takeIf { it >= 60_000 }?.let { "${it / 60_000} min" })
+    }
+    return parts.joinToString(" · ").ifEmpty { null }
 }
 
 /** `S1 · E3` for episodes; null for everything else. */

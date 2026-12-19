@@ -58,8 +58,9 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit) = Centered {
 }
 
 @Composable
-fun ErrorScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) = Centered {
+fun ErrorScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit, onOffline: (() -> Unit)?) = Centered {
     Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
+    if (onOffline != null) Button(onClick = onOffline) { Text("Open Offline Downloads") }
     Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
         Button(onClick = onRetry) { Text("Retry") }
         OutlinedButton(onClick = onSignOut) { Text("Sign out") }

@@ -56,6 +56,7 @@ After that, check the five tabs (Home with Live TV and Photos chips, Movies, TV,
 ```sh
 adb shell am start -a android.intent.action.VIEW -d "multiplex://room/<id>"
 adb shell am start -a android.intent.action.VIEW -d "https://multiplex.gg/r/<id>"
+adb shell am start -a android.intent.action.VIEW -d "https://multiplex.gg/watch/<id>"
 ```
 
 The `https` App Link only opens without a chooser once `multiplex.gg/.well-known/assetlinks.json` lists this app's signing certificate.
@@ -64,9 +65,10 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 
 - **ExoPlayer (default):** `PlaybackService` owns one ExoPlayer and its `MediaSession`, so Music continues in the background. The UI drives it through a `MediaController`. HLS items are tagged `application/x-mpegURL` so `?waitForSegments=1` URLs still use the HLS source. Video renders through Media3 Compose `PlayerSurface` with `SURFACE_TYPE_SURFACE_VIEW`.
 - **FFmpeg audio:** the renderers factory uses `EXTENSION_RENDERER_MODE_PREFER`, so a locally built `media3-decoder-ffmpeg` module on the classpath is picked up automatically (TrueHD, DTS, and others). It is not published to Maven, so it is not bundled.
-- **Subtitles:** Plex sidecar subtitle files (`Stream.key`: SRT, ASS/SSA, VTT, TTML) are side-loaded as `MediaItem.SubtitleConfiguration`s with authenticated same-origin URLs. Active cues from `Player.Listener.onCues` render in a monochrome `SubtitleOverlay` above the transport. Image subtitles (PGS) are not side-loaded.
+- **Subtitles:** Plex sidecar subtitle files (`Stream.key`: SRT, ASS/SSA, VTT, TTML) are side-loaded as `MediaItem.SubtitleConfiguration`s with authenticated same-origin URLs. The player renders text and bitmap cues from Media3. PMS burns selected image subtitles into transcoded video.
 - **Quality:** `PlaybackQuality` (Original, 1080p 8 Mbps, 720p 4 Mbps, 480p 1.5 Mbps) caps the PMS universal transcoder. Picking a step, or Lower quality on a playback error, re-plans the current video at its position.
-- **Downloads:** original files stream into `filesDir/downloads/` (`<key>.<container>.part`, then `<key>.<container>` plus `<key>.json` metadata). Downloaded items play from `file://` URIs and are listed on Home.
+- **Downloads** live under `filesDir/downloads/<profile>/<server>/`. Home shows the current server's copies. If connection fails at launch, choose **Open Offline Downloads** to play this profile's files across servers. Progress syncs when the app reconnects. Copies from older builds without ownership metadata stay hidden.
+- **Fullscreen** hides system bars. Tap to toggle controls, swipe for system bars, or use the picture-in-picture button on supported devices. Android 12 and later can enter picture-in-picture automatically during video playback.
 - **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS.
 - **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client.
 
@@ -74,5 +76,4 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 
 - The plex.tv token is stored in app-private `SharedPreferences` (scoped per environment). Move it to a Keystore-backed store before release.
 - The FFmpeg decoder module is an integration point. Its binary is not included.
-- Offline playback needs a signed-in session; there is no offline-only launcher screen yet.
 - No instrumented (on-device) tests yet. Emulator checks are manual (see above).

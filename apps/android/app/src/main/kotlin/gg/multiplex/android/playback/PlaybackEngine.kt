@@ -1,5 +1,6 @@
 package gg.multiplex.android.playback
 
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import gg.multiplex.core.playback.MediaTrack
@@ -17,6 +18,7 @@ data class NowPlaying(
     val artworkUrl: String?,
     val track: MediaTrack,
     val live: Boolean,
+    val local: Boolean = false,
 )
 
 data class QueueEntry(val intent: PlaybackIntent, val nowPlaying: NowPlaying)
@@ -66,8 +68,10 @@ data class PlayerTracks(val audio: List<TrackOption>, val subtitles: List<TrackO
     }
 }
 
+data class SubtitleCue(val text: String?, val bitmap: Bitmap?)
+
 private val NoTracks: StateFlow<PlayerTracks> = MutableStateFlow(PlayerTracks.None)
-private val NoCues: StateFlow<List<String>> = MutableStateFlow(emptyList())
+private val NoCues: StateFlow<List<SubtitleCue>> = MutableStateFlow(emptyList())
 
 /** The playback backend the UI drives: Media3 ExoPlayer behind a `MediaSession`. */
 interface PlaybackEngine {
@@ -89,8 +93,8 @@ interface PlaybackEngine {
 
     fun disableSubtitles() = Unit
 
-    /** Text lines of the subtitle cues showing right now, top to bottom; empty when none are. */
-    val cues: StateFlow<List<String>> get() = NoCues
+    /** Text and bitmap subtitle cues showing right now, top to bottom; empty when none are. */
+    val cues: StateFlow<List<SubtitleCue>> get() = NoCues
 
     /** Re-prepares the current item after a playback error, keeping its position. */
     fun retry() = Unit

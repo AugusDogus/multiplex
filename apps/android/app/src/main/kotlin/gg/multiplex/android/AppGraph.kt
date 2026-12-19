@@ -3,6 +3,8 @@ package gg.multiplex.android
 import android.content.Context
 import android.os.Build
 import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.android.downloads.ProgressQueueStore
+import gg.multiplex.android.playback.TranscodeSessions
 import gg.multiplex.core.account.FriendsClient
 import gg.multiplex.core.account.PlexHomeClient
 import gg.multiplex.core.auth.PlexAuth
@@ -42,11 +44,16 @@ class CredentialStore(context: Context, endpoints: Endpoints) {
     val clientIdentifier: String =
         prefs.getString(KEY_CLIENT, null) ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_CLIENT, it).apply() }
 
-    var token: String?
+    val token: String?
         get() = prefs.getString(tokenKey, null)
-        set(value) {
-            prefs.edit().apply { if (value == null) remove(tokenKey) else putString(tokenKey, value) }.apply()
-        }
+
+    val profileUuid: String?
+        get() = prefs.getString("profile:$tokenKey", null)
+
+    /** Replace the identity atomically. An unverified token must never inherit the last profile. */
+    fun saveIdentity(token: String?, profileUuid: String? = null) {
+        prefs.edit().putString(tokenKey, token).putString("profile:$tokenKey", profileUuid).apply()
+    }
 
     /** Machine identifier of the last server the user picked; not a secret. */
     var preferredServer: String?
@@ -86,6 +93,9 @@ class AppGraph(context: Context) {
     val syncPlayTransport = OkHttpSyncPlayTransport(okHttp)
 
     /** Application-lifetime scope, so downloads keep going when the activity is recreated. */
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val transcodes = TranscodeSessions(library, appScope)
+    val network = NetworkMonitor(context)
+    val progress = ProgressQueueStore(File(context.filesDir, "watch-progress.json"))
     val downloads = DownloadManager(File(context.filesDir, "downloads"), okHttp, appScope).also { it.restore() }
 }

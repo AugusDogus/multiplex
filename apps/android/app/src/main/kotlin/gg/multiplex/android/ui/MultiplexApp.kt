@@ -1,7 +1,9 @@
 package gg.multiplex.android.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
@@ -48,7 +51,10 @@ import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -72,8 +79,10 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
+import gg.multiplex.android.MainActivity
 import gg.multiplex.android.Phase
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.TrackLabels
@@ -90,10 +99,12 @@ import gg.multiplex.android.ui.screens.LibraryScreen
 import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LiveTvScreen
 import gg.multiplex.android.ui.screens.LoadingScreen
+import gg.multiplex.android.ui.screens.OfflineLibrary
 import gg.multiplex.android.ui.screens.PlaybackErrorBanner
 import gg.multiplex.android.ui.screens.ProfileSheet
 import gg.multiplex.android.ui.screens.PromptPill
 import gg.multiplex.android.ui.screens.QualitySheet
+import gg.multiplex.android.ui.screens.RoomChatSheet
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.ServerSheet
 import gg.multiplex.android.ui.screens.ShowScreen
@@ -112,6 +123,7 @@ import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /**
  * Five top-level tabs, short enough that no label clips on a phone. Live TV and Photos open as
@@ -140,10 +152,48 @@ fun MultiplexApp(viewModel: AppViewModel) {
             Phase.Starting -> LoadingScreen("Starting Multiplex")
             is Phase.Connecting -> LoadingScreen(p.message)
             is Phase.SignIn -> SignInScreen(p.step, onStart = viewModel::startLink)
-            is Phase.Failed -> ErrorScreen(p.error.message, onRetry = { viewModel.retry(p.retry) }, onSignOut = viewModel::signOut)
-            is Phase.Ready -> Shell(viewModel, p.home)
+            is Phase.Failed -> FailedConnection(viewModel, p)
+            is Phase.Ready -> key(p.home.scope) {
+                val states by viewModel.downloads.collectAsStateWithLifecycle()
+                val scoped = remember(states, p.home.scope) { DownloadManager.scoped(states, p.home.scope) }
+                CompositionLocalProvider(LocalDownloads provides scoped) { Shell(viewModel, p.home) }
+            }
+        }
+        val notice by viewModel.notice.collectAsStateWithLifecycle()
+        if ((LocalActivity.current as? MainActivity)?.inPictureInPicture != true) {
+            notice?.let { message ->
+                Snackbar(
+                    modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(Multiplex.spacing.half),
+                    action = { TextButton(onClick = viewModel::dismissNotice) { Text("Dismiss") } },
+                ) { Text(message) }
+            }
         }
     }
+}
+
+/** The shell and all of its sheets see exactly one profile and server. */
+internal val LocalDownloads = compositionLocalOf<Map<String, DownloadState>> { emptyMap() }
+
+@Composable
+private fun FailedConnection(viewModel: AppViewModel, failure: Phase.Failed) {
+    val states by viewModel.downloads.collectAsStateWithLifecycle()
+    val copies = remember(states, failure) { failure.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
+    var browsing by rememberSaveable(failure.offlineProfile) { mutableStateOf(false) }
+    if (!browsing || copies.isEmpty()) {
+        ErrorScreen(
+            failure.error.message,
+            onRetry = { viewModel.retry(failure.retry) },
+            onSignOut = viewModel::signOut,
+            onOffline = if (copies.isEmpty()) null else ({ browsing = true }),
+        )
+        return
+    }
+    val back = { viewModel.stopPlayback(); browsing = false }
+    BackHandler(onBack = back)
+    OfflineLibrary(viewModel, copies, back) {
+        MiniPlayerSlot(viewModel, onOpen = viewModel::stopPlayback)
+    }
+    PlayerSlot(viewModel, serverName = "", synced = false, onClose = viewModel::stopPlayback)
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -159,7 +209,6 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     var topChromePx by remember { mutableIntStateOf(0) }
     var bottomChromePx by remember { mutableIntStateOf(0) }
     val haze = rememberHazeState()
-    val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
     val spacing = Multiplex.spacing
@@ -344,13 +393,6 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 onDismiss = { profilesOpen = false },
             )
         }
-
-        notice?.let { message ->
-            Snackbar(
-                modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(spacing.half),
-                action = { TextButton(onClick = viewModel::dismissNotice) { Text("Dismiss") } },
-            ) { Text(message) }
-        }
     }
     }
 }
@@ -417,7 +459,8 @@ private fun TopChrome(home: Home, onServers: () -> Unit, onSearch: () -> Unit, o
     }
 }
 
-private enum class PlayerSheet { Tracks, Speed, Quality }
+private enum class PlayerSheet { Tracks, Speed, Quality, Room }
+private const val CHROME_IDLE_MS = 4_000L
 
 /**
  * Full-screen video with the shared transport; predictive back shrinks the surface as you swipe.
@@ -433,11 +476,36 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     val rawTracks by viewModel.engine.tracks.collectAsStateWithLifecycle()
     val cues by viewModel.engine.cues.collectAsStateWithLifecycle()
     val quality by viewModel.quality.collectAsStateWithLifecycle()
-    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
-    val tracks = TrackLabels.withPlex(rawTracks, playing?.item?.firstPart)
-    val offline = downloads[status.nowPlaying.ratingKey] is DownloadState.Done
-    val canPickQuality = !status.nowPlaying.live && !offline
+    val tracks = remember(rawTracks, playing?.item) { TrackLabels.withPlex(rawTracks, playing?.item?.firstPart) }
+    val canPickQuality = !status.nowPlaying.live && !status.nowPlaying.local
+    val activity = LocalActivity.current as? MainActivity
+    val pip = activity?.inPictureInPicture == true
+    val running = !status.paused && !status.buffering && status.error == null
+    var chrome by remember(status.nowPlaying) { mutableStateOf(true) }
+    var scrubbing by remember(status.nowPlaying) { mutableStateOf(false) }
+    val pinned = !running || scrubbing || sheet != null
+    DisposableEffect(activity) {
+        activity?.fullscreen(true)
+        onDispose {
+            activity?.updatePip(false)
+            activity?.fullscreen(false)
+        }
+    }
+    LaunchedEffect(activity, running) { activity?.updatePip(running) }
+    LaunchedEffect(pip) {
+        sheet = null
+        scrubbing = false
+        chrome = true
+        if (!pip) activity?.fullscreen(true)
+    }
+    LaunchedEffect(chrome, pinned, status.nowPlaying, pip) {
+        if (pinned) chrome = true
+        else if (chrome && !pip) {
+            delay(CHROME_IDLE_MS)
+            chrome = false
+        }
+    }
     // In a room everyone plays the room's item; personal Up Next would desync the group.
     val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
     val spacing = Multiplex.spacing
@@ -461,7 +529,10 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             .background(Multiplex.palette.canvas),
     ) {
         viewModel.engine.VideoSurface(Modifier.fillMaxSize())
-        status.error?.let { message ->
+        if (!pip) Box(Modifier.matchParentSize().pointerInput(pinned) {
+            detectTapGestures { if (!pinned) chrome = !chrome }
+        })
+        if (!pip) status.error?.let { message ->
             PlaybackErrorBanner(
                 message,
                 canLowerQuality = canPickQuality && quality.lower() != null,
@@ -472,6 +543,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
         }
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), horizontalAlignment = Alignment.End) {
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = spacing.half))
+            if (pip || (!chrome && !pinned)) return@Column
             PromptPill(
                 prompt,
                 onSkipTo = viewModel::seek,
@@ -484,7 +556,18 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 onPlayPause = { viewModel.setPaused(!status.paused, status.positionMs) },
                 onSeek = viewModel::seek,
                 onClose = onClose,
+                onScrubbing = { scrubbing = it },
             ) {
+                if (activity?.supportsPip == true) {
+                    IconButton(onClick = { activity.enterPip(running) }) {
+                        Icon(Icons.Default.PictureInPictureAlt, "Picture-in-picture", tint = Multiplex.palette.textPrimary)
+                    }
+                }
+                if (synced) {
+                    IconButton(onClick = { sheet = PlayerSheet.Room }) {
+                        Icon(Icons.Default.Groups, "Room chat and reactions", tint = Multiplex.palette.textPrimary)
+                    }
+                }
                 if (tracks.audio.size > 1 || tracks.subtitles.isNotEmpty()) {
                     IconButton(onClick = { sheet = PlayerSheet.Tracks }) { Icon(Icons.Default.Subtitles, "Audio and subtitles", tint = Multiplex.palette.textPrimary) }
                 }
@@ -502,7 +585,9 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             }
         }
     }
+    if (pip) return
     when (sheet) {
+        PlayerSheet.Room -> if (synced) RoomChatSheet(viewModel, onDismiss = { sheet = null })
         PlayerSheet.Tracks -> TrackSheet(tracks, onSelect = viewModel::selectTrack, onSubtitlesOff = viewModel::disableSubtitles, onDismiss = { sheet = null })
         PlayerSheet.Speed -> if (!synced) SpeedSheet(status.rate, onPick = viewModel::setSpeed, onDismiss = { sheet = null })
         PlayerSheet.Quality -> QualitySheet(quality, serverName, onPick = viewModel::setQuality, onDismiss = { sheet = null })

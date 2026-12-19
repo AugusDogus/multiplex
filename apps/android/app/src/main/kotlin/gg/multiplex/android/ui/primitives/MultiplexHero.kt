@@ -40,8 +40,9 @@ fun MultiplexHero(
     val viewport = Multiplex.viewport
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
-    val height = viewport.vh(MultiplexTokens.Primitive.HeroHeightVh)
-    // Request the backdrop at the device's native pixel size (1080 x 1488 on a 1080x2400 phone),
+    // Leave room for the complete first shelf above the floating navigation bar.
+    val height = viewport.vh(MultiplexTokens.Primitive.HeroHeightVh) * if (viewport.isExpanded) 1f else 0.75f
+    // Request the backdrop at the device's native pixel size,
     // and decode it exactly there, so it is never a smaller image upscaled on screen.
     val density = LocalDensity.current
     val widthPx = with(density) { viewport.width.roundToPx() }
@@ -73,9 +74,9 @@ fun MultiplexHero(
             Modifier.align(Alignment.BottomStart).padding(spacing.gutter).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(spacing.quarter),
         ) {
-            overline?.let { Text(it.uppercase(), style = MaterialTheme.typography.labelMedium, color = palette.accent) }
+            overline?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Text(title, style = MaterialTheme.typography.displaySmall, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = if (viewport.isExpanded) 3 else 2, overflow = TextOverflow.Ellipsis) }
             Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), content = actions)
         }
     }

@@ -229,12 +229,19 @@ data class EpgAiring(
 ) {
     companion object {
         /** Builds airings from a Plex `/{epg}/grid` response; entries without timing are dropped. */
-        fun fromGrid(items: List<MediaItem>): List<EpgAiring> = items.flatMap { item ->
+        fun fromGrid(items: List<MediaItem>): List<EpgAiring> = airings(items, null)
+
+        /** Some On Now providers omit times. Use the requested window only for those entries. */
+        fun fromOnNow(items: List<MediaItem>, startMs: Long, endMs: Long): List<EpgAiring> =
+            airings(items, startMs..<endMs)
+
+        private fun airings(items: List<MediaItem>, fallback: OpenEndRange<Long>?): List<EpgAiring> = items.flatMap { item ->
             item.media.mapNotNull { media ->
                 val channel = media.channelIdentifier ?: return@mapNotNull null
-                val begins = media.beginsAt ?: return@mapNotNull null
-                val ends = media.endsAt ?: return@mapNotNull null
-                EpgAiring(item.ratingKey, channel, item.title, begins * 1_000, ends * 1_000, media.onAir ?: false, media.parts.firstOrNull()?.key)
+                val begins = media.beginsAt?.times(1_000) ?: fallback?.start ?: return@mapNotNull null
+                val ends = media.endsAt?.times(1_000) ?: fallback?.endExclusive ?: return@mapNotNull null
+                if (ends <= begins) return@mapNotNull null
+                EpgAiring(item.ratingKey, channel, item.title, begins, ends, media.onAir ?: (fallback != null), media.parts.firstOrNull()?.key)
             }
         }
     }

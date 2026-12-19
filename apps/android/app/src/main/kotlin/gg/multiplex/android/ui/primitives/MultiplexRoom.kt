@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -97,16 +98,26 @@ fun MultiplexRoom(
             }
             val ready = snapshot.seats[localUsername]?.isReady == true
             FilledTonalButton(onClick = { onReady(!ready) }) { Text(if (ready) "Not ready" else "I'm ready") }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(spacing.quarter)) {
-                items(ReactionKind.entries) { kind ->
-                    TextButton(onClick = { onReact(kind) }) { Text(kind.glyph, style = MaterialTheme.typography.titleLarge) }
-                }
-            }
-            ChatLog(snapshot, Modifier.weight(1f, fill = false))
-            ChatInput(onSend)
+            RoomChat(snapshot, onSend, onReact)
         }
         ReactionBursts(snapshot.social.reactions.takeLast(MultiplexTokens.Primitive.ReactionMaxConcurrent), Modifier.align(Alignment.BottomEnd))
     }
+}
+
+@Composable
+internal fun ColumnScope.RoomChat(
+    snapshot: RoomSnapshot,
+    onSend: (String) -> Unit,
+    onReact: (ReactionKind) -> Unit,
+) {
+    val spacing = Multiplex.spacing
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(spacing.quarter)) {
+        items(ReactionKind.entries) { kind ->
+            TextButton(onClick = { onReact(kind) }) { Text(kind.glyph, style = MaterialTheme.typography.titleLarge) }
+        }
+    }
+    ChatLog(snapshot, Modifier.weight(1f, fill = false))
+    ChatInput(onSend)
 }
 
 @Composable

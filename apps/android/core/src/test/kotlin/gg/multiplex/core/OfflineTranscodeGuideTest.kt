@@ -1,0 +1,237 @@
+package gg.multiplex.core
+
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.Dvr
+import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.media.MediaInfo
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.Stream
+import gg.multiplex.core.media.TimelineState
+import gg.multiplex.core.net.ClientIdentity
+import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.net.PlexJson
+import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.offline.OfflineScope
+import gg.multiplex.core.offline.OfflineSync
+import gg.multiplex.core.offline.PendingProgress
+import gg.multiplex.core.offline.ProgressQueue
+import gg.multiplex.core.playback.DecoderSupport
+import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.playback.PlaybackPlanner
+import gg.multiplex.core.playback.PlaybackQuality
+import gg.multiplex.core.playback.ProgressAction
+import gg.multiplex.core.playback.Viewport
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OfflineTranscodeGuideTest {
+    private val identity = ClientIdentity("client-1")
+    private val server = VerifiedServer("Den", "machine-1", "https://lan.plex.direct:32400", "secret", local = true, relay = false)
+    private val canDirectPlay = DecoderSupport { _, _, _ -> true }
+    private val cannotDirectPlay = DecoderSupport { _, _, _ -> false }
+
+    private fun <T> ok(result: PlexResult<T>): T = when (result) {
+        is PlexResult.Ok -> result.value
+        is PlexResult.Err -> throw AssertionError("expected Ok, got ${result.error}")
+    }
+
+    private fun PlaybackIntent.hls(): PlaybackIntent.Hls =
+        this as? PlaybackIntent.Hls ?: throw AssertionError("Expected an HLS playback plan")
+
+    private fun movie(streams: List<Stream> = emptyList()) = MediaItem(
+        ratingKey = "1",
+        key = "/library/metadata/1",
+        type = "movie",
+        title = "Heat",
+        duration = 6_000_000,
+        media = listOf(MediaInfo(container = "mkv", parts = listOf(Part("/library/parts/1/file.mkv", "mkv", streams = streams)))),
+    )
+
+    private fun json(body: String) = MockResponse.Builder().body(body).build()
+
+    private fun MockWebServer.verified() = VerifiedServer("Den", "machine-1", url("/").toString().trimEnd('/'), "secret", local = true, relay = false)
+
+    // Transcode sessions and burned-in image subtitles
+
+    @Test
+    fun `every universal transcode gets a fresh session id that the plan exposes for stopping`() {
+        val ids = ArrayDeque(listOf("s-1", "s-2"))
+        val first = ok(PlaybackPlanner.plan(identity, server, movie(), cannotDirectPlay, 0, Viewport(1f, 1f), newSession = { ids.removeFirst() })).hls()
+        val second = ok(PlaybackPlanner.plan(identity, server, movie(), canDirectPlay, 0, Viewport(1f, 1f), PlaybackQuality.P720, newSession = { ids.removeFirst() })).hls()
+        assertEquals("s-1", first.transcodeSession)
+        assertEquals("s-1", first.url.toHttpUrl().queryParameter("session"))
+        assertEquals("s-1", first.url.toHttpUrl().queryParameter("X-Plex-Session-Identifier"))
+        assertEquals("s-2", second.transcodeSession)
+        val live = MediaItem(ratingKey = "9", key = "/livetv/9", type = "channel", title = "News", media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part("/livetv/9/live.m3u8", "m3u8")))))
+        assertNull((ok(PlaybackPlanner.plan(identity, server, live, canDirectPlay, 0, Viewport(1f, 1f))).hls()).transcodeSession)
+    }
+
+    @Test
+    fun `a selected pgs or vobsub subtitle is burned in when transcoding, text subtitles are not`() {
+        val pgs = Stream(id = 3, streamType = 3, codec = "pgs", language = "English", selected = true)
+        val vobsub = Stream(id = 4, streamType = 3, codec = "vobsub", language = "English", selected = true)
+        val srt = Stream(id = 5, streamType = 3, codec = "srt", language = "English", selected = true)
+        val unselectedPgs = pgs.copy(selected = false)
+        fun burn(vararg streams: Stream): String? =
+            (ok(PlaybackPlanner.plan(identity, server, movie(streams.toList()), canDirectPlay, 0, Viewport(1f, 1f), PlaybackQuality.P1080)).hls())
+                .url.toHttpUrl().queryParameter("subtitles")
+        assertEquals("burn", burn(pgs))
+        assertEquals("burn", burn(vobsub))
+        assertNull(burn(srt))
+        assertNull(burn(unselectedPgs))
+        assertTrue(PlaybackPlanner.burnSubtitles(movie(listOf(pgs))))
+        val fallback = ok(PlaybackPlanner.plan(identity, server, movie(listOf(pgs)), cannotDirectPlay, 0, Viewport(1f, 1f))).hls()
+        assertEquals("burn", fallback.url.toHttpUrl().queryParameter("subtitles"))
+        assertEquals("0", fallback.url.toHttpUrl().queryParameter("directStream"))
+        // Direct play keeps the image track for the player to render; nothing is burned.
+        assertTrue(ok(PlaybackPlanner.plan(identity, server, movie(listOf(pgs)), canDirectPlay, 0, Viewport(1f, 1f))) is PlaybackIntent.Direct)
+    }
+
+    @Test
+    fun `stopping a transcode calls the universal stop endpoint with the session id`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(MockResponse.Builder().code(200).build())
+            ok(LibraryClient(PlexHttp(OkHttpClient(), identity)).stopTranscode(pms.verified(), "s-1"))
+            val request = pms.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("/video/:/transcode/universal/stop", request.url.encodedPath)
+            assertEquals("s-1", request.url.queryParameter("session"))
+            assertEquals("secret", request.headers["X-Plex-Token"])
+        }
+    }
+
+    // Live TV guide
+
+    private val dvr = Dvr("7", "tv.plex.providers.epg.xmltv:73", "lineup://x")
+    private val program = """{"ratingKey":"301","key":"/k","type":"clip","title":"On Air","Media":[{"channelIdentifier":"c1","beginsAt":1000,"endsAt":2800,"onAir":true,"Part":[{"key":"/livetv/301/live.m3u8"}]}]}"""
+    private val airing = """{"MediaContainer":{"Metadata":[$program]}}"""
+
+    @Test
+    fun `the guide asks for airings overlapping the window with plex range operators`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(json(airing))
+            val guide = ok(LibraryClient(PlexHttp(OkHttpClient(), identity)).guide(pms.verified(), dvr, 1_800_000, 16_200_000))
+            assertEquals(listOf("301"), guide.map { it.ratingKey })
+            val url = pms.takeRequest().url
+            assertEquals("/tv.plex.providers.epg.xmltv:73/grid", url.encodedPath)
+            assertEquals("16200", url.queryParameter("beginsAt<"))
+            assertEquals("1800", url.queryParameter("endsAt>"))
+            assertNull(url.queryParameter("beginsAt"))
+            assertEquals(1, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `an empty or missing grid falls back to the on-now hub`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
+            pms.enqueue(json("""{"MediaContainer":{"Metadata":[]}}"""))
+            pms.enqueue(json(airing))
+            assertEquals(listOf("301"), ok(library.guide(pms.verified(), dvr, 0, 3_600_000)).map { it.ratingKey })
+            pms.takeRequest()
+            assertEquals("/tv.plex.providers.epg.xmltv:73/hubs/onnow/all", pms.takeRequest().url.encodedPath)
+
+            pms.enqueue(MockResponse.Builder().code(404).build())
+            pms.enqueue(json("""{"MediaContainer":{"Hub":[{"title":"On Now","Metadata":[$program]}]}}"""))
+            assertEquals(listOf("301"), ok(library.guide(pms.verified(), dvr, 0, 3_600_000)).map { it.ratingKey })
+            pms.takeRequest()
+            assertEquals("/tv.plex.providers.epg.xmltv:73/hubs/onnow/all", pms.takeRequest().url.encodedPath)
+        }
+    }
+
+    @Test
+    fun `on-now without broadcast times still provides a tunable cell and permission errors propagate`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
+            pms.enqueue(json("""{"MediaContainer":{}}"""))
+            pms.enqueue(json(airing.replace(""""beginsAt":1000,"endsAt":2800,""", "")))
+            val cell = ok(library.guide(pms.verified(), dvr, 10_000, 20_000)).single()
+            assertEquals(10_000L, cell.startsAtMs)
+            assertEquals(20_000L, cell.endsAtMs)
+            assertEquals("/livetv/301/live.m3u8", cell.partKey)
+            pms.enqueue(MockResponse.Builder().code(403).build())
+            assertTrue(library.guide(pms.verified(), dvr, 10_000, 20_000) is PlexResult.Err)
+            assertEquals(3, pms.requestCount)
+        }
+    }
+
+    // Offline progress queue
+
+    private val kid = OfflineScope("kid-uuid", "machine-1")
+    private val owner = OfflineScope("owner-uuid", "machine-1")
+
+    @Test
+    fun `the queue keeps the newest position per item and never drops an earned scrobble`() {
+        val key = kid.key("42")
+        val queue = ProgressQueue.Empty
+            .record(key, ProgressAction.Timeline("42", TimelineState.Playing, 10_000, 100_000))
+            .record(key, ProgressAction.Timeline("42", TimelineState.Playing, 92_000, null))
+            .record(key, ProgressAction.Scrobble("42"))
+            .record(key, ProgressAction.Timeline("42", TimelineState.Stopped, 95_000, 100_000))
+        assertEquals(listOf(PendingProgress(key, 95_000, 100_000, scrobbled = true)), queue.entries)
+        // Same rating key on another server or profile is a different entry.
+        val other = queue.record(DownloadKey("kid-uuid", "machine-2", "42"), ProgressAction.Timeline("42", TimelineState.Paused, 1_000, null))
+        assertEquals(2, other.entries.size)
+        // A delivered timeline keeps the scrobble queued; a delivered scrobble settles the item.
+        val afterTimeline = queue.acknowledge(key, ProgressAction.Timeline("42", TimelineState.Playing, 96_000, 100_000))
+        assertEquals(PendingProgress(key, 96_000, 100_000, scrobbled = true), afterTimeline.of(key))
+        assertNull(afterTimeline.acknowledge(key, ProgressAction.Scrobble("42")).of(key))
+        // Round-trips through JSON for airplane-mode cold starts.
+        assertEquals(other, PlexJson.decodeFromString(ProgressQueue.serializer(), PlexJson.encodeToString(ProgressQueue.serializer(), other)))
+    }
+
+    @Test
+    fun `sync flushes only this profile's reachable entries as stopped timelines plus scrobbles`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            repeat(3) { pms.enqueue(MockResponse.Builder().code(200).build()) }
+            val finished = PendingProgress(kid.key("42"), 95_000, 100_000, scrobbled = true)
+            val partial = PendingProgress(kid.key("7"), 30_000, 100_000, scrobbled = false)
+            val otherProfile = PendingProgress(owner.key("42"), 5_000, 100_000, scrobbled = false)
+            val otherServer = PendingProgress(DownloadKey("kid-uuid", "machine-offline", "8"), 5_000, null, scrobbled = false)
+            val queue = ProgressQueue(listOf(finished, partial, otherProfile, otherServer))
+
+            val result = OfflineSync.flush(LibraryClient(PlexHttp(OkHttpClient(), identity)), queue, "kid-uuid", listOf(pms.verified()))
+
+            assertEquals(listOf(finished, partial), result.synced)
+            assertTrue(result.failures.isEmpty())
+            assertEquals(listOf(otherProfile, otherServer), queue.without(result.synced).entries)
+            val timeline = pms.takeRequest().url
+            assertEquals("/:/timeline", timeline.encodedPath)
+            assertEquals("stopped", timeline.queryParameter("state"))
+            assertEquals("95000", timeline.queryParameter("time"))
+            assertEquals("42", timeline.queryParameter("ratingKey"))
+            assertEquals("/:/scrobble", pms.takeRequest().url.encodedPath)
+            assertEquals("7", pms.takeRequest().url.queryParameter("ratingKey"))
+            assertEquals(3, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `a failed sync keeps the entry queued and reports why`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(MockResponse.Builder().code(500).build())
+            val entry = PendingProgress(kid.key("42"), 95_000, 100_000, scrobbled = true)
+            val queue = ProgressQueue(listOf(entry))
+            val result = OfflineSync.flush(LibraryClient(PlexHttp(OkHttpClient(), identity)), queue, "kid-uuid", listOf(pms.verified()))
+            assertTrue(result.synced.isEmpty())
+            assertFalse(result.failures.single().message.isBlank())
+            assertEquals(queue, queue.without(result.synced))
+        }
+    }
+}
