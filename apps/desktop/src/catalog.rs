@@ -1,6 +1,6 @@
 //! Decode PMS metadata into the shared playable catalog. Ask PMS for leaf types
 //! directly so a large TV/music library doesn't need a request per season or album.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::net::{Error, Result, Session, now_ms};
 use mpx_protocol::{
@@ -61,6 +61,8 @@ struct Item {
     title: String,
     thumb: Option<String>,
     art: Option<String>,
+    grandparent_thumb: Option<String>,
+    grandparent_art: Option<String>,
     year: Option<u16>,
     summary: Option<String>,
     content_rating: Option<String>,
@@ -101,7 +103,7 @@ impl Media {
 
 pub const TABS: [(MediaKind, &str); 5] = [
     (MediaKind::Movie, "Movies"),
-    (MediaKind::Tv, "TV"),
+    (MediaKind::Tv, "TV Shows"),
     (MediaKind::LiveTv, "Live TV"),
     (MediaKind::Music, "Music"),
     (MediaKind::Photo, "Photos"),
@@ -114,6 +116,27 @@ pub struct Catalog {
     pub shelves: Vec<LibraryShelf>,
     pub guide: Vec<EpgAiring>,
     channels: HashMap<String, String>,
+}
+
+/// Items displayed on a shelf row, deduplicating TV episodes to one poster per series.
+pub(crate) fn shelf_display_items(shelf: &LibraryShelf) -> Vec<(usize, &MediaItem)> {
+    let mut seen_series = HashSet::new();
+    shelf
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| match item {
+            MediaItem::Tv(ep) => {
+                let key = if ep.series_rating_key.is_empty() {
+                    ep.series_title.as_str()
+                } else {
+                    ep.series_rating_key.as_str()
+                };
+                seen_series.insert(key)
+            }
+            _ => true,
+        })
+        .collect()
 }
 
 impl Session {
@@ -318,7 +341,11 @@ impl Item {
                 server_machine_id,
                 series_title: self.grandparent_title.unwrap_or_else(|| title.clone()),
                 title,
-                artwork,
+                artwork: ArtworkRef {
+                    thumb: self.grandparent_thumb.or(artwork.thumb),
+                    art: self.grandparent_art.or(artwork.art),
+                    ..Default::default()
+                },
                 duration_ms,
                 view_offset_ms,
                 part_key,

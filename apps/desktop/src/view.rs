@@ -591,6 +591,11 @@ fn shelves_section(s: &DesktopState) -> El {
         s.shelves.iter().enumerate().collect()
     };
 
+    let both_posters = visible.len() == 2
+        && visible
+            .iter()
+            .all(|(_, shelf)| matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv));
+
     col()
         .key("multiplex-shelves")
         .role("region")
@@ -601,20 +606,30 @@ fn shelves_section(s: &DesktopState) -> El {
         .min_h(0.0)
         .gap(space::MD)
         .children(visible.into_iter().map(|(shelf_idx, shelf)| {
+            let is_poster = matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv);
             let count = if s.show_room_panel {
                 4
-            } else if shelf.kind == MediaKind::Movie {
-                9
+            } else if is_poster {
+                10
             } else {
                 6
             };
+            let display_items = crate::catalog::shelf_display_items(shelf);
             let start = if s.is_live() && shelf_idx == s.selection.0 {
-                s.selection.1.saturating_sub(count - 1)
+                let pos = display_items
+                    .iter()
+                    .position(|(idx, _)| *idx == s.selection.1)
+                    .unwrap_or(0);
+                pos.saturating_sub(count - 1)
             } else {
                 0
             };
-            let row_h = if shelf.kind == MediaKind::Movie {
-                POSTER_H
+            let row_h = if is_poster {
+                if both_posters {
+                    (POSTER_H * 0.78).round()
+                } else {
+                    POSTER_H
+                }
             } else {
                 LANDSCAPE_H
             };
@@ -641,7 +656,7 @@ fn shelves_section(s: &DesktopState) -> El {
                         .w_full()
                         .items_start()
                         .gap(space::LG)
-                        .children(shelf.items.iter().enumerate().skip(start).take(count).map(
+                        .children(display_items.into_iter().skip(start).take(count).map(
                             |(tile_idx, item)| tile_card(s, shelf_idx, tile_idx, item, row_h),
                         )),
                 )
@@ -663,7 +678,16 @@ fn tile_card(
             shelf_idx,
             tile_idx,
         };
-    let title = media_item_title(item);
+    let (title, subtitle) = match item {
+        MediaItem::Tv(ep) => (
+            ep.series_title.clone(),
+            format!(
+                "S{:02}E{:02} · {}",
+                ep.season_index, ep.episode_index, ep.title
+            ),
+        ),
+        _ => (media_item_title(item), media_item_subtitle(item)),
+    };
     let progress = media_item_progress_pct(item);
 
     let mut poster = el()
@@ -732,7 +756,11 @@ fn tile_card(
     col()
         .key(format!("tile-{shelf_idx}-{tile_idx}"))
         .role("button")
-        .label(format!("{}: {title}", media_kind_badge(kind)))
+        .label(format!(
+            "{}: {}",
+            media_kind_badge(kind),
+            media_item_title(item)
+        ))
         .focusable(true)
         .w(art_w)
         .gap(space::XS)
@@ -756,7 +784,7 @@ fn tile_card(
                 .truncate(),
         )
         .child(
-            text(media_item_subtitle(item))
+            text(subtitle)
                 .font(font(TypeRole::Overline, 0.0))
                 .color(c(P.text_tertiary))
                 .truncate(),

@@ -112,8 +112,7 @@ impl Artwork {
     #[must_use]
     pub const fn tile_aspect(kind: MediaKind) -> Aspect {
         match kind {
-            MediaKind::Movie => primitive::TILE_POSTER,
-            MediaKind::Tv => primitive::TILE_STILL,
+            MediaKind::Movie | MediaKind::Tv => primitive::TILE_POSTER,
             MediaKind::LiveTv => primitive::TILE_CHANNEL,
             MediaKind::Music => primitive::TILE_ALBUM,
             MediaKind::Photo => primitive::TILE_PHOTO,
@@ -653,7 +652,12 @@ pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
     let mut items = catalog
         .shelves
         .iter()
-        .flat_map(|s| s.items.iter().take(10))
+        .flat_map(|s| {
+            crate::catalog::shelf_display_items(s)
+                .into_iter()
+                .map(|(_, item)| item)
+                .take(10)
+        })
         .peekable();
     let mut requests = Vec::new();
     if let Some(&hero) = items.peek() {
@@ -838,7 +842,11 @@ mod tests {
             Artwork::slot_size(ArtSlot::Tile, MediaKind::Movie),
             (256, 384)
         );
-        assert_eq!(Artwork::slot_size(ArtSlot::Tile, MediaKind::Tv), (384, 216));
+        assert_eq!(Artwork::slot_size(ArtSlot::Tile, MediaKind::Tv), (256, 384));
+        assert_eq!(
+            Artwork::slot_size(ArtSlot::Tile, MediaKind::LiveTv),
+            (384, 216)
+        );
         assert_eq!(
             Artwork::slot_size(ArtSlot::Tile, MediaKind::Music),
             (384, 384)
