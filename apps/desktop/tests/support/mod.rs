@@ -185,6 +185,13 @@ pub fn serve_with_requests(
                 }
                 json!({"id":current,"uuid":"profile-1","title":format!("Viewer {current}")})
             }
+            ("GET", "/library/streams/10.srt") => {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )?;
+                continue;
+            }
             ("GET", "/library/parts/42/video.mp4") => {
                 let (data, _) = clip.as_ref().ok_or("unexpected download")?;
                 write!(
@@ -426,9 +433,9 @@ pub fn serve_with_requests(
                     assert_eq!(
                         selections,
                         [
-                            "subtitleStreamID=9",
-                            // Subtitles are off locally, so the audio PUT also clears subtitle 9.
-                            "audioStreamID=7&subtitleStreamID=0",
+                            // The first transcode already selected the default audio.
+                            "audioStreamID=7&subtitleStreamID=9",
+                            "subtitleStreamID=0",
                             "subtitleStreamID=8",
                             "subtitleStreamID=9",
                             "subtitleStreamID=0"

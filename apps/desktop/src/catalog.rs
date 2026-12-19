@@ -227,13 +227,21 @@ impl PlaybackDetails {
             .iter()
             .find(|s| s.stream_type == kind && s.selected)
     }
+    pub(crate) fn effective_audio(&self) -> Option<&Stream> {
+        self.selected(2).or_else(|| self.embedded(2).next())
+    }
     pub(crate) fn embedded(&self, kind: u8) -> impl Iterator<Item = &Stream> {
         self.streams
             .iter()
             .filter(move |s| s.stream_type == kind && (kind == 2 || s.key.is_none()))
     }
     pub(crate) fn selected_index(&self, kind: u8) -> Option<i32> {
-        i32::try_from(self.embedded(kind).position(|s| s.selected)?).ok()
+        let selected = if kind == 2 {
+            self.effective_audio()
+        } else {
+            self.selected(kind)
+        }?;
+        i32::try_from(self.embedded(kind).position(|s| s.id == selected.id)?).ok()
     }
     pub fn intro_end(&self, ms: u64) -> Option<u64> {
         self.marker_end("intro", ms)
