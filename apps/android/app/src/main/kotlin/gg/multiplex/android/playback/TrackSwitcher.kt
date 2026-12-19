@@ -4,7 +4,6 @@ import android.os.SystemClock
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaItem
-import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.media.StreamSelection
 import gg.multiplex.core.media.withSelection
 import gg.multiplex.core.net.ClientIdentity
@@ -44,15 +43,7 @@ data class VideoPlayback(
     val quality: PlaybackQuality,
 ) {
     val transport: Transport get() = Transport.of(entry.intent)
-    val selection: StreamSelection
-        get() {
-            val part = item.firstPart
-            val selected = StreamSelection.of(part)
-            if (selected.audioStreamId != null || part == null) return selected
-            // PMS may omit the selected flag. Keep the default audio in subtitle-only writes.
-            val audio = part.streams(StreamKind.Audio)
-            return selected.copy(audioStreamId = (audio.firstOrNull { it.default } ?: audio.firstOrNull())?.id)
-        }
+    val selection: StreamSelection get() = StreamSelection.of(item.firstPart)
 }
 
 /**

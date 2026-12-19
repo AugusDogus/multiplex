@@ -7,11 +7,15 @@ package gg.multiplex.core.media
  */
 data class StreamSelection(val audioStreamId: Long?, val subtitleStreamId: Long?) {
     companion object {
-        /** What [part] reports as selected. */
-        fun of(part: Part?): StreamSelection = StreamSelection(
-            audioStreamId = part?.streams(StreamKind.Audio)?.firstOrNull { it.selected }?.id,
-            subtitleStreamId = part?.streams(StreamKind.Subtitle)?.firstOrNull { it.selected }?.id,
-        )
+        /** When Plex omits a selection, play the default or first audio stream and leave subtitles off. */
+        fun of(part: Part?): StreamSelection {
+            val audio = part?.streams(StreamKind.Audio).orEmpty()
+            val effectiveAudio = audio.firstOrNull { it.selected } ?: audio.firstOrNull { it.default } ?: audio.firstOrNull()
+            return StreamSelection(
+                audioStreamId = effectiveAudio?.id,
+                subtitleStreamId = part?.streams(StreamKind.Subtitle)?.firstOrNull { it.selected }?.id,
+            )
+        }
     }
 }
 

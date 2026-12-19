@@ -2,6 +2,7 @@ package gg.multiplex.android.playback
 
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.StreamKind
+import gg.multiplex.core.media.StreamSelection
 
 /** One row of the audio and subtitle sheet. */
 data class TrackChoice(val label: String, val selected: Boolean, val request: TrackRequest)
@@ -27,7 +28,10 @@ data class TrackMenu(val audio: List<TrackChoice>, val subtitles: List<TrackChoi
             val audio = if (audioStreams.isEmpty()) {
                 playerRows(player.audio)
             } else {
-                TrackLabels.audio(audioStreams).zip(audioStreams) { label, stream -> TrackChoice(label, stream.selected, TrackRequest.Audio(stream.id)) }
+                val audioId = StreamSelection.of(part).audioStreamId
+                TrackLabels.audio(audioStreams).zip(audioStreams) { label, stream ->
+                    TrackChoice(label, stream.id == audioId, TrackRequest.Audio(stream.id))
+                }
             }
             val subtitles = if (subtitleStreams.isEmpty()) {
                 playerRows(player.subtitles)

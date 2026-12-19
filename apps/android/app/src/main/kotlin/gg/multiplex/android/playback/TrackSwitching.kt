@@ -109,7 +109,7 @@ object TrackSwitching {
 
     /**
      * Player overrides that make a freshly loaded stream show [part]'s selection: on direct play
-     * the selected audio and subtitle tracks, on a transcode the selected side-loaded file (or
+     * the effective audio and explicitly selected subtitle, on a transcode the selected side-loaded file (or
      * none when subtitles are off or burned in, so a default file never doubles them).
      */
     fun onLoad(transport: Transport, part: Part?, tracks: PlayerTracks): List<PlayerTrackAction> {

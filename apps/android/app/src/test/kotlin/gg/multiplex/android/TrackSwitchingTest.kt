@@ -80,7 +80,7 @@ private val part = Part("/library/parts/77/file.mkv", "mkv", id = 77, streams = 
 /** [part] plus a PGS `.sup` file next to it, which the player can neither side-load nor demux. */
 private val partWithSup = part.copy(streams = part.streams + externalSup)
 
-private fun movie(audio: Long = english.id, subtitle: Long? = null, media: Part = part) = MediaItem(
+private fun movie(audio: Long? = english.id, subtitle: Long? = null, media: Part = part) = MediaItem(
     ratingKey = "1",
     key = "/library/metadata/1",
     type = "movie",
@@ -475,6 +475,52 @@ class TrackSwitcherTest {
 
     private fun MockWebServer.writes() = List(requestCount) { next() }.filter { it.method == "PUT" }.map {
         it.url.queryParameter("audioStreamID") to it.url.queryParameter("subtitleStreamID")
+    }
+
+    @Test
+    fun `selected audio beats the default in the picker, player and Plex saves`() =
+        checkAudioSelection(selected = 7, default = 5, expectedIndex = 1)
+
+    @Test
+    fun `the second audio default is used in the picker, player and Plex saves`() =
+        checkAudioSelection(default = 7, expectedIndex = 1)
+
+    @Test
+    fun `unflagged audio uses the first stream in the picker, player and Plex saves`() =
+        checkAudioSelection(expectedIndex = 0)
+
+    private fun checkAudioSelection(selected: Long? = null, default: Long? = null, expectedIndex: Int) = runTest {
+        val audio = listOf(english.copy(id = 5), commentary.copy(id = 7)).map { it.copy(default = it.id == default) }
+        val media = part.copy(streams = audio + embeddedText.copy(default = true))
+        val item = movie(audio = selected, media = media)
+        val expected = audio[expectedIndex].id
+        val other = audio.single { it.id != expected }.id
+        // Start Media3 on the other track so restoring even the first stream requires an override.
+        val tracks = directTracks.copy(audio = directTracks.audio.mapIndexed { i, option -> option.copy(selected = i != expectedIndex) })
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(3)
+            rig(pms, item, PlaybackQuality.Original) {
+                assertEquals(StreamSelection(expected, null), switcher.video.value?.selection)
+                val menu = TrackMenu.of(item.firstPart, tracks)
+                assertEquals(audio.indices.map { it == expectedIndex }, menu.audio.map { it.selected })
+                assertEquals(TrackRequest.Audio(expected), menu.audio[expectedIndex].request)
+                assertTrue(menu.subtitlesOff)
+
+                engine.tracks.value = tracks
+                runCurrent()
+                assertEquals(listOf(PlayerTrackAction.Select(tracks.audio[expectedIndex]), PlayerTrackAction.DisableSubtitles), engine.actions)
+
+                // Lose the requested track during its PUT. Recovery must restore the original audio.
+                val pick = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.Audio(other), true) }
+                engine.tracks.value = PlayerTracks.None
+                assertTrue(pick.await().orEmpty().contains("cannot decode"))
+                assertEquals(StreamSelection(expected, null), switcher.video.value?.selection)
+                engine.tracks.value = tracks
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedText.id), true))
+            }
+            assertEquals(listOf("$other" to "0", "$expected" to "0", "$expected" to "${embeddedText.id}"), pms.writes())
+        }
     }
 
     /** PMS commits commentary, loses the response and stays unreachable until reconnected. */
