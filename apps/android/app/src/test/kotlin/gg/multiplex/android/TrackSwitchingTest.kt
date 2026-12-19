@@ -56,6 +56,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -304,6 +305,7 @@ class TrackSwitcherTest {
         burn: Boolean = false,
         playing: Boolean = true,
         planDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        onNotice: (String) -> Unit = { error("Unexpected playback notice: $it") },
         body: suspend Rig.() -> Unit,
     ) {
         val test = this
@@ -314,7 +316,7 @@ class TrackSwitcherTest {
             val ids = generateSequence(1) { it + 1 }.map { "s-$it" }.iterator()
             val engine = FakeEngine()
             val switcher = TrackSwitcher(
-                identity, library, sessions, engine, decoders, test.backgroundScope,
+                identity, library, sessions, engine, decoders, test.backgroundScope, onNotice,
                 newSession = { ids.next() }, clock = { 0L }, planDispatcher = planDispatcher,
             )
             val intent = when (val planned = PlaybackPlanner.plan(identity, server, item, decoders, 0, Viewport(1f, 1f), quality, burn, newSession = { ids.next() })) {
@@ -471,6 +473,84 @@ class TrackSwitcherTest {
 
     private fun MockWebServer.writes() = List(requestCount) { next() }.filter { it.method == "PUT" }.map {
         it.url.queryParameter("audioStreamID") to it.url.queryParameter("subtitleStreamID")
+    }
+
+    @Test
+    fun `a connection lost during a native audio save is retried before loading 720p`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build())
+            pms.ok(1)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                engine.actions.clear()
+                assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
+                val notice = switcher.select(TrackRequest.Audio(commentary.id), online = true)
+                assertTrue(notice.orEmpty().contains("Reconnect"))
+                assertEquals(listOf(PlayerTrackAction.Select(directTracks.audio[1])), engine.actions)
+                assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
+                assertEquals(listOf("12" to "0"), pms.writes())
+
+                // Keep the PUT response queued on the test dispatcher until we inspect the request.
+                val quality = async(start = CoroutineStart.UNDISPATCHED) { switcher.changeQuality(PlaybackQuality.P720, true) }
+                val retry = pms.next()
+                assertEquals("PUT", retry.method)
+                assertEquals("/library/parts/77", retry.url.encodedPath)
+                assertEquals("12", retry.url.queryParameter("audioStreamID"))
+                assertEquals("0", retry.url.queryParameter("subtitleStreamID"))
+                assertTrue(engine.loads.isEmpty())
+                assertNull(quality.await())
+                assertEquals("1280x720", engine.loads.single().hls.url.toHttpUrl().queryParameter("videoResolution"))
+                assertEquals(PlaybackQuality.P720, switcher.video.value?.quality)
+                assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
+            }
+            assertEquals(2, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `offline native audio stays on direct play until Plex accepts the change`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(503, 200)
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = false))
+                assertEquals(PlayerTrackAction.Select(directTracks.audio[1]), engine.actions.last())
+                val local = checkNotNull(switcher.video.value)
+                assertEquals(Transport.Direct, local.transport)
+                assertEquals(StreamSelection(commentary.id, null), local.selection)
+                assertEquals(TrackSwitching.NEEDS_SERVER, switcher.changeQuality(PlaybackQuality.P720, false))
+                assertEquals(0, pms.requestCount)
+                assertTrue(switcher.changeQuality(PlaybackQuality.P720, true).orEmpty().contains("HTTP 503"))
+                assertEquals(local, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+                assertNull(switcher.changeQuality(PlaybackQuality.P720, true))
+                assertEquals(PlaybackQuality.P720, switcher.video.value?.quality)
+                assertEquals(local.selection, switcher.video.value?.selection)
+                assertEquals(1, engine.loads.size)
+            }
+            assertEquals(listOf("12" to "0", "12" to "0"), pms.writes())
+        }
+    }
+
+    @Test
+    fun `720p needs no save for unchanged direct play with or without audio metadata`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(2)
+            for (item in listOf(movie(), movie(media = part.copy(streams = emptyList())))) {
+                rig(pms, item, PlaybackQuality.Original) {
+                    assertEquals(Transport.Direct, switcher.video.value?.transport)
+                    assertNull(switcher.changeQuality(PlaybackQuality.P720, true))
+                    assertEquals("1280x720", engine.loads.single().hls.url.toHttpUrl().queryParameter("videoResolution"))
+                    assertEquals(StreamSelection.of(item.firstPart), switcher.video.value?.selection)
+                }
+            }
+            assertEquals(0, pms.requestCount)
+        }
     }
 
     @Test
@@ -710,6 +790,47 @@ class TrackSwitcherTest {
     }
 
     @Test
+    fun `returning to Original cancels a pending 720p request while its PUT drains`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val release = CountDownLatch(1)
+            pms.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse.Builder().code(200).build()
+                }
+            }
+            rig(pms, movie(), PlaybackQuality.Original) {
+                engine.tracks.value = directTracks
+                runCurrent()
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = false))
+                val original = checkNotNull(switcher.video.value)
+                coroutineScope {
+                    val requests = PlaybackRequests(this)
+                    fun pick(quality: PlaybackQuality) {
+                        requests.changeQuality(original.quality, quality) {
+                            assertNull(switcher.changeQuality(quality, online = true))
+                        }
+                    }
+                    try {
+                        pick(PlaybackQuality.P720)
+                        runCurrent()
+                        assertEquals("12", pms.next().url.queryParameter("audioStreamID"))
+                        requests.changeQuality(original.quality, PlaybackQuality.P720) { error("Duplicate request") }
+                        runCurrent()
+                        pick(PlaybackQuality.Original)
+                    } finally {
+                        release.countDown()
+                    }
+                }
+                assertEquals(original, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+                assertEquals(1, pms.requestCount)
+            }
+        }
+    }
+
+    @Test
     fun `a quality change waits for an in-flight direct play save, and only the newest one re-plans`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
@@ -795,6 +916,56 @@ class TrackSwitcherTest {
             val requests = List(3) { pms.next() }
             assertEquals("24", requests.single { it.method == "PUT" }.url.queryParameter("subtitleStreamID"))
             assertEquals(setOf("s-1", "s-2"), requests.filter { it.method != "PUT" }.map { it.url.queryParameter("session") }.toSet())
+        }
+    }
+
+    @Test
+    fun `a missing subtitle on load syncs the offline audio choice before planning a burn`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.ok(1)
+            val pending = CompletableDeferred<Runnable>()
+            val planner = Executor { pending.complete(it) }.asCoroutineDispatcher()
+            rig(pms, movie(subtitle = embeddedPgs.id), PlaybackQuality.Original, planDispatcher = planner) {
+                // Select audio before the on-load job inspects the first published track groups.
+                engine.tracks.value = directTracks.copy(subtitles = emptyList())
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = false))
+                val plan = pending.await()
+                assertEquals(listOf("12" to "22"), pms.writes())
+                assertTrue(engine.loads.isEmpty())
+                plan.run()
+                runCurrent()
+                assertEquals(embeddedPgs.id, engine.loads.single().hls.burnedSubtitleStreamId)
+                assertEquals(StreamSelection(commentary.id, embeddedPgs.id), switcher.video.value?.selection)
+                engine.tracks.value = directTracks
+                runCurrent()
+                assertEquals(1, engine.loads.size)
+                assertEquals(1, pms.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `a failed on-load subtitle sync keeps direct play and offers a retry`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.respond(503, 200)
+            val notice = CompletableDeferred<String>()
+            rig(pms, movie(subtitle = embeddedPgs.id), PlaybackQuality.Original, onNotice = { notice.complete(it) }) {
+                engine.tracks.value = directTracks.copy(subtitles = emptyList())
+                assertNull(switcher.select(TrackRequest.Audio(commentary.id), online = false))
+                val original = checkNotNull(switcher.video.value)
+                val message = notice.await()
+                assertTrue(message.contains("Subtitles"))
+                assertTrue(message.contains("retry"))
+                assertTrue(message.contains("HTTP 503"))
+                assertEquals(original, switcher.video.value)
+                assertTrue(engine.loads.isEmpty())
+
+                assertNull(switcher.select(TrackRequest.Subtitle(embeddedPgs.id), online = true))
+                assertEquals(embeddedPgs.id, engine.loads.single().hls.burnedSubtitleStreamId)
+            }
+            assertEquals(listOf("12" to "22", "12" to "22"), pms.writes())
         }
     }
 

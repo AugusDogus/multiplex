@@ -55,6 +55,7 @@ import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -124,6 +125,32 @@ sealed interface Remote<out T> {
     data class Failed(val error: PlexError) : Remote<Nothing>
 }
 
+/** Opening an item and switching its quality share one job. The player keeps its current quality until reload. */
+internal class PlaybackRequests(private val scope: CoroutineScope) {
+    private var job: Job? = null
+    private var target: PlaybackQuality? = null
+
+    fun cancel() {
+        job?.cancel()
+        target = null
+    }
+
+    fun open(block: suspend () -> Unit) {
+        cancel()
+        job = scope.launch { block() }
+    }
+
+    fun changeQuality(current: PlaybackQuality, requested: PlaybackQuality, block: suspend () -> Unit) {
+        // A cancelled PUT may still be draining. Only the current job can have a pending target.
+        val pendingQuality = target.takeIf { job?.isActive == true }
+        if (requested == (pendingQuality ?: current)) return
+        cancel()
+        if (requested == current) return
+        target = requested
+        job = scope.launch { block() }
+    }
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as MultiplexApplication).graph
     private val exo = ExoPlayerEngine(application)
@@ -138,6 +165,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         exo,
         { track, container, media -> decoders.canDirectPlay(track, container, media) },
         viewModelScope,
+        onNotice = ::notify,
     )
 
     private val _phase = MutableStateFlow<Phase>(Phase.Starting)
@@ -190,7 +218,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var connectJob: Job? = null
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
-    private var openJob: Job? = null
+    private val playbackRequests = PlaybackRequests(viewModelScope)
 
     /** A room link that arrived before sign-in finished; joined as soon as a server is ready. */
     private var pendingRoomId: String? = null
@@ -557,12 +585,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _lightbox.value = Lightbox(photos, maxOf(0, photos.indexOfFirst { it.ratingKey == item.ratingKey }))
             return
         }
-        openJob?.cancel()
-        val scope = home?.scope ?: return
+        val scope = home?.scope ?: return playbackRequests.cancel()
         val key = scope.key(item.ratingKey)
         val resume = offlineProgress.value.of(key)?.positionMs
             ?: offlineProgress.value.resume(key)?.positionMs?.takeIf { graph.downloads.local(key)?.item == item }
-        openJob = viewModelScope.launch { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0) }
+        playbackRequests.open { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0) }
     }
 
     /** Only a verified, persisted identity may play its own copies after a cold-start failure. */
@@ -814,11 +841,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Downloaded files always play as they are.
      */
     fun setQuality(quality: PlaybackQuality) {
-        if (_quality.value == quality) return
         val video = switcher.video.value
         if (video != null && !video.entry.nowPlaying.local) {
-            openJob?.cancel()
-            openJob = viewModelScope.launch {
+            playbackRequests.changeQuality(_quality.value, quality) {
                 val failure = switcher.changeQuality(quality, graph.network.online.value)
                 // Superseded switches also return null. Only publish what the player committed.
                 if (failure != null) {
@@ -829,13 +854,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        if (_quality.value == quality) return
         _quality.value = quality
         val active = engine.status.value as? PlaybackStatus.Active ?: return
         val details = _playing.value?.takeIf { it.item.ratingKey == active.nowPlaying.ratingKey } ?: return
         if (active.nowPlaying.live || active.nowPlaying.track != MediaTrack.Video || active.nowPlaying.local) return
-        openJob?.cancel()
         val position = active.positionAt(SystemClock.elapsedRealtime())
-        openJob = viewModelScope.launch {
+        playbackRequests.open {
             play(details.item, listOf(details.item), autoPlay = !active.paused, startMs = position, resolved = details.item)
         }
     }
@@ -871,7 +896,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPlayback() {
-        openJob?.cancel()
+        playbackRequests.cancel()
         detailsJob?.cancel()
         flushProgress()
         graph.transcodes.stop()
@@ -992,7 +1017,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
         if (item != null) {
-            openJob?.cancel()
+            playbackRequests.cancel()
             play(item, listOf(item), autoPlay = false, startMs = 0)
         }
         when (val connected = session.connect()) {

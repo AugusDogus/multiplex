@@ -8,7 +8,9 @@ import gg.multiplex.core.media.StreamKind
 import gg.multiplex.core.media.StreamSelection
 import gg.multiplex.core.media.withSelection
 import gg.multiplex.core.net.ClientIdentity
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
@@ -68,6 +70,7 @@ class TrackSwitcher(
     private val engine: PlaybackEngine,
     private val decoders: DecoderSupport,
     private val scope: CoroutineScope,
+    private val onNotice: (String) -> Unit,
     private val newSession: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     private val planDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -78,7 +81,7 @@ class TrackSwitcher(
     private var ticket = 0L
     private var latestPick = 0L
     private var sessionId = 0L
-    // Last successful PUT in this session, including stale picks. StreamSelection encodes off as 0 on the wire.
+    // Start with the server's metadata, then follow successful PUTs, including stale picks.
     private var persisted: StreamSelection? = null
     private var applyJob: Job? = null
     private val saving = Mutex()
@@ -96,12 +99,12 @@ class TrackSwitcher(
     fun track(playback: VideoPlayback?) {
         sessionId++
         latestPick = ++ticket
-        persisted = null
+        persisted = playback?.selection
         burnRequired = emptySet()
         loaded(playback)
     }
 
-    /** Only publish a selection once both PMS and the player have accepted it. */
+    /** Native tracks can play offline. A transcode must wait for Plex to accept the selection. */
     suspend fun select(request: TrackRequest, online: Boolean): String? {
         if (_video.value == null || request is TrackRequest.Player) {
             playerOnly(request)
@@ -113,22 +116,26 @@ class TrackSwitcher(
             if (mine != ticket) return@withLock null
             val current = _video.value ?: return@withLock null
             val part = current.item.firstPart
-            val canSave = online && current.server != null && part?.id != null && !current.entry.nowPlaying.local
+            val server = current.server
+            val partId = part?.id
+            val canSave = online && server != null && partId != null && !current.entry.nowPlaying.local
             fun decide() = TrackSwitching.decide(request, current.transport, part, engine.tracks.value, canSave)
             val decision = decide()
             val next = TrackSwitching.selection(request, current.selection) ?: return@withLock null
             // A quality barrier waits for an in-place pick already saving. A newer track pick
             // always replaces it, and only the newest operation may start a new stream.
             fun stale() = mine != latestPick || (mine != ticket && decision !is TrackSwitch.Native)
-            val saveError = if (canSave && decision !is TrackSwitch.Unavailable) persist(current, next) else null
+            val saveError = if (canSave && decision !is TrackSwitch.Unavailable) persist(server, partId, next) else null
             if (stale()) return@withLock null
-            val failure = if (saveError != null) {
-                "Could not switch tracks: $saveError The current track keeps playing."
+            // Media3 may have refreshed the track groups while PMS was saving.
+            val latest = if (decision is TrackSwitch.Native) decide() else decision
+            val localOnly = saveError is PlexError.Network && latest is TrackSwitch.Native
+            val failure = if (saveError != null && !localOnly) {
+                "Could not switch tracks: ${saveError.message} The current track keeps playing."
             } else {
-                // Media3 may have refreshed the track groups while PMS was saving.
-                val latest = if (decision is TrackSwitch.Native) decide() else decision
                 applySelection(current.copy(item = current.item.withSelection(next)), latest, mine)
             }
+            if (localOnly && failure == null) return@withLock "Track changed on this device. Reconnect to Plex and select it again to save it."
             if (failure == null || stale()) return@withLock null
             val warning = if (canSave) reconcile(current) else null
             when {
@@ -213,21 +220,21 @@ class TrackSwitcher(
     }
 
     /** Drain an issued PUT even when its caller is cancelled, before releasing the FIFO mutex. */
-    private suspend fun persist(current: VideoPlayback, selection: StreamSelection): String? {
-        val server = current.server ?: return TrackSwitching.NEEDS_SERVER
-        val partId = current.item.firstPart?.id ?: return TrackSwitching.NEEDS_SERVER
+    private suspend fun persist(server: VerifiedServer, partId: Long, selection: StreamSelection): PlexError? {
         val session = sessionId
         val saved = withContext(NonCancellable) { library.selectStreams(server, partId, selection) }
         if (saved is PlexResult.Ok && session == sessionId) persisted = selection
         currentCoroutineContext().ensureActive()
-        return (saved as? PlexResult.Err)?.error?.message
+        return saved.errorOrNull()
     }
 
     private suspend fun reconcile(current: VideoPlayback): String? {
         val committed = current.selection
-        if (persisted == null || persisted == committed) return null
-        val failure = persist(current, committed) ?: return null
-        return "Could not sync the playing tracks with Plex. $failure Please try again."
+        if (persisted == committed) return null
+        val server = current.server ?: return TrackSwitching.NEEDS_SERVER
+        val partId = current.item.firstPart?.id ?: return TrackSwitching.NEEDS_SERVER
+        val failure = persist(server, partId, committed) ?: return null
+        return "Could not sync the playing tracks with Plex. ${failure.message} Please try again."
     }
 
     /**
@@ -244,17 +251,19 @@ class TrackSwitcher(
             val undecodable = TrackSwitching.undecodableSubtitle(now.transport, now.item.firstPart, tracks)
             if (undecodable != null && undecodable !in burnRequired && now.server != null && !now.entry.nowPlaying.local) {
                 val mine = ticket
-                val replanned = saving.withLock {
+                val failure = saving.withLock {
                     // A pick or quality change may have replaced the stream while the lock was held.
-                    val current = _video.value?.takeIf { it.entry == loaded.entry } ?: return@withLock true
-                    if (mine != ticket || current.selection != now.selection) return@withLock true
-                    if (persisted != null && persisted != current.selection) return@withLock false
-                    reload(current, burnSubtitles = true, mine) == null
-                }
-                if (replanned) return@launch
+                    val current = _video.value?.takeIf { it.entry == loaded.entry } ?: return@launch
+                    if (mine != ticket || current.selection != now.selection) return@launch
+                    val warning = reconcile(current)
+                    if (mine != ticket) return@launch
+                    warning ?: reload(current, burnSubtitles = true, mine)
+                } ?: return@launch
+                if (mine != ticket) return@launch
+                onNotice("Subtitles could not be displayed. Select the subtitle track again to retry. $failure")
             }
-            // Without a burned stream, direct play keeps the rest of the selection.
-            TrackSwitching.onLoad(now.transport, now.item.firstPart, tracks).forEach(::perform)
+            // Track groups can refresh while a failed burn is waiting for Plex.
+            TrackSwitching.onLoad(now.transport, now.item.firstPart, engine.tracks.value).forEach(::perform)
         }
     }
 
