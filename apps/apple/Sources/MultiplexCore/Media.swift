@@ -481,7 +481,9 @@ public struct MediaTrackDescriptor: Sendable, Hashable {
     }
 
     /// Selects the single active playable raw audio track to expose when `AVMediaSelectionGroup`
-    /// `.audible` is absent or empty.
+    /// `.audible` is absent or empty, preserving its original 0-based container audio track index
+    /// (`av-audio-track-<rawIndex>`) so downstream stream matching never collapses a non-zero
+    /// active track onto stream 0.
     ///
     /// `AVPlayerPlaybackEngine.selectAudioTrack(id:)` can only switch options inside an `.audible`
     /// media selection group. Exposing non-enabled secondary raw tracks would allow native audio
@@ -490,8 +492,10 @@ public struct MediaTrackDescriptor: Sendable, Hashable {
         from rawTracks: [RawAudioTrackSnapshot],
         locale: Locale = .current
     ) -> [MediaTrackDescriptor] {
-        let playable = rawTracks.filter(\.isPlayable)
-        guard let active = playable.first(where: \.isEnabled) ?? playable.first else {
+        let indexedPlayable = rawTracks.enumerated().filter { $0.element.isPlayable }
+        guard let (rawIndex, active) = indexedPlayable.first(where: { $0.element.isEnabled })
+            ?? indexedPlayable.first
+        else {
             return []
         }
         let extendedTag = active.extendedLanguageTag?
@@ -503,11 +507,11 @@ public struct MediaTrackDescriptor: Sendable, Hashable {
             .first { !$0.isEmpty && $0.lowercased() != "und" }
         let title = languageCode.flatMap { locale.localizedString(forIdentifier: $0) }
             ?? languageCode
-            ?? "Audio 1"
+            ?? "Audio \(rawIndex + 1)"
         return [
             MediaTrackDescriptor(
-                id: "av-audio-track-0",
-                index: 0,
+                id: "av-audio-track-\(rawIndex)",
+                index: rawIndex,
                 displayName: title,
                 rawDisplayName: title,
                 languageCode: languageCode,
@@ -689,6 +693,29 @@ public enum MediaStreamMatcher {
         plexAudio: [MediaStream],
         nativeTracks: [MediaTrackDescriptor]
     ) -> [Int: MediaTrackDescriptor] {
+        // When AVFoundation lacks an `.audible` media selection group, `fallbackAudioTracks`
+        // exposes only the single active non-switchable raw container audio track at its
+        // original 0-based audio track index (`av-audio-track-<rawIndex>`). On multi-track
+        // assets, match it ONLY to `plexAudio[fallbackTrack.index]` when compatible, never
+        // silently collapsing a non-zero active track onto `plexAudio[0]`.
+        if nativeTracks.count == 1,
+           let fallbackTrack = nativeTracks.first,
+           fallbackTrack.id.hasPrefix("av-audio-track-"),
+           plexAudio.count > 1 {
+            guard plexAudio.indices.contains(fallbackTrack.index) else {
+                return [:]
+            }
+            let candidate = plexAudio[fallbackTrack.index]
+            let codecSupported = candidate.codec.map { DecoderProfile.avFoundation.supportsAudioCodec($0) } ?? true
+            guard codecSupported,
+                  languageCompatible(stream: candidate, track: fallbackTrack),
+                  scriptCompatible(stream: candidate, track: fallbackTrack)
+            else {
+                return [:]
+            }
+            return [candidate.id: fallbackTrack]
+        }
+
         var assigned: [Int: MediaTrackDescriptor] = [:]
         var usedTrackIDs: Set<String> = []
 
