@@ -60,6 +60,7 @@ typedef struct MpxGxContext {
   uint16_t fb_height;
   uint32_t submitted_quads;
   uint32_t submitted_video_planes;
+  uint32_t yuv_quads;
   uint32_t last_buttons_held;
   MpxGxTexSlot textures[MPX_GX_MAX_TEXTURES];
   MpxGxDecodeHook decode_hook;

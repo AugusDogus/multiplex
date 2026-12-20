@@ -1,10 +1,71 @@
 # Cross-compile environment for Nintendo GameCube (DOL-001) & Wii (RVL-001)
-# Pinned devkitPPC digest salvaged from archive/v1-legacy/apps/gamecube/PINS.env
+# Pinned devkitPPC + Mbed TLS 3.6.3 (Apache-2.0) + minimal FFmpeg 7.1.1 LGPL (H.264/MPEG-2)
 FROM docker.io/devkitpro/devkitppc@sha256:4c919aa26151dd43d88ca28c922d1fe2409579a8ba60ef56517baf1abdfb1a48
 
-WORKDIR /workspace
 ENV DEVKITPRO=/opt/devkitpro
 ENV DEVKITPPC=/opt/devkitpro/devkitPPC
+ENV PORTLIBS_PPC=/opt/devkitpro/portlibs/ppc
 ENV PATH="${DEVKITPPC}/bin:${DEVKITPRO}/tools/bin:${PATH}"
 
+COPY mbedtls_gx_config.h ${PORTLIBS_PPC}/include/mbedtls_gx_config.h
+
+# 1. Build Mbed TLS 3.6.3 (Apache-2.0) for PowerPC 750 (GameCube & Wii)
+RUN set -eu; \
+    mkdir -p /tmp/src; \
+    curl -fsSL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2 \
+      | tar -xj -C /tmp/src; \
+    cd /tmp/src/mbedtls-3.6.3; \
+    make -C library -j"$(nproc)" \
+      CC=powerpc-eabi-gcc \
+      AR=powerpc-eabi-ar \
+      CFLAGS="-O2 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -I${PORTLIBS_PPC}/include -DMBEDTLS_USER_CONFIG_FILE=\\\"mbedtls_gx_config.h\\\"" \
+      libmbedcrypto.a libmbedx509.a libmbedtls.a; \
+    cp -r include/mbedtls include/psa "${PORTLIBS_PPC}/include/"; \
+    cp library/libmbedcrypto.a library/libmbedx509.a library/libmbedtls.a "${PORTLIBS_PPC}/lib/"; \
+    rm -rf /tmp/src/mbedtls-3.6.3
+
+# 2. Build minimal LGPL FFmpeg 7.1.1 (H.264 + MPEG-2 video decoders/parsers only) for PowerPC 750
+# FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only for HEVC.
+RUN set -eu; \
+    curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz \
+      | tar -xJ -C /tmp/src; \
+    cd /tmp/src/ffmpeg-7.1.1; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >> libavcodec/Makefile; \
+    ./configure \
+      --prefix="${PORTLIBS_PPC}" \
+      --enable-cross-compile \
+      --arch=ppc \
+      --cpu=750 \
+      --target-os=none \
+      --cross-prefix=powerpc-eabi- \
+      --cc=powerpc-eabi-gcc \
+      --ar=powerpc-eabi-ar \
+      --ranlib=powerpc-eabi-ranlib \
+      --strip=powerpc-eabi-strip \
+      --extra-cflags="-O2 -mcpu=750 -meabi -mhard-float -ffunction-sections -fdata-sections -D__GAMECUBE__ -isystem /opt/devkitpro/libogc/include" \
+      --disable-everything \
+      --disable-programs \
+      --disable-doc \
+      --disable-network \
+      --disable-pthreads \
+      --disable-os2threads \
+      --disable-w32threads \
+      --disable-asm \
+      --disable-altivec \
+      --disable-avdevice \
+      --disable-avformat \
+      --disable-swresample \
+      --disable-swscale \
+      --disable-avfilter \
+      --disable-postproc \
+      --enable-avcodec \
+      --enable-avutil \
+      --enable-decoder=h264,mpeg2video \
+      --enable-parser=h264,mpegvideo \
+      --enable-small; \
+    make -j"$(nproc)" libavutil/libavutil.a libavcodec/libavcodec.a; \
+    make install-libs install-headers; \
+    rm -rf /tmp/src
+
+WORKDIR /workspace
 CMD ["sh", "-c", "make -C apps/consoles/gamecube && make -C apps/consoles/wii"]

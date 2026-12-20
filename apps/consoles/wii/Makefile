@@ -1,7 +1,7 @@
 # Nintendo Wii (RVL-001, IOS Wi-Fi/USB Ethernet, Wiimote/Classic + GC Pad)
 DEVKITPPC ?= /opt/devkitpro/devkitPPC
 LIBOGC ?= /opt/devkitpro/libogc
-DEVKITPPC_IMAGE ?= docker.io/devkitpro/devkitppc:latest
+DEVKITPPC_IMAGE ?= multiplex-devkitppc:latest
 PREFIX := $(DEVKITPPC)/bin/powerpc-eabi-
 CC := $(PREFIX)gcc
 ELF2DOL := /opt/devkitpro/tools/bin/elf2dol
@@ -18,14 +18,21 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
 	-isystem /opt/devkitpro/portlibs/ppc/include
 
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
+GX_OPTIONS := $(PLEX_ENDPOINTS) MPX_GX_EXTRA_CA_PEM_HEADER MPX_GX_AUTO_PLAY
+CFLAGS += -DMPX_ENABLE_TLS '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_gx_config.h"'
+CFLAGS += $(if $(MPX_GX_EXTRA_CA_PEM_HEADER),'-DMPX_GX_EXTRA_CA_PEM_HEADER="$(MPX_GX_EXTRA_CA_PEM_HEADER)"')
+CFLAGS += $(if $(filter 1,$(MPX_GX_AUTO_PLAY)),-DMPX_GX_AUTO_PLAY)
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 
 LDFLAGS := -mrvl -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L/opt/devkitpro/portlibs/ppc/lib -L$(LIBOGC)/lib/wii
-LIBS := -lwiiuse -lbte -lfaad -logc -lm
+LIBS := -lavcodec -lavutil -lfaad -lmbedtls -lmbedx509 -lmbedcrypto -lwiiuse -lbte -logc -lm
 
 SRCS := \
 	$(CURDIR)/main.c \
 	$(GX_DIR)/gx_app.c \
+	$(GX_DIR)/gx_media_codec.c \
+	$(GX_DIR)/gx_tls.c \
+	$(CORE_DIR)/src/mpx_tls_mbedtls.c \
 	$(GX_DIR)/gx_aac_faad.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_social.c \
@@ -49,15 +56,18 @@ include $(GX_DIR)/cinema.mk
 $(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cinema.h $(wildcard $(CORE_DIR)/include/*.h) Makefile
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# Recompile the entry point when switching between a server override and DHCP.
+# Recompile the entry point when changing endpoints or trust roots.
 $(BUILD_DIR)/multiplex-wii.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
 	$(CC) $(CFLAGS) $(SRCS) $(BUILD_DIR)/gx_hal.o $(LDFLAGS) $(LIBS) -o $@
 
 $(BUILD_DIR)/boot.dol: $(BUILD_DIR)/multiplex-wii.elf
 	$(ELF2DOL) $< $@
+	# Dolphin and IOS read DOL sections in complete 32-byte blocks.
+	truncate -s %32 $@
 
 podman-build:
-	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/wii $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'$(var)=$($(var))'))
+	podman image exists $(DEVKITPPC_IMAGE) || podman build -f $(GX_DIR)/Containerfile -t $(DEVKITPPC_IMAGE) $(GX_DIR)
+	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/wii $(foreach var,$(GX_OPTIONS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -548,6 +548,7 @@ static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
   GX_Position2s16(r.x, (int16_t)(r.y + r.h));
   GX_TexCoord2f32(0.0f, 1.0f);
   GX_End();
+  ctx->yuv_quads++;
 }
 #endif
 
@@ -783,6 +784,8 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
   if (wheld & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) mapped |= MPX_BTN_ACCEPT;
   if (wheld & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B)) mapped |= MPX_BTN_BACK;
   if (wheld & (WPAD_BUTTON_PLUS | WPAD_CLASSIC_BUTTON_PLUS)) mapped |= MPX_BTN_PLAY_PAUSE;
+  if (wheld & (WPAD_BUTTON_MINUS | WPAD_CLASSIC_BUTTON_FULL_L)) mapped |= MPX_BTN_L1;
+  if (wheld & (WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_FULL_R)) mapped |= MPX_BTN_R1;
   if (wheld & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) mapped |= MPX_BTN_MENU;
 #endif
   out_state->buttons_held = mapped;
@@ -802,7 +805,7 @@ static unsigned g_ai_index;
 static MpxAudioHal g_ring_audio;
 static MpxPcmRingAudio *g_active_audio_ctx;
 
-/* Reserve 1 MiB for the app and 12 MiB for code, libogc and stacks. */
+/* Reserve 2 MiB for app and codecs, 11 MiB for code, heap and stacks. */
 _Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
                        sizeof(g_scanout) + sizeof(g_gx_fifo) +
                        sizeof(g_font_i8_sheet) + sizeof(g_font_uvs) +
@@ -815,27 +818,6 @@ _Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
                        sizeof(MpxGxContext) <=
                    11u * 1024u * 1024u,
                "GX static buffers exceed MEM1 budget");
-
-/* xorshift32 requires a nonzero state. Only used for WS nonces and masks. */
-static MpxStatus gx_random_bytes(uint8_t *out, size_t len) {
-  static uint32_t state;
-  if (out == NULL && len != 0u) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  if (state == 0u) {
-    state = gettick() | 1u;
-  }
-  while (len > 0u) {
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    size_t n = len < sizeof(state) ? len : sizeof(state);
-    memcpy(out, &state, n);
-    out += n;
-    len -= n;
-  }
-  return MPX_OK;
-}
 
 static void gx_ai_dma_cb(void) {
   g_ai_index ^= 1u;
@@ -1155,7 +1137,6 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
     return st;
   }
 #if defined(__GAMECUBE__) || defined(__WII__)
-  ctx->net_ctx.random_bytes = gx_random_bytes;
   g_ring_audio = out_hal->audio;
   out_hal->audio.open_pcm = gx_audio_open;
   out_hal->audio.close = gx_audio_close;
