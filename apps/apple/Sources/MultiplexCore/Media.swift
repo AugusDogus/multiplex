@@ -430,6 +430,27 @@ private extension KeyedDecodingContainer {
     }
 }
 
+/// Snapshot of a raw container audio track (e.g. `AVAssetTrack` when `AVMediaSelectionGroup`
+/// `.audible` is absent or empty).
+public struct RawAudioTrackSnapshot: Sendable, Hashable {
+    public let isPlayable: Bool
+    public let isEnabled: Bool
+    public let extendedLanguageTag: String?
+    public let languageCode: String?
+
+    public init(
+        isPlayable: Bool,
+        isEnabled: Bool,
+        extendedLanguageTag: String? = nil,
+        languageCode: String? = nil
+    ) {
+        self.isPlayable = isPlayable
+        self.isEnabled = isEnabled
+        self.extendedLanguageTag = extendedLanguageTag
+        self.languageCode = languageCode
+    }
+}
+
 /// Platform-neutral description of a native player track (e.g. `AVMediaSelectionOption`)
 /// used for deterministic matching against Plex `MediaStream` metadata.
 public struct MediaTrackDescriptor: Sendable, Hashable {
@@ -457,6 +478,43 @@ public struct MediaTrackDescriptor: Sendable, Hashable {
         self.languageCode = languageCode
         self.isForced = isForced
         self.isSDH = isSDH
+    }
+
+    /// Selects the single active playable raw audio track to expose when `AVMediaSelectionGroup`
+    /// `.audible` is absent or empty.
+    ///
+    /// `AVPlayerPlaybackEngine.selectAudioTrack(id:)` can only switch options inside an `.audible`
+    /// media selection group. Exposing non-enabled secondary raw tracks would allow native audio
+    /// matching to silently no-op instead of falling back to server HLS audio remux.
+    public static func fallbackAudioTracks(
+        from rawTracks: [RawAudioTrackSnapshot],
+        locale: Locale = .current
+    ) -> [MediaTrackDescriptor] {
+        let playable = rawTracks.filter(\.isPlayable)
+        guard let active = playable.first(where: \.isEnabled) ?? playable.first else {
+            return []
+        }
+        let extendedTag = active.extendedLanguageTag?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isoCode = active.languageCode?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let languageCode = [extendedTag, isoCode]
+            .compactMap { $0 }
+            .first { !$0.isEmpty && $0.lowercased() != "und" }
+        let title = languageCode.flatMap { locale.localizedString(forIdentifier: $0) }
+            ?? languageCode
+            ?? "Audio 1"
+        return [
+            MediaTrackDescriptor(
+                id: "av-audio-track-0",
+                index: 0,
+                displayName: title,
+                rawDisplayName: title,
+                languageCode: languageCode,
+                isForced: false,
+                isSDH: false
+            ),
+        ]
     }
 }
 

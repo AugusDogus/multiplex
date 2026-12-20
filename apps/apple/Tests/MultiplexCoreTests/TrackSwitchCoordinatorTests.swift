@@ -3645,4 +3645,303 @@ private actor PersistGate {
         #expect(session.unmatchedAudioIDs.isEmpty)
         #expect(session.attemptedAudioFallbackIDs.isEmpty)
     }
+
+    @Test func fallbackAudioTracksSinglePlayableTrackPreservesDirectPlay() throws {
+        let locale = Locale(identifier: "en_US")
+        let fallback = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(
+                    isPlayable: true,
+                    isEnabled: true,
+                    extendedLanguageTag: "en",
+                    languageCode: "eng"
+                ),
+            ],
+            locale: locale
+        )
+
+        #expect(fallback == [
+            MediaTrackDescriptor(
+                id: "av-audio-track-0",
+                index: 0,
+                displayName: "English",
+                rawDisplayName: "English",
+                languageCode: "en",
+                isForced: false,
+                isSDH: false
+            ),
+        ])
+
+        // Single playable track with isEnabled == false still falls back to that track;
+        // undetermined language falls back to "Audio 1" with nil languageCode.
+        let disabledUndFallback = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(
+                    isPlayable: true,
+                    isEnabled: false,
+                    extendedLanguageTag: "und",
+                    languageCode: "UND"
+                ),
+            ],
+            locale: locale
+        )
+        #expect(disabledUndFallback == [
+            MediaTrackDescriptor(
+                id: "av-audio-track-0",
+                index: 0,
+                displayName: "Audio 1",
+                rawDisplayName: "Audio 1",
+                languageCode: nil,
+                isForced: false,
+                isSDH: false
+            ),
+        ])
+
+        // Single-track Direct Play MP4 without `.audible` stays Direct Play with zero HLS remux.
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "919",
+            partID: 9110,
+            title: "Single Track MP4 Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+            ]
+        )
+        let session = PlayerTrackSession(quality: .original)
+        session.resetForItem(item)
+        session.beginLoad()
+        session.markTracksLoaded()
+
+        let action = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: fallback,
+            selectedNativeAudioIDs: Set(fallback.map(\.id)),
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(action == .none)
+        #expect(!session.forceHLSAudioRemux)
+        #expect(session.unmatchedAudioIDs.isEmpty)
+        #expect(session.attemptedAudioFallbackIDs.isEmpty)
+    }
+
+    @Test func fallbackAudioTracksMultiTrackExposesOnlyEnabledTrackAndTriggersHLSRemuxForSecondary() async throws {
+        func query(_ url: URL) -> [String: String] {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
+        }
+
+        let locale = Locale(identifier: "en_US")
+        let fallback = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(
+                    isPlayable: true,
+                    isEnabled: true,
+                    extendedLanguageTag: "en",
+                    languageCode: "eng"
+                ),
+                RawAudioTrackSnapshot(
+                    isPlayable: true,
+                    isEnabled: false,
+                    extendedLanguageTag: "fr",
+                    languageCode: "fra"
+                ),
+            ],
+            locale: locale
+        )
+
+        // Never expose non-enabled secondary raw tracks that AVPlayer cannot switch natively.
+        #expect(fallback.count == 1)
+        #expect(fallback[0].id == "av-audio-track-0")
+        #expect(fallback[0].languageCode == "en")
+
+        // Even if multiple raw tracks report isEnabled == true, only the single first enabled track is exposed.
+        let bothEnabledFallback = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(isPlayable: true, isEnabled: true, extendedLanguageTag: "en", languageCode: "eng"),
+                RawAudioTrackSnapshot(isPlayable: true, isEnabled: true, extendedLanguageTag: "fr", languageCode: "fra"),
+            ],
+            locale: locale
+        )
+        #expect(bothEnabledFallback.count == 1)
+        #expect(bothEnabledFallback[0].languageCode == "en")
+
+        let item = try Fixtures.makeTestItem(
+            ratingKey: "920",
+            partID: 9111,
+            title: "Multi Track No Audible Group Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng", "selected": true],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra"],
+            ]
+        )
+        let englishStream = try #require(item.audioStreams.first(where: { $0.id == 5 }))
+        let frenchStream = try #require(item.audioStreams.first(where: { $0.id == 7 }))
+
+        // English matches the single exposed enabled track; French fails native match.
+        #expect(MediaStreamMatcher.match(stream: englishStream, in: fallback, plexStreams: item.audioStreams)?.id == "av-audio-track-0")
+        #expect(MediaStreamMatcher.match(stream: frenchStream, in: fallback, plexStreams: item.audioStreams) == nil)
+
+        // 1. Playing English stays Direct Play; switching to French cleanly triggers HLS audio remux.
+        let session = PlayerTrackSession(quality: .original)
+        let gate = PersistGate(initialServerSelection: TrackStreamSelection(audioStreamID: 5, subtitleStreamID: 0))
+        var reloads: [TrackSwitchState] = []
+        session.resetForItem(item)
+        session.beginLoad()
+        session.markTracksLoaded()
+
+        let initialAction = session.evaluateAudioTracks(
+            plexAudioStreams: item.audioStreams,
+            nativeAudioTracks: fallback,
+            selectedNativeAudioIDs: Set(fallback.map(\.id)),
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(initialAction == .none)
+
+        let maybeSwitchTask = session.selectAudioStream(
+            7,
+            in: item,
+            nativeAudioTracks: fallback,
+            nativeSubtitleTracks: [],
+            serverName: "Home PMS",
+            partID: 9111,
+            persist: { selection throws(PlexError) in try await gate.call(selection) },
+            readLiveSnapshot: { LivePlaybackSnapshot(positionMs: 14_000, autoplay: true) },
+            onReload: { state, _ in reloads.append(state) }
+        )
+        let switchTask = try #require(maybeSwitchTask)
+        await gate.waitForReceivedCount(1)
+        await gate.finishNext(with: .success(()))
+
+        let expectedRemux = TrackSwitchState(
+            selectedAudioID: 7,
+            selectedSubtitleID: nil,
+            isBurningSubtitles: false,
+            subtitleDeliveryMode: nil,
+            forceHLSAudioRemux: true
+        )
+        #expect(await switchTask.value == .reloadRequired(
+            state: expectedRemux,
+            snapshot: LivePlaybackSnapshot(positionMs: 14_000, autoplay: true)
+        ))
+        #expect(reloads == [expectedRemux])
+        #expect(session.forceHLSAudioRemux)
+        #expect(session.unmatchedAudioIDs == [7])
+
+        let remuxIntent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 14,
+            viewport: (1920, 1080),
+            quality: session.quality,
+            selectedAudio: frenchStream,
+            forceHLSAudioRemux: session.forceHLSAudioRemux
+        )
+        guard case let .hls(remuxURL, _, _, _) = remuxIntent else {
+            Issue.record("expected HLS audio remux for unswitchable raw French track, got \(remuxIntent)")
+            return
+        }
+        #expect(query(remuxURL)["directPlay"] == "0")
+        #expect(query(remuxURL)["directStream"] == "1")
+        #expect(query(remuxURL)["directStreamAudio"] == "0")
+
+        // 2. Opening the item with French already selected on Plex triggers one-shot HLS audio remux fallback.
+        let frenchSelectedItem = try Fixtures.makeTestItem(
+            ratingKey: "921",
+            partID: 9112,
+            title: "Preselected Secondary Raw Track Movie",
+            audioCodec: "aac",
+            streams: [
+                ["id": 5, "streamType": 2, "codec": "aac", "language": "English", "languageCode": "eng"],
+                ["id": 7, "streamType": 2, "codec": "aac", "language": "French", "languageCode": "fra", "selected": true],
+            ]
+        )
+        let preselectedSession = PlayerTrackSession(quality: .original)
+        preselectedSession.resetForItem(frenchSelectedItem)
+        preselectedSession.beginLoad()
+        preselectedSession.markTracksLoaded()
+
+        let fallbackAction = preselectedSession.evaluateAudioTracks(
+            plexAudioStreams: frenchSelectedItem.audioStreams,
+            nativeAudioTracks: fallback,
+            selectedNativeAudioIDs: Set(fallback.map(\.id)),
+            hasActiveTranscodeSession: false,
+            isLocalFile: false,
+            canTriggerAudioRemuxFallback: true
+        )
+        #expect(fallbackAction == .triggerAudioRemuxFallback(audioID: 7))
+        #expect(preselectedSession.unmatchedAudioIDs == [7])
+        #expect(preselectedSession.attemptedAudioFallbackIDs == [7])
+    }
+
+    @Test func fallbackAudioTracksSkipsUnplayableEnabledTrackAndPicksPlayableTrack() {
+        let locale = Locale(identifier: "en_US")
+
+        // Unplayable enabled track followed by playable disabled track -> picks the playable track.
+        let firstPlayableFallback = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(
+                    isPlayable: false,
+                    isEnabled: true,
+                    extendedLanguageTag: "en",
+                    languageCode: "eng"
+                ),
+                RawAudioTrackSnapshot(
+                    isPlayable: true,
+                    isEnabled: false,
+                    extendedLanguageTag: "fr",
+                    languageCode: "fra"
+                ),
+            ],
+            locale: locale
+        )
+        #expect(firstPlayableFallback == [
+            MediaTrackDescriptor(
+                id: "av-audio-track-0",
+                index: 0,
+                displayName: "French",
+                rawDisplayName: "French",
+                languageCode: "fr",
+                isForced: false,
+                isSDH: false
+            ),
+        ])
+
+        // Unplayable enabled track, then playable disabled track, then playable enabled track -> picks the playable enabled track.
+        let enabledPlayableFallback = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(isPlayable: false, isEnabled: true, extendedLanguageTag: "en", languageCode: "eng"),
+                RawAudioTrackSnapshot(isPlayable: true, isEnabled: false, extendedLanguageTag: "fr", languageCode: "fra"),
+                RawAudioTrackSnapshot(isPlayable: true, isEnabled: true, extendedLanguageTag: "ja", languageCode: "jpn"),
+            ],
+            locale: locale
+        )
+        #expect(enabledPlayableFallback == [
+            MediaTrackDescriptor(
+                id: "av-audio-track-0",
+                index: 0,
+                displayName: "Japanese",
+                rawDisplayName: "Japanese",
+                languageCode: "ja",
+                isForced: false,
+                isSDH: false
+            ),
+        ])
+
+        // No playable tracks -> empty list.
+        let nonePlayable = MediaTrackDescriptor.fallbackAudioTracks(
+            from: [
+                RawAudioTrackSnapshot(isPlayable: false, isEnabled: true, extendedLanguageTag: "en", languageCode: "eng"),
+            ],
+            locale: locale
+        )
+        #expect(nonePlayable.isEmpty)
+        #expect(MediaTrackDescriptor.fallbackAudioTracks(from: [], locale: locale).isEmpty)
+    }
 }

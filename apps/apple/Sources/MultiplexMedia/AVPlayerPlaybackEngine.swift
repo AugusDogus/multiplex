@@ -329,34 +329,36 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         let fallbackAudioTracks: [MediaTrackOption]
         if audible == nil || audible?.options.isEmpty == true {
             let rawAudioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-            var mapped: [MediaTrackOption] = []
-            mapped.reserveCapacity(rawAudioTracks.count)
-            for (index, track) in rawAudioTracks.enumerated() {
+            var snapshots: [RawAudioTrackSnapshot] = []
+            snapshots.reserveCapacity(rawAudioTracks.count)
+            for track in rawAudioTracks {
                 let isPlayable = (try? await track.load(.isPlayable)) ?? true
-                guard isPlayable else { continue }
-                let extendedTag = (try? await track.load(.extendedLanguageTag))?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let isoCode = (try? await track.load(.languageCode))?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let languageCode = [extendedTag, isoCode]
-                    .compactMap { $0 }
-                    .first { !$0.isEmpty && $0.lowercased() != "und" }
-                let isEnabled = (try? await track.load(.isEnabled)) ?? (index == 0)
-                let title = languageCode.flatMap { Locale.current.localizedString(forIdentifier: $0) }
-                    ?? languageCode
-                    ?? "Audio \(mapped.count + 1)"
-                mapped.append(MediaTrackOption(
-                    id: "av-audio-track-\(mapped.count)",
-                    index: mapped.count,
-                    displayName: title,
-                    rawDisplayName: title,
-                    languageCode: languageCode,
-                    isSelected: isEnabled,
-                    isForced: false,
-                    isSDH: false
+                guard isPlayable else {
+                    snapshots.append(RawAudioTrackSnapshot(isPlayable: false, isEnabled: false))
+                    continue
+                }
+                let isEnabled = (try? await track.load(.isEnabled)) ?? false
+                let extendedTag = try? await track.load(.extendedLanguageTag)
+                let isoCode = try? await track.load(.languageCode)
+                snapshots.append(RawAudioTrackSnapshot(
+                    isPlayable: true,
+                    isEnabled: isEnabled,
+                    extendedLanguageTag: extendedTag,
+                    languageCode: isoCode
                 ))
             }
-            fallbackAudioTracks = mapped
+            fallbackAudioTracks = MediaTrackDescriptor.fallbackAudioTracks(from: snapshots).map { descriptor in
+                MediaTrackOption(
+                    id: descriptor.id,
+                    index: descriptor.index,
+                    displayName: descriptor.displayName,
+                    rawDisplayName: descriptor.rawDisplayName,
+                    languageCode: descriptor.languageCode,
+                    isSelected: true,
+                    isForced: descriptor.isForced,
+                    isSDH: descriptor.isSDH
+                )
+            }
         } else {
             fallbackAudioTracks = []
         }
