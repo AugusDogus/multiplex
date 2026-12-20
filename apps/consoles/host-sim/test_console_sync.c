@@ -4,8 +4,10 @@
  * A PS4 HAL client and a Switch HAL client run the shared console_app.h
  * runner (Mbed TLS) against @multiplex/emulate behind an OpenSSL TLS proxy
  * in this process. Checks PIN auth, discovery, /identity, the paginated
- * catalog, HLS + MPEG-TS playback, SyncPlay pause/resume/seek/drift between
- * the clients and transcode teardown.
+ * catalog, HLS + MPEG-TS playback, Watch Together room creation and
+ * discovery over /rooms, SyncPlay pause/resume/seek/drift between the
+ * clients, transcode teardown, and PIN recovery from a 401 on the final
+ * stopped /:/timeline report (injected by the proxy).
  *
  * Usage: test-console-sync <emulator_port> <ca.pem> <server.pem> <server.key>
  * (run through test-console-sync.sh).
@@ -16,6 +18,7 @@
 #include <openssl/ssl.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -29,10 +32,10 @@
 #include "../ps4/ps4_hal.h"
 #include "../switch/switch_hal.h"
 
-/* Runtime endpoints: the TLS proxy port is only known at startup. */
+/* Runtime endpoints: the TLS proxy port is only known at startup. A custom
+ * auth origin makes console_app.h use it for /rooms and SyncPlay too. */
 static char g_base_url[64];
 #define MPX_PLEX_AUTH_URL g_base_url
-#define MPX_PLEX_SYNCPLAY_URL g_base_url
 #include "../console_app.h"
 
 #define CHECK(cond, ...)                                                       \
@@ -46,6 +49,9 @@ static char g_base_url[64];
   } while (0)
 
 static pid_t g_proxy = -1;
+/* Each byte written makes the proxy answer one stopped /:/timeline report
+ * with 401 instead of forwarding it. */
+static int g_timeline_401_rd = -1, g_timeline_401_wr = -1;
 
 static void fail_exit(void) {
   if (g_proxy > 0) {
@@ -170,6 +176,17 @@ static void proxy_connection(SSL_CTX *ctx, int fd, unsigned backend) {
       _exit(0);
     }
   }
+  char armed;
+  if (strncmp(head, "GET /:/timeline?", 16) == 0 &&
+      find_bytes(head, n, "state=stopped") != NULL &&
+      read(g_timeline_401_rd, &armed, 1) == 1) {
+    static const char unauthorized[] =
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n"
+        "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+    (void)ssl_write_all(ssl, unauthorized, sizeof(unauthorized) - 1u);
+    (void)SSL_shutdown(ssl);
+    _exit(0);
+  }
   if (!write_all(be, head, n)) {
     _exit(6);
   }
@@ -216,10 +233,16 @@ static unsigned start_proxy(unsigned backend, const char *cert,
             listen(listener, 64) == 0 &&
             getsockname(listener, (struct sockaddr *)&addr, &len) == 0,
         "proxy listen");
+  int fault[2];
+  CHECK(pipe(fault) == 0 && fcntl(fault[0], F_SETFL, O_NONBLOCK) == 0,
+        "timeline 401 pipe");
+  g_timeline_401_rd = fault[0];
+  g_timeline_401_wr = fault[1];
   fflush(NULL);
   g_proxy = fork();
   CHECK(g_proxy >= 0, "fork proxy");
   if (g_proxy == 0) {
+    close(g_timeline_401_wr);
     (void)setpgid(0, 0);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN); /* auto-reap connection workers */
@@ -245,6 +268,7 @@ static unsigned start_proxy(unsigned backend, const char *cert,
   }
   (void)setpgid(g_proxy, g_proxy);
   close(listener);
+  close(g_timeline_401_rd);
   return ntohs(addr.sin_port);
 }
 
@@ -408,6 +432,10 @@ static bool a_stop_retried(void) {
 
 static bool a_online(void) { return g_a.s->link == MPX_CONSOLE_LINK_ONLINE; }
 
+static bool a_stops_released(void) {
+  return g_a.player->pending_stop_url[0] == '\0' && active_transcodes() == 0u;
+}
+
 static void start_client(Client *c) {
   MpxStatus st = mpx_console_app_start(c->s, &c->hal, c->player, c->net_ctx,
                                        &c->cfg, NULL);
@@ -440,14 +468,7 @@ static void check_online(const Client *c) {
          c->s->app.shelves[MPX_MEDIA_MOVIE].item_count);
 }
 
-static void enter_room(Client *c, const char *room) {
-  snprintf(c->s->app.room_code, sizeof(c->s->app.room_code), "%s", room);
-  press(c, MPX_BTN_ACCEPT); /* home -> detail */
-  press(c, MPX_BTN_DOWN);   /* Play -> Watch Together */
-  press(c, MPX_BTN_ACCEPT); /* start playback in the room */
-  CHECK(c->s->app.screen == MPX_SCREEN_ROOM && c->s->app.player_in_room,
-        "%s entered the Watch Together room (screen=%d)", c->name,
-        (int)c->s->app.screen);
+static void check_hls_open(const Client *c) {
   CHECK(c->s->playing_key[0] != '\0' &&
             strncmp(c->player->playlist_url, "https://127.0.0.1:", 18) == 0 &&
             strstr(c->player->playlist_url, "start.m3u8") != NULL &&
@@ -459,6 +480,28 @@ static void enter_room(Client *c, const char *room) {
   printf("PASS: %s HTTPS HLS start.m3u8?waitForSegments=1 + MPEG-TS "
          "(segments=%" PRIu64 " ts_packets=%" PRIu64 ")\n",
          c->name, c->player->segments_fetched, c->player->ts.packets_parsed);
+}
+
+/* Home -> detail -> Play, outside any room. */
+static void play_solo(Client *c) {
+  press(c, MPX_BTN_ACCEPT); /* home -> detail */
+  press(c, MPX_BTN_ACCEPT); /* Play */
+  CHECK(c->s->app.screen == MPX_SCREEN_PLAYER && !c->s->app.player_in_room,
+        "%s playing outside the room (screen=%d)", c->name,
+        (int)c->s->app.screen);
+  check_hls_open(c);
+}
+
+/* The runner found or created the room over /rooms and sent the Hello. */
+static void check_room_joined(const Client *c) {
+  CHECK(c->s->app.screen == MPX_SCREEN_ROOM && c->s->app.player_in_room,
+        "%s in the Watch Together room (screen=%d)", c->name,
+        (int)c->s->app.screen);
+  CHECK(c->s->plex.ws_connected &&
+            strncmp(c->s->app.room_code, "room-", 5) == 0 &&
+            strcmp(c->s->app.room_code, c->cfg.local_device_id) != 0,
+        "%s joined a real room over WSS (ws=%d room=%s)", c->name,
+        (int)c->s->plex.ws_connected, c->s->app.room_code);
 }
 
 int main(int argc, char **argv) {
@@ -502,18 +545,22 @@ int main(int argc, char **argv) {
   check_online(&g_a);
   check_online(&g_b);
 
-  /* 2. One room, both members. */
+  /* 2. A plays solo, then MENU opens Watch Together: with no room yet the
+   * runner's GET /rooms is empty, so it POSTs /rooms and joins over WSS. */
+  play_solo(&g_a);
+  press(&g_a, MPX_BTN_MENU);
+  check_room_joined(&g_a);
+  char room[MPX_APP_ROOM_CODE_MAX];
+  snprintf(room, sizeof(room), "%s", g_a.s->app.room_code);
   const char *body =
-      harness_request("POST", "/rooms", g_a.s->plex.account_token, "{}");
-  char room[32] = {0};
-  const char *id = strstr(body, "\"id\":\"");
-  CHECK(id != NULL && sscanf(id + 6, "%31[^\"]", room) == 1, "room: %s", body);
-  char join[64];
-  snprintf(join, sizeof(join), "/rooms/%s/join", room);
-  (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
+      harness_request("GET", "/rooms", g_a.s->plex.account_token, NULL);
+  char quoted[MPX_APP_ROOM_CODE_MAX + 8];
+  snprintf(quoted, sizeof(quoted), "\"id\":\"%s\"", room);
+  CHECK(strstr(body, quoted) != NULL, "A's created room %s listed: %s", room,
+        body);
+  printf("PASS: A created room %s via POST /rooms and joined over WSS\n", room);
 
-  /* 3. A joins over WSS and adopts the paused room state, then plays. */
-  enter_room(&g_a, room);
+  /* 3. A adopts the paused room state, then plays. */
   CHECK(pump_until_ms(5000u, a_joined_paused),
         "A joined over WSS and paused with the room (ws=%d state=%d)",
         (int)g_a.s->plex.ws_connected, (int)g_a.player->state);
@@ -521,8 +568,20 @@ int main(int argc, char **argv) {
   press(&g_a, MPX_BTN_ACCEPT);
   CHECK(pump_until_ms(3000u, a_playing_claimed), "A play claim sent");
 
-  /* 4. B joins with playback open and locks onto A. */
-  enter_room(&g_b, room);
+  /* 4. B accepts A's invite (room membership), then opens Watch Together
+   * from the detail screen; its GET /rooms discovers A's room. */
+  char join[64];
+  snprintf(join, sizeof(join), "/rooms/%s/join", room);
+  (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
+  press(&g_b, MPX_BTN_ACCEPT); /* home -> detail */
+  press(&g_b, MPX_BTN_DOWN);   /* Play -> Watch Together */
+  press(&g_b, MPX_BTN_ACCEPT); /* start playback in the room */
+  check_hls_open(&g_b);
+  check_room_joined(&g_b);
+  CHECK(strcmp(g_b.s->app.room_code, room) == 0,
+        "B discovered A's room (a=%s b=%s)", room, g_b.s->app.room_code);
+  printf("PASS: B discovered room %s via GET /rooms and joined over WSS\n",
+         room);
   CHECK(pump_until_ms(5000u, b_synced_playing),
         "B synchronized (a=%" PRIu64 " b=%" PRIu64 " state=%d)", pos(&g_a),
         pos(&g_b), (int)g_b.player->state);
@@ -593,6 +652,10 @@ int main(int argc, char **argv) {
             g_b.player->pending_stop_url[0] == '\0' &&
             !g_a.s->plex.ws_connected && !g_b.s->plex.ws_connected,
         "media closed and rooms left");
+  CHECK(g_a.s->app.last_drift_ms == 0 && g_b.s->app.last_drift_ms == 0 &&
+            g_a.s->app.room_code[0] == '\0' && g_b.s->app.room_code[0] == '\0',
+        "room drift and code cleared on leave (a=%" PRId64 " b=%" PRId64 ")",
+        (int64_t)g_a.s->app.last_drift_ms, (int64_t)g_b.s->app.last_drift_ms);
   unsigned long active = active_transcodes();
   CHECK(active == 0u, "activeTranscodes=%lu", active);
   CHECK(g_a.s->link == MPX_CONSOLE_LINK_ONLINE &&
@@ -602,10 +665,7 @@ int main(int argc, char **argv) {
 
   /* 9. Accounts reset: the PMS rejects the token mid-playback (401 on
    * /:/timeline) -> media closed, token cleared, PIN recovery. */
-  press(&g_a, MPX_BTN_ACCEPT); /* home -> detail */
-  press(&g_a, MPX_BTN_ACCEPT); /* Play */
-  CHECK(g_a.s->app.screen == MPX_SCREEN_PLAYER && g_a.s->playing_key[0],
-        "A playing outside the room");
+  play_solo(&g_a);
   (void)harness_request("POST", "/emulate/reset", NULL, "{}");
   CHECK(pump_until_ms(20000u, a_pin_recovery),
         "A recovered from playback 401 via PIN (link=%d screen=%d key=%s)",
@@ -614,6 +674,48 @@ int main(int argc, char **argv) {
   CHECK(pump_until_ms(5000u, a_online), "A online after the new PIN");
   printf("PASS: playback 401 -> media closed, token cleared, PIN %s "
          "approved\n",
+         g_a.s->plex.pin_code);
+
+  /* 10. The final stopped /:/timeline report gets a 401 while backing out of
+   * playback: A must not stay "authenticated" with an empty token. It
+   * returns to PIN auth, rediscovers its server after approval, and plays
+   * again cleanly. */
+  play_solo(&g_a);
+  pump_for_ms(300u);
+  CHECK(write(g_timeline_401_wr, "x", 1) == 1, "arm timeline 401");
+  press(&g_a, MPX_BTN_BACK);
+  CHECK(g_a.s->link == MPX_CONSOLE_LINK_PIN &&
+            g_a.s->app.screen == MPX_SCREEN_PIN_AUTH &&
+            !g_a.s->app.authenticated && g_a.s->plex.token[0] == '\0' &&
+            g_a.s->playing_key[0] == '\0' && g_a.s->plex.pin_id != 0u &&
+            g_a.s->discover_after_pin,
+        "stopped 401 -> PIN (link=%d screen=%d auth=%d token_empty=%d "
+        "discover=%d)",
+        (int)g_a.s->link, (int)g_a.s->app.screen, (int)g_a.s->app.authenticated,
+        g_a.s->plex.token[0] == '\0', (int)g_a.s->discover_after_pin);
+  approve_pin(&g_a);
+  CHECK(pump_until_ms(5000u, a_online), "A online after the stopped-401 PIN");
+  CHECK(!g_a.s->discover_after_pin && g_a.s->app.authenticated &&
+            g_a.s->plex.token[0] != '\0',
+        "A rediscovered its server after the PIN");
+  check_online(&g_a);
+  play_solo(&g_a);
+  pump_for_ms(500u);
+  CHECK(g_a.player->state == MPX_PLAYER_PLAYING &&
+            g_a.s->link == MPX_CONSOLE_LINK_ONLINE,
+        "A plays after the stopped-401 recovery (state=%d)",
+        (int)g_a.player->state);
+  press(&g_a, MPX_BTN_BACK);
+  CHECK(g_a.s->link == MPX_CONSOLE_LINK_ONLINE &&
+            g_a.s->playing_key[0] == '\0' &&
+            g_a.s->app.screen != MPX_SCREEN_PIN_AUTH,
+        "A stopped cleanly (link=%d screen=%d)", (int)g_a.s->link,
+        (int)g_a.s->app.screen);
+  CHECK(pump_until_ms(12000u, a_stops_released),
+        "transcodes released (pending=%d)",
+        g_a.player->pending_stop_url[0] != '\0');
+  printf("PASS: stopped /:/timeline 401 -> PIN %s, rediscovery, clean "
+         "playback\n",
          g_a.s->plex.pin_code);
 
   mpx_console_app_finish(g_a.s, &g_a.hal);
@@ -626,6 +728,7 @@ int main(int argc, char **argv) {
   mpx_tls_mbedtls_free(&g_harness_tls);
   (void)kill(-g_proxy, SIGKILL);
   (void)waitpid(g_proxy, NULL, 0);
+  close(g_timeline_401_wr);
   printf("PASS: console_app.h PS4 + Switch HTTPS/WSS Watch Together\n");
   return 0;
 }

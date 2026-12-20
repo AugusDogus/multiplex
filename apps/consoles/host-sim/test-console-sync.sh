@@ -1,6 +1,8 @@
 #!/usr/bin/env sh
 # Runs test-console-sync against @multiplex/emulate on an ephemeral loopback
 # port, with a throwaway CA and 127.0.0.1 certificate for the TLS proxy.
+# The binary's proxy also injects a 401 on one stopped /:/timeline report to
+# cover PIN recovery while backing out of playback.
 set -eu
 
 BIN=$1
