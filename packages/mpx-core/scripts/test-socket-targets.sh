@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 CC=$1
 flags="-std=c11 -Wall -Wextra -Werror -pedantic -O2 -Iinclude"
-tmp=$(mktemp -d build/socket-check-XXXXXX)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/socket-check-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/lwip" "$tmp/net"
 cat > "$tmp/lwip/sockets.h" <<'HEADERS'
@@ -36,13 +36,27 @@ done
 
 image=docker.io/devkitpro/devkitppc:latest
 if command -v podman >/dev/null && podman image exists "$image"; then
-  podman run --rm --pull=never --network=none -v "$PWD:/core:ro" -w /tmp "$image" sh -ec '
+  # Stock devkitPPC lacks the GX Mbed TLS headers. Accept a local 3.6 include
+  # tree to exercise the adapter without downloading dependencies in tests.
+  set --
+  if [ -n "${MPX_MBEDTLS_3_INCLUDE:-}" ]; then
+    set -- -v "$MPX_MBEDTLS_3_INCLUDE:/mbedtls:ro" \
+      -v "$PWD/../../apps/consoles/gx-common:/gx:ro"
+  fi
+  podman run --rm --pull=never --network=none "$@" -v "$PWD:/core:ro" -w /tmp "$image" sh -ec '
     for target in "-D__GAMECUBE__ -mogc" "-D__WII__ -mrvl"; do
       "$DEVKITPPC/bin/powerpc-eabi-gcc" -std=c11 -Wall -Wextra -Werror -pedantic \
         -O2 -DGEKKO $target -mcpu=750 -meabi -mhard-float -I/core/include \
         -isystem "$DEVKITPRO/libogc/include" -c /core/src/mpx_sock_hal.c \
         /core/src/mpx_player.c /core/src/mpx_plex.c
       echo "PASS: devkitPPC $target socket, player and Plex objects"
+      if [ -d /mbedtls ]; then
+        "$DEVKITPPC/bin/powerpc-eabi-gcc" -std=c11 -Wall -Wextra -Werror -pedantic \
+          -O2 -DGEKKO $target -mcpu=750 -meabi -mhard-float -I/core/include \
+          -isystem "$DEVKITPRO/libogc/include" -I/mbedtls -I/gx -DMPX_ENABLE_TLS \
+          -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_gx_config.h\" -c /core/src/mpx_tls_mbedtls.c
+        echo "PASS: devkitPPC $target Mbed TLS adapter"
+      fi
     done'
 else
   echo "SKIP: devkitPPC cross-compile requires Podman and local $image"

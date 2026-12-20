@@ -5,10 +5,9 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PKG_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$PKG_DIR/../.." && pwd)
 CONSOLES_DIR="$ROOT_DIR/apps/consoles"
-BUILD_DIR="$PKG_DIR/build"
+BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mpx-core-test.XXXXXX")
+trap 'rm -rf "$BUILD_DIR"' EXIT
 VECTORS="$ROOT_DIR/spec/conformance/syncplay.vectors.json"
-
-mkdir -p "$BUILD_DIR"
 
 if command -v clang >/dev/null 2>&1; then
   CC=clang
@@ -82,8 +81,8 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
   cd "$BUILD_DIR"
   clip="$ROOT_DIR/packages/emulate/fixtures/clip0.mpegts"
   if [ -n "$TLS_SRC" ]; then
-    dir=$(mktemp -d tls-XXXXXX)
-    trap 'rm -rf "$dir"' EXIT
+    dir=tls
+    mkdir "$dir"
     openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
       -days 1 -subj /CN=TestCA -addext basicConstraints=critical,CA:TRUE \
       -keyout "$dir/ca.key" -out "$dir/ca.pem"
@@ -98,7 +97,7 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
   fi
 )
 
-sh "$SCRIPT_DIR/test-socket-targets.sh" "$CC"
+TMPDIR="$BUILD_DIR" sh "$SCRIPT_DIR/test-socket-targets.sh" "$CC"
 
 echo ""
 echo "Auditing all 11 console HAL implementations under strict C11 + zero-malloc..."

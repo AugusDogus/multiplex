@@ -66,7 +66,9 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   if (st != MPX_OK)
     return st;
   MediaSink sink = {p, kind, 0};
-  uint64_t before = p->ts.packets_parsed;
+  uint64_t prev_v_pes = p->ts.video_pes_count,
+           prev_a_pes = p->ts.audio_pes_count;
+  uint64_t prev_v_bytes = p->ts.video_bytes, prev_a_bytes = p->ts.audio_bytes;
   if (kind != PLAYLIST && p->net.http_stream) {
     st = p->net.http_stream(p->net.ctx, "GET", url, headers, NULL, 0, consume,
                             &sink, &response);
@@ -80,6 +82,8 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
       st = consume(&sink, p->net_buf, response.body_len);
     }
   }
+  if (response.status_code == 401)
+    return MPX_ERR_UNAUTHORIZED;
   if (st != MPX_OK)
     return st;
   if (response.status_code != 200 && response.status_code != 206)
@@ -87,8 +91,10 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   if (sink.received != response.body_len)
     return MPX_ERR_INCOMPLETE;
   if (sink.kind == TRANSPORT_STREAM) {
-    if (p->ts.packets_parsed == before ||
-        (!p->ts.video_pes_count && !p->ts.audio_pes_count))
+    /* A segment may continue a PES without starting another one. */
+    if (p->ts.video_pes_count <= prev_v_pes &&
+        p->ts.audio_pes_count <= prev_a_pes &&
+        p->ts.video_bytes <= prev_v_bytes && p->ts.audio_bytes <= prev_a_bytes)
       return MPX_ERR_PARSE;
     p->segments_fetched++;
   } else if (!sink.received)
@@ -212,32 +218,45 @@ static void remember_stop_url(MpxMediaPlayer *p) {
   }
 }
 
-static void stop_transcode(MpxMediaPlayer *p) {
-  if (!p->stop_url[0])
-    return;
-  char headers[288];
-  MpxHttpResponse response;
-  if (plex_headers(p->url, p->stop_url, headers, sizeof(headers)) == MPX_OK)
-    (void)p->net.http_request(p->net.ctx, "GET", p->stop_url, headers, NULL, 0,
-                              NULL, 0, &response);
-  p->stop_url[0] = 0;
+MpxStatus mpx_player_retry_stop(MpxMediaPlayer *p) {
+  if (!p || !p->net.http_request)
+    return MPX_ERR_INVALID_ARG;
+  if (!p->pending_stop_url[0])
+    return MPX_OK;
+  MpxHttpResponse response = {0};
+  MpxStatus st =
+      p->net.http_request(p->net.ctx, "GET", p->pending_stop_url,
+                          p->pending_stop_headers, NULL, 0, NULL, 0, &response);
+  if (st != MPX_OK)
+    return MPX_ERR_IO;
+  if (response.status_code < 200 || response.status_code >= 300)
+    return MPX_ERR_PROTOCOL;
+  memset(p->pending_stop_headers, 0, sizeof(p->pending_stop_headers));
+  p->pending_stop_url[0] = 0;
+  return MPX_OK;
 }
 
 static MpxStatus player_close(void *v) {
   MpxMediaPlayer *p = v;
   if (!p)
     return MPX_ERR_INVALID_ARG;
-  stop_transcode(p);
-  if (p->state != MPX_PLAYER_IDLE && p->audio.close) {
-    MpxStatus st = p->audio.close(p->audio.ctx);
-    if (st != MPX_OK)
-      return st;
+  MpxStatus st = MPX_OK;
+  if (p->stop_url[0]) {
+    memcpy(p->pending_stop_url, p->stop_url, sizeof(p->stop_url));
+    p->stop_url[0] = 0;
+    st = plex_headers(p->url, p->pending_stop_url, p->pending_stop_headers,
+                      sizeof(p->pending_stop_headers));
   }
+  if (st == MPX_OK)
+    st = mpx_player_retry_stop(p);
+  MpxStatus audio_st = MPX_OK;
+  if (p->state != MPX_PLAYER_IDLE && p->audio.close)
+    audio_st = p->audio.close(p->audio.ctx);
   p->state = MPX_PLAYER_IDLE;
   p->has_audio_decoder = false;
   p->url[0] = p->playlist_url[0] = 0;
   p->position_ms = p->media_len = p->wav_frames = 0;
-  return MPX_OK;
+  return st == MPX_OK ? audio_st : st;
 }
 
 static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
@@ -249,6 +268,17 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
     return MPX_ERR_BUFFER_TOO_SMALL;
   char source[MPX_HLS_URI_MAX];
   memcpy(source, url, strlen(url) + 1);
+  /* A failed stop may need the new PIN token. plex_headers only forwards it
+   * to the same origin, leaving other servers' pending credentials intact. */
+  if (p->pending_stop_url[0]) {
+    char headers[sizeof(p->pending_stop_headers)] = {0};
+    MpxStatus st =
+        plex_headers(source, p->pending_stop_url, headers, sizeof(headers));
+    if (st != MPX_OK)
+      return st;
+    if (headers[0])
+      memcpy(p->pending_stop_headers, headers, sizeof(headers));
+  }
   MpxStatus st = player_close(p);
   if (st != MPX_OK)
     return st;
@@ -302,7 +332,13 @@ static MpxStatus seek(void *v, uint64_t target) {
   if (p->state == MPX_PLAYER_ENDED)
     p->state = MPX_PLAYER_PAUSED;
   if (p->playlist_url[0]) {
-    if (target < p->segment_start_ms) {
+    if (p->on_seek)
+      p->on_seek(p->on_seek_ctx, target);
+    /* Drop partial packets and PES data, retaining cumulative statistics. */
+    p->ts.used = p->ts.pat.used = p->ts.pmt.used = 0;
+    p->ts.video.active = p->ts.audio.active = false;
+    p->ts.has_first_pts = false;
+    if (target < p->segment_end_ms) {
       bool restart = target < p->origin_ms;
       if (restart) {
         /* A Plex resume playlist starts at the requested offset. Request
@@ -326,15 +362,13 @@ static MpxStatus seek(void *v, uint64_t target) {
         return st;
       }
     }
-    if (target >= p->segment_end_ms) {
-      MpxStatus st = next_segment(p, target);
-      if (st != MPX_OK) {
-        player_close(p);
-        return st;
-      }
-      if (p->state == MPX_PLAYER_ENDED)
-        target = p->segment_end_ms;
+    MpxStatus st = next_segment(p, target);
+    if (st != MPX_OK) {
+      player_close(p);
+      return st;
     }
+    if (p->state == MPX_PLAYER_ENDED)
+      target = p->segment_end_ms;
   }
   p->position_ms = target;
   p->fraction = 0;

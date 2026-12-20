@@ -5,6 +5,12 @@
 #ifdef MPX_ENABLE_TLS
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
+#if MBEDTLS_VERSION_MAJOR == 3 && defined(MBEDTLS_NO_PLATFORM_ENTROPY) &&      \
+    (defined(__GAMECUBE__) || defined(__WII__))
+#define MPX_TLS_GX_DRBG
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,13 +28,26 @@ typedef struct MpxMbedTlsSession {
 typedef struct MpxMbedTlsContext {
   mbedtls_x509_crt ca;
   mbedtls_ssl_config config;
+#ifdef MPX_TLS_GX_DRBG
+  mbedtls_entropy_context entropy;
+  mbedtls_ctr_drbg_context drbg;
+#endif
   MpxMbedTlsSession sessions[2];
 } MpxMbedTlsContext;
 
-/* Include the terminating NUL in ca_pem_len for a PEM bundle. NULL, 0 uses
- * the system CA file when available. Shut down the socket HAL before free. */
+/* Include the terminating NUL in ca_pem_len for zero-copy PEM input.
+ * Unterminated input is limited to 8192 bytes. NULL, 0 uses the system CA
+ * file when available. Shut down the socket HAL before free. */
 MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *ca_pem,
                                size_t ca_pem_len, MpxTlsOps *out_ops);
+#ifdef MPX_TLS_GX_DRBG
+/* Supply a strong entropy source when the library lacks hardware or NV
+ * entropy. The callback and its data must remain valid through TLS shutdown. */
+MpxStatus mpx_tls_mbedtls_init_gx(MpxMbedTlsContext *ctx, const uint8_t *ca_pem,
+                                  size_t ca_pem_len, MpxTlsOps *out_ops,
+                                  mbedtls_entropy_f_source_ptr source,
+                                  void *data);
+#endif
 void mpx_tls_mbedtls_free(MpxMbedTlsContext *ctx);
 
 #ifdef __cplusplus

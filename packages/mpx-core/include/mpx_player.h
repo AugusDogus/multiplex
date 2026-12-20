@@ -28,11 +28,15 @@ typedef struct MpxMediaPlayer {
   MpxAudioHal audio;
   MpxHlsSegmentRing hls;
   MpxTsDemuxer ts;
+  /* Flush decoder queues before new PES data arrives on an HLS seek. */
+  void (*on_seek)(void *ctx, uint64_t target_ms);
+  void *on_seek_ctx;
   MpxPcmReader read_pcm;
   MpxPlayerState state;
   MpxMediaKind kind;
   char url[MPX_HLS_URI_MAX], playlist_url[MPX_HLS_URI_MAX];
   char stop_url[MPX_HLS_URI_MAX];
+  char pending_stop_url[MPX_HLS_URI_MAX], pending_stop_headers[288];
   /* A PES is not a decoded frame. Only the platform video decoder may
    * increment video_frames_decoded after producing an image. */
   uint64_t audio_frames_decoded, video_frames_decoded;
@@ -50,6 +54,8 @@ MpxStatus mpx_player_init(MpxMediaPlayer *player, MpxNetHal net,
                           const MpxAudioHal *audio_opt, uint8_t *work_buf,
                           size_t work_cap, MpxMediaHal *out_media);
 MpxStatus mpx_player_step(MpxMediaPlayer *player, uint32_t delta_ms);
+/* Idempotent. A failed stop remains pending after local playback closes. */
+MpxStatus mpx_player_retry_stop(MpxMediaPlayer *player);
 
 #ifdef __cplusplus
 }

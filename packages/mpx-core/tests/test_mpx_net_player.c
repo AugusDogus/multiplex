@@ -86,8 +86,15 @@ static void test_ws(void) {
 }
 
 typedef struct Counts {
-  size_t video, audio;
+  size_t video, audio, seeks;
+  uint64_t target;
 } Counts;
+static void reset_decoder(void *ctx, uint64_t target) {
+  Counts *counts = ctx;
+  counts->video = counts->audio = 0;
+  counts->seeks++;
+  counts->target = target;
+}
 static void payload(void *ctx, uint16_t pid, bool video, uint64_t pts,
                     const uint8_t *data, size_t n) {
   Counts *counts = ctx;
@@ -322,7 +329,7 @@ static void library_page(int fd, const char *req) {
                 "GET /library/sections/1/all?X-Plex-Container-Start=%u"
                 "&X-Plex-Container-Size=%u ",
                 &start, &count) == 2);
-  assert(start == 0 && count == MPX_APP_MAX_ITEMS_PER_SHELF);
+  assert(count == MPX_APP_MAX_ITEMS_PER_SHELF && start <= 1000);
   char body[2048] = "{\"MediaContainer\":{\"totalSize\":1000,\"Metadata\":[";
   for (unsigned i = start; i < start + count && i < 1000; ++i) {
     size_t len = strlen(body);
@@ -412,6 +419,14 @@ static bool handle_request(int fd) {
                          "duration=120000 ")) {
     send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
   } else if (strstr(req, "GET /video/:/transcode/universal/start.m3u8?")) {
+    if (strstr(req, "X-Plex-Token=expired-playlist ")) {
+      send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+      return false;
+    }
+    if (strstr(req, "X-Plex-Token=expired-segment ")) {
+      respond(fd, "#EXTM3U\n#EXTINF:2,\n/expired.ts\n#EXT-X-ENDLIST\n");
+      return false;
+    }
     assert(strstr(req, "waitForSegments=1&") &&
            (strstr(req, "X-Plex-Token=pms-token&offset=1.000 ") ||
             strstr(req, "X-Plex-Token=pms-token ")) &&
@@ -422,9 +437,29 @@ static bool handle_request(int fd) {
   } else if (strstr(req,
                     "GET "
                     "/video/:/transcode/universal/stop?session=test-client ")) {
-    assert(strstr(req, "X-Plex-Token: pms-token\r\n"));
-    stops++;
+    if (strstr(req, "X-Plex-Token: pms-token\r\n")) {
+      if (++stops == 1) {
+        send_text(fd, "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n");
+        return false;
+      }
+    } else if (strstr(req, "X-Plex-Token: expired-playlist\r\n")) {
+      send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+      return false;
+    } else
+      assert(strstr(req, "X-Plex-Token: expired-segment\r\n"));
     send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
+  } else if (strstr(req, "GET /expired.ts ")) {
+    assert(strstr(req, "X-Plex-Token: expired-segment\r\n"));
+    send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+  } else if (strstr(req, "GET /later-null.m3u8 ")) {
+    respond(fd, "#EXTM3U\n#EXTINF:2,\n/video/segments/0.ts\n"
+                "#EXTINF:2,\n/null.ts\n#EXT-X-ENDLIST\n");
+  } else if (strstr(req, "GET /continuation.m3u8 ")) {
+    respond(fd, "#EXTM3U\n#EXTINF:2,\n/video/segments/0.ts\n"
+                "#EXTINF:2,\n/continuation.ts\n#EXT-X-ENDLIST\n");
+  } else if (strstr(req, "GET /continuation.ts ")) {
+    uint8_t packet[188] = {0x47, 0x01, 0x00, 0x10};
+    response(fd, packet, sizeof(packet));
   } else if (strstr(req, "GET /large.m3u8 ")) {
     respond(fd, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/"
                 "large.ts\n#EXT-X-ENDLIST\n");
@@ -460,7 +495,7 @@ static bool handle_request(int fd) {
   } else if (strstr(req, "GET /truncated ")) {
     send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx");
   } else if (strstr(req, "GET /timeout ")) {
-    assert(stops == 1);
+    assert(stops == 2);
     const struct timespec wait = {0, 200000000};
     nanosleep(&wait, NULL);
     return true;
@@ -510,6 +545,22 @@ static MpxStatus read_pcm(void *ctx, uint64_t pos, int16_t *stereo,
   return MPX_OK;
 }
 
+static MpxStatus timeout_request(void *ctx, const char *method, const char *url,
+                                 const char *headers, const uint8_t *body,
+                                 size_t len, uint8_t *buf, size_t cap,
+                                 MpxHttpResponse *resp) {
+  (void)ctx;
+  (void)method;
+  (void)url;
+  (void)headers;
+  (void)body;
+  (void)len;
+  (void)buf;
+  (void)cap;
+  (void)resp;
+  return MPX_ERR_TIMEOUT;
+}
+
 static void test_playback(MpxPlexClient *c, const char *base) {
   static MpxMediaPlayer player;
   static MpxPlayerBuffer work;
@@ -528,6 +579,8 @@ static void test_playback(MpxPlexClient *c, const char *base) {
   Counts counts = {0};
   player.ts.on_pes = payload;
   player.ts.ctx = &counts;
+  player.on_seek = reset_decoder;
+  player.on_seek_ctx = &counts;
   OK(mpx_plex_start_playback(c, &media, "101", MPX_MEDIA_MOVIE, 1000));
   assert(strstr(player.url, "&offset=1.000"));
   assert(player.state == MPX_PLAYER_PLAYING && player.segments_fetched == 1 &&
@@ -545,6 +598,8 @@ static void test_playback(MpxPlexClient *c, const char *base) {
   OK(mpx_player_step(&player, 2000));
   assert(player.position_ms == 1010 && player.state == MPX_PLAYER_PAUSED);
   OK(media.seek_ms(&player, 1499));
+  assert(counts.seeks == 1 && counts.target == 1499 && counts.video &&
+         counts.audio && player.segments_fetched == 2);
   OK(media.set_rate_milli(&player, 5));
   assert(player.rate_milli == 500);
   OK(media.play(&player));
@@ -557,18 +612,44 @@ static void test_playback(MpxPlexClient *c, const char *base) {
   OK(media.set_rate_milli(&player, 2500));
   assert(player.rate_milli == 2000);
   OK(mpx_player_step(&player, 750));
-  assert(player.position_ms == 3000 && player.segments_fetched == 2 &&
-         player.ts.packets_parsed == 2 * clip_len / 188);
+  assert(player.position_ms == 3000 && player.segments_fetched == 3 &&
+         player.ts.packets_parsed == 3 * clip_len / 188);
   OK(mpx_player_step(&player, 1100));
   assert(player.position_ms == 5000 && player.state == MPX_PLAYER_ENDED);
   OK(media.seek_ms(&player, 1300));
   assert(player.state == MPX_PLAYER_PAUSED && player.position_ms == 1300 &&
-         player.segments_fetched == 3);
+         player.segments_fetched == 4);
   OK(media.seek_ms(&player, 0));
   assert(player.position_ms == 0 && player.origin_ms == 0 &&
          !strstr(player.url, "&offset="));
-  OK(media.close(&player));
+  assert(media.close(&player) == MPX_ERR_PROTOCOL);
   assert(!ring.open && player.state == MPX_PLAYER_IDLE);
+  assert(strstr(player.pending_stop_url, "/stop?session=test-client"));
+  player.net.http_request = timeout_request;
+  assert(media.close(&player) == MPX_ERR_IO && player.pending_stop_url[0]);
+  player.net = c->net;
+  OK(mpx_player_retry_stop(&player));
+  assert(!player.pending_stop_url[0]);
+  OK(mpx_player_retry_stop(&player));
+  snprintf(url, sizeof(url), "%s/later-null.m3u8", base);
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
+  OK(media.play(&player));
+  OK(mpx_player_step(&player, 1000));
+  assert(player.position_ms == 1000);
+  size_t seeks = counts.seeks;
+  OK(media.seek_ms(&player, 0));
+  assert(counts.seeks == seeks + 1 && counts.target == 0 && counts.video &&
+         counts.audio && player.segments_fetched == 2 && !player.position_ms);
+  assert(mpx_player_step(&player, 2000) == MPX_ERR_PARSE);
+  OK(media.close(&player));
+  snprintf(url, sizeof(url), "%s/continuation.m3u8", base);
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
+  OK(media.play(&player));
+  uint64_t pes = player.ts.video_pes_count, bytes = player.ts.video_bytes;
+  OK(mpx_player_step(&player, 2000));
+  assert(player.ts.video_pes_count == pes &&
+         player.ts.video_bytes == bytes + 184);
+  OK(media.close(&player));
   snprintf(url, sizeof(url), "%s/video/segments/0.ts", base);
   OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
   assert(player.ts.packets_parsed == clip_len / 188 &&
@@ -612,6 +693,17 @@ static void test_playback(MpxPlexClient *c, const char *base) {
   OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
   assert(player.ts.packets_parsed == clip_len / 188);
   OK(media.close(&player));
+  player.net = c->net;
+  const char *expired[] = {"expired-playlist", "expired-segment"};
+  for (size_t i = 0; i < 2; ++i) {
+    strcpy(c->token, expired[i]);
+    OK(mpx_plex_save_token(c));
+    assert(mpx_plex_start_playback(c, &media, "101", MPX_MEDIA_MOVIE, 0) ==
+           MPX_ERR_UNAUTHORIZED);
+    assert(!c->token[0] && !c->account_token[0] && !ring.open);
+    assert((player.pending_stop_url[0] != 0) == (i == 0));
+    assert(mpx_plex_load_token(c) == MPX_ERR_NOT_FOUND);
+  }
 }
 
 static void test_sync(MpxPlexClient *c) {
@@ -657,6 +749,31 @@ static MpxStatus poll_frame(MpxNetHal *net, uint32_t handle, uint8_t *buf,
       nanosleep(&tick, NULL);
   }
   return st;
+}
+
+static void test_pages(MpxPlexClient *c) {
+  MpxCatalogItem page[6];
+  size_t count;
+  uint32_t total;
+  assert(mpx_plex_fetch_section_page(c, "1", MPX_MEDIA_MOVIE, 0, 7, page, 6,
+                                     &count,
+                                     &total) == MPX_ERR_BUFFER_TOO_SMALL);
+  assert(mpx_plex_fetch_section_page(c, "../", MPX_MEDIA_MOVIE, 0, 6, page, 6,
+                                     &count, &total) == MPX_ERR_INVALID_ARG);
+  const unsigned starts[] = {0, 6, 996, 1000};
+  for (size_t i = 0; i < sizeof(starts) / sizeof(*starts); ++i) {
+    unsigned start = starts[i];
+    OK(mpx_plex_fetch_section_page(c, "1", MPX_MEDIA_MOVIE, start, 6, page, 6,
+                                   &count, &total));
+    assert(total == 1000 && count == (start > 994 ? 1000 - start : 6));
+    for (size_t j = 0; j < count; ++j) {
+      char key[16];
+      snprintf(key, sizeof(key), "%u", 101 + start + (unsigned)j);
+      assert(!strcmp(page[j].rating_key, key) &&
+             !strcmp(page[j].title, "Movie") &&
+             page[j].kind == MPX_MEDIA_MOVIE && page[j].progress_pct == 25);
+    }
+  }
 }
 
 static void test_loopback(void) {
@@ -717,9 +834,25 @@ static void test_loopback(void) {
   OK(mpx_plex_check_identity(&second));
   assert(!strcmp(second.machine_id, "server-2"));
   assert(mpx_plex_load_token(&second) == MPX_ERR_NOT_FOUND && !second.token[0]);
-  memset(client.token, 0, sizeof(client.token));
+  OK(mpx_plex_init(&client, net, storage, base, "test-client", buf,
+                   sizeof(buf)));
+  OK(mpx_plex_set_endpoints(&client, auth, base, sync));
+  OK(mpx_plex_check_identity(&client));
   OK(mpx_plex_load_token(&client));
-  assert(!strcmp(client.token, "pms-token"));
+  assert(!strcmp(client.token, "pms-token") &&
+         !strcmp(client.account_token, "test-token"));
+  client.net.http_request = timeout_request;
+  assert(mpx_plex_check_identity(&client) == MPX_ERR_TIMEOUT);
+  assert(!strcmp(client.machine_id, "server-1") &&
+         !strcmp(client.token, "pms-token") &&
+         !strcmp(client.account_token, "test-token"));
+  client.net = net;
+  strcpy(second.machine_id, "server-1");
+  OK(mpx_plex_load_token(&second));
+  OK(mpx_plex_check_identity(&second));
+  assert(!strcmp(second.machine_id, "server-2") && !second.token[0] &&
+         !second.account_token[0]);
+  test_pages(&client);
   static MpxApp app;
   OK(mpx_app_init(&app, NULL, 0));
   assert(!app.shelves[0].items[0].rating_key[0]);
@@ -732,8 +865,13 @@ static void test_loopback(void) {
          !strcmp(app.shelves[MPX_MEDIA_LIVE_TV].items[0].title, "On Air"));
   assert(app.shelves[MPX_MEDIA_MOVIE].item_count == 6 &&
          !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[5].rating_key, "106"));
-  test_playback(&client, base);
   test_sync(&client);
+  OK(mpx_plex_clear_token(&client));
+  assert(!client.token[0] && !client.account_token[0]);
+  assert(storage.read_blob(storage.ctx, "acc_5fbd238b548723b4", buf,
+                           sizeof(buf), &stored) == MPX_ERR_NOT_FOUND);
+  strcpy(client.token, "pms-token");
+  test_playback(&client, base);
   const char *expired[] = {"stale", "expired-page"};
   for (size_t i = 0; i < 2; ++i) {
     strcpy(client.token, expired[i]);
@@ -834,6 +972,19 @@ static void test_tls(const char *ca_file, const char *cert, const char *key) {
   assert(file);
   size_t n = fread(ca, 1, sizeof(ca), file);
   assert(n && feof(file) && !ferror(file) && !fclose(file));
+  static uint8_t bundle[24576];
+  size_t len = 0;
+  while (len <= 16384) {
+    memcpy(bundle + len, ca, n);
+    len += n;
+  }
+  assert(mpx_tls_mbedtls_init(&tls, bundle, len, &ops) == MPX_ERR_INVALID_ARG);
+  bundle[len] = 0;
+  OK(mpx_tls_mbedtls_init(&tls, bundle, len + 1, &ops));
+  mpx_tls_mbedtls_free(&tls);
+  memset(bundle + n, '\n', 8192 - n);
+  OK(mpx_tls_mbedtls_init(&tls, bundle, 8192, &ops));
+  mpx_tls_mbedtls_free(&tls);
   OK(mpx_tls_mbedtls_init(&tls, ca, n, &ops));
   ctx.tls_ops = &ops;
   char url[128];

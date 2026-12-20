@@ -35,6 +35,14 @@ MpxStatus mpx_plex_check_identity(MpxPlexClient *client);
  * returns MPX_ERR_INCOMPLETE while authorization is pending. */
 MpxStatus mpx_plex_pin_request(MpxPlexClient *client);
 MpxStatus mpx_plex_pin_poll(MpxPlexClient *client);
+/* Zero-based start. Provide space for size items. out_total is the full
+ * section size, including items outside this page. */
+MpxStatus mpx_plex_fetch_section_page(MpxPlexClient *client,
+                                      const char *section_key,
+                                      MpxMediaKind kind, uint32_t start,
+                                      uint32_t size, MpxCatalogItem *out_items,
+                                      size_t max_items, size_t *out_count,
+                                      uint32_t *out_total);
 MpxStatus mpx_plex_fetch_catalog(MpxPlexClient *client, MpxApp *app);
 MpxStatus mpx_plex_start_playback(MpxPlexClient *client, MpxMediaHal *media,
                                   const char *rating_key, MpxMediaKind kind,

@@ -5,7 +5,38 @@
 #include <psa/crypto.h>
 #include <string.h>
 
-#if MBEDTLS_VERSION_MAJOR == 3
+#ifdef MPX_TLS_GX_DRBG
+#include <network.h>
+#include <ogc/lwp_watchdog.h>
+
+#ifdef MBEDTLS_PLATFORM_MS_TIME_ALT
+mbedtls_ms_time_t mbedtls_ms_time(void) {
+  return (mbedtls_ms_time_t)ticks_to_millisecs(gettime());
+}
+#endif
+
+static MpxStatus seed_gx(MpxMbedTlsContext *ctx,
+                         mbedtls_entropy_f_source_ptr source, void *data) {
+  mbedtls_entropy_init(&ctx->entropy);
+  mbedtls_ctr_drbg_init(&ctx->drbg);
+  if (source && mbedtls_entropy_add_source(&ctx->entropy, source, data, 32,
+                                           MBEDTLS_ENTROPY_SOURCE_STRONG))
+    return MPX_ERR_IO;
+  /* Clock samples and a device MAC personalize the DRBG. They are observable
+   * and cannot be counted toward the strong entropy requirement. */
+  uint8_t personal[18];
+  uint64_t time = gettime();
+  if (net_get_mac_address(personal) < 0)
+    return MPX_ERR_IO;
+  uint32_t tick = gettick();
+  memcpy(personal + 6, &time, sizeof(time));
+  memcpy(personal + 14, &tick, sizeof(tick));
+  if (mbedtls_ctr_drbg_seed(&ctx->drbg, mbedtls_entropy_func, &ctx->entropy,
+                            personal, sizeof(personal)))
+    return MPX_ERR_IO;
+  return MPX_OK;
+}
+#elif MBEDTLS_VERSION_MAJOR == 3
 static int psa_rng(void *ctx, unsigned char *out, size_t len) {
   (void)ctx;
   return psa_generate_random(out, len) == PSA_SUCCESS
@@ -134,42 +165,74 @@ void mpx_tls_mbedtls_free(MpxMbedTlsContext *ctx) {
       tls_close(ctx, &ctx->sessions[i]);
   mbedtls_ssl_config_free(&ctx->config);
   mbedtls_x509_crt_free(&ctx->ca);
+#ifdef MPX_TLS_GX_DRBG
+  mbedtls_ctr_drbg_free(&ctx->drbg);
+  mbedtls_entropy_free(&ctx->entropy);
+#endif
+}
+
+/* Keep the scratch array off the zero-copy path on small console stacks. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static MpxStatus parse_unterminated(mbedtls_x509_crt *ca, const uint8_t *pem,
+                                    size_t len) {
+  unsigned char cert[8193];
+  if (len >= sizeof(cert))
+    return MPX_ERR_INVALID_ARG;
+  memcpy(cert, pem, len);
+  cert[len] = 0;
+  return mbedtls_x509_crt_parse(ca, cert, len + 1) == 0 ? MPX_OK
+                                                        : MPX_ERR_PARSE;
 }
 
 static MpxStatus load_ca(mbedtls_x509_crt *ca, const uint8_t *pem, size_t len) {
   if (pem) {
     if (pem[len - 1] == 0)
       return mbedtls_x509_crt_parse(ca, pem, len) == 0 ? MPX_OK : MPX_ERR_PARSE;
-    /* Also accept a single PEM read as raw bytes without a trailing NUL. */
-    unsigned char cert[8192];
-    if (len >= sizeof(cert))
-      return MPX_ERR_BUFFER_TOO_SMALL;
-    memcpy(cert, pem, len);
-    cert[len] = 0;
-    return mbedtls_x509_crt_parse(ca, cert, len + 1) == 0 ? MPX_OK
-                                                          : MPX_ERR_PARSE;
+    return parse_unterminated(ca, pem, len);
   }
 #if defined(MBEDTLS_FS_IO) && (defined(__unix__) || defined(__APPLE__))
-  return mbedtls_x509_crt_parse_file(ca,
-                                     "/etc/ssl/certs/ca-certificates.crt") >= 0
-             ? MPX_OK
-             : MPX_ERR_IO;
+  static const char *const paths[] = {"/etc/ssl/certs/ca-certificates.crt",
+                                      "/etc/pki/tls/certs/ca-bundle.crt",
+                                      "/etc/ssl/cert.pem"};
+  for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); ++i)
+    if (mbedtls_x509_crt_parse_file(ca, paths[i]) >= 0)
+      return MPX_OK;
+  return MPX_ERR_IO;
 #else
   return MPX_ERR_UNSUPPORTED;
 #endif
 }
 
+#ifdef MPX_TLS_GX_DRBG
 MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *pem,
                                size_t len, MpxTlsOps *ops) {
+  return mpx_tls_mbedtls_init_gx(ctx, pem, len, ops, NULL, NULL);
+}
+
+MpxStatus mpx_tls_mbedtls_init_gx(MpxMbedTlsContext *ctx, const uint8_t *pem,
+                                  size_t len, MpxTlsOps *ops,
+                                  mbedtls_entropy_f_source_ptr source,
+                                  void *data)
+#else
+MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *pem,
+                               size_t len, MpxTlsOps *ops)
+#endif
+{
   if (!ctx || !ops || (!pem && len) || (pem && !len))
     return MPX_ERR_INVALID_ARG;
   *ops = (MpxTlsOps){0};
   memset(ctx, 0, sizeof(*ctx));
-  if (psa_crypto_init() != PSA_SUCCESS)
-    return MPX_ERR_IO;
   mbedtls_x509_crt_init(&ctx->ca);
   mbedtls_ssl_config_init(&ctx->config);
-  MpxStatus st = load_ca(&ctx->ca, pem, len);
+#ifdef MPX_TLS_GX_DRBG
+  MpxStatus st = seed_gx(ctx, source, data);
+#else
+  MpxStatus st = psa_crypto_init() == PSA_SUCCESS ? MPX_OK : MPX_ERR_IO;
+#endif
+  if (st == MPX_OK)
+    st = load_ca(&ctx->ca, pem, len);
   if (st == MPX_OK &&
       mbedtls_ssl_config_defaults(&ctx->config, MBEDTLS_SSL_IS_CLIENT,
                                   MBEDTLS_SSL_TRANSPORT_STREAM,
@@ -179,7 +242,9 @@ MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *pem,
     mpx_tls_mbedtls_free(ctx);
     return st;
   }
-#if MBEDTLS_VERSION_MAJOR == 3
+#ifdef MPX_TLS_GX_DRBG
+  mbedtls_ssl_conf_rng(&ctx->config, mbedtls_ctr_drbg_random, &ctx->drbg);
+#elif MBEDTLS_VERSION_MAJOR == 3
   mbedtls_ssl_conf_rng(&ctx->config, psa_rng, NULL);
 #endif
   mbedtls_ssl_conf_authmode(&ctx->config, MBEDTLS_SSL_VERIFY_REQUIRED);

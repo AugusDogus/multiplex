@@ -723,7 +723,7 @@ int main(void) {
   CHECK(server_stop(&server), "loopback server stopped and joined");
   CHECK(g_server_fail == 0, "loopback server observed only valid requests");
   CHECK(g_server_stops == 11u, "every HAL stopped its Plex transcode");
-  CHECK(g_server_segments == 11u, "every HAL fetched one MPEG-TS segment");
+  CHECK(g_server_segments == 22u, "every HAL fetched segment 0 on open and seek");
   CHECK(g_server_ws_echoes == 11u, "every HAL completed one WebSocket echo");
 
   if (g_fail != 0) {
