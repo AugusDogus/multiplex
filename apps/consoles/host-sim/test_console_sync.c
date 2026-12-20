@@ -6,9 +6,13 @@
  * in this process. Checks PIN auth, discovery, /identity, the paginated
  * catalog, HLS + MPEG-TS playback, media-matched Watch Together room
  * creation and discovery over /rooms (past a decoy room for another title),
- * SyncPlay pause/resume/seek/drift between the clients, transcode teardown,
- * SyncPlay arbitration reset on a fresh room, and PIN recovery from a 401 on
- * the final stopped /:/timeline report (injected by the proxy).
+ * SyncPlay pause/resume/seek/drift between the clients (including an R1
+ * controller seek), pending claims surviving a failed send, a failed
+ * connect and a lost unacknowledged claim on same-room reconnects,
+ * transcode teardown, SyncPlay arbitration reset on a fresh room, the
+ * configured SyncPlay origin restored for a room without an advertised
+ * endpoint, and PIN recovery from a 401 on the final stopped /:/timeline
+ * report (injected by the proxy).
  *
  * Usage: test-console-sync <emulator_port> <ca.pem> <server.pem> <server.key>
  * (run through test-console-sync.sh).
@@ -53,6 +57,12 @@ static pid_t g_proxy = -1;
 /* Each byte written makes the proxy answer one stopped /:/timeline report
  * with 401 instead of forwarding it. */
 static int g_timeline_401_rd = -1, g_timeline_401_wr = -1;
+/* Each byte written strips the advertised SyncPlay endpoint from one
+ * GET or POST /rooms response. */
+static int g_rooms_strip_rd = -1, g_rooms_strip_wr = -1;
+/* The configured SyncPlay origin: a second proxy listener, distinct from the
+ * auth origin that rooms advertise. */
+static char g_syncplay_url[64];
 
 static void fail_exit(void) {
   if (g_proxy > 0) {
@@ -196,7 +206,13 @@ static void proxy_connection(SSL_CTX *ctx, int fd, unsigned backend) {
     (void)SSL_shutdown(ssl);
     _exit(0);
   }
-  char buf[65536];
+  bool strip = (strncmp(head, "GET /rooms ", 11) == 0 ||
+                strncmp(head, "POST /rooms ", 12) == 0) &&
+               read(g_rooms_strip_rd, &armed, 1) == 1;
+  /* Stripping buffers the whole Connection: close response, then renames the
+   * syncplayHost key (same length, so Content-Length still holds). */
+  static char buf[65536], resp[65536];
+  size_t resp_len = 0u;
   for (;;) {
     struct pollfd fds[2] = {{fd, POLLIN, 0}, {be, POLLIN, 0}};
     if (SSL_pending(ssl) == 0 && poll(fds, 2, -1) < 0) {
@@ -210,6 +226,23 @@ static void proxy_connection(SSL_CTX *ctx, int fd, unsigned backend) {
     }
     if ((fds[1].revents & (POLLIN | POLLHUP)) != 0) {
       ssize_t r = read(be, buf, sizeof(buf));
+      if (strip && r > 0) {
+        if ((size_t)r > sizeof(resp) - resp_len) {
+          _exit(9);
+        }
+        memcpy(resp + resp_len, buf, (size_t)r);
+        resp_len += (size_t)r;
+        continue;
+      }
+      if (strip) {
+        static const char key[] = "\"syncplayHost\"";
+        for (const char *at = find_bytes(resp, resp_len, key); at != NULL;
+             at = find_bytes(resp, resp_len, key)) {
+          memcpy(resp + (at - resp), "\"syncplayHxst\"", sizeof(key) - 1u);
+        }
+        (void)ssl_write_all(ssl, resp, resp_len);
+        break;
+      }
       if (r <= 0 || !ssl_write_all(ssl, buf, (size_t)r)) {
         break;
       }
@@ -219,8 +252,7 @@ static void proxy_connection(SSL_CTX *ctx, int fd, unsigned backend) {
   _exit(0);
 }
 
-static unsigned start_proxy(unsigned backend, const char *cert,
-                            const char *key) {
+static int listen_loopback(unsigned *out_port) {
   int listener = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in addr = {0};
   socklen_t len = sizeof(addr);
@@ -234,16 +266,31 @@ static unsigned start_proxy(unsigned backend, const char *cert,
             listen(listener, 64) == 0 &&
             getsockname(listener, (struct sockaddr *)&addr, &len) == 0,
         "proxy listen");
-  int fault[2];
+  *out_port = ntohs(addr.sin_port);
+  return listener;
+}
+
+/* Both listeners relay to the same emulator: the first is the auth origin,
+ * the second the configured SyncPlay origin. */
+static void start_proxy(unsigned backend, const char *cert, const char *key,
+                        unsigned out_ports[2]) {
+  int listeners[2] = {listen_loopback(&out_ports[0]),
+                      listen_loopback(&out_ports[1])};
+  int fault[2], strip[2];
   CHECK(pipe(fault) == 0 && fcntl(fault[0], F_SETFL, O_NONBLOCK) == 0,
         "timeline 401 pipe");
+  CHECK(pipe(strip) == 0 && fcntl(strip[0], F_SETFL, O_NONBLOCK) == 0,
+        "rooms strip pipe");
   g_timeline_401_rd = fault[0];
   g_timeline_401_wr = fault[1];
+  g_rooms_strip_rd = strip[0];
+  g_rooms_strip_wr = strip[1];
   fflush(NULL);
   g_proxy = fork();
   CHECK(g_proxy >= 0, "fork proxy");
   if (g_proxy == 0) {
     close(g_timeline_401_wr);
+    close(g_rooms_strip_wr);
     (void)setpgid(0, 0);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN); /* auto-reap connection workers */
@@ -255,22 +302,34 @@ static unsigned start_proxy(unsigned backend, const char *cert,
       _exit(8);
     }
     for (;;) {
-      int fd = accept(listener, NULL, NULL);
-      if (fd < 0) {
+      struct pollfd fds[2] = {{listeners[0], POLLIN, 0},
+                              {listeners[1], POLLIN, 0}};
+      if (poll(fds, 2, -1) < 0) {
         continue;
       }
-      pid_t worker = fork();
-      if (worker == 0) {
-        close(listener);
-        proxy_connection(ctx, fd, backend);
+      for (size_t i = 0u; i < 2u; ++i) {
+        if ((fds[i].revents & POLLIN) == 0) {
+          continue;
+        }
+        int fd = accept(listeners[i], NULL, NULL);
+        if (fd < 0) {
+          continue;
+        }
+        pid_t worker = fork();
+        if (worker == 0) {
+          close(listeners[0]);
+          close(listeners[1]);
+          proxy_connection(ctx, fd, backend);
+        }
+        close(fd);
       }
-      close(fd);
     }
   }
   (void)setpgid(g_proxy, g_proxy);
-  close(listener);
+  close(listeners[0]);
+  close(listeners[1]);
   close(g_timeline_401_rd);
-  return ntohs(addr.sin_port);
+  close(g_rooms_strip_rd);
 }
 
 /* ---------------------------------------------------------------------------
@@ -342,6 +401,76 @@ static MpxPs4Context g_ps4;
 static MpxSwitchContext g_switch;
 static MpxConsoleAppState g_state_b;
 static Client g_a, g_b;
+
+/* SyncPlay link faults for A, injected beneath console_app.h through its
+ * plex WebSocket HAL. Each counter arms that many faults. */
+static MpxNetHal g_a_net;
+static int g_fail_pause_sends; /* pause claim send fails (link drops) */
+static int g_drop_pause_sends; /* pause claim is lost, then the link drops */
+static int g_fail_connects;    /* WebSocket connect fails */
+static bool g_break_link;
+static char g_a_ws_origin[64]; /* origin of A's last WebSocket connect */
+
+static bool is_pause_claim(const uint8_t *payload, size_t len) {
+  static const char prefix[] = "{\"State\":{\"commandId\":";
+  return len >= sizeof(prefix) - 1u &&
+         memcmp(payload, prefix, sizeof(prefix) - 1u) == 0 &&
+         find_bytes((const char *)payload, len, "\"paused\":true") != NULL;
+}
+
+static MpxStatus a_ws_send(void *ctx, uint32_t handle, const uint8_t *payload,
+                           size_t len) {
+  if (is_pause_claim(payload, len) && g_fail_pause_sends > 0) {
+    g_fail_pause_sends--;
+    return MPX_ERR_IO;
+  }
+  if (is_pause_claim(payload, len) && g_drop_pause_sends > 0) {
+    g_drop_pause_sends--;
+    g_break_link = true;
+    return MPX_OK;
+  }
+  return g_a_net.ws_send(ctx, handle, payload, len);
+}
+
+static MpxStatus a_ws_connect(void *ctx, const char *url,
+                              uint32_t *out_handle) {
+  if (g_fail_connects > 0) {
+    g_fail_connects--;
+    return MPX_ERR_IO;
+  }
+  MpxStatus st = g_a_net.ws_connect(ctx, url, out_handle);
+  if (st == MPX_OK) {
+    /* Keep only scheme://host:port; the query carries the token. */
+    const char *path = strstr(url, "://");
+    size_t n =
+        path != NULL ? (size_t)(path - url) + 3u + strcspn(path + 3, "/") : 0u;
+    snprintf(g_a_ws_origin, sizeof(g_a_ws_origin), "%.*s", (int)n, url);
+  }
+  return st;
+}
+
+static MpxStatus a_ws_poll(void *ctx, uint32_t handle, uint8_t *out_buf,
+                           size_t out_cap, size_t *out_len) {
+  if (g_break_link) {
+    g_break_link = false;
+    return MPX_ERR_IO;
+  }
+  return g_a_net.ws_poll(ctx, handle, out_buf, out_cap, out_len);
+}
+
+static void install_link_faults(Client *c) {
+  g_a_net = c->s->plex.net;
+  c->s->plex.net.ws_send = a_ws_send;
+  c->s->plex.net.ws_connect = a_ws_connect;
+  c->s->plex.net.ws_poll = a_ws_poll;
+}
+
+/* "https://127.0.0.1:N" -> "wss://127.0.0.1:N" */
+static bool ws_origin_is(const char *https_origin) {
+  return strncmp(https_origin, "https://", 8) == 0 &&
+         strncmp(g_a_ws_origin, "wss://", 6) == 0 &&
+         strcmp(g_a_ws_origin + 6, https_origin + 8) == 0;
+}
 
 static void frame(Client *c, uint32_t buttons) {
   MpxInputState input = {0};
@@ -435,6 +564,23 @@ static bool a_online(void) { return g_a.s->link == MPX_CONSOLE_LINK_ONLINE; }
 
 static bool a_stops_released(void) {
   return !mpx_console_stop_pending(g_a.player) && active_transcodes() == 0u;
+}
+
+/* A reconnected to g_room and delivered its pending pause claim g_claim
+ * (g_sent_goal claim frames in total), and B adopted it. */
+static char g_room[MPX_APP_ROOM_CODE_MAX];
+static uint64_t g_claim, g_sent_goal;
+static bool a_claim_delivered(void) {
+  return g_a.s->plex.ws_connected &&
+         strcmp(g_a.s->app.room_code, g_room) == 0 &&
+         g_a.s->ws_states_sent == g_sent_goal &&
+         g_a.s->ws_sent_command == g_claim && b_paused() &&
+         g_b.s->app.sync.command_id == g_claim;
+}
+
+static bool a_connect_failed(void) {
+  return g_fail_connects == 0 && !g_a.s->plex.ws_connected &&
+         g_a.s->app.room_code[0] == '\0';
 }
 
 static char g_room1[MPX_APP_ROOM_CODE_MAX];
@@ -585,10 +731,18 @@ int main(int argc, char **argv) {
   }
   signal(SIGPIPE, SIG_IGN);
   unsigned backend = (unsigned)strtoul(argv[1], NULL, 10);
-  unsigned port = start_proxy(backend, argv[3], argv[4]);
-  snprintf(g_base_url, sizeof(g_base_url), "https://127.0.0.1:%u", port);
-  printf("TLS proxy %s -> http://127.0.0.1:%u\n", g_base_url, backend);
-  CHECK(setenv("MPX_CONSOLE_CA_FILE", argv[2], 1) == 0, "setenv");
+  unsigned ports[2];
+  start_proxy(backend, argv[3], argv[4], ports);
+  snprintf(g_base_url, sizeof(g_base_url), "https://127.0.0.1:%u", ports[0]);
+  snprintf(g_syncplay_url, sizeof(g_syncplay_url), "https://127.0.0.1:%u",
+           ports[1]);
+  printf("TLS proxy %s + SyncPlay %s -> http://127.0.0.1:%u\n", g_base_url,
+         g_syncplay_url, backend);
+  /* Rooms advertise the auth origin they were created through, a trusted
+   * origin distinct from this configured one. */
+  CHECK(setenv("MPX_CONSOLE_CA_FILE", argv[2], 1) == 0 &&
+            setenv("MPX_PLEX_SYNCPLAY_URL", g_syncplay_url, 1) == 0,
+        "setenv");
   harness_init(argv[2]);
 
   g_a.name = "ps4";
@@ -610,6 +764,11 @@ int main(int argc, char **argv) {
   /* 1. HTTPS PIN auth, discovery, identity and paginated catalog. */
   start_client(&g_a);
   start_client(&g_b);
+  CHECK(strcmp(g_a.s->syncplay_url, g_syncplay_url) == 0 &&
+            strcmp(g_a.s->plex.syncplay_base_url, g_syncplay_url) == 0,
+        "A configured SyncPlay origin %s (got %s)", g_syncplay_url,
+        g_a.s->plex.syncplay_base_url);
+  install_link_faults(&g_a);
   approve_pin(&g_a);
   approve_pin(&g_b);
   CHECK(pump_until_ms(15000u, both_online), "both consoles online (a=%d b=%d)",
@@ -719,6 +878,32 @@ int main(int argc, char **argv) {
   printf("PASS: resume + HARD_SEEK %" PRIu64 " -> %" PRIu64 " ms\n", b_before,
          pos(&g_b));
 
+  /* 6b. A seeks +10 s with R1 through mpx_console_app_frame (the D-pad
+   * navigates the room UI) -> one claim, and B HARD_SEEKs forward. */
+  b_before = pos(&g_b);
+  g_b_seek_floor = b_before + 9000u;
+  g_b_hard_seeks = g_b.s->sync_hard_seeks;
+  uint64_t a_sent_seek = g_a.s->ws_states_sent;
+  MpxRoomFocusZone a_zone = g_a.s->app.room_zone;
+  press(&g_a, MPX_BTN_R1);
+  CHECK(g_a.s->app.screen == MPX_SCREEN_ROOM &&
+            g_a.s->app.room_zone == a_zone &&
+            g_a.s->ws_states_sent == a_sent_seek + 1u &&
+            g_a.s->ws_sent_command == g_a.s->app.sync.command_id,
+        "A's R1 room seek sent one claim (sent=%" PRIu64 " before=%" PRIu64 ")",
+        g_a.s->ws_states_sent, a_sent_seek);
+  CHECK(pump_until_ms(5000u, b_seeked_forward),
+        "B followed A's R1 seek (before=%" PRIu64 " now=%" PRIu64
+        " seeks=%" PRIu64 ")",
+        b_before, pos(&g_b), g_b.s->sync_hard_seeks);
+  pump_for_ms(1500u);
+  CHECK(gap(pos(&g_a), pos(&g_b)) < 150u && g_b.s->ws_states_sent == 0u,
+        "B tracks A after the R1 seek (a=%" PRIu64 " b=%" PRIu64 ")", pos(&g_a),
+        pos(&g_b));
+  printf("PASS: controller R1 room seek -> B HARD_SEEK %" PRIu64 " -> %" PRIu64
+         " ms\n",
+         b_before, pos(&g_b));
+
   /* 7. 180 ms of drift on B -> SOFT_NUDGE on its MpxMediaPlayer. */
   g_b_nudges = g_b.s->sync_soft_nudges;
   g_b.player->position_ms -= 180u;
@@ -726,6 +911,81 @@ int main(int argc, char **argv) {
         g_b.s->sync_soft_nudges);
   CHECK(g_b_nudge_rate != 1000, "nudged rate=%d", (int)g_b_nudge_rate);
   printf("PASS: SOFT_NUDGE rate_milli=%d\n", (int)g_b_nudge_rate);
+
+  /* 7b. A's pause claim fails to send (the link drops) and the next connect
+   * fails too, so A rediscovers the same room over /rooms. It must keep the
+   * claim and deliver it on reconnect, not restart at commandId 0. */
+  snprintf(g_room, sizeof(g_room), "%s", room);
+  uint64_t a_frames = g_a.s->ws_states_sent;
+  g_fail_pause_sends = 1;
+  g_fail_connects = 1;
+  press(&g_a, MPX_BTN_ACCEPT);
+  g_claim = g_a.s->app.sync.command_id;
+  CHECK(g_fail_pause_sends == 0 && !g_a.s->plex.ws_connected &&
+            g_a.s->ws_states_sent == a_frames && g_claim > 0u &&
+            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED &&
+            g_a.s->app.sync.paused && g_a.s->app.player_paused,
+        "A's pause claim send failed (cmd=%" PRIu64 " ws=%d)", g_claim,
+        (int)g_a.s->plex.ws_connected);
+  CHECK(pump_until_ms(7000u, a_connect_failed),
+        "A's reconnect failed (armed=%d ws=%d room=%s)", g_fail_connects,
+        (int)g_a.s->plex.ws_connected, g_a.s->app.room_code);
+  CHECK(g_a.s->app.sync.command_id == g_claim && g_a.s->app.sync.paused &&
+            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED &&
+            strcmp(g_a.s->room_sync_code, room) == 0 && !b_paused(),
+        "A kept its pending claim across the failed connect (cmd=%" PRIu64
+        " sync_room=%s)",
+        g_a.s->app.sync.command_id, g_a.s->room_sync_code);
+  g_sent_goal = a_frames + 1u;
+  CHECK(pump_until_ms(12000u, a_claim_delivered),
+        "A delivered its pause claim after rediscovery (room=%s ws=%d "
+        "cmd=%" PRIu64 " sent=%" PRIu64 " b_paused=%d b_cmd=%" PRIu64 ")",
+        g_a.s->app.room_code, (int)g_a.s->plex.ws_connected,
+        g_a.s->app.sync.command_id, g_a.s->ws_states_sent, (int)b_paused(),
+        g_b.s->app.sync.command_id);
+  CHECK(g_a.s->app.sync.command_id == g_claim && g_a.s->app.sync.paused &&
+            g_a.s->app.player_paused && gap(pos(&g_a), pos(&g_b)) <= 2u,
+        "A and B paused on A's claim (cmd=%" PRIu64 " a=%" PRIu64 " b=%" PRIu64
+        ")",
+        g_a.s->app.sync.command_id, pos(&g_a), pos(&g_b));
+  printf("PASS: failed send + failed connect -> same room %s, pause claim "
+         "%" PRIu64 " delivered on reconnect\n",
+         room, g_claim);
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(pump_until_ms(5000u, b_synced_playing), "B resumed with A");
+
+  /* 7c. A's pause claim is lost and the link drops before any ack. On
+   * reconnect to the same room the server's playing heartbeats carry an
+   * older commandId: A must resend its unacknowledged claim, not stall. */
+  a_frames = g_a.s->ws_states_sent;
+  g_drop_pause_sends = 1;
+  press(&g_a, MPX_BTN_ACCEPT);
+  g_claim = g_a.s->app.sync.command_id;
+  CHECK(g_drop_pause_sends == 0 && !g_a.s->plex.ws_connected &&
+            strcmp(g_a.s->app.room_code, room) == 0 &&
+            g_a.s->ws_states_sent == a_frames + 1u &&
+            g_a.s->ws_sent_command == g_claim &&
+            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED && !b_paused(),
+        "A's pause claim %" PRIu64
+        " was lost with the link (ws=%d sent=%" PRIu64 ")",
+        g_claim, (int)g_a.s->plex.ws_connected, g_a.s->ws_states_sent);
+  g_sent_goal = a_frames + 2u;
+  CHECK(pump_until_ms(8000u, a_claim_delivered),
+        "A resent its unacknowledged claim on reconnect (ws=%d cmd=%" PRIu64
+        " sent=%" PRIu64 " b_paused=%d b_cmd=%" PRIu64 ")",
+        (int)g_a.s->plex.ws_connected, g_a.s->app.sync.command_id,
+        g_a.s->ws_states_sent, (int)b_paused(), g_b.s->app.sync.command_id);
+  pump_for_ms(1500u); /* include at least one server State tick */
+  CHECK(a_claim_delivered() && g_a.s->app.sync.command_id == g_claim &&
+            g_a.s->app.sync.authority == MPX_AUTH_CONFIRMED &&
+            g_a.s->app.player_paused && gap(pos(&g_a), pos(&g_b)) <= 2u,
+        "A's resent claim was acknowledged (cmd=%" PRIu64 " authority=%d)",
+        g_a.s->app.sync.command_id, (int)g_a.s->app.sync.authority);
+  printf("PASS: unacknowledged pause claim %" PRIu64 " resent on same-room "
+         "reconnect\n",
+         g_claim);
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(pump_until_ms(5000u, b_synced_playing), "B resumed with A");
 
   /* 8. Leave over HTTPS. A's timeline and transcode stop are dropped (503),
    * so the stop stays pending and the periodic retry must release it. */
@@ -746,10 +1006,12 @@ int main(int argc, char **argv) {
             !mpx_console_stop_pending(g_b.player) &&
             !g_a.s->plex.ws_connected && !g_b.s->plex.ws_connected,
         "media closed and rooms left");
-  CHECK(g_a.s->app.last_drift_ms == 0 && g_b.s->app.last_drift_ms == 0 &&
-            g_a.s->app.room_code[0] == '\0' && g_b.s->app.room_code[0] == '\0',
-        "room drift and code cleared on leave (a=%" PRId64 " b=%" PRId64 ")",
-        (int64_t)g_a.s->app.last_drift_ms, (int64_t)g_b.s->app.last_drift_ms);
+  CHECK(
+      g_a.s->app.last_drift_ms == 0 && g_b.s->app.last_drift_ms == 0 &&
+          g_a.s->app.room_code[0] == '\0' && g_b.s->app.room_code[0] == '\0' &&
+          g_a.s->room_sync_code[0] == '\0' && g_b.s->room_sync_code[0] == '\0',
+      "room drift and code cleared on leave (a=%" PRId64 " b=%" PRId64 ")",
+      (int64_t)g_a.s->app.last_drift_ms, (int64_t)g_b.s->app.last_drift_ms);
   unsigned long active = active_transcodes();
   CHECK(active == 0u, "activeTranscodes=%lu", active);
   CHECK(g_a.s->link == MPX_CONSOLE_LINK_ONLINE &&
@@ -794,8 +1056,42 @@ int main(int argc, char **argv) {
          "command_id=0 (Room 1 reached %" PRIu64 ")\n",
          room2, room, room1_cmd);
   press(&g_a, MPX_BTN_BACK);
-  CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0',
+  CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0' &&
+            g_a.s->room_sync_code[0] == '\0',
         "A left Room 2");
+
+  /* 9b. Room 2 advertised the auth origin, a trusted origin distinct from
+   * the configured SyncPlay one. Room 3 advertises no endpoint (the proxy
+   * strips it from GET and POST /rooms), so A must dial the configured
+   * origin, not Room 2's. */
+  CHECK(strcmp(g_a.s->plex.syncplay_base_url, g_base_url) == 0 &&
+            ws_origin_is(g_base_url) && strcmp(g_base_url, g_syncplay_url) != 0,
+        "Room 2 used its advertised origin %s (syncplay=%s ws=%s)", g_base_url,
+        g_a.s->plex.syncplay_base_url, g_a_ws_origin);
+  snprintf(del, sizeof(del), "/rooms/%s", room2);
+  (void)harness_request("DELETE", del, g_a.s->plex.account_token, NULL);
+  CHECK(write(g_rooms_strip_wr, "xx", 2) == 2, "arm /rooms endpoint strip");
+  press(&g_a, MPX_BTN_MENU);
+  CHECK(pump_until_ms(5000u, a_fresh_room_synced) &&
+            strcmp(g_a.s->app.room_code, room2) != 0,
+        "A joined Room 3 (room=%s ws=%d)", g_a.s->app.room_code,
+        (int)g_a.s->plex.ws_connected);
+  char room3[MPX_APP_ROOM_CODE_MAX];
+  snprintf(room3, sizeof(room3), "%s", g_a.s->app.room_code);
+  CHECK(strcmp(g_a.s->plex.syncplay_base_url, g_syncplay_url) == 0 &&
+            strcmp(g_a.s->plex.syncplay_base_url, g_a.s->syncplay_url) == 0 &&
+            ws_origin_is(g_syncplay_url),
+        "Room 3 without an endpoint dials the configured origin %s, not "
+        "Room 2's %s (syncplay=%s ws=%s)",
+        g_syncplay_url, g_base_url, g_a.s->plex.syncplay_base_url,
+        g_a_ws_origin);
+  check_room_media(&g_a, room3, "102");
+  printf("PASS: Room 3 %s without an advertised endpoint dials configured "
+         "SyncPlay %s (Room 2 advertised %s)\n",
+         room3, g_syncplay_url, g_base_url);
+  press(&g_a, MPX_BTN_BACK);
+  CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0',
+        "A left Room 3");
 
   /* 10. Accounts reset: the PMS rejects the token mid-playback (401 on
    * /:/timeline) -> media closed, token cleared, PIN recovery. */
@@ -863,6 +1159,7 @@ int main(int argc, char **argv) {
   (void)kill(-g_proxy, SIGKILL);
   (void)waitpid(g_proxy, NULL, 0);
   close(g_timeline_401_wr);
+  close(g_rooms_strip_wr);
   printf("PASS: console_app.h PS4 + Switch HTTPS/WSS Watch Together\n");
   return 0;
 }
