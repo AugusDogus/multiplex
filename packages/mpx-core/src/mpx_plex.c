@@ -33,10 +33,12 @@ static MpxStatus read_id(MpxStrSlice obj, const char *key, char *out,
 static MpxStatus endpoint(const char *base, bool allow_ws, char out[256]) {
   MpxUrlParts url;
   if (mpx_url_parse(base, &url) != MPX_OK || (!allow_ws && url.websocket) ||
-      strcmp(url.path, "/"))
+      (strcmp(url.path, "/") && (!allow_ws || strcmp(url.path, "/ws"))))
     return MPX_ERR_INVALID_ARG;
   size_t n = strlen(base);
-  if (base[n - 1] == '/')
+  if (!strcmp(url.path, "/ws"))
+    n -= 3;
+  else if (base[n - 1] == '/')
     n--;
   if (n >= 256)
     return MPX_ERR_BUFFER_TOO_SMALL;
@@ -181,12 +183,11 @@ static const char *account_token(const MpxPlexClient *c) {
   return c->account_token[0] ? c->account_token : c->token;
 }
 
-static MpxStatus request(MpxPlexClient *c, PlexRoute route, const char *method,
-                         const char *path, MpxStrSlice *body) {
+static MpxStatus request_at(MpxPlexClient *c, PlexRoute route, const char *base,
+                            const char *method, const char *path,
+                            MpxStrSlice *body) {
   if (!c || !c->net.http_request)
     return MPX_ERR_INVALID_ARG;
-  const char *base = route == PIN || route == RESOURCES ? c->auth_base_url
-                                                        : c->server_base_url;
   const char *token = route == PMS         ? c->token
                       : route == RESOURCES ? account_token(c)
                                            : "";
@@ -221,6 +222,15 @@ static MpxStatus request(MpxPlexClient *c, PlexRoute route, const char *method,
   if (body)
     *body = (MpxStrSlice){(const char *)c->io_buf, resp.body_len};
   return MPX_OK;
+}
+
+static MpxStatus request(MpxPlexClient *c, PlexRoute route, const char *method,
+                         const char *path, MpxStrSlice *body) {
+  if (!c)
+    return MPX_ERR_INVALID_ARG;
+  const char *base = route == PIN || route == RESOURCES ? c->auth_base_url
+                                                        : c->server_base_url;
+  return request_at(c, route, base, method, path, body);
 }
 
 static MpxStatus identity(MpxPlexClient *c, char id[129], char version[64]) {
@@ -620,6 +630,84 @@ MpxStatus mpx_plex_report_timeline(MpxPlexClient *c, const char *key,
   return request(c, PMS, "GET", path, NULL);
 }
 
+static MpxStatus request_rooms(MpxPlexClient *c, const char *together,
+                               const char *method, MpxStrSlice *body) {
+  char base[256];
+  MpxStatus st = endpoint(together, false, base);
+  if (st != MPX_OK)
+    return st;
+  return request_at(c, RESOURCES, base, method, "/rooms", body);
+}
+
+static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
+  MpxPlexRoom room = {0};
+  MpxStatus st = read_id(obj, "code", room.code, sizeof(room.code));
+  if (st == MPX_ERR_NOT_FOUND)
+    st = read_id(obj, "id", room.code, sizeof(room.code));
+  if (st != MPX_OK)
+    return st == MPX_ERR_NOT_FOUND ? MPX_ERR_PARSE : st;
+  MpxStrSlice val;
+  st = mpx_json_find_value(obj, "syncplayUrl", &val);
+  if (st == MPX_OK && !(val.len == 4 && !memcmp(val.ptr, "null", 4))) {
+    char base[256];
+    if (val.len > sizeof(room.syncplay_url) + 1)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    if (memchr(val.ptr, 0, val.len) ||
+        mpx_json_find_str(obj, "syncplayUrl", room.syncplay_url,
+                          sizeof(room.syncplay_url)) != MPX_OK ||
+        endpoint(room.syncplay_url, true, base) != MPX_OK)
+      return MPX_ERR_PARSE;
+  } else if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+    return st;
+  *out = room;
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_list_rooms(MpxPlexClient *c, const char *together,
+                              MpxPlexRoom *rooms, size_t capacity,
+                              size_t *out_count) {
+  if (!rooms || !capacity || !out_count)
+    return MPX_ERR_INVALID_ARG;
+  MpxStrSlice body, arr;
+  MpxStatus st = request_rooms(c, together, "GET", &body);
+  if (st != MPX_OK)
+    return st;
+  if (mpx_json_find_value(body, "rooms", &arr) != MPX_OK)
+    return MPX_ERR_PARSE;
+  bool first = true;
+  size_t count = 0;
+  while (count < capacity) {
+    MpxStrSlice obj;
+    st = mpx_json_array_next(&arr, &first, &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      break;
+    if (st != MPX_OK)
+      return st;
+    st = read_room(obj, &rooms[count]);
+    if (st != MPX_OK)
+      return st;
+    count++;
+  }
+  *out_count = count;
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_discover_room(MpxPlexClient *c, const char *together,
+                                 MpxPlexRoom *room) {
+  size_t count;
+  MpxStatus st = mpx_plex_list_rooms(c, together, room, 1, &count);
+  return st == MPX_OK && !count ? MPX_ERR_NOT_FOUND : st;
+}
+
+MpxStatus mpx_plex_create_room(MpxPlexClient *c, const char *together,
+                               MpxPlexRoom *room) {
+  if (!room)
+    return MPX_ERR_INVALID_ARG;
+  MpxStrSlice body;
+  MpxStatus st = request_rooms(c, together, "POST", &body);
+  return st == MPX_OK ? read_room(body, room) : st;
+}
+
 MpxStatus mpx_plex_ws_close(MpxPlexClient *c) {
   if (!c || !c->ws_connected || !c->net.ws_close)
     return MPX_ERR_INVALID_ARG;
@@ -658,6 +746,7 @@ MpxStatus mpx_plex_ws_connect(MpxPlexClient *c, const char *room) {
   if (st != MPX_OK)
     return st;
   c->ws_connected = true;
+  c->ws_last_command = 0;
   return send_json(c, hello, (size_t)n);
 }
 
@@ -665,12 +754,15 @@ MpxStatus mpx_plex_ws_send_state(MpxPlexClient *c, uint64_t command,
                                  uint64_t pos, bool paused) {
   if (!c || !c->ws_connected)
     return MPX_ERR_INVALID_ARG;
-  char json[192];
-  int n = snprintf(
-      json, sizeof(json),
-      "{\"State\":{\"commandId\":%" PRIu64
-      ",\"playstate\":{\"position\":%" PRIu64 ".%03u,\"paused\":%s}}}",
-      command, pos / 1000, (unsigned)(pos % 1000), paused ? "true" : "false");
+  /* Local claims carry both the emulator ID and the live client counter. */
+  char json[224];
+  int n =
+      snprintf(json, sizeof(json),
+               "{\"State\":{\"commandId\":%" PRIu64
+               ",\"ignoringOnTheFly\":{\"client\":%" PRIu64 "}"
+               ",\"playstate\":{\"position\":%" PRIu64 ".%03u,\"paused\":%s}}}",
+               command, command, pos / 1000, (unsigned)(pos % 1000),
+               paused ? "true" : "false");
   if (n < 0 || (size_t)n >= sizeof(json))
     return MPX_ERR_BUFFER_TOO_SMALL;
   return send_json(c, json, (size_t)n);
@@ -703,6 +795,69 @@ static MpxStatus milliseconds(MpxStrSlice value, uint64_t *out) {
   return MPX_OK;
 }
 
+static MpxStatus reply_ping(MpxPlexClient *c, MpxStrSlice frame) {
+  uint64_t ping;
+  MpxStatus st = mpx_json_find_u64(frame, "Ping", &ping);
+  if (st == MPX_ERR_NOT_FOUND)
+    return MPX_ERR_INCOMPLETE;
+  if (st != MPX_OK)
+    return st;
+  char json[32];
+  int n = snprintf(json, sizeof(json), "{\"Pong\":%" PRIu64 "}", ping);
+  if (n < 0 || (size_t)n >= sizeof(json))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  st = send_json(c, json, (size_t)n);
+  return st == MPX_OK ? MPX_ERR_INCOMPLETE : st;
+}
+
+static MpxStatus live_state(MpxPlexClient *c, MpxStrSlice state,
+                            MpxSyncEvent *event) {
+  MpxStrSlice counters, ping, latency;
+  uint64_t server = 0, client = 0;
+  MpxStatus st = mpx_json_find_value(state, "ignoringOnTheFly", &counters);
+  if (st == MPX_OK) {
+    st = mpx_json_find_u64(counters, "client", &client);
+    if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+      return st;
+    st = mpx_json_find_u64(counters, "server", &server);
+  }
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+    return st;
+  bool acknowledge = st == MPX_OK;
+  /* Plain ticks must not look stale after a server change. */
+  event->command_id = acknowledge ? server
+                      : client    ? client
+                                  : c->ws_last_command;
+  st = mpx_json_find_value(state, "ping", &ping);
+  if (st == MPX_OK)
+    st = mpx_json_find_value(ping, "latencyCalculation", &latency);
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+    return st;
+  char tail[128] = {0};
+  if (st == MPX_OK) {
+    /* Validate decimal seconds but echo the original precision. */
+    uint64_t ms;
+    if (latency.len > 32 || milliseconds(latency, &ms) != MPX_OK)
+      return MPX_ERR_PARSE;
+    int n = snprintf(tail, sizeof(tail),
+                     ",\"ping\":{\"latencyCalculation\":%.*s,"
+                     "\"clientLatencyCalculation\":%" PRIu64 ".%03u}",
+                     (int)latency.len, latency.ptr, event->now_ms / 1000,
+                     (unsigned)(event->now_ms % 1000));
+    if (n < 0 || (size_t)n >= sizeof(tail))
+      return MPX_ERR_BUFFER_TOO_SMALL;
+  } else if (!acknowledge)
+    return MPX_OK;
+  char json[224];
+  int n = snprintf(json, sizeof(json),
+                   "{\"State\":{\"ignoringOnTheFly\":{\"client\":0,"
+                   "\"server\":%" PRIu64 "}%s}}",
+                   server, tail);
+  if (n < 0 || (size_t)n >= sizeof(json))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  return send_json(c, json, (size_t)n);
+}
+
 MpxStatus mpx_plex_ws_poll(MpxPlexClient *c, uint64_t now, MpxSyncEvent *out) {
   if (!c || !c->ws_connected || !out)
     return MPX_ERR_INVALID_ARG;
@@ -722,11 +877,10 @@ MpxStatus mpx_plex_ws_poll(MpxPlexClient *c, uint64_t now, MpxSyncEvent *out) {
     MpxStrSlice error;
     return mpx_json_find_value(frame, "Error", &error) == MPX_OK
                ? MPX_ERR_PROTOCOL
-               : MPX_ERR_INCOMPLETE;
+               : reply_ping(c, frame);
   }
   MpxSyncEvent event = {.kind = MPX_SYNC_EVT_REMOTE_STATE, .now_ms = now};
   if (st != MPX_OK ||
-      mpx_json_find_u64(state, "commandId", &event.command_id) != MPX_OK ||
       mpx_json_find_value(state, "playstate", &playstate) != MPX_OK ||
       mpx_json_find_bool(playstate, "paused", &event.paused) != MPX_OK ||
       mpx_json_find_value(playstate, "position", &pos) != MPX_OK ||
@@ -740,6 +894,13 @@ MpxStatus mpx_plex_ws_poll(MpxPlexClient *c, uint64_t now, MpxSyncEvent *out) {
     if (st != MPX_OK)
       return st;
   }
+  st = mpx_json_find_u64(state, "commandId", &event.command_id);
+  if (st == MPX_ERR_NOT_FOUND)
+    st = live_state(c, state, &event);
+  if (st != MPX_OK)
+    return st;
+  if (event.command_id > c->ws_last_command)
+    c->ws_last_command = event.command_id;
   *out = event;
   return MPX_OK;
 }

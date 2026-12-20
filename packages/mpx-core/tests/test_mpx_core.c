@@ -1327,7 +1327,8 @@ static void run_app_controller_tests(void) {
 
   inp.buttons_pressed = MPX_BTN_ACCEPT;
   (void)mpx_app_tick(&app, &inp, 1900u);
-  EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_kind == MPX_MEDIA_MOVIE,
+  EXPECT(app.screen == MPX_SCREEN_PLAYER &&
+             app.player_kind == MPX_MEDIA_MOVIE && !app.player_in_room,
          "player vod started");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render player vod");
 
@@ -1343,7 +1344,9 @@ static void run_app_controller_tests(void) {
   /* Watch Together Room: ready toggle, chat send, reaction picker, SyncPlay */
   inp.buttons_pressed = MPX_BTN_MENU;
   (void)mpx_app_tick(&app, &inp, 2100u);
-  EXPECT(app.screen == MPX_SCREEN_ROOM, "room opened");
+  EXPECT(app.screen == MPX_SCREEN_ROOM &&
+             app.prev_screen == MPX_SCREEN_PLAYER && app.player_in_room,
+         "menu brings solo playback into the room");
   bool was_ready = app.seats[app.local_seat_index].ready;
   app.room_zone = MPX_ROOM_FOCUS_READY;
   inp.buttons_pressed = MPX_BTN_ACCEPT;
@@ -1370,6 +1373,20 @@ static void run_app_controller_tests(void) {
   EXPECT(strstr(perf_buf, "MPX_PERF {") != NULL &&
              strstr(perf_buf, "\"platform\":\"gamecube\"") != NULL,
          "app perf payload");
+
+  app.last_drift_ms = -82;
+  inp.buttons_pressed = MPX_BTN_BACK;
+  (void)mpx_app_tick(&app, &inp, 2500u);
+  EXPECT(app.screen == MPX_SCREEN_HOME && !app.player_in_room &&
+             app.last_drift_ms == 0,
+         "back clears room playback and drift");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
+  inp.buttons_pressed = MPX_BTN_MENU;
+  (void)mpx_app_tick(&app, &inp, 2600u);
+  app.last_drift_ms = 42;
+  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_DETAIL) == MPX_OK &&
+             !app.player_in_room && app.last_drift_ms == 0,
+         "programmatic room exit clears playback and drift");
 
   printf("  [PASS] MpxApp (5 screens, focus memory, 5 media kinds, SyncPlay "
          "Room + MPX_PERF)\n");

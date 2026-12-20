@@ -37,7 +37,8 @@ typedef struct MpxMbedTlsContext {
 
 /* Include the terminating NUL in ca_pem_len for zero-copy PEM input.
  * Unterminated input is limited to 8192 bytes. NULL, 0 uses the system CA
- * file when available. Shut down the socket HAL before free. */
+ * file on POSIX and embedded roots elsewhere. Shut down the socket HAL
+ * before free. */
 MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *ca_pem,
                                size_t ca_pem_len, MpxTlsOps *out_ops);
 #ifdef MPX_TLS_GX_DRBG

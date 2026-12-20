@@ -11,7 +11,7 @@ typedef atomic_uint MpxAtomicUInt;
 #endif
 
 enum {
-  MPX_PCM_RING_FRAMES = 4096,
+  MPX_PCM_RING_FRAMES = 8192,
   MPX_KV_SLOTS = 8,
   MPX_KV_KEY_MAX = 48,
   MPX_KV_VALUE_MAX = 1024

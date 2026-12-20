@@ -25,6 +25,7 @@ TLS_SRC=""
 TLS_FLAGS=""
 TLS_LIBS=""
 TLS_OBJ=""
+EMBEDDED_TLS_OBJ=""
 OBJS=""
 
 echo "Building mpx-core release objects with $CC for footprint & zero-malloc audit..."
@@ -44,13 +45,16 @@ if command -v pkg-config >/dev/null && pkg-config --exists mbedtls; then
   TLS_LIBS=$(pkg-config --libs mbedtls mbedx509 mbedcrypto openssl)
   TLS_OBJ="$BUILD_DIR/mpx_tls_mbedtls.o"
   $CC $CFLAGS $INCLUDES $TLS_FLAGS -c "$TLS_SRC" -o "$TLS_OBJ"
+  EMBEDDED_TLS_OBJ="$BUILD_DIR/mpx_tls_embedded.o"
+  $CC $CFLAGS $INCLUDES $TLS_FLAGS -U__unix__ -U__APPLE__ \
+    -c "$TLS_SRC" -o "$EMBEDDED_TLS_OBJ"
 else
   echo "SKIP: Mbed TLS unavailable"
 fi
 
 if command -v nm >/dev/null 2>&1; then
   # shellcheck disable=SC2086
-  if nm -u $OBJS $TLS_OBJ | grep -E ' _?(malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
+  if nm -u $OBJS $TLS_OBJ $EMBEDDED_TLS_OBJ | grep -E ' _?(malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
     echo "ERROR: heap allocation symbol detected in mpx-core src/*.c!" >&2
     exit 1
   fi
@@ -92,6 +96,14 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
     openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
       -days 1 -extfile "$dir/ext" -out "$dir/server.pem"
     ./test_mpx_net_player "$clip" "$dir/ca.pem" "$dir/server.pem" "$dir/server.key"
+    echo "Testing non-POSIX embedded roots against a self-signed peer..."
+    $CC $CFLAGS $INCLUDES $TLS_FLAGS $OBJS "$EMBEDDED_TLS_OBJ" \
+      "$PKG_DIR/tests/test_mpx_net_player.c" $TLS_LIBS -lm -o test_embedded_tls
+    openssl req -new -x509 -key "$dir/server.key" -days 1 -subj /CN=loopback \
+      -addext subjectAltName=IP:127.0.0.1 -out "$dir/self.pem"
+    # The explicit CA trusts this peer. The same HTTPS and WSS connections
+    # must be rejected with the adapter's NULL, 0 default trust store.
+    ./test_embedded_tls "$clip" "$dir/self.pem" "$dir/self.pem" "$dir/server.key"
   else
     ./test_mpx_net_player "$clip"
   fi

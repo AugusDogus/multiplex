@@ -1,6 +1,7 @@
 #include "mpx_tls_mbedtls.h"
 
 #ifdef MPX_ENABLE_TLS
+#include "mpx_ca_bundle.h"
 #include "mpx_sock_internal.h"
 #include <psa/crypto.h>
 #include <string.h>
@@ -199,10 +200,11 @@ static MpxStatus load_ca(mbedtls_x509_crt *ca, const uint8_t *pem, size_t len) {
   for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); ++i)
     if (mbedtls_x509_crt_parse_file(ca, paths[i]) >= 0)
       return MPX_OK;
-  return MPX_ERR_IO;
-#else
-  return MPX_ERR_UNSUPPORTED;
 #endif
+  return mbedtls_x509_crt_parse(ca, mpx_default_ca_bundle_pem(),
+                                sizeof(MPX_DEFAULT_CA_BUNDLE_PEM)) == 0
+             ? MPX_OK
+             : MPX_ERR_PARSE;
 }
 
 #ifdef MPX_TLS_GX_DRBG

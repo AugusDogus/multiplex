@@ -218,37 +218,61 @@ static void remember_stop_url(MpxMediaPlayer *p) {
   }
 }
 
+static MpxStatus send_stop(MpxMediaPlayer *p, const char *url,
+                           const char *headers) {
+  MpxHttpResponse response = {0};
+  MpxStatus st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0,
+                                     NULL, 0, &response);
+  if (st != MPX_OK)
+    return MPX_ERR_IO;
+  if (response.status_code == 404 || response.status_code == 410)
+    return MPX_OK;
+  if (response.status_code == 401)
+    return MPX_ERR_UNAUTHORIZED;
+  if (response.status_code < 200 || response.status_code >= 300)
+    return MPX_ERR_PROTOCOL;
+  return MPX_OK;
+}
+
 MpxStatus mpx_player_retry_stop(MpxMediaPlayer *p) {
   if (!p || !p->net.http_request)
     return MPX_ERR_INVALID_ARG;
   if (!p->pending_stop_url[0])
     return MPX_OK;
-  MpxHttpResponse response = {0};
-  MpxStatus st =
-      p->net.http_request(p->net.ctx, "GET", p->pending_stop_url,
-                          p->pending_stop_headers, NULL, 0, NULL, 0, &response);
+  /* Plex can reuse the client ID as the session. Never stop its replacement. */
+  if (!strcmp(p->pending_stop_url, p->stop_url))
+    return MPX_ERR_INCOMPLETE;
+  MpxStatus st = send_stop(p, p->pending_stop_url, p->pending_stop_headers);
   if (st != MPX_OK)
-    return MPX_ERR_IO;
-  if (response.status_code < 200 || response.status_code >= 300)
-    return MPX_ERR_PROTOCOL;
+    return st;
   memset(p->pending_stop_headers, 0, sizeof(p->pending_stop_headers));
   p->pending_stop_url[0] = 0;
   return MPX_OK;
 }
 
-static MpxStatus player_close(void *v) {
-  MpxMediaPlayer *p = v;
-  if (!p)
-    return MPX_ERR_INVALID_ARG;
-  MpxStatus st = MPX_OK;
-  if (p->stop_url[0]) {
-    memcpy(p->pending_stop_url, p->stop_url, sizeof(p->stop_url));
-    p->stop_url[0] = 0;
-    st = plex_headers(p->url, p->pending_stop_url, p->pending_stop_headers,
-                      sizeof(p->pending_stop_headers));
+static MpxStatus stop_transcode(MpxMediaPlayer *p) {
+  MpxStatus st = mpx_player_retry_stop(p);
+  if (!p->stop_url[0])
+    return st;
+  char headers[sizeof(p->pending_stop_headers)] = {0};
+  MpxStatus active =
+      plex_headers(p->url, p->stop_url, headers, sizeof(headers));
+  if (active != MPX_OK)
+    return active;
+  if (p->pending_stop_url[0] && strcmp(p->pending_stop_url, p->stop_url)) {
+    /* The retry slot still belongs to the older unreachable origin. */
+    (void)send_stop(p, p->stop_url, headers);
+    return st;
   }
-  if (st == MPX_OK)
-    st = mpx_player_retry_stop(p);
+  memcpy(p->pending_stop_url, p->stop_url, sizeof(p->stop_url));
+  memcpy(p->pending_stop_headers, headers, sizeof(headers));
+  p->stop_url[0] = 0;
+  return mpx_player_retry_stop(p);
+}
+
+static MpxStatus close_stream(MpxMediaPlayer *p, bool reopening) {
+  MpxStatus st = stop_transcode(p);
+  p->stop_url[0] = 0;
   MpxStatus audio_st = MPX_OK;
   if (p->state != MPX_PLAYER_IDLE && p->audio.close)
     audio_st = p->audio.close(p->audio.ctx);
@@ -256,7 +280,11 @@ static MpxStatus player_close(void *v) {
   p->has_audio_decoder = false;
   p->url[0] = p->playlist_url[0] = 0;
   p->position_ms = p->media_len = p->wav_frames = 0;
-  return st == MPX_OK ? audio_st : st;
+  return reopening || audio_st != MPX_OK ? audio_st : st;
+}
+
+static MpxStatus player_close(void *v) {
+  return v ? close_stream(v, false) : MPX_ERR_INVALID_ARG;
 }
 
 static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
@@ -274,12 +302,10 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
     char headers[sizeof(p->pending_stop_headers)] = {0};
     MpxStatus st =
         plex_headers(source, p->pending_stop_url, headers, sizeof(headers));
-    if (st != MPX_OK)
-      return st;
-    if (headers[0])
+    if (st == MPX_OK && headers[0])
       memcpy(p->pending_stop_headers, headers, sizeof(headers));
   }
-  MpxStatus st = player_close(p);
+  MpxStatus st = close_stream(p, true);
   if (st != MPX_OK)
     return st;
   memcpy(p->url, source, strlen(source) + 1);
@@ -410,17 +436,15 @@ MpxStatus mpx_player_init(MpxMediaPlayer *p, MpxNetHal net,
   return MPX_OK;
 }
 
-static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t elapsed) {
+static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t start, uint64_t end) {
   p->has_audio_decoder = p->read_pcm || p->wav_frames;
   if (!p->has_audio_decoder || !p->audio.submit_pcm16)
     return MPX_OK;
-  /* Bound catch-up after a stall. Submit at most 100 ms per tick. */
-  uint64_t offset = elapsed > 100 ? elapsed - 100 : 0;
-  while (offset < elapsed) {
-    size_t ms = elapsed - offset > 5 ? 5 : (size_t)(elapsed - offset);
+  uint64_t pos = p->position_ms > start ? p->position_ms : start;
+  while (pos < end) {
+    size_t ms = end - pos > 5 ? 5 : (size_t)(end - pos);
     size_t frames = ms * 48;
     int16_t pcm[480] = {0};
-    uint64_t pos = p->position_ms + offset;
     if (p->read_pcm) {
       MpxStatus st = p->read_pcm(p->ts.ctx, pos, pcm, frames);
       if (st != MPX_OK)
@@ -439,7 +463,7 @@ static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t elapsed) {
     MpxStatus st = p->audio.submit_pcm16(p->audio.ctx, pcm, frames);
     if (st != MPX_OK)
       return st;
-    offset += ms;
+    pos += ms;
   }
   return MPX_OK;
 }
@@ -459,8 +483,11 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
       target = p->position_ms;
     p->state = MPX_PLAYER_ENDED;
   }
+  /* Keep the newest 85 ms (4080 stereo frames) across the entire step,
+   * including steps that cross multiple HLS segment boundaries. */
+  const uint64_t audio_start = target > 85 ? target - 85 : 0;
   while (p->playlist_url[0] && target >= p->segment_end_ms) {
-    MpxStatus st = render_audio(p, p->segment_end_ms - p->position_ms);
+    MpxStatus st = render_audio(p, audio_start, p->segment_end_ms);
     if (st != MPX_OK)
       return st;
     p->position_ms = p->segment_end_ms;
@@ -468,7 +495,7 @@ MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
     if (st != MPX_OK || p->state == MPX_PLAYER_ENDED)
       return st;
   }
-  MpxStatus st = render_audio(p, target - p->position_ms);
+  MpxStatus st = render_audio(p, audio_start, target);
   if (st != MPX_OK)
     return st;
   p->position_ms = target;

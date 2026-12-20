@@ -364,6 +364,10 @@ MpxStatus mpx_app_set_screen(MpxApp *app, MpxScreen screen) {
   if (app == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
+  if (app->screen == MPX_SCREEN_ROOM && screen != MPX_SCREEN_ROOM) {
+    app->last_drift_ms = 0;
+    app->player_in_room = false;
+  }
   app->prev_screen = app->screen;
   app->screen = screen;
   return MPX_OK;
@@ -562,6 +566,7 @@ static void tick_player(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
   }
   if ((pressed & MPX_BTN_MENU) != 0u) {
     app->prev_screen = MPX_SCREEN_PLAYER;
+    app->player_in_room = true;
     app->screen = MPX_SCREEN_ROOM;
     return;
   }
@@ -626,7 +631,7 @@ static void tick_player(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
 
 static void tick_room(MpxApp *app, uint32_t pressed, uint64_t now_ms) {
   if ((pressed & MPX_BTN_BACK) != 0u) {
-    app->screen = MPX_SCREEN_HOME;
+    (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
     return;
   }
 
