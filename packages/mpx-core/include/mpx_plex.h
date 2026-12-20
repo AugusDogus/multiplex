@@ -95,6 +95,9 @@ MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *client, const MpxSyncState *sync,
                                 uint64_t now_ms, MpxSyncEvent *event);
 MpxStatus mpx_plex_ws_send_state(MpxPlexClient *client, uint64_t command_id,
                                  uint64_t position_ms, bool paused);
+MpxStatus mpx_plex_ws_send_state_ex(MpxPlexClient *client, uint64_t command_id,
+                                    uint64_t position_ms, bool paused,
+                                    bool do_seek, uint64_t now_ms);
 MpxStatus mpx_plex_ws_close(MpxPlexClient *client);
 #ifdef __cplusplus
 }

@@ -43,7 +43,8 @@ typedef struct MpxMediaPlayer {
   char stop_url[MPX_HLS_URI_MAX];
   union {
     MpxPendingStop pending_stops[MPX_PLAYER_MAX_PENDING_STOPS];
-    /* Existing console callers inspect the first URL to schedule retries. */
+    /* Consoles use the four-slot queue. Keep this first-slot alias for
+     * tests and ABI compatibility. */
     char pending_stop_url[MPX_HLS_URI_MAX];
   };
   /* A PES is not a decoded frame. Only the platform video decoder may

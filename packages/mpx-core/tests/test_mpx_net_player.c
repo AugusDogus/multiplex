@@ -1016,6 +1016,14 @@ static void test_live_claim(void) {
   }
   assert(sync.command_id == 2 && sync.authority == MPX_AUTH_CLAIMED &&
          c.ws_last_command == 2);
+  assert(strstr(live.sent, "\"doSeek\":true") &&
+         strstr(live.sent, "\"ping\":{\"clientLatencyCalculation\":0.000}"));
+  OK(mpx_plex_ws_send_state_ex(&c, 2, 20123, true, false, 4567));
+  assert(strstr(live.sent, "\"commandId\":2") &&
+         strstr(live.sent, "\"ignoringOnTheFly\":{\"client\":2}") &&
+         strstr(live.sent,
+                "\"paused\":true,\"position\":20.123,\"doSeek\":false") &&
+         strstr(live.sent, "\"ping\":{\"clientLatencyCalculation\":4.567}"));
   live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":0}}}";
   assert(mpx_plex_ws_poll_sync(&c, &sync, 300, &event) == MPX_ERR_INCOMPLETE);
   assert(strstr(live.sent, "\"server\":0"));
@@ -1175,6 +1183,11 @@ static void test_rooms(void) {
   OK(mpx_plex_set_endpoints(&c, c.auth_base_url, c.server_base_url,
                             room.syncplay_url));
   assert(!strcmp(c.syncplay_base_url, "wss://syncplay.plex.tv"));
+  c.net.ctx = "{\"rooms\":[{\"code\":\"nullable\",\"title\":null,"
+              "\"syncplayHost\":\"sp2.plex.tv\",\"syncplayPort\":null}]}";
+  OK(mpx_plex_discover_room(&c, base, &room));
+  assert(!strcmp(room.code, "nullable") && !room.title[0] &&
+         !strcmp(room.syncplay_url, "https://sp2.plex.tv"));
   c.net.ctx = "{\"rooms\":[]}";
   assert(mpx_plex_discover_room(&c, base, &room) == MPX_ERR_NOT_FOUND);
   c.net.ctx =

@@ -739,13 +739,20 @@ static MpxStatus request_rooms(MpxPlexClient *c, const char *together,
   return request_at(c, RESOURCES, base, method, "/rooms", json, body);
 }
 
+static MpxStatus room_value(MpxStrSlice obj, const char *key,
+                            MpxStrSlice *val) {
+  MpxStatus st = mpx_json_find_value(obj, key, val);
+  if (st == MPX_OK && val->len == 4 && !memcmp(val->ptr, "null", 4))
+    return MPX_ERR_NOT_FOUND;
+  return st;
+}
+
 /* Never match or trust a truncated source URI, URL or hostname. */
 static MpxStatus room_string(MpxStrSlice obj, const char *key, char *out,
                              size_t cap) {
   MpxStrSlice val;
-  MpxStatus st = mpx_json_find_value(obj, key, &val);
-  if (st == MPX_ERR_NOT_FOUND ||
-      (st == MPX_OK && val.len == 4 && !memcmp(val.ptr, "null", 4)))
+  MpxStatus st = room_value(obj, key, &val);
+  if (st == MPX_ERR_NOT_FOUND)
     return MPX_OK;
   if (st != MPX_OK || memchr(val.ptr, 0, val.len))
     return MPX_ERR_PARSE;
@@ -774,7 +781,10 @@ static MpxStatus room_endpoint(MpxStrSlice obj, MpxPlexRoom *room) {
           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")])
     return MPX_ERR_PARSE;
   uint64_t port = 443;
-  st = mpx_json_find_u64(obj, "syncplayPort", &port);
+  MpxStrSlice val;
+  st = room_value(obj, "syncplayPort", &val);
+  if (st == MPX_OK)
+    st = mpx_json_find_u64(obj, "syncplayPort", &port);
   if ((st != MPX_OK && st != MPX_ERR_NOT_FOUND) || !port || port > UINT16_MAX)
     return MPX_ERR_PARSE;
   int n = port == 443 ? snprintf(url, cap, "https://%s", host)
@@ -791,7 +801,10 @@ static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
     st = read_id(obj, "id", room.code, sizeof(room.code));
   if (st != MPX_OK)
     return st == MPX_ERR_NOT_FOUND ? MPX_ERR_PARSE : st;
-  st = mpx_json_find_str(obj, "title", room.title, sizeof(room.title));
+  MpxStrSlice val;
+  st = room_value(obj, "title", &val);
+  if (st == MPX_OK)
+    st = mpx_json_find_str(obj, "title", room.title, sizeof(room.title));
   if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
     return st;
   st = room_string(obj, "sourceUri", room.source_uri, sizeof(room.source_uri));
@@ -951,17 +964,26 @@ MpxStatus mpx_plex_ws_connect(MpxPlexClient *c, const char *room) {
 
 MpxStatus mpx_plex_ws_send_state(MpxPlexClient *c, uint64_t command,
                                  uint64_t pos, bool paused) {
+  return mpx_plex_ws_send_state_ex(c, command, pos, paused, true, 0u);
+}
+
+MpxStatus mpx_plex_ws_send_state_ex(MpxPlexClient *c, uint64_t command,
+                                    uint64_t pos, bool paused, bool do_seek,
+                                    uint64_t now_ms) {
   if (!c || !c->ws_connected)
     return MPX_ERR_INVALID_ARG;
   /* Local claims carry both the emulator ID and the live client counter. */
-  char json[224];
+  char json[256];
   int n =
       snprintf(json, sizeof(json),
                "{\"State\":{\"commandId\":%" PRIu64
+               ",\"playstate\":{\"paused\":%s,\"position\":%" PRIu64
+               ".%03u,\"doSeek\":%s}"
                ",\"ignoringOnTheFly\":{\"client\":%" PRIu64 "}"
-               ",\"playstate\":{\"position\":%" PRIu64 ".%03u,\"paused\":%s}}}",
-               command, command, pos / 1000, (unsigned)(pos % 1000),
-               paused ? "true" : "false");
+               ",\"ping\":{\"clientLatencyCalculation\":%" PRIu64 ".%03u}}}",
+               command, paused ? "true" : "false", pos / 1000,
+               (unsigned)(pos % 1000), do_seek ? "true" : "false", command,
+               now_ms / 1000, (unsigned)(now_ms % 1000));
   if (n < 0 || (size_t)n >= sizeof(json))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxStatus st = send_json(c, json, (size_t)n);
