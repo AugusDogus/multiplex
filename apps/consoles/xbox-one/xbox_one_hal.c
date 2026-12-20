@@ -140,6 +140,9 @@ MpxStatus mpx_xbox_one_hal_init(MpxXboxOneContext *ctx, MpxXboxOneModel model,
   if (st != MPX_OK) {
     return st;
   }
+  /* Winsock: mpx_sock_net_init runs WSAStartup and seeds WebSocket nonces
+   * from BCryptGenRandom, so no extra network or entropy wiring is needed. */
+  ctx->network_ready = true;
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);

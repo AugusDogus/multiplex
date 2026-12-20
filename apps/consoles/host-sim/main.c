@@ -7,6 +7,7 @@
  * piglet / DX12 without CPU framebuffer rasterization.
  */
 #include "../cinema.h"
+#include "avcodec_decode.h"
 #include "mpx_app.h"
 #include "mpx_console_io.h"
 #include "mpx_core.h"
@@ -15,6 +16,7 @@
 #include "mpx_player.h"
 #include "mpx_plex.h"
 #include "mpx_sock_hal.h"
+#include "mpx_tls_mbedtls.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <errno.h>
@@ -26,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* ============================================================================
@@ -1099,6 +1102,8 @@ typedef struct SimRaster {
   uint32_t h;
   bool even_scanlines;
   const LiveBundle *live_bundle;
+  /* Real decoded H.264 picture used for MPX_DRAW_VIDEO_PLANE when present. */
+  const HostAvDecoder *live_video;
   uint32_t *fb;
   uint8_t *ui_mask; /* 1 where non-full-bleed UI commands draw */
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
@@ -1174,6 +1179,28 @@ static const SimTexture *sim_get_texture(SimRaster *r, uint32_t tex_id,
   }
   if (r->tex_count >= SIM_TEX_CACHE_MAX) {
     return &r->tex_cache[0];
+  }
+
+  if (is_video && r->live_video != NULL &&
+      r->live_video->video_frames_decoded > 0u) {
+    const HostAvDecoder *v = r->live_video;
+    size_t n = (size_t)v->width * v->height;
+    uint32_t *px = (uint32_t *)malloc(n * sizeof(uint32_t));
+    if (px == NULL) {
+      return NULL;
+    }
+    memcpy(px, v->rgba, n * sizeof(uint32_t));
+    grade_live_video(px, v->width, v->height);
+    if (r->even_scanlines) {
+      deflicker_texture_480i(px, v->width, v->height);
+    }
+    SimTexture *slot = &r->tex_cache[r->tex_count++];
+    slot->tex_id = tex_id;
+    slot->is_video = true;
+    slot->w = v->width;
+    slot->h = v->height;
+    slot->pixels = px;
+    return slot;
   }
 
   /* Live bundle texture lookup before falling back to procedural cinema art */
@@ -1902,17 +1929,28 @@ typedef struct LiveServerSession {
   uint64_t bytes_downloaded;
   uint64_t pcm_frames_submitted;
   uint64_t pcm_frames_dropped;
+  uint64_t video_frames_decoded;
+  uint64_t audio_frames_decoded;
   uint64_t playback_pos_ms;
   uint64_t playback_dur_ms;
   char played_rating_key[16];
   char played_title[MPX_APP_TITLE_MAX];
+  const char *auth_path;
+  bool tls_enabled;
   bool timeline_reported;
   bool initialized;
 } LiveServerSession;
 
 static MpxPlayerBuffer g_live_player_buf;
 static uint8_t g_live_plex_io_buf[65536];
+static HostAvDecoder g_live_av;
+#ifdef MPX_ENABLE_TLS
+static MpxMbedTlsContext g_live_tls;
+static MpxTlsOps g_live_tls_ops;
+#endif
 
+/* Stops networking and TLS. The decoder outlives the session so its last
+ * picture can be painted into the video plane; main() frees it. */
 static void live_server_shutdown(LiveServerSession *ls) {
   if (ls == NULL || !ls->initialized) {
     return;
@@ -1924,6 +1962,12 @@ static void live_server_shutdown(LiveServerSession *ls) {
     (void)ls->audio_hal.close(ls->audio_hal.ctx);
   }
   mpx_sock_net_shutdown(&ls->net_ctx);
+#ifdef MPX_ENABLE_TLS
+  if (ls->tls_enabled) {
+    mpx_tls_mbedtls_free(&g_live_tls);
+    ls->tls_enabled = false;
+  }
+#endif
   ls->initialized = false;
 }
 
@@ -2085,6 +2129,68 @@ static void enrich_live_server_app(MpxApp *app, const LiveServerSession *ls,
                    "POPCORN");
 }
 
+/* PIN auth against the auth endpoint. With --auto-approve-emulate the local
+ * emulator approves the PIN. The approved token is persisted server-bound
+ * (keyed by machineIdentifier) and reloaded to prove the round trip. */
+static bool live_server_pin_auth(LiveServerSession *ls,
+                                 bool auto_approve_emulate) {
+  MpxStatus st = mpx_plex_pin_request(&ls->plex);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_pin_request failed (%d)\n", (int)st);
+    return false;
+  }
+  printf("  [LIVE SERVER] PIN requested | pin_id=%" PRIu64 " | code=%s\n",
+         ls->plex.pin_id, ls->plex.pin_code);
+
+  if (auto_approve_emulate) {
+    if (!live_server_approve_emulate_pin(ls)) {
+      return false;
+    }
+    printf("  [LIVE SERVER] PIN %" PRIu64 " auto-approved via emulate\n",
+           ls->plex.pin_id);
+  }
+
+  int max_polls = auto_approve_emulate ? 5 : 60;
+  struct timespec wait_ts = auto_approve_emulate
+                                ? (struct timespec){0, 50000000L}
+                                : (struct timespec){1, 0L};
+  st = MPX_ERR_INCOMPLETE;
+  for (int attempt = 0; attempt < max_polls; ++attempt) {
+    st = mpx_plex_pin_poll(&ls->plex);
+    if (st != MPX_ERR_INCOMPLETE) {
+      break;
+    }
+    nanosleep(&wait_ts, NULL);
+  }
+  if (st != MPX_OK) {
+    fprintf(stderr,
+            "ERROR: mpx_plex_pin_poll failed (%d); the PIN was not approved "
+            "in time. Approve code %s and rerun.\n",
+            (int)st, ls->plex.pin_code);
+    return false;
+  }
+  st = mpx_plex_save_token(&ls->plex);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_save_token failed (%d)\n", (int)st);
+    return false;
+  }
+  memset(ls->plex.token, 0, sizeof(ls->plex.token));
+  st = mpx_plex_load_token(&ls->plex);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_load_token after PIN failed (%d)\n",
+            (int)st);
+    return false;
+  }
+  printf("  [LIVE SERVER] auth=pin (server-bound token persisted & reloaded, "
+         "redacted)\n");
+  return true;
+}
+
+static bool live_server_fail(LiveServerSession *ls) {
+  live_server_shutdown(ls);
+  return false;
+}
+
 static bool live_server_run(LiveServerSession *ls, MpxApp *app,
                             const char *server_url, const char *token,
                             bool auto_approve_emulate) {
@@ -2097,25 +2203,48 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   }
   ls->initialized = true;
 
+#ifdef MPX_ENABLE_TLS
+  st = mpx_tls_mbedtls_init(&g_live_tls, NULL, 0u, &g_live_tls_ops);
+  if (st == MPX_OK) {
+    ls->net_ctx.tls_ops = &g_live_tls_ops;
+    ls->tls_enabled = true;
+  } else {
+    fprintf(stderr,
+            "WARN: Mbed TLS init failed (%d), likely no system CA bundle. "
+            "http:// and ws:// still work; https:// and wss:// will fail.\n",
+            (int)st);
+  }
+#endif
+  printf("  [LIVE SERVER] tls=%s\n",
+         ls->tls_enabled ? "mbedtls (https/wss enabled)" : "disabled");
+
   st = mpx_pcm_ring_init(&ls->audio_ctx, &ls->audio_hal);
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: mpx_pcm_ring_init failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
   st = mpx_kv_storage_init_ram(&ls->storage_ctx, &ls->storage_hal);
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: mpx_kv_storage_init_ram failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
   st = mpx_player_init(&ls->player, ls->net_hal, &ls->audio_hal,
                        g_live_player_buf.net_buf,
                        sizeof(g_live_player_buf.net_buf), &ls->media_hal);
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: mpx_player_init failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
+  }
+  st = host_av_decoder_init(&g_live_av);
+  if (st == MPX_OK) {
+    st = host_av_decoder_attach(&g_live_av, &ls->player);
+  }
+  if (st != MPX_OK) {
+    fprintf(stderr,
+            "ERROR: libavcodec H.264/AAC decoder setup failed (%d). Check the "
+            "FFmpeg build includes the h264 and aac decoders.\n",
+            (int)st);
+    return live_server_fail(ls);
   }
   st = mpx_plex_init(&ls->plex, ls->net_hal, ls->storage_hal, server_url,
                      "mpx-host-sim", g_live_plex_io_buf,
@@ -2123,94 +2252,65 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: mpx_plex_init(%s) failed (%d)\n", server_url,
             (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
 
-  /* 1. Verify GET /identity */
+  /* 1. GET /identity first, without any token, to bind credentials to the
+   *    server's machineIdentifier. */
   st = mpx_plex_check_identity(&ls->plex);
   if (st != MPX_OK) {
-    fprintf(stderr, "ERROR: mpx_plex_check_identity failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    fprintf(stderr,
+            "ERROR: GET %s/identity failed (%d). Is the server reachable?\n",
+            server_url, (int)st);
+    return live_server_fail(ls);
   }
-  printf("  [LIVE SERVER] identity OK | machine_id=%s | version=%s\n",
+  printf("  [LIVE SERVER] identity OK (no token sent) | machine_id=%s | "
+         "version=%s\n",
          ls->plex.machine_id, ls->plex.server_version);
 
-  /* 2. Authenticate via --token or PIN flow */
+  /* 2. Server-bound credentials: --token seeds the store, otherwise load. */
   if (token != NULL && token[0] != '\0') {
     if (strlen(token) >= sizeof(ls->plex.token)) {
       fprintf(stderr, "ERROR: --token exceeds maximum length\n");
-      live_server_shutdown(ls);
-      return false;
+      return live_server_fail(ls);
     }
     copy_str_bounded(ls->plex.token, sizeof(ls->plex.token), token);
     st = mpx_plex_save_token(&ls->plex);
     if (st != MPX_OK) {
       fprintf(stderr, "ERROR: supplied --token rejected (%d)\n", (int)st);
-      live_server_shutdown(ls);
-      return false;
-    }
-    printf("  [LIVE SERVER] auth=token (stored in RAM KV, redacted)\n");
-  } else {
-    st = mpx_plex_pin_request(&ls->plex);
-    if (st != MPX_OK) {
-      fprintf(stderr, "ERROR: mpx_plex_pin_request failed (%d)\n", (int)st);
-      live_server_shutdown(ls);
-      return false;
-    }
-    printf("  [LIVE SERVER] PIN requested | pin_id=%" PRIu64 " | code=%s\n",
-           ls->plex.pin_id, ls->plex.pin_code);
-
-    if (auto_approve_emulate) {
-      if (!live_server_approve_emulate_pin(ls)) {
-        live_server_shutdown(ls);
-        return false;
-      }
-      printf("  [LIVE SERVER] PIN %" PRIu64 " auto-approved via emulate\n",
-             ls->plex.pin_id);
-    }
-
-    int max_polls = auto_approve_emulate ? 5 : 60;
-    struct timespec wait_ts = auto_approve_emulate
-                                  ? (struct timespec){0, 50000000L}
-                                  : (struct timespec){1, 0L};
-    st = MPX_ERR_INCOMPLETE;
-    for (int attempt = 0; attempt < max_polls; ++attempt) {
-      st = mpx_plex_pin_poll(&ls->plex);
-      if (st != MPX_ERR_INCOMPLETE) {
-        break;
-      }
-      nanosleep(&wait_ts, NULL);
-    }
-    if (st != MPX_OK) {
-      fprintf(stderr, "ERROR: mpx_plex_pin_poll failed (%d)\n", (int)st);
-      live_server_shutdown(ls);
-      return false;
-    }
-    st = mpx_plex_save_token(&ls->plex);
-    if (st != MPX_OK) {
-      fprintf(stderr, "ERROR: mpx_plex_save_token failed (%d)\n", (int)st);
-      live_server_shutdown(ls);
-      return false;
+      return live_server_fail(ls);
     }
     memset(ls->plex.token, 0, sizeof(ls->plex.token));
-    st = mpx_plex_load_token(&ls->plex);
-    if (st != MPX_OK) {
-      fprintf(stderr, "ERROR: mpx_plex_load_token failed (%d)\n", (int)st);
-      live_server_shutdown(ls);
-      return false;
-    }
-    printf("  [LIVE SERVER] auth=pin (token persisted & reloaded, redacted)\n");
   }
+  st = mpx_plex_load_token(&ls->plex);
+  printf("  [LIVE SERVER] credentials_load=%d (%s)\n", (int)st,
+         st == MPX_OK ? "server-bound token found" : "no stored token");
 
-  /* 3. Fetch catalog into MpxApp */
-  st = mpx_plex_fetch_catalog(&ls->plex, app);
+  /* 3. Catalog. A 401 clears the stored token and falls back to PIN auth. */
+  bool have_token = st == MPX_OK;
+  ls->auth_path = "token";
+  if (have_token) {
+    st = mpx_plex_fetch_catalog(&ls->plex, app);
+    if (st == MPX_ERR_UNAUTHORIZED) {
+      printf("  [LIVE SERVER] catalog=401 -> stored token cleared, "
+             "recovering via PIN\n");
+      have_token = false;
+      ls->auth_path = "401->pin";
+    }
+  } else {
+    ls->auth_path = "pin";
+  }
+  if (!have_token) {
+    if (!live_server_pin_auth(ls, auto_approve_emulate)) {
+      return live_server_fail(ls);
+    }
+    st = mpx_plex_fetch_catalog(&ls->plex, app);
+  }
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: mpx_plex_fetch_catalog failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
+  printf("  [LIVE SERVER] auth=%s catalog OK\n", ls->auth_path);
   memcpy(ls->shelves, app->shelves, sizeof(ls->shelves));
   ls->active_shelf = app->active_shelf;
 
@@ -2219,7 +2319,7 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
     total_items += app->shelves[s].item_count;
   }
 
-  /* 4. Open live HLS stream, step player, demux MPEG-TS, submit PCM, report timeline */
+  /* 4. Open live HLS, decode real H.264 + AAC across >= 2 segments. */
   const MpxCatalogItem *play_item = NULL;
   if (app->shelves[MPX_MEDIA_MOVIE].item_count > 0u) {
     play_item = &app->shelves[MPX_MEDIA_MOVIE].items[0];
@@ -2228,32 +2328,37 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   }
   if (play_item == NULL || play_item->rating_key[0] == '\0') {
     fprintf(stderr, "ERROR: no playable catalog item found for HLS playback\n");
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
 
   copy_str_bounded(ls->played_rating_key, sizeof(ls->played_rating_key),
                    play_item->rating_key);
   copy_str_bounded(ls->played_title, sizeof(ls->played_title), play_item->title);
+  ls->playback_dur_ms = play_item->duration_ms > 0u
+                            ? (uint64_t)play_item->duration_ms
+                            : (uint64_t)default_duration_for_kind(play_item->kind);
 
   st = mpx_plex_start_playback(&ls->plex, &ls->media_hal, play_item->rating_key,
                                play_item->kind, 0u);
-  if (st != MPX_OK) {
-    fprintf(stderr, "ERROR: mpx_plex_start_playback(key=%s) failed (%d)\n",
-            play_item->rating_key, (int)st);
-    live_server_shutdown(ls);
-    return false;
+  if (st != MPX_OK || g_live_av.error != MPX_OK) {
+    fprintf(stderr,
+            "ERROR: mpx_plex_start_playback(key=%s) failed (%d) decoder=%d "
+            "%s\n",
+            play_item->rating_key, (int)st, (int)g_live_av.error,
+            g_live_av.error_detail);
+    return live_server_fail(ls);
   }
 
   int16_t drain_pcm[2400 * 2];
-  for (int step = 0; step < 45 && ls->player.state == MPX_PLAYER_PLAYING;
+  for (int step = 0; step < 200 && ls->player.state == MPX_PLAYER_PLAYING &&
+                     ls->player.position_ms < 4500u;
        ++step) {
     st = mpx_player_step(&ls->player, 50u);
-    if (st != MPX_OK) {
-      fprintf(stderr, "ERROR: mpx_player_step failed at step %d (%d)\n", step,
-              (int)st);
-      live_server_shutdown(ls);
-      return false;
+    if (st != MPX_OK || g_live_av.error != MPX_OK) {
+      fprintf(stderr,
+              "ERROR: mpx_player_step failed at step %d (%d) decoder=%d %s\n",
+              step, (int)st, (int)g_live_av.error, g_live_av.error_detail);
+      return live_server_fail(ls);
     }
     (void)mpx_pcm_ring_pop(&ls->audio_ctx, drain_pcm, 2400u);
   }
@@ -2262,8 +2367,7 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   st = ls->media_hal.get_position_ms(ls->media_hal.ctx, &pos_ms);
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: get_position_ms failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
 
   ls->ts_packets_parsed = ls->player.ts.packets_parsed;
@@ -2275,30 +2379,40 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   ls->bytes_downloaded = ls->player.bytes_downloaded;
   ls->pcm_frames_submitted = ls->audio_ctx.frames_submitted;
   ls->pcm_frames_dropped = ls->audio_ctx.frames_dropped;
+  ls->video_frames_decoded = ls->player.video_frames_decoded;
+  ls->audio_frames_decoded = ls->player.audio_frames_decoded;
   ls->playback_pos_ms = pos_ms;
-  ls->playback_dur_ms = play_item->duration_ms > 0u
-                            ? (uint64_t)play_item->duration_ms
-                            : (uint64_t)default_duration_for_kind(play_item->kind);
 
-  if (ls->ts_packets_parsed == 0u || ls->pcm_frames_submitted == 0u) {
+  if (ls->segments_fetched < 2u || ls->video_frames_decoded == 0u ||
+      ls->audio_frames_decoded == 0u || g_live_av.nonzero_pcm_samples == 0u) {
     fprintf(stderr,
-            "ERROR: live playback verification incomplete (ts_packets=%" PRIu64
-            " pcm_frames=%" PRIu64 ")\n",
-            ls->ts_packets_parsed, ls->pcm_frames_submitted);
-    live_server_shutdown(ls);
-    return false;
+            "ERROR: live decode verification failed (segments=%" PRIu64
+            " video_frames=%" PRIu64 " audio_frames=%" PRIu64
+            " nonzero_pcm=%" PRIu64 " corrupt_packets=%" PRIu64 ")\n",
+            ls->segments_fetched, ls->video_frames_decoded,
+            ls->audio_frames_decoded, g_live_av.nonzero_pcm_samples,
+            g_live_av.corrupt_packets);
+    return live_server_fail(ls);
   }
 
+  /* 5. Timeline playing -> stopped, then close (sends transcode stop). */
   st = mpx_plex_report_timeline(&ls->plex, play_item->rating_key, "playing",
                                 pos_ms, ls->playback_dur_ms);
+  if (st == MPX_OK) {
+    st = mpx_plex_report_timeline(&ls->plex, play_item->rating_key, "stopped",
+                                  pos_ms, ls->playback_dur_ms);
+  }
   if (st != MPX_OK) {
     fprintf(stderr, "ERROR: mpx_plex_report_timeline failed (%d)\n", (int)st);
-    live_server_shutdown(ls);
-    return false;
+    return live_server_fail(ls);
   }
   ls->timeline_reported = true;
 
-  (void)ls->media_hal.close(ls->media_hal.ctx);
+  st = ls->media_hal.close(ls->media_hal.ctx);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: media close failed (%d)\n", (int)st);
+    return live_server_fail(ls);
+  }
   live_server_shutdown(ls);
 
   printf("  [LIVE SERVER SUMMARY] url=%s | machine_id=%s | version=%s\n",
@@ -2313,24 +2427,64 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
          " | bytes=%" PRIu64 " | ts_packets=%" PRIu64 " | video_pes=%" PRIu64
          " | audio_pes=%" PRIu64 " | pcm_frames=%" PRIu64
          " (dropped=%" PRIu64 ") | pos_ms=%" PRIu64 "/%" PRIu64
-         " | timeline=%s\n",
+         " | timeline=playing,stopped | media=closed\n",
          ls->played_rating_key, ls->played_title, ls->segments_fetched,
          ls->bytes_downloaded, ls->ts_packets_parsed, ls->ts_video_pes,
          ls->ts_audio_pes, ls->pcm_frames_submitted, ls->pcm_frames_dropped,
-         ls->playback_pos_ms, ls->playback_dur_ms,
-         ls->timeline_reported ? "OK" : "FAILED");
+         ls->playback_pos_ms, ls->playback_dur_ms);
+  printf("  [LIVE DECODE] video_frames=%" PRIu64 " | video_size=%ux%u | "
+         "last_video_pts_ms=%" PRIu64 " | distinct_rgb=%u | audio_frames=%" PRIu64
+         " | aac_frames=%" PRIu64 " | aac_rate=%u | nonzero_pcm=%" PRIu64
+         " | pcm_underrun=%" PRIu64 " | corrupt_packets=%" PRIu64
+         " | segments=%" PRIu64 " | ts_packets=%" PRIu64 "\n",
+         ls->video_frames_decoded, (unsigned)g_live_av.width,
+         (unsigned)g_live_av.height, g_live_av.last_video_pts_ms,
+         (unsigned)host_av_decoder_distinct_rgb(&g_live_av),
+         ls->audio_frames_decoded, g_live_av.audio_packets_decoded,
+         (unsigned)g_live_av.audio_rate_hz, g_live_av.nonzero_pcm_samples,
+         g_live_av.pcm_underrun_frames, g_live_av.corrupt_packets,
+         ls->segments_fetched, ls->ts_packets_parsed);
   return true;
 }
 
 static void print_usage(const char *prog) {
   fprintf(stderr,
-          "Usage: %s [out_dir] [--live-bundle <bundle_dir>] "
-          "[--live-server <url> [--token <token>] [--auto-approve-emulate]]\n",
+          "Usage: %s [out_dir | --out-dir <dir>] [--live-bundle <bundle_dir>] "
+          "[--live-server <url> [--token <token>] [--auto-approve-emulate]]\n"
+          "  out_dir defaults to ./out and is created if missing.\n",
           prog);
 }
 
+/* mkdir -p for the PNG output directory, relative to the working directory. */
+static bool ensure_out_dir(const char *path) {
+  char buf[400];
+  size_t n = strlen(path);
+  if (n == 0u || n >= sizeof(buf)) {
+    fprintf(stderr, "ERROR: output directory path must be 1..%zu bytes\n",
+            sizeof(buf) - 1u);
+    return false;
+  }
+  memcpy(buf, path, n + 1u);
+  for (char *p = buf + 1;; ++p) {
+    if (*p != '/' && *p != '\0') {
+      continue;
+    }
+    char saved = *p;
+    *p = '\0';
+    if (mkdir(buf, 0755) != 0 && errno != EEXIST) {
+      fprintf(stderr, "ERROR: cannot create output directory %s: %s\n", buf,
+              strerror(errno));
+      return false;
+    }
+    *p = saved;
+    if (saved == '\0') {
+      return true;
+    }
+  }
+}
+
 int main(int argc, char **argv) {
-  const char *out_dir = "apps/consoles/host-sim/out";
+  const char *out_dir = "out";
   const char *live_bundle_dir = NULL;
   const char *live_server_url = NULL;
   const char *live_token = NULL;
@@ -2358,6 +2512,13 @@ int main(int argc, char **argv) {
       live_token = argv[++i];
     } else if (strcmp(argv[i], "--auto-approve-emulate") == 0) {
       auto_approve_emulate = true;
+    } else if (strcmp(argv[i], "--out-dir") == 0) {
+      if (i + 1 >= argc || out_dir_set) {
+        fprintf(stderr, "ERROR: --out-dir requires one directory path\n");
+        return 1;
+      }
+      out_dir = argv[++i];
+      out_dir_set = true;
     } else if (argv[i][0] == '-') {
       print_usage(argv[0]);
       return 1;
@@ -2378,6 +2539,10 @@ int main(int argc, char **argv) {
   if ((live_token != NULL || auto_approve_emulate) && live_server_url == NULL) {
     fprintf(stderr,
             "ERROR: --token and --auto-approve-emulate require --live-server\n");
+    return 1;
+  }
+
+  if (!ensure_out_dir(out_dir)) {
     return 1;
   }
 
@@ -2420,9 +2585,11 @@ int main(int argc, char **argv) {
     if (!live_server_run(&live_session, &app, live_server_url, live_token,
                          auto_approve_emulate)) {
       sim_free(&r_t4);
+      host_av_decoder_free(&g_live_av);
       return 1;
     }
     use_live_server = true;
+    r_t4.live_video = &g_live_av;
     enrich_live_server_app(&app, &live_session, cfg_t4.local_device_id);
   } else if (active_bundle != NULL) {
     apply_live_bundle_to_app(&app, active_bundle, cfg_t4.local_device_id);
@@ -2455,7 +2622,9 @@ int main(int argc, char **argv) {
     all_ok = false;
   }
   (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
-  if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-player")) {
+  snprintf(path_buf, sizeof(path_buf), "%s/tier4-player.png", out_dir);
+  if (!render_scene(&app, &list, &r_t4, use_live_server ? path_buf : NULL,
+                    true, "tier4-player")) {
     all_ok = false;
   }
   sim_free(&r_t4);
@@ -2470,6 +2639,7 @@ int main(int argc, char **argv) {
                          UINT64_C(256) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t3, 2000u);
   if (use_live_server) {
+    r_t3.live_video = &g_live_av;
     enrich_live_server_app(&app, &live_session, cfg_t3.local_device_id);
   } else if (active_bundle != NULL) {
     apply_live_bundle_to_app(&app, active_bundle, cfg_t3.local_device_id);
@@ -2491,6 +2661,7 @@ int main(int argc, char **argv) {
                          UINT64_C(4096) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t2, 3000u);
   if (use_live_server) {
+    r_t2.live_video = &g_live_av;
     enrich_live_server_app(&app, &live_session, cfg_t2.local_device_id);
   } else if (active_bundle != NULL) {
     apply_live_bundle_to_app(&app, active_bundle, cfg_t2.local_device_id);
@@ -2502,6 +2673,7 @@ int main(int argc, char **argv) {
     all_ok = false;
   }
   sim_free(&r_t2);
+  host_av_decoder_free(&g_live_av);
 
   if (!all_ok) {
     fprintf(stderr, "\nHOST-SIM GATE FAILED!\n");

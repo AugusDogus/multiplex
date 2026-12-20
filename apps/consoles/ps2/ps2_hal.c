@@ -14,6 +14,8 @@
 #include <gs_psm.h>
 #include <kernel.h>
 #include <libpad.h>
+#include <netman.h>
+#include <ps2ip.h>
 #endif
 
 /* GS register addresses & GIF A+D tag helpers (EE Hardware Manual) */
@@ -24,6 +26,60 @@
 #define MPX_GS_PRIM_SPRITE UINT64_C(0x06)
 
 static MpxPlayerBuffer g_ps2_media_buf;
+
+#if defined(_EE)
+/* EE has no OS entropy service: COP0 Count ($9) seeds the state.
+ * splitmix64 over a cycle counter. Only feeds WebSocket nonces and masks;
+ * TLS draws from its own entropy source. */
+static MpxStatus ps2_random_bytes(uint8_t *out, size_t len) {
+  static uint64_t state;
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  uint32_t count;
+  __asm__ volatile("mfc0 %0, $9" : "=r"(count));
+  state ^= ((uint64_t)count << 32) | count;
+  while (len > 0u) {
+    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    size_t n = len < sizeof(z) ? len : sizeof(z);
+    memcpy(out, &z, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
+}
+#endif
+
+/* EE-side lwIP (ps2ip) over NETMAN/SMAP with DHCP. The DEV9, NETMAN and SMAP
+ * IOP modules must already be loaded by the boot path. */
+static bool ps2_network_init(void) {
+#if defined(_EE)
+  struct ip4_addr ip, mask, gw;
+  t_ip_info info;
+  if (NetManInit() != 0) {
+    return false;
+  }
+  ip4_addr_set_zero(&ip);
+  ip4_addr_set_zero(&mask);
+  ip4_addr_set_zero(&gw);
+  ps2ipInit(&ip, &mask, &gw);
+  if (ps2ip_getconfig("sm0", &info) < 0) {
+    return false;
+  }
+  if (!info.dhcp_enabled) {
+    info.dhcp_enabled = 1;
+    if (ps2ip_setconfig(&info) < 0) {
+      return false;
+    }
+  }
+  return true;
+#else
+  return true; /* host contract build: OS network stack */
+#endif
+}
 
 static bool ps2_gif_push(MpxPs2Context *ctx, uint64_t lo, uint64_t hi) {
   if (ctx->gif_qword_count >= MPX_PS2_GIF_QWORDS_MAX) {
@@ -213,10 +269,14 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->fb_height = MPX_TIER4_LOGICAL_H;
   ctx->interlaced_480i = true;
 
+  ctx->network_ready = ps2_network_init();
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
+#if defined(_EE)
+  ctx->net_ctx.random_bytes = ps2_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);

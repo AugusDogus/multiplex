@@ -14,18 +14,19 @@ BUILD_DIR := $(CURDIR)/build
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
 	-D__WII__ -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float \
 	-ffunction-sections -fdata-sections \
-	-I$(CORE_DIR)/include -I$(GX_DIR) -isystem $(LIBOGC)/include
+	-I$(CORE_DIR)/include -I$(GX_DIR) -isystem $(LIBOGC)/include \
+	-isystem /opt/devkitpro/portlibs/ppc/include
 
-ifdef PLEX_SERVER_URL
-CFLAGS += '-DMPX_PLEX_SERVER_URL="$(PLEX_SERVER_URL)"'
-endif
+PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
+CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 
-LDFLAGS := -mrvl -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L$(LIBOGC)/lib/wii
-LIBS := -lwiiuse -lbte -logc -lm
+LDFLAGS := -mrvl -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L/opt/devkitpro/portlibs/ppc/lib -L$(LIBOGC)/lib/wii
+LIBS := -lwiiuse -lbte -lfaad -logc -lm
 
 SRCS := \
 	$(CURDIR)/main.c \
 	$(GX_DIR)/gx_app.c \
+	$(GX_DIR)/gx_aac_faad.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_social.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
@@ -56,7 +57,7 @@ $(BUILD_DIR)/boot.dol: $(BUILD_DIR)/multiplex-wii.elf
 	$(ELF2DOL) $< $@
 
 podman-build:
-	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/wii $(if $(PLEX_SERVER_URL),'PLEX_SERVER_URL=$(PLEX_SERVER_URL)')
+	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/wii $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'$(var)=$($(var))'))
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -7,8 +7,13 @@ ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
 BUILD_DIR := $(CURDIR)/build
 
-CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__PSL1GHT__ \
+# __PS3__ selects the lv2 socket backend in mpx_sock_hal.c.
+CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__PSL1GHT__ -D__PS3__ \
 	-I$(CORE_DIR)/include -I$(CURDIR) -I$(PSL1GHT)/ppu/include
+
+# Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
+PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
+CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 LDFLAGS := -L$(PSL1GHT)/ppu/lib
 LIBS := -lrsx -lgcm_sys -lnet -lio -lsysutil -lm
 

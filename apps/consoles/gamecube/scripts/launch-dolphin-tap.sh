@@ -31,38 +31,36 @@ if ! command -v "$DOLPHIN_BIN" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "$BBA_MODE" = "builtin" ]; then
+launch_builtin() {
   mkdir -p "$USER_DIR/Config"
   cp "$APP_DIR/dolphin/Dolphin.builtin.ini" "$USER_DIR/Config/Dolphin.ini"
   cp "$APP_DIR/dolphin/GFX.ini" "$USER_DIR/Config/GFX.ini"
   exec "$DOLPHIN_BIN" -u "$USER_DIR" -e "$DOL" "$@"
+}
+
+if [ "$BBA_MODE" = "builtin" ]; then
+  launch_builtin "$@"
 fi
 
 pasta_bin=${GAMECUBE_PASTA_BIN:-pasta}
-tap_ready=1
 for tool in "$pasta_bin" ip pgrep tc; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    tap_ready=0
-    break
-  fi
-done
-if [ "$BBA_MODE" = "auto" ] && [ "$tap_ready" -eq 1 ]; then
-  if ! "$pasta_bin" --quiet --foreground --config-net --ipv4-only --mtu 1500 \
-      --ns-mac-addr 02:00:00:00:00:01 --ns-ifname multiplex0 -- \
-      sh -eu -c 'tc qdisc add dev multiplex0 clsact && ip link add multiplex-br0 type bridge' >/dev/null 2>&1; then
-    echo "Kernel lacks sch_ingress/bridge for TAP; falling back to Dolphin Built-In BBA (SerialPort1=12)." >&2
-    mkdir -p "$USER_DIR/Config"
-    cp "$APP_DIR/dolphin/Dolphin.builtin.ini" "$USER_DIR/Config/Dolphin.ini"
-    cp "$APP_DIR/dolphin/GFX.ini" "$USER_DIR/Config/GFX.ini"
-    exec "$DOLPHIN_BIN" -u "$USER_DIR" -e "$DOL" "$@"
-  fi
-fi
-for tool in "$pasta_bin" ip pgrep tc; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
+    if [ "$BBA_MODE" = "auto" ]; then
+      echo "Missing $tool for TAP; falling back to Dolphin Built-In BBA (SerialPort1=12)." >&2
+      launch_builtin "$@"
+    fi
     echo "Missing $tool. Install it to use the rootless Dolphin TAP network (or pass --builtin)." >&2
     exit 1
   fi
 done
+if [ "$BBA_MODE" = "auto" ]; then
+  if ! "$pasta_bin" --quiet --foreground --config-net --ipv4-only --mtu 1500 \
+      --ns-mac-addr 02:00:00:00:00:01 --ns-ifname multiplex0 -- \
+      sh -eu -c 'tc qdisc add dev multiplex0 clsact && ip link add multiplex-br0 type bridge' >/dev/null 2>&1; then
+    echo "Kernel lacks sch_ingress/bridge for TAP; falling back to Dolphin Built-In BBA (SerialPort1=12)." >&2
+    launch_builtin "$@"
+  fi
+fi
 
 mkdir -p "$USER_DIR/Config"
 cp "$APP_DIR/dolphin/Dolphin.tap.ini" "$USER_DIR/Config/Dolphin.ini"

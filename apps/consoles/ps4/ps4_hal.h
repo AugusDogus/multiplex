@@ -46,6 +46,7 @@ typedef struct MpxPs4Context {
   MpxPs4Quad quads[MPX_PS4_MAX_QUADS];
   MpxPs4VideodecHook videodec_hook;
   MpxSockNetContext net_ctx;
+  bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;

@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /*
  * PlayStation 4 OpenOrbis + piglet GLES Quad & libSceVideodec HAL
  * Clean-room MIT C11 implementation (zero malloc).
@@ -9,12 +10,65 @@
 
 #if defined(__ORBIS__)
 #include <GLES2/gl2.h>
+#include <errno.h>
+#include <orbis/Net.h>
 #include <orbis/Pad.h>
 #include <orbis/Pigletv2VSH.h>
 #include <orbis/VideoOut.h>
+#include <sys/stat.h>
 #endif
 
 static MpxPlayerBuffer g_ps4_media_buf;
+
+#if defined(__ORBIS__)
+/* Sandboxed titles cannot rely on /dev/urandom.
+ * splitmix64 over the TSC. Only feeds WebSocket nonces and masks; TLS
+ * draws from its own entropy source. */
+static MpxStatus ps4_random_bytes(uint8_t *out, size_t len) {
+  static uint64_t state;
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  state ^= (uint64_t)__builtin_ia32_rdtsc();
+  while (len > 0u) {
+    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    size_t n = len < sizeof(z) ? len : sizeof(z);
+    memcpy(out, &z, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
+}
+#endif
+
+#if defined(__ORBIS__)
+#define MPX_PS4_STORAGE_DIR "/data/multiplex"
+#endif
+
+/* Writable /data directory storage for homebrew titles. Falls back to RAM
+ * (tokens lost on exit) when unavailable. */
+static MpxStatus ps4_storage_init(MpxPs4Context *ctx, MpxStorageHal *out) {
+#if defined(__ORBIS__)
+  if ((mkdir(MPX_PS4_STORAGE_DIR, 0700) == 0 || errno == EEXIST) &&
+      mpx_kv_storage_init_posix(&ctx->storage_ctx, MPX_PS4_STORAGE_DIR, out) ==
+          MPX_OK) {
+    return MPX_OK;
+  }
+#endif
+  return mpx_kv_storage_init_ram(&ctx->storage_ctx, out);
+}
+
+/* libSceNet bring-up: the stack plus a memory pool for BSD socket calls. */
+static bool ps4_network_init(void) {
+#if defined(__ORBIS__)
+  return sceNetInit() >= 0 && sceNetPoolCreate("multiplex", 64 * 1024, 0) >= 0;
+#else
+  return true; /* host contract build: OS network stack */
+#endif
+}
 
 static void ps4_push_quad(MpxPs4Context *ctx, MpxRect r, MpxColor rgba,
                           uint32_t tex_id) {
@@ -129,16 +183,20 @@ MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal) {
   ctx->fb_width = MPX_TIER2_LOGICAL_W;
   ctx->fb_height = MPX_TIER2_LOGICAL_H;
 
+  ctx->network_ready = ps4_network_init();
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
+#if defined(__ORBIS__)
+  ctx->net_ctx.random_bytes = ps4_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
-  st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
+  st = ps4_storage_init(ctx, &out_hal->storage);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;

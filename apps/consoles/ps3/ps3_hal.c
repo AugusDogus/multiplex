@@ -7,7 +7,8 @@
 
 #include <string.h>
 
-#if defined(__PSL1GHT__)
+#if defined(__PS3__) || defined(__PSL1GHT__)
+#define MPX_PS3_SDK 1
 #include <io/pad.h>
 #include <net/net.h>
 #include <rsx/gcm_sys.h>
@@ -16,6 +17,30 @@
 #endif
 
 static MpxPlayerBuffer g_ps3_media_buf;
+
+#if defined(MPX_PS3_SDK)
+/* PSL1GHT exposes no stable CSPRNG wrapper: the Cell PPU timebase seeds the
+ * state. splitmix64 over a cycle counter. Only feeds WebSocket nonces and
+ * masks; TLS draws from its own entropy source. */
+static MpxStatus ps3_random_bytes(uint8_t *out, size_t len) {
+  static uint64_t state;
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  state ^= (uint64_t)__builtin_ppc_get_timebase();
+  while (len > 0u) {
+    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    size_t n = len < sizeof(z) ? len : sizeof(z);
+    memcpy(out, &z, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
+}
+#endif
 
 static void ps3_push_quad(MpxPs3Context *ctx, MpxRect r, MpxColor rgba) {
   if (ctx->submitted_quads >= MPX_PS3_MAX_QUADS) {
@@ -122,15 +147,20 @@ MpxStatus mpx_ps3_hal_init(MpxPs3Context *ctx, MpxTier tier,
   ctx->fb_height = (ctx->tier == MPX_TIER_2) ? MPX_TIER2_LOGICAL_H
                                              : MPX_TIER3_LOGICAL_H;
 
-#if defined(__PSL1GHT__)
-  netInitialize();
+#if defined(MPX_PS3_SDK)
+  ctx->network_ready = netInitialize() >= 0;
   ioPadInit(7);
+#else
+  ctx->network_ready = true; /* host contract build: OS network stack */
 #endif
 
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
+#if defined(MPX_PS3_SDK)
+  ctx->net_ctx.random_bytes = ps3_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);

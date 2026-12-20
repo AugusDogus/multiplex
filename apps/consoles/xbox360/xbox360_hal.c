@@ -17,6 +17,30 @@
 
 static MpxPlayerBuffer g_xbox360_media_buf;
 
+#if defined(__XENON__)
+/* libxenon has no CSPRNG API: the Xenon PPU timebase seeds the state.
+ * splitmix64 over a cycle counter. Only feeds WebSocket nonces and masks;
+ * TLS draws from its own entropy source. */
+static MpxStatus x360_random_bytes(uint8_t *out, size_t len) {
+  static uint64_t state;
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  state ^= (uint64_t)__builtin_ppc_get_timebase();
+  while (len > 0u) {
+    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    size_t n = len < sizeof(z) ? len : sizeof(z);
+    memcpy(out, &z, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
+}
+#endif
+
 static void xe_push_quad(MpxXbox360Context *ctx, MpxRect r, MpxColor rgba) {
   if (ctx->submitted_quads >= MPX_XBOX360_MAX_QUADS) {
     return;
@@ -120,13 +144,18 @@ MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal) 
 
 #if defined(__XENON__)
   xenos_init(VIDEO_MODE_AUTO);
+  /* libxenon lwIP + DHCP; network_init() reports no status. */
   network_init();
 #endif
+  ctx->network_ready = true;
 
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
+#if defined(__XENON__)
+  ctx->net_ctx.random_bytes = x360_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);

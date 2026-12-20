@@ -13,7 +13,7 @@ extern "C" {
  * Native Flipper / Hollywood GX Hardware GPU-Quad HAL (GameCube & Wii)
  * Clean-room MIT implementation:
  *  - Direct GX FIFO hardware quad submission (zero CPU 640x480 RGBA rasterizer)
- *  - Clean-room 4-stage TEV YUV420p -> RGB BT.601 hardware planar combiner
+ *  - Clean-room 8-stage TEV YUV420p -> RGB BT.601 hardware planar combiner
  *  - Optional external media decode hook keeps GPL decoders out of core
  * ============================================================================ */
 

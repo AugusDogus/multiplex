@@ -31,13 +31,20 @@ target_include_directories(multiplex-xbox-one PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+# Optional live endpoints: -DPLEX_SERVER_URL=http://192.168.1.10:32400
+foreach(var PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL)
+  if(DEFINED ${var})
+    target_compile_definitions(multiplex-xbox-one PRIVATE MPX_${var}="${${var}}")
+  endif()
+endforeach()
+
 if(MPX_XBOX_ONE_X)
   target_compile_definitions(multiplex-xbox-one PRIVATE _XBOX_ONE_X=1)
 endif()
 
 if(MSVC)
   target_compile_options(multiplex-xbox-one PRIVATE /W4 /WX)
-  target_link_libraries(multiplex-xbox-one PRIVATE d3d12 dxgi mfplat mfuuid)
+  target_link_libraries(multiplex-xbox-one PRIVATE d3d12 dxgi mfplat mfuuid ws2_32 bcrypt)
 else()
   target_compile_options(multiplex-xbox-one PRIVATE -Wall -Wextra -Werror -pedantic)
 endif()

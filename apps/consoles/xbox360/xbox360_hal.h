@@ -39,6 +39,7 @@ typedef struct MpxXbox360Context {
   uint32_t submitted_video_planes;
   MpxXbox360Vertex vbuf[MPX_XBOX360_MAX_QUADS * 4];
   MpxSockNetContext net_ctx;
+  bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;

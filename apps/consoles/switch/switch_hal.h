@@ -49,6 +49,7 @@ typedef struct MpxSwitchContext {
   MpxSwitchVertex vbuf[MPX_SWITCH_MAX_QUADS * 4];
   MpxSwitchNvdecHook nvdec_hook;
   MpxSockNetContext net_ctx;
+  bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;

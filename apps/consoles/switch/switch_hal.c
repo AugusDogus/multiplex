@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /*
  * Nintendo Switch devkitA64 + libnx + deko3d Hardware Quad & NVDEC HAL
  * Clean-room MIT C11 implementation (zero malloc).
@@ -9,10 +10,50 @@
 
 #if defined(__SWITCH__)
 #include <deko3d.h>
+#include <errno.h>
 #include <switch.h>
+#include <sys/stat.h>
 #endif
 
 static MpxPlayerBuffer g_switch_media_buf;
+
+#if defined(__SWITCH__)
+/* libnx randomGet draws from the Horizon kernel CSPRNG (svcGetInfo seeded). */
+static MpxStatus sw_random_bytes(uint8_t *out, size_t len) {
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  randomGet(out, len);
+  return MPX_OK;
+}
+#endif
+
+#if defined(__SWITCH__)
+#define MPX_SWITCH_STORAGE_DIR "sdmc:/switch/multiplex"
+#endif
+
+/* SD card directory storage via libnx fsdev (sdmc: is mounted at startup).
+ * Falls back to RAM (tokens lost on exit) when unavailable. */
+static MpxStatus sw_storage_init(MpxSwitchContext *ctx, MpxStorageHal *out) {
+#if defined(__SWITCH__)
+  if ((mkdir(MPX_SWITCH_STORAGE_DIR, 0700) == 0 || errno == EEXIST) &&
+      mpx_kv_storage_init_posix(&ctx->storage_ctx, MPX_SWITCH_STORAGE_DIR,
+                                out) == MPX_OK) {
+    return MPX_OK;
+  }
+#endif
+  return mpx_kv_storage_init_ram(&ctx->storage_ctx, out);
+}
+
+static void sw_net_exit(MpxSwitchContext *ctx) {
+  mpx_sock_net_shutdown(&ctx->net_ctx);
+#if defined(__SWITCH__)
+  if (ctx->network_ready) {
+    socketExit();
+    ctx->network_ready = false;
+  }
+#endif
+}
 
 static void sw_push_quad(MpxSwitchContext *ctx, MpxRect r, MpxColor rgba) {
   if (ctx->submitted_quads >= MPX_SWITCH_MAX_QUADS) {
@@ -127,40 +168,30 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
   ctx->fb_height = docked ? MPX_TIER2_LOGICAL_H : MPX_TIER3_LOGICAL_H;
 
 #if defined(__SWITCH__)
-  socketInitializeDefault();
+  ctx->network_ready = R_SUCCEEDED(socketInitializeDefault());
+#else
+  ctx->network_ready = true; /* host contract build: OS network stack */
 #endif
 
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
-#if defined(__SWITCH__)
-    socketExit();
-#endif
+    sw_net_exit(ctx);
     return st;
   }
+#if defined(__SWITCH__)
+  ctx->net_ctx.random_bytes = sw_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
-  if (st != MPX_OK) {
-    mpx_sock_net_shutdown(&ctx->net_ctx);
-#if defined(__SWITCH__)
-    socketExit();
-#endif
-    return st;
+  if (st == MPX_OK) {
+    st = sw_storage_init(ctx, &out_hal->storage);
   }
-  st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
-  if (st != MPX_OK) {
-    mpx_sock_net_shutdown(&ctx->net_ctx);
-#if defined(__SWITCH__)
-    socketExit();
-#endif
-    return st;
+  if (st == MPX_OK) {
+    st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
+                         g_switch_media_buf.net_buf,
+                         sizeof(g_switch_media_buf.net_buf), &out_hal->media);
   }
-  st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
-                       g_switch_media_buf.net_buf,
-                       sizeof(g_switch_media_buf.net_buf), &out_hal->media);
   if (st != MPX_OK) {
-    mpx_sock_net_shutdown(&ctx->net_ctx);
-#if defined(__SWITCH__)
-    socketExit();
-#endif
+    sw_net_exit(ctx);
     return st;
   }
   ctx->media_hal = out_hal->media;
@@ -201,10 +232,7 @@ MpxStatus mpx_switch_hal_shutdown(MpxSwitchContext *ctx) {
     if (ctx->audio_hal.close != NULL && ctx->audio_ctx.open) {
       (void)ctx->audio_hal.close(ctx->audio_hal.ctx);
     }
-    mpx_sock_net_shutdown(&ctx->net_ctx);
-#if defined(__SWITCH__)
-    socketExit();
-#endif
+    sw_net_exit(ctx);
     ctx->initialized = false;
   }
   return MPX_OK;

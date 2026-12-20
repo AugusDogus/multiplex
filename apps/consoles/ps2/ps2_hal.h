@@ -50,6 +50,7 @@ typedef struct MpxPs2Context {
   MpxPs2GifQword gif_buf[MPX_PS2_GIF_QWORDS_MAX];
   MpxPs2IpuHook ipu_hook;
   MpxSockNetContext net_ctx;
+  bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;

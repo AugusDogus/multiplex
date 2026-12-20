@@ -9,6 +9,10 @@ BUILD_DIR := $(CURDIR)/build
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__XENON__ \
 	-mcpu=cell -mtune=cell -m32 -fno-pic -mpowerpc64 -maltivec \
 	-I$(CORE_DIR)/include -I$(CURDIR) -I$(DEVKITXENON)/usr/include
+
+# Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
+PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
+CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 LDFLAGS := -L$(DEVKITXENON)/usr/lib -T$(DEVKITXENON)/app.lds
 LIBS := -lxenon -lm
 

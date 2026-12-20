@@ -9,6 +9,10 @@ BUILD_DIR := $(CURDIR)/build
 
 CFLAGS := --target=x86_64-pc-freebsd12-elf -std=c11 -Wall -Wextra -Werror -pedantic -O2 -fPIC \
 	-D__ORBIS__ -I$(CORE_DIR)/include -I$(CURDIR) -I$(OO_PS4_TOOLCHAIN)/include
+
+# Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
+PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
+CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 LDFLAGS := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
 	-L$(OO_PS4_TOOLCHAIN)/lib -lc -lSceVideoOut -lScePad -lSceNet -lSceVideodec
 

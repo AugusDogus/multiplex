@@ -52,6 +52,10 @@ _Alignas(32) static uint8_t g_gx_fifo[MPX_GX_FIFO_SIZE_BYTES];
 _Alignas(32) static uint8_t g_font_i8_sheet[GX_FONT_TEX_W * GX_FONT_TEX_H];
 static GxGlyphUv g_font_uvs[GX_FONT_TIERS][MPX_FONT_GLYPH_COUNT];
 static GXTexObj g_font_tex;
+_Alignas(32) static uint8_t g_yuv_y[320 * 240];
+_Alignas(32) static uint8_t g_yuv_u[160 * 120];
+_Alignas(32) static uint8_t g_yuv_v[160 * 120];
+static GXTexObj g_yuv_tex[3];
 static bool g_font_ready = false;
 
 /* Two YUYV scanout buffers sized for PAL as well as NTSC. */
@@ -427,79 +431,61 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
  *   R  = Y' + 1.600 * (V - 0.5)
  *   G  = Y' - 0.816 * (V - 0.5) - 0.392 * (U - 0.5)
  *   B  = Y' + 2.000 * (U - 0.5)
- * Uses signed unclamped intermediate TEV registers (C1 = 2*(V-0.5),
- * C2 = 2*(U-0.5)) so chroma never corrupts luma or black levels.
+ * TEV only preserves signed values in operand D. Accumulate at half gain
+ * in D, apply the chroma center offsets, then double and clamp once.
  */
 static void gx_configure_tev_yuv420_bt601(void) {
-  /* Pack scalar Y bias (16) and Y gain/2 (149) in K1.a and K2.a */
-  static const GXColor k_u_g = {0, 50, 0, 255};    /* K0: -0.392/2 on G; A=1 */
-  static const GXColor k_v_r = {204, 0, 0, 16};    /* K1: +1.596/2 on R; A=16 */
-  static const GXColor k_uv_g = {0, 104, 0, 149};  /* K2: -0.813/2 on G; A=149 */
-  static const GXColor k_u_b = {0, 0, 255, 0};     /* K3: +2.017/2 on B */
-
   GX_SetNumChans(0);
-  GX_SetNumTexGens(1);
+  /* Each map needs its own automatic texcoord scale (Y is twice U/V). */
+  GX_SetNumTexGens(3);
   GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+  GX_SetTexCoordGen(GX_TEXCOORD1, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+  GX_SetTexCoordGen(GX_TEXCOORD2, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
   GX_SetNumTevStages(8);
+  GX_SetTevKColor(GX_KCOLOR0, (GXColor){0, 50, 0, 255});
+  GX_SetTevKColor(GX_KCOLOR1, (GXColor){204, 0, 0, 16});
+  GX_SetTevKColor(GX_KCOLOR2, (GXColor){0, 104, 0, 149});
+  GX_SetTevKColor(GX_KCOLOR3, (GXColor){0, 0, 255, 0});
+  GX_SetTevColor(GX_TEVREG1, (GXColor){0, 77, 0, 0});
+  GX_SetTevColor(GX_TEVREG2, (GXColor){102, 0, 128, 0});
 
-  GX_SetTevKColor(GX_KCOLOR0, k_u_g);
-  GX_SetTevKColor(GX_KCOLOR1, k_v_r);
-  GX_SetTevKColor(GX_KCOLOR2, k_uv_g);
-  GX_SetTevKColor(GX_KCOLOR3, k_u_b);
-
-  /* Stage 0: C0 = clamp(Y - 16/255) */
+  /* Stages 0-1: Y' / 2 = clamp(Y - 16) * 149 / 256. */
   GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLORNULL);
   GX_SetTevKColorSel(GX_TEVSTAGE0, GX_TEV_KCSEL_K1_A);
-  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_KONST, GX_CC_ONE, GX_CC_TEXC);
+  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_KONST, GX_CC_ONE,
+                   GX_CC_TEXC);
   GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
                    GX_TEVREG0);
-
-  /* Stage 1: CPREV = 2 * C0 * (149/255) = Y' */
   GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
   GX_SetTevKColorSel(GX_TEVSTAGE1, GX_TEV_KCSEL_K2_A);
   GX_SetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_C0, GX_CC_KONST, GX_CC_ZERO);
-  GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2,
+  GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
                    GX_FALSE, GX_TEVPREV);
 
-  /* Stage 2: C1 = 2 * (V - 0.5) (signed unclamped) */
-  GX_SetTevOrder(GX_TEVSTAGE2, GX_TEXCOORD0, GX_TEXMAP2, GX_COLORNULL);
-  GX_SetTevColorIn(GX_TEVSTAGE2, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC);
-  GX_SetTevColorOp(GX_TEVSTAGE2, GX_TEV_ADD, GX_TB_SUBHALF, GX_CS_SCALE_2,
-                   GX_FALSE, GX_TEVREG1);
+  /* Stages 2-5: +V red, -V green, +U blue, -U green. */
+  GX_SetTevOrder(GX_TEVSTAGE2, GX_TEXCOORD2, GX_TEXMAP2, GX_COLORNULL);
+  GX_SetTevOrder(GX_TEVSTAGE3, GX_TEXCOORD2, GX_TEXMAP2, GX_COLORNULL);
+  GX_SetTevOrder(GX_TEVSTAGE4, GX_TEXCOORD1, GX_TEXMAP1, GX_COLORNULL);
+  GX_SetTevOrder(GX_TEVSTAGE5, GX_TEXCOORD1, GX_TEXMAP1, GX_COLORNULL);
+  GX_SetTevKColorSel(GX_TEVSTAGE2, GX_TEV_KCSEL_K1);
+  GX_SetTevKColorSel(GX_TEVSTAGE3, GX_TEV_KCSEL_K2);
+  GX_SetTevKColorSel(GX_TEVSTAGE4, GX_TEV_KCSEL_K3);
+  GX_SetTevKColorSel(GX_TEVSTAGE5, GX_TEV_KCSEL_K0);
+  for (u8 stage = GX_TEVSTAGE2; stage <= GX_TEVSTAGE5; ++stage) {
+    GX_SetTevColorIn(stage, GX_CC_ZERO, GX_CC_TEXC, GX_CC_KONST, GX_CC_CPREV);
+    GX_SetTevColorOp(stage, stage & 1 ? GX_TEV_SUB : GX_TEV_ADD, GX_TB_ZERO,
+                     GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
+  }
 
-  /* Stage 3: CPREV = CPREV + C1 * k_v_r (adds V -> +R) */
-  GX_SetTevOrder(GX_TEVSTAGE3, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE3, GX_TEV_KCSEL_K1);
-  GX_SetTevColorIn(GX_TEVSTAGE3, GX_CC_ZERO, GX_CC_C1, GX_CC_KONST, GX_CC_CPREV);
-  GX_SetTevColorOp(GX_TEVSTAGE3, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
-                   GX_FALSE, GX_TEVPREV);
-
-  /* Stage 4: CPREV = CPREV - C1 * k_uv_g (subtracts V -> -G) */
-  GX_SetTevOrder(GX_TEVSTAGE4, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE4, GX_TEV_KCSEL_K2);
-  GX_SetTevColorIn(GX_TEVSTAGE4, GX_CC_ZERO, GX_CC_C1, GX_CC_KONST, GX_CC_CPREV);
-  GX_SetTevColorOp(GX_TEVSTAGE4, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1,
-                   GX_FALSE, GX_TEVPREV);
-
-  /* Stage 5: C2 = 2 * (U - 0.5) (signed unclamped) */
-  GX_SetTevOrder(GX_TEVSTAGE5, GX_TEXCOORD0, GX_TEXMAP1, GX_COLORNULL);
-  GX_SetTevColorIn(GX_TEVSTAGE5, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC);
-  GX_SetTevColorOp(GX_TEVSTAGE5, GX_TEV_ADD, GX_TB_SUBHALF, GX_CS_SCALE_2,
-                   GX_FALSE, GX_TEVREG2);
-
-  /* Stage 6: CPREV = CPREV + C2 * k_u_b (adds U -> +B) */
+  /* Stages 6-7: subtract the combined contribution of neutral U=V=128. */
   GX_SetTevOrder(GX_TEVSTAGE6, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE6, GX_TEV_KCSEL_K3);
-  GX_SetTevColorIn(GX_TEVSTAGE6, GX_CC_ZERO, GX_CC_C2, GX_CC_KONST, GX_CC_CPREV);
+  GX_SetTevColorIn(GX_TEVSTAGE6, GX_CC_ZERO, GX_CC_C1, GX_CC_ONE, GX_CC_CPREV);
   GX_SetTevColorOp(GX_TEVSTAGE6, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1,
                    GX_FALSE, GX_TEVPREV);
-
-  /* Stage 7: CPREV = clamp(CPREV - C2 * k_u_g) (subtracts U -> -G, opaque A) */
   GX_SetTevOrder(GX_TEVSTAGE7, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
-  GX_SetTevKColorSel(GX_TEVSTAGE7, GX_TEV_KCSEL_K0);
   GX_SetTevKAlphaSel(GX_TEVSTAGE7, GX_TEV_KASEL_K0_A);
-  GX_SetTevColorIn(GX_TEVSTAGE7, GX_CC_ZERO, GX_CC_C2, GX_CC_KONST, GX_CC_CPREV);
-  GX_SetTevColorOp(GX_TEVSTAGE7, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+  GX_SetTevColorIn(GX_TEVSTAGE7, GX_CC_ZERO, GX_CC_C2, GX_CC_ONE, GX_CC_CPREV);
+  GX_SetTevColorOp(GX_TEVSTAGE7, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE,
                    GX_TEVPREV);
   GX_SetTevAlphaIn(GX_TEVSTAGE7, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO,
                    GX_CA_KONST);
@@ -507,13 +493,46 @@ static void gx_configure_tev_yuv420_bt601(void) {
                    GX_TEVPREV);
 }
 
+static void gx_upload_i8_plane(GXTexObj *tex, uint8_t *tiled,
+                               const uint8_t *src, uint16_t stride,
+                               uint16_t width, uint16_t height) {
+  /* Pad storage to 8x4 tiles. GX_CLAMP uses the visible dimensions. */
+  uint32_t pitch = (width + 7u) & ~7u;
+  uint32_t rows = (height + 3u) & ~3u;
+  for (uint32_t y = 0; y < height; ++y) {
+    for (uint32_t x = 0; x < width; ++x)
+      gx_i8_set_pixel(tiled, pitch, x, y, src[y * stride + x]);
+  }
+  DCFlushRange(tiled, pitch * rows);
+  gx_init_image(tex, tiled, width, height, GX_TF_I8);
+}
+
 static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
-  if (ctx->decode_hook.pull_frame == NULL) {
-    /* No hardware/external YUV420p decoder attached yet: draw cinema slate */
+  MpxGxYuv420Frame frame = {0};
+  if (!ctx->decode_hook.pull_frame ||
+      ctx->decode_hook.pull_frame(ctx->decode_hook.ctx, &frame) != MPX_OK ||
+      !frame.y_plane || !frame.u_plane || !frame.v_plane || frame.width < 8 ||
+      frame.width > 320 || frame.height < 8 || frame.height > 240 ||
+      frame.y_stride < frame.width ||
+      frame.uv_stride < (frame.width + 1u) / 2u) {
     gx_emit_gradient_quad(r, UINT32_C(0x10141DFF), UINT32_C(0x283244FF),
                           UINT32_C(0x0A0A0AFF), UINT32_C(0x141820FF));
     return;
   }
+  /* A second plane command in one drawlist reuses the same MEM1 storage. */
+  if (ctx->submitted_video_planes)
+    GX_DrawDone();
+  uint16_t cw = (frame.width + 1u) / 2u, ch = (frame.height + 1u) / 2u;
+  gx_upload_i8_plane(&g_yuv_tex[0], g_yuv_y, frame.y_plane, frame.y_stride,
+                     frame.width, frame.height);
+  gx_upload_i8_plane(&g_yuv_tex[1], g_yuv_u, frame.u_plane, frame.uv_stride, cw,
+                     ch);
+  gx_upload_i8_plane(&g_yuv_tex[2], g_yuv_v, frame.v_plane, frame.uv_stride, cw,
+                     ch);
+  GX_InvalidateTexAll();
+  GX_LoadTexObj(&g_yuv_tex[0], GX_TEXMAP0);
+  GX_LoadTexObj(&g_yuv_tex[1], GX_TEXMAP1);
+  GX_LoadTexObj(&g_yuv_tex[2], GX_TEXMAP2);
   gx_configure_tev_yuv420_bt601();
   GX_ClearVtxDesc();
   GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
@@ -788,7 +807,8 @@ _Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
                        sizeof(g_scanout) + sizeof(g_gx_fifo) +
                        sizeof(g_font_i8_sheet) + sizeof(g_font_uvs) +
                        MPX_FONT_ATLAS_BYTES + sizeof(g_ai_dma_buf) +
-                       sizeof(g_gx_media_buf) +
+                       sizeof(g_gx_media_buf) + sizeof(g_yuv_tex) +
+                       sizeof(g_yuv_y) + sizeof(g_yuv_u) + sizeof(g_yuv_v) +
 #if defined(__GAMECUBE__)
                        sizeof(g_card_workarea) + sizeof(g_card_sector) +
 #endif

@@ -32,6 +32,7 @@ typedef struct MpxXboxContext {
   size_t pushbuf_used;
   uint32_t pushbuf[MPX_XBOX_PUSHBUF_DWORDS];
   MpxSockNetContext net_ctx;
+  bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;

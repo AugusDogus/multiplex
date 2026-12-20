@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /*
  * PlayStation 5 ps5-payload-dev/sdk + FreeBSD POSIX + libSceVideodec2 HAL
  * Clean-room MIT C11 implementation (zero malloc).
@@ -8,11 +9,54 @@
 #include <string.h>
 
 #if defined(__PROSPERO__)
+#include <errno.h>
 #include <ps5/kernel.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #endif
 
 static MpxPlayerBuffer g_ps5_media_buf;
+
+#if defined(__PROSPERO__)
+/* Payload processes cannot rely on /dev/urandom.
+ * splitmix64 over the TSC. Only feeds WebSocket nonces and masks; TLS
+ * draws from its own entropy source. */
+static MpxStatus ps5_random_bytes(uint8_t *out, size_t len) {
+  static uint64_t state;
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  state ^= (uint64_t)__builtin_ia32_rdtsc();
+  while (len > 0u) {
+    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    size_t n = len < sizeof(z) ? len : sizeof(z);
+    memcpy(out, &z, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
+}
+#endif
+
+#if defined(__PROSPERO__)
+#define MPX_PS5_STORAGE_DIR "/data/multiplex"
+#endif
+
+/* Writable /data directory storage for payloads. Falls back to RAM (tokens lost
+ * on exit) when unavailable. */
+static MpxStatus ps5_storage_init(MpxPs5Context *ctx, MpxStorageHal *out) {
+#if defined(__PROSPERO__)
+  if ((mkdir(MPX_PS5_STORAGE_DIR, 0700) == 0 || errno == EEXIST) &&
+      mpx_kv_storage_init_posix(&ctx->storage_ctx, MPX_PS5_STORAGE_DIR, out) ==
+          MPX_OK) {
+    return MPX_OK;
+  }
+#endif
+  return mpx_kv_storage_init_ram(&ctx->storage_ctx, out);
+}
 
 static void ps5_push_quad(MpxPs5Context *ctx, MpxRect r, MpxColor rgba,
                           uint32_t tex_id) {
@@ -113,16 +157,22 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
   ctx->fb_width = MPX_TIER2_LOGICAL_W;
   ctx->fb_height = MPX_TIER2_LOGICAL_H;
 
+  /* Payloads run inside a process whose FreeBSD socket stack is already up,
+   * so no libSceNet bring-up is required. */
+  ctx->network_ready = true;
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
+#if defined(__PROSPERO__)
+  ctx->net_ctx.random_bytes = ps5_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;
   }
-  st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
+  st = ps5_storage_init(ctx, &out_hal->storage);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
     return st;

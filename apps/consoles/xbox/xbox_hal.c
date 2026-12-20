@@ -10,6 +10,7 @@
 #if defined(NXDK)
 #include <hal/video.h>
 #include <hal/xbox.h>
+#include <nxdk/net.h>
 #include <pbkit/pbkit.h>
 #endif
 
@@ -26,6 +27,30 @@
 #define MPX_NV097_SET_COMBINER_CONTROL    UINT32_C(0x1E60)
 
 static MpxPlayerBuffer g_xbox_media_buf;
+
+#if defined(NXDK)
+/* The Xbox kernel exposes no CSPRNG to nxdk: the Pentium III TSC seeds the
+ * state. splitmix64 over a cycle counter. Only feeds WebSocket nonces and
+ * masks; TLS draws from its own entropy source. */
+static MpxStatus xbox_random_bytes(uint8_t *out, size_t len) {
+  static uint64_t state;
+  if (out == NULL && len != 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  state ^= (uint64_t)__builtin_ia32_rdtsc();
+  while (len > 0u) {
+    uint64_t z = (state += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    z ^= z >> 31;
+    size_t n = len < sizeof(z) ? len : sizeof(z);
+    memcpy(out, &z, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
+}
+#endif
 
 static void nv2a_push(MpxXboxContext *ctx, uint32_t word) {
   if (ctx->pushbuf_used < MPX_XBOX_PUSHBUF_DWORDS) {
@@ -277,10 +302,19 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   ctx->fb_width = MPX_TIER4_LOGICAL_W;
   ctx->fb_height = MPX_TIER4_LOGICAL_H;
 
+#if defined(NXDK)
+  /* nxNetInit(NULL) brings up lwIP on the NIC and waits for DHCP. */
+  ctx->network_ready = nxNetInit(NULL) == 0;
+#else
+  ctx->network_ready = true; /* host contract build: OS network stack */
+#endif
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;
   }
+#if defined(NXDK)
+  ctx->net_ctx.random_bytes = xbox_random_bytes;
+#endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);

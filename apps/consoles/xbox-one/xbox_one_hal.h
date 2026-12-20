@@ -54,6 +54,7 @@ typedef struct MpxXboxOneContext {
   MpxXboxOneQuad quads[MPX_XBOX_ONE_MAX_QUADS];
   MpxXboxOneMediaFoundationHook mf_hook;
   MpxSockNetContext net_ctx;
+  bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;

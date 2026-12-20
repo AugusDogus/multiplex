@@ -10,8 +10,12 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D_EE \
 	-I$(CORE_DIR)/include -I$(CURDIR) \
 	-I$(PS2SDK)/ee/include -I$(PS2SDK)/common/include
 
+# Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
+PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
+CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
+
 LDFLAGS := -L$(PS2SDK)/ee/lib -T$(PS2SDK)/ee/startup/linkfile
-LIBS := -ldma -lgraph -lpad -lps2ip -lm
+LIBS := -ldma -lgraph -lpad -lps2ip -lnetman -lm
 
 SRCS := \
 	$(CURDIR)/main.c \
