@@ -23,6 +23,11 @@ typedef struct MpxPlayerBuffer {
  * MPX_OK means the reader filled every requested stereo frame. */
 typedef MpxStatus (*MpxPcmReader)(void *ctx, uint64_t position_ms,
                                   int16_t *stereo, size_t frames);
+enum { MPX_PLAYER_MAX_PENDING_STOPS = 4 };
+typedef struct MpxPendingStop {
+  char url[MPX_HLS_URI_MAX], headers[288];
+} MpxPendingStop;
+
 typedef struct MpxMediaPlayer {
   MpxNetHal net;
   MpxAudioHal audio;
@@ -36,7 +41,11 @@ typedef struct MpxMediaPlayer {
   MpxMediaKind kind;
   char url[MPX_HLS_URI_MAX], playlist_url[MPX_HLS_URI_MAX];
   char stop_url[MPX_HLS_URI_MAX];
-  char pending_stop_url[MPX_HLS_URI_MAX], pending_stop_headers[288];
+  union {
+    MpxPendingStop pending_stops[MPX_PLAYER_MAX_PENDING_STOPS];
+    /* Existing console callers inspect the first URL to schedule retries. */
+    char pending_stop_url[MPX_HLS_URI_MAX];
+  };
   /* A PES is not a decoded frame. Only the platform video decoder may
    * increment video_frames_decoded after producing an image. */
   uint64_t audio_frames_decoded, video_frames_decoded;
@@ -54,7 +63,8 @@ MpxStatus mpx_player_init(MpxMediaPlayer *player, MpxNetHal net,
                           const MpxAudioHal *audio_opt, uint8_t *work_buf,
                           size_t work_cap, MpxMediaHal *out_media);
 MpxStatus mpx_player_step(MpxMediaPlayer *player, uint32_t delta_ms);
-/* Idempotent. A failed stop remains pending after local playback closes. */
+/* Retries all queued stops except a reused active session. MPX_OK means
+ * the queue is empty. A full queue retains the oldest failed stops. */
 MpxStatus mpx_player_retry_stop(MpxMediaPlayer *player);
 
 #ifdef __cplusplus

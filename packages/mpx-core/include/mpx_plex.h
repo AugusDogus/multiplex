@@ -21,6 +21,8 @@ typedef struct MpxPlexClient {
 
 typedef struct MpxPlexRoom {
   char code[MPX_APP_ROOM_CODE_MAX];
+  char title[128];
+  char source_uri[256];
   char syncplay_url[256];
 } MpxPlexRoom;
 
@@ -56,7 +58,11 @@ MpxStatus mpx_plex_start_playback(MpxPlexClient *client, MpxMediaHal *media,
 MpxStatus mpx_plex_report_timeline(MpxPlexClient *client,
                                    const char *rating_key, const char *state,
                                    uint64_t position_ms, uint64_t duration_ms);
-/* Together uses the account token. List returns up to capacity memberships.
+MpxStatus mpx_plex_build_source_uri(const char *machine_id,
+                                    const char *rating_key, char *out_uri,
+                                    size_t out_cap);
+bool mpx_plex_source_uri_matches(const char *a, const char *b);
+/* Together uses the account token. List skips malformed memberships.
  * Discover returns the first or MPX_ERR_NOT_FOUND. An empty syncplay_url
  * means the room did not advertise an endpoint. These calls never change
  * the configured SyncPlay origin. Check the advertised origin against trusted
@@ -68,11 +74,25 @@ MpxStatus mpx_plex_discover_room(MpxPlexClient *client,
                                  const char *together_url, MpxPlexRoom *room);
 MpxStatus mpx_plex_create_room(MpxPlexClient *client, const char *together_url,
                                MpxPlexRoom *room);
+MpxStatus mpx_plex_discover_room_for_media(MpxPlexClient *client,
+                                           const char *together_url,
+                                           const char *expected_source_uri,
+                                           MpxPlexRoom *room);
+MpxStatus mpx_plex_create_room_for_media(MpxPlexClient *client,
+                                         const char *together_url,
+                                         const char *title,
+                                         const char *source_uri,
+                                         MpxPlexRoom *room);
+MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *client,
+                                        const char *advertised_url,
+                                        char *out_url, size_t out_cap);
 /* Connect sends the SyncPlay Hello for an existing room. Poll returns
  * MPX_ERR_INCOMPLETE until a State arrives. Times in the API are ms. */
 MpxStatus mpx_plex_ws_connect(MpxPlexClient *client, const char *room);
 MpxStatus mpx_plex_ws_poll(MpxPlexClient *client, uint64_t now_ms,
                            MpxSyncEvent *event);
+MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *client, const MpxSyncState *sync,
+                                uint64_t now_ms, MpxSyncEvent *event);
 MpxStatus mpx_plex_ws_send_state(MpxPlexClient *client, uint64_t command_id,
                                  uint64_t position_ms, bool paused);
 MpxStatus mpx_plex_ws_close(MpxPlexClient *client);

@@ -1879,7 +1879,7 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   size_t order[8];
   size_t elected = mpx_elect_leaders(parts, app->seat_count, order, 8u);
 
-  char room_sub[48];
+  char room_sub[MPX_APP_ROOM_CODE_MAX + sizeof("\xC2\xB7  Room ") - 1];
   if (strcmp(app->room_code, "Local Room") == 0 ||
       strcmp(app->room_code, "Preview") == 0) {
     snprintf(room_sub, sizeof(room_sub), "\xC2\xB7  %s", app->room_code);

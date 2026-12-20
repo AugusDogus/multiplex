@@ -234,44 +234,65 @@ static MpxStatus send_stop(MpxMediaPlayer *p, const char *url,
   return MPX_OK;
 }
 
+/* Compact failures in place, then try the closing session once even if the
+ * queue was full. Never send an older stop for a reused active session. */
+static MpxStatus retry_stops(MpxMediaPlayer *p, MpxPendingStop *closing,
+                             const char *next_source) {
+  MpxStatus result = MPX_OK;
+  size_t kept = 0;
+  size_t count = MPX_PLAYER_MAX_PENDING_STOPS;
+  if (closing)
+    count++;
+  for (size_t i = 0; i < count; i++) {
+    MpxPendingStop *stop =
+        i < MPX_PLAYER_MAX_PENDING_STOPS ? &p->pending_stops[i] : closing;
+    if (!stop->url[0])
+      continue;
+    bool active = !strcmp(stop->url, p->stop_url);
+    if (active && closing && stop != closing)
+      continue;
+    if (next_source) {
+      /* A new PIN can refresh credentials only on the same origin. */
+      char headers[sizeof(stop->headers)] = {0};
+      if (plex_headers(next_source, stop->url, headers, sizeof(headers)) ==
+              MPX_OK &&
+          headers[0])
+        memcpy(stop->headers, headers, sizeof(headers));
+    }
+    MpxStatus st = active && !closing ? MPX_ERR_INCOMPLETE
+                                      : send_stop(p, stop->url, stop->headers);
+    if (st == MPX_OK)
+      continue;
+    if (kept == MPX_PLAYER_MAX_PENDING_STOPS)
+      return MPX_ERR_CAPACITY;
+    p->pending_stops[kept++] = *stop;
+    result = st;
+  }
+  for (size_t i = kept; i < MPX_PLAYER_MAX_PENDING_STOPS; i++)
+    memset(&p->pending_stops[i], 0, sizeof(p->pending_stops[i]));
+  return result;
+}
+
 MpxStatus mpx_player_retry_stop(MpxMediaPlayer *p) {
   if (!p || !p->net.http_request)
     return MPX_ERR_INVALID_ARG;
-  if (!p->pending_stop_url[0])
-    return MPX_OK;
-  /* Plex can reuse the client ID as the session. Never stop its replacement. */
-  if (!strcmp(p->pending_stop_url, p->stop_url))
-    return MPX_ERR_INCOMPLETE;
-  MpxStatus st = send_stop(p, p->pending_stop_url, p->pending_stop_headers);
+  return retry_stops(p, NULL, NULL);
+}
+
+static MpxStatus stop_transcode(MpxMediaPlayer *p, const char *next_source) {
+  if (!p->stop_url[0])
+    return retry_stops(p, NULL, next_source);
+  MpxPendingStop closing = {0};
+  memcpy(closing.url, p->stop_url, sizeof(closing.url));
+  MpxStatus st = plex_headers(p->url, closing.url, closing.headers,
+                              sizeof(closing.headers));
   if (st != MPX_OK)
     return st;
-  memset(p->pending_stop_headers, 0, sizeof(p->pending_stop_headers));
-  p->pending_stop_url[0] = 0;
-  return MPX_OK;
+  return retry_stops(p, &closing, next_source);
 }
 
-static MpxStatus stop_transcode(MpxMediaPlayer *p) {
-  MpxStatus st = mpx_player_retry_stop(p);
-  if (!p->stop_url[0])
-    return st;
-  char headers[sizeof(p->pending_stop_headers)] = {0};
-  MpxStatus active =
-      plex_headers(p->url, p->stop_url, headers, sizeof(headers));
-  if (active != MPX_OK)
-    return active;
-  if (p->pending_stop_url[0] && strcmp(p->pending_stop_url, p->stop_url)) {
-    /* The retry slot still belongs to the older unreachable origin. */
-    (void)send_stop(p, p->stop_url, headers);
-    return st;
-  }
-  memcpy(p->pending_stop_url, p->stop_url, sizeof(p->stop_url));
-  memcpy(p->pending_stop_headers, headers, sizeof(headers));
-  p->stop_url[0] = 0;
-  return mpx_player_retry_stop(p);
-}
-
-static MpxStatus close_stream(MpxMediaPlayer *p, bool reopening) {
-  MpxStatus st = stop_transcode(p);
+static MpxStatus close_stream(MpxMediaPlayer *p, const char *next_source) {
+  MpxStatus st = stop_transcode(p, next_source);
   p->stop_url[0] = 0;
   MpxStatus audio_st = MPX_OK;
   if (p->state != MPX_PLAYER_IDLE && p->audio.close)
@@ -280,11 +301,11 @@ static MpxStatus close_stream(MpxMediaPlayer *p, bool reopening) {
   p->has_audio_decoder = false;
   p->url[0] = p->playlist_url[0] = 0;
   p->position_ms = p->media_len = p->wav_frames = 0;
-  return reopening || audio_st != MPX_OK ? audio_st : st;
+  return next_source || audio_st != MPX_OK ? audio_st : st;
 }
 
 static MpxStatus player_close(void *v) {
-  return v ? close_stream(v, false) : MPX_ERR_INVALID_ARG;
+  return v ? close_stream(v, NULL) : MPX_ERR_INVALID_ARG;
 }
 
 static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
@@ -296,16 +317,7 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
     return MPX_ERR_BUFFER_TOO_SMALL;
   char source[MPX_HLS_URI_MAX];
   memcpy(source, url, strlen(url) + 1);
-  /* A failed stop may need the new PIN token. plex_headers only forwards it
-   * to the same origin, leaving other servers' pending credentials intact. */
-  if (p->pending_stop_url[0]) {
-    char headers[sizeof(p->pending_stop_headers)] = {0};
-    MpxStatus st =
-        plex_headers(source, p->pending_stop_url, headers, sizeof(headers));
-    if (st == MPX_OK && headers[0])
-      memcpy(p->pending_stop_headers, headers, sizeof(headers));
-  }
-  MpxStatus st = close_stream(p, true);
+  MpxStatus st = close_stream(p, source);
   if (st != MPX_OK)
     return st;
   memcpy(p->url, source, strlen(source) + 1);

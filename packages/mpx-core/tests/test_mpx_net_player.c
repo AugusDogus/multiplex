@@ -616,8 +616,8 @@ static void test_pending_stop_and_catchup(void) {
                      &media));
   const char *stop = "https://old/stop?session=expired";
   const char *wav = "https://new/audio.wav";
-  strcpy(player.pending_stop_url, stop);
-  strcpy(player.pending_stop_headers, "X-Plex-Token: old\r\n");
+  strcpy(player.pending_stops[0].url, stop);
+  strcpy(player.pending_stops[0].headers, "X-Plex-Token: old\r\n");
   for (unsigned i = 1; i <= 3; ++i) {
     OK(media.open_stream(&player, MPX_MEDIA_MUSIC, wav, 0));
     assert(player.state == MPX_PLAYER_OPEN && fixture.attempts == i &&
@@ -648,11 +648,91 @@ static void test_pending_stop_and_catchup(void) {
   assert(!strcmp(player.pending_stop_url, stop));
   for (unsigned i = 0; i < 2; ++i) {
     fixture.status = i ? 410 : 404;
-    strcpy(player.pending_stop_url, stop);
-    strcpy(player.pending_stop_headers, "X-Plex-Token: old\r\n");
+    strcpy(player.pending_stops[0].url, stop);
+    strcpy(player.pending_stops[0].headers, "X-Plex-Token: old\r\n");
     OK(mpx_player_retry_stop(&player));
-    assert(!player.pending_stop_url[0] && !player.pending_stop_headers[0]);
+    assert(!player.pending_stop_url[0] && !player.pending_stops[0].headers[0]);
   }
+}
+
+typedef struct StopOrigins {
+  unsigned attempts[2];
+  uint16_t status[2];
+  const char *headers[2];
+} StopOrigins;
+
+static MpxStatus transcode_request(void *ctx, const char *method,
+                                   const char *url, const char *headers,
+                                   const uint8_t *body, size_t len,
+                                   uint8_t *buf, size_t cap,
+                                   MpxHttpResponse *resp) {
+  StopOrigins *origins = ctx;
+  assert(!strcmp(method, "GET") && !body && !len);
+  unsigned i = !strncmp(url, "https://b/", 10);
+  assert(i || !strncmp(url, "https://a/", 10));
+  if (strstr(url, "/stop?session=shared")) {
+    assert(!strcmp(headers, origins->headers[i]));
+    origins->attempts[i]++;
+    resp->status_code = origins->status[i];
+    return MPX_OK;
+  }
+  const char playlist[] = "#EXTM3U\n#EXTINF:2,\n/clip.ts\n#EXT-X-ENDLIST\n";
+  if (strstr(url, "/start.m3u8?")) {
+    assert(cap >= strlen(playlist));
+    memcpy(buf, playlist, strlen(playlist));
+    *resp = (MpxHttpResponse){200, strlen(playlist)};
+  } else {
+    assert(strstr(url, "/clip.ts") && cap >= clip_len);
+    memcpy(buf, clip, clip_len);
+    *resp = (MpxHttpResponse){200, clip_len};
+  }
+  return MPX_OK;
+}
+
+static void test_two_pending_stops(void) {
+  StopOrigins origins = {
+      .status = {503, 503},
+      .headers = {"X-Plex-Token: one\r\n", "X-Plex-Token: two\r\n"}};
+  MpxNetHal net = {.ctx = &origins, .http_request = transcode_request};
+  static MpxMediaPlayer player;
+  static MpxPlayerBuffer work;
+  MpxMediaHal media;
+  OK(mpx_player_init(&player, net, NULL, work.net_buf, sizeof(work.net_buf),
+                     &media));
+  const char *a = "https://a/video/:/transcode/universal/start.m3u8?"
+                  "waitForSegments=1&session=shared&X-Plex-Token=one";
+  const char *b = "https://b/video/:/transcode/universal/start.m3u8?"
+                  "waitForSegments=1&session=shared&X-Plex-Token=two";
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, a, 0));
+  assert(media.close(&player) == MPX_ERR_PROTOCOL);
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, b, 0));
+  assert(media.close(&player) == MPX_ERR_PROTOCOL);
+  assert(origins.attempts[0] && origins.attempts[1]);
+  origins.attempts[0] = origins.attempts[1] = 0;
+  origins.status[0] = origins.status[1] = 200;
+  OK(mpx_player_retry_stop(&player));
+  OK(mpx_player_retry_stop(&player));
+  assert(origins.attempts[0] == 1 && origins.attempts[1] == 1);
+
+  origins.status[0] = origins.status[1] = 503;
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, a, 0));
+  assert(media.close(&player) == MPX_ERR_PROTOCOL);
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, b, 0));
+  assert(media.close(&player) == MPX_ERR_PROTOCOL);
+  origins.headers[1] = "X-Plex-Token: fresh\r\n";
+  origins.attempts[0] = origins.attempts[1] = 0;
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE,
+                       "https://b/video/:/transcode/universal/start.m3u8?"
+                       "waitForSegments=1&session=shared&X-Plex-Token=fresh",
+                       0));
+  assert(origins.attempts[0] == 1 && origins.attempts[1] == 1);
+  origins.status[0] = 410;
+  assert(mpx_player_retry_stop(&player) == MPX_ERR_INCOMPLETE);
+  assert(origins.attempts[0] == 2 && origins.attempts[1] == 1);
+  origins.status[1] = 200;
+  OK(media.close(&player));
+  OK(mpx_player_retry_stop(&player));
+  assert(origins.attempts[0] == 2 && origins.attempts[1] == 2);
 }
 
 static void test_playback(MpxPlexClient *c, const char *base) {
@@ -802,7 +882,7 @@ static void test_playback(MpxPlexClient *c, const char *base) {
 
 typedef struct LiveSync {
   const char *frame;
-  char sent[512];
+  char sent[512], url[560];
 } LiveSync;
 
 static MpxStatus live_poll(void *ctx, uint32_t handle, uint8_t *buf, size_t cap,
@@ -824,6 +904,169 @@ static MpxStatus live_send(void *ctx, uint32_t handle, const uint8_t *buf,
   return MPX_OK;
 }
 
+static MpxStatus live_connect(void *ctx, const char *url, uint32_t *handle) {
+  LiveSync *live = ctx;
+  assert(strlen(url) < sizeof(live->url));
+  strcpy(live->url, url);
+  *handle = 1;
+  return MPX_OK;
+}
+
+static MpxStatus live_close(void *ctx, uint32_t handle) {
+  assert(ctx && handle == 1);
+  return MPX_OK;
+}
+
+static void test_sync_endpoints(void) {
+  LiveSync live = {0};
+  MpxPlexClient c = {.net = {.ctx = &live,
+                             .ws_connect = live_connect,
+                             .ws_close = live_close,
+                             .ws_send = live_send,
+                             .ws_poll = live_poll},
+                     .client_id = "local"};
+  const char *auth = "https://plex.tv";
+  const char *pms = "https://pms";
+  char url[256];
+  OK(mpx_plex_set_endpoints(&c, auth, pms, "https://syncplay.plex.tv"));
+  strcpy(c.token, "token");
+  strcpy(c.account_token, "account");
+  OK(mpx_plex_resolve_syncplay_url(&c, "", url, sizeof(url)));
+  assert(!strcmp(url, c.syncplay_base_url));
+  const char *invalid[] = {"https://evil.example:8443",
+                           "https://evilplex.tv",
+                           "ws://sp2.plex.tv",
+                           "http://syncplay.plex.tv",
+                           "https://sp2.plex.tv.example",
+                           "https://bad_host.plex.tv",
+                           "https://user@sp2.plex.tv",
+                           "https://x.plex.tv:65536",
+                           "https://x.plex.tv/path"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    assert(mpx_plex_resolve_syncplay_url(&c, invalid[i], url, sizeof(url)) ==
+           MPX_ERR_PROTOCOL);
+  const char *valid[] = {"https://syncplay.plex.tv", "https://sp2.plex.tv:8443",
+                         "wss://SP2.syncplay.plex.services"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++) {
+    OK(mpx_plex_resolve_syncplay_url(&c, valid[i], url, sizeof(url)));
+    assert(!strcmp(url, valid[i]));
+    OK(mpx_plex_set_endpoints(&c, auth, pms, url));
+    c.ws_last_command = 42;
+    OK(mpx_plex_ws_connect(&c, "123456789012345678901234"));
+    assert(!c.ws_last_command && !strncmp(live.url, "wss://", 6) &&
+           !strstr(live.url, "X-Plex-Token") && !strstr(live.url, "account"));
+    OK(mpx_plex_ws_close(&c));
+  }
+  OK(mpx_plex_set_endpoints(&c, "https://auth.plex.tv", pms,
+                            "https://evil.example"));
+  strcpy(c.token, "token");
+  assert(mpx_plex_ws_connect(&c, "room") == MPX_ERR_PROTOCOL);
+  assert(mpx_plex_resolve_syncplay_url(&c, "https://evil.example", url,
+                                       sizeof(url)) == MPX_ERR_PROTOCOL);
+  const char *local = "http://127.0.0.1:32401";
+  OK(mpx_plex_set_endpoints(&c, local, pms, local));
+  strcpy(c.token, "token");
+  strcpy(c.account_token, "account");
+  assert(mpx_plex_resolve_syncplay_url(&c, "http://localhost:32401", url,
+                                       sizeof(url)) == MPX_ERR_PROTOCOL);
+  assert(mpx_plex_resolve_syncplay_url(&c, "http://127.0.0.1:32402", url,
+                                       sizeof(url)) == MPX_ERR_PROTOCOL);
+  OK(mpx_plex_resolve_syncplay_url(&c, "https://127.0.0.1:32401", url,
+                                   sizeof(url)));
+  assert(!strcmp(url, local));
+  OK(mpx_plex_ws_connect(&c, "room"));
+  assert(!strcmp(live.url, "ws://127.0.0.1:32401/ws?X-Plex-Token=account"));
+  OK(mpx_plex_ws_close(&c));
+  OK(mpx_plex_set_endpoints(&c, local, pms, "ws://sync.test:1234"));
+  OK(mpx_plex_resolve_syncplay_url(&c, "https://SYNC.test:1234", url,
+                                   sizeof(url)));
+  assert(!strcmp(url, "ws://sync.test:1234"));
+  OK(mpx_plex_resolve_syncplay_url(&c, "https://127.0.0.1:32401", url,
+                                   sizeof(url)));
+  assert(!strcmp(url, local));
+  const char *plex_hosts[] = {"https://plex.tv", "https://SP2.PLEX.TV.",
+                              "https://sp2.syncplay.plex.services"};
+  for (size_t i = 0; i < sizeof(plex_hosts) / sizeof(*plex_hosts); i++) {
+    OK(mpx_plex_set_endpoints(&c, local, pms, plex_hosts[i]));
+    OK(mpx_plex_ws_connect(&c, "room"));
+    assert(!strstr(live.url, "X-Plex-Token"));
+    OK(mpx_plex_ws_close(&c));
+  }
+}
+
+static void test_live_claim(void) {
+  LiveSync live = {0};
+  uint8_t buf[512];
+  MpxPlexClient c = {
+      .ws_connected = true,
+      .ws_handle = 1,
+      .client_id = "other",
+      .net = {.ctx = &live, .ws_poll = live_poll, .ws_send = live_send},
+      .io_buf = buf,
+      .io_cap = sizeof(buf)};
+  MpxSyncState sync;
+  OK(mpx_sync_init(&sync, "local", 0, true, 0, 0, mpx_drift_config_default()));
+  MpxSyncEvent event = {.kind = MPX_SYNC_EVT_LOCAL_SEEK};
+  for (unsigned i = 1; i <= 2; ++i) {
+    event.now_ms = i * 100;
+    event.position_ms = i * 10000;
+    assert(mpx_sync_apply(&sync, &event).accepted);
+    OK(mpx_plex_ws_send_state(&c, sync.command_id, sync.position_ms,
+                              sync.paused));
+  }
+  assert(sync.command_id == 2 && sync.authority == MPX_AUTH_CLAIMED &&
+         c.ws_last_command == 2);
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":0}}}";
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 300, &event) == MPX_ERR_INCOMPLETE);
+  assert(strstr(live.sent, "\"server\":0"));
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":1},"
+               "\"ignoringOnTheFly\":{\"client\":1,\"server\":0}}}";
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 400, &event) == MPX_ERR_INCOMPLETE);
+  assert(strstr(live.sent, "\"server\":0"));
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":true,\"position\":20},"
+               "\"ignoringOnTheFly\":{\"client\":2,\"server\":0}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 500, &event));
+  assert(event.command_id == 2 && !strcmp(event.from_device_id, "local") &&
+         strstr(live.sent, "\"paused\":true"));
+  /* The arbiter confirms a self echo without applying the seek twice. */
+  assert(mpx_sync_apply(&sync, &event).status == MPX_ERR_SELF_ECHO);
+  assert(sync.authority == MPX_AUTH_CONFIRMED && sync.command_id == 2);
+  live.frame =
+      "{\"State\":{\"playstate\":{\"paused\":false,\"position\":30,"
+      "\"setBy\":\"sam\"},\"ignoringOnTheFly\":{\"client\":2,\"server\":1}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 1000, &event));
+  assert(event.command_id == 3 && c.ws_last_command == 3 &&
+         !strcmp(event.from_device_id, "sam") &&
+         strstr(live.sent, "\"playstate\":{\"paused\":false,\"position\":30") &&
+         strstr(live.sent, "\"doSeek\":false") &&
+         strstr(live.sent, "\"ignoringOnTheFly\":{\"client\":0,\"server\":1}"));
+  assert(mpx_sync_apply(&sync, &event).accepted);
+  assert(sync.command_id == 3 && !sync.paused && sync.position_ms == 30000);
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":31},"
+               "\"ignoringOnTheFly\":{\"client\":0,\"server\":0}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 2000, &event));
+  assert(event.command_id == 3 && strstr(live.sent, "\"server\":0"));
+  assert(mpx_sync_apply(&sync, &event).accepted && sync.position_ms == 31000);
+  live.frame = "{\"Ping\":{\"latencyCalculation\":1.5}}";
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 2100, &event) == MPX_ERR_INCOMPLETE);
+  assert(!strcmp(live.sent, "{\"Pong\":{\"latencyCalculation\":1.5}}"));
+  live.frame =
+      "{\"State\":{\"commandId\":8,\"playstate\":{\"paused\":true,"
+      "\"position\":1,\"setBy\":\"sam\"},\"ignoringOnTheFly\":{\"server\":1}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 2200, &event));
+  assert(event.command_id == 8 && !strcmp(event.from_device_id, "sam") &&
+         c.ws_last_command == 8 && strstr(live.sent, "\"server\":1"));
+  live.frame = "{\"State\":{\"commandId\":1,\"playstate\":{\"paused\":true,"
+               "\"position\":1,\"setBy\":\"sam\"}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 2300, &event));
+  assert(event.command_id == 1 && !live.sent[0] && c.ws_last_command == 8);
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":32},"
+               "\"ignoringOnTheFly\":{\"server\":8}}}";
+  OK(mpx_plex_ws_poll_sync(&c, &sync, 2400, &event));
+  assert(event.command_id == sync.command_id + 1 &&
+         strstr(live.sent, "\"server\":8"));
+}
+
 static void test_live_sync(void) {
   LiveSync live = {0};
   uint8_t buf[512];
@@ -839,9 +1082,9 @@ static void test_live_sync(void) {
   OK(mpx_plex_ws_poll(&c, 1000, &event));
   assert(event.command_id == 1 && event.position_ms == 30000 && !event.paused &&
          !strcmp(event.from_device_id, "sam"));
-  assert(!strcmp(
-      live.sent,
-      "{\"State\":{\"ignoringOnTheFly\":{\"client\":0,\"server\":1}}}"));
+  assert(
+      strstr(live.sent, "\"ignoringOnTheFly\":{\"client\":0,\"server\":1}") &&
+      strstr(live.sent, "\"doSeek\":false"));
   live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":75.0,"
                "\"setBy\":\"sam\"},\"ping\":{\"latencyCalculation\":1}}}";
   OK(mpx_plex_ws_poll(&c, 1000, &event));
@@ -856,8 +1099,13 @@ static void test_live_sync(void) {
   assert(!strcmp(live.sent, "{\"Pong\":42}") && event.position_ms == 75000);
   live.frame = "{\"State\":{\"playstate\":{\"position\":30,\"paused\":true},"
                "\"ignoringOnTheFly\":{\"client\":2}}}";
+  assert(mpx_plex_ws_poll(&c, 1500, &event) == MPX_ERR_INCOMPLETE);
+  assert(strstr(live.sent, "\"server\":0"));
+  strcpy(c.client_id, "device");
+  OK(mpx_plex_ws_send_state(&c, 2, 30000, true));
   OK(mpx_plex_ws_poll(&c, 1500, &event));
-  assert(event.command_id == 2 && !live.sent[0]);
+  assert(event.command_id == 2 && !strcmp(event.from_device_id, "device") &&
+         strstr(live.sent, "\"server\":0"));
   live.frame = "{\"State\":{\"playstate\":{\"position\":30,\"paused\":true},"
                "\"ignoringOnTheFly\":{\"server\":3},"
                "\"ping\":{\"latencyCalculation\":1.2345}}}";
@@ -867,7 +1115,8 @@ static void test_live_sync(void) {
          strstr(live.sent, "\"clientLatencyCalculation\":1.750"));
   live.frame = "{\"State\":{\"playstate\":{\"position\":0,\"paused\":true}}}";
   OK(mpx_plex_ws_poll(&c, 2000, &event));
-  assert(event.paused && !event.position_ms && !live.sent[0]);
+  assert(event.paused && !event.position_ms && event.command_id == 3 &&
+         strstr(live.sent, "\"server\":0"));
   live.frame = "{\"State\":{\"playstate\":{\"position\":0,\"paused\":true},"
                "\"commandId\":\"bad\"}}";
   assert(mpx_plex_ws_poll(&c, 2000, &event) == MPX_ERR_PARSE && !live.sent[0]);
@@ -887,6 +1136,15 @@ static MpxStatus room_request(void *ctx, const char *method, const char *url,
   bool create = !strcmp(method, "POST");
   assert(create == (strstr(json, "\"rooms\"") == NULL));
   assert(create || (!strcmp(method, "GET") && !body && !len));
+  if (create && strstr(json, "\"sourceUri\"")) {
+    const char expected[] =
+        "{\"title\":\"A \\\"movie\\\" \\\\ test\\u000a\","
+        "\"sourceUri\":\"server://id/com.plexapp.plugins.library/library/"
+        "metadata/102\"}";
+    assert(strstr(headers, "Content-Type: application/json\r\n"));
+    assert(body && len == strlen(expected) && !memcmp(body, expected, len));
+  } else
+    assert(!body && !len);
   assert(strlen(json) <= cap);
   memcpy(buf, json, strlen(json));
   *resp = (MpxHttpResponse){create ? 201 : 200, strlen(json)};
@@ -930,6 +1188,61 @@ static void test_rooms(void) {
   c.net.ctx =
       "{\"code\":\"room-3\",\"syncplayUrl\":\"wss://evil@syncplay.plex.tv\"}";
   assert(mpx_plex_create_room(&c, base, &room) == MPX_ERR_PARSE);
+
+  char uri[256];
+  assert(mpx_plex_build_source_uri("id", "102", uri, 8) ==
+         MPX_ERR_BUFFER_TOO_SMALL);
+  OK(mpx_plex_build_source_uri("id", "102", uri, sizeof(uri)));
+  assert(!strcmp(
+      uri, "server://id/com.plexapp.plugins.library/library/metadata/102"));
+  const char *short_uri = "server://id/library/metadata/102";
+  assert(mpx_plex_source_uri_matches(uri, short_uri));
+  assert(mpx_plex_source_uri_matches(short_uri, uri));
+  assert(
+      !mpx_plex_source_uri_matches(uri, "server://id2/library/metadata/102"));
+  assert(
+      !mpx_plex_source_uri_matches(uri, "server://id/library/metadata/1020"));
+  assert(!mpx_plex_source_uri_matches("", ""));
+  c.net.ctx =
+      "{\"rooms\":[null,{}, {\"id\":\"bad/code\"},"
+      "{\"id\":\"wrong\",\"sourceUri\":\"server://id/library/metadata/101\"},"
+      "{\"code\":\"bad-host\",\"syncplayHost\":\"sp2.plex.tv/path\"},"
+      "{\"code\":\"bad-port\",\"syncplayHost\":\"sp2.plex.tv\","
+      "\"syncplayPort\":65536},"
+      "{\"id\":\"123456789012345678901234\",\"title\":\"Movie 102\","
+      "\"sourceUri\":\"server://id/library/metadata/102\","
+      "\"syncplayHost\":\"sp2.plex.tv\",\"syncplayPort\":8443}]}";
+  OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
+  assert(count == 2 && !strcmp(rooms[0].code, "wrong") &&
+         !strcmp(rooms[1].code, "123456789012345678901234"));
+  OK(mpx_plex_discover_room_for_media(&c, base, uri, &room));
+  assert(!strcmp(room.code, rooms[1].code) &&
+         !strcmp(room.title, "Movie 102") &&
+         !strcmp(room.source_uri, short_uri) &&
+         !strcmp(room.syncplay_url, "https://sp2.plex.tv:8443"));
+  assert(mpx_plex_discover_room_for_media(&c, base,
+                                          "server://id/library/metadata/103",
+                                          &room) == MPX_ERR_NOT_FOUND);
+  c.net.ctx =
+      "{\"rooms\":[{\"id\":\"full\",\"sourceUri\":"
+      "\"server://id/com.plexapp.plugins.library/library/metadata/102\","
+      "\"syncplayHost\":\"sp2.plex.tv\",\"syncplayPort\":443}]}";
+  OK(mpx_plex_discover_room_for_media(&c, base, short_uri, &room));
+  assert(!strcmp(room.code, "full") &&
+         !strcmp(room.syncplay_url, "https://sp2.plex.tv"));
+  c.net.ctx = "{\"rooms\":[{\"id\":3},{\"code\":\"\"},{\"id\":\"bad\","
+              "\"sourceUri\":5}]}";
+  OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
+  assert(!count);
+  c.net.ctx = "{\"id\":\"created\",\"title\":\"A \\\"movie\\\" \\\\ test\\n\","
+              "\"sourceUri\":\"server://id/library/metadata/102\","
+              "\"syncplayHost\":\"sp2.plex.tv\"}";
+  OK(mpx_plex_create_room_for_media(&c, base, "A \"movie\" \\ test\n", uri,
+                                    &room));
+  assert(!strcmp(room.code, "created") &&
+         !strcmp(room.title, "A \"movie\" \\ test\n") &&
+         !strcmp(room.syncplay_url, "https://sp2.plex.tv") &&
+         mpx_plex_source_uri_matches(uri, room.source_uri));
 }
 
 static void test_sync(MpxPlexClient *c) {
@@ -1257,7 +1570,10 @@ int main(int argc, char **argv) {
   test_ts(argv[1]);
   test_pcm();
   test_pending_stop_and_catchup();
+  test_two_pending_stops();
   test_live_sync();
+  test_live_claim();
+  test_sync_endpoints();
   test_rooms();
   test_storage(NULL);
   char dir[] = "mpx-kv-XXXXXX";
