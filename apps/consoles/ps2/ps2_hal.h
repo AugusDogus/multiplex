@@ -1,8 +1,11 @@
 #ifndef MPX_PS2_HAL_H
 #define MPX_PS2_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,6 +49,12 @@ typedef struct MpxPs2Context {
   uint32_t ipu_frames_presented;
   MpxPs2GifQword gif_buf[MPX_PS2_GIF_QWORDS_MAX];
   MpxPs2IpuHook ipu_hook;
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxPs2Context;
 
 MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal);

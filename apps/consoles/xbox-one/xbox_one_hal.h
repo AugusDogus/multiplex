@@ -1,8 +1,11 @@
 #ifndef MPX_XBOX_ONE_HAL_H
 #define MPX_XBOX_ONE_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,6 +53,12 @@ typedef struct MpxXboxOneContext {
   uint32_t submitted_video_planes;
   MpxXboxOneQuad quads[MPX_XBOX_ONE_MAX_QUADS];
   MpxXboxOneMediaFoundationHook mf_hook;
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxXboxOneContext;
 
 /* Detects Xbox One vs Xbox One S vs Xbox One X at runtime (or uses override). */

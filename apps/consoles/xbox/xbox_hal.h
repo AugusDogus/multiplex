@@ -1,8 +1,11 @@
 #ifndef MPX_XBOX_HAL_H
 #define MPX_XBOX_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +31,12 @@ typedef struct MpxXboxContext {
   uint32_t submitted_yuv_planes;
   size_t pushbuf_used;
   uint32_t pushbuf[MPX_XBOX_PUSHBUF_DWORDS];
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxXboxContext;
 
 MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal);

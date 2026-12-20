@@ -4,8 +4,6 @@
  *
  * ZERO CPU 640x480 RGBA framebuffer rasterization: every UI primitive in
  * MpxDrawList is emitted directly as GX_QUADS vertex streams into the GPU FIFO.
- * Unimplemented subsystems (network, media decode, audio, storage) explicitly
- * return MPX_ERR_UNSUPPORTED until hardware-proven.
  */
 #include "gx_hal.h"
 #include "mpx_font_atlas.h"
@@ -14,6 +12,8 @@
 #include <stdalign.h>
 #include <string.h>
 
+static MpxPlayerBuffer g_gx_media_buf;
+
 /* 4 MiB of MEM1 for caller-provided RGBA8 images, separate from the baked
  * RGB565 catalog. Every 4x4 tile has a 32-byte AR plane followed by GB. */
 enum { GX_UPLOAD_BYTES = 128 * 1024 };
@@ -21,6 +21,14 @@ _Alignas(32) static uint8_t g_uploads[MPX_GX_MAX_TEXTURES][GX_UPLOAD_BYTES];
 
 #if defined(__GAMECUBE__) || defined(__WII__)
 #include <gccore.h>
+#include <ogc/lwp_watchdog.h>
+#if defined(__GAMECUBE__)
+#include <ogc/card.h>
+_Alignas(32) static uint8_t g_card_workarea[CARD_WORKAREA_SIZE];
+_Alignas(32) static uint8_t g_card_sector[8192];
+#else
+#include <network.h>
+#endif
 #include "gx_cinema.h"
 #if defined(__WII__)
 #include <wiiuse/wpad.h>
@@ -769,145 +777,252 @@ static MpxStatus gx_input_poll(void *vctx, MpxInputState *out_state) {
 #endif
 }
 
-static MpxStatus gx_media_stub_open(void *vctx, MpxMediaKind kind,
-                                    const char *url, uint64_t start_ms) {
-  (void)vctx;
-  (void)kind;
-  (void)start_ms;
-  if (url == NULL) {
+#if defined(__GAMECUBE__) || defined(__WII__)
+_Alignas(32) static int16_t g_ai_dma_buf[2][1024 * 2];
+static unsigned g_ai_index;
+static MpxAudioHal g_ring_audio;
+static MpxPcmRingAudio *g_active_audio_ctx;
+
+/* Reserve 1 MiB for the app and 12 MiB for code, libogc and stacks. */
+_Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
+                       sizeof(g_scanout) + sizeof(g_gx_fifo) +
+                       sizeof(g_font_i8_sheet) + sizeof(g_font_uvs) +
+                       MPX_FONT_ATLAS_BYTES + sizeof(g_ai_dma_buf) +
+                       sizeof(g_gx_media_buf) +
+#if defined(__GAMECUBE__)
+                       sizeof(g_card_workarea) + sizeof(g_card_sector) +
+#endif
+                       sizeof(MpxGxContext) <=
+                   11u * 1024u * 1024u,
+               "GX static buffers exceed MEM1 budget");
+
+/* xorshift32 requires a nonzero state. Only used for WS nonces and masks. */
+static MpxStatus gx_random_bytes(uint8_t *out, size_t len) {
+  static uint32_t state;
+  if (out == NULL && len != 0u) {
     return MPX_ERR_INVALID_ARG;
   }
-  return MPX_ERR_UNSUPPORTED;
+  if (state == 0u) {
+    state = gettick() | 1u;
+  }
+  while (len > 0u) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    size_t n = len < sizeof(state) ? len : sizeof(state);
+    memcpy(out, &state, n);
+    out += n;
+    len -= n;
+  }
+  return MPX_OK;
 }
 
-static MpxStatus gx_media_stub_unsupported(void *vctx) {
-  (void)vctx;
-  return MPX_ERR_UNSUPPORTED;
+static void gx_ai_dma_cb(void) {
+  g_ai_index ^= 1u;
+  int16_t *buf = g_ai_dma_buf[g_ai_index];
+  size_t frames = mpx_pcm_ring_pop(g_active_audio_ctx, buf, 1024u);
+  memset(buf + frames * 2u, 0, (1024u - frames) * 2u * sizeof(*buf));
+  DCFlushRange(buf, sizeof(g_ai_dma_buf[0]));
+  AUDIO_InitDMA((u32)buf, sizeof(g_ai_dma_buf[0]));
 }
 
-static MpxStatus gx_media_stub_seek(void *vctx, uint64_t ms) {
-  (void)vctx;
-  (void)ms;
-  return MPX_ERR_UNSUPPORTED;
+static MpxStatus gx_audio_close(void *vctx) {
+  if (vctx != NULL && g_active_audio_ctx == vctx) {
+    u32 level = IRQ_Disable();
+    AUDIO_StopDMA();
+    AUDIO_RegisterDMACallback(NULL);
+    g_active_audio_ctx = NULL;
+    IRQ_Restore(level);
+  }
+  return g_ring_audio.close(vctx);
 }
 
-static MpxStatus gx_media_stub_rate(void *vctx, int32_t rate) {
-  (void)vctx;
-  (void)rate;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus gx_media_stub_pos(void *vctx, uint64_t *out_ms) {
-  (void)vctx;
-  if (out_ms == NULL) {
+static MpxStatus gx_audio_open(void *vctx, uint32_t rate, uint8_t channels) {
+  if (vctx == NULL || rate != 48000u || channels != 2u) {
     return MPX_ERR_INVALID_ARG;
   }
-  *out_ms = 0u;
-  return MPX_ERR_UNSUPPORTED;
+  if (g_active_audio_ctx != NULL) {
+    gx_audio_close(g_active_audio_ctx);
+  }
+  MpxStatus st = g_ring_audio.open_pcm(vctx, rate, channels);
+  if (st != MPX_OK) {
+    return st;
+  }
+  AUDIO_Init(NULL);
+  AUDIO_SetDSPSampleRate(AI_SAMPLERATE_48KHZ);
+  g_active_audio_ctx = vctx;
+  g_ai_index = 0u;
+  memset(g_ai_dma_buf[0], 0, sizeof(g_ai_dma_buf[0]));
+  DCFlushRange(g_ai_dma_buf[0], sizeof(g_ai_dma_buf[0]));
+  AUDIO_RegisterDMACallback(gx_ai_dma_cb);
+  AUDIO_InitDMA((u32)g_ai_dma_buf[0], sizeof(g_ai_dma_buf[0]));
+  AUDIO_StartDMA();
+  return MPX_OK;
+}
+#endif
+
+#if defined(__GAMECUBE__)
+/* One sector per file. MPX0, big-endian uint32 length, then the payload. */
+enum { GX_CARD_HEADER = 8 };
+_Static_assert(GX_CARD_HEADER + MPX_KV_VALUE_MAX <= sizeof(g_card_sector),
+               "KV value must fit in one card sector");
+
+static bool gx_card_mount(void) {
+  if (CARD_Init("MPX0", "00") < 0) {
+    return false;
+  }
+  /* EXI can still report NOCARD for a few retraces during cold boot. */
+  for (unsigned attempt = 0; attempt < 30; ++attempt) {
+    s32 rc = CARD_Mount(CARD_SLOTA, g_card_workarea, NULL);
+    if (rc != CARD_ERROR_NOCARD && rc != CARD_ERROR_BUSY) {
+      return rc == CARD_ERROR_READY;
+    }
+    VIDEO_WaitVSync();
+  }
+  return false;
 }
 
-static MpxStatus gx_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
-  (void)vctx;
-  (void)rate;
-  (void)ch;
-  return MPX_ERR_UNSUPPORTED;
+static bool gx_card_name(const char *key, char name[CARD_FILENAMELEN + 1]) {
+  if (key == NULL || *key == 0) {
+    return false;
+  }
+  size_t n = strspn(
+      key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+  if (key[n] != 0 || n > CARD_FILENAMELEN - 4u) {
+    return false;
+  }
+  memcpy(name, "mpx_", 4);
+  memcpy(name + 4, key, n + 1);
+  return true;
 }
 
-static MpxStatus gx_audio_pcm(void *vctx, const int16_t *samples, size_t n) {
-  (void)vctx;
-  (void)samples;
-  (void)n;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus gx_audio_vol(void *vctx, int32_t vol) {
-  (void)vctx;
-  (void)vol;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus gx_net_http(void *vctx, const char *method, const char *url,
-                             const char *headers, const uint8_t *req_body,
-                             size_t req_len, uint8_t *resp_buf,
-                             size_t resp_cap, MpxHttpResponse *out_resp) {
-  (void)vctx;
-  (void)headers;
-  (void)req_body;
-  (void)req_len;
-  (void)resp_buf;
-  (void)resp_cap;
-  if (method == NULL || url == NULL || out_resp == NULL) {
+static MpxStatus gx_card_read(void *vctx, const char *key, uint8_t *buf,
+                              size_t cap, size_t *out_len) {
+  MpxGxContext *ctx = vctx;
+  char name[CARD_FILENAMELEN + 1];
+  if (ctx == NULL || buf == NULL || out_len == NULL ||
+      !gx_card_name(key, name)) {
     return MPX_ERR_INVALID_ARG;
   }
-  out_resp->status_code = 0u;
-  out_resp->body_len = 0u;
-  return MPX_ERR_UNSUPPORTED;
+  MpxStorageHal *ram = &ctx->ram_storage;
+  MpxStatus st = ram->read_blob(ram->ctx, key, buf, cap, out_len);
+  if (st != MPX_ERR_NOT_FOUND) {
+    return st;
+  }
+  card_file file;
+  s32 rc = CARD_Open(CARD_SLOTA, name, &file);
+  if (rc < 0) {
+    return rc == CARD_ERROR_NOFILE ? MPX_ERR_NOT_FOUND : MPX_ERR_IO;
+  }
+  DCInvalidateRange(g_card_sector, sizeof(g_card_sector));
+  rc = CARD_Read(&file, g_card_sector, sizeof(g_card_sector), 0);
+  if (CARD_Close(&file) < 0 || rc < 0) {
+    return MPX_ERR_IO;
+  }
+  uint32_t len;
+  memcpy(&len, g_card_sector + 4, sizeof(len));
+  if (memcmp(g_card_sector, "MPX0", 4) || len > MPX_KV_VALUE_MAX) {
+    return MPX_ERR_PARSE;
+  }
+  st = ram->write_blob(ram->ctx, key, g_card_sector + GX_CARD_HEADER, len);
+  return st == MPX_OK ? ram->read_blob(ram->ctx, key, buf, cap, out_len) : st;
 }
 
-static MpxStatus gx_net_ws_connect(void *vctx, const char *url,
-                                   uint32_t *out_handle) {
-  (void)vctx;
-  if (url == NULL || out_handle == NULL) {
+static MpxStatus gx_card_write(void *vctx, const char *key, const uint8_t *data,
+                               size_t len) {
+  MpxGxContext *ctx = vctx;
+  char name[CARD_FILENAMELEN + 1];
+  if (ctx == NULL || (data == NULL && len) || !gx_card_name(key, name)) {
     return MPX_ERR_INVALID_ARG;
   }
-  *out_handle = 0u;
-  return MPX_ERR_UNSUPPORTED;
+  /* Check mirror capacity before modifying the card. Publish only on success.
+   */
+  size_t i = 0;
+  while (i < MPX_KV_SLOTS && ctx->storage_ctx.slots[i].key[0] &&
+         strcmp(ctx->storage_ctx.slots[i].key, key)) {
+    ++i;
+  }
+  if (i == MPX_KV_SLOTS || len > MPX_KV_VALUE_MAX) {
+    return MPX_ERR_CAPACITY;
+  }
+  card_file file;
+  s32 rc = CARD_Open(CARD_SLOTA, name, &file);
+  if (rc == CARD_ERROR_NOFILE) {
+    rc = CARD_Create(CARD_SLOTA, name, sizeof(g_card_sector), &file);
+  }
+  if (rc < 0) {
+    return rc == CARD_ERROR_INSSPACE || rc == CARD_ERROR_NOENT
+               ? MPX_ERR_CAPACITY
+               : MPX_ERR_IO;
+  }
+  memset(g_card_sector, 0, sizeof(g_card_sector));
+  memcpy(g_card_sector, "MPX0", 4);
+  uint32_t size = (uint32_t)len;
+  memcpy(g_card_sector + 4, &size, sizeof(size));
+  if (len) {
+    memcpy(g_card_sector + GX_CARD_HEADER, data, len);
+  }
+  DCFlushRange(g_card_sector, sizeof(g_card_sector));
+  rc = CARD_Write(&file, g_card_sector, sizeof(g_card_sector), 0);
+  if (CARD_Close(&file) < 0 || rc < 0) {
+    return MPX_ERR_IO;
+  }
+  return ctx->ram_storage.write_blob(&ctx->storage_ctx, key, data, len);
 }
 
-static MpxStatus gx_net_ws_send(void *vctx, uint32_t h, const uint8_t *p,
-                                size_t n) {
-  (void)vctx;
-  (void)h;
-  (void)p;
-  (void)n;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus gx_net_ws_poll(void *vctx, uint32_t h, uint8_t *buf,
-                                size_t cap, size_t *out_len) {
-  (void)vctx;
-  (void)h;
-  (void)buf;
-  (void)cap;
-  if (out_len == NULL) {
+static MpxStatus gx_card_delete(void *vctx, const char *key) {
+  MpxGxContext *ctx = vctx;
+  char name[CARD_FILENAMELEN + 1];
+  if (ctx == NULL || !gx_card_name(key, name)) {
     return MPX_ERR_INVALID_ARG;
   }
-  *out_len = 0u;
-  return MPX_ERR_UNSUPPORTED;
+  s32 rc = CARD_Delete(CARD_SLOTA, name);
+  if (rc < 0 && rc != CARD_ERROR_NOFILE) {
+    return MPX_ERR_IO;
+  }
+  MpxStatus st = ctx->ram_storage.delete_blob(&ctx->storage_ctx, key);
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND) {
+    return st;
+  }
+  return rc == CARD_ERROR_NOFILE ? MPX_ERR_NOT_FOUND : MPX_OK;
 }
+#endif
 
-static MpxStatus gx_net_ws_close(void *vctx, uint32_t h) {
-  (void)vctx;
-  (void)h;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus gx_storage_read(void *vctx, const char *key, uint8_t *buf,
-                                 size_t cap, size_t *out_len) {
-  (void)vctx;
-  (void)key;
-  (void)buf;
-  (void)cap;
-  if (out_len == NULL) {
+MpxStatus mpx_gx_hal_init_network(MpxGxContext *ctx, bool use_dhcp,
+                                  int max_retries) {
+  if (ctx == NULL || !ctx->initialized) {
     return MPX_ERR_INVALID_ARG;
   }
-  *out_len = 0u;
-  return MPX_ERR_UNSUPPORTED;
+#if defined(__GAMECUBE__) || defined(__WII__)
+  MpxStatus st = mpx_sock_net_init_libogc(&ctx->net_ctx, use_dhcp, max_retries,
+                                          ctx->local_ip, ctx->gateway_ip);
+#if defined(__WII__)
+  /* The IOS socket backend only populates local_ip. Query the default route. */
+  if (st == MPX_OK && use_dhcp && !ctx->gateway_ip[0]) {
+    char mask[16] = {0};
+    if (if_config(ctx->local_ip, mask, ctx->gateway_ip, true, max_retries) <
+        0) {
+      ctx->gateway_ip[0] = 0;
+    }
+  }
+#endif
+  ctx->network_ready = st == MPX_OK;
+  return st;
+#else
+  (void)use_dhcp;
+  (void)max_retries;
+  memcpy(ctx->local_ip, "127.0.0.1", sizeof("127.0.0.1"));
+  memcpy(ctx->gateway_ip, "127.0.0.1", sizeof("127.0.0.1"));
+  ctx->network_ready = true;
+  return MPX_OK;
+#endif
 }
 
-static MpxStatus gx_storage_write(void *vctx, const char *key,
-                                  const uint8_t *data, size_t len) {
-  (void)vctx;
-  (void)key;
-  (void)data;
-  (void)len;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus gx_storage_del(void *vctx, const char *key) {
-  (void)vctx;
-  (void)key;
-  return MPX_ERR_UNSUPPORTED;
+MpxStatus mpx_gx_hal_step_media(MpxGxContext *ctx, uint32_t delta_ms) {
+  if (ctx == NULL || !ctx->initialized) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return mpx_player_step(&ctx->media_ctx, delta_ms);
 }
 
 MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
@@ -923,6 +1038,7 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   ctx->fb_height = MPX_TIER4_LOGICAL_H;
 
 #if defined(__GAMECUBE__) || defined(__WII__)
+  SYS_STDIO_Report(true);
   VIDEO_Init();
   PAD_Init();
 #if defined(__WII__)
@@ -1006,35 +1122,43 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   out_hal->gfx.upload_texture = gx_upload_texture;
   out_hal->gfx.destroy_texture = gx_destroy_texture;
 
-  out_hal->media.ctx = ctx;
-  out_hal->media.open_stream = gx_media_stub_open;
-  out_hal->media.play = gx_media_stub_unsupported;
-  out_hal->media.pause = gx_media_stub_unsupported;
-  out_hal->media.seek_ms = gx_media_stub_seek;
-  out_hal->media.set_rate_milli = gx_media_stub_rate;
-  out_hal->media.get_position_ms = gx_media_stub_pos;
-  out_hal->media.close = gx_media_stub_unsupported;
-
-  out_hal->audio.ctx = ctx;
-  out_hal->audio.open_pcm = gx_audio_open;
-  out_hal->audio.submit_pcm16 = gx_audio_pcm;
-  out_hal->audio.set_volume_milli = gx_audio_vol;
-  out_hal->audio.close = gx_media_stub_unsupported;
-
-  out_hal->net.ctx = ctx;
-  out_hal->net.http_request = gx_net_http;
-  out_hal->net.ws_connect = gx_net_ws_connect;
-  out_hal->net.ws_send = gx_net_ws_send;
-  out_hal->net.ws_poll = gx_net_ws_poll;
-  out_hal->net.ws_close = gx_net_ws_close;
-
   out_hal->input.ctx = ctx;
   out_hal->input.poll = gx_input_poll;
 
-  out_hal->storage.ctx = ctx;
-  out_hal->storage.read_blob = gx_storage_read;
-  out_hal->storage.write_blob = gx_storage_write;
-  out_hal->storage.delete_blob = gx_storage_del;
+  MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
+  if (st != MPX_OK) {
+    return st;
+  }
+  st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
+  if (st != MPX_OK) {
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    return st;
+  }
+#if defined(__GAMECUBE__) || defined(__WII__)
+  ctx->net_ctx.random_bytes = gx_random_bytes;
+  g_ring_audio = out_hal->audio;
+  out_hal->audio.open_pcm = gx_audio_open;
+  out_hal->audio.close = gx_audio_close;
+#endif
+  st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
+                       g_gx_media_buf.net_buf, sizeof(g_gx_media_buf.net_buf),
+                       &out_hal->media);
+  if (st == MPX_OK) {
+    st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
+  }
+  if (st != MPX_OK) {
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    return st;
+  }
+  ctx->media = out_hal->media;
+#if defined(__GAMECUBE__)
+  if (gx_card_mount()) {
+    ctx->card_mounted = true;
+    ctx->ram_storage = out_hal->storage;
+    out_hal->storage =
+        (MpxStorageHal){ctx, gx_card_read, gx_card_write, gx_card_delete};
+  }
+#endif
 
   ctx->initialized = true;
   return MPX_OK;
@@ -1052,6 +1176,26 @@ MpxStatus mpx_gx_hal_shutdown(MpxGxContext *ctx) {
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
+  if (!ctx->initialized) {
+    return MPX_OK;
+  }
+  MpxStatus st = ctx->media.close(ctx->media.ctx);
+  if (ctx->audio_ctx.open) {
+    MpxStatus audio_st = ctx->media_ctx.audio.close(&ctx->audio_ctx);
+    if (st == MPX_OK) {
+      st = audio_st;
+    }
+  }
+  mpx_sock_net_shutdown(&ctx->net_ctx);
+  ctx->network_ready = false;
+#if defined(__GAMECUBE__)
+  if (ctx->card_mounted) {
+    if (CARD_Unmount(CARD_SLOTA) < 0 && st == MPX_OK) {
+      st = MPX_ERR_IO;
+    }
+    ctx->card_mounted = false;
+  }
+#endif
   ctx->initialized = false;
-  return MPX_OK;
+  return st;
 }

@@ -1,8 +1,11 @@
 #ifndef MPX_SWITCH_HAL_H
 #define MPX_SWITCH_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,6 +48,12 @@ typedef struct MpxSwitchContext {
   uint32_t submitted_nv12_planes;
   MpxSwitchVertex vbuf[MPX_SWITCH_MAX_QUADS * 4];
   MpxSwitchNvdecHook nvdec_hook;
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxSwitchContext;
 
 MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,

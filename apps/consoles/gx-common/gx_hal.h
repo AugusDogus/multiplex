@@ -1,8 +1,9 @@
 #ifndef MPX_GX_HAL_H
 #define MPX_GX_HAL_H
 
-#include "mpx_core.h"
-#include "mpx_hal.h"
+#include "mpx_console_io.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,10 +63,23 @@ typedef struct MpxGxContext {
   uint32_t last_buttons_held;
   MpxGxTexSlot textures[MPX_GX_MAX_TEXTURES];
   MpxGxDecodeHook decode_hook;
+  MpxSockNetContext net_ctx;
+  bool network_ready;
+  char local_ip[16], gateway_ip[16];
+  MpxPcmRingAudio audio_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media;
+  MpxKeyValueStorage storage_ctx;
+  MpxStorageHal ram_storage;
+  bool card_mounted;
 } MpxGxContext;
 
 MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
                           MpxPlatformHal *out_hal);
+
+MpxStatus mpx_gx_hal_init_network(MpxGxContext *ctx, bool use_dhcp,
+                                  int max_retries);
+MpxStatus mpx_gx_hal_step_media(MpxGxContext *ctx, uint32_t delta_ms);
 
 MpxStatus mpx_gx_hal_attach_decoder(MpxGxContext *ctx, MpxGxDecodeHook hook);
 

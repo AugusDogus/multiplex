@@ -17,6 +17,12 @@ add_executable(multiplex-xbox-one
   "${MPX_CORE}/src/mpx_drawlist.c"
   "${MPX_CORE}/src/mpx_http.c"
   "${MPX_CORE}/src/mpx_hls.c"
+  "${MPX_CORE}/src/mpx_ws.c"
+  "${MPX_CORE}/src/mpx_ts.c"
+  "${MPX_CORE}/src/mpx_sock_hal.c"
+  "${MPX_CORE}/src/mpx_console_io.c"
+  "${MPX_CORE}/src/mpx_player.c"
+  "${MPX_CORE}/src/mpx_plex.c"
   "${MPX_CORE}/src/mpx_app.c"
 )
 

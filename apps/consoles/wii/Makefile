@@ -1,6 +1,7 @@
 # Nintendo Wii (RVL-001, IOS Wi-Fi/USB Ethernet, Wiimote/Classic + GC Pad)
 DEVKITPPC ?= /opt/devkitpro/devkitPPC
 LIBOGC ?= /opt/devkitpro/libogc
+DEVKITPPC_IMAGE ?= docker.io/devkitpro/devkitppc:latest
 PREFIX := $(DEVKITPPC)/bin/powerpc-eabi-
 CC := $(PREFIX)gcc
 ELF2DOL := /opt/devkitpro/tools/bin/elf2dol
@@ -12,38 +13,50 @@ BUILD_DIR := $(CURDIR)/build
 
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
 	-D__WII__ -DGEKKO -mrvl -mcpu=750 -meabi -mhard-float \
-	-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_gx_config.h\" \
-	-I$(CORE_DIR)/include -I$(GX_DIR) -I$(LIBOGC)/include
+	-ffunction-sections -fdata-sections \
+	-I$(CORE_DIR)/include -I$(GX_DIR) -isystem $(LIBOGC)/include
 
-LDFLAGS := -mrvl -mcpu=750 -meabi -mhard-float -L$(LIBOGC)/lib/wii
+ifdef PLEX_SERVER_URL
+CFLAGS += '-DMPX_PLEX_SERVER_URL="$(PLEX_SERVER_URL)"'
+endif
+
+LDFLAGS := -mrvl -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L$(LIBOGC)/lib/wii
 LIBS := -lwiiuse -lbte -logc -lm
 
 SRCS := \
 	$(CURDIR)/main.c \
-	$(GX_DIR)/gx_hal.c \
+	$(GX_DIR)/gx_app.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_social.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_ws.c \
+	$(CORE_DIR)/src/mpx_ts.c \
+	$(CORE_DIR)/src/mpx_sock_hal.c \
+	$(CORE_DIR)/src/mpx_console_io.c \
+	$(CORE_DIR)/src/mpx_player.c \
+	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_app.c
 
-.PHONY: all clean podman-build
+.PHONY: all clean podman-build FORCE
 
 all: $(BUILD_DIR)/boot.dol
 
 include $(GX_DIR)/cinema.mk
 
-$(BUILD_DIR)/multiplex-wii.elf: $(SRCS) $(BUILD_DIR)/gx_cinema.h
-	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
+$(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cinema.h $(wildcard $(CORE_DIR)/include/*.h) Makefile
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# Recompile the entry point when switching between a server override and DHCP.
+$(BUILD_DIR)/multiplex-wii.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
+	$(CC) $(CFLAGS) $(SRCS) $(BUILD_DIR)/gx_hal.o $(LDFLAGS) $(LIBS) -o $@
 
 $(BUILD_DIR)/boot.dol: $(BUILD_DIR)/multiplex-wii.elf
 	$(ELF2DOL) $< $@
 
 podman-build:
-	podman build -f $(GX_DIR)/Containerfile -t multiplex-devkitppc $(ROOT_DIR)
-	podman run --rm -v "$(ROOT_DIR):/workspace:Z" multiplex-devkitppc make -C apps/consoles/wii
+	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/wii $(if $(PLEX_SERVER_URL),'PLEX_SERVER_URL=$(PLEX_SERVER_URL)')
 
 clean:
 	rm -rf $(BUILD_DIR)

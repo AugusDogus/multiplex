@@ -16,6 +16,12 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_drawlist.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_ws.c \
+	$(CORE_DIR)/src/mpx_ts.c \
+	$(CORE_DIR)/src/mpx_sock_hal.c \
+	$(CORE_DIR)/src/mpx_console_io.c \
+	$(CORE_DIR)/src/mpx_player.c \
+	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_app.c
 
 CFLAGS += -std=c11 -Wall -Wextra -Werror -pedantic -O2 -DNXDK \

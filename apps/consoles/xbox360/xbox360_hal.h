@@ -1,8 +1,11 @@
 #ifndef MPX_XBOX360_HAL_H
 #define MPX_XBOX360_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +38,12 @@ typedef struct MpxXbox360Context {
   uint32_t submitted_quads;
   uint32_t submitted_video_planes;
   MpxXbox360Vertex vbuf[MPX_XBOX360_MAX_QUADS * 4];
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxXbox360Context;
 
 MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal);

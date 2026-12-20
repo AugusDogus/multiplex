@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /*
  * Multiplex Host Reference Presenter & Tier 4 480i Degradation Gate
  *
@@ -7,9 +8,13 @@
  */
 #include "../cinema.h"
 #include "mpx_app.h"
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_font_atlas.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_plex.h"
+#include "mpx_sock_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <errno.h>
@@ -21,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ============================================================================
  * Pure C11 Minimal PNG Writer (Zero External Dependencies)
@@ -1871,9 +1877,464 @@ static bool render_scene(MpxApp *app, MpxDrawList *list, SimRaster *raster,
   return ok;
 }
 
+/* ============================================================================
+ * Live Plex / @multiplex/emulate Server Client & HLS/MPEG-TS Verification
+ * ============================================================================ */
+
+typedef struct LiveServerSession {
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer player;
+  MpxNetHal net_hal;
+  MpxAudioHal audio_hal;
+  MpxStorageHal storage_hal;
+  MpxMediaHal media_hal;
+  MpxPlexClient plex;
+  MpxCatalogShelf shelves[MPX_APP_SHELF_COUNT];
+  uint8_t active_shelf;
+  uint64_t ts_packets_parsed;
+  uint64_t ts_video_pes;
+  uint64_t ts_audio_pes;
+  uint64_t ts_video_bytes;
+  uint64_t ts_audio_bytes;
+  uint64_t segments_fetched;
+  uint64_t bytes_downloaded;
+  uint64_t pcm_frames_submitted;
+  uint64_t pcm_frames_dropped;
+  uint64_t playback_pos_ms;
+  uint64_t playback_dur_ms;
+  char played_rating_key[16];
+  char played_title[MPX_APP_TITLE_MAX];
+  bool timeline_reported;
+  bool initialized;
+} LiveServerSession;
+
+static MpxPlayerBuffer g_live_player_buf;
+static uint8_t g_live_plex_io_buf[65536];
+
+static void live_server_shutdown(LiveServerSession *ls) {
+  if (ls == NULL || !ls->initialized) {
+    return;
+  }
+  if (ls->media_hal.close != NULL && ls->player.state != MPX_PLAYER_IDLE) {
+    (void)ls->media_hal.close(ls->media_hal.ctx);
+  }
+  if (ls->audio_hal.close != NULL && ls->audio_ctx.open) {
+    (void)ls->audio_hal.close(ls->audio_hal.ctx);
+  }
+  mpx_sock_net_shutdown(&ls->net_ctx);
+  ls->initialized = false;
+}
+
+static bool live_server_approve_emulate_pin(LiveServerSession *ls) {
+  MpxUrlParts parts;
+  if (mpx_url_parse(ls->plex.server_base_url, &parts) != MPX_OK) {
+    fprintf(stderr, "ERROR: unable to parse live server URL for emulate approve\n");
+    return false;
+  }
+  if (strcmp(parts.host, "127.0.0.1") != 0 &&
+      strcmp(parts.host, "localhost") != 0) {
+    fprintf(stderr,
+            "ERROR: --auto-approve-emulate is restricted to localhost/127.0.0.1\n");
+    return false;
+  }
+  char url[640];
+  int n = snprintf(url, sizeof(url), "%s/emulate/pins/%" PRIu64 "/approve",
+                   ls->plex.server_base_url, ls->plex.pin_id);
+  if (n < 0 || (size_t)n >= sizeof(url)) {
+    fprintf(stderr, "ERROR: emulate approve URL too long\n");
+    return false;
+  }
+  MpxHttpResponse resp = {0};
+  MpxStatus st = ls->net_hal.http_request(
+      ls->net_hal.ctx, "POST", url, "Accept: application/json\r\n", NULL, 0u,
+      g_live_plex_io_buf, sizeof(g_live_plex_io_buf), &resp);
+  if (st != MPX_OK || resp.status_code < 200u || resp.status_code >= 300u) {
+    fprintf(stderr,
+            "ERROR: POST /emulate/pins/%" PRIu64 "/approve failed (st=%d status=%u)\n",
+            ls->plex.pin_id, (int)st, (unsigned)resp.status_code);
+    return false;
+  }
+  return true;
+}
+
+static void format_live_duration(uint32_t duration_ms, char *out, size_t cap) {
+  uint32_t total_min = (duration_ms + 30000u) / 60000u;
+  if (total_min >= 60u) {
+    snprintf(out, cap, "%uh %02um", (unsigned)(total_min / 60u),
+             (unsigned)(total_min % 60u));
+  } else if (total_min > 0u) {
+    snprintf(out, cap, "%um", (unsigned)total_min);
+  } else {
+    copy_str_bounded(out, cap, "Live");
+  }
+}
+
+static void enrich_live_server_app(MpxApp *app, const LiveServerSession *ls,
+                                   const char *local_dev) {
+  static const char *const k_kind_labels[MPX_APP_SHELF_COUNT] = {
+      "Movie", "Series", "Live TV", "Music", "Photo"};
+
+  memcpy(app->shelves, ls->shelves, sizeof(app->shelves));
+  memset(app->shelf_focus_col, 0, sizeof(app->shelf_focus_col));
+  app->active_shelf = ls->active_shelf;
+  app->detail_shelf = ls->active_shelf;
+  app->detail_col = 0u;
+  app->authenticated = true;
+  app->screen = MPX_SCREEN_HOME;
+  app->prev_screen = MPX_SCREEN_HOME;
+  app->home_zone = MPX_HOME_FOCUS_SHELF;
+  copy_str_bounded(app->pin_code, sizeof(app->pin_code),
+                   ls->plex.pin_code[0] != '\0' ? ls->plex.pin_code : "LIVE");
+  app->pin_expires_sec = 300u;
+
+  for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
+    for (size_t i = 0u; i < app->shelves[s].item_count; ++i) {
+      MpxCatalogItem *it = &app->shelves[s].items[i];
+      if (it->texture_id == 0u) {
+        it->texture_id = (uint32_t)((s + 1u) * 100u + i + 1u);
+      }
+      if (it->duration_ms == 0u) {
+        it->duration_ms = default_duration_for_kind(it->kind);
+      }
+      if (it->subtitle[0] == '\0') {
+        char dur_buf[24];
+        format_live_duration(it->duration_ms, dur_buf, sizeof(dur_buf));
+        snprintf(it->subtitle, sizeof(it->subtitle), "%s \xC2\xB7 %s",
+                 k_kind_labels[s], dur_buf);
+      }
+      if (it->metadata[0] == '\0') {
+        char dur_buf[24];
+        format_live_duration(it->duration_ms, dur_buf, sizeof(dur_buf));
+        snprintf(it->metadata, sizeof(it->metadata),
+                 "Live Server \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 HLS",
+                 k_kind_labels[s], dur_buf);
+      }
+    }
+  }
+
+  app->player_shelf = ls->active_shelf;
+  app->player_col = 0u;
+  if (app->shelves[ls->active_shelf].item_count > 0u) {
+    const MpxCatalogItem *feat = &app->shelves[ls->active_shelf].items[0];
+    app->player_kind = feat->kind;
+    app->player_dur_ms = feat->duration_ms;
+    app->player_pos_ms =
+        ls->playback_pos_ms > 0u ? ls->playback_pos_ms : (feat->duration_ms / 4u);
+  } else {
+    app->player_kind = MPX_MEDIA_MOVIE;
+    app->player_dur_ms = 120000u;
+    app->player_pos_ms = ls->playback_pos_ms;
+  }
+  app->player_paused = false;
+
+  copy_str_bounded(app->room_code, sizeof(app->room_code), "LIVE-SYNC");
+  (void)mpx_sync_init(&app->sync, local_dev, 12u, false, app->player_pos_ms,
+                      app->now_ms, mpx_drift_config_default());
+  app->last_drift_ms = 0;
+  app->sync_ok = true;
+
+  memset(&app->seats, 0, sizeof(app->seats));
+  app->seat_count = 2u;
+  app->local_seat_index = 0u;
+  app->seats[0].participant.plex_user_id = 101u;
+  copy_str_bounded(app->seats[0].participant.device_id,
+                   sizeof(app->seats[0].participant.device_id), local_dev);
+  app->seats[0].participant.can_create_room = false;
+  app->seats[0].participant.is_present = true;
+  copy_str_bounded(app->seats[0].display_name,
+                   sizeof(app->seats[0].display_name), "You \xC2\xB7 Console");
+  app->seats[0].ready = true;
+
+  app->seats[1].participant.plex_user_id = 100u;
+  copy_str_bounded(app->seats[1].participant.device_id,
+                   sizeof(app->seats[1].participant.device_id), "live-pms");
+  app->seats[1].participant.can_create_room = true;
+  app->seats[1].participant.is_present = true;
+  copy_str_bounded(app->seats[1].display_name,
+                   sizeof(app->seats[1].display_name),
+                   ls->plex.machine_id[0] != '\0' ? ls->plex.machine_id
+                                                  : "Live PMS");
+  app->seats[1].ready = true;
+
+  (void)mpx_social_init(&app->social, 16u, 8u);
+  MpxChatMessage c1;
+  memset(&c1, 0, sizeof(c1));
+  copy_str_bounded(c1.id, sizeof(c1.id), "srv-c1");
+  c1.user_id = 100u;
+  copy_str_bounded(c1.author, sizeof(c1.author), "Server");
+  snprintf(c1.body, sizeof(c1.body), "HLS %" PRIu64 " TS pkts demuxed",
+           ls->ts_packets_parsed);
+  c1.sent_at_ms = app->now_ms;
+  (void)mpx_social_push_chat(&app->social, &c1);
+
+  MpxChatMessage c2;
+  memset(&c2, 0, sizeof(c2));
+  copy_str_bounded(c2.id, sizeof(c2.id), "srv-c2");
+  c2.user_id = 101u;
+  copy_str_bounded(c2.author, sizeof(c2.author), "Console");
+  copy_str_bounded(c2.body, sizeof(c2.body), "Live server catalog synced");
+  c2.sent_at_ms = app->now_ms;
+  (void)mpx_social_push_chat(&app->social, &c2);
+
+  MpxReactionEvent rx = {"srv-r1", 101u, "POPCORN", app->now_ms};
+  (void)mpx_social_push_reaction(&app->social, &rx);
+  app->last_reaction_burst_ms = app->now_ms;
+  copy_str_bounded(app->last_reaction_label, sizeof(app->last_reaction_label),
+                   "POPCORN");
+}
+
+static bool live_server_run(LiveServerSession *ls, MpxApp *app,
+                            const char *server_url, const char *token,
+                            bool auto_approve_emulate) {
+  memset(ls, 0, sizeof(*ls));
+
+  MpxStatus st = mpx_sock_net_init(&ls->net_ctx, 5000u, &ls->net_hal);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_sock_net_init failed (%d)\n", (int)st);
+    return false;
+  }
+  ls->initialized = true;
+
+  st = mpx_pcm_ring_init(&ls->audio_ctx, &ls->audio_hal);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_pcm_ring_init failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+  st = mpx_kv_storage_init_ram(&ls->storage_ctx, &ls->storage_hal);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_kv_storage_init_ram failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+  st = mpx_player_init(&ls->player, ls->net_hal, &ls->audio_hal,
+                       g_live_player_buf.net_buf,
+                       sizeof(g_live_player_buf.net_buf), &ls->media_hal);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_player_init failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+  st = mpx_plex_init(&ls->plex, ls->net_hal, ls->storage_hal, server_url,
+                     "mpx-host-sim", g_live_plex_io_buf,
+                     sizeof(g_live_plex_io_buf));
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_init(%s) failed (%d)\n", server_url,
+            (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+
+  /* 1. Verify GET /identity */
+  st = mpx_plex_check_identity(&ls->plex);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_check_identity failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+  printf("  [LIVE SERVER] identity OK | machine_id=%s | version=%s\n",
+         ls->plex.machine_id, ls->plex.server_version);
+
+  /* 2. Authenticate via --token or PIN flow */
+  if (token != NULL && token[0] != '\0') {
+    if (strlen(token) >= sizeof(ls->plex.token)) {
+      fprintf(stderr, "ERROR: --token exceeds maximum length\n");
+      live_server_shutdown(ls);
+      return false;
+    }
+    copy_str_bounded(ls->plex.token, sizeof(ls->plex.token), token);
+    st = mpx_plex_save_token(&ls->plex);
+    if (st != MPX_OK) {
+      fprintf(stderr, "ERROR: supplied --token rejected (%d)\n", (int)st);
+      live_server_shutdown(ls);
+      return false;
+    }
+    printf("  [LIVE SERVER] auth=token (stored in RAM KV, redacted)\n");
+  } else {
+    st = mpx_plex_pin_request(&ls->plex);
+    if (st != MPX_OK) {
+      fprintf(stderr, "ERROR: mpx_plex_pin_request failed (%d)\n", (int)st);
+      live_server_shutdown(ls);
+      return false;
+    }
+    printf("  [LIVE SERVER] PIN requested | pin_id=%" PRIu64 " | code=%s\n",
+           ls->plex.pin_id, ls->plex.pin_code);
+
+    if (auto_approve_emulate) {
+      if (!live_server_approve_emulate_pin(ls)) {
+        live_server_shutdown(ls);
+        return false;
+      }
+      printf("  [LIVE SERVER] PIN %" PRIu64 " auto-approved via emulate\n",
+             ls->plex.pin_id);
+    }
+
+    int max_polls = auto_approve_emulate ? 5 : 60;
+    struct timespec wait_ts = auto_approve_emulate
+                                  ? (struct timespec){0, 50000000L}
+                                  : (struct timespec){1, 0L};
+    st = MPX_ERR_INCOMPLETE;
+    for (int attempt = 0; attempt < max_polls; ++attempt) {
+      st = mpx_plex_pin_poll(&ls->plex);
+      if (st != MPX_ERR_INCOMPLETE) {
+        break;
+      }
+      nanosleep(&wait_ts, NULL);
+    }
+    if (st != MPX_OK) {
+      fprintf(stderr, "ERROR: mpx_plex_pin_poll failed (%d)\n", (int)st);
+      live_server_shutdown(ls);
+      return false;
+    }
+    st = mpx_plex_save_token(&ls->plex);
+    if (st != MPX_OK) {
+      fprintf(stderr, "ERROR: mpx_plex_save_token failed (%d)\n", (int)st);
+      live_server_shutdown(ls);
+      return false;
+    }
+    memset(ls->plex.token, 0, sizeof(ls->plex.token));
+    st = mpx_plex_load_token(&ls->plex);
+    if (st != MPX_OK) {
+      fprintf(stderr, "ERROR: mpx_plex_load_token failed (%d)\n", (int)st);
+      live_server_shutdown(ls);
+      return false;
+    }
+    printf("  [LIVE SERVER] auth=pin (token persisted & reloaded, redacted)\n");
+  }
+
+  /* 3. Fetch catalog into MpxApp */
+  st = mpx_plex_fetch_catalog(&ls->plex, app);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_fetch_catalog failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+  memcpy(ls->shelves, app->shelves, sizeof(ls->shelves));
+  ls->active_shelf = app->active_shelf;
+
+  size_t total_items = 0u;
+  for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
+    total_items += app->shelves[s].item_count;
+  }
+
+  /* 4. Open live HLS stream, step player, demux MPEG-TS, submit PCM, report timeline */
+  const MpxCatalogItem *play_item = NULL;
+  if (app->shelves[MPX_MEDIA_MOVIE].item_count > 0u) {
+    play_item = &app->shelves[MPX_MEDIA_MOVIE].items[0];
+  } else {
+    play_item = mpx_app_focused_item(app);
+  }
+  if (play_item == NULL || play_item->rating_key[0] == '\0') {
+    fprintf(stderr, "ERROR: no playable catalog item found for HLS playback\n");
+    live_server_shutdown(ls);
+    return false;
+  }
+
+  copy_str_bounded(ls->played_rating_key, sizeof(ls->played_rating_key),
+                   play_item->rating_key);
+  copy_str_bounded(ls->played_title, sizeof(ls->played_title), play_item->title);
+
+  st = mpx_plex_start_playback(&ls->plex, &ls->media_hal, play_item->rating_key,
+                               play_item->kind, 0u);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_start_playback(key=%s) failed (%d)\n",
+            play_item->rating_key, (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+
+  int16_t drain_pcm[2400 * 2];
+  for (int step = 0; step < 45 && ls->player.state == MPX_PLAYER_PLAYING;
+       ++step) {
+    st = mpx_player_step(&ls->player, 50u);
+    if (st != MPX_OK) {
+      fprintf(stderr, "ERROR: mpx_player_step failed at step %d (%d)\n", step,
+              (int)st);
+      live_server_shutdown(ls);
+      return false;
+    }
+    (void)mpx_pcm_ring_pop(&ls->audio_ctx, drain_pcm, 2400u);
+  }
+
+  uint64_t pos_ms = 0u;
+  st = ls->media_hal.get_position_ms(ls->media_hal.ctx, &pos_ms);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: get_position_ms failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+
+  ls->ts_packets_parsed = ls->player.ts.packets_parsed;
+  ls->ts_video_pes = ls->player.ts.video_pes_count;
+  ls->ts_audio_pes = ls->player.ts.audio_pes_count;
+  ls->ts_video_bytes = ls->player.ts.video_bytes;
+  ls->ts_audio_bytes = ls->player.ts.audio_bytes;
+  ls->segments_fetched = ls->player.segments_fetched;
+  ls->bytes_downloaded = ls->player.bytes_downloaded;
+  ls->pcm_frames_submitted = ls->audio_ctx.frames_submitted;
+  ls->pcm_frames_dropped = ls->audio_ctx.frames_dropped;
+  ls->playback_pos_ms = pos_ms;
+  ls->playback_dur_ms = play_item->duration_ms > 0u
+                            ? (uint64_t)play_item->duration_ms
+                            : (uint64_t)default_duration_for_kind(play_item->kind);
+
+  if (ls->ts_packets_parsed == 0u || ls->pcm_frames_submitted == 0u) {
+    fprintf(stderr,
+            "ERROR: live playback verification incomplete (ts_packets=%" PRIu64
+            " pcm_frames=%" PRIu64 ")\n",
+            ls->ts_packets_parsed, ls->pcm_frames_submitted);
+    live_server_shutdown(ls);
+    return false;
+  }
+
+  st = mpx_plex_report_timeline(&ls->plex, play_item->rating_key, "playing",
+                                pos_ms, ls->playback_dur_ms);
+  if (st != MPX_OK) {
+    fprintf(stderr, "ERROR: mpx_plex_report_timeline failed (%d)\n", (int)st);
+    live_server_shutdown(ls);
+    return false;
+  }
+  ls->timeline_reported = true;
+
+  (void)ls->media_hal.close(ls->media_hal.ctx);
+  live_server_shutdown(ls);
+
+  printf("  [LIVE SERVER SUMMARY] url=%s | machine_id=%s | version=%s\n",
+         ls->plex.server_base_url, ls->plex.machine_id,
+         ls->plex.server_version);
+  printf("  [LIVE CATALOG] total=%zu | movies=%zu | shows=%zu | livetv=%zu | "
+         "music=%zu | photos=%zu\n",
+         total_items, ls->shelves[0].item_count, ls->shelves[1].item_count,
+         ls->shelves[2].item_count, ls->shelves[3].item_count,
+         ls->shelves[4].item_count);
+  printf("  [LIVE PLAYBACK] rating_key=%s | title=\"%s\" | segments=%" PRIu64
+         " | bytes=%" PRIu64 " | ts_packets=%" PRIu64 " | video_pes=%" PRIu64
+         " | audio_pes=%" PRIu64 " | pcm_frames=%" PRIu64
+         " (dropped=%" PRIu64 ") | pos_ms=%" PRIu64 "/%" PRIu64
+         " | timeline=%s\n",
+         ls->played_rating_key, ls->played_title, ls->segments_fetched,
+         ls->bytes_downloaded, ls->ts_packets_parsed, ls->ts_video_pes,
+         ls->ts_audio_pes, ls->pcm_frames_submitted, ls->pcm_frames_dropped,
+         ls->playback_pos_ms, ls->playback_dur_ms,
+         ls->timeline_reported ? "OK" : "FAILED");
+  return true;
+}
+
+static void print_usage(const char *prog) {
+  fprintf(stderr,
+          "Usage: %s [out_dir] [--live-bundle <bundle_dir>] "
+          "[--live-server <url> [--token <token>] [--auto-approve-emulate]]\n",
+          prog);
+}
+
 int main(int argc, char **argv) {
   const char *out_dir = "apps/consoles/host-sim/out";
   const char *live_bundle_dir = NULL;
+  const char *live_server_url = NULL;
+  const char *live_token = NULL;
+  bool auto_approve_emulate = false;
   bool out_dir_set = false;
 
   for (int i = 1; i < argc; ++i) {
@@ -1883,18 +2344,41 @@ int main(int argc, char **argv) {
         return 1;
       }
       live_bundle_dir = argv[++i];
+    } else if (strcmp(argv[i], "--live-server") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "ERROR: --live-server requires a server URL\n");
+        return 1;
+      }
+      live_server_url = argv[++i];
+    } else if (strcmp(argv[i], "--token") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "ERROR: --token requires a value\n");
+        return 1;
+      }
+      live_token = argv[++i];
+    } else if (strcmp(argv[i], "--auto-approve-emulate") == 0) {
+      auto_approve_emulate = true;
     } else if (argv[i][0] == '-') {
-      fprintf(stderr,
-              "Usage: %s [out_dir] [--live-bundle <bundle_dir>]\n", argv[0]);
+      print_usage(argv[0]);
       return 1;
     } else if (!out_dir_set) {
       out_dir = argv[i];
       out_dir_set = true;
     } else {
-      fprintf(stderr,
-              "Usage: %s [out_dir] [--live-bundle <bundle_dir>]\n", argv[0]);
+      print_usage(argv[0]);
       return 1;
     }
+  }
+
+  if (live_bundle_dir != NULL && live_server_url != NULL) {
+    fprintf(stderr,
+            "ERROR: --live-bundle and --live-server are mutually exclusive\n");
+    return 1;
+  }
+  if ((live_token != NULL || auto_approve_emulate) && live_server_url == NULL) {
+    fprintf(stderr,
+            "ERROR: --token and --auto-approve-emulate require --live-server\n");
+    return 1;
   }
 
   static LiveBundle live_bundle;
@@ -1909,6 +2393,8 @@ int main(int argc, char **argv) {
   char path_buf[512];
   static MpxApp app;
   static MpxDrawList list;
+  static LiveServerSession live_session;
+  bool use_live_server = false;
   bool all_ok = true;
 
   printf("=== Multiplex Host Reference Presenter & Tier 4 480i Gate ===\n");
@@ -1930,7 +2416,15 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg_t4 = {"gamecube-host-sim", "gc-livingroom", MPX_TIER_4,
                          UINT64_C(24) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t4, 1000u);
-  if (active_bundle != NULL) {
+  if (live_server_url != NULL) {
+    if (!live_server_run(&live_session, &app, live_server_url, live_token,
+                         auto_approve_emulate)) {
+      sim_free(&r_t4);
+      return 1;
+    }
+    use_live_server = true;
+    enrich_live_server_app(&app, &live_session, cfg_t4.local_device_id);
+  } else if (active_bundle != NULL) {
     apply_live_bundle_to_app(&app, active_bundle, cfg_t4.local_device_id);
   } else {
     (void)mpx_app_seed_demo(&app);
@@ -1975,7 +2469,9 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg_t3 = {"ps3-host-sim", "ps3-livingroom", MPX_TIER_3,
                          UINT64_C(256) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t3, 2000u);
-  if (active_bundle != NULL) {
+  if (use_live_server) {
+    enrich_live_server_app(&app, &live_session, cfg_t3.local_device_id);
+  } else if (active_bundle != NULL) {
     apply_live_bundle_to_app(&app, active_bundle, cfg_t3.local_device_id);
   } else {
     (void)mpx_app_seed_demo(&app);
@@ -1994,7 +2490,9 @@ int main(int argc, char **argv) {
   MpxAppConfig cfg_t2 = {"ps5-host-sim", "ps5-theater", MPX_TIER_2,
                          UINT64_C(4096) * 1024u * 1024u};
   (void)mpx_app_init(&app, &cfg_t2, 3000u);
-  if (active_bundle != NULL) {
+  if (use_live_server) {
+    enrich_live_server_app(&app, &live_session, cfg_t2.local_device_id);
+  } else if (active_bundle != NULL) {
     apply_live_bundle_to_app(&app, active_bundle, cfg_t2.local_device_id);
   } else {
     (void)mpx_app_seed_demo(&app);

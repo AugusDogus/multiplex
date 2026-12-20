@@ -23,6 +23,8 @@
 #define MPX_GS_REG_SCISSOR UINT64_C(0x40)
 #define MPX_GS_PRIM_SPRITE UINT64_C(0x06)
 
+static MpxPlayerBuffer g_ps2_media_buf;
+
 static bool ps2_gif_push(MpxPs2Context *ctx, uint64_t lo, uint64_t hi) {
   if (ctx->gif_qword_count >= MPX_PS2_GIF_QWORDS_MAX) {
     return false;
@@ -201,146 +203,6 @@ static MpxStatus ps2_input_poll(void *vctx, MpxInputState *out) {
   return MPX_ERR_UNSUPPORTED;
 }
 
-static MpxStatus ps2_unsupported(void *vctx) {
-  (void)vctx;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_media_open(void *vctx, MpxMediaKind k, const char *url,
-                                uint64_t ms) {
-  (void)vctx;
-  (void)k;
-  (void)ms;
-  if (url == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_media_seek(void *vctx, uint64_t ms) {
-  (void)vctx;
-  (void)ms;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_media_rate(void *vctx, int32_t r) {
-  (void)vctx;
-  (void)r;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_media_pos(void *vctx, uint64_t *ms) {
-  (void)vctx;
-  if (ms == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  *ms = 0u;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_audio_open(void *vctx, uint32_t rate, uint8_t ch) {
-  (void)vctx;
-  (void)rate;
-  (void)ch;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_audio_pcm(void *vctx, const int16_t *s, size_t n) {
-  (void)vctx;
-  (void)s;
-  (void)n;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_audio_vol(void *vctx, int32_t vol) {
-  (void)vctx;
-  (void)vol;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_net_http(void *vctx, const char *m, const char *u,
-                              const char *h, const uint8_t *rb, size_t rl,
-                              uint8_t *resp, size_t cap,
-                              MpxHttpResponse *out) {
-  (void)vctx;
-  (void)h;
-  (void)rb;
-  (void)rl;
-  (void)resp;
-  (void)cap;
-  if (m == NULL || u == NULL || out == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  out->status_code = 0u;
-  out->body_len = 0u;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_ws_connect(void *vctx, const char *u, uint32_t *h) {
-  (void)vctx;
-  if (u == NULL || h == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  *h = 0u;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_ws_send(void *vctx, uint32_t h, const uint8_t *p,
-                             size_t n) {
-  (void)vctx;
-  (void)h;
-  (void)p;
-  (void)n;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_ws_poll(void *vctx, uint32_t h, uint8_t *b, size_t cap,
-                             size_t *out) {
-  (void)vctx;
-  (void)h;
-  (void)b;
-  (void)cap;
-  if (out == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  *out = 0u;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_ws_close(void *vctx, uint32_t h) {
-  (void)vctx;
-  (void)h;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_store_read(void *vctx, const char *k, uint8_t *b,
-                                size_t cap, size_t *out) {
-  (void)vctx;
-  (void)k;
-  (void)b;
-  (void)cap;
-  if (out == NULL) {
-    return MPX_ERR_INVALID_ARG;
-  }
-  *out = 0u;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_store_write(void *vctx, const char *k, const uint8_t *d,
-                                 size_t n) {
-  (void)vctx;
-  (void)k;
-  (void)d;
-  (void)n;
-  return MPX_ERR_UNSUPPORTED;
-}
-
-static MpxStatus ps2_store_del(void *vctx, const char *k) {
-  (void)vctx;
-  (void)k;
-  return MPX_ERR_UNSUPPORTED;
-}
-
 MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   if (ctx == NULL || out_hal == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -350,6 +212,30 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->fb_width = MPX_TIER4_LOGICAL_W;
   ctx->fb_height = MPX_TIER4_LOGICAL_H;
   ctx->interlaced_480i = true;
+
+  MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
+  if (st != MPX_OK) {
+    return st;
+  }
+  st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
+  if (st != MPX_OK) {
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    return st;
+  }
+  st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
+  if (st != MPX_OK) {
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    return st;
+  }
+  st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
+                       g_ps2_media_buf.net_buf, sizeof(g_ps2_media_buf.net_buf),
+                       &out_hal->media);
+  if (st != MPX_OK) {
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    return st;
+  }
+  ctx->media_hal = out_hal->media;
+  ctx->audio_hal = out_hal->audio;
 
 #if defined(_EE)
   dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
@@ -364,35 +250,8 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   out_hal->gfx.upload_texture = ps2_upload_tex;
   out_hal->gfx.destroy_texture = ps2_destroy_tex;
 
-  out_hal->media.ctx = ctx;
-  out_hal->media.open_stream = ps2_media_open;
-  out_hal->media.play = ps2_unsupported;
-  out_hal->media.pause = ps2_unsupported;
-  out_hal->media.seek_ms = ps2_media_seek;
-  out_hal->media.set_rate_milli = ps2_media_rate;
-  out_hal->media.get_position_ms = ps2_media_pos;
-  out_hal->media.close = ps2_unsupported;
-
-  out_hal->audio.ctx = ctx;
-  out_hal->audio.open_pcm = ps2_audio_open;
-  out_hal->audio.submit_pcm16 = ps2_audio_pcm;
-  out_hal->audio.set_volume_milli = ps2_audio_vol;
-  out_hal->audio.close = ps2_unsupported;
-
-  out_hal->net.ctx = ctx;
-  out_hal->net.http_request = ps2_net_http;
-  out_hal->net.ws_connect = ps2_ws_connect;
-  out_hal->net.ws_send = ps2_ws_send;
-  out_hal->net.ws_poll = ps2_ws_poll;
-  out_hal->net.ws_close = ps2_ws_close;
-
   out_hal->input.ctx = ctx;
   out_hal->input.poll = ps2_input_poll;
-
-  out_hal->storage.ctx = ctx;
-  out_hal->storage.read_blob = ps2_store_read;
-  out_hal->storage.write_blob = ps2_store_write;
-  out_hal->storage.delete_blob = ps2_store_del;
 
   ctx->initialized = true;
   return MPX_OK;
@@ -410,6 +269,16 @@ MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx) {
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-  ctx->initialized = false;
+  if (ctx->initialized) {
+    if (ctx->media_hal.close != NULL &&
+        ctx->media_ctx.state != MPX_PLAYER_IDLE) {
+      (void)ctx->media_hal.close(ctx->media_hal.ctx);
+    }
+    if (ctx->audio_hal.close != NULL && ctx->audio_ctx.open) {
+      (void)ctx->audio_hal.close(ctx->audio_hal.ctx);
+    }
+    mpx_sock_net_shutdown(&ctx->net_ctx);
+    ctx->initialized = false;
+  }
   return MPX_OK;
 }

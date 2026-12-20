@@ -1,8 +1,11 @@
 #ifndef MPX_PS4_HAL_H
 #define MPX_PS4_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +45,12 @@ typedef struct MpxPs4Context {
   uint32_t submitted_video_planes;
   MpxPs4Quad quads[MPX_PS4_MAX_QUADS];
   MpxPs4VideodecHook videodec_hook;
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxPs4Context;
 
 MpxStatus mpx_ps4_hal_init(MpxPs4Context *ctx, MpxPlatformHal *out_hal);

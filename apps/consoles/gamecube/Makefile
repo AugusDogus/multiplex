@@ -16,34 +16,47 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
 	-ffunction-sections -fdata-sections \
 	-I$(CORE_DIR)/include -I$(GX_DIR) -isystem $(LIBOGC)/include
 
+ifdef PLEX_SERVER_URL
+CFLAGS += '-DMPX_PLEX_SERVER_URL="$(PLEX_SERVER_URL)"'
+endif
+
 LDFLAGS := -mogc -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L$(LIBOGC)/lib/cube
-LIBS := -logc -lm
+LIBS := -lbba -logc -lm
 
 SRCS := \
 	$(CURDIR)/main.c \
-	$(GX_DIR)/gx_hal.c \
+	$(GX_DIR)/gx_app.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_social.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \
+	$(CORE_DIR)/src/mpx_ws.c \
+	$(CORE_DIR)/src/mpx_ts.c \
+	$(CORE_DIR)/src/mpx_sock_hal.c \
+	$(CORE_DIR)/src/mpx_console_io.c \
+	$(CORE_DIR)/src/mpx_player.c \
+	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_app.c
 
-.PHONY: all clean podman-build
+.PHONY: all clean podman-build FORCE
 
 all: $(BUILD_DIR)/multiplex-gc.dol
 
 include $(GX_DIR)/cinema.mk
 
-$(BUILD_DIR)/multiplex-gc.elf: $(SRCS) $(BUILD_DIR)/gx_cinema.h
-	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
+$(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cinema.h $(wildcard $(CORE_DIR)/include/*.h) Makefile
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# Recompile the entry point when switching between a server override and DHCP.
+$(BUILD_DIR)/multiplex-gc.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
+	$(CC) $(CFLAGS) $(SRCS) $(BUILD_DIR)/gx_hal.o $(LDFLAGS) $(LIBS) -o $@
 
 $(BUILD_DIR)/multiplex-gc.dol: $(BUILD_DIR)/multiplex-gc.elf
 	$(ELF2DOL) $< $@
 
 podman-build:
-	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/gamecube
+	podman run --rm -v "$(ROOT_DIR):/workspace" -w /workspace $(DEVKITPPC_IMAGE) make -C apps/consoles/gamecube $(if $(PLEX_SERVER_URL),'PLEX_SERVER_URL=$(PLEX_SERVER_URL)')
 
 clean:
 	rm -rf $(BUILD_DIR)

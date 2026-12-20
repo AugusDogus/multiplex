@@ -1,8 +1,11 @@
 #ifndef MPX_PS5_HAL_H
 #define MPX_PS5_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +46,12 @@ typedef struct MpxPs5Context {
   uint32_t submitted_video_planes;
   MpxPs5Quad quads[MPX_PS5_MAX_QUADS];
   MpxPs5Videodec2Hook videodec2_hook;
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxPs5Context;
 
 MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,

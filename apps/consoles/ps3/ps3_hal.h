@@ -1,8 +1,11 @@
 #ifndef MPX_PS3_HAL_H
 #define MPX_PS3_HAL_H
 
+#include "mpx_console_io.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_player.h"
+#include "mpx_sock_hal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,6 +40,12 @@ typedef struct MpxPs3Context {
   uint32_t submitted_quads;
   uint32_t submitted_video_planes;
   MpxPs3QuadVertex quad_ring[MPX_PS3_MAX_QUADS * 4];
+  MpxSockNetContext net_ctx;
+  MpxPcmRingAudio audio_ctx;
+  MpxKeyValueStorage storage_ctx;
+  MpxMediaPlayer media_ctx;
+  MpxMediaHal media_hal;
+  MpxAudioHal audio_hal;
 } MpxPs3Context;
 
 MpxStatus mpx_ps3_hal_init(MpxPs3Context *ctx, MpxTier tier,
