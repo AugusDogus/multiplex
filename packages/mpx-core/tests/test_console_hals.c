@@ -55,6 +55,7 @@ static uint8_t g_ts_clip[TS_PACKETS * TS_PACKET];
 /* Server-thread state. Only read by main after pthread_join. */
 static int g_server_fail = 0;
 static unsigned g_server_segments = 0u;
+static unsigned g_server_stops = 0u;
 static unsigned g_server_ws_echoes = 0u;
 
 #define SERVER_CHECK(cond, msg)                                                \
@@ -134,7 +135,8 @@ static bool server_read_frame(int fd, MpxWsFrame *f, uint8_t *payload,
     }
     have += (size_t)got;
     size_t used = 0u;
-    MpxStatus st = mpx_ws_decode_frame(frame, have, f, payload, cap, &used);
+    MpxStatus st =
+        mpx_ws_decode_client_frame(frame, have, f, payload, cap, &used);
     if (st == MPX_ERR_INCOMPLETE) {
       continue;
     }
@@ -226,6 +228,10 @@ static bool server_handle(int fd) {
   } else if (strncmp(req, "GET /video/segments/0.ts ", 25) == 0) {
     g_server_segments++;
     server_respond(fd, "200 OK", "video/mp2t", g_ts_clip, sizeof(g_ts_clip));
+  } else if (strstr(req,
+                    "GET /video/:/transcode/universal/stop?session=hal ")) {
+    g_server_stops++;
+    server_respond(fd, "200 OK", "text/plain", "", 0u);
   } else if (strncmp(req, "GET /ws ", 8) == 0) {
     server_websocket(fd, req);
   } else {
@@ -467,7 +473,9 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
             hal->media.pause != NULL && hal->media.seek_ms != NULL,
         name);
   CHECK(hal->audio.open_pcm != NULL && hal->audio.submit_pcm16 != NULL, name);
-  CHECK(hal->net.http_request != NULL && hal->net.ws_connect != NULL, name);
+  CHECK(hal->net.http_request != NULL && hal->net.http_stream != NULL &&
+            hal->net.ws_connect != NULL,
+        name);
   CHECK(hal->input.poll != NULL, name);
   CHECK(hal->storage.read_blob != NULL && hal->storage.write_blob != NULL,
         name);
@@ -714,6 +722,7 @@ int main(void) {
 
   CHECK(server_stop(&server), "loopback server stopped and joined");
   CHECK(g_server_fail == 0, "loopback server observed only valid requests");
+  CHECK(g_server_stops == 11u, "every HAL stopped its Plex transcode");
   CHECK(g_server_segments == 11u, "every HAL fetched one MPEG-TS segment");
   CHECK(g_server_ws_echoes == 11u, "every HAL completed one WebSocket echo");
 

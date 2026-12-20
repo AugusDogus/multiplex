@@ -14,13 +14,34 @@ typedef struct MpxUrlParts {
 MpxStatus mpx_url_parse(const char *url, MpxUrlParts *out);
 MpxStatus mpx_parse_ipv4(const char *host, uint8_t out_octets[4]);
 
+/* The socket HAL owns the nonblocking descriptor. A zero timeout requests
+ * an immediate probe (MPX_ERR_INCOMPLETE if it would block). */
+typedef struct MpxTlsOps {
+  void *ctx;
+  MpxStatus (*connect)(void *ctx, intptr_t sock_fd, const char *host,
+                       uint32_t timeout_ms, void **out_session);
+  MpxStatus (*send)(void *ctx, void *session, const uint8_t *buf, size_t len,
+                    uint32_t timeout_ms, size_t *out_sent);
+  MpxStatus (*recv)(void *ctx, void *session, uint8_t *buf, size_t cap,
+                    uint32_t timeout_ms, size_t *out_got);
+  void (*close)(void *ctx, void *session);
+} MpxTlsOps;
+
+typedef struct MpxSockConnection {
+  intptr_t fd;
+  const MpxTlsOps *tls;
+  void *session;
+} MpxSockConnection;
+
 enum { MPX_SOCK_MESSAGE_MAX = 8192 };
 /* One WebSocket per context. Operations on a context must be serialized.
+ * Attach tls_ops after init and keep the ops and backend alive until shutdown.
  * Platforms without OS entropy supply random_bytes for WS nonces and masks.
  * resolve_ipv4 can replace the OS resolver (required for names on libbba). */
 typedef struct MpxSockNetContext {
   uint32_t timeout_ms, ws_handle;
-  uintptr_t ws_fd;
+  const MpxTlsOps *tls_ops;
+  MpxSockConnection ws;
   bool connected, fragmented;
   MpxStatus (*random_bytes)(uint8_t *out, size_t len);
   MpxStatus (*resolve_ipv4)(const char *host, uint8_t out[4]);

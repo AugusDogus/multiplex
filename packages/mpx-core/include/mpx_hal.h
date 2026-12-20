@@ -52,18 +52,27 @@ typedef struct MpxHttpResponse {
   size_t body_len;
 } MpxHttpResponse;
 
+/* Borrowed, de-chunked data. A non-OK result aborts the transfer. */
+typedef MpxStatus (*MpxHttpBodySink)(void *ctx, const uint8_t *data,
+                                     size_t len);
+
 typedef struct MpxNetHal {
   void *ctx;
   MpxStatus (*http_request)(void *ctx, const char *method, const char *url,
                             const char *headers, const uint8_t *req_body,
-                            size_t req_len, uint8_t *resp_buf,
-                            size_t resp_cap, MpxHttpResponse *out_resp);
+                            size_t req_len, uint8_t *resp_buf, size_t resp_cap,
+                            MpxHttpResponse *out_resp);
   MpxStatus (*ws_connect)(void *ctx, const char *url, uint32_t *out_handle);
   MpxStatus (*ws_send)(void *ctx, uint32_t handle, const uint8_t *payload,
                        size_t len);
   MpxStatus (*ws_poll)(void *ctx, uint32_t handle, uint8_t *out_buf,
                        size_t out_cap, size_t *out_len);
   MpxStatus (*ws_close)(void *ctx, uint32_t handle);
+  /* Optional. Only successful responses are delivered to the sink. */
+  MpxStatus (*http_stream)(void *ctx, const char *method, const char *url,
+                           const char *headers, const uint8_t *req_body,
+                           size_t req_len, MpxHttpBodySink sink, void *sink_ctx,
+                           MpxHttpResponse *out_resp);
 } MpxNetHal;
 
 /* 5. Controller / Remote Input HAL */

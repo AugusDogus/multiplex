@@ -6,7 +6,8 @@ extern "C" {
 #endif
 
 typedef struct MpxPlexClient {
-  char server_base_url[256], token[256], client_id[MPX_DEVICE_ID_MAX];
+  char auth_base_url[256], server_base_url[256], syncplay_base_url[256];
+  char token[256], account_token[256], client_id[MPX_DEVICE_ID_MAX];
   char machine_id[128], server_version[64], pin_code[MPX_APP_PIN_CODE_MAX];
   uint64_t pin_id;
   uint32_t ws_handle;
@@ -20,6 +21,13 @@ typedef struct MpxPlexClient {
 MpxStatus mpx_plex_init(MpxPlexClient *client, MpxNetHal net,
                         MpxStorageHal storage, const char *server_base_url,
                         const char *client_id, uint8_t *io_buf, size_t io_cap);
+MpxStatus mpx_plex_set_endpoints(MpxPlexClient *client,
+                                 const char *auth_base_url,
+                                 const char *server_base_url,
+                                 const char *syncplay_base_url);
+MpxStatus mpx_plex_discover_server(MpxPlexClient *client);
+/* Check identity or discover a server before accessing persistent tokens. */
+MpxStatus mpx_plex_clear_token(MpxPlexClient *client);
 MpxStatus mpx_plex_load_token(MpxPlexClient *client);
 MpxStatus mpx_plex_save_token(MpxPlexClient *client);
 MpxStatus mpx_plex_check_identity(MpxPlexClient *client);

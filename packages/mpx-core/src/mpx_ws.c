@@ -221,8 +221,9 @@ MpxStatus mpx_ws_encode_frame(uint8_t op, bool masked, uint32_t mask,
   return MPX_OK;
 }
 
-MpxStatus mpx_ws_decode_frame(const uint8_t *buf, size_t len, MpxWsFrame *frame,
-                              uint8_t *out, size_t cap, size_t *used) {
+static MpxStatus decode_frame(bool from_client, const uint8_t *buf, size_t len,
+                              MpxWsFrame *frame, uint8_t *out, size_t cap,
+                              size_t *used) {
   if (!buf || !frame || !used)
     return MPX_ERR_INVALID_ARG;
   *used = 0;
@@ -230,6 +231,8 @@ MpxStatus mpx_ws_decode_frame(const uint8_t *buf, size_t len, MpxWsFrame *frame,
     return MPX_ERR_INCOMPLETE;
   uint8_t op = buf[0] & 15, code = buf[1] & 127;
   bool fin = (buf[0] & 128) != 0, masked = (buf[1] & 128) != 0;
+  if (masked != from_client)
+    return MPX_ERR_PROTOCOL;
   size_t ext = code == 126 ? 2 : code == 127 ? 8 : 0;
   size_t header = 2 + ext + (masked ? 4 : 0);
   if (len < header)
@@ -255,4 +258,19 @@ MpxStatus mpx_ws_decode_frame(const uint8_t *buf, size_t len, MpxWsFrame *frame,
   *frame = (MpxWsFrame){fin, masked, op, mask, (size_t)n};
   *used = header + (size_t)n;
   return MPX_OK;
+}
+
+MpxStatus mpx_ws_decode_frame(const uint8_t *buf, size_t buf_len,
+                              MpxWsFrame *out_frame, uint8_t *payload_out,
+                              size_t payload_cap, size_t *out_consumed) {
+  return decode_frame(false, buf, buf_len, out_frame, payload_out, payload_cap,
+                      out_consumed);
+}
+
+MpxStatus mpx_ws_decode_client_frame(const uint8_t *buf, size_t buf_len,
+                                     MpxWsFrame *out_frame,
+                                     uint8_t *payload_out, size_t payload_cap,
+                                     size_t *out_consumed) {
+  return decode_frame(true, buf, buf_len, out_frame, payload_out, payload_cap,
+                      out_consumed);
 }

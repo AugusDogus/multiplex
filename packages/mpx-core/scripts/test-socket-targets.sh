@@ -1,0 +1,49 @@
+#!/usr/bin/env sh
+set -eu
+cd "$(dirname "$0")/.."
+CC=$1
+flags="-std=c11 -Wall -Wextra -Werror -pedantic -O2 -Iinclude"
+tmp=$(mktemp -d build/socket-check-XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/lwip" "$tmp/net"
+cat > "$tmp/lwip/sockets.h" <<'HEADERS'
+#include <arpa/inet.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#define lwip_socket socket
+#define lwip_connect connect
+#define lwip_close close
+#define lwip_select select
+#define lwip_send send
+#define lwip_recv recv
+#define lwip_ioctl ioctl
+#define lwip_getsockopt getsockopt
+HEADERS
+printf '#include <netdb.h>\n#define lwip_gethostbyname gethostbyname\n' > "$tmp/lwip/netdb.h"
+printf 'int netInitialize(void);\n' > "$tmp/net/net.h"
+for target in __XENON__ __PS3__; do
+  # The stub SDK headers must be used even when the host defines __unix__.
+  "$CC" $flags -I"$tmp" -D"$target" -D_XBOX -MD -MF "$tmp/deps" \
+    -c src/mpx_sock_hal.c -o "$tmp/socket.o"
+  case "$target" in
+    __XENON__) grep -q 'lwip/sockets.h' "$tmp/deps"; grep -q 'lwip/netdb.h' "$tmp/deps" ;;
+    __PS3__) grep -q 'net/net.h' "$tmp/deps" ;;
+  esac
+  echo "PASS: $target socket headers (stub SDK)"
+done
+
+image=docker.io/devkitpro/devkitppc:latest
+if command -v podman >/dev/null && podman image exists "$image"; then
+  podman run --rm --pull=never --network=none -v "$PWD:/core:ro" -w /tmp "$image" sh -ec '
+    for target in "-D__GAMECUBE__ -mogc" "-D__WII__ -mrvl"; do
+      "$DEVKITPPC/bin/powerpc-eabi-gcc" -std=c11 -Wall -Wextra -Werror -pedantic \
+        -O2 -DGEKKO $target -mcpu=750 -meabi -mhard-float -I/core/include \
+        -isystem "$DEVKITPRO/libogc/include" -c /core/src/mpx_sock_hal.c \
+        /core/src/mpx_player.c /core/src/mpx_plex.c
+      echo "PASS: devkitPPC $target socket, player and Plex objects"
+    done'
+else
+  echo "SKIP: devkitPPC cross-compile requires Podman and local $image"
+fi

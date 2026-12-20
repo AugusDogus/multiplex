@@ -10,8 +10,8 @@ static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
   r->sample_rate_hz = rate;
   r->channels = channels;
   r->frames_submitted = r->frames_dropped = 0;
-  r->read_pos = 0;
-  r->write_pos = 0;
+  atomic_store_explicit(&r->read_pos, 0, memory_order_relaxed);
+  atomic_store_explicit(&r->write_pos, 0, memory_order_relaxed);
   r->open = true;
   return MPX_OK;
 }
@@ -20,8 +20,9 @@ static MpxStatus pcm_submit(void *ctx, const int16_t *samples, size_t frames) {
   MpxPcmRingAudio *r = ctx;
   if (!r || !r->open || (!samples && frames))
     return MPX_ERR_INVALID_ARG;
-  unsigned pos = r->write_pos;
-  unsigned avail = MPX_PCM_RING_FRAMES - (pos - r->read_pos);
+  unsigned pos = atomic_load_explicit(&r->write_pos, memory_order_relaxed);
+  unsigned read = atomic_load_explicit(&r->read_pos, memory_order_acquire);
+  unsigned avail = MPX_PCM_RING_FRAMES - (pos - read);
   size_t take = frames < avail ? frames : avail;
   for (size_t i = 0; i < take; i++) {
     size_t idx = (pos + i) % MPX_PCM_RING_FRAMES;
@@ -30,7 +31,8 @@ static MpxStatus pcm_submit(void *ctx, const int16_t *samples, size_t frames) {
   }
   r->frames_submitted += take;
   r->frames_dropped += frames - take;
-  r->write_pos = pos + (unsigned)take;
+  atomic_store_explicit(&r->write_pos, pos + (unsigned)take,
+                        memory_order_release);
   return MPX_OK;
 }
 
@@ -38,16 +40,20 @@ size_t mpx_pcm_ring_pop(MpxPcmRingAudio *r, int16_t *samples,
                         size_t max_frames) {
   if (!r || !r->open || !samples)
     return 0;
-  unsigned pos = r->read_pos, avail = r->write_pos - pos;
+  unsigned pos = atomic_load_explicit(&r->read_pos, memory_order_relaxed);
+  unsigned avail =
+      atomic_load_explicit(&r->write_pos, memory_order_acquire) - pos;
   size_t take = max_frames < avail ? max_frames : avail;
-  int32_t gain = (int32_t)r->volume_milli;
+  int32_t gain =
+      (int32_t)atomic_load_explicit(&r->volume_milli, memory_order_relaxed);
   for (size_t i = 0; i < take; i++) {
     size_t idx = (pos + i) % MPX_PCM_RING_FRAMES;
     for (unsigned c = 0; c < r->channels; c++)
       samples[i * r->channels + c] =
           (int16_t)(r->samples[idx * r->channels + c] * gain / 1000);
   }
-  r->read_pos = pos + (unsigned)take;
+  atomic_store_explicit(&r->read_pos, pos + (unsigned)take,
+                        memory_order_release);
   return take;
 }
 
@@ -55,7 +61,7 @@ static MpxStatus pcm_volume(void *ctx, int32_t gain) {
   MpxPcmRingAudio *r = ctx;
   if (!r || gain < 0 || gain > 1000)
     return MPX_ERR_INVALID_ARG;
-  r->volume_milli = (unsigned)gain;
+  atomic_store_explicit(&r->volume_milli, (unsigned)gain, memory_order_relaxed);
   return MPX_OK;
 }
 

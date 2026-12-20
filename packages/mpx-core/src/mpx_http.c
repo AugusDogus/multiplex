@@ -355,7 +355,7 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
         take = avail_out;
       }
       if (body_out != NULL && take > 0u) {
-        memcpy(body_out + written, in_data + consumed, take);
+        memmove(body_out + written, in_data + consumed, take);
         written += take;
       }
       consumed += take;
@@ -413,7 +413,7 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
         take = avail_out;
       }
       if (body_out != NULL && take > 0u) {
-        memcpy(body_out + written, in_data + consumed, take);
+        memmove(body_out + written, in_data + consumed, take);
         written += take;
       }
       consumed += take;
@@ -492,7 +492,7 @@ MpxStatus mpx_http_parser_feed(MpxHttpParser *parser, const uint8_t *in_data,
         take = avail_out;
       }
       if (body_out != NULL && take > 0u) {
-        memcpy(body_out + written, in_data + consumed, take);
+        memmove(body_out + written, in_data + consumed, take);
         written += take;
       }
       consumed += take;

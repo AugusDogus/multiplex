@@ -4,6 +4,10 @@
 #include "mpx_plex.h"
 #include "mpx_sock_hal.h"
 #include "mpx_ws.h"
+#ifdef MPX_ENABLE_TLS
+#include "mpx_tls_mbedtls.h"
+#include <openssl/ssl.h>
+#endif
 #include <arpa/inet.h>
 #include <assert.h>
 #include <signal.h>
@@ -58,12 +62,18 @@ static void test_ws(void) {
     for (int m = 0; m < 2; m++) {
       OK(mpx_ws_encode_frame(2, m, 0xaabbccdd, data, n, encoded,
                              sizeof(encoded), &len));
-      assert(mpx_ws_decode_frame(encoded, len - 1, &f, decoded, n, &used) ==
+      if (m)
+        assert(mpx_ws_decode_frame(encoded, len, &f, decoded, n, &used) ==
+               MPX_ERR_PROTOCOL);
+      MpxStatus (*decode)(const uint8_t *, size_t, MpxWsFrame *, uint8_t *,
+                          size_t, size_t *) =
+          m ? mpx_ws_decode_client_frame : mpx_ws_decode_frame;
+      assert(decode(encoded, len - 1, &f, decoded, n, &used) ==
              MPX_ERR_INCOMPLETE);
       if (n)
-        assert(mpx_ws_decode_frame(encoded, len, &f, decoded, n - 1, &used) ==
+        assert(decode(encoded, len, &f, decoded, n - 1, &used) ==
                MPX_ERR_BUFFER_TOO_SMALL);
-      OK(mpx_ws_decode_frame(encoded, len, &f, decoded, n, &used));
+      OK(decode(encoded, len, &f, decoded, n, &used));
       assert(used == len && f.fin && f.masked == m && f.opcode == 2 &&
              f.payload_len == n && !memcmp(data, decoded, n));
     }
@@ -178,20 +188,37 @@ static void test_urls(MpxNetHal *net) {
          !strcmp(u.host, "127.0.0.1") && !strcmp(u.path, "/foo?bar"));
   assert(mpx_url_parse("http://a:65536/", &u) == MPX_ERR_PARSE);
   assert(mpx_url_parse("http://a/x\r\ny", &u) == MPX_ERR_PARSE);
-#ifndef MPX_ENABLE_TLS
   MpxHttpResponse response;
   uint32_t handle;
   assert(net->http_request(net->ctx, "GET", "https://localhost/", NULL, NULL, 0,
                            NULL, 0, &response) == MPX_ERR_UNSUPPORTED);
   assert(net->ws_connect(net->ctx, "wss://localhost/", &handle) ==
          MPX_ERR_UNSUPPORTED);
+}
+
+#ifdef MPX_ENABLE_TLS
+/* Used only in the forked, single-connection test server. */
+static SSL *peer;
 #endif
+
+static ssize_t read_peer(int fd, void *buf, size_t cap) {
+#ifdef MPX_ENABLE_TLS
+  if (peer)
+    return SSL_read(peer, buf, (int)cap);
+#endif
+  return recv(fd, buf, cap, 0);
 }
 
 static void write_all(int fd, const void *data, size_t n) {
   const uint8_t *p = data;
   while (n) {
-    ssize_t sent = send(fd, p, n, 0);
+    ssize_t sent;
+#ifdef MPX_ENABLE_TLS
+    if (peer)
+      sent = SSL_write(peer, p, (int)n);
+    else
+#endif
+      sent = send(fd, p, n, 0);
     assert(sent > 0);
     p += sent;
     n -= (size_t)sent;
@@ -212,9 +239,9 @@ static MpxWsFrame read_frame(int fd, uint8_t *payload, size_t cap) {
   uint8_t frame[1024];
   size_t used;
   for (size_t i = 0; i < sizeof(frame); i++) {
-    assert(recv(fd, frame + i, 1, 0) == 1);
+    assert(read_peer(fd, frame + i, 1) == 1);
     MpxStatus st =
-        mpx_ws_decode_frame(frame, i + 1, &f, payload, cap - 1, &used);
+        mpx_ws_decode_client_frame(frame, i + 1, &f, payload, cap - 1, &used);
     if (st == MPX_ERR_INCOMPLETE)
       continue;
     OK(st);
@@ -236,6 +263,20 @@ static void websocket(int fd, const char *request) {
       "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
       "websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n",
       accept);
+  if (strstr(request, "GET /masked ")) {
+    memcpy(header + n, "\x81\x81\x01\x02\x03\x04y", 7);
+    write_all(fd, header, (size_t)n + 7);
+    return;
+  }
+  if (strstr(request, "GET /ws ")) {
+    write_all(fd, header, (size_t)n);
+    uint8_t payload[32];
+    assert(read_frame(fd, payload, sizeof(payload)).opcode == MPX_WS_TEXT);
+    assert(!strcmp((char *)payload, "hello"));
+    send_text(fd, "\x81\x02ok");
+    assert(read_frame(fd, payload, sizeof(payload)).opcode == MPX_WS_CLOSE);
+    return;
+  }
   /* Include a complete Ping in the same TCP write as the upgrade. */
   memcpy(header + n, "\x89\x02hi", 4);
   write_all(fd, header, (size_t)n + 4);
@@ -261,16 +302,58 @@ static void websocket(int fd, const char *request) {
   assert(read_frame(fd, data, sizeof(data)).opcode == 8);
 }
 
+static size_t repeats(void) { return 1048576 / clip_len + 1; }
+
+static void large_segment(int fd) {
+  send_text(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+  char length[32];
+  snprintf(length, sizeof(length), "%zx\r\n", clip_len);
+  for (size_t i = 0; i < repeats(); i++) {
+    send_text(fd, length);
+    write_all(fd, clip, clip_len);
+    send_text(fd, "\r\n");
+  }
+  send_text(fd, "0\r\n\r\n");
+}
+
+static void library_page(int fd, const char *req) {
+  unsigned start, count;
+  assert(sscanf(req,
+                "GET /library/sections/1/all?X-Plex-Container-Start=%u"
+                "&X-Plex-Container-Size=%u ",
+                &start, &count) == 2);
+  assert(start == 0 && count == MPX_APP_MAX_ITEMS_PER_SHELF);
+  char body[2048] = "{\"MediaContainer\":{\"totalSize\":1000,\"Metadata\":[";
+  for (unsigned i = start; i < start + count && i < 1000; ++i) {
+    size_t len = strlen(body);
+    int n = snprintf(body + len, sizeof(body) - len,
+                     "%s{\"ratingKey\":\"%u\",\"title\":\"Movie\","
+                     "\"duration\":120000,\"viewOffset\":30000}",
+                     i == start ? "" : ",", 101 + i);
+    assert(n > 0 && (size_t)n + 4 <= sizeof(body) - len);
+  }
+  strcat(body, "]}}");
+  respond(fd, body);
+}
+
 static bool handle_request(int fd) {
+  static unsigned stops;
   char req[4096] = {0};
   size_t used = 0;
   while (!strstr(req, "\r\n\r\n")) {
-    ssize_t got = recv(fd, req + used, sizeof(req) - 1 - used, 0);
+    ssize_t got = read_peer(fd, req + used, sizeof(req) - 1 - used);
     assert(got > 0);
     used += (size_t)got;
   }
-  assert(strstr(req, " HTTP/1.1\r\nHost: 127.0.0.1:"));
+  const char *host = strstr(req, " HTTP/1.1\r\nHost: ");
+  assert(host);
   if (strstr(req, "GET /identity ")) {
+    assert(!strstr(req, "X-Plex-Token"));
+    if (strstr(host, "Host: other.test:")) {
+      respond(fd,
+              "<MediaContainer machineIdentifier=\"server-2\" version=\"2\"/>");
+      return false;
+    }
     const char body[] = "{\"MediaContainer\":{\"machineIdentifier\":\"server-"
                         "1\",\"version\":\"1.40.0\"}}";
     char chunks[256];
@@ -279,23 +362,47 @@ static bool handle_request(int fd) {
              "chunked\r\n\r\n%zx\r\n%s\r\n0\r\n\r\n",
              strlen(body), body);
     send_text(fd, chunks);
+  } else if (strstr(req,
+                    "GET /api/v2/resources?includeHttps=1&includeRelay=1 ")) {
+    assert(strstr(req, "X-Plex-Token: test-token\r\n"));
+    const char *authority = strstr(host, "Host: auth.test:");
+    assert(authority);
+    unsigned port;
+    assert(sscanf(authority, "Host: auth.test:%u", &port) == 1);
+    char resources[512];
+    snprintf(resources, sizeof(resources),
+             "[{\"provides\":\"server\",\"clientIdentifier\":\"server-1\","
+             "\"accessToken\":\"pms-token\",\"connections\":["
+             "{\"uri\":\"http://other.test:%u\"},"
+             "{\"uri\":\"http://127.0.0.1:%u\"}]}]",
+             port, port);
+    respond(fd, resources);
   } else if (strstr(req, "POST /api/v2/pins ")) {
+    assert(strstr(host, "Host: auth.test:") && !strstr(req, "X-Plex-Token"));
     assert(strstr(req, "X-Plex-Client-Identifier: test-client\r\n"));
     send_text(fd, "HTTP/1.1 201 Created\r\nConnection: "
                   "close\r\n\r\n{\"id\":1,\"code\":\"A12B\"}");
   } else if (strstr(req, "GET /api/v2/pins/1 ")) {
+    assert(strstr(host, "Host: auth.test:") && !strstr(req, "X-Plex-Token"));
     static bool pending = true;
     respond(fd, pending ? "{\"authToken\":null}"
                         : "{\"authToken\":\"test-token\"}");
     pending = false;
   } else if (strstr(req, "GET /library/sections ")) {
-    assert(strstr(req, "X-Plex-Token: test-token\r\n"));
+    assert(strstr(host, "Host: 127.0.0.1:"));
+    if (strstr(req, "X-Plex-Token: stale\r\n")) {
+      send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+      return false;
+    }
+    assert(strstr(req, "X-Plex-Token: pms-token\r\n") ||
+           strstr(req, "X-Plex-Token: expired-page\r\n"));
     respond(fd, "{\"MediaContainer\":{\"Directory\":[{\"type\":\"movie\","
                 "\"key\":\"1\"}]}}");
-  } else if (strstr(req, "GET /library/sections/1/all ")) {
-    respond(fd,
-            "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"101\","
-            "\"title\":\"Movie\",\"duration\":120000,\"viewOffset\":30000}]}}");
+  } else if (strstr(req, "GET /library/sections/1/all")) {
+    if (strstr(req, "X-Plex-Token: expired-page\r\n"))
+      send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+    else
+      library_page(fd, req);
   } else if (strstr(req, "GET /livetv/epg ")) {
     respond(fd, "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"301\","
                 "\"title\":\"On Air\"}]}}");
@@ -306,14 +413,33 @@ static bool handle_request(int fd) {
     send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
   } else if (strstr(req, "GET /video/:/transcode/universal/start.m3u8?")) {
     assert(strstr(req, "waitForSegments=1&") &&
-           (strstr(req, "X-Plex-Token=test-token&offset=1.000 ") ||
-            strstr(req, "X-Plex-Token=test-token ")) &&
+           (strstr(req, "X-Plex-Token=pms-token&offset=1.000 ") ||
+            strstr(req, "X-Plex-Token=pms-token ")) &&
            strstr(req, "metadata%2F101&"));
     respond(fd,
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n/"
             "bad.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000\n/video/index.m3u8\n");
+  } else if (strstr(req,
+                    "GET "
+                    "/video/:/transcode/universal/stop?session=test-client ")) {
+    assert(strstr(req, "X-Plex-Token: pms-token\r\n"));
+    stops++;
+    send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
+  } else if (strstr(req, "GET /large.m3u8 ")) {
+    respond(fd, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/"
+                "large.ts\n#EXT-X-ENDLIST\n");
+  } else if (strstr(req, "GET /large.ts ")) {
+    large_segment(fd);
+  } else if (strstr(req, "GET /null.m3u8 ")) {
+    respond(fd, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/"
+                "null.ts\n#EXT-X-ENDLIST\n");
+  } else if (strstr(req, "GET /null.ts ")) {
+    uint8_t packet[188] = {0x47, 0x1f, 0xff, 0x10};
+    response(fd, packet, sizeof(packet));
+  } else if (strstr(req, "GET /empty.ts ")) {
+    respond(fd, "");
   } else if (strstr(req, "GET /video/index.m3u8 ")) {
-    assert(strstr(req, "X-Plex-Token: test-token\r\n"));
+    assert(strstr(req, "X-Plex-Token: pms-token\r\n"));
     respond(fd, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\n/video/"
                 "segments/0.ts\n#EXTINF:2,\nsegments/1.ts\n#EXT-X-ENDLIST\n");
   } else if (strstr(req, "GET /video/segments/0.ts ") ||
@@ -327,10 +453,14 @@ static bool handle_request(int fd) {
                            4,   0,   0,   0,   0,   64,  0,   192};
     response(fd, wav, sizeof(wav));
   } else if (strstr(req, "GET /ws?X-Plex-Token=test-token ")) {
+    assert(strstr(host, "Host: sync.test:"));
+    websocket(fd, req);
+  } else if (strstr(req, "GET /masked ") || strstr(req, "GET /ws ")) {
     websocket(fd, req);
   } else if (strstr(req, "GET /truncated ")) {
     send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx");
   } else if (strstr(req, "GET /timeout ")) {
+    assert(stops == 1);
     const struct timespec wait = {0, 200000000};
     nanosleep(&wait, NULL);
     return true;
@@ -339,7 +469,7 @@ static bool handle_request(int fd) {
   return false;
 }
 
-static pid_t server(char *base, size_t cap) {
+static int listen_local(unsigned *port) {
   int listener = socket(AF_INET, SOCK_STREAM, 0);
   assert(listener >= 0);
   struct sockaddr_in addr = {.sin_family = AF_INET,
@@ -348,7 +478,12 @@ static pid_t server(char *base, size_t cap) {
   socklen_t n = sizeof(addr);
   assert(getsockname(listener, (struct sockaddr *)&addr, &n) == 0 &&
          listen(listener, 8) == 0);
-  snprintf(base, cap, "http://127.0.0.1:%u", (unsigned)ntohs(addr.sin_port));
+  *port = ntohs(addr.sin_port);
+  return listener;
+}
+
+static pid_t server(unsigned *port) {
+  int listener = listen_local(port);
   pid_t child = fork();
   assert(child >= 0);
   if (!child) {
@@ -401,9 +536,11 @@ static void test_playback(MpxPlexClient *c, const char *base) {
          player.ts.has_first_pts && counts.audio && counts.video);
   assert(ring.open && ring.sample_rate_hz == 48000 && ring.channels == 2);
   OK(mpx_player_step(&player, 10));
-  assert(player.position_ms == 1010 && ring.frames_submitted == 480);
+  assert(player.position_ms == 1010 && ring.frames_submitted == 0);
+  assert(!player.has_audio_decoder && !player.audio_frames_decoded &&
+         !player.video_frames_decoded);
   int16_t pcm[960];
-  assert(mpx_pcm_ring_pop(&ring, pcm, 480) == 480 && pcm[0] == 0);
+  assert(mpx_pcm_ring_pop(&ring, pcm, 480) == 0);
   OK(media.pause(&player));
   OK(mpx_player_step(&player, 2000));
   assert(player.position_ms == 1010 && player.state == MPX_PLAYER_PAUSED);
@@ -441,6 +578,7 @@ static void test_playback(MpxPlexClient *c, const char *base) {
   OK(mpx_player_step(&player, 1));
   assert(mpx_pcm_ring_pop(&ring, pcm, 480) == 48 && pcm[0] == 123 &&
          pcm[1] == -123);
+  assert(player.has_audio_decoder && player.audio_frames_decoded == 48);
   player.read_pcm = NULL;
   snprintf(url, sizeof(url), "%s/audio.wav", base);
   OK(media.open_stream(&player, MPX_MEDIA_MUSIC, url, 0));
@@ -448,6 +586,31 @@ static void test_playback(MpxPlexClient *c, const char *base) {
   OK(mpx_player_step(&player, 1));
   assert(mpx_pcm_ring_pop(&ring, pcm, 480) == 1 && pcm[0] == 16384 &&
          pcm[1] == -16384);
+  assert(player.has_audio_decoder && player.audio_frames_decoded == 1);
+  OK(media.close(&player));
+
+  const char *large[] = {"large.m3u8", "large.ts"};
+  for (size_t i = 0; i < 2; ++i) {
+    snprintf(url, sizeof(url), "%s/%s", base, large[i]);
+    OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
+    assert(player.segments_fetched == 1 && player.media_len > 1048576 &&
+           player.media_len == repeats() * clip_len &&
+           player.ts.packets_parsed == repeats() * clip_len / 188 &&
+           player.ts.audio_pes_count && player.ts.video_pes_count);
+    OK(media.close(&player));
+  }
+  snprintf(url, sizeof(url), "%s/null.m3u8", base);
+  for (int kind = MPX_MEDIA_MOVIE; kind <= MPX_MEDIA_LIVE_TV; ++kind) {
+    assert(media.open_stream(&player, (MpxMediaKind)kind, url, 0) ==
+           MPX_ERR_PARSE);
+    assert(player.state == MPX_PLAYER_IDLE && !ring.open);
+  }
+  snprintf(url, sizeof(url), "%s/empty.ts", base);
+  assert(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0) == MPX_ERR_PARSE);
+  player.net.http_stream = NULL;
+  snprintf(url, sizeof(url), "%s/video/segments/0.ts", base);
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
+  assert(player.ts.packets_parsed == clip_len / 188);
   OK(media.close(&player));
 }
 
@@ -478,14 +641,39 @@ static void test_sync(MpxPlexClient *c) {
   assert(!c->ws_connected);
 }
 
+static MpxStatus loopback_host(const char *host, uint8_t out[4]) {
+  assert(!strcmp(host, "auth.test") || !strcmp(host, "sync.test") ||
+         !strcmp(host, "other.test") || !strcmp(host, "wrong.test"));
+  return mpx_parse_ipv4("127.0.0.1", out);
+}
+
+static MpxStatus poll_frame(MpxNetHal *net, uint32_t handle, uint8_t *buf,
+                            size_t cap, size_t *len) {
+  MpxStatus st = MPX_ERR_INCOMPLETE;
+  const struct timespec tick = {0, 1000000};
+  for (int i = 0; i < 2000 && st == MPX_ERR_INCOMPLETE; ++i) {
+    st = net->ws_poll(net->ctx, handle, buf, cap, len);
+    if (st == MPX_ERR_INCOMPLETE)
+      nanosleep(&tick, NULL);
+  }
+  return st;
+}
+
 static void test_loopback(void) {
   char base[64], url[128];
-  pid_t child = server(base, sizeof(base));
+  unsigned port;
+  pid_t child = server(&port);
+  char auth[64], other[64], sync[64];
+  snprintf(base, sizeof(base), "http://127.0.0.1:%u", port);
+  snprintf(auth, sizeof(auth), "http://auth.test:%u", port);
+  snprintf(other, sizeof(other), "http://other.test:%u", port);
+  snprintf(sync, sizeof(sync), "ws://sync.test:%u", port);
   MpxSockNetContext ctx;
   MpxNetHal net;
   OK(mpx_sock_net_init(&ctx, 0, &net));
   assert(ctx.timeout_ms == 5000);
   test_urls(&net);
+  ctx.resolve_ipv4 = loopback_host;
   MpxKeyValueStorage kv;
   MpxStorageHal storage;
   OK(mpx_kv_storage_init_ram(&kv, &storage));
@@ -493,6 +681,20 @@ static void test_loopback(void) {
   uint8_t buf[4096];
   OK(mpx_plex_init(&client, net, storage, base, "test-client", buf,
                    sizeof(buf)));
+  assert(!strcmp(client.auth_base_url, base) &&
+         !strcmp(client.syncplay_base_url, base));
+  OK(mpx_plex_set_endpoints(&client, "https://plex.tv",
+                            "https://pms.test:32400",
+                            "wss://together.plex.tv/"));
+  assert(!strcmp(client.syncplay_base_url, "wss://together.plex.tv"));
+  assert(mpx_plex_set_endpoints(&client, auth, "ws://invalid", sync) ==
+         MPX_ERR_INVALID_ARG);
+  assert(!strcmp(client.auth_base_url, "https://plex.tv"));
+  OK(mpx_plex_set_endpoints(&client, auth, base, sync));
+  strcpy(client.token, "must-never-leak");
+  assert(mpx_plex_load_token(&client) == MPX_ERR_INVALID_ARG);
+  assert(mpx_plex_save_token(&client) == MPX_ERR_INVALID_ARG);
+  assert(mpx_plex_clear_token(&client) == MPX_ERR_INVALID_ARG);
   OK(mpx_plex_check_identity(&client));
   assert(!strcmp(client.machine_id, "server-1") &&
          !strcmp(client.server_version, "1.40.0"));
@@ -501,10 +703,23 @@ static void test_loopback(void) {
   assert(client.pin_id == 1 && !strcmp(client.pin_code, "A12B"));
   assert(mpx_plex_pin_poll(&client) == MPX_ERR_INCOMPLETE);
   OK(mpx_plex_pin_poll(&client));
+  OK(mpx_plex_discover_server(&client));
+  assert(!strcmp(client.server_base_url, base) &&
+         !strcmp(client.token, "pms-token"));
   OK(mpx_plex_save_token(&client));
+  size_t stored;
+  OK(storage.read_blob(storage.ctx, "tok_5fbd238b548723b4", buf, sizeof(buf),
+                       &stored));
+  assert(stored == strlen("pms-token") && !memcmp(buf, "pms-token", stored));
+  MpxPlexClient second;
+  OK(mpx_plex_init(&second, net, storage, other, "test-client", buf,
+                   sizeof(buf)));
+  OK(mpx_plex_check_identity(&second));
+  assert(!strcmp(second.machine_id, "server-2"));
+  assert(mpx_plex_load_token(&second) == MPX_ERR_NOT_FOUND && !second.token[0]);
   memset(client.token, 0, sizeof(client.token));
   OK(mpx_plex_load_token(&client));
-  assert(!strcmp(client.token, "test-token"));
+  assert(!strcmp(client.token, "pms-token"));
   static MpxApp app;
   OK(mpx_app_init(&app, NULL, 0));
   assert(!app.shelves[0].items[0].rating_key[0]);
@@ -515,8 +730,24 @@ static void test_loopback(void) {
          item->progress_pct == 25 && item->duration_ms == 120000);
   assert(app.shelves[MPX_MEDIA_LIVE_TV].item_count == 1 &&
          !strcmp(app.shelves[MPX_MEDIA_LIVE_TV].items[0].title, "On Air"));
+  assert(app.shelves[MPX_MEDIA_MOVIE].item_count == 6 &&
+         !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[5].rating_key, "106"));
   test_playback(&client, base);
   test_sync(&client);
+  const char *expired[] = {"stale", "expired-page"};
+  for (size_t i = 0; i < 2; ++i) {
+    strcpy(client.token, expired[i]);
+    OK(mpx_plex_save_token(&client));
+    assert(mpx_plex_fetch_catalog(&client, &app) == MPX_ERR_UNAUTHORIZED);
+    assert(!client.token[0] && !client.account_token[0] && !app.authenticated);
+    assert(mpx_plex_load_token(&client) == MPX_ERR_NOT_FOUND);
+  }
+  snprintf(url, sizeof(url), "ws://127.0.0.1:%u/masked", port);
+  uint32_t handle;
+  size_t len;
+  OK(net.ws_connect(&ctx, url, &handle));
+  assert(poll_frame(&net, handle, buf, sizeof(buf), &len) == MPX_ERR_PROTOCOL);
+  assert(!ctx.connected);
   MpxHttpResponse resp;
   snprintf(url, sizeof(url), "%s/truncated", base);
   assert(net.http_request(&ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
@@ -531,8 +762,119 @@ static void test_loopback(void) {
          WEXITSTATUS(status) == 0);
 }
 
+#ifdef MPX_ENABLE_TLS
+static pid_t tls_server(unsigned *port, const char *cert, const char *key) {
+  int listener = listen_local(port);
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    alarm(15);
+    signal(SIGPIPE, SIG_IGN);
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    assert(ctx &&
+           SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) == 1 &&
+           SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) == 1);
+    /* Trusted HTTPS, streamed HTTPS, WSS, then two negative pairs. */
+    for (unsigned i = 0; i < 7; ++i) {
+      int fd = accept(listener, NULL, NULL);
+      assert(fd >= 0);
+      peer = SSL_new(ctx);
+      assert(peer && SSL_set_fd(peer, fd) == 1);
+      int rc = SSL_accept(peer);
+      if (i < 3) {
+        assert(rc == 1);
+        assert(!handle_request(fd));
+        (void)SSL_shutdown(peer);
+      } else {
+        assert(rc != 1);
+      }
+      SSL_free(peer);
+      peer = NULL;
+      close(fd);
+    }
+    SSL_CTX_free(ctx);
+    close(listener);
+    _exit(0);
+  }
+  close(listener);
+  return child;
+}
+
+static MpxStatus count_chunk(void *ctx, const uint8_t *data, size_t n) {
+  size_t *received = ctx;
+  assert(n > 0 && n <= 4096 && n <= clip_len - *received);
+  assert(!memcmp(data, clip + *received, n));
+  *received += n;
+  return MPX_OK;
+}
+
+static void reject_tls(MpxNetHal *net, const char *host, unsigned port) {
+  char url[128];
+  uint8_t buf[256];
+  MpxHttpResponse resp;
+  uint32_t handle;
+  snprintf(url, sizeof(url), "https://%s:%u/identity", host, port);
+  assert(net->http_request(net->ctx, "GET", url, NULL, NULL, 0, buf,
+                           sizeof(buf), &resp) == MPX_ERR_PROTOCOL);
+  snprintf(url, sizeof(url), "wss://%s:%u/ws", host, port);
+  assert(net->ws_connect(net->ctx, url, &handle) == MPX_ERR_PROTOCOL);
+}
+
+static void test_tls(const char *ca_file, const char *cert, const char *key) {
+  unsigned port;
+  pid_t child = tls_server(&port, cert, key);
+  MpxSockNetContext ctx;
+  MpxNetHal net;
+  OK(mpx_sock_net_init(&ctx, 5000, &net));
+  ctx.resolve_ipv4 = loopback_host;
+  static MpxMbedTlsContext tls;
+  MpxTlsOps ops;
+  uint8_t ca[4096];
+  FILE *file = fopen(ca_file, "rb");
+  assert(file);
+  size_t n = fread(ca, 1, sizeof(ca), file);
+  assert(n && feof(file) && !ferror(file) && !fclose(file));
+  OK(mpx_tls_mbedtls_init(&tls, ca, n, &ops));
+  ctx.tls_ops = &ops;
+  char url[128];
+  uint8_t buf[256] = {0};
+  MpxHttpResponse resp;
+  snprintf(url, sizeof(url), "https://127.0.0.1:%u/identity", port);
+  OK(net.http_request(&ctx, "GET", url, NULL, NULL, 0, buf, sizeof(buf),
+                      &resp));
+  assert(resp.status_code == 200 && strstr((char *)buf, "server-1"));
+  snprintf(url, sizeof(url), "https://127.0.0.1:%u/video/segments/0.ts", port);
+  size_t received = 0;
+  OK(net.http_stream(&ctx, "GET", url, NULL, NULL, 0, count_chunk, &received,
+                     &resp));
+  assert(received == clip_len && resp.body_len == clip_len);
+  uint32_t handle;
+  snprintf(url, sizeof(url), "wss://127.0.0.1:%u/ws", port);
+  OK(net.ws_connect(&ctx, url, &handle));
+  OK(net.ws_send(&ctx, handle, (const uint8_t *)"hello", 5));
+  OK(poll_frame(&net, handle, buf, sizeof(buf), &n));
+  assert(n == 2 && !memcmp(buf, "ok", n));
+  OK(net.ws_close(&ctx, handle));
+  reject_tls(&net, "wrong.test", port);
+  mpx_tls_mbedtls_free(&tls);
+  OK(mpx_tls_mbedtls_init(&tls, NULL, 0, &ops));
+  reject_tls(&net, "127.0.0.1", port);
+  mpx_sock_net_shutdown(&ctx);
+  mpx_tls_mbedtls_free(&tls);
+  int status;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0);
+  puts("PASS: HTTPS, streamed HTTPS and WSS, untrusted CA and hostname "
+       "mismatch rejected");
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef MPX_ENABLE_TLS
+  assert(argc == 5);
+#else
   assert(argc == 2);
+#endif
   alarm(30);
   test_ws();
   test_ts(argv[1]);
@@ -543,6 +885,9 @@ int main(int argc, char **argv) {
   test_storage(dir);
   assert(!rmdir(dir));
   test_loopback();
+#ifdef MPX_ENABLE_TLS
+  test_tls(argv[2], argv[3], argv[4]);
+#endif
   puts("PASS: RFC 6455, MPEG-TS, PCM, RAM/file storage, loopback Plex, HLS and "
        "SyncPlay");
   return 0;

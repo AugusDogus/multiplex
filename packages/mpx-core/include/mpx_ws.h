@@ -37,9 +37,14 @@ MpxStatus mpx_ws_encode_frame(uint8_t opcode, bool masked, uint32_t mask_key,
                               const uint8_t *payload, size_t payload_len,
                               uint8_t *out_buf, size_t out_cap,
                               size_t *out_len);
+/* Server frames must be unmasked. Client frames must be masked. */
 MpxStatus mpx_ws_decode_frame(const uint8_t *buf, size_t buf_len,
                               MpxWsFrame *out_frame, uint8_t *payload_out,
                               size_t payload_cap, size_t *out_consumed);
+MpxStatus mpx_ws_decode_client_frame(const uint8_t *buf, size_t buf_len,
+                                     MpxWsFrame *out_frame,
+                                     uint8_t *payload_out, size_t payload_cap,
+                                     size_t *out_consumed);
 
 #ifdef __cplusplus
 }

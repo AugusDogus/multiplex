@@ -21,20 +21,37 @@ fi
 
 CFLAGS="-std=c11 -Wall -Wextra -Werror -pedantic -O2 -g"
 INCLUDES="-I$PKG_DIR/include"
-SRCS="$PKG_DIR/src/*.c"
+SRCS=""
+TLS_SRC=""
+TLS_FLAGS=""
+TLS_LIBS=""
+TLS_OBJ=""
 OBJS=""
 
 echo "Building mpx-core release objects with $CC for footprint & zero-malloc audit..."
-for src in $SRCS; do
+for src in "$PKG_DIR"/src/*.c; do
+  case "$src" in */mpx_tls_mbedtls.c) continue ;; esac
+  SRCS="$SRCS $src"
   base=$(basename "$src" .c)
   obj="$BUILD_DIR/$base.o"
   $CC $CFLAGS $INCLUDES -c "$src" -o "$obj"
   OBJS="$OBJS $obj"
 done
 
+if command -v pkg-config >/dev/null && pkg-config --exists mbedtls; then
+  echo "Testing Mbed TLS $(pkg-config --modversion mbedtls) with an OpenSSL loopback server..."
+  TLS_SRC="$PKG_DIR/src/mpx_tls_mbedtls.c"
+  TLS_FLAGS="-DMPX_ENABLE_TLS $(pkg-config --cflags mbedtls mbedx509 mbedcrypto openssl)"
+  TLS_LIBS=$(pkg-config --libs mbedtls mbedx509 mbedcrypto openssl)
+  TLS_OBJ="$BUILD_DIR/mpx_tls_mbedtls.o"
+  $CC $CFLAGS $INCLUDES $TLS_FLAGS -c "$TLS_SRC" -o "$TLS_OBJ"
+else
+  echo "SKIP: Mbed TLS unavailable"
+fi
+
 if command -v nm >/dev/null 2>&1; then
   # shellcheck disable=SC2086
-  if nm -u $OBJS | grep -E ' _?(malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
+  if nm -u $OBJS $TLS_OBJ | grep -E ' _?(malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
     echo "ERROR: heap allocation symbol detected in mpx-core src/*.c!" >&2
     exit 1
   fi
@@ -58,10 +75,30 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 echo "Building ASan+UBSan network and player test runner with $CC..."
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
-  $SRCS "$PKG_DIR/tests/test_mpx_net_player.c" -lm \
+  $TLS_FLAGS $SRCS $TLS_SRC "$PKG_DIR/tests/test_mpx_net_player.c" $TLS_LIBS -lm \
   -o "$BUILD_DIR/test_mpx_net_player"
 
-(cd "$BUILD_DIR" && ./test_mpx_net_player "$ROOT_DIR/packages/emulate/fixtures/clip0.mpegts")
+(
+  cd "$BUILD_DIR"
+  clip="$ROOT_DIR/packages/emulate/fixtures/clip0.mpegts"
+  if [ -n "$TLS_SRC" ]; then
+    dir=$(mktemp -d tls-XXXXXX)
+    trap 'rm -rf "$dir"' EXIT
+    openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -days 1 -subj /CN=TestCA -addext basicConstraints=critical,CA:TRUE \
+      -keyout "$dir/ca.key" -out "$dir/ca.pem"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -subj /CN=loopback -keyout "$dir/server.key" -out "$dir/server.csr"
+    printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$dir/ext"
+    openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
+      -days 1 -extfile "$dir/ext" -out "$dir/server.pem"
+    ./test_mpx_net_player "$clip" "$dir/ca.pem" "$dir/server.pem" "$dir/server.key"
+  else
+    ./test_mpx_net_player "$clip"
+  fi
+)
+
+sh "$SCRIPT_DIR/test-socket-targets.sh" "$CC"
 
 echo ""
 echo "Auditing all 11 console HAL implementations under strict C11 + zero-malloc..."

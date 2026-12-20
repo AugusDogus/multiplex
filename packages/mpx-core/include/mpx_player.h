@@ -20,7 +20,7 @@ typedef struct MpxPlayerBuffer {
 } MpxPlayerBuffer;
 /* Platform codecs receive compressed slices via ts.on_pes / ts.ctx. The
  * optional PCM reader renders 48 kHz stereo into caller-provided storage.
- * Without a codec the player clocks silence on compressed streams. */
+ * MPX_OK means the reader filled every requested stereo frame. */
 typedef MpxStatus (*MpxPcmReader)(void *ctx, uint64_t position_ms,
                                   int16_t *stereo, size_t frames);
 typedef struct MpxMediaPlayer {
@@ -32,6 +32,11 @@ typedef struct MpxMediaPlayer {
   MpxPlayerState state;
   MpxMediaKind kind;
   char url[MPX_HLS_URI_MAX], playlist_url[MPX_HLS_URI_MAX];
+  char stop_url[MPX_HLS_URI_MAX];
+  /* A PES is not a decoded frame. Only the platform video decoder may
+   * increment video_frames_decoded after producing an image. */
+  uint64_t audio_frames_decoded, video_frames_decoded;
+  bool has_audio_decoder;
   uint64_t position_ms, segments_fetched, bytes_downloaded;
   uint64_t segment_start_ms, segment_end_ms, origin_ms;
   int32_t rate_milli;

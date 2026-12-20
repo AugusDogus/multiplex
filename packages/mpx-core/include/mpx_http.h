@@ -59,7 +59,8 @@ MpxStatus mpx_http_parser_init(MpxHttpParser *parser);
 /*
  * Feeds raw socket bytes into the HTTP/1.1 streaming parser.
  * Decoded body bytes (including de-chunked Transfer-Encoding: chunked) are
- * written into body_out[0..body_cap). If body_out fills before in_data is
+ * written into body_out[0..body_cap). For in-place decoding body_out may
+ * equal in_data. If body_out fills before in_data is
  * exhausted, *out_consumed reports exact input bytes consumed so the caller
  * can drain body_out and call feed() again with the remaining input slice.
  */

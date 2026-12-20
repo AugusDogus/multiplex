@@ -11,7 +11,9 @@ static MpxStatus plex_headers(const char *source, const char *url,
   const char *path = scheme ? strchr(scheme + 3, '/') : NULL;
   if (!path || strncmp(source, url, (size_t)(path + 1 - source)))
     return MPX_OK;
-  const char *token = strstr(path, "&X-Plex-Token=");
+  const char *token = strstr(path, "?X-Plex-Token=");
+  if (!token)
+    token = strstr(path, "&X-Plex-Token=");
   if (!token || strstr(url, "X-Plex-Token="))
     return MPX_OK;
   token += strlen("&X-Plex-Token=");
@@ -25,7 +27,34 @@ static MpxStatus plex_headers(const char *source, const char *url,
   return MPX_OK;
 }
 
-static MpxStatus fetch(MpxMediaPlayer *p, const char *url) {
+typedef enum BodyKind { PLAYLIST, DIRECT, TRANSPORT_STREAM } BodyKind;
+typedef struct MediaSink {
+  MpxMediaPlayer *player;
+  BodyKind kind;
+  size_t received;
+} MediaSink;
+
+static MpxStatus consume(void *ctx, const uint8_t *data, size_t n) {
+  MediaSink *sink = ctx;
+  MpxMediaPlayer *p = sink->player;
+  if (!n)
+    return MPX_OK;
+  if (!sink->received && sink->kind == DIRECT && data[0] == 0x47)
+    sink->kind = TRANSPORT_STREAM;
+  if (n > SIZE_MAX - sink->received)
+    return MPX_ERR_CAPACITY;
+  if (sink->kind != TRANSPORT_STREAM) {
+    if (n > p->net_buf_cap - sink->received)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    if (data != p->net_buf + sink->received)
+      memcpy(p->net_buf + sink->received, data, n);
+  }
+  sink->received += n;
+  return sink->kind == TRANSPORT_STREAM ? mpx_ts_demuxer_feed(&p->ts, data, n)
+                                        : MPX_OK;
+}
+
+static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   if (strstr(url, "/start.m3u8")) {
     MpxStatus st = mpx_hls_validate_plex_url(url);
     if (st != MPX_OK)
@@ -36,21 +65,41 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url) {
   MpxStatus st = plex_headers(p->url, url, headers, sizeof(headers));
   if (st != MPX_OK)
     return st;
-  st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0, p->net_buf,
-                           p->net_buf_cap, &response);
+  MediaSink sink = {p, kind, 0};
+  uint64_t before = p->ts.packets_parsed;
+  if (kind != PLAYLIST && p->net.http_stream) {
+    st = p->net.http_stream(p->net.ctx, "GET", url, headers, NULL, 0, consume,
+                            &sink, &response);
+  } else {
+    st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0,
+                             p->net_buf, p->net_buf_cap, &response);
+    if (st == MPX_OK &&
+        (response.status_code == 200 || response.status_code == 206)) {
+      if (response.body_len > p->net_buf_cap)
+        return MPX_ERR_BUFFER_TOO_SMALL;
+      st = consume(&sink, p->net_buf, response.body_len);
+    }
+  }
   if (st != MPX_OK)
     return st;
   if (response.status_code != 200 && response.status_code != 206)
     return MPX_ERR_PROTOCOL;
-  if (!response.body_len || response.body_len > p->net_buf_cap)
+  if (sink.received != response.body_len)
     return MPX_ERR_INCOMPLETE;
-  p->media_len = response.body_len;
-  p->bytes_downloaded += p->media_len;
+  if (sink.kind == TRANSPORT_STREAM) {
+    if (p->ts.packets_parsed == before ||
+        (!p->ts.video_pes_count && !p->ts.audio_pes_count))
+      return MPX_ERR_PARSE;
+    p->segments_fetched++;
+  } else if (!sink.received)
+    return MPX_ERR_INCOMPLETE;
+  p->media_len = sink.received;
+  p->bytes_downloaded += sink.received;
   return MPX_OK;
 }
 
 static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
-  MpxStatus st = fetch(p, p->playlist_url);
+  MpxStatus st = fetch(p, p->playlist_url, PLAYLIST);
   if (st != MPX_OK)
     return st;
   if (first) {
@@ -62,7 +111,7 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
     const MpxHlsVariant *choice = mpx_hls_select_variant(&master, 0, 0);
     if (choice) {
       memcpy(p->playlist_url, choice->uri, sizeof(p->playlist_url));
-      st = fetch(p, p->playlist_url);
+      st = fetch(p, p->playlist_url, PLAYLIST);
       if (st != MPX_OK)
         return st;
     }
@@ -72,17 +121,6 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
   if (st != MPX_OK)
     return st;
   p->full_window = p->hls.count == MPX_HLS_MAX_SEGMENTS;
-  return MPX_OK;
-}
-
-static MpxStatus demux(MpxMediaPlayer *p) {
-  uint64_t before = p->ts.packets_parsed;
-  MpxStatus st = mpx_ts_demuxer_feed(&p->ts, p->net_buf, p->media_len);
-  if (st != MPX_OK)
-    return st;
-  if (p->ts.packets_parsed == before)
-    return MPX_ERR_PARSE;
-  p->segments_fetched++;
   return MPX_OK;
 }
 
@@ -109,14 +147,11 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
       mpx_hls_ring_pop(&p->hls, NULL);
       continue;
     }
-    MpxStatus st = fetch(p, seg->uri);
-    if (st != MPX_OK)
-      return st;
     if (seg->discontinuity) {
       p->ts.used = 0;
       p->ts.video.active = p->ts.audio.active = false;
     }
-    st = demux(p);
+    MpxStatus st = fetch(p, seg->uri, TRANSPORT_STREAM);
     if (st != MPX_OK)
       return st;
     p->segment_start_ms = p->segment_end_ms;
@@ -131,12 +166,13 @@ static uint32_t le32(const uint8_t *b) {
 }
 
 static MpxStatus direct_media(MpxMediaPlayer *p) {
-  MpxStatus st = fetch(p, p->url);
-  if (st != MPX_OK)
+  size_t n = strcspn(p->url, "?");
+  bool ts = (n >= 3 && !memcmp(p->url + n - 3, ".ts", 3)) ||
+            (n >= 7 && !memcmp(p->url + n - 7, ".mpegts", 7));
+  MpxStatus st = fetch(p, p->url, ts ? TRANSPORT_STREAM : DIRECT);
+  if (st != MPX_OK || p->segments_fetched)
     return st;
   const uint8_t *b = p->net_buf;
-  if (*b == 0x47 || strstr(p->url, ".mpegts") || strstr(p->url, ".ts"))
-    return demux(p);
   /* Canonical PCM16 WAV can be played directly, including on big-endian hosts.
    */
   if (p->media_len >= 44 && !memcmp(b, "RIFF", 4) &&
@@ -153,16 +189,52 @@ static MpxStatus direct_media(MpxMediaPlayer *p) {
   return MPX_OK;
 }
 
+static void remember_stop_url(MpxMediaPlayer *p) {
+  const char *scheme = strstr(p->url, "://");
+  const char *path = scheme ? strchr(scheme + 3, '/') : NULL;
+  const char start[] = "/video/:/transcode/universal/start.m3u8?";
+  if (!path || strncmp(path, start, sizeof(start) - 1) ||
+      mpx_hls_validate_plex_url(p->url) != MPX_OK)
+    return;
+  const char *q = path + sizeof(start) - 1;
+  while (*q) {
+    size_t len = strcspn(q, "&");
+    if (len > 8 && !strncmp(q, "session=", 8)) {
+      /* Shorter than the validated start URL, even with only session=. */
+      snprintf(p->stop_url, sizeof(p->stop_url),
+               "%.*s/video/:/transcode/universal/stop?%.*s",
+               (int)(path - p->url), p->url, (int)len, q);
+      return;
+    }
+    q += len;
+    if (*q)
+      q++;
+  }
+}
+
+static void stop_transcode(MpxMediaPlayer *p) {
+  if (!p->stop_url[0])
+    return;
+  char headers[288];
+  MpxHttpResponse response;
+  if (plex_headers(p->url, p->stop_url, headers, sizeof(headers)) == MPX_OK)
+    (void)p->net.http_request(p->net.ctx, "GET", p->stop_url, headers, NULL, 0,
+                              NULL, 0, &response);
+  p->stop_url[0] = 0;
+}
+
 static MpxStatus player_close(void *v) {
   MpxMediaPlayer *p = v;
   if (!p)
     return MPX_ERR_INVALID_ARG;
+  stop_transcode(p);
   if (p->state != MPX_PLAYER_IDLE && p->audio.close) {
     MpxStatus st = p->audio.close(p->audio.ctx);
     if (st != MPX_OK)
       return st;
   }
   p->state = MPX_PLAYER_IDLE;
+  p->has_audio_decoder = false;
   p->url[0] = p->playlist_url[0] = 0;
   p->position_ms = p->media_len = p->wav_frames = 0;
   return MPX_OK;
@@ -185,23 +257,25 @@ static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
   p->rate_milli = 1000;
   p->fraction = 0;
   p->segments_fetched = p->bytes_downloaded = 0;
+  p->audio_frames_decoded = p->video_frames_decoded = 0;
   p->origin_ms = p->position_ms = p->segment_end_ms = start;
   mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
   mpx_hls_ring_init(&p->hls);
   if (strstr(source, ".m3u8")) {
+    remember_stop_url(p);
     memcpy(p->playlist_url, source, strlen(source) + 1);
     st = playlist(p, true);
     if (st == MPX_OK)
       st = next_segment(p, p->segment_end_ms);
   } else
     st = direct_media(p);
-  if (st != MPX_OK)
-    return st;
-  if (p->audio.open_pcm) {
+  if (st == MPX_OK && p->audio.open_pcm)
     st = p->audio.open_pcm(p->audio.ctx, 48000, 2);
-    if (st != MPX_OK)
-      return st;
+  if (st != MPX_OK) {
+    player_close(p);
+    return st;
   }
+  p->has_audio_decoder = p->read_pcm || p->wav_frames;
   p->state = MPX_PLAYER_OPEN;
   return MPX_OK;
 }
@@ -303,7 +377,8 @@ MpxStatus mpx_player_init(MpxMediaPlayer *p, MpxNetHal net,
 }
 
 static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t elapsed) {
-  if (!p->audio.submit_pcm16)
+  p->has_audio_decoder = p->read_pcm || p->wav_frames;
+  if (!p->has_audio_decoder || !p->audio.submit_pcm16)
     return MPX_OK;
   /* Bound catch-up after a stall. Submit at most 100 ms per tick. */
   uint64_t offset = elapsed > 100 ? elapsed - 100 : 0;
@@ -326,6 +401,7 @@ static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t elapsed) {
       for (size_t i = 0; i < frames * 2; i++)
         pcm[i] = (int16_t)(b[i * 2] | (unsigned)b[i * 2 + 1] << 8);
     }
+    p->audio_frames_decoded += frames;
     MpxStatus st = p->audio.submit_pcm16(p->audio.ctx, pcm, frames);
     if (st != MPX_OK)
       return st;
