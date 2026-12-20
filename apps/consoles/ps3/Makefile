@@ -33,6 +33,16 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_app.c
 
+# Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
+# MBEDTLS_CFLAGS / MBEDTLS_LIBS at a target build of Mbed TLS (3.6 or 4.x).
+MBEDTLS_CFLAGS ?=
+MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
+ifeq ($(ENABLE_TLS),1)
+CFLAGS += -DMPX_ENABLE_TLS $(MBEDTLS_CFLAGS)
+SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
+LIBS += $(MBEDTLS_LIBS)
+endif
+
 .PHONY: all clean podman-build
 
 all: $(BUILD_DIR)/multiplex-ps3.elf

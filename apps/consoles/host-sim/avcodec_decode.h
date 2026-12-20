@@ -46,9 +46,15 @@ typedef struct HostAvDecoder {
   uint64_t video_frames_decoded;
   uint32_t rgba[HOST_AV_MAX_W * HOST_AV_MAX_H];
 
-  /* 48 kHz stereo PCM16 ring drained by read_pcm. */
+  /* 48 kHz stereo PCM16 ring drained by read_pcm. pcm_frames_queued counts
+   * AAC output entering the ring. read_pcm splits what it hands the player
+   * into decoded_pcm_frames (real audio) and underrun_silence_frames (zero
+   * fill while the ring is empty), so silence never counts as decoded. */
   uint64_t audio_packets_decoded, nonzero_pcm_samples;
-  uint64_t pcm_frames_decoded, pcm_underrun_frames, pcm_dropped_frames;
+  uint64_t pcm_frames_queued, pcm_dropped_frames;
+  uint64_t decoded_pcm_frames, underrun_silence_frames;
+  /* HLS seeks that flushed both decoders and the PCM ring. */
+  uint64_t seek_resets;
   uint32_t audio_rate_hz;
   uint64_t resample_phase; /* Q32 source-sample position */
   size_t pcm_read, pcm_count;
@@ -60,8 +66,12 @@ typedef struct HostAvDecoder {
 
 /* Allocates codecs and parsers. On failure everything is released. */
 MpxStatus host_av_decoder_init(HostAvDecoder *dec);
-/* Call after mpx_player_init and before opening a stream. */
+/* Call after mpx_player_init and before opening a stream. Also installs
+ * host_av_decoder_reset as the player's on_seek hook. */
 MpxStatus host_av_decoder_attach(HostAvDecoder *dec, MpxMediaPlayer *player);
+/* Drops queued H.264/AAC state, partial parses and buffered PCM so data
+ * after a seek never decodes against pre-seek references. */
+void host_av_decoder_reset(HostAvDecoder *dec);
 /* Distinct 24-bit RGB values in the latest decoded picture. */
 uint32_t host_av_decoder_distinct_rgb(const HostAvDecoder *dec);
 void host_av_decoder_free(HostAvDecoder *dec);

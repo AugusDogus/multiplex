@@ -38,6 +38,16 @@ foreach(var PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL)
   endif()
 endforeach()
 
+# Optional Mbed TLS for https:// and wss://: -DMPX_ENABLE_TLS=ON. Finds the
+# MbedTLS CMake package (3.6 or 4.x); MbedTLS::mbedtls pulls in X.509/crypto.
+option(MPX_ENABLE_TLS "Link Mbed TLS for https:// and wss://" OFF)
+if(MPX_ENABLE_TLS)
+  find_package(MbedTLS REQUIRED)
+  target_sources(multiplex-xbox-one PRIVATE "${MPX_CORE}/src/mpx_tls_mbedtls.c")
+  target_compile_definitions(multiplex-xbox-one PRIVATE MPX_ENABLE_TLS=1)
+  target_link_libraries(multiplex-xbox-one PRIVATE MbedTLS::mbedtls)
+endif()
+
 if(MPX_XBOX_ONE_X)
   target_compile_definitions(multiplex-xbox-one PRIVATE _XBOX_ONE_X=1)
 endif()

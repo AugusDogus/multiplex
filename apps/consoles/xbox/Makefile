@@ -24,6 +24,17 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_plex.c \
 	$(CORE_DIR)/src/mpx_app.c
 
+# Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
+# MBEDTLS_CFLAGS / MBEDTLS_LIBS at an nxdk build of Mbed TLS (lld-link takes
+# the .lib paths), configured by mbedtls_xbox_config.h.
+MBEDTLS_CFLAGS ?=
+MBEDTLS_LIBS ?=
+ifeq ($(ENABLE_TLS),1)
+CFLAGS += -DMPX_ENABLE_TLS $(MBEDTLS_CFLAGS)
+SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
+LDFLAGS += $(MBEDTLS_LIBS)
+endif
+
 CFLAGS += -std=c11 -Wall -Wextra -Werror -pedantic -O2 -DNXDK \
 	-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_xbox_config.h\" \
 	-I$(CORE_DIR)/include -I$(CURDIR)

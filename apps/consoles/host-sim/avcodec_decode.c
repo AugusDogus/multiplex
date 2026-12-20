@@ -79,7 +79,7 @@ static void push_pcm(HostAvDecoder *d, int16_t l, int16_t r) {
   d->pcm[at * 2u] = l;
   d->pcm[at * 2u + 1u] = r;
   d->pcm_count++;
-  d->pcm_frames_decoded++;
+  d->pcm_frames_queued++;
   d->nonzero_pcm_samples += (uint64_t)(l != 0) + (uint64_t)(r != 0);
 }
 
@@ -257,9 +257,10 @@ static MpxStatus read_pcm(void *ctx, uint64_t position_ms, int16_t *stereo,
   memcpy(stereo + first * 2u, d->pcm, (n - first) * 2u * sizeof(int16_t));
   d->pcm_read = (d->pcm_read + n) % HOST_AV_PCM_FRAMES;
   d->pcm_count -= n;
+  d->decoded_pcm_frames += n;
   /* Underruns render silence so the transport clock keeps advancing. */
   memset(stereo + n * 2u, 0, (frames - n) * 2u * sizeof(int16_t));
-  d->pcm_underrun_frames += frames - n;
+  d->underrun_silence_frames += frames - n;
   return MPX_OK;
 }
 
@@ -301,6 +302,33 @@ MpxStatus host_av_decoder_init(HostAvDecoder *dec) {
   return st;
 }
 
+static void reset_stream(HostAvDecoder *d, HostAvStream *s, enum AVCodecID id) {
+  avcodec_flush_buffers(s->codec);
+  /* Parsers have no flush; a fresh one drops any partial access unit. */
+  av_parser_close(s->parser);
+  s->parser = av_parser_init((int)id);
+  if (s->parser == NULL) {
+    fail(d, MPX_ERR_CAPACITY, "av_parser_init after seek", 0);
+  }
+}
+
+void host_av_decoder_reset(HostAvDecoder *dec) {
+  if (dec == NULL || dec->packet == NULL) {
+    return;
+  }
+  reset_stream(dec, &dec->video, AV_CODEC_ID_H264);
+  reset_stream(dec, &dec->audio, AV_CODEC_ID_AAC);
+  dec->pcm_read = 0u;
+  dec->pcm_count = 0u;
+  dec->resample_phase = 0u;
+  dec->seek_resets++;
+}
+
+static void on_seek(void *ctx, uint64_t target_ms) {
+  (void)target_ms;
+  host_av_decoder_reset(ctx);
+}
+
 MpxStatus host_av_decoder_attach(HostAvDecoder *dec, MpxMediaPlayer *player) {
   if (dec == NULL || player == NULL || dec->packet == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -309,6 +337,8 @@ MpxStatus host_av_decoder_attach(HostAvDecoder *dec, MpxMediaPlayer *player) {
   player->ts.on_pes = on_pes;
   player->ts.ctx = dec;
   player->read_pcm = read_pcm;
+  player->on_seek = on_seek;
+  player->on_seek_ctx = dec;
   return MPX_OK;
 }
 
@@ -347,6 +377,10 @@ void host_av_decoder_free(HostAvDecoder *dec) {
     dec->player->ts.on_pes = NULL;
     dec->player->ts.ctx = NULL;
     dec->player->read_pcm = NULL;
+  }
+  if (dec->player != NULL && dec->player->on_seek_ctx == dec) {
+    dec->player->on_seek = NULL;
+    dec->player->on_seek_ctx = NULL;
   }
   close_stream(&dec->video);
   close_stream(&dec->audio);

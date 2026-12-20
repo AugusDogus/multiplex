@@ -1,3 +1,5 @@
+/* clock_gettime(CLOCK_MONOTONIC) for console_app.h frame timing. */
+#define _POSIX_C_SOURCE 200809L
 #include "switch_hal.h"
 
 static MpxSwitchContext g_sw;
@@ -19,7 +21,10 @@ int main(void) {
   printf("MPX_NET ready=%d\n", (int)g_sw.network_ready);
   MpxAppConfig cfg = {"switch", "switch-deko3d-nvdec", g_sw.tier,
                       MPX_SWITCH_RAM_BUDGET_BYTES};
-  int rc = mpx_console_app_run(&g_hal, &g_sw.media_ctx, &cfg, NULL);
+  int rc =
+      mpx_console_app_run(&g_hal, &g_sw.media_ctx, &g_sw.net_ctx, &cfg, NULL);
   (void)mpx_switch_hal_shutdown(&g_sw);
+  /* TLS outlives the HAL sockets, including the transcode stop on close. */
+  mpx_console_app_release(&mpx_console_state);
   return rc;
 }

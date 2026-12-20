@@ -1930,7 +1930,10 @@ typedef struct LiveServerSession {
   uint64_t pcm_frames_submitted;
   uint64_t pcm_frames_dropped;
   uint64_t video_frames_decoded;
-  uint64_t audio_frames_decoded;
+  /* Decoded AAC handed to the player vs zero fill while the ring was empty. */
+  uint64_t decoded_pcm_frames;
+  uint64_t underrun_silence_frames;
+  uint64_t rewind_video_frames;
   uint64_t playback_pos_ms;
   uint64_t playback_dur_ms;
   char played_rating_key[16];
@@ -2350,18 +2353,41 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   }
 
   int16_t drain_pcm[2400 * 2];
-  for (int step = 0; step < 200 && ls->player.state == MPX_PLAYER_PLAYING &&
-                     ls->player.position_ms < 4500u;
-       ++step) {
-    st = mpx_player_step(&ls->player, 50u);
-    if (st != MPX_OK || g_live_av.error != MPX_OK) {
-      fprintf(stderr,
-              "ERROR: mpx_player_step failed at step %d (%d) decoder=%d %s\n",
-              step, (int)st, (int)g_live_av.error, g_live_av.error_detail);
-      return live_server_fail(ls);
+  for (int pass = 0; pass < 2; ++pass) {
+    /* Pass 1 rewinds to 1 s, so the decoders must flush (on_seek) and keep
+     * producing pictures from the re-fetched segment. */
+    uint64_t until_ms = pass == 0 ? 4500u : 3000u;
+    if (pass == 1) {
+      uint64_t resets = g_live_av.seek_resets;
+      ls->rewind_video_frames = g_live_av.video_frames_decoded;
+      st = ls->media_hal.seek_ms(ls->media_hal.ctx, 1000u);
+      if (st != MPX_OK || g_live_av.seek_resets != resets + 1u ||
+          g_live_av.error != MPX_OK) {
+        fprintf(stderr,
+                "ERROR: rewind seek to 1000 ms failed (%d) resets=%" PRIu64
+                " decoder=%d %s\n",
+                (int)st, g_live_av.seek_resets - resets, (int)g_live_av.error,
+                g_live_av.error_detail);
+        return live_server_fail(ls);
+      }
     }
-    (void)mpx_pcm_ring_pop(&ls->audio_ctx, drain_pcm, 2400u);
+    for (int step = 0; step < 200 && ls->player.state == MPX_PLAYER_PLAYING &&
+                       ls->player.position_ms < until_ms;
+         ++step) {
+      st = mpx_player_step(&ls->player, 50u);
+      if (st != MPX_OK || g_live_av.error != MPX_OK) {
+        fprintf(stderr,
+                "ERROR: mpx_player_step failed at pass %d step %d (%d) "
+                "decoder=%d %s\n",
+                pass, step, (int)st, (int)g_live_av.error,
+                g_live_av.error_detail);
+        return live_server_fail(ls);
+      }
+      (void)mpx_pcm_ring_pop(&ls->audio_ctx, drain_pcm, 2400u);
+    }
   }
+  ls->rewind_video_frames =
+      g_live_av.video_frames_decoded - ls->rewind_video_frames;
 
   uint64_t pos_ms = 0u;
   st = ls->media_hal.get_position_ms(ls->media_hal.ctx, &pos_ms);
@@ -2380,17 +2406,21 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   ls->pcm_frames_submitted = ls->audio_ctx.frames_submitted;
   ls->pcm_frames_dropped = ls->audio_ctx.frames_dropped;
   ls->video_frames_decoded = ls->player.video_frames_decoded;
-  ls->audio_frames_decoded = ls->player.audio_frames_decoded;
+  ls->decoded_pcm_frames = g_live_av.decoded_pcm_frames;
+  ls->underrun_silence_frames = g_live_av.underrun_silence_frames;
   ls->playback_pos_ms = pos_ms;
 
   if (ls->segments_fetched < 2u || ls->video_frames_decoded == 0u ||
-      ls->audio_frames_decoded == 0u || g_live_av.nonzero_pcm_samples == 0u) {
+      ls->rewind_video_frames == 0u || ls->decoded_pcm_frames == 0u ||
+      g_live_av.nonzero_pcm_samples == 0u) {
     fprintf(stderr,
             "ERROR: live decode verification failed (segments=%" PRIu64
-            " video_frames=%" PRIu64 " audio_frames=%" PRIu64
+            " video_frames=%" PRIu64 " rewind_video_frames=%" PRIu64
+            " decoded_pcm_frames=%" PRIu64 " underrun_silence_frames=%" PRIu64
             " nonzero_pcm=%" PRIu64 " corrupt_packets=%" PRIu64 ")\n",
             ls->segments_fetched, ls->video_frames_decoded,
-            ls->audio_frames_decoded, g_live_av.nonzero_pcm_samples,
+            ls->rewind_video_frames, ls->decoded_pcm_frames,
+            ls->underrun_silence_frames, g_live_av.nonzero_pcm_samples,
             g_live_av.corrupt_packets);
     return live_server_fail(ls);
   }
@@ -2433,16 +2463,19 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
          ls->ts_audio_pes, ls->pcm_frames_submitted, ls->pcm_frames_dropped,
          ls->playback_pos_ms, ls->playback_dur_ms);
   printf("  [LIVE DECODE] video_frames=%" PRIu64 " | video_size=%ux%u | "
-         "last_video_pts_ms=%" PRIu64 " | distinct_rgb=%u | audio_frames=%" PRIu64
+         "last_video_pts_ms=%" PRIu64 " | distinct_rgb=%u"
+         " | decoded_pcm_frames=%" PRIu64 " | underrun_silence_frames=%" PRIu64
          " | aac_frames=%" PRIu64 " | aac_rate=%u | nonzero_pcm=%" PRIu64
-         " | pcm_underrun=%" PRIu64 " | corrupt_packets=%" PRIu64
-         " | segments=%" PRIu64 " | ts_packets=%" PRIu64 "\n",
+         " | seek_resets=%" PRIu64 " | rewind_video_frames=%" PRIu64
+         " | corrupt_packets=%" PRIu64 " | segments=%" PRIu64
+         " | ts_packets=%" PRIu64 "\n",
          ls->video_frames_decoded, (unsigned)g_live_av.width,
          (unsigned)g_live_av.height, g_live_av.last_video_pts_ms,
          (unsigned)host_av_decoder_distinct_rgb(&g_live_av),
-         ls->audio_frames_decoded, g_live_av.audio_packets_decoded,
-         (unsigned)g_live_av.audio_rate_hz, g_live_av.nonzero_pcm_samples,
-         g_live_av.pcm_underrun_frames, g_live_av.corrupt_packets,
+         ls->decoded_pcm_frames, ls->underrun_silence_frames,
+         g_live_av.audio_packets_decoded, (unsigned)g_live_av.audio_rate_hz,
+         g_live_av.nonzero_pcm_samples, g_live_av.seek_resets,
+         ls->rewind_video_frames, g_live_av.corrupt_packets,
          ls->segments_fetched, ls->ts_packets_parsed);
   return true;
 }

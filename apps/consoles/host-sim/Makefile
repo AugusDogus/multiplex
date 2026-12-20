@@ -41,7 +41,18 @@ endif
 HOST_SRCS := $(CURDIR)/main.c $(CURDIR)/avcodec_decode.c
 TARGET := $(BUILD_DIR)/mpx-host-sim
 
-.PHONY: all run clean
+# Permanent two-console HTTPS/WSS Watch Together test: console_app.h with the
+# real PS4 and Switch HALs, Mbed TLS clients and an OpenSSL test proxy.
+SYNC_TEST := $(BUILD_DIR)/test-console-sync
+SYNC_TEST_SRCS := $(CURDIR)/test_console_sync.c $(CURDIR)/../ps4/ps4_hal.c \
+	$(CURDIR)/../switch/switch_hal.c
+SYNC_TEST_DEPS := $(SYNC_TEST_SRCS) $(CURDIR)/../console_app.h \
+	$(CURDIR)/../ps4/ps4_hal.h $(CURDIR)/../switch/switch_hal.h \
+	$(CURDIR)/test-console-sync.sh $(CORE_SRCS) $(TLS_SRCS) Makefile
+SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	-fno-omit-frame-pointer
+
+.PHONY: all run test clean
 
 all: $(TARGET)
 
@@ -49,6 +60,19 @@ $(TARGET): $(HOST_SRCS) $(CURDIR)/avcodec_decode.h $(CURDIR)/../cinema.h $(CORE_
 	@mkdir -p $(BUILD_DIR) $(OUT_DIR)
 	$(CC) $(CFLAGS) -I$(CORE_DIR)/include $(AV_CFLAGS) $(TLS_CFLAGS) \
 		$(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(AV_LIBS) $(TLS_LIBS) -lm -o $@
+
+$(SYNC_TEST): $(SYNC_TEST_DEPS)
+ifeq ($(TLS_SRCS),)
+	$(error make test needs Mbed TLS (mbedtls, mbedx509, mbedcrypto) visible to pkg-config)
+endif
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(SANITIZE) -DMPX_HOST_CONTRACT_CHECK -I$(CORE_DIR)/include \
+		$(TLS_CFLAGS) $(shell pkg-config --cflags openssl) \
+		$(CORE_SRCS) $(TLS_SRCS) $(SYNC_TEST_SRCS) \
+		$(TLS_LIBS) $(shell pkg-config --libs openssl) -lm -o $@
+
+test: $(SYNC_TEST)
+	sh $(CURDIR)/test-console-sync.sh $(SYNC_TEST)
 
 run: $(TARGET)
 	@mkdir -p $(OUT_DIR)
