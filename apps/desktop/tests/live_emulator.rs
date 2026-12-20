@@ -469,18 +469,31 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
 fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     use mpx_desktop::{build_app_spec, state::DesktopState};
     // Isolate the real credential and download stores without changing HOME
-    // for other GStreamer and Rune tests running in parallel.
+    // for other GStreamer and Rune tests running in parallel. Preserve the
+    // parent XDG cache directory so GStreamer reuses its warm plugin registry.
     if std::env::var_os("MPX_ISOLATED_DOWNLOAD_TEST").is_none() {
         let home = tempfile::tempdir()?;
-        let status = std::process::Command::new(std::env::current_exe()?)
+        let cache_home = std::env::var_os("XDG_CACHE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|parent_home| std::path::PathBuf::from(parent_home).join(".cache"))
+            });
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command
             .args([
                 "--exact",
                 "downloads_survive_disconnected_launch_and_sync_on_reconnect",
             ])
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path())
-            .env("MPX_ISOLATED_DOWNLOAD_TEST", "1")
-            .status()?;
+            .env("MPX_ISOLATED_DOWNLOAD_TEST", "1");
+        if let Some(cache_home) = cache_home {
+            command.env("XDG_CACHE_HOME", cache_home);
+        }
+        let status = command.status()?;
         assert!(status.success());
         return Ok(());
     }
@@ -522,7 +535,7 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     let wait = |rt: &mut rune::Runtime<DesktopState>,
                 pred: fn(&rune::Runtime<DesktopState>) -> bool|
      -> TestResult {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             if rt.state.poll_live() {
                 rt.update(|_, _| {});
