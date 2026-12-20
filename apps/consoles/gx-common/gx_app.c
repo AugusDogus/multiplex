@@ -36,8 +36,9 @@ static MpxPlatformHal g_hal;
 static MpxPlexClient g_plex;
 static MpxGxMediaCodec g_codec;
 static bool g_live;
-static bool ws_last_paused;
-static uint64_t ws_sent_command;
+static char g_room_sync_code[MPX_APP_ROOM_CODE_MAX];
+static uint64_t g_ws_sent_command;
+static bool g_ws_do_seek;
 static uint64_t next_timeline_ms, next_stop_retry_ms;
 static bool timeline_paused;
 #ifdef MPX_GX_DEBUG_STATS
@@ -67,6 +68,7 @@ static void log_memory(void) {
 static MpxStatus request_pin(void) {
   g_live = false;
   g_app.authenticated = false;
+  g_room_sync_code[0] = '\0';
   MpxStatus st = mpx_plex_pin_request(&g_plex);
   printf("MPX_PLEX pin_request=%d\n", st);
   if (st == MPX_OK) {
@@ -358,19 +360,16 @@ static MpxStatus find_room(void) {
   if (!item)
     item = mpx_app_focused_item(&g_app);
   MpxPlexRoom room;
-  char source_uri[sizeof(room.source_uri)] = {0};
-  if (item && item->rating_key[0] && g_plex.machine_id[0]) {
-    MpxStatus st = mpx_plex_build_source_uri(
-        g_plex.machine_id, item->rating_key, source_uri, sizeof(source_uri));
-    if (st != MPX_OK)
-      return st;
-  }
-  MpxStatus st = mpx_plex_discover_room_for_media(
-      &g_plex, MPX_GX_TOGETHER_URL, source_uri, &room);
+  char source_uri[sizeof(room.source_uri)];
+  if (!item || !g_plex.machine_id[0] ||
+      mpx_plex_build_source_uri(g_plex.machine_id, item->rating_key, source_uri,
+                                sizeof(source_uri)) != MPX_OK)
+    return MPX_ERR_NOT_FOUND;
+  MpxStatus st = mpx_plex_discover_room_for_media(&g_plex, MPX_GX_TOGETHER_URL,
+                                                  source_uri, &room);
   if (st == MPX_ERR_NOT_FOUND)
     st = mpx_plex_create_room_for_media(&g_plex, MPX_GX_TOGETHER_URL,
-                                        item ? item->title : "", source_uri,
-                                        &room);
+                                        item->title, source_uri, &room);
   if (st != MPX_OK)
     return st;
   /* Resolve against the configured origin, never a previous room's host. */
@@ -395,7 +394,6 @@ static void apply_remote(MpxSyncEvent *evt) {
     evt->local_position_ms = g_gx.media_ctx.position_ms;
   }
   MpxSyncOutcome outcome = mpx_app_apply_remote_sync(&g_app, evt);
-  ws_last_paused = g_app.player_paused;
   if (!outcome.accepted || !item)
     return;
   MpxMediaHal *media = &g_hal.media;
@@ -428,7 +426,10 @@ static void apply_remote(MpxSyncEvent *evt) {
 
 static void update_room(uint64_t frame_ms) {
   static uint64_t retry_ms;
-  if (!g_live || !g_app.authenticated || g_app.screen != MPX_SCREEN_ROOM) {
+  bool in_room = g_app.authenticated && g_app.screen == MPX_SCREEN_ROOM;
+  if (!in_room)
+    g_room_sync_code[0] = '\0';
+  if (!g_live || !in_room) {
     if (g_plex.ws_connected) {
       MpxStatus st = mpx_plex_ws_close(&g_plex);
       if (st != MPX_OK)
@@ -442,7 +443,7 @@ static void update_room(uint64_t frame_ms) {
     if (frame_ms < retry_ms)
       return;
     retry_ms = frame_ms + 2000;
-    MpxStatus st = g_app.room_code[0] ? MPX_OK : find_room();
+    MpxStatus st = find_room();
     if (st == MPX_OK)
       st = mpx_plex_ws_connect(&g_plex, g_app.room_code);
     printf("MPX_SYNC connect=%d\n", st);
@@ -457,21 +458,28 @@ static void update_room(uint64_t frame_ms) {
       }
       return;
     }
+    /* A replacement room for the same media has its own command sequence. */
+    if (strcmp(g_app.room_code, g_room_sync_code)) {
+      mpx_sync_init(&g_app.sync, g_plex.client_id, 0, g_app.player_paused,
+                    g_app.player_pos_ms, frame_ms, mpx_drift_config_default());
+      memcpy(g_room_sync_code, g_app.room_code, sizeof(g_room_sync_code));
+      g_ws_do_seek = false;
+    }
+    g_ws_sent_command = 0;
   }
-  /* Keep unsent local claims across a reconnect. A remote state confirms
-   * authority and can never create an outbound command. */
+  /* Replay unacknowledged local claims once per connection. */
   if (g_app.sync.authority == MPX_AUTH_CLAIMED &&
-      (ws_last_paused != g_app.player_paused ||
-       ws_sent_command != g_app.sync.command_id)) {
-    MpxStatus sent =
-        mpx_plex_ws_send_state(&g_plex, g_app.sync.command_id,
-                               g_app.player_pos_ms, g_app.player_paused);
+      g_ws_sent_command != g_app.sync.command_id) {
+    MpxStatus sent = mpx_plex_ws_send_state_ex(
+        &g_plex, g_app.sync.command_id, g_app.player_pos_ms,
+        g_app.player_paused, g_ws_do_seek, frame_ms);
     printf("MPX_SYNC send=%d command=%llu paused=%d\n", sent,
            (unsigned long long)g_app.sync.command_id, g_app.player_paused);
-    if (sent != MPX_OK)
+    if (sent != MPX_OK) {
+      g_app.room_code[0] = 0;
       return;
-    ws_last_paused = g_app.player_paused;
-    ws_sent_command = g_app.sync.command_id;
+    }
+    g_ws_sent_command = g_app.sync.command_id;
   }
   for (unsigned i = 0; i < 4 && g_live && g_plex.ws_connected &&
                        g_app.screen == MPX_SCREEN_ROOM;
@@ -516,6 +524,7 @@ static bool room_input(uint32_t buttons, uint64_t frame_ms) {
 static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
   const MpxCatalogItem *previous = current_media();
   MpxScreen before = g_app.screen;
+  uint64_t previous_command = g_app.sync.command_id;
   bool seek = before == MPX_SCREEN_PLAYER &&
               (input.buttons_pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT));
   if (g_app.screen == MPX_SCREEN_PIN_AUTH) {
@@ -536,14 +545,13 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
   }
   if (g_app.screen != MPX_SCREEN_ROOM)
     g_app.player_in_room = false;
-  else if (g_live && before != MPX_SCREEN_ROOM) {
+  else if (g_live && before != MPX_SCREEN_ROOM)
     g_app.room_code[0] = 0;
-    ws_last_paused = g_app.player_paused;
-    ws_sent_command = 0;
-    mpx_sync_init(&g_app.sync, g_plex.client_id, 0, ws_last_paused,
-                  g_app.player_pos_ms, frame_ms, mpx_drift_config_default());
-  } else if (current_media())
+  else if (current_media())
     seek = room_input(input.buttons_pressed, frame_ms);
+  /* Both the room UI and the controller can issue a play/pause claim. */
+  if (g_app.sync.command_id != previous_command)
+    g_ws_do_seek = seek;
   update_media(previous, seek, frame_ms, delta_ms);
   update_room(frame_ms);
   MpxMediaPlayer *player = &g_gx.media_ctx;
