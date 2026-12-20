@@ -409,17 +409,28 @@ static int g_fail_pause_sends; /* pause claim send fails (link drops) */
 static int g_drop_pause_sends; /* pause claim is lost, then the link drops */
 static int g_fail_connects;    /* WebSocket connect fails */
 static bool g_break_link;
-static char g_a_ws_origin[64]; /* origin of A's last WebSocket connect */
+static char g_a_ws_origin[64];   /* origin of A's last WebSocket connect */
+static char g_a_last_claim[512]; /* last outbound State claim from A */
 
-static bool is_pause_claim(const uint8_t *payload, size_t len) {
+static bool is_state_claim(const uint8_t *payload, size_t len) {
   static const char prefix[] = "{\"State\":{\"commandId\":";
   return len >= sizeof(prefix) - 1u &&
-         memcmp(payload, prefix, sizeof(prefix) - 1u) == 0 &&
+         memcmp(payload, prefix, sizeof(prefix) - 1u) == 0;
+}
+
+static bool is_pause_claim(const uint8_t *payload, size_t len) {
+  return is_state_claim(payload, len) &&
          find_bytes((const char *)payload, len, "\"paused\":true") != NULL;
 }
 
 static MpxStatus a_ws_send(void *ctx, uint32_t handle, const uint8_t *payload,
                            size_t len) {
+  if (is_state_claim(payload, len)) {
+    size_t n =
+        len < sizeof(g_a_last_claim) - 1u ? len : sizeof(g_a_last_claim) - 1u;
+    memcpy(g_a_last_claim, payload, n);
+    g_a_last_claim[n] = '\0';
+  }
   if (is_pause_claim(payload, len) && g_fail_pause_sends > 0) {
     g_fail_pause_sends--;
     return MPX_ERR_IO;
@@ -886,12 +897,16 @@ int main(int argc, char **argv) {
   uint64_t a_sent_seek = g_a.s->ws_states_sent;
   MpxRoomFocusZone a_zone = g_a.s->app.room_zone;
   press(&g_a, MPX_BTN_R1);
-  CHECK(g_a.s->app.screen == MPX_SCREEN_ROOM &&
-            g_a.s->app.room_zone == a_zone &&
-            g_a.s->ws_states_sent == a_sent_seek + 1u &&
-            g_a.s->ws_sent_command == g_a.s->app.sync.command_id,
-        "A's R1 room seek sent one claim (sent=%" PRIu64 " before=%" PRIu64 ")",
-        g_a.s->ws_states_sent, a_sent_seek);
+  CHECK(
+      g_a.s->app.screen == MPX_SCREEN_ROOM && g_a.s->app.room_zone == a_zone &&
+          g_a.s->ws_states_sent == a_sent_seek + 1u &&
+          g_a.s->ws_sent_command == g_a.s->app.sync.command_id &&
+          strstr(g_a_last_claim, "\"doSeek\":true") != NULL &&
+          strstr(g_a_last_claim, "\"clientLatencyCalculation\":") != NULL &&
+          strstr(g_a_last_claim, "\"clientLatencyCalculation\":0.000") == NULL,
+      "A's R1 room seek sent one claim with doSeek=true and clock "
+      "(sent=%" PRIu64 " before=%" PRIu64 " claim=%s)",
+      g_a.s->ws_states_sent, a_sent_seek, g_a_last_claim);
   CHECK(pump_until_ms(5000u, b_seeked_forward),
         "B followed A's R1 seek (before=%" PRIu64 " now=%" PRIu64
         " seeks=%" PRIu64 ")",
@@ -962,13 +977,19 @@ int main(int argc, char **argv) {
   press(&g_a, MPX_BTN_ACCEPT);
   g_claim = g_a.s->app.sync.command_id;
   CHECK(g_drop_pause_sends == 0 && !g_a.s->plex.ws_connected &&
-            strcmp(g_a.s->app.room_code, room) == 0 &&
+            g_a.s->app.room_code[0] == '\0' &&
+            strcmp(g_a.s->room_sync_code, room) == 0 &&
             g_a.s->ws_states_sent == a_frames + 1u &&
             g_a.s->ws_sent_command == g_claim &&
-            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED && !b_paused(),
+            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED && !b_paused() &&
+            strstr(g_a_last_claim, "\"doSeek\":false") != NULL &&
+            strstr(g_a_last_claim, "\"clientLatencyCalculation\":") != NULL &&
+            strstr(g_a_last_claim, "\"clientLatencyCalculation\":0.000") ==
+                NULL,
         "A's pause claim %" PRIu64
-        " was lost with the link (ws=%d sent=%" PRIu64 ")",
-        g_claim, (int)g_a.s->plex.ws_connected, g_a.s->ws_states_sent);
+        " was lost with the link (ws=%d sent=%" PRIu64 " claim=%s)",
+        g_claim, (int)g_a.s->plex.ws_connected, g_a.s->ws_states_sent,
+        g_a_last_claim);
   g_sent_goal = a_frames + 2u;
   CHECK(pump_until_ms(8000u, a_claim_delivered),
         "A resent its unacknowledged claim on reconnect (ws=%d cmd=%" PRIu64
@@ -1089,9 +1110,49 @@ int main(int argc, char **argv) {
   printf("PASS: Room 3 %s without an advertised endpoint dials configured "
          "SyncPlay %s (Room 2 advertised %s)\n",
          room3, g_syncplay_url, g_base_url);
+
+  /* 9c. While A stays on MPX_SCREEN_ROOM in Room 3 (playing, command_id >= 1),
+   * Room 3 is deleted and replaced by Room 4 for movie 102. A must clear its
+   * cached room_code on disconnect, rediscover Room 4 without leaving the room
+   * screen, and reset arbitration to commandId 0 paused. */
+  press(&g_a, MPX_BTN_ACCEPT);
+  pump_for_ms(500u);
+  CHECK(g_a.s->app.screen == MPX_SCREEN_ROOM && g_a.s->plex.ws_connected &&
+            g_a.s->app.sync.command_id >= 1u && !g_a.s->app.sync.paused &&
+            strstr(g_a_last_claim, "\"doSeek\":false") != NULL,
+        "A playing in Room 3 before replacement (cmd=%" PRIu64 " paused=%d)",
+        g_a.s->app.sync.command_id, (int)g_a.s->app.sync.paused);
+  snprintf(g_room1, sizeof(g_room1), "%s", room3);
+  snprintf(del, sizeof(del), "/rooms/%s", room3);
+  (void)harness_request("DELETE", del, g_a.s->plex.account_token, NULL);
+  char repl_body[256];
+  snprintf(repl_body, sizeof(repl_body),
+           "{\"title\":\"Replacement\",\"sourceUri\":\"server://%s/"
+           "com.plexapp.plugins.library/library/metadata/102\"}",
+           g_a.s->plex.machine_id);
+  const char *repl_resp =
+      harness_request("POST", "/rooms", g_a.s->plex.account_token, repl_body);
+  char room4[MPX_APP_ROOM_CODE_MAX];
+  const char *repl_id = strstr(repl_resp, "\"id\":\"");
+  CHECK(repl_id != NULL, "created replacement room: %s", repl_resp);
+  repl_id += strlen("\"id\":\"");
+  snprintf(room4, sizeof(room4), "%.*s", (int)strcspn(repl_id, "\""), repl_id);
+  CHECK(strcmp(room4, room3) != 0, "replacement room4=%s != room3=%s", room4,
+        room3);
+  CHECK(pump_until_ms(12000u, a_fresh_room_synced) &&
+            strcmp(g_a.s->app.room_code, room4) == 0 &&
+            g_a.s->app.screen == MPX_SCREEN_ROOM,
+        "A rediscovered replacement %s without leaving room screen (room=%s "
+        "ws=%d cmd=%" PRIu64 " paused=%d)",
+        room4, g_a.s->app.room_code, (int)g_a.s->plex.ws_connected,
+        g_a.s->app.sync.command_id, (int)g_a.s->app.sync.paused);
+  printf("PASS: deleted %s while on room screen -> rediscovered %s "
+         "(ws=1 cmd=0 paused=1)\n",
+         room3, room4);
   press(&g_a, MPX_BTN_BACK);
-  CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0',
-        "A left Room 3");
+  CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0' &&
+            g_a.s->room_sync_code[0] == '\0',
+        "A left Room 4");
 
   /* 10. Accounts reset: the PMS rejects the token mid-playback (401 on
    * /:/timeline) -> media closed, token cleared, PIN recovery. */

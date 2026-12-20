@@ -113,8 +113,8 @@ typedef struct MpxConsoleAppState {
   /* Monotonic clock: origin, previous frame, app time and last frame time. */
   uint64_t clock_origin_us, last_frame_us, now_ms;
   uint32_t frame_time_us;
-  /* SyncPlay: the last local claim sent and the pause state peers know. */
-  uint64_t ws_sent_command;
+  /* SyncPlay: the last local claim sent, seek command id and pause state. */
+  uint64_t ws_sent_command, ws_seek_command;
   bool ws_last_paused;
   /* The room app.sync belongs to. Survives failed sends and reconnects; only
    * leaving the room screen or a 401 clears it. */
@@ -406,11 +406,6 @@ static inline void mpx_console_retry_stop(MpxConsoleAppState *s, bool force) {
   }
   MpxStatus st = mpx_player_retry_stop(s->player);
   printf("MPX_MEDIA stop_retry=%d\n", (int)st);
-  if (st == MPX_ERR_CAPACITY) {
-    printf("MPX_MEDIA stop_queue_full slots=%d: retried transcode stops "
-           "overflowed the queue; dropped ones rely on the PMS idle timeout\n",
-           (int)MPX_PLAYER_MAX_PENDING_STOPS);
-  }
   s->next_stop_retry_ms = s->now_ms + MPX_CONSOLE_STOP_RETRY_MS;
 }
 
@@ -483,6 +478,7 @@ static inline MpxStatus mpx_console_seek(MpxConsoleAppState *s,
                         .now_ms = s->now_ms,
                         .position_ms = target_ms};
     (void)mpx_sync_apply(&s->app.sync, &evt);
+    s->ws_seek_command = s->app.sync.command_id;
   }
   return MPX_OK;
 }
@@ -686,6 +682,7 @@ static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
       return st;
     }
     s->ws_sent_command = 0u;
+    s->ws_seek_command = 0u;
     snprintf(s->room_sync_code, sizeof(s->room_sync_code), "%s",
              s->app.room_code);
   } else if (s->app.sync.authority == MPX_AUTH_CLAIMED) {
@@ -739,15 +736,20 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
    * accepts them and the echo is recognized as our own. */
   if (s->app.sync.authority == MPX_AUTH_CLAIMED &&
       s->app.sync.command_id != s->ws_sent_command) {
+    bool do_seek = s->app.sync.command_id == s->ws_seek_command;
     s->app.sync.position_ms = s->app.player_pos_ms;
     s->app.sync.last_update_ms = s->now_ms;
-    MpxStatus st =
-        mpx_plex_ws_send_state(&s->plex, s->app.sync.command_id,
-                               s->app.player_pos_ms, s->app.sync.paused);
-    printf("MPX_SYNC send cmd=%" PRIu64 " pos=%" PRIu64 " paused=%d st=%d\n",
+    MpxStatus st = mpx_plex_ws_send_state_ex(
+        &s->plex, s->app.sync.command_id, s->app.player_pos_ms,
+        s->app.sync.paused, do_seek, s->now_ms);
+    printf("MPX_SYNC send cmd=%" PRIu64 " pos=%" PRIu64
+           " paused=%d seek=%d st=%d\n",
            s->app.sync.command_id, s->app.player_pos_ms,
-           (int)s->app.sync.paused, (int)st);
+           (int)s->app.sync.paused, (int)do_seek, (int)st);
     if (st != MPX_OK) {
+      if (!s->plex.ws_connected) {
+        s->app.room_code[0] = '\0';
+      }
       return; /* Not marked sent, so the claim is retried. */
     }
     s->ws_sent_command = s->app.sync.command_id;
@@ -771,6 +773,9 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
       if (s->plex.ws_connected) {
         (void)mpx_plex_ws_close(&s->plex);
       }
+      /* Rediscover on reconnect so a deleted room is replaced while
+       * room_sync_code preserves same-room arbitration and pending claims. */
+      s->app.room_code[0] = '\0';
     }
     break;
   }
