@@ -1,0 +1,705 @@
+#define _POSIX_C_SOURCE 200809L
+#include "mpx_sock_hal.h"
+#include "mpx_http.h"
+#include "mpx_ws.h"
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+#if defined(__GAMECUBE__) || defined(__WII__)
+#include <network.h>
+#define MPX_OGC
+#define SOCK(name) net_##name
+#elif defined(_EE) || defined(NXDK)
+#ifdef _EE
+#include <ps2ip.h>
+#else
+#include <lwip/netdb.h>
+#include <lwip/sockets.h>
+#endif
+#include <sys/time.h>
+#define MPX_LWIP
+#define SOCK(name) lwip_##name
+#elif defined(_WIN32) || defined(_XBOX)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <windows.h>
+
+#include <bcrypt.h>
+#define MPX_WINSOCK
+#define SOCK(name) name
+#elif defined(__unix__) || defined(__APPLE__) || defined(__SWITCH__) ||        \
+    defined(__PS3__) || defined(__ORBIS__) || defined(__PROSPERO__)
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#define SOCK(name) name
+#else
+#error "mpx_sock_hal needs a socket backend for this target"
+#endif
+
+#ifdef MPX_WINSOCK
+typedef SOCKET Socket;
+#define sock_close closesocket
+#else
+typedef int Socket;
+#define sock_close SOCK(close)
+#endif
+
+MpxStatus mpx_parse_ipv4(const char *p, uint8_t out[4]) {
+  if (!p || !out)
+    return MPX_ERR_INVALID_ARG;
+  for (size_t i = 0; i < 4; i++) {
+    if (*p < '0' || *p > '9')
+      return MPX_ERR_PARSE;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9')
+      return MPX_ERR_PARSE;
+    unsigned v = 0;
+    while (*p >= '0' && *p <= '9') {
+      v = v * 10 + (unsigned)(*p++ - '0');
+      if (v > 255)
+        return MPX_ERR_PARSE;
+    }
+    if (*p++ != (i == 3 ? '\0' : '.'))
+      return MPX_ERR_PARSE;
+    out[i] = (uint8_t)v;
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_url_parse(const char *url, MpxUrlParts *out) {
+  if (!url || !out)
+    return MPX_ERR_INVALID_ARG;
+  memset(out, 0, sizeof(*out));
+  const char *p = url;
+  if (!strncmp(p, "http://", 7))
+    p += 7;
+  else if (!strncmp(p, "https://", 8)) {
+    p += 8;
+    out->tls = true;
+  } else if (!strncmp(p, "ws://", 5)) {
+    p += 5;
+    out->websocket = true;
+  } else if (!strncmp(p, "wss://", 6)) {
+    p += 6;
+    out->websocket = out->tls = true;
+  } else
+    return MPX_ERR_PARSE;
+  size_t n = strspn(
+      p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_");
+  if (!n || n >= sizeof(out->host))
+    return MPX_ERR_PARSE;
+  memcpy(out->host, p, n);
+  uint8_t ip[4];
+  if (strspn(out->host, "0123456789.") == n &&
+      mpx_parse_ipv4(out->host, ip) != MPX_OK)
+    return MPX_ERR_PARSE;
+  p += n;
+  out->port = out->tls ? 443 : 80;
+  if (*p == ':') {
+    unsigned port = 0;
+    p++;
+    while (*p >= '0' && *p <= '9') {
+      port = port * 10 + (unsigned)(*p++ - '0');
+      if (port > 65535)
+        return MPX_ERR_PARSE;
+    }
+    if (!port)
+      return MPX_ERR_PARSE;
+    out->port = (uint16_t)port;
+  }
+  if (*p && *p != '/' && *p != '?')
+    return MPX_ERR_PARSE;
+  for (const char *q = p; *q; q++)
+    if ((unsigned char)*q <= 32 || *q == 127 || *q == '#')
+      return MPX_ERR_PARSE;
+  int size =
+      snprintf(out->path, sizeof(out->path), "%s%s", *p == '/' ? "" : "/", p);
+  return size < 0 || (size_t)size >= sizeof(out->path)
+             ? MPX_ERR_BUFFER_TOO_SMALL
+             : MPX_OK;
+}
+
+#ifdef MPX_OGC
+MpxStatus mpx_sock_net_init_libogc(MpxSockNetContext *ctx, bool dhcp,
+                                   int retries, char *ip, char *gw) {
+  if (!ctx)
+    return MPX_ERR_INVALID_ARG;
+#ifdef __GAMECUBE__
+  char local[16] = {0}, gateway[16] = {0}, mask[16] = {0};
+  return if_config(ip ? ip : local, mask, gw ? gw : gateway, dhcp, retries) < 0
+             ? MPX_ERR_IO
+             : MPX_OK;
+#else
+  (void)dhcp;
+  (void)retries;
+  if (net_init() < 0)
+    return MPX_ERR_IO;
+  if (ip) {
+    uint32_t addr = net_gethostip();
+    const uint8_t *b = (const uint8_t *)&addr;
+    snprintf(ip, 16, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+  }
+  if (gw)
+    gw[0] = 0;
+  return MPX_OK;
+#endif
+}
+#endif
+
+static MpxStatus resolve(MpxSockNetContext *ctx, const char *host,
+                         struct in_addr *addr) {
+  uint8_t *ip = (uint8_t *)&addr->s_addr;
+  if (mpx_parse_ipv4(host, ip) == MPX_OK)
+    return MPX_OK;
+  if (ctx->resolve_ipv4)
+    return ctx->resolve_ipv4(host, ip);
+#if defined(__GAMECUBE__)
+  /* libbba does not export the resolver declared by network.h. */
+  return MPX_ERR_NOT_FOUND;
+#elif defined(MPX_OGC) || defined(MPX_LWIP)
+  struct hostent *h = SOCK(gethostbyname)(host);
+  if (!h || h->h_length != 4 || !h->h_addr_list || !h->h_addr_list[0])
+    return MPX_ERR_NOT_FOUND;
+  memcpy(ip, h->h_addr_list[0], 4);
+#else
+  struct addrinfo hints = {0}, *list = NULL;
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  if (getaddrinfo(host, NULL, &hints, &list) || !list)
+    return MPX_ERR_NOT_FOUND;
+  *addr = ((struct sockaddr_in *)list->ai_addr)->sin_addr;
+  freeaddrinfo(list);
+#endif
+  return MPX_OK;
+}
+
+static MpxStatus os_random(uint8_t *out, size_t n) {
+#ifdef MPX_WINSOCK
+  return BCryptGenRandom(NULL, out, (ULONG)n,
+                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0
+             ? MPX_OK
+             : MPX_ERR_IO;
+#else
+  FILE *f = fopen("/dev/urandom", "rb");
+  if (!f)
+    return MPX_ERR_IO;
+  size_t got = fread(out, 1, n, f);
+  fclose(f);
+  return got == n ? MPX_OK : MPX_ERR_IO;
+#endif
+}
+
+static uint64_t now_ms(void) {
+#ifdef MPX_WINSOCK
+  return GetTickCount64();
+#elif defined(MPX_OGC) || defined(MPX_LWIP)
+  struct timeval t;
+  gettimeofday(&t, NULL);
+  return (uint64_t)t.tv_sec * 1000 + t.tv_usec / 1000;
+#else
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
+}
+
+/* Zero deadline is an immediate readiness probe for ws_poll. */
+static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
+  uint64_t now = now_ms();
+  if (deadline && now >= deadline)
+    return MPX_ERR_TIMEOUT;
+  uint32_t ms = deadline ? (uint32_t)(deadline - now) : 0;
+  struct timeval tv = {0};
+  tv.tv_sec = ms / 1000;
+  tv.tv_usec = (ms % 1000) * 1000;
+  fd_set set;
+#ifndef MPX_WINSOCK
+  if (fd < 0 || fd >= FD_SETSIZE)
+    return MPX_ERR_CAPACITY;
+#endif
+  FD_ZERO(&set);
+  FD_SET(fd, &set);
+#ifdef MPX_WINSOCK
+  /* Winsock ignores nfds and returns failed connects in exceptfds. */
+  fd_set errors = set;
+  int rc =
+      select(0, writing ? NULL : &set, writing ? &set : NULL, &errors, &tv);
+  if (rc > 0 && FD_ISSET(fd, &errors))
+    return MPX_ERR_IO;
+#else
+  int rc = SOCK(select)(fd + 1, writing ? NULL : &set, writing ? &set : NULL,
+                        NULL, &tv);
+#endif
+  if (rc < 0)
+    return MPX_ERR_IO;
+  if (rc == 0)
+    return deadline ? MPX_ERR_TIMEOUT : MPX_ERR_INCOMPLETE;
+  return MPX_OK;
+}
+
+static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
+                               uint64_t deadline) {
+#ifdef MPX_WINSOCK
+  u_long flag = 1;
+  if (ioctlsocket(fd, FIONBIO, &flag))
+    return MPX_ERR_IO;
+#elif defined(MPX_OGC) || defined(MPX_LWIP)
+  int flag = 1;
+  if (SOCK(ioctl)(fd, FIONBIO, &flag) < 0)
+    return MPX_ERR_IO;
+#else
+  if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+    return MPX_ERR_IO;
+#ifdef SO_NOSIGPIPE
+  int flag = 1;
+  if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &flag, sizeof(flag)))
+    return MPX_ERR_IO;
+#endif
+#endif
+  int result = SOCK(connect)(fd, (struct sockaddr *)addr, sizeof(*addr));
+  if (result == 0)
+    return MPX_OK;
+#ifdef MPX_WINSOCK
+  if (WSAGetLastError() != WSAEWOULDBLOCK)
+    return MPX_ERR_IO;
+  int size = sizeof(int);
+#elif defined(__WII__)
+  /* Wii IOS /dev/net/ip/top returns -SO_EINPROGRESS (-26), -SO_EAGAIN (-6),
+   * -SO_EALREADY (-7), or -SO_EISCONN (-30) directly rather than newlib errno. */
+  if (result == -30 || result == -EISCONN)
+    return MPX_OK;
+  if (result != -26 && result != -6 && result != -7 &&
+      result != -EINPROGRESS && result != -EWOULDBLOCK)
+    return MPX_ERR_IO;
+#elif defined(__GAMECUBE__)
+  /* libbba lwIP returns -115 (EINPROGRESS), -114 (EALREADY), -11 (EWOULDBLOCK),
+   * or -106 (EISCONN) rather than newlib EINPROGRESS (119). */
+  if (result == -106)
+    return MPX_OK;
+  if (result != -115 && result != -114 && result != -11 &&
+      result != -EINPROGRESS && result != -EWOULDBLOCK &&
+      errno != EINPROGRESS && errno != EWOULDBLOCK)
+    return MPX_ERR_IO;
+  socklen_t size = sizeof(int);
+#else
+  if (errno != EINPROGRESS && errno != EWOULDBLOCK && result != -EINPROGRESS &&
+      result != -EWOULDBLOCK)
+    return MPX_ERR_IO;
+  socklen_t size = sizeof(int);
+#endif
+#if defined(__WII__)
+  /* libogc's Wii net_getsockopt is stubbed to -EINVAL; probe completion by
+   * polling writable and re-checking net_connect until 0 or -EISCONN. */
+  for (;;) {
+    MpxStatus st = ready(fd, true, deadline);
+    if (st != MPX_OK)
+      return st;
+    int probe = SOCK(connect)(fd, (struct sockaddr *)addr, sizeof(*addr));
+    if (probe == 0 || probe == -EISCONN || probe == -30)
+      return MPX_OK;
+    if (probe == -EINPROGRESS || probe == -EALREADY || probe == -EWOULDBLOCK ||
+        probe == -26 || probe == -7 || probe == -6)
+      continue;
+    return MPX_ERR_IO;
+  }
+#else
+  MpxStatus st = ready(fd, true, deadline);
+  if (st != MPX_OK)
+    return st;
+  int error = 0;
+  if (SOCK(getsockopt)(fd, SOL_SOCKET, SO_ERROR, (char *)&error, &size) < 0 ||
+      error)
+    return MPX_ERR_IO;
+  return MPX_OK;
+#endif
+}
+
+static MpxStatus dial(MpxSockNetContext *ctx, const MpxUrlParts *url,
+                      uint64_t deadline, Socket *out) {
+  struct sockaddr_in addr = {0};
+#if defined(MPX_OGC) || defined(__APPLE__)
+  addr.sin_len = sizeof(addr);
+#endif
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(url->port);
+  MpxStatus st = resolve(ctx, url->host, &addr.sin_addr);
+  if (st != MPX_OK)
+    return st;
+  Socket fd = SOCK(socket)(AF_INET, SOCK_STREAM, 0);
+#ifdef MPX_WINSOCK
+  if (fd == INVALID_SOCKET)
+    return MPX_ERR_IO;
+#else
+  if (fd < 0)
+    return MPX_ERR_IO;
+#endif
+  st = start_connect(fd, &addr, deadline);
+  if (st != MPX_OK)
+    sock_close(fd);
+  else
+    *out = fd;
+  return st;
+}
+
+static MpxStatus send_bytes(Socket fd, const uint8_t *p, size_t n,
+                            uint64_t deadline, size_t *sent) {
+  *sent = 0;
+  while (*sent < n) {
+    MpxStatus st = ready(fd, true, deadline);
+    if (st != MPX_OK)
+      return st;
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    int size = n - *sent > 16384 ? 16384 : (int)(n - *sent);
+    int rc = (int)SOCK(send)(fd, (const char *)p + *sent, size, flags);
+    if (rc < 0) {
+#if defined(__WII__)
+      if (rc == -6)
+        continue;
+#elif defined(__GAMECUBE__)
+      if (rc == -11)
+        continue;
+#endif
+      return MPX_ERR_IO;
+    }
+    if (rc == 0)
+      return MPX_ERR_IO;
+    *sent += (size_t)rc;
+  }
+  return MPX_OK;
+}
+
+static MpxStatus receive(Socket fd, uint8_t *p, size_t cap, uint64_t deadline,
+                         size_t *got) {
+  if (!cap)
+    return MPX_ERR_CAPACITY;
+  for (;;) {
+    MpxStatus st = ready(fd, false, deadline);
+    if (st != MPX_OK)
+      return st;
+    int n = (int)SOCK(recv)(fd, (char *)p, (int)cap, 0);
+    if (n < 0) {
+#if defined(__WII__)
+      if (n == -6) {
+        if (!deadline)
+          return MPX_ERR_INCOMPLETE;
+        continue;
+      }
+#elif defined(__GAMECUBE__)
+      if (n == -11) {
+        if (!deadline)
+          return MPX_ERR_INCOMPLETE;
+        continue;
+      }
+#endif
+      return MPX_ERR_IO;
+    }
+    *got = (size_t)n;
+    return MPX_OK;
+  }
+}
+
+static MpxStatus http_request(void *v, const char *method, const char *url,
+                              const char *headers, const uint8_t *body,
+                              size_t n, uint8_t *buf, size_t cap,
+                              MpxHttpResponse *resp) {
+  MpxSockNetContext *ctx = v;
+  if (!ctx || !resp || !method || !*method ||
+      method[strspn(method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")] || (!body && n) ||
+      (!buf && cap))
+    return MPX_ERR_INVALID_ARG;
+  *resp = (MpxHttpResponse){0};
+  MpxUrlParts parts;
+  MpxStatus st = mpx_url_parse(url, &parts);
+  if (st != MPX_OK)
+    return st;
+  /* No TLS engine is linked. Always fail closed, even with a stray build flag.
+   */
+  if (parts.tls)
+    return MPX_ERR_UNSUPPORTED;
+  if (parts.websocket)
+    return MPX_ERR_INVALID_ARG;
+  if (!headers)
+    headers = "";
+  size_t hlen = strlen(headers);
+  bool add_crlf = hlen && (hlen < 2 || strcmp(headers + hlen - 2, "\r\n"));
+  for (const char *line = headers; *line;) {
+    size_t length = strcspn(line, "\r\n");
+    if (!length || !memchr(line, ':', length))
+      return MPX_ERR_INVALID_ARG;
+    line += length;
+    if (!*line)
+      break;
+    if (line[0] != '\r' || line[1] != '\n')
+      return MPX_ERR_INVALID_ARG;
+    line += 2;
+  }
+  char request[3072];
+  int len = snprintf(request, sizeof(request),
+                     "%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: "
+                     "close\r\nContent-Length: %zu\r\n%s%s\r\n",
+                     method, parts.path, parts.host, (unsigned)parts.port, n,
+                     headers, add_crlf ? "\r\n" : "");
+  if (len < 0 || (size_t)len >= sizeof(request))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  uint64_t deadline = now_ms() + ctx->timeout_ms;
+  Socket fd;
+  st = dial(ctx, &parts, deadline, &fd);
+  if (st != MPX_OK)
+    return st;
+  size_t sent;
+  st = send_bytes(fd, (const uint8_t *)request, (size_t)len, deadline, &sent);
+  if (st == MPX_OK && n)
+    st = send_bytes(fd, body, n, deadline, &sent);
+  MpxHttpParser parser;
+  mpx_http_parser_init(&parser);
+  size_t total = 0;
+  while (st == MPX_OK && !mpx_http_parser_is_complete(&parser)) {
+    uint8_t chunk[2048];
+    size_t got, written = 0;
+    st = receive(fd, chunk, sizeof(chunk), deadline, &got);
+    if (st != MPX_OK)
+      break;
+    if (!got) {
+      st = mpx_http_parser_finish_eof(&parser);
+      break;
+    }
+    st = mpx_http_parser_feed(&parser, chunk, got, NULL,
+                              buf ? buf + total : NULL, cap - total, &written);
+    total += written;
+    if (parser.headers_complete && !strcmp(method, "HEAD"))
+      break;
+  }
+  sock_close(fd);
+  if (st == MPX_OK)
+    *resp = (MpxHttpResponse){parser.status_code, total};
+  return st;
+}
+
+static bool valid_handle(MpxSockNetContext *ctx, uint32_t h) {
+  return ctx && ctx->connected && ctx->ws_handle == h;
+}
+
+static void disconnect(MpxSockNetContext *ctx) {
+  if (ctx->connected)
+    sock_close((Socket)ctx->ws_fd);
+  ctx->connected = ctx->fragmented = false;
+  ctx->rx_len = ctx->message_len = ctx->pending_len = 0;
+}
+
+static MpxStatus ws_connect(void *v, const char *url, uint32_t *handle) {
+  MpxSockNetContext *ctx = v;
+  if (!ctx || !handle)
+    return MPX_ERR_INVALID_ARG;
+  MpxUrlParts parts;
+  MpxStatus st = mpx_url_parse(url, &parts);
+  if (st != MPX_OK)
+    return st;
+  if (parts.tls)
+    return MPX_ERR_UNSUPPORTED;
+  if (!parts.websocket)
+    return MPX_ERR_INVALID_ARG;
+  if (ctx->connected)
+    return MPX_ERR_CAPACITY;
+  uint8_t nonce[16];
+  char key[25];
+  st = ctx->random_bytes(nonce, sizeof(nonce));
+  if (st != MPX_OK)
+    return st;
+  mpx_ws_client_key(nonce, key);
+  size_t n;
+  st = mpx_ws_build_handshake(parts.host, parts.port, parts.path, key,
+                              (char *)ctx->tx, sizeof(ctx->tx), &n);
+  if (st != MPX_OK)
+    return st;
+  Socket fd;
+  uint64_t deadline = now_ms() + ctx->timeout_ms;
+  st = dial(ctx, &parts, deadline, &fd);
+  if (st != MPX_OK)
+    return st;
+  size_t sent, used = 0, have = 0;
+  st = send_bytes(fd, ctx->tx, n, deadline, &sent);
+  while (st == MPX_OK) {
+    size_t got;
+    st = receive(fd, ctx->rx + have, sizeof(ctx->rx) - have, deadline, &got);
+    if (st != MPX_OK)
+      break;
+    if (!got) {
+      st = MPX_ERR_INCOMPLETE;
+      break;
+    }
+    have += got;
+    st = mpx_ws_verify_handshake(ctx->rx, have, key, &used);
+    if (st != MPX_ERR_INCOMPLETE)
+      break;
+    st = MPX_OK;
+  }
+  if (st != MPX_OK) {
+    sock_close(fd);
+    return st;
+  }
+  ctx->rx_len = have - used;
+  memmove(ctx->rx, ctx->rx + used, ctx->rx_len);
+  ctx->connected = true;
+  ctx->ws_fd = (uintptr_t)fd;
+  if (!++ctx->ws_handle)
+    ctx->ws_handle = 1;
+  *handle = ctx->ws_handle;
+  return MPX_OK;
+}
+
+/* Keep a partial Pong queued if the TCP send buffer is full. */
+static MpxStatus flush(MpxSockNetContext *ctx, uint64_t deadline) {
+  size_t sent;
+  MpxStatus st = send_bytes((Socket)ctx->ws_fd, ctx->tx, ctx->pending_len,
+                            deadline, &sent);
+  ctx->pending_len -= sent;
+  if (ctx->pending_len)
+    memmove(ctx->tx, ctx->tx + sent, ctx->pending_len);
+  return st;
+}
+
+static MpxStatus send_frame(MpxSockNetContext *ctx, uint8_t opcode,
+                            const uint8_t *data, size_t n, uint64_t deadline) {
+  MpxStatus st = flush(ctx, deadline);
+  if (st != MPX_OK)
+    return st;
+  uint32_t mask;
+  st = ctx->random_bytes((uint8_t *)&mask, sizeof(mask));
+  if (st != MPX_OK)
+    return st;
+  st = mpx_ws_encode_frame(opcode, true, mask, data, n, ctx->tx,
+                           sizeof(ctx->tx), &ctx->pending_len);
+  return st == MPX_OK ? flush(ctx, deadline) : st;
+}
+
+static MpxStatus ws_send(void *v, uint32_t h, const uint8_t *data, size_t n) {
+  MpxSockNetContext *ctx = v;
+  if (!valid_handle(ctx, h) || (!data && n))
+    return MPX_ERR_INVALID_ARG;
+  if (n > MPX_SOCK_MESSAGE_MAX)
+    return MPX_ERR_CAPACITY;
+  MpxStatus st =
+      send_frame(ctx, MPX_WS_TEXT, data, n, now_ms() + ctx->timeout_ms);
+  if (st != MPX_OK)
+    disconnect(ctx);
+  return st;
+}
+
+static MpxStatus poll_message(MpxSockNetContext *ctx, uint8_t *buf, size_t cap,
+                              size_t *len) {
+  MpxStatus st = flush(ctx, 0);
+  if (st != MPX_OK)
+    return st;
+  bool read_once = false;
+  while (ctx->fragmented || !ctx->message_len) {
+    MpxWsFrame f;
+    uint8_t control[125];
+    bool ctl = ctx->rx_len && (ctx->rx[0] & 8);
+    size_t used;
+    st = mpx_ws_decode_frame(
+        ctx->rx, ctx->rx_len, &f,
+        ctl ? control : ctx->message + ctx->message_len,
+        ctl ? sizeof(control) : sizeof(ctx->message) - ctx->message_len, &used);
+    if (st == MPX_ERR_INCOMPLETE) {
+      if (read_once)
+        return st;
+      read_once = true;
+      size_t got;
+      st = receive((Socket)ctx->ws_fd, ctx->rx + ctx->rx_len,
+                   sizeof(ctx->rx) - ctx->rx_len, 0, &got);
+      if (st != MPX_OK)
+        return st;
+      if (!got)
+        return MPX_ERR_IO;
+      ctx->rx_len += got;
+      continue;
+    }
+    if (st == MPX_ERR_BUFFER_TOO_SMALL)
+      return MPX_ERR_CAPACITY;
+    if (st != MPX_OK || f.masked)
+      return MPX_ERR_PROTOCOL;
+    ctx->rx_len -= used;
+    memmove(ctx->rx, ctx->rx + used, ctx->rx_len);
+    if (ctl) {
+      if (f.opcode == MPX_WS_CLOSE) {
+        send_frame(ctx, MPX_WS_CLOSE, control, f.payload_len, 0);
+        return MPX_ERR_NOT_FOUND;
+      }
+      if (f.opcode == MPX_WS_PING) {
+        st = send_frame(ctx, MPX_WS_PONG, control, f.payload_len, 0);
+        if (st != MPX_OK)
+          return st;
+      }
+      continue;
+    }
+    if ((f.opcode == MPX_WS_CONTINUATION) != ctx->fragmented)
+      return MPX_ERR_PROTOCOL;
+    ctx->message_len += f.payload_len;
+    ctx->fragmented = !f.fin;
+    if (f.fin)
+      break;
+  }
+  if (ctx->message_len > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  memcpy(buf, ctx->message, ctx->message_len);
+  *len = ctx->message_len;
+  ctx->message_len = 0;
+  return MPX_OK;
+}
+
+static MpxStatus ws_poll(void *v, uint32_t h, uint8_t *buf, size_t cap,
+                         size_t *len) {
+  MpxSockNetContext *ctx = v;
+  if (!valid_handle(ctx, h) || !buf || !len)
+    return MPX_ERR_INVALID_ARG;
+  *len = 0;
+  MpxStatus st = poll_message(ctx, buf, cap, len);
+  if (st != MPX_OK && st != MPX_ERR_INCOMPLETE &&
+      st != MPX_ERR_BUFFER_TOO_SMALL)
+    disconnect(ctx);
+  return st;
+}
+
+static MpxStatus ws_close(void *v, uint32_t h) {
+  MpxSockNetContext *ctx = v;
+  if (!valid_handle(ctx, h))
+    return MPX_ERR_INVALID_ARG;
+  MpxStatus st =
+      send_frame(ctx, MPX_WS_CLOSE, NULL, 0, now_ms() + ctx->timeout_ms);
+  disconnect(ctx);
+  return st;
+}
+
+MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t ms,
+                            MpxNetHal *out) {
+  if (!ctx || !out)
+    return MPX_ERR_INVALID_ARG;
+#ifdef MPX_WINSOCK
+  WSADATA data;
+  if (WSAStartup(MAKEWORD(2, 2), &data))
+    return MPX_ERR_IO;
+#endif
+  memset(ctx, 0, sizeof(*ctx));
+  ctx->timeout_ms = ms ? ms : 5000;
+  ctx->random_bytes = os_random;
+  *out = (MpxNetHal){ctx, http_request, ws_connect, ws_send, ws_poll, ws_close};
+  return MPX_OK;
+}
+
+void mpx_sock_net_shutdown(MpxSockNetContext *ctx) {
+  if (!ctx)
+    return;
+  disconnect(ctx);
+#ifdef MPX_WINSOCK
+  WSACleanup();
+#endif
+}

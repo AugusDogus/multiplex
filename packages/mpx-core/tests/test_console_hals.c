@@ -1,13 +1,17 @@
 /*
  * Host Contract Verification Suite for All 11 Console Hardware HALs
  * Verifies every console HAL compiles under strict C11, binds all 6 HAL
- * interfaces, returns explicit MPX_ERR_UNSUPPORTED for every unimplemented
- * subsystem stub (net, media, audio, storage, host input), and performs real
- * GPU draw-list state transitions (GIF EOP framing, NV097 headers, quad rings).
+ * interfaces, drives the real zero-malloc net (HTTP + RFC 6455 WebSocket),
+ * media (HLS + MPEG-TS demux), PCM ring audio, and KV storage subsystems
+ * against an in-process loopback server, keeps TLS and host input honestly
+ * fail-closed (MPX_ERR_UNSUPPORTED), and performs real GPU draw-list state
+ * transitions (GIF EOP framing, NV097 headers, quad rings).
  */
+#define _POSIX_C_SOURCE 200809L
 #include "mpx_app.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_ws.h"
 
 #include "gx_hal.h"
 #include "ps2_hal.h"
@@ -19,8 +23,16 @@
 #include "xbox_hal.h"
 #include "xbox_one_hal.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 
 static int g_fail = 0;
 
@@ -33,78 +45,415 @@ static int g_fail = 0;
     }                                                                          \
   } while (0)
 
-static void verify_honest_unsupported_stubs(const char *name,
-                                            MpxPlatformHal *hal) {
-  /* Media stubs must return MPX_ERR_UNSUPPORTED (not fake MPX_OK) */
-  uint64_t pos_ms = 999u;
-  CHECK(hal->media.open_stream(hal->media.ctx, MPX_MEDIA_MOVIE,
-                               "https://pms.local/start.m3u8", 0u) ==
-            MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->media.play(hal->media.ctx) == MPX_ERR_UNSUPPORTED, name);
-  CHECK(hal->media.pause(hal->media.ctx) == MPX_ERR_UNSUPPORTED, name);
-  CHECK(hal->media.seek_ms(hal->media.ctx, 1000u) == MPX_ERR_UNSUPPORTED, name);
-  CHECK(hal->media.set_rate_milli(hal->media.ctx, 1000) == MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->media.get_position_ms(hal->media.ctx, &pos_ms) ==
-            MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->media.close(hal->media.ctx) == MPX_ERR_UNSUPPORTED, name);
+/* ============================================================================
+ * Loopback Plex Media Server + WebSocket echo (single POSIX thread)
+ * ============================================================================ */
 
-  /* Audio stubs must return MPX_ERR_UNSUPPORTED */
-  int16_t pcm[4] = {0, 0, 0, 0};
-  CHECK(hal->audio.open_pcm(hal->audio.ctx, 48000u, 2u) == MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->audio.submit_pcm16(hal->audio.ctx, pcm, 2u) == MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->audio.set_volume_milli(hal->audio.ctx, 1000) ==
-            MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->audio.close(hal->audio.ctx) == MPX_ERR_UNSUPPORTED, name);
+enum { TS_PACKETS = 4, TS_PACKET = 188 };
+static uint8_t g_ts_clip[TS_PACKETS * TS_PACKET];
 
-  /* Network stubs must return MPX_ERR_UNSUPPORTED */
-  uint8_t resp_buf[16];
+/* Server-thread state. Only read by main after pthread_join. */
+static int g_server_fail = 0;
+static unsigned g_server_segments = 0u;
+static unsigned g_server_ws_echoes = 0u;
+
+#define SERVER_CHECK(cond, msg)                                                \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      fprintf(stderr, "HAL LOOPBACK SERVER FAIL [%s:%d]: %s\n", __FILE__,      \
+              __LINE__, (msg));                                                \
+      g_server_fail++;                                                         \
+    }                                                                          \
+  } while (0)
+
+/* PAT -> PMT(0x1000) -> H.264 video PES (0x100) + MPEG audio PES (0x101),
+ * PTS 1.4 s. Same program layout as packages/emulate/fixtures/clip0.mpegts. */
+static void build_ts_clip(void) {
+  static const uint8_t pat[] = {0x47, 0x40, 0x00, 0x10, 0x00, 0x00, 0xB0,
+                                0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00,
+                                0x01, 0xF0, 0x00, 0x2A, 0xB1, 0x04, 0xB2};
+  static const uint8_t pmt[] = {0x47, 0x50, 0x00, 0x10, 0x00, 0x02, 0xB0, 0x17,
+                                0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0,
+                                0x00, 0x1B, 0xE1, 0x00, 0xF0, 0x00, 0x0F, 0xE1,
+                                0x01, 0xF0, 0x00, 0x2F, 0x44, 0xB9, 0x9B};
+  /* PES header: start code, stream id, length, '10' flags, PTS-only, PTS. */
+  static const uint8_t video[] = {0x47, 0x41, 0x00, 0x10, 0x00, 0x00, 0x01,
+                                  0xE0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21,
+                                  0x00, 0x07, 0xD8, 0x61, 0x00, 0x00, 0x00,
+                                  0x01, 0x09, 0xF0};
+  /* 184-byte payload = 14-byte PES header + 170 data, so length = 8 + 170. */
+  static const uint8_t audio[] = {0x47, 0x41, 0x01, 0x10, 0x00, 0x00,
+                                  0x01, 0xC0, 0x00, 0xB2, 0x80, 0x80,
+                                  0x05, 0x21, 0x00, 0x07, 0xD8, 0x61};
+  memset(g_ts_clip, 0xFF, sizeof(g_ts_clip));
+  memcpy(&g_ts_clip[0 * TS_PACKET], pat, sizeof(pat));
+  memcpy(&g_ts_clip[1 * TS_PACKET], pmt, sizeof(pmt));
+  memset(&g_ts_clip[2 * TS_PACKET + sizeof(video)], 0,
+         TS_PACKET - sizeof(video));
+  memcpy(&g_ts_clip[2 * TS_PACKET], video, sizeof(video));
+  memset(&g_ts_clip[3 * TS_PACKET + sizeof(audio)], 0x5A,
+         TS_PACKET - sizeof(audio));
+  memcpy(&g_ts_clip[3 * TS_PACKET], audio, sizeof(audio));
+}
+
+static bool server_write(int fd, const void *data, size_t n) {
+  const uint8_t *p = data;
+  while (n > 0u) {
+    ssize_t sent = send(fd, p, n, 0);
+    if (sent <= 0) {
+      return false;
+    }
+    p += sent;
+    n -= (size_t)sent;
+  }
+  return true;
+}
+
+static void server_respond(int fd, const char *status, const char *type,
+                           const void *body, size_t len) {
+  char header[192];
+  int n = snprintf(header, sizeof(header),
+                   "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: "
+                   "%zu\r\nConnection: close\r\n\r\n",
+                   status, type, len);
+  SERVER_CHECK(n > 0 && (size_t)n < sizeof(header), "response header fits");
+  SERVER_CHECK(server_write(fd, header, (size_t)n) &&
+                   server_write(fd, body, len),
+               "response written");
+}
+
+/* Reads one complete client frame (masked, FIN) into payload. */
+static bool server_read_frame(int fd, MpxWsFrame *f, uint8_t *payload,
+                              size_t cap) {
+  uint8_t frame[512];
+  size_t have = 0u;
+  while (have < sizeof(frame)) {
+    ssize_t got = recv(fd, frame + have, sizeof(frame) - have, 0);
+    if (got <= 0) {
+      return false;
+    }
+    have += (size_t)got;
+    size_t used = 0u;
+    MpxStatus st = mpx_ws_decode_frame(frame, have, f, payload, cap, &used);
+    if (st == MPX_ERR_INCOMPLETE) {
+      continue;
+    }
+    return st == MPX_OK && used == have && f->masked && f->fin;
+  }
+  return false;
+}
+
+static void server_websocket(int fd, const char *req) {
+  const char *key = strstr(req, "Sec-WebSocket-Key: ");
+  SERVER_CHECK(key != NULL && strstr(req, "Upgrade: websocket\r\n") != NULL,
+               "ws upgrade request carries key + Upgrade header");
+  if (key == NULL) {
+    return;
+  }
+  char nonce[25] = {0};
+  char accept[29];
+  char header[256];
+  memcpy(nonce, key + strlen("Sec-WebSocket-Key: "), 24u);
+  SERVER_CHECK(mpx_ws_compute_accept(nonce, accept, sizeof(accept)) == MPX_OK,
+               "ws accept computed");
+  int n = snprintf(header, sizeof(header),
+                   "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "
+                   "websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+                   "%s\r\n\r\n",
+                   accept);
+  SERVER_CHECK(n > 0 && server_write(fd, header, (size_t)n), "ws 101 sent");
+
+  MpxWsFrame f;
+  uint8_t payload[256];
+  uint8_t out[300];
+  size_t out_len = 0u;
+  SERVER_CHECK(server_read_frame(fd, &f, payload, sizeof(payload)) &&
+                   f.opcode == MPX_WS_TEXT,
+               "ws text frame received from HAL client");
+  SERVER_CHECK(mpx_ws_encode_frame(MPX_WS_TEXT, false, 0u, payload,
+                                   (size_t)f.payload_len, out, sizeof(out),
+                                   &out_len) == MPX_OK &&
+                   server_write(fd, out, out_len),
+               "ws echo sent");
+  g_server_ws_echoes++;
+  SERVER_CHECK(server_read_frame(fd, &f, payload, sizeof(payload)) &&
+                   f.opcode == MPX_WS_CLOSE,
+               "ws close frame received from HAL client");
+}
+
+/* Returns false when the main thread asked the server to stop. */
+static bool server_handle(int fd) {
+  char req[2048];
+  size_t used = 0u;
+  req[0] = '\0';
+  while (strstr(req, "\r\n\r\n") == NULL) {
+    if (used + 1u >= sizeof(req)) {
+      SERVER_CHECK(false, "request header fits");
+      return true;
+    }
+    ssize_t got = recv(fd, req + used, sizeof(req) - 1u - used, 0);
+    if (got <= 0) {
+      SERVER_CHECK(false, "complete request header received");
+      return true;
+    }
+    used += (size_t)got;
+    req[used] = '\0';
+  }
+
+  if (strncmp(req, "GET /quit ", 10) == 0) {
+    return false;
+  }
+  SERVER_CHECK(strstr(req, " HTTP/1.1\r\n") != NULL &&
+                   strstr(req, "Host: 127.0.0.1:") != NULL,
+               "HTTP/1.1 request with loopback Host header");
+  if (strncmp(req, "GET /identity ", 14) == 0) {
+    static const char body[] = "{\"MediaContainer\":{\"machineIdentifier\":"
+                               "\"hal-test-pms\",\"version\":\"1.40.0\"}}";
+    server_respond(fd, "200 OK", "application/json", body, sizeof(body) - 1u);
+  } else if (strncmp(req, "GET /video/:/transcode/universal/start.m3u8?",
+                     44) == 0) {
+    const char *eol = strstr(req, " HTTP/1.1\r\n");
+    const char *wait = strstr(req, "waitForSegments=1");
+    SERVER_CHECK(wait != NULL && eol != NULL && wait < eol,
+                 "Plex start.m3u8 only requested with waitForSegments=1");
+    static const char playlist[] = "#EXTM3U\n#EXT-X-VERSION:3\n"
+                                   "#EXT-X-TARGETDURATION:4\n"
+                                   "#EXT-X-MEDIA-SEQUENCE:0\n"
+                                   "#EXTINF:4.0,\n/video/segments/0.ts\n"
+                                   "#EXT-X-ENDLIST\n";
+    server_respond(fd, "200 OK", "application/vnd.apple.mpegurl", playlist,
+                   sizeof(playlist) - 1u);
+  } else if (strncmp(req, "GET /video/segments/0.ts ", 25) == 0) {
+    g_server_segments++;
+    server_respond(fd, "200 OK", "video/mp2t", g_ts_clip, sizeof(g_ts_clip));
+  } else if (strncmp(req, "GET /ws ", 8) == 0) {
+    server_websocket(fd, req);
+  } else {
+    SERVER_CHECK(false, "unexpected request to loopback server");
+    server_respond(fd, "404 Not Found", "text/plain", "", 0u);
+  }
+  return true;
+}
+
+typedef struct LoopbackServer {
+  int listener;
+  uint16_t port;
+  pthread_t thread;
+} LoopbackServer;
+
+static void *server_main(void *arg) {
+  LoopbackServer *srv = arg;
+  for (;;) {
+    int fd = accept(srv->listener, NULL, NULL);
+    if (fd < 0) {
+      SERVER_CHECK(false, "accept");
+      return NULL;
+    }
+    /* Never let a misbehaving client wedge the suite. */
+    struct timeval tv = {3, 0};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    bool keep_going = server_handle(fd);
+    close(fd);
+    if (!keep_going) {
+      return NULL;
+    }
+  }
+}
+
+static bool server_start(LoopbackServer *srv) {
+  srv->listener = socket(AF_INET, SOCK_STREAM, 0);
+  if (srv->listener < 0) {
+    return false;
+  }
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t n = sizeof(addr);
+  if (bind(srv->listener, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+      getsockname(srv->listener, (struct sockaddr *)&addr, &n) != 0 ||
+      listen(srv->listener, 16) != 0) {
+    close(srv->listener);
+    return false;
+  }
+  srv->port = ntohs(addr.sin_port);
+  if (pthread_create(&srv->thread, NULL, server_main, srv) != 0) {
+    close(srv->listener);
+    return false;
+  }
+  return true;
+}
+
+static bool server_stop(LoopbackServer *srv) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  bool sent = false;
+  if (fd >= 0) {
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(srv->port);
+    static const char quit[] = "GET /quit HTTP/1.1\r\n\r\n";
+    sent = connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+           send(fd, quit, sizeof(quit) - 1u, 0) == (ssize_t)(sizeof(quit) - 1u);
+  }
+  bool joined = sent && pthread_join(srv->thread, NULL) == 0;
+  if (fd >= 0) {
+    close(fd);
+  }
+  close(srv->listener);
+  return joined;
+}
+
+/* ============================================================================
+ * Real subsystem verification (net, media, audio, storage, host input)
+ * ============================================================================ */
+
+static void verify_real_net(const char *name, MpxPlatformHal *hal,
+                            uint16_t port) {
+  static uint8_t resp_buf[512];
+  char url[160];
+
+  /* TLS is fail-closed until a hardware-proven TLS stack lands. */
   MpxHttpResponse http_resp = {999u, 999u};
   CHECK(hal->net.http_request(hal->net.ctx, "GET", "https://plex.tv/api/v2/pins",
                               NULL, NULL, 0u, resp_buf, sizeof(resp_buf),
                               &http_resp) == MPX_ERR_UNSUPPORTED,
         name);
-  CHECK(http_resp.status_code == 0u && http_resp.body_len == 0u, name);
-  uint32_t ws_handle = 999u;
+  uint32_t ws_handle = 0u;
   CHECK(hal->net.ws_connect(hal->net.ctx, "wss://together.plex.tv",
                             &ws_handle) == MPX_ERR_UNSUPPORTED,
         name);
-  CHECK(ws_handle == 0u, name);
-  CHECK(hal->net.ws_send(hal->net.ctx, 1u, resp_buf, 4u) == MPX_ERR_UNSUPPORTED,
-        name);
-  size_t ws_len = 999u;
-  CHECK(hal->net.ws_poll(hal->net.ctx, 1u, resp_buf, sizeof(resp_buf),
-                         &ws_len) == MPX_ERR_UNSUPPORTED,
-        name);
-  CHECK(hal->net.ws_close(hal->net.ctx, 1u) == MPX_ERR_UNSUPPORTED, name);
 
-  /* Storage stubs must return MPX_ERR_UNSUPPORTED */
-  size_t blob_len = 999u;
-  CHECK(hal->storage.read_blob(hal->storage.ctx, "plex_token", resp_buf,
-                               sizeof(resp_buf), &blob_len) ==
-            MPX_ERR_UNSUPPORTED,
+  /* Real loopback HTTP. */
+  snprintf(url, sizeof(url), "http://127.0.0.1:%u/identity", (unsigned)port);
+  http_resp = (MpxHttpResponse){0u, 0u};
+  CHECK(hal->net.http_request(hal->net.ctx, "GET", url, NULL, NULL, 0u,
+                              resp_buf, sizeof(resp_buf) - 1u,
+                              &http_resp) == MPX_OK,
         name);
-  CHECK(hal->storage.write_blob(hal->storage.ctx, "plex_token", resp_buf, 4u) ==
-            MPX_ERR_UNSUPPORTED,
+  CHECK(http_resp.status_code == 200u && http_resp.body_len > 0u &&
+            http_resp.body_len < sizeof(resp_buf),
         name);
-  CHECK(hal->storage.delete_blob(hal->storage.ctx, "plex_token") ==
-            MPX_ERR_UNSUPPORTED,
-        name);
+  if (http_resp.body_len < sizeof(resp_buf)) {
+    resp_buf[http_resp.body_len] = 0u;
+    CHECK(strstr((const char *)resp_buf, "\"hal-test-pms\"") != NULL, name);
+  }
 
-  /* On host (no console SDK), input.poll stub must return MPX_ERR_UNSUPPORTED */
+  /* Real loopback RFC 6455 WebSocket round trip. */
+  snprintf(url, sizeof(url), "ws://127.0.0.1:%u/ws", (unsigned)port);
+  ws_handle = 0u;
+  MpxStatus st = hal->net.ws_connect(hal->net.ctx, url, &ws_handle);
+  CHECK(st == MPX_OK && ws_handle != 0u, name);
+  if (st != MPX_OK) {
+    return;
+  }
+  static const char hello[] = "{\"hal\":\"echo\"}";
+  CHECK(hal->net.ws_send(hal->net.ctx, ws_handle, (const uint8_t *)hello,
+                         sizeof(hello) - 1u) == MPX_OK,
+        name);
+  size_t ws_len = 0u;
+  st = MPX_ERR_INCOMPLETE;
+  const struct timespec tick = {0, 1000000};
+  for (int i = 0; i < 3000 && st == MPX_ERR_INCOMPLETE; i++) {
+    st = hal->net.ws_poll(hal->net.ctx, ws_handle, resp_buf, sizeof(resp_buf),
+                          &ws_len);
+    if (st == MPX_ERR_INCOMPLETE) {
+      nanosleep(&tick, NULL);
+    }
+  }
+  CHECK(st == MPX_OK && ws_len == sizeof(hello) - 1u &&
+            memcmp(resp_buf, hello, ws_len) == 0,
+        name);
+  CHECK(hal->net.ws_close(hal->net.ctx, ws_handle) == MPX_OK, name);
+}
+
+static void verify_real_media(const char *name, MpxPlatformHal *hal,
+                              uint16_t port) {
+  char url[192];
+  /* Plex universal transcode without waitForSegments=1 races segment 0. */
+  snprintf(url, sizeof(url),
+           "http://127.0.0.1:%u/video/:/transcode/universal/"
+           "start.m3u8?session=hal",
+           (unsigned)port);
+  MpxStatus st = hal->media.open_stream(hal->media.ctx, MPX_MEDIA_MOVIE, url,
+                                        0u);
+  CHECK(st == MPX_ERR_PROTOCOL || st == MPX_ERR_INVALID_ARG, name);
+
+  /* Fetches the playlist + segment 0 and demuxes real MPEG-TS packets. */
+  snprintf(url, sizeof(url),
+           "http://127.0.0.1:%u/video/:/transcode/universal/"
+           "start.m3u8?session=hal&waitForSegments=1",
+           (unsigned)port);
+  st = hal->media.open_stream(hal->media.ctx, MPX_MEDIA_MOVIE, url, 0u);
+  CHECK(st == MPX_OK, name);
+  if (st != MPX_OK) {
+    return;
+  }
+  uint64_t pos_ms = 999u;
+  CHECK(hal->media.play(hal->media.ctx) == MPX_OK, name);
+  CHECK(hal->media.set_rate_milli(hal->media.ctx, 1020) == MPX_OK, name);
+  CHECK(hal->media.get_position_ms(hal->media.ctx, &pos_ms) == MPX_OK &&
+            pos_ms == 0u,
+        name);
+  CHECK(hal->media.seek_ms(hal->media.ctx, 1000u) == MPX_OK, name);
+  CHECK(hal->media.get_position_ms(hal->media.ctx, &pos_ms) == MPX_OK &&
+            pos_ms == 1000u,
+        name);
+  CHECK(hal->media.pause(hal->media.ctx) == MPX_OK, name);
+  CHECK(hal->media.close(hal->media.ctx) == MPX_OK, name);
+}
+
+static void verify_real_audio(const char *name, MpxPlatformHal *hal) {
+  int16_t pcm[4] = {1000, -1000, 2000, -2000};
+  CHECK(hal->audio.open_pcm(hal->audio.ctx, 48000u, 2u) == MPX_OK, name);
+  CHECK(hal->audio.set_volume_milli(hal->audio.ctx, 800) == MPX_OK, name);
+  CHECK(hal->audio.submit_pcm16(hal->audio.ctx, pcm, 2u) == MPX_OK, name);
+  CHECK(hal->audio.close(hal->audio.ctx) == MPX_OK, name);
+}
+
+static void verify_real_storage(const char *name, MpxPlatformHal *hal) {
+  static const uint8_t token[] = {'t', 'o', 'k', 0x00, 0xFF, '-', '9'};
+  uint8_t out[32];
+  size_t out_len = 999u;
+  CHECK(hal->storage.write_blob(hal->storage.ctx, "../escape", token,
+                                sizeof(token)) == MPX_ERR_INVALID_ARG,
+        name);
+  CHECK(hal->storage.read_blob(hal->storage.ctx, "../escape", out, sizeof(out),
+                               &out_len) == MPX_ERR_INVALID_ARG,
+        name);
+  CHECK(hal->storage.write_blob(hal->storage.ctx, "plex_token", token,
+                                sizeof(token)) == MPX_OK,
+        name);
+  CHECK(hal->storage.read_blob(hal->storage.ctx, "plex_token", out,
+                               sizeof(out), &out_len) == MPX_OK &&
+            out_len == sizeof(token) && memcmp(out, token, sizeof(token)) == 0,
+        name);
+  CHECK(hal->storage.delete_blob(hal->storage.ctx, "plex_token") == MPX_OK,
+        name);
+  CHECK(hal->storage.read_blob(hal->storage.ctx, "plex_token", out,
+                               sizeof(out), &out_len) == MPX_ERR_NOT_FOUND,
+        name);
+}
+
+static void verify_real_hal_subsystems(const char *name, MpxPlatformHal *hal,
+                                       uint16_t port) {
+  verify_real_net(name, hal, port);
+  verify_real_media(name, hal, port);
+  verify_real_audio(name, hal);
+  verify_real_storage(name, hal);
+
+  /* On host (no console controller SDK), input.poll stays honest. */
   MpxInputState inp;
-  inp.buttons_held = 0xFFFFu;
+  memset(&inp, 0xA5, sizeof(inp));
   CHECK(hal->input.poll(hal->input.ctx, &inp) == MPX_ERR_UNSUPPORTED, name);
-  CHECK(inp.buttons_held == 0u && inp.buttons_pressed == 0u, name);
+  CHECK(inp.buttons_held == 0u && inp.buttons_pressed == 0u &&
+            inp.stick_x == 0 && inp.stick_y == 0,
+        name);
 }
 
 static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
-                                MpxTier tier) {
+                                MpxTier tier, uint16_t port) {
   static MpxApp app;
   static MpxDrawList home_list;
   static MpxDrawList room_list;
@@ -123,7 +472,7 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
   CHECK(hal->storage.read_blob != NULL && hal->storage.write_blob != NULL,
         name);
 
-  verify_honest_unsupported_stubs(name, hal);
+  verify_real_hal_subsystems(name, hal, port);
 
   MpxAppConfig cfg = {name, name, tier, UINT64_C(64) * 1024u * 1024u};
   CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, name);
@@ -228,11 +577,23 @@ static void verify_xbox_nv097_invariants(const MpxXboxContext *xb_ctx) {
 
 int main(void) {
   MpxPlatformHal hal;
+  LoopbackServer server;
+
+  alarm(60);
+  signal(SIGPIPE, SIG_IGN);
+  build_ts_clip();
+  if (!server_start(&server)) {
+    fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
+                    "127.0.0.1 (socket/bind/listen/pthread_create). No HAL "
+                    "was exercised; check loopback networking.\n");
+    return 1;
+  }
+  const uint16_t port = server.port;
 
   /* 1. GameCube (GX) */
   static MpxGxContext gc_ctx;
   CHECK(mpx_gx_hal_init(&gc_ctx, MPX_GX_MODEL_GAMECUBE, &hal) == MPX_OK, "gc");
-  verify_hal_contract("gamecube", &hal, MPX_TIER_4);
+  verify_hal_contract("gamecube", &hal, MPX_TIER_4, port);
   CHECK(gc_ctx.submitted_quads > 0u && gc_ctx.submitted_video_planes == 1u,
         "gc quads + video plane");
   uint8_t dummy_px[16] = {0};
@@ -266,7 +627,7 @@ int main(void) {
   /* 2. Wii (GX) */
   static MpxGxContext wii_ctx;
   CHECK(mpx_gx_hal_init(&wii_ctx, MPX_GX_MODEL_WII, &hal) == MPX_OK, "wii");
-  verify_hal_contract("wii", &hal, MPX_TIER_4);
+  verify_hal_contract("wii", &hal, MPX_TIER_4, port);
   CHECK(wii_ctx.submitted_quads > 0u && wii_ctx.submitted_video_planes == 1u,
         "wii quads + video plane");
   CHECK(mpx_gx_hal_shutdown(&wii_ctx) == MPX_OK, "wii shutdown");
@@ -274,7 +635,7 @@ int main(void) {
   /* 3. PlayStation 2 (GS DMA/GIF + IPU) */
   static MpxPs2Context ps2_ctx;
   CHECK(mpx_ps2_hal_init(&ps2_ctx, &hal) == MPX_OK, "ps2");
-  verify_hal_contract("ps2", &hal, MPX_TIER_4);
+  verify_hal_contract("ps2", &hal, MPX_TIER_4, port);
   CHECK(ps2_ctx.submitted_sprites > 0u && ps2_ctx.gif_qword_count > 0u &&
             ps2_ctx.ipu_frames_presented == 1u,
         "ps2 gif packets + ipu plane");
@@ -284,7 +645,7 @@ int main(void) {
   /* 4. Original Xbox (NV2A pbkit) */
   static MpxXboxContext xb_ctx;
   CHECK(mpx_xbox_hal_init(&xb_ctx, &hal) == MPX_OK, "xbox");
-  verify_hal_contract("xbox", &hal, MPX_TIER_4);
+  verify_hal_contract("xbox", &hal, MPX_TIER_4, port);
   CHECK(xb_ctx.submitted_quads > 0u && xb_ctx.pushbuf_used > 0u &&
             xb_ctx.submitted_yuv_planes == 1u,
         "xbox nv2a pushbuf + yuv plane");
@@ -294,7 +655,7 @@ int main(void) {
   /* 5. PlayStation 3 (RSX libgcm) */
   static MpxPs3Context ps3_ctx;
   CHECK(mpx_ps3_hal_init(&ps3_ctx, MPX_TIER_3, &hal) == MPX_OK, "ps3");
-  verify_hal_contract("ps3", &hal, MPX_TIER_3);
+  verify_hal_contract("ps3", &hal, MPX_TIER_3, port);
   CHECK(ps3_ctx.submitted_quads > 0u && ps3_ctx.submitted_video_planes == 1u,
         "ps3 quads + video plane");
   CHECK(mpx_ps3_hal_shutdown(&ps3_ctx) == MPX_OK, "ps3 shutdown");
@@ -302,7 +663,7 @@ int main(void) {
   /* 6. Xbox 360 (Xenos xe) */
   static MpxXbox360Context x360_ctx;
   CHECK(mpx_xbox360_hal_init(&x360_ctx, &hal) == MPX_OK, "xbox360");
-  verify_hal_contract("xbox360", &hal, MPX_TIER_3);
+  verify_hal_contract("xbox360", &hal, MPX_TIER_3, port);
   CHECK(x360_ctx.submitted_quads > 0u && x360_ctx.submitted_video_planes == 1u,
         "xbox360 quads + video plane");
   CHECK(mpx_xbox360_hal_shutdown(&x360_ctx) == MPX_OK, "xbox360 shutdown");
@@ -310,7 +671,7 @@ int main(void) {
   /* 7. Nintendo Switch (deko3d) */
   static MpxSwitchContext sw_ctx;
   CHECK(mpx_switch_hal_init(&sw_ctx, true, &hal) == MPX_OK, "switch");
-  verify_hal_contract("switch", &hal, MPX_TIER_2);
+  verify_hal_contract("switch", &hal, MPX_TIER_2, port);
   CHECK(sw_ctx.submitted_quads > 0u && sw_ctx.submitted_nv12_planes == 1u,
         "switch quads + nv12 plane");
   CHECK(mpx_switch_hal_shutdown(&sw_ctx) == MPX_OK, "switch shutdown");
@@ -318,7 +679,7 @@ int main(void) {
   /* 8. PlayStation 4 (OpenOrbis piglet) */
   static MpxPs4Context ps4_ctx;
   CHECK(mpx_ps4_hal_init(&ps4_ctx, &hal) == MPX_OK, "ps4");
-  verify_hal_contract("ps4", &hal, MPX_TIER_2);
+  verify_hal_contract("ps4", &hal, MPX_TIER_2, port);
   CHECK(ps4_ctx.submitted_quads > 0u && ps4_ctx.submitted_video_planes == 1u,
         "ps4 quads + video plane");
   CHECK(mpx_ps4_hal_shutdown(&ps4_ctx) == MPX_OK, "ps4 shutdown");
@@ -326,7 +687,7 @@ int main(void) {
   /* 9. PlayStation 5 (ps5-payload-dev + libSceVideodec2) */
   static MpxPs5Context ps5_ctx;
   CHECK(mpx_ps5_hal_init(&ps5_ctx, true, &hal) == MPX_OK, "ps5");
-  verify_hal_contract("ps5", &hal, MPX_TIER_2);
+  verify_hal_contract("ps5", &hal, MPX_TIER_2, port);
   CHECK(ps5_ctx.submitted_quads > 0u && ps5_ctx.submitted_video_planes == 1u,
         "ps5 quads + video plane");
   CHECK(mpx_ps5_hal_shutdown(&ps5_ctx) == MPX_OK, "ps5 shutdown");
@@ -335,7 +696,7 @@ int main(void) {
   static MpxXboxOneContext x1_ctx;
   CHECK(mpx_xbox_one_hal_init(&x1_ctx, MPX_XBOX_ONE_ORIGINAL, &hal) == MPX_OK,
         "xbox-one");
-  verify_hal_contract("xbox-one", &hal, MPX_TIER_2);
+  verify_hal_contract("xbox-one", &hal, MPX_TIER_2, port);
   CHECK(!x1_ctx.hdr10_enabled && x1_ctx.output_width == 1920u &&
             x1_ctx.submitted_quads > 0u && x1_ctx.submitted_video_planes == 1u,
         "xbox-one 1080p SDR");
@@ -345,17 +706,24 @@ int main(void) {
   static MpxXboxOneContext x1x_ctx;
   CHECK(mpx_xbox_one_hal_init(&x1x_ctx, MPX_XBOX_ONE_X, &hal) == MPX_OK,
         "xbox-one-x");
-  verify_hal_contract("xbox-one-x", &hal, MPX_TIER_2);
+  verify_hal_contract("xbox-one-x", &hal, MPX_TIER_2, port);
   CHECK(x1x_ctx.hdr10_enabled && x1x_ctx.output_width == 3840u &&
             x1x_ctx.submitted_quads > 0u && x1x_ctx.submitted_video_planes == 1u,
         "xbox-one-x 4K60 HDR10");
   CHECK(mpx_xbox_one_hal_shutdown(&x1x_ctx) == MPX_OK, "xbox-one-x shutdown");
 
+  CHECK(server_stop(&server), "loopback server stopped and joined");
+  CHECK(g_server_fail == 0, "loopback server observed only valid requests");
+  CHECK(g_server_segments == 11u, "every HAL fetched one MPEG-TS segment");
+  CHECK(g_server_ws_echoes == 11u, "every HAL completed one WebSocket echo");
+
   if (g_fail != 0) {
     fprintf(stderr, "FAILED %d console HAL contract check(s).\n", g_fail);
     return 1;
   }
-  printf("  [PASS] All 11 console HAL contracts verified (honest MPX_ERR_UNSUPPORTED "
-         "stubs + GPU draw-list state + PS2 GIF EOP + Xbox NV097 headers)\n");
+  printf("  [PASS] All 11 console HAL contracts verified (loopback HTTP + "
+         "RFC 6455 WS + fail-closed TLS, HLS/MPEG-TS media, PCM ring audio, "
+         "KV storage, honest host input, GPU draw-list state + PS2 GIF EOP + "
+         "Xbox NV097 headers)\n");
   return 0;
 }

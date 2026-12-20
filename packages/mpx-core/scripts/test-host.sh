@@ -21,7 +21,7 @@ fi
 
 CFLAGS="-std=c11 -Wall -Wextra -Werror -pedantic -O2 -g"
 INCLUDES="-I$PKG_DIR/include"
-SRCS="$PKG_DIR/src/mpx_syncplay.c $PKG_DIR/src/mpx_social.c $PKG_DIR/src/mpx_drawlist.c $PKG_DIR/src/mpx_http.c $PKG_DIR/src/mpx_hls.c $PKG_DIR/src/mpx_app.c"
+SRCS="$PKG_DIR/src/*.c"
 OBJS=""
 
 echo "Building mpx-core release objects with $CC for footprint & zero-malloc audit..."
@@ -34,7 +34,7 @@ done
 
 if command -v nm >/dev/null 2>&1; then
   # shellcheck disable=SC2086
-  if nm -u $OBJS | grep -E ' (malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
+  if nm -u $OBJS | grep -E ' _?(malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
     echo "ERROR: heap allocation symbol detected in mpx-core src/*.c!" >&2
     exit 1
   fi
@@ -54,6 +54,14 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
   -o "$BUILD_DIR/test_mpx_core"
 
 "$BUILD_DIR/test_mpx_core" "$VECTORS"
+
+echo "Building ASan+UBSan network and player test runner with $CC..."
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
+  $SRCS "$PKG_DIR/tests/test_mpx_net_player.c" -lm \
+  -o "$BUILD_DIR/test_mpx_net_player"
+
+(cd "$BUILD_DIR" && ./test_mpx_net_player "$ROOT_DIR/packages/emulate/fixtures/clip0.mpegts")
 
 echo ""
 echo "Auditing all 11 console HAL implementations under strict C11 + zero-malloc..."
@@ -91,7 +99,7 @@ done
 
 if command -v nm >/dev/null 2>&1; then
   # shellcheck disable=SC2086
-  if nm -u $HAL_OBJS | grep -E ' (malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
+  if nm -u $HAL_OBJS | grep -E ' _?(malloc|calloc|realloc|free)$' >/dev/null 2>&1; then
     echo "ERROR: heap allocation symbol detected in console HALs!" >&2
     exit 1
   fi

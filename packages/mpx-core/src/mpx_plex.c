@@ -1,0 +1,476 @@
+#include "mpx_plex.h"
+#include "mpx_http.h"
+#include "mpx_sock_hal.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+static bool identifier(const char *s) {
+  return s && *s &&
+         s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234"
+                     "56789_-.~")] == 0;
+}
+
+/* Protocol IDs must fit exactly. The general JSON display string helper
+ * intentionally truncates, which is fine for titles but unsafe for IDs. */
+static MpxStatus read_id(MpxStrSlice obj, const char *key, char *out,
+                         size_t cap) {
+  MpxStrSlice val;
+  MpxStatus st = mpx_json_find_value(obj, key, &val);
+  if (st != MPX_OK)
+    return st;
+  if (val.len < 3 || val.ptr[0] != '"' || val.ptr[val.len - 1] != '"')
+    return MPX_ERR_PARSE;
+  if (val.len - 2 >= cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  if (memchr(val.ptr + 1, 0, val.len - 2))
+    return MPX_ERR_PARSE;
+  memcpy(out, val.ptr + 1, val.len - 2);
+  out[val.len - 2] = 0;
+  return identifier(out) ? MPX_OK : MPX_ERR_PARSE;
+}
+
+MpxStatus mpx_plex_init(MpxPlexClient *c, MpxNetHal net, MpxStorageHal storage,
+                        const char *base, const char *id, uint8_t *buf,
+                        size_t cap) {
+  if (!c || !net.http_request || !identifier(id) || !base || !buf || !cap)
+    return MPX_ERR_INVALID_ARG;
+  MpxUrlParts url;
+  if (mpx_url_parse(base, &url) != MPX_OK || url.websocket ||
+      strcmp(url.path, "/"))
+    return MPX_ERR_INVALID_ARG;
+  size_t n = strlen(base);
+  if (base[n - 1] == '/')
+    n--;
+  if (n >= sizeof(c->server_base_url) || strlen(id) >= sizeof(c->client_id))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  memset(c, 0, sizeof(*c));
+  memcpy(c->server_base_url, base, n);
+  memcpy(c->client_id, id, strlen(id) + 1);
+  c->net = net;
+  c->storage = storage;
+  c->io_buf = buf;
+  c->io_cap = cap;
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_save_token(MpxPlexClient *c) {
+  if (!c || !c->storage.write_blob || !identifier(c->token))
+    return MPX_ERR_INVALID_ARG;
+  return c->storage.write_blob(c->storage.ctx, "plex_token",
+                               (const uint8_t *)c->token, strlen(c->token));
+}
+
+MpxStatus mpx_plex_load_token(MpxPlexClient *c) {
+  if (!c || !c->storage.read_blob)
+    return MPX_ERR_INVALID_ARG;
+  char token[sizeof(c->token)];
+  size_t n;
+  MpxStatus st = c->storage.read_blob(c->storage.ctx, "plex_token",
+                                      (uint8_t *)token, sizeof(token) - 1, &n);
+  if (st != MPX_OK)
+    return st;
+  if (n >= sizeof(token) || memchr(token, 0, n))
+    return MPX_ERR_PARSE;
+  token[n] = 0;
+  if (!identifier(token))
+    return MPX_ERR_PARSE;
+  memcpy(c->token, token, n + 1);
+  return MPX_OK;
+}
+
+static MpxStatus request(MpxPlexClient *c, const char *method, const char *path,
+                         MpxStrSlice *body) {
+  if (!c || !c->net.http_request || (c->token[0] && !identifier(c->token)))
+    return MPX_ERR_INVALID_ARG;
+  char url[640], headers[640];
+  int n = snprintf(url, sizeof(url), "%s%s", c->server_base_url, path);
+  if (n < 0 || (size_t)n >= sizeof(url))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  n = snprintf(headers, sizeof(headers),
+               "Accept: application/json\r\nX-Plex-Product: Multiplex\r\n"
+               "X-Plex-Client-Identifier: %s\r\n%s%s%s",
+               c->client_id, c->token[0] ? "X-Plex-Token: " : "", c->token,
+               c->token[0] ? "\r\n" : "");
+  if (n < 0 || (size_t)n >= sizeof(headers))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  MpxHttpResponse resp = {0};
+  MpxStatus st = c->net.http_request(c->net.ctx, method, url, headers, NULL, 0,
+                                     c->io_buf, c->io_cap, &resp);
+  if (st != MPX_OK)
+    return st;
+  if (resp.status_code == 404)
+    return MPX_ERR_NOT_FOUND;
+  if (resp.status_code < 200 || resp.status_code >= 300 ||
+      resp.body_len > c->io_cap)
+    return MPX_ERR_PROTOCOL;
+  if (body)
+    *body = (MpxStrSlice){(const char *)c->io_buf, resp.body_len};
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_check_identity(MpxPlexClient *c) {
+  MpxStrSlice body, mc;
+  MpxStatus st = request(c, "GET", "/identity", &body);
+  if (st != MPX_OK)
+    return st;
+  MpxStrSlice cursor = body;
+  while (cursor.len && strchr(" \t\r\n", *cursor.ptr)) {
+    cursor.ptr++;
+    cursor.len--;
+  }
+  if (cursor.len && *cursor.ptr == '<') {
+    st = mpx_xml_next_tag(&cursor, "MediaContainer", &mc);
+    if (st != MPX_OK)
+      return st;
+    st = mpx_xml_find_attr(mc, "machineIdentifier", c->machine_id,
+                           sizeof(c->machine_id));
+    if (st != MPX_OK)
+      return st;
+    return mpx_xml_find_attr(mc, "version", c->server_version,
+                             sizeof(c->server_version));
+  }
+  mc = body;
+  if (mpx_json_find_value(mc, "MediaContainer", &body) == MPX_OK)
+    mc = body;
+  st = read_id(mc, "machineIdentifier", c->machine_id, sizeof(c->machine_id));
+  if (st != MPX_OK)
+    return st;
+  return mpx_json_find_str(mc, "version", c->server_version,
+                           sizeof(c->server_version));
+}
+
+MpxStatus mpx_plex_pin_request(MpxPlexClient *c) {
+  MpxStrSlice body;
+  MpxStatus st = request(c, "POST", "/api/v2/pins", &body);
+  if (st != MPX_OK)
+    return st;
+  uint64_t id;
+  if (mpx_json_find_u64(body, "id", &id) != MPX_OK || !id)
+    return MPX_ERR_PARSE;
+  st = read_id(body, "code", c->pin_code, sizeof(c->pin_code));
+  if (st == MPX_OK)
+    c->pin_id = id;
+  return st;
+}
+
+MpxStatus mpx_plex_pin_poll(MpxPlexClient *c) {
+  if (!c || !c->pin_id)
+    return MPX_ERR_INVALID_ARG;
+  char path[48];
+  snprintf(path, sizeof(path), "/api/v2/pins/%" PRIu64, c->pin_id);
+  MpxStrSlice body, val;
+  MpxStatus st = request(c, "GET", path, &body);
+  if (st != MPX_OK)
+    return st;
+  st = mpx_json_find_value(body, "authToken", &val);
+  if (st != MPX_OK)
+    return st;
+  if (val.len == 4 && !memcmp(val.ptr, "null", 4))
+    return MPX_ERR_INCOMPLETE;
+  char token[sizeof(c->token)];
+  st = read_id(body, "authToken", token, sizeof(token));
+  if (st == MPX_OK)
+    memcpy(c->token, token, strlen(token) + 1);
+  return st;
+}
+
+static MpxStatus collection(MpxPlexClient *c, const char *path,
+                            const char *name, MpxStrSlice *arr) {
+  MpxStrSlice body, mc;
+  MpxStatus st = request(c, "GET", path, &body);
+  if (st != MPX_OK)
+    return st;
+  if (mpx_json_find_value(body, "MediaContainer", &mc) != MPX_OK)
+    return MPX_ERR_PARSE;
+  st = mpx_json_find_value(mc, name, arr);
+  if (st == MPX_ERR_NOT_FOUND) {
+    uint64_t size;
+    if (mpx_json_find_u64(mc, "size", &size) != MPX_OK || size)
+      return MPX_ERR_PARSE;
+    *arr = mpx_slice_from_cstr("[]");
+    return MPX_OK;
+  }
+  return st;
+}
+
+static int shelf_index(const char *type) {
+  static const char *const types[] = {"movie", "show", "livetv", "artist",
+                                      "photo"};
+  for (int i = 0; i < MPX_APP_SHELF_COUNT; i++)
+    if (!strcmp(type, types[i]))
+      return i;
+  return -1;
+}
+
+static MpxStatus read_items(MpxStrSlice arr, MpxCatalogShelf *shelf) {
+  bool first = true;
+  while (shelf->item_count < MPX_APP_MAX_ITEMS_PER_SHELF) {
+    MpxStrSlice obj;
+    MpxStatus st = mpx_json_array_next(&arr, &first, &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      break;
+    if (st != MPX_OK)
+      return st;
+    MpxCatalogItem item = {0};
+    item.kind = shelf->kind;
+    st = read_id(obj, "ratingKey", item.rating_key, sizeof(item.rating_key));
+    if (st != MPX_OK)
+      return st;
+    st = mpx_json_find_str(obj, "title", item.title, sizeof(item.title));
+    if (st != MPX_OK || !item.title[0])
+      return MPX_ERR_PARSE;
+    uint64_t dur = 0, pos = 0;
+    st = mpx_json_find_u64(obj, "duration", &dur);
+    if ((st != MPX_OK && st != MPX_ERR_NOT_FOUND) || dur > UINT32_MAX)
+      return MPX_ERR_PARSE;
+    st = mpx_json_find_u64(obj, "viewOffset", &pos);
+    if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+      return st;
+    item.duration_ms = (uint32_t)dur;
+    if (dur)
+      item.progress_pct = pos >= dur ? 100 : (uint8_t)(pos * 100 / dur);
+    size_t i = 0;
+    while (i < shelf->item_count &&
+           strcmp(shelf->items[i].rating_key, item.rating_key))
+      i++;
+    if (i == shelf->item_count)
+      shelf->item_count++;
+    shelf->items[i] = item;
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_fetch_catalog(MpxPlexClient *c, MpxApp *app) {
+  if (!c || !app || !identifier(c->token))
+    return MPX_ERR_INVALID_ARG;
+  MpxStrSlice arr;
+  MpxStatus st = collection(c, "/library/sections", "Directory", &arr);
+  if (st != MPX_OK)
+    return st;
+  /* Save section identifiers before the shared response buffer is reused. */
+  struct Section {
+    char key[16];
+    int index;
+  } sections[32];
+  size_t count = 0;
+  bool first = true;
+  for (;;) {
+    MpxStrSlice obj;
+    st = mpx_json_array_next(&arr, &first, &obj);
+    if (st == MPX_ERR_NOT_FOUND)
+      break;
+    if (st != MPX_OK)
+      return st;
+    char type[24];
+    if (mpx_json_find_str(obj, "type", type, sizeof(type)) != MPX_OK)
+      return MPX_ERR_PARSE;
+    int i = shelf_index(type);
+    if (i < 0)
+      continue;
+    if (count == sizeof(sections) / sizeof(*sections))
+      return MPX_ERR_CAPACITY;
+    sections[count].index = i;
+    st = read_id(obj, "key", sections[count].key, sizeof(sections[count].key));
+    if (st != MPX_OK)
+      return st;
+    count++;
+  }
+  MpxCatalogShelf shelves[MPX_APP_SHELF_COUNT] = {0};
+  for (size_t i = 0; i < MPX_APP_SHELF_COUNT; i++) {
+    shelves[i].kind = (MpxMediaKind)i;
+    memcpy(shelves[i].heading, app->shelves[i].heading,
+           sizeof(shelves[i].heading));
+  }
+  for (size_t i = 0; i < count; i++) {
+    char path[64];
+    snprintf(path, sizeof(path), "/library/sections/%.15s/all",
+             sections[i].key);
+    st = collection(c, path, "Metadata", &arr);
+    if (st != MPX_OK)
+      return st;
+    st = read_items(arr, &shelves[sections[i].index]);
+    if (st != MPX_OK)
+      return st;
+  }
+  st = collection(c, "/livetv/epg", "Metadata", &arr);
+  if (st == MPX_OK) {
+    st = read_items(arr, &shelves[MPX_MEDIA_LIVE_TV]);
+    if (st != MPX_OK)
+      return st;
+  } else if (st != MPX_ERR_NOT_FOUND)
+    return st;
+  size_t active = 0;
+  while (active < MPX_APP_SHELF_COUNT && !shelves[active].item_count)
+    active++;
+  if (active == MPX_APP_SHELF_COUNT)
+    return MPX_ERR_NOT_FOUND;
+  memcpy(app->shelves, shelves, sizeof(shelves));
+  memset(app->shelf_focus_col, 0, sizeof(app->shelf_focus_col));
+  app->active_shelf = (uint8_t)active;
+  app->authenticated = true;
+  return mpx_app_set_screen(app, MPX_SCREEN_HOME);
+}
+
+MpxStatus mpx_plex_start_playback(MpxPlexClient *c, MpxMediaHal *media,
+                                  const char *key, MpxMediaKind kind,
+                                  uint64_t start) {
+  if (!c || !media || !media->open_stream || !media->play || !identifier(key) ||
+      !identifier(c->token))
+    return MPX_ERR_INVALID_ARG;
+  char url[MPX_HLS_URI_MAX];
+  MpxStatus st =
+      mpx_hls_build_plex_start_url(c->server_base_url, key, c->client_id,
+                                   c->token, 4000, 1280, 720, url, sizeof(url));
+  if (st != MPX_OK)
+    return st;
+  if (start) {
+    size_t len = strlen(url);
+    int n = snprintf(url + len, sizeof(url) - len, "&offset=%" PRIu64 ".%03u",
+                     start / 1000, (unsigned)(start % 1000));
+    if (n < 0 || (size_t)n >= sizeof(url) - len)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  st = media->open_stream(media->ctx, kind, url, start);
+  return st == MPX_OK ? media->play(media->ctx) : st;
+}
+
+MpxStatus mpx_plex_report_timeline(MpxPlexClient *c, const char *key,
+                                   const char *state, uint64_t pos,
+                                   uint64_t duration) {
+  if (!c || !identifier(key) || !state || !duration || !identifier(c->token) ||
+      (strcmp(state, "playing") && strcmp(state, "paused") &&
+       strcmp(state, "stopped")))
+    return MPX_ERR_INVALID_ARG;
+  char path[256];
+  int n = snprintf(path, sizeof(path),
+                   "/:/timeline?ratingKey=%s&state=%s&time=%" PRIu64
+                   "&duration=%" PRIu64,
+                   key, state, pos, duration);
+  if (n < 0 || (size_t)n >= sizeof(path))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  return request(c, "GET", path, NULL);
+}
+
+MpxStatus mpx_plex_ws_close(MpxPlexClient *c) {
+  if (!c || !c->ws_connected || !c->net.ws_close)
+    return MPX_ERR_INVALID_ARG;
+  MpxStatus st = c->net.ws_close(c->net.ctx, c->ws_handle);
+  c->ws_connected = false;
+  return st;
+}
+
+static MpxStatus send_json(MpxPlexClient *c, const char *json, size_t len) {
+  MpxStatus st =
+      c->net.ws_send(c->net.ctx, c->ws_handle, (const uint8_t *)json, len);
+  if (st != MPX_OK)
+    mpx_plex_ws_close(c);
+  return st;
+}
+
+MpxStatus mpx_plex_ws_connect(MpxPlexClient *c, const char *room) {
+  if (!c || c->ws_connected || !identifier(room) || !identifier(c->token) ||
+      !c->net.ws_connect || !c->net.ws_send || !c->net.ws_close ||
+      !c->net.ws_poll)
+    return MPX_ERR_INVALID_ARG;
+  char url[560], hello[256];
+  /* Replacing only the "http" prefix preserves the secure scheme. */
+  int n = snprintf(url, sizeof(url), "ws%s/ws?X-Plex-Token=%s",
+                   c->server_base_url + 4, c->token);
+  if (n < 0 || (size_t)n >= sizeof(url))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  n = snprintf(hello, sizeof(hello),
+               "{\"Hello\":{\"version\":\"1.6.4\",\"username\":\"%s\",\"room\":"
+               "{\"name\":\"%s\"}}}",
+               c->client_id, room);
+  if (n < 0 || (size_t)n >= sizeof(hello))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  MpxStatus st = c->net.ws_connect(c->net.ctx, url, &c->ws_handle);
+  if (st != MPX_OK)
+    return st;
+  c->ws_connected = true;
+  return send_json(c, hello, (size_t)n);
+}
+
+MpxStatus mpx_plex_ws_send_state(MpxPlexClient *c, uint64_t command,
+                                 uint64_t pos, bool paused) {
+  if (!c || !c->ws_connected)
+    return MPX_ERR_INVALID_ARG;
+  char json[192];
+  int n = snprintf(
+      json, sizeof(json),
+      "{\"State\":{\"commandId\":%" PRIu64
+      ",\"playstate\":{\"position\":%" PRIu64 ".%03u,\"paused\":%s}}}",
+      command, pos / 1000, (unsigned)(pos % 1000), paused ? "true" : "false");
+  if (n < 0 || (size_t)n >= sizeof(json))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  return send_json(c, json, (size_t)n);
+}
+
+/* Decode decimal seconds directly so position never depends on locale. */
+static MpxStatus milliseconds(MpxStrSlice value, uint64_t *out) {
+  uint64_t n = 0;
+  size_t i = 0;
+  while (i < value.len && value.ptr[i] >= '0' && value.ptr[i] <= '9') {
+    unsigned d = (unsigned)(value.ptr[i++] - '0');
+    if (n > (UINT64_MAX - d) / 10)
+      return MPX_ERR_PARSE;
+    n = n * 10 + d;
+  }
+  if (!i || n > UINT64_MAX / 1000)
+    return MPX_ERR_PARSE;
+  n *= 1000;
+  if (i < value.len) {
+    if (value.ptr[i++] != '.' || i == value.len)
+      return MPX_ERR_PARSE;
+    for (unsigned scale = 100; i < value.len; i++, scale /= 10) {
+      unsigned d = (unsigned)(value.ptr[i] - '0');
+      if (d > 9 || n > UINT64_MAX - d * scale)
+        return MPX_ERR_PARSE;
+      n += d * scale;
+    }
+  }
+  *out = n;
+  return MPX_OK;
+}
+
+MpxStatus mpx_plex_ws_poll(MpxPlexClient *c, uint64_t now, MpxSyncEvent *out) {
+  if (!c || !c->ws_connected || !out)
+    return MPX_ERR_INVALID_ARG;
+  size_t n = 0;
+  MpxStatus st =
+      c->net.ws_poll(c->net.ctx, c->ws_handle, c->io_buf, c->io_cap, &n);
+  if (st != MPX_OK) {
+    if (st != MPX_ERR_INCOMPLETE && st != MPX_ERR_BUFFER_TOO_SMALL)
+      mpx_plex_ws_close(c);
+    return st;
+  }
+  if (n > c->io_cap)
+    return MPX_ERR_CAPACITY;
+  MpxStrSlice frame = {(const char *)c->io_buf, n}, state, playstate, pos;
+  st = mpx_json_find_value(frame, "State", &state);
+  if (st == MPX_ERR_NOT_FOUND) {
+    MpxStrSlice error;
+    return mpx_json_find_value(frame, "Error", &error) == MPX_OK
+               ? MPX_ERR_PROTOCOL
+               : MPX_ERR_INCOMPLETE;
+  }
+  MpxSyncEvent event = {.kind = MPX_SYNC_EVT_REMOTE_STATE, .now_ms = now};
+  if (st != MPX_OK ||
+      mpx_json_find_u64(state, "commandId", &event.command_id) != MPX_OK ||
+      mpx_json_find_value(state, "playstate", &playstate) != MPX_OK ||
+      mpx_json_find_bool(playstate, "paused", &event.paused) != MPX_OK ||
+      mpx_json_find_value(playstate, "position", &pos) != MPX_OK ||
+      milliseconds(pos, &event.position_ms) != MPX_OK)
+    return MPX_ERR_PARSE;
+  MpxStrSlice author;
+  if (mpx_json_find_value(playstate, "setBy", &author) == MPX_OK &&
+      author.len && author.ptr[0] == '"') {
+    st = mpx_json_find_str(playstate, "setBy", event.from_device_id,
+                           sizeof(event.from_device_id));
+    if (st != MPX_OK)
+      return st;
+  }
+  *out = event;
+  return MPX_OK;
+}

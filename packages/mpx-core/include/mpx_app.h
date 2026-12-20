@@ -58,6 +58,7 @@ typedef struct MpxCatalogItem {
   char title[MPX_APP_TITLE_MAX];
   char subtitle[MPX_APP_SUBTITLE_MAX];
   char metadata[MPX_APP_META_MAX];
+  char rating_key[16];
 } MpxCatalogItem;
 
 typedef struct MpxCatalogShelf {

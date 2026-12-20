@@ -1,0 +1,52 @@
+#ifndef MPX_PLAYER_H
+#define MPX_PLAYER_H
+#include "mpx_hal.h"
+#include "mpx_hls.h"
+#include "mpx_ts.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum MpxPlayerState {
+  MPX_PLAYER_IDLE,
+  MPX_PLAYER_OPEN,
+  MPX_PLAYER_PLAYING,
+  MPX_PLAYER_PAUSED,
+  MPX_PLAYER_ENDED
+} MpxPlayerState;
+typedef struct MpxPlayerBuffer {
+  uint8_t net_buf[262144];
+} MpxPlayerBuffer;
+/* Platform codecs receive compressed slices via ts.on_pes / ts.ctx. The
+ * optional PCM reader renders 48 kHz stereo into caller-provided storage.
+ * Without a codec the player clocks silence on compressed streams. */
+typedef MpxStatus (*MpxPcmReader)(void *ctx, uint64_t position_ms,
+                                  int16_t *stereo, size_t frames);
+typedef struct MpxMediaPlayer {
+  MpxNetHal net;
+  MpxAudioHal audio;
+  MpxHlsSegmentRing hls;
+  MpxTsDemuxer ts;
+  MpxPcmReader read_pcm;
+  MpxPlayerState state;
+  MpxMediaKind kind;
+  char url[MPX_HLS_URI_MAX], playlist_url[MPX_HLS_URI_MAX];
+  uint64_t position_ms, segments_fetched, bytes_downloaded;
+  uint64_t segment_start_ms, segment_end_ms, origin_ms;
+  int32_t rate_milli;
+  uint32_t fraction;
+  bool has_net_buf, full_window;
+  uint8_t *net_buf;
+  size_t net_buf_cap, media_len, wav_frames;
+} MpxMediaPlayer;
+
+MpxStatus mpx_player_init(MpxMediaPlayer *player, MpxNetHal net,
+                          const MpxAudioHal *audio_opt, uint8_t *work_buf,
+                          size_t work_cap, MpxMediaHal *out_media);
+MpxStatus mpx_player_step(MpxMediaPlayer *player, uint32_t delta_ms);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

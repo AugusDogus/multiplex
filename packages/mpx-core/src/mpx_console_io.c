@@ -1,0 +1,207 @@
+#include "mpx_console_io.h"
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
+  MpxPcmRingAudio *r = ctx;
+  if (!r || !rate || !channels || channels > 2)
+    return MPX_ERR_INVALID_ARG;
+  r->sample_rate_hz = rate;
+  r->channels = channels;
+  r->frames_submitted = r->frames_dropped = 0;
+  r->read_pos = 0;
+  r->write_pos = 0;
+  r->open = true;
+  return MPX_OK;
+}
+
+static MpxStatus pcm_submit(void *ctx, const int16_t *samples, size_t frames) {
+  MpxPcmRingAudio *r = ctx;
+  if (!r || !r->open || (!samples && frames))
+    return MPX_ERR_INVALID_ARG;
+  unsigned pos = r->write_pos;
+  unsigned avail = MPX_PCM_RING_FRAMES - (pos - r->read_pos);
+  size_t take = frames < avail ? frames : avail;
+  for (size_t i = 0; i < take; i++) {
+    size_t idx = (pos + i) % MPX_PCM_RING_FRAMES;
+    memcpy(r->samples + idx * r->channels, samples + i * r->channels,
+           r->channels * sizeof(int16_t));
+  }
+  r->frames_submitted += take;
+  r->frames_dropped += frames - take;
+  r->write_pos = pos + (unsigned)take;
+  return MPX_OK;
+}
+
+size_t mpx_pcm_ring_pop(MpxPcmRingAudio *r, int16_t *samples,
+                        size_t max_frames) {
+  if (!r || !r->open || !samples)
+    return 0;
+  unsigned pos = r->read_pos, avail = r->write_pos - pos;
+  size_t take = max_frames < avail ? max_frames : avail;
+  int32_t gain = (int32_t)r->volume_milli;
+  for (size_t i = 0; i < take; i++) {
+    size_t idx = (pos + i) % MPX_PCM_RING_FRAMES;
+    for (unsigned c = 0; c < r->channels; c++)
+      samples[i * r->channels + c] =
+          (int16_t)(r->samples[idx * r->channels + c] * gain / 1000);
+  }
+  r->read_pos = pos + (unsigned)take;
+  return take;
+}
+
+static MpxStatus pcm_volume(void *ctx, int32_t gain) {
+  MpxPcmRingAudio *r = ctx;
+  if (!r || gain < 0 || gain > 1000)
+    return MPX_ERR_INVALID_ARG;
+  r->volume_milli = (unsigned)gain;
+  return MPX_OK;
+}
+
+static MpxStatus pcm_close(void *ctx) {
+  MpxPcmRingAudio *r = ctx;
+  if (!r)
+    return MPX_ERR_INVALID_ARG;
+  r->open = false;
+  return MPX_OK;
+}
+
+MpxStatus mpx_pcm_ring_init(MpxPcmRingAudio *r, MpxAudioHal *out) {
+  if (!r || !out)
+    return MPX_ERR_INVALID_ARG;
+  memset(r, 0, sizeof(*r));
+  atomic_init(&r->read_pos, 0);
+  atomic_init(&r->write_pos, 0);
+  atomic_init(&r->volume_milli, 1000);
+  *out = (MpxAudioHal){r, pcm_open, pcm_submit, pcm_volume, pcm_close};
+  return MPX_OK;
+}
+
+static bool valid_key(const char *key) {
+  if (!key || !*key)
+    return false;
+  size_t n = strspn(
+      key, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+  return !key[n] && n < MPX_KV_KEY_MAX;
+}
+
+static MpxKeyValueSlot *find_slot(MpxKeyValueStorage *kv, const char *key,
+                                  bool create) {
+  MpxKeyValueSlot *empty = NULL;
+  for (size_t i = 0; i < MPX_KV_SLOTS; i++) {
+    MpxKeyValueSlot *slot = kv->slots + i;
+    if (!strcmp(slot->key, key))
+      return slot;
+    if (!slot->key[0])
+      empty = slot;
+  }
+  return create ? empty : NULL;
+}
+
+enum { PATH_CAP = sizeof(((MpxKeyValueStorage *)0)->dir) + MPX_KV_KEY_MAX + 5 };
+static void file_path(char out[PATH_CAP], const MpxKeyValueStorage *kv,
+                      const char *key, bool temp) {
+  snprintf(out, PATH_CAP, "%s/%s%s", kv->dir, key, temp ? ".tmp" : "");
+}
+
+static MpxStatus kv_read(void *ctx, const char *key, uint8_t *out, size_t cap,
+                         size_t *len) {
+  MpxKeyValueStorage *kv = ctx;
+  if (!kv || !valid_key(key) || !out || !len)
+    return MPX_ERR_INVALID_ARG;
+  *len = 0;
+  if (kv->dir[0]) {
+    char path[PATH_CAP];
+    file_path(path, kv, key, false);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+      return errno == ENOENT ? MPX_ERR_NOT_FOUND : MPX_ERR_IO;
+    size_t n = fread(out, 1, cap, f);
+    bool overflow = fgetc(f) != EOF;
+    bool failed = ferror(f) != 0;
+    if (fclose(f) || failed)
+      return MPX_ERR_IO;
+    if (overflow)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    *len = n;
+  } else {
+    MpxKeyValueSlot *slot = find_slot(kv, key, false);
+    if (!slot)
+      return MPX_ERR_NOT_FOUND;
+    if (slot->len > cap)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    memcpy(out, slot->data, slot->len);
+    *len = slot->len;
+  }
+  return MPX_OK;
+}
+
+static MpxStatus kv_write(void *ctx, const char *key, const uint8_t *data,
+                          size_t len) {
+  MpxKeyValueStorage *kv = ctx;
+  if (!kv || !valid_key(key) || (!data && len))
+    return MPX_ERR_INVALID_ARG;
+  if (kv->dir[0]) {
+    char path[PATH_CAP], tmp[PATH_CAP];
+    file_path(path, kv, key, false);
+    file_path(tmp, kv, key, true);
+    FILE *f = fopen(tmp, "wb");
+    if (!f)
+      return MPX_ERR_IO;
+    bool failed = len && fwrite(data, 1, len, f) != len;
+    if (fclose(f) || failed || rename(tmp, path)) {
+      remove(tmp);
+      return MPX_ERR_IO;
+    }
+  } else {
+    if (len > MPX_KV_VALUE_MAX)
+      return MPX_ERR_CAPACITY;
+    MpxKeyValueSlot *slot = find_slot(kv, key, true);
+    if (!slot)
+      return MPX_ERR_CAPACITY;
+    memcpy(slot->key, key, strlen(key) + 1);
+    if (len)
+      memcpy(slot->data, data, len);
+    slot->len = len;
+  }
+  return MPX_OK;
+}
+
+static MpxStatus kv_delete(void *ctx, const char *key) {
+  MpxKeyValueStorage *kv = ctx;
+  if (!kv || !valid_key(key))
+    return MPX_ERR_INVALID_ARG;
+  if (kv->dir[0]) {
+    char path[PATH_CAP];
+    file_path(path, kv, key, false);
+    if (remove(path))
+      return errno == ENOENT ? MPX_ERR_NOT_FOUND : MPX_ERR_IO;
+  } else {
+    MpxKeyValueSlot *slot = find_slot(kv, key, false);
+    if (!slot)
+      return MPX_ERR_NOT_FOUND;
+    memset(slot, 0, sizeof(*slot));
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_kv_storage_init_ram(MpxKeyValueStorage *kv, MpxStorageHal *out) {
+  if (!kv || !out)
+    return MPX_ERR_INVALID_ARG;
+  memset(kv, 0, sizeof(*kv));
+  *out = (MpxStorageHal){kv, kv_read, kv_write, kv_delete};
+  return MPX_OK;
+}
+
+MpxStatus mpx_kv_storage_init_posix(MpxKeyValueStorage *kv, const char *dir,
+                                    MpxStorageHal *out) {
+  if (!dir || !*dir)
+    return MPX_ERR_INVALID_ARG;
+  if (strlen(dir) >= sizeof(kv->dir))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  MpxStatus st = mpx_kv_storage_init_ram(kv, out);
+  if (st == MPX_OK)
+    memcpy(kv->dir, dir, strlen(dir) + 1);
+  return st;
+}

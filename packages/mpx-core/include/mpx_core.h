@@ -44,7 +44,9 @@ typedef enum MpxStatus {
   MPX_ERR_PARSE = 10,
   MPX_ERR_INCOMPLETE = 11,
   MPX_ERR_UNSUPPORTED = 12,
-  MPX_ERR_PROTOCOL = 13
+  MPX_ERR_PROTOCOL = 13,
+  MPX_ERR_IO = 14,
+  MPX_ERR_TIMEOUT = 15
 } MpxStatus;
 
 typedef enum MpxMediaKind {

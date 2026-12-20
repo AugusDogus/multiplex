@@ -1,0 +1,367 @@
+#include "mpx_player.h"
+#include <stdio.h>
+#include <string.h>
+
+/* Resolved variant and segment URIs often omit Plex authentication. Never
+ * forward the token to another origin, including a different port or scheme. */
+static MpxStatus plex_headers(const char *source, const char *url,
+                              char *headers, size_t cap) {
+  headers[0] = 0;
+  const char *scheme = strstr(source, "://");
+  const char *path = scheme ? strchr(scheme + 3, '/') : NULL;
+  if (!path || strncmp(source, url, (size_t)(path + 1 - source)))
+    return MPX_OK;
+  const char *token = strstr(path, "&X-Plex-Token=");
+  if (!token || strstr(url, "X-Plex-Token="))
+    return MPX_OK;
+  token += strlen("&X-Plex-Token=");
+  size_t n = strcspn(token, "&");
+  if (!n || n != strspn(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu"
+                               "vwxyz0123456789._~-"))
+    return MPX_ERR_PROTOCOL;
+  int len = snprintf(headers, cap, "X-Plex-Token: %.*s\r\n", (int)n, token);
+  if (len < 0 || (size_t)len >= cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  return MPX_OK;
+}
+
+static MpxStatus fetch(MpxMediaPlayer *p, const char *url) {
+  if (strstr(url, "/start.m3u8")) {
+    MpxStatus st = mpx_hls_validate_plex_url(url);
+    if (st != MPX_OK)
+      return st;
+  }
+  MpxHttpResponse response = {0};
+  char headers[288];
+  MpxStatus st = plex_headers(p->url, url, headers, sizeof(headers));
+  if (st != MPX_OK)
+    return st;
+  st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0, p->net_buf,
+                           p->net_buf_cap, &response);
+  if (st != MPX_OK)
+    return st;
+  if (response.status_code != 200 && response.status_code != 206)
+    return MPX_ERR_PROTOCOL;
+  if (!response.body_len || response.body_len > p->net_buf_cap)
+    return MPX_ERR_INCOMPLETE;
+  p->media_len = response.body_len;
+  p->bytes_downloaded += p->media_len;
+  return MPX_OK;
+}
+
+static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
+  MpxStatus st = fetch(p, p->playlist_url);
+  if (st != MPX_OK)
+    return st;
+  if (first) {
+    MpxHlsMaster master;
+    st = mpx_hls_parse_master((const char *)p->net_buf, p->media_len,
+                              p->playlist_url, &master);
+    if (st != MPX_OK)
+      return st;
+    const MpxHlsVariant *choice = mpx_hls_select_variant(&master, 0, 0);
+    if (choice) {
+      memcpy(p->playlist_url, choice->uri, sizeof(p->playlist_url));
+      st = fetch(p, p->playlist_url);
+      if (st != MPX_OK)
+        return st;
+    }
+  }
+  st = mpx_hls_parse_media(&p->hls, (const char *)p->net_buf, p->media_len,
+                           p->playlist_url, NULL);
+  if (st != MPX_OK)
+    return st;
+  p->full_window = p->hls.count == MPX_HLS_MAX_SEGMENTS;
+  return MPX_OK;
+}
+
+static MpxStatus demux(MpxMediaPlayer *p) {
+  uint64_t before = p->ts.packets_parsed;
+  MpxStatus st = mpx_ts_demuxer_feed(&p->ts, p->net_buf, p->media_len);
+  if (st != MPX_OK)
+    return st;
+  if (p->ts.packets_parsed == before)
+    return MPX_ERR_PARSE;
+  p->segments_fetched++;
+  return MPX_OK;
+}
+
+static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
+  /* Skip complete segments when seeking. Fetch only the one covering target. */
+  for (;;) {
+    if (!p->hls.count && (p->full_window || !p->hls.endlist)) {
+      MpxStatus st = playlist(p, false);
+      if (st != MPX_OK)
+        return st;
+    }
+    const MpxHlsSegment *seg = mpx_hls_ring_peek(&p->hls, 0);
+    if (!seg) {
+      if (p->hls.endlist && p->segments_fetched) {
+        p->state = MPX_PLAYER_ENDED;
+        return MPX_OK;
+      }
+      return MPX_ERR_INCOMPLETE;
+    }
+    if (!seg->duration_ms || UINT64_MAX - p->segment_end_ms < seg->duration_ms)
+      return MPX_ERR_PROTOCOL;
+    if (target >= p->segment_end_ms + seg->duration_ms) {
+      p->segment_end_ms += seg->duration_ms;
+      mpx_hls_ring_pop(&p->hls, NULL);
+      continue;
+    }
+    MpxStatus st = fetch(p, seg->uri);
+    if (st != MPX_OK)
+      return st;
+    if (seg->discontinuity) {
+      p->ts.used = 0;
+      p->ts.video.active = p->ts.audio.active = false;
+    }
+    st = demux(p);
+    if (st != MPX_OK)
+      return st;
+    p->segment_start_ms = p->segment_end_ms;
+    p->segment_end_ms += seg->duration_ms;
+    return mpx_hls_ring_pop(&p->hls, NULL);
+  }
+}
+
+static uint32_t le32(const uint8_t *b) {
+  return b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) |
+         ((uint32_t)b[3] << 24);
+}
+
+static MpxStatus direct_media(MpxMediaPlayer *p) {
+  MpxStatus st = fetch(p, p->url);
+  if (st != MPX_OK)
+    return st;
+  const uint8_t *b = p->net_buf;
+  if (*b == 0x47 || strstr(p->url, ".mpegts") || strstr(p->url, ".ts"))
+    return demux(p);
+  /* Canonical PCM16 WAV can be played directly, including on big-endian hosts.
+   */
+  if (p->media_len >= 44 && !memcmp(b, "RIFF", 4) &&
+      !memcmp(b + 8, "WAVEfmt ", 8)) {
+    if (le32(b + 16) != 16 || le32(b + 20) != 0x20001 ||
+        le32(b + 24) != 48000 || le32(b + 32) != 0x100004 ||
+        memcmp(b + 36, "data", 4))
+      return MPX_ERR_UNSUPPORTED;
+    uint32_t size = le32(b + 40);
+    if (!size || size % 4 || size > p->media_len - 44)
+      return MPX_ERR_PARSE;
+    p->wav_frames = size / 4;
+  }
+  return MPX_OK;
+}
+
+static MpxStatus player_close(void *v) {
+  MpxMediaPlayer *p = v;
+  if (!p)
+    return MPX_ERR_INVALID_ARG;
+  if (p->state != MPX_PLAYER_IDLE && p->audio.close) {
+    MpxStatus st = p->audio.close(p->audio.ctx);
+    if (st != MPX_OK)
+      return st;
+  }
+  p->state = MPX_PLAYER_IDLE;
+  p->url[0] = p->playlist_url[0] = 0;
+  p->position_ms = p->media_len = p->wav_frames = 0;
+  return MPX_OK;
+}
+
+static MpxStatus player_open(void *v, MpxMediaKind kind, const char *url,
+                             uint64_t start) {
+  MpxMediaPlayer *p = v;
+  if (!p || !url || !*url || !p->net.http_request || !p->has_net_buf)
+    return MPX_ERR_INVALID_ARG;
+  if (strlen(url) >= sizeof(p->url))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  char source[MPX_HLS_URI_MAX];
+  memcpy(source, url, strlen(url) + 1);
+  MpxStatus st = player_close(p);
+  if (st != MPX_OK)
+    return st;
+  memcpy(p->url, source, strlen(source) + 1);
+  p->kind = kind;
+  p->rate_milli = 1000;
+  p->fraction = 0;
+  p->segments_fetched = p->bytes_downloaded = 0;
+  p->origin_ms = p->position_ms = p->segment_end_ms = start;
+  mpx_ts_demuxer_init(&p->ts, p->ts.on_pes, p->ts.ctx);
+  mpx_hls_ring_init(&p->hls);
+  if (strstr(source, ".m3u8")) {
+    memcpy(p->playlist_url, source, strlen(source) + 1);
+    st = playlist(p, true);
+    if (st == MPX_OK)
+      st = next_segment(p, p->segment_end_ms);
+  } else
+    st = direct_media(p);
+  if (st != MPX_OK)
+    return st;
+  if (p->audio.open_pcm) {
+    st = p->audio.open_pcm(p->audio.ctx, 48000, 2);
+    if (st != MPX_OK)
+      return st;
+  }
+  p->state = MPX_PLAYER_OPEN;
+  return MPX_OK;
+}
+
+static MpxStatus play(void *v) {
+  MpxMediaPlayer *p = v;
+  if (!p || p->state == MPX_PLAYER_IDLE || p->state == MPX_PLAYER_ENDED)
+    return MPX_ERR_INVALID_ARG;
+  p->state = MPX_PLAYER_PLAYING;
+  return MPX_OK;
+}
+static MpxStatus pause_player(void *v) {
+  MpxMediaPlayer *p = v;
+  if (!p || p->state == MPX_PLAYER_IDLE || p->state == MPX_PLAYER_ENDED)
+    return MPX_ERR_INVALID_ARG;
+  p->state = MPX_PLAYER_PAUSED;
+  return MPX_OK;
+}
+
+static MpxStatus seek(void *v, uint64_t target) {
+  MpxMediaPlayer *p = v;
+  if (!p || p->state == MPX_PLAYER_IDLE)
+    return MPX_ERR_INVALID_ARG;
+  if (p->state == MPX_PLAYER_ENDED)
+    p->state = MPX_PLAYER_PAUSED;
+  if (p->playlist_url[0]) {
+    if (target < p->segment_start_ms) {
+      bool restart = target < p->origin_ms;
+      if (restart) {
+        /* A Plex resume playlist starts at the requested offset. Request
+         * the original timeline when seeking behind that window. */
+        char *offset = strstr(p->url, "&offset=");
+        if (offset && strstr(p->url, "/transcode/universal/start.m3u8")) {
+          char *next = strchr(offset + 1, '&');
+          if (next)
+            memmove(offset, next, strlen(next) + 1);
+          else
+            *offset = 0;
+        }
+        memcpy(p->playlist_url, p->url, sizeof(p->playlist_url));
+        p->origin_ms = 0;
+      }
+      mpx_hls_ring_init(&p->hls);
+      p->segment_end_ms = p->origin_ms;
+      MpxStatus st = playlist(p, restart);
+      if (st != MPX_OK) {
+        player_close(p);
+        return st;
+      }
+    }
+    if (target >= p->segment_end_ms) {
+      MpxStatus st = next_segment(p, target);
+      if (st != MPX_OK) {
+        player_close(p);
+        return st;
+      }
+      if (p->state == MPX_PLAYER_ENDED)
+        target = p->segment_end_ms;
+    }
+  }
+  p->position_ms = target;
+  p->fraction = 0;
+  return MPX_OK;
+}
+
+static MpxStatus set_rate(void *v, int32_t rate) {
+  MpxMediaPlayer *p = v;
+  if (!p)
+    return MPX_ERR_INVALID_ARG;
+  p->rate_milli = rate < 500 ? 500 : rate > 2000 ? 2000 : rate;
+  return MPX_OK;
+}
+static MpxStatus position(void *v, uint64_t *out) {
+  MpxMediaPlayer *p = v;
+  if (!p || !out)
+    return MPX_ERR_INVALID_ARG;
+  *out = p->position_ms;
+  return MPX_OK;
+}
+
+MpxStatus mpx_player_init(MpxMediaPlayer *p, MpxNetHal net,
+                          const MpxAudioHal *audio, uint8_t *buf, size_t cap,
+                          MpxMediaHal *out) {
+  if (!p || !out || !buf || !cap || !net.http_request)
+    return MPX_ERR_INVALID_ARG;
+  if (audio && (!audio->open_pcm || !audio->submit_pcm16 || !audio->close))
+    return MPX_ERR_INVALID_ARG;
+  memset(p, 0, sizeof(*p));
+  p->net = net;
+  if (audio)
+    p->audio = *audio;
+  p->rate_milli = 1000;
+  p->net_buf = buf;
+  p->net_buf_cap = cap;
+  p->has_net_buf = true;
+  *out = (MpxMediaHal){p,    player_open, play,     pause_player,
+                       seek, set_rate,    position, player_close};
+  return MPX_OK;
+}
+
+static MpxStatus render_audio(MpxMediaPlayer *p, uint64_t elapsed) {
+  if (!p->audio.submit_pcm16)
+    return MPX_OK;
+  /* Bound catch-up after a stall. Submit at most 100 ms per tick. */
+  uint64_t offset = elapsed > 100 ? elapsed - 100 : 0;
+  while (offset < elapsed) {
+    size_t ms = elapsed - offset > 5 ? 5 : (size_t)(elapsed - offset);
+    size_t frames = ms * 48;
+    int16_t pcm[480] = {0};
+    uint64_t pos = p->position_ms + offset;
+    if (p->read_pcm) {
+      MpxStatus st = p->read_pcm(p->ts.ctx, pos, pcm, frames);
+      if (st != MPX_OK)
+        return st;
+    } else if (p->wav_frames) {
+      if (pos > (p->wav_frames - 1) / 48)
+        break;
+      size_t first = (size_t)pos * 48;
+      if (frames > p->wav_frames - first)
+        frames = p->wav_frames - first;
+      const uint8_t *b = p->net_buf + 44 + first * 4;
+      for (size_t i = 0; i < frames * 2; i++)
+        pcm[i] = (int16_t)(b[i * 2] | (unsigned)b[i * 2 + 1] << 8);
+    }
+    MpxStatus st = p->audio.submit_pcm16(p->audio.ctx, pcm, frames);
+    if (st != MPX_OK)
+      return st;
+    offset += ms;
+  }
+  return MPX_OK;
+}
+
+MpxStatus mpx_player_step(MpxMediaPlayer *p, uint32_t delta) {
+  if (!p)
+    return MPX_ERR_INVALID_ARG;
+  if (p->state != MPX_PLAYER_PLAYING)
+    return MPX_OK;
+  uint64_t scaled = (uint64_t)delta * (unsigned)p->rate_milli + p->fraction;
+  if (UINT64_MAX - p->position_ms < scaled / 1000)
+    return MPX_ERR_CAPACITY;
+  uint64_t target = p->position_ms + scaled / 1000;
+  if (p->wav_frames && target >= (p->wav_frames + 47) / 48) {
+    target = (p->wav_frames + 47) / 48;
+    if (target < p->position_ms)
+      target = p->position_ms;
+    p->state = MPX_PLAYER_ENDED;
+  }
+  while (p->playlist_url[0] && target >= p->segment_end_ms) {
+    MpxStatus st = render_audio(p, p->segment_end_ms - p->position_ms);
+    if (st != MPX_OK)
+      return st;
+    p->position_ms = p->segment_end_ms;
+    st = next_segment(p, p->segment_end_ms);
+    if (st != MPX_OK || p->state == MPX_PLAYER_ENDED)
+      return st;
+  }
+  MpxStatus st = render_audio(p, target - p->position_ms);
+  if (st != MPX_OK)
+    return st;
+  p->position_ms = target;
+  p->fraction = (uint32_t)(scaled % 1000);
+  return MPX_OK;
+}
