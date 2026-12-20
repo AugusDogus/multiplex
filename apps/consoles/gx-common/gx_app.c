@@ -13,8 +13,8 @@
 #include <string.h>
 
 #ifndef MPX_GX_TOGETHER_URL
-#ifdef MPX_PLEX_SERVER_URL
-#define MPX_GX_TOGETHER_URL MPX_PLEX_SERVER_URL
+#ifdef MPX_PLEX_AUTH_URL
+#define MPX_GX_TOGETHER_URL MPX_PLEX_AUTH_URL
 #else
 #define MPX_GX_TOGETHER_URL "https://together.plex.tv"
 #endif
@@ -22,8 +22,8 @@
 #ifndef MPX_GX_SYNCPLAY_URL
 #ifdef MPX_PLEX_SYNCPLAY_URL
 #define MPX_GX_SYNCPLAY_URL MPX_PLEX_SYNCPLAY_URL
-#elif defined(MPX_PLEX_SERVER_URL)
-#define MPX_GX_SYNCPLAY_URL MPX_PLEX_SERVER_URL
+#elif defined(MPX_PLEX_AUTH_URL)
+#define MPX_GX_SYNCPLAY_URL MPX_PLEX_AUTH_URL
 #else
 #define MPX_GX_SYNCPLAY_URL "https://syncplay.plex.tv"
 #endif
@@ -95,15 +95,15 @@ static MpxStatus connect_plex(const MpxAppConfig *cfg) {
   printf("MPX_TLS init=%d\n", st);
   if (st != MPX_OK)
     return st;
-#ifdef MPX_PLEX_SERVER_URL
-  const char *server = MPX_PLEX_SERVER_URL;
-  const char *auth = server;
+#ifdef MPX_PLEX_AUTH_URL
+  const char *auth = MPX_PLEX_AUTH_URL;
 #else
   const char *auth = "https://plex.tv";
-  const char *server = auth; /* Replaced by authenticated PMS discovery. */
 #endif
-#ifdef MPX_PLEX_AUTH_URL
-  auth = MPX_PLEX_AUTH_URL;
+#ifdef MPX_PLEX_SERVER_URL
+  const char *server = MPX_PLEX_SERVER_URL;
+#else
+  const char *server = auth; /* Replaced by authenticated PMS discovery. */
 #endif
   st =
       mpx_plex_init(&g_plex, g_hal.net, g_hal.storage, server,
@@ -216,6 +216,13 @@ static const MpxCatalogItem *current_media(void) {
   return item->rating_key[0] ? item : NULL;
 }
 
+static bool has_pending_stop(const MpxMediaPlayer *player) {
+  for (size_t i = 0; i < MPX_PLAYER_MAX_PENDING_STOPS; ++i)
+    if (player->pending_stops[i].url[0])
+      return true;
+  return false;
+}
+
 static MpxStatus close_media(const MpxCatalogItem *item) {
   MpxMediaHal *media = &g_hal.media;
   uint64_t position = g_gx.media_ctx.position_ms;
@@ -226,7 +233,7 @@ static MpxStatus close_media(const MpxCatalogItem *item) {
   MpxStatus st = media->close(media->ctx);
   mpx_gx_media_reset(&g_codec);
   printf("MPX_MEDIA timeline_stop=%d close=%d stop_pending=%d\n", report, st,
-         g_gx.media_ctx.pending_stop_url[0] != 0);
+         has_pending_stop(&g_gx.media_ctx));
   if (report == MPX_ERR_UNAUTHORIZED)
     return report;
   return st;
@@ -346,31 +353,36 @@ static void update_media(const MpxCatalogItem *previous, bool seek,
     stop_playback(item, st);
 }
 
-static bool trusted_syncplay(const char *url) {
-  MpxUrlParts advertised, configured;
-  if (!url[0] || mpx_url_parse(url, &advertised) != MPX_OK)
-    return false;
-  if (advertised.tls && advertised.port == 443 &&
-      !strcmp(advertised.host, "syncplay.plex.tv"))
-    return true;
-  return mpx_url_parse(MPX_GX_SYNCPLAY_URL, &configured) == MPX_OK &&
-         advertised.tls == configured.tls &&
-         advertised.port == configured.port &&
-         !strcmp(advertised.host, configured.host);
-}
-
 static MpxStatus find_room(void) {
+  const MpxCatalogItem *item = current_media();
+  if (!item)
+    item = mpx_app_focused_item(&g_app);
   MpxPlexRoom room;
-  MpxStatus st = mpx_plex_discover_room(&g_plex, MPX_GX_TOGETHER_URL, &room);
+  char source_uri[sizeof(room.source_uri)] = {0};
+  if (item && item->rating_key[0] && g_plex.machine_id[0]) {
+    MpxStatus st = mpx_plex_build_source_uri(
+        g_plex.machine_id, item->rating_key, source_uri, sizeof(source_uri));
+    if (st != MPX_OK)
+      return st;
+  }
+  MpxStatus st = mpx_plex_discover_room_for_media(
+      &g_plex, MPX_GX_TOGETHER_URL, source_uri, &room);
   if (st == MPX_ERR_NOT_FOUND)
-    st = mpx_plex_create_room(&g_plex, MPX_GX_TOGETHER_URL, &room);
+    st = mpx_plex_create_room_for_media(&g_plex, MPX_GX_TOGETHER_URL,
+                                        item ? item->title : "", source_uri,
+                                        &room);
   if (st != MPX_OK)
     return st;
-  const char *syncplay = trusted_syncplay(room.syncplay_url)
-                             ? room.syncplay_url
-                             : MPX_GX_SYNCPLAY_URL;
+  /* Resolve against the configured origin, never a previous room's host. */
   st = mpx_plex_set_endpoints(&g_plex, g_plex.auth_base_url,
-                              g_plex.server_base_url, syncplay);
+                              g_plex.server_base_url, MPX_GX_SYNCPLAY_URL);
+  char resolved[sizeof(g_plex.syncplay_base_url)];
+  if (st == MPX_OK)
+    st = mpx_plex_resolve_syncplay_url(&g_plex, room.syncplay_url, resolved,
+                                       sizeof(resolved));
+  if (st == MPX_OK)
+    st = mpx_plex_set_endpoints(&g_plex, g_plex.auth_base_url,
+                                g_plex.server_base_url, resolved);
   if (st == MPX_OK)
     memcpy(g_app.room_code, room.code, sizeof(room.code));
   return st;
@@ -465,7 +477,7 @@ static void update_room(uint64_t frame_ms) {
                        g_app.screen == MPX_SCREEN_ROOM;
        ++i) {
     MpxSyncEvent evt;
-    MpxStatus st = mpx_plex_ws_poll(&g_plex, frame_ms, &evt);
+    MpxStatus st = mpx_plex_ws_poll_sync(&g_plex, &g_app.sync, frame_ms, &evt);
     if (st == MPX_OK) {
       apply_remote(&evt);
       continue;
@@ -535,12 +547,11 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
   update_media(previous, seek, frame_ms, delta_ms);
   update_room(frame_ms);
   MpxMediaPlayer *player = &g_gx.media_ctx;
-  if (!player->pending_stop_url[0]) {
+  if (!has_pending_stop(player)) {
     next_stop_retry_ms = 0;
   } else if (!next_stop_retry_ms) {
     next_stop_retry_ms = frame_ms + 2000;
-  } else if (frame_ms >= next_stop_retry_ms &&
-             strcmp(player->pending_stop_url, player->stop_url)) {
+  } else if (frame_ms >= next_stop_retry_ms) {
     MpxStatus st = mpx_player_retry_stop(player);
     printf("MPX_MEDIA stop_retry=%d\n", st);
     next_stop_retry_ms = frame_ms + 2000;
