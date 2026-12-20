@@ -141,10 +141,17 @@ static MpxStatus gx_resolve(const char *host, uint8_t out[4]) {
 #endif
 
 MpxStatus mpx_gx_tls_init(MpxGxContext *gx) {
-  MpxStatus st = mpx_tls_mbedtls_init_gx(
-      &g_tls, gx_ca_bundle, sizeof(gx_ca_bundle), &g_tls_ops, gx_entropy, NULL);
+  MpxStatus st =
+      mpx_tls_mbedtls_init_gx(&g_tls, NULL, 0, &g_tls_ops, gx_entropy, NULL);
   if (st != MPX_OK)
     return st;
+#ifdef MPX_GX_EXTRA_CA_PEM_HEADER
+  if (mbedtls_x509_crt_parse(&g_tls.ca, gx_extra_ca_pem,
+                             sizeof(gx_extra_ca_pem))) {
+    mpx_tls_mbedtls_free(&g_tls);
+    return MPX_ERR_PARSE;
+  }
+#endif
   gx->net_ctx.tls_ops = &g_tls_ops;
   gx->net_ctx.random_bytes = gx_random;
 #if defined(__GAMECUBE__)

@@ -35,8 +35,13 @@ static MpxStatus decode_frame(MpxGxAacDecoder *dec, uint8_t *data, size_t len) {
   const int16_t *pcm = NeAACDecDecode(dec->handle, &info, data, len);
   if (info.error || info.bytesconsumed != len)
     return MPX_ERR_PARSE;
-  if (!info.samples)
-    return MPX_OK; /* Decoder priming produces no PCM. */
+  if (!info.samples) {
+    /* FAAD2 consumes the first access unit without returning PCM. Keep
+     * that delay on the clock so the player cannot read a unit ahead. */
+    if (dec->have_time && !dec->aac_frames_decoded)
+      dec->next_ms += (AAC_LC_FRAMES + 47) / 48;
+    return MPX_OK;
+  }
   if (!pcm || info.samplerate != 48000 ||
       (info.channels != 1 && info.channels != 2) ||
       info.samples != AAC_LC_FRAMES * info.channels)

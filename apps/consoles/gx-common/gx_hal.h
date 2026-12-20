@@ -36,7 +36,8 @@ typedef struct MpxGxYuv420Frame {
 
 typedef struct MpxGxDecodeHook {
   void *ctx;
-  MpxStatus (*pull_frame)(void *ctx, MpxGxYuv420Frame *out_frame);
+  MpxStatus (*pull_frame)(void *ctx, uint64_t position_ms,
+                          MpxGxYuv420Frame *out_frame);
 } MpxGxDecodeHook;
 
 enum {

@@ -18,10 +18,13 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g \
 	-isystem /opt/devkitpro/portlibs/ppc/include
 
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
-GX_OPTIONS := $(PLEX_ENDPOINTS) MPX_GX_EXTRA_CA_PEM_HEADER MPX_GX_AUTO_PLAY
+GX_ENDPOINTS := MPX_GX_TOGETHER_URL MPX_GX_SYNCPLAY_URL
+GX_OPTIONS := $(PLEX_ENDPOINTS) $(GX_ENDPOINTS) MPX_GX_EXTRA_CA_PEM_HEADER MPX_GX_AUTO_PLAY MPX_GX_DEBUG_STATS
 CFLAGS += -DMPX_ENABLE_TLS '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_gx_config.h"'
 CFLAGS += $(if $(MPX_GX_EXTRA_CA_PEM_HEADER),'-DMPX_GX_EXTRA_CA_PEM_HEADER="$(MPX_GX_EXTRA_CA_PEM_HEADER)"')
 CFLAGS += $(if $(filter 1,$(MPX_GX_AUTO_PLAY)),-DMPX_GX_AUTO_PLAY)
+CFLAGS += $(if $(filter 1,$(MPX_GX_DEBUG_STATS)),-DMPX_GX_DEBUG_STATS)
+CFLAGS += $(foreach var,$(GX_ENDPOINTS),$(if $($(var)),'-D$(var)="$($(var))"'))
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 
 LDFLAGS := -mogc -mcpu=750 -meabi -mhard-float -Wl,--gc-sections -L/opt/devkitpro/portlibs/ppc/lib -L$(LIBOGC)/lib/cube

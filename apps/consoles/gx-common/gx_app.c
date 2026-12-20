@@ -1,16 +1,33 @@
 #include "gx_app.h"
 #include "gx_media_codec.h"
 #include "gx_tls.h"
-#include "mpx_http.h"
 #include "mpx_plex.h"
 
 #if defined(__GAMECUBE__) || defined(__WII__)
 #include <gccore.h>
+#include <malloc.h>
 #include <ogc/lwp_watchdog.h>
 #endif
 
 #include <stdio.h>
 #include <string.h>
+
+#ifndef MPX_GX_TOGETHER_URL
+#ifdef MPX_PLEX_SERVER_URL
+#define MPX_GX_TOGETHER_URL MPX_PLEX_SERVER_URL
+#else
+#define MPX_GX_TOGETHER_URL "https://together.plex.tv"
+#endif
+#endif
+#ifndef MPX_GX_SYNCPLAY_URL
+#ifdef MPX_PLEX_SYNCPLAY_URL
+#define MPX_GX_SYNCPLAY_URL MPX_PLEX_SYNCPLAY_URL
+#elif defined(MPX_PLEX_SERVER_URL)
+#define MPX_GX_SYNCPLAY_URL MPX_PLEX_SERVER_URL
+#else
+#define MPX_GX_SYNCPLAY_URL "https://syncplay.plex.tv"
+#endif
+#endif
 
 static MpxApp g_app;
 static MpxDrawList g_drawlist;
@@ -21,22 +38,40 @@ static MpxGxMediaCodec g_codec;
 static bool g_live;
 static bool ws_last_paused;
 static uint64_t ws_sent_command;
+static uint64_t next_timeline_ms, next_stop_retry_ms;
+static bool timeline_paused;
+#ifdef MPX_GX_DEBUG_STATS
+static unsigned aac_underruns;
+#endif
 static uint8_t g_plex_io_buf[65536];
 
 _Static_assert(sizeof(g_app) + sizeof(g_drawlist) + sizeof(g_hal) +
                        sizeof(g_plex) + sizeof(g_plex_io_buf) +
                        sizeof(g_codec) <=
-                   2u * 1024u * 1024u,
-               "GX app exceeds its 2 MiB MEM1 budget");
+                   4u * 1024u * 1024u,
+               "GX app exceeds its 4 MiB MEM1 budget");
+
+static void log_memory(void) {
+#if defined(__GAMECUBE__) || defined(__WII__)
+  static size_t peak;
+  struct mallinfo info = mallinfo();
+  if (info.arena > peak)
+    peak = info.arena;
+  printf("MPX_MEM heap_used=%lu heap_arena=%lu heap_high_water=%lu "
+         "mem1_free=%lu\n",
+         (unsigned long)info.uordblks, (unsigned long)info.arena,
+         (unsigned long)peak, (unsigned long)SYS_GetArena1Size());
+#endif
+}
 
 static MpxStatus request_pin(void) {
   g_live = false;
+  g_app.authenticated = false;
   MpxStatus st = mpx_plex_pin_request(&g_plex);
   printf("MPX_PLEX pin_request=%d\n", st);
   if (st == MPX_OK) {
     memcpy(g_app.pin_code, g_plex.pin_code, sizeof(g_app.pin_code));
     g_app.pin_focus_idx = 0;
-    g_app.authenticated = false;
     mpx_app_set_screen(&g_app, MPX_SCREEN_PIN_AUTH);
   }
   return st;
@@ -62,22 +97,19 @@ static MpxStatus connect_plex(const MpxAppConfig *cfg) {
     return st;
 #ifdef MPX_PLEX_SERVER_URL
   const char *server = MPX_PLEX_SERVER_URL;
-  const char *auth = server, *syncplay = server;
+  const char *auth = server;
 #else
-  const char *auth = "https://plex.tv", *syncplay = "wss://together.plex.tv";
+  const char *auth = "https://plex.tv";
   const char *server = auth; /* Replaced by authenticated PMS discovery. */
 #endif
 #ifdef MPX_PLEX_AUTH_URL
   auth = MPX_PLEX_AUTH_URL;
 #endif
-#ifdef MPX_PLEX_SYNCPLAY_URL
-  syncplay = MPX_PLEX_SYNCPLAY_URL;
-#endif
   st =
       mpx_plex_init(&g_plex, g_hal.net, g_hal.storage, server,
                     cfg->local_device_id, g_plex_io_buf, sizeof(g_plex_io_buf));
   if (st == MPX_OK)
-    st = mpx_plex_set_endpoints(&g_plex, auth, server, syncplay);
+    st = mpx_plex_set_endpoints(&g_plex, auth, server, MPX_GX_SYNCPLAY_URL);
   if (st != MPX_OK)
     return st;
 #ifndef MPX_PLEX_SERVER_URL
@@ -104,6 +136,12 @@ static void show_demo(MpxStatus reason) {
 }
 
 static void renew_pin(void) {
+  /* poll_pin always repeats discovery after approval for an unpinned PMS. */
+  if (g_plex.token[0]) {
+    MpxStatus cleared = mpx_plex_clear_token(&g_plex);
+    if (cleared != MPX_OK && cleared != MPX_ERR_NOT_FOUND)
+      printf("MPX_PLEX clear_token=%d\n", cleared);
+  }
   MpxStatus st = request_pin();
   if (st != MPX_OK)
     show_demo(st);
@@ -181,46 +219,53 @@ static const MpxCatalogItem *current_media(void) {
 static MpxStatus close_media(const MpxCatalogItem *item) {
   MpxMediaHal *media = &g_hal.media;
   uint64_t position = g_gx.media_ctx.position_ms;
+  MpxStatus report = MPX_OK;
+  if (item->duration_ms && g_plex.token[0])
+    report = mpx_plex_report_timeline(&g_plex, item->rating_key, "stopped",
+                                      position, item->duration_ms);
   MpxStatus st = media->close(media->ctx);
   mpx_gx_media_reset(&g_codec);
-  if (st != MPX_OK)
-    printf("MPX_MEDIA close=%d\n", st);
-  if (item->duration_ms && g_plex.token[0]) {
-    MpxStatus report = mpx_plex_report_timeline(
-        &g_plex, item->rating_key, "stopped", position, item->duration_ms);
-    if (report != MPX_OK)
-      printf("MPX_MEDIA timeline_stop=%d\n", report);
-    if (report == MPX_ERR_UNAUTHORIZED)
-      return report;
-  }
+  printf("MPX_MEDIA timeline_stop=%d close=%d stop_pending=%d\n", report, st,
+         g_gx.media_ctx.pending_stop_url[0] != 0);
+  if (report == MPX_ERR_UNAUTHORIZED)
+    return report;
+  return st;
+}
+
+/* Do not submit synthetic PCM or count it as decoded audio during priming
+ * or when the AAC stream ends just before EXTINF. */
+static MpxStatus step_without_pcm(uint32_t delta_ms) {
+  MpxPcmReader reader = g_gx.media_ctx.read_pcm;
+  g_gx.media_ctx.read_pcm = NULL;
+  MpxStatus st = mpx_gx_hal_step_media(&g_gx, delta_ms);
+  g_gx.media_ctx.read_pcm = reader;
   return st;
 }
 
 static MpxStatus step_media(uint32_t delta_ms) {
   MpxMediaPlayer *player = &g_gx.media_ctx;
+  if (g_codec.aac.have_time && player->position_ms < g_codec.aac.next_ms) {
+    uint64_t delay = g_codec.aac.next_ms - player->position_ms;
+    uint32_t prime = delay < delta_ms ? (uint32_t)delay : delta_ms;
+    MpxStatus st = step_without_pcm(prime);
+    if (st != MPX_OK || prime == delta_ms)
+      return st;
+    delta_ms -= prime;
+  }
   uint64_t start = player->position_ms;
   g_codec.aac.underrun = false;
   MpxStatus st = mpx_gx_hal_step_media(&g_gx, delta_ms);
   if (st != MPX_ERR_INCOMPLETE || !g_codec.aac.underrun)
     return st;
-  /* AAC access units can end just before EXTINF. Advance across the gap
-   * without submitting synthetic PCM or counting it as decoded audio. */
+#ifdef MPX_GX_DEBUG_STATS
+  aac_underruns++;
+#endif
   uint64_t advanced = player->position_ms - start;
-  MpxPcmReader reader = player->read_pcm;
-  player->read_pcm = NULL;
-  st = mpx_gx_hal_step_media(&g_gx,
-                             advanced < delta_ms ? delta_ms - advanced : 0);
-  player->read_pcm = reader;
-  return st;
+  return step_without_pcm(advanced < delta_ms ? delta_ms - advanced : 0);
 }
 
 static void stop_playback(const MpxCatalogItem *item, MpxStatus st) {
   printf("MPX_MEDIA stop=%d\n", st);
-  if (st == MPX_ERR_UNAUTHORIZED && g_plex.token[0]) {
-    MpxStatus cleared = mpx_plex_clear_token(&g_plex);
-    if (cleared != MPX_OK && cleared != MPX_ERR_NOT_FOUND)
-      printf("MPX_PLEX clear_token=%d\n", cleared);
-  }
   MpxStatus closed = close_media(item);
   if (st == MPX_ERR_UNAUTHORIZED || closed == MPX_ERR_UNAUTHORIZED)
     renew_pin();
@@ -245,7 +290,7 @@ static MpxStatus open_gx_stream(void *ctx, MpxMediaKind kind, const char *url,
 }
 
 static void update_media(const MpxCatalogItem *previous, bool seek,
-                         uint32_t delta_ms) {
+                         uint64_t frame_ms, uint32_t delta_ms) {
   const MpxCatalogItem *item = current_media();
   MpxMediaHal *media = &g_hal.media;
   if (previous && previous != item &&
@@ -258,6 +303,9 @@ static void update_media(const MpxCatalogItem *previous, bool seek,
 
   MpxStatus st = MPX_OK;
   if (item != previous) {
+#ifdef MPX_GX_DEBUG_STATS
+    aac_underruns = 0;
+#endif
     mpx_gx_media_reset(&g_codec);
     st = mpx_plex_start_playback(&g_plex, media, item->rating_key, item->kind,
                                  g_app.player_pos_ms);
@@ -280,72 +328,52 @@ static void update_media(const MpxCatalogItem *previous, bool seek,
   if (st == MPX_OK) {
     st = media->get_position_ms(media->ctx, &g_app.player_pos_ms);
   }
-  if (item != previous || g_app.perf.frame_index % 60u == 0u) {
-    printf("MPX_MEDIA open=%d aac_frames=%llu nonzero_pcm=%llu "
-           "audio_frames=%llu video_frames_decoded=%llu video=%ux%u "
-           "pts=%llu non_uniform_y=%llu yuv_quads=%lu room=%d\n",
-           st, (unsigned long long)g_codec.aac.aac_frames_decoded,
-           (unsigned long long)g_codec.aac.nonzero_pcm_samples,
-           (unsigned long long)g_gx.media_ctx.audio_frames_decoded,
-           (unsigned long long)g_gx.media_ctx.video_frames_decoded,
-           g_codec.video_width, g_codec.video_height,
-           (unsigned long long)g_codec.last_video_pts_ms,
-           (unsigned long long)g_codec.non_uniform_y_samples,
-           (unsigned long)g_gx.yuv_quads, g_app.player_in_room);
-    if (st == MPX_OK && item->duration_ms) {
-      MpxStatus report = mpx_plex_report_timeline(
-          &g_plex, item->rating_key, g_app.player_paused ? "paused" : "playing",
-          g_app.player_pos_ms, item->duration_ms);
-      if (report != MPX_OK)
-        printf("MPX_MEDIA timeline=%d\n", report);
-      if (report == MPX_ERR_UNAUTHORIZED)
-        st = report;
-    }
+  if (st == MPX_OK && item->duration_ms &&
+      g_gx.media_ctx.state != MPX_PLAYER_ENDED &&
+      (item != previous || timeline_paused != g_app.player_paused ||
+       (!g_app.player_paused && frame_ms >= next_timeline_ms))) {
+    timeline_paused = g_app.player_paused;
+    next_timeline_ms = frame_ms + 10000;
+    MpxStatus report = mpx_plex_report_timeline(
+        &g_plex, item->rating_key, timeline_paused ? "paused" : "playing",
+        g_app.player_pos_ms, item->duration_ms);
+    if (report != MPX_OK)
+      printf("MPX_MEDIA timeline=%d\n", report);
+    if (report == MPX_ERR_UNAUTHORIZED)
+      st = report;
   }
   if (st != MPX_OK || g_gx.media_ctx.state == MPX_PLAYER_ENDED)
     stop_playback(item, st);
 }
 
-/* The live catalog has no room ID. Select the first existing membership
- * from the server when the user enters Watch Together. */
+static bool trusted_syncplay(const char *url) {
+  MpxUrlParts advertised, configured;
+  if (!url[0] || mpx_url_parse(url, &advertised) != MPX_OK)
+    return false;
+  if (advertised.tls && advertised.port == 443 &&
+      !strcmp(advertised.host, "syncplay.plex.tv"))
+    return true;
+  return mpx_url_parse(MPX_GX_SYNCPLAY_URL, &configured) == MPX_OK &&
+         advertised.tls == configured.tls &&
+         advertised.port == configured.port &&
+         !strcmp(advertised.host, configured.host);
+}
+
 static MpxStatus find_room(void) {
-  char url[272], headers[320];
-  const char *base = g_plex.syncplay_base_url;
-  if (!strncmp(base, "ws", 2))
-    snprintf(url, sizeof(url), "http%.253s/rooms", base + 2);
-  else
-    snprintf(url, sizeof(url), "%s/rooms", base);
-  snprintf(headers, sizeof(headers),
-           "Accept: application/json\r\nX-Plex-Token: %s\r\n",
-           g_plex.account_token[0] ? g_plex.account_token : g_plex.token);
-  MpxHttpResponse response = {0};
-  MpxStatus st =
-      g_plex.net.http_request(g_plex.net.ctx, "GET", url, headers, NULL, 0,
-                              g_plex_io_buf, sizeof(g_plex_io_buf), &response);
+  MpxPlexRoom room;
+  MpxStatus st = mpx_plex_discover_room(&g_plex, MPX_GX_TOGETHER_URL, &room);
+  if (st == MPX_ERR_NOT_FOUND)
+    st = mpx_plex_create_room(&g_plex, MPX_GX_TOGETHER_URL, &room);
   if (st != MPX_OK)
     return st;
-  if (response.status_code == 401) {
-    mpx_plex_clear_token(&g_plex);
-    return MPX_ERR_UNAUTHORIZED;
-  }
-  if (response.status_code != 200 || response.body_len > sizeof(g_plex_io_buf))
-    return MPX_ERR_PROTOCOL;
-  MpxStrSlice body = {(const char *)g_plex_io_buf, response.body_len};
-  MpxStrSlice rooms, room, id;
-  bool first = true;
-  st = mpx_json_find_value(body, "rooms", &rooms);
+  const char *syncplay = trusted_syncplay(room.syncplay_url)
+                             ? room.syncplay_url
+                             : MPX_GX_SYNCPLAY_URL;
+  st = mpx_plex_set_endpoints(&g_plex, g_plex.auth_base_url,
+                              g_plex.server_base_url, syncplay);
   if (st == MPX_OK)
-    st = mpx_json_array_next(&rooms, &first, &room);
-  if (st == MPX_OK)
-    st = mpx_json_find_value(room, "id", &id);
-  if (st != MPX_OK)
-    return st;
-  if (id.len < 3 || id.len - 2 >= sizeof(g_app.room_code) || id.ptr[0] != '"' ||
-      id.ptr[id.len - 1] != '"' || memchr(id.ptr, 0, id.len))
-    return MPX_ERR_PARSE;
-  memcpy(g_app.room_code, id.ptr + 1, id.len - 2);
-  g_app.room_code[id.len - 2] = 0;
-  return MPX_OK;
+    memcpy(g_app.room_code, room.code, sizeof(room.code));
+  return st;
 }
 
 static void apply_remote(MpxSyncEvent *evt) {
@@ -426,20 +454,28 @@ static void update_room(uint64_t frame_ms) {
     MpxStatus sent =
         mpx_plex_ws_send_state(&g_plex, g_app.sync.command_id,
                                g_app.player_pos_ms, g_app.player_paused);
-    printf("MPX_SYNC send=%d\n", sent);
+    printf("MPX_SYNC send=%d command=%llu paused=%d\n", sent,
+           (unsigned long long)g_app.sync.command_id, g_app.player_paused);
     if (sent != MPX_OK)
       return;
     ws_last_paused = g_app.player_paused;
     ws_sent_command = g_app.sync.command_id;
   }
-  MpxSyncEvent evt;
-  MpxStatus st = mpx_plex_ws_poll(&g_plex, frame_ms, &evt);
-  if (st == MPX_OK)
-    apply_remote(&evt);
-  else if (st != MPX_ERR_INCOMPLETE) {
-    if (!g_plex.ws_connected)
-      g_app.room_code[0] = 0;
-    printf("MPX_SYNC poll=%d\n", st);
+  for (unsigned i = 0; i < 4 && g_live && g_plex.ws_connected &&
+                       g_app.screen == MPX_SCREEN_ROOM;
+       ++i) {
+    MpxSyncEvent evt;
+    MpxStatus st = mpx_plex_ws_poll(&g_plex, frame_ms, &evt);
+    if (st == MPX_OK) {
+      apply_remote(&evt);
+      continue;
+    }
+    if (st != MPX_ERR_INCOMPLETE) {
+      if (!g_plex.ws_connected)
+        g_app.room_code[0] = 0;
+      printf("MPX_SYNC poll=%d\n", st);
+    }
+    break;
   }
 }
 
@@ -489,16 +525,26 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
   if (g_app.screen != MPX_SCREEN_ROOM)
     g_app.player_in_room = false;
   else if (g_live && before != MPX_SCREEN_ROOM) {
-    if (before == MPX_SCREEN_PLAYER && previous)
-      g_app.player_in_room = true;
+    g_app.room_code[0] = 0;
     ws_last_paused = g_app.player_paused;
     ws_sent_command = 0;
     mpx_sync_init(&g_app.sync, g_plex.client_id, 0, ws_last_paused,
                   g_app.player_pos_ms, frame_ms, mpx_drift_config_default());
   } else if (current_media())
     seek = room_input(input.buttons_pressed, frame_ms);
-  update_media(previous, seek, delta_ms);
+  update_media(previous, seek, frame_ms, delta_ms);
   update_room(frame_ms);
+  MpxMediaPlayer *player = &g_gx.media_ctx;
+  if (!player->pending_stop_url[0]) {
+    next_stop_retry_ms = 0;
+  } else if (!next_stop_retry_ms) {
+    next_stop_retry_ms = frame_ms + 2000;
+  } else if (frame_ms >= next_stop_retry_ms &&
+             strcmp(player->pending_stop_url, player->stop_url)) {
+    MpxStatus st = mpx_player_retry_stop(player);
+    printf("MPX_MEDIA stop_retry=%d\n", st);
+    next_stop_retry_ms = frame_ms + 2000;
+  }
 }
 
 int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
@@ -514,7 +560,9 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
     return 1;
   }
   g_hal.media.open_stream = open_gx_stream;
+  log_memory();
   MpxStatus st = connect_plex(cfg);
+  log_memory();
   if (st != MPX_OK) {
     show_demo(st);
   }
@@ -546,10 +594,42 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
       g_hal.gfx.submit_drawlist(g_hal.gfx.ctx, &g_drawlist);
     }
     g_hal.gfx.end_frame(g_hal.gfx.ctx);
+#ifdef MPX_GX_DEBUG_STATS
+    static uint32_t last_quads;
+    static uint64_t last_pts;
+    if (g_gx.yuv_quads != last_quads &&
+        (!last_quads || last_pts != g_codec.last_video_pts_ms)) {
+      last_pts = g_codec.last_video_pts_ms;
+      printf("MPX_VIDEO segments=%llu position=%llu pts=%llu yuv_quads=%lu "
+             "non_uniform_y=%lu\n",
+             (unsigned long long)g_gx.media_ctx.segments_fetched,
+             (unsigned long long)g_gx.media_ctx.position_ms,
+             (unsigned long long)last_pts, (unsigned long)g_gx.yuv_quads,
+             (unsigned long)g_codec.non_uniform_y_samples);
+    }
+    last_quads = g_gx.yuv_quads;
+#endif
     if (g_app.perf.frame_index % 60u == 0u &&
         mpx_app_format_perf_json(&g_app, perf_buf, sizeof(perf_buf), NULL) ==
             MPX_OK) {
       printf("%s\n", perf_buf);
+      if (current_media()) {
+        log_memory();
+#ifdef MPX_GX_DEBUG_STATS
+        printf("MPX_MEDIA video=%ux%u stream_type=%u video_frames_decoded=%llu "
+               "aac_frames=%llu nonzero_pcm=%llu audio_frames=%llu "
+               "aac_dropped=%llu ring_dropped=%llu aac_underruns=%u\n",
+               g_codec.video_width, g_codec.video_height,
+               g_gx.media_ctx.ts.video_stream_type,
+               (unsigned long long)g_gx.media_ctx.video_frames_decoded,
+               (unsigned long long)g_codec.aac.aac_frames_decoded,
+               (unsigned long long)g_codec.aac.nonzero_pcm_samples,
+               (unsigned long long)g_gx.media_ctx.audio_frames_decoded,
+               (unsigned long long)g_codec.aac.dropped_frames,
+               (unsigned long long)g_gx.audio_ctx.frames_dropped,
+               aac_underruns);
+#endif
+      }
     }
   }
 }

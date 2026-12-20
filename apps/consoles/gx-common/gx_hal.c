@@ -510,7 +510,8 @@ static void gx_upload_i8_plane(GXTexObj *tex, uint8_t *tiled,
 static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
   MpxGxYuv420Frame frame = {0};
   if (!ctx->decode_hook.pull_frame ||
-      ctx->decode_hook.pull_frame(ctx->decode_hook.ctx, &frame) != MPX_OK ||
+      ctx->decode_hook.pull_frame(
+          ctx->decode_hook.ctx, ctx->media_ctx.position_ms, &frame) != MPX_OK ||
       !frame.y_plane || !frame.u_plane || !frame.v_plane || frame.width < 8 ||
       frame.width > 320 || frame.height < 8 || frame.height > 240 ||
       frame.y_stride < frame.width ||
@@ -805,7 +806,7 @@ static unsigned g_ai_index;
 static MpxAudioHal g_ring_audio;
 static MpxPcmRingAudio *g_active_audio_ctx;
 
-/* Reserve 2 MiB for app and codecs, 11 MiB for code, heap and stacks. */
+/* Reserve 4 MiB for app and codecs, 9 MiB for code, heap and stacks. */
 _Static_assert(sizeof(gx_posters) + sizeof(gx_backdrops) + sizeof(g_uploads) +
                        sizeof(g_scanout) + sizeof(g_gx_fifo) +
                        sizeof(g_font_i8_sheet) + sizeof(g_font_uvs) +

@@ -13,7 +13,13 @@ static void close_video(MpxGxMediaCodec *c) {
 static void reset_queues(MpxGxMediaCodec *c) {
   mpx_gx_aac_reset(&c->aac);
   c->video_width = c->video_height = 0;
-  c->last_video_pts_ms = c->non_uniform_y_samples = 0;
+  c->count = 0;
+  c->segment_ms = UINT64_MAX;
+  c->access_unit_ms = UINT64_MAX;
+  c->last_video_pts_ms = 0;
+#ifdef MPX_GX_DEBUG_STATS
+  c->non_uniform_y_samples = 0;
+#endif
   c->status = MPX_OK;
 }
 
@@ -59,25 +65,67 @@ static MpxStatus open_video(MpxGxMediaCodec *c, enum AVCodecID id) {
   return MPX_OK;
 }
 
+/* Rotate descriptors only. The tail becomes the next free slot. */
+static void retire(MpxGxMediaCodec *c, unsigned index) {
+  MpxGxVideoSlot spare = c->queue[index];
+  --c->count;
+  memmove(c->queue + index, c->queue + index + 1,
+          (c->count - index) * sizeof(spare));
+  c->queue[c->count] = spare;
+}
+
 static MpxStatus copy_frame(MpxGxMediaCodec *c, uint64_t pts_ms) {
   const AVFrame *f = c->frame;
   if (f->format != AV_PIX_FMT_YUV420P || f->width < 8 || f->height < 8 ||
       f->width > MPX_GX_VIDEO_WIDTH || f->height > MPX_GX_VIDEO_HEIGHT)
     return MPX_ERR_UNSUPPORTED;
-  uint8_t *planes[] = {c->y, c->u, c->v};
+  size_t y = f->width * f->height;
+  size_t uv = ((f->width + 1) / 2) * ((f->height + 1) / 2);
+  if (c->video_width != f->width || c->video_height != f->height) {
+    c->video_width = f->width;
+    c->video_height = f->height;
+    c->count = 0;
+    size_t bytes = y + 2 * uv;
+    c->capacity = sizeof(c->pool) / bytes;
+    if (c->capacity > MPX_GX_VIDEO_SLOTS)
+      c->capacity = MPX_GX_VIDEO_SLOTS;
+    for (unsigned i = 0; i < c->capacity; ++i)
+      c->queue[i].pixels = c->pool + i * bytes;
+  }
+  c->player->video_frames_decoded++;
+  if (f->pts >= 0)
+    pts_ms = (uint64_t)f->pts;
+  /* FFmpeg emits in display order. Discard stale decoder output. */
+  if (c->count && c->queue[c->count - 1].pts_ms > pts_ms)
+    return MPX_OK;
+  if (c->count == c->capacity) {
+    /* A whole segment arrives synchronously. Thin the densest interval
+     * when it cannot fit, preserving both ends of the presentation window. */
+    unsigned drop = 1;
+    uint64_t gap = UINT64_MAX;
+    for (unsigned i = 1; i + 1 < c->count; ++i) {
+      uint64_t span = c->queue[i + 1].pts_ms - c->queue[i - 1].pts_ms;
+      if (span < gap) {
+        gap = span;
+        drop = i;
+      }
+    }
+    retire(c, drop);
+  }
+  MpxGxVideoSlot *slot = &c->queue[c->count++];
+  slot->pts_ms = pts_ms;
+  uint8_t *planes[] = {slot->pixels, slot->pixels + y, slot->pixels + y + uv};
   for (int i = 0; i < 3; i++) {
     int width = i ? (f->width + 1) / 2 : f->width;
     int height = i ? (f->height + 1) / 2 : f->height;
     for (int row = 0; row < height; row++)
       memcpy(planes[i] + row * width, f->data[i] + row * f->linesize[i], width);
   }
-  c->video_width = f->width;
-  c->video_height = f->height;
-  c->last_video_pts_ms = f->pts >= 0 ? (uint64_t)f->pts : pts_ms;
-  c->non_uniform_y_samples = 0;
-  for (int i = 1; i < f->width * f->height; i++)
-    c->non_uniform_y_samples += c->y[i] != c->y[0];
-  c->player->video_frames_decoded++;
+#ifdef MPX_GX_DEBUG_STATS
+  slot->non_uniform_y_samples = 0;
+  for (size_t i = 1; i < y; i++)
+    slot->non_uniform_y_samples += slot->pixels[i] != slot->pixels[0];
+#endif
   return MPX_OK;
 }
 
@@ -92,6 +140,18 @@ static MpxStatus feed_video(MpxGxMediaCodec *c, uint64_t pts_ms,
     if (st != MPX_OK)
       return st;
   }
+  /* Normalize before parsing: the parser can release the previous
+   * segment's last access unit while reading the next segment. */
+  if (c->segment_ms != c->player->segment_end_ms) {
+    c->segment_ms = c->player->segment_end_ms;
+    c->first_pts_ms = pts_ms;
+  }
+  uint64_t offset_ms = pts_ms >= c->first_pts_ms ? pts_ms - c->first_pts_ms : 0;
+  if (c->segment_ms > INT64_MAX - offset_ms)
+    return MPX_ERR_CAPACITY;
+  pts_ms = c->segment_ms + offset_ms;
+  if (c->access_unit_ms == UINT64_MAX)
+    c->access_unit_ms = pts_ms;
   /* TS payloads are borrowed and have no FFmpeg bitreader padding. */
   uint8_t input[MPX_TS_PACKET_SIZE + AV_INPUT_BUFFER_PADDING_SIZE] = {0};
   if (len > MPX_TS_PACKET_SIZE)
@@ -108,7 +168,10 @@ static MpxStatus feed_video(MpxGxMediaCodec *c, uint64_t pts_ms,
     offset += n;
     if (!pkt->size)
       continue;
-    pkt->pts = c->parser->pts;
+    /* A long access unit can outlive the parser's PTS history. */
+    pkt->pts = c->parser->pts == AV_NOPTS_VALUE ? (int64_t)c->access_unit_ms
+                                                : c->parser->pts;
+    c->access_unit_ms = pts_ms;
     int rc = avcodec_send_packet(c->video, pkt);
     av_packet_unref(pkt);
     if (rc < 0)
@@ -152,20 +215,23 @@ static MpxStatus read_pcm(void *ctx, uint64_t position_ms, int16_t *stereo,
              : c->status;
 }
 
-static MpxStatus pull_frame(void *ctx, MpxGxYuv420Frame *out) {
+static MpxStatus pull_frame(void *ctx, uint64_t pos, MpxGxYuv420Frame *out) {
   MpxGxMediaCodec *c = ctx;
   if (c->status != MPX_OK)
     return c->status;
-  if (!c->video_width)
+  if (!c->count || c->queue[0].pts_ms > pos)
     return MPX_ERR_INCOMPLETE;
-  *out = (MpxGxYuv420Frame){c->y,
-                            c->u,
-                            c->v,
-                            c->video_width,
-                            c->video_height,
-                            c->video_width,
-                            (c->video_width + 1) / 2,
-                            c->last_video_pts_ms};
+  while (c->count > 1 && c->queue[1].pts_ms <= pos)
+    retire(c, 0);
+  const MpxGxVideoSlot *slot = &c->queue[0];
+  uint16_t w = c->video_width, h = c->video_height, cw = (w + 1) / 2;
+  const uint8_t *u = slot->pixels + w * h;
+  *out = (MpxGxYuv420Frame){
+      slot->pixels, u, u + cw * ((h + 1) / 2), w, h, w, cw, slot->pts_ms};
+  c->last_video_pts_ms = slot->pts_ms;
+#ifdef MPX_GX_DEBUG_STATS
+  c->non_uniform_y_samples = slot->non_uniform_y_samples;
+#endif
   return MPX_OK;
 }
 
@@ -177,6 +243,8 @@ MpxStatus mpx_gx_media_attach(MpxGxMediaCodec *c, MpxGxContext *gx) {
   if (st != MPX_OK)
     return st;
   memset(c, 0, sizeof(*c));
+  c->segment_ms = UINT64_MAX;
+  c->access_unit_ms = UINT64_MAX;
   c->player = &gx->media_ctx;
   c->player->ts.ctx = c;
   c->player->ts.on_pes = on_pes;
