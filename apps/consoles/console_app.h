@@ -12,9 +12,10 @@
  *   token) -> load server-bound token -> catalog (401 or no token -> PIN
  *   auth) -> offline demo only when unreachable.
  * Loop: input -> app tick -> HLS step + /:/timeline -> Watch Together room
- * (discovered or created over together.plex.tv /rooms, then SyncPlay WS;
- * remote state drives seek/rate/pause on the media player) -> render ->
- * MPX_PERF every 60 frames. Times come from mpx_console_now_us().
+ * (the room whose sourceUri matches the playing or focused title, discovered
+ * or created over together.plex.tv /rooms, then SyncPlay WS; remote state
+ * drives seek/rate/pause on the media player) -> render -> MPX_PERF every 60
+ * frames. Times come from mpx_console_now_us().
  *
  * Endpoints are compile-time expressions (MPX_PLEX_SERVER_URL,
  * MPX_PLEX_AUTH_URL, MPX_PLEX_TOGETHER_URL, MPX_PLEX_SYNCPLAY_URL) or the
@@ -361,8 +362,17 @@ mpx_console_current_media(const MpxApp *app) {
   return item->rating_key[0] != '\0' ? item : NULL;
 }
 
+static inline bool mpx_console_stop_pending(const MpxMediaPlayer *player) {
+  for (size_t i = 0u; i < MPX_PLAYER_MAX_PENDING_STOPS; ++i) {
+    if (player->pending_stops[i].url[0] != '\0') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* Reports stopped, then closes the player (which sends transcode stop). A
- * failed stop stays pending in the player and is retried every
+ * failed stop stays queued in the player and is retried every
  * MPX_CONSOLE_STOP_RETRY_MS. Returns the stopped report's status so callers
  * can recover from a 401. */
 static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
@@ -375,14 +385,14 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
   MpxStatus closed = media->close(media->ctx);
   printf("MPX_MEDIA stop=%d timeline=%d close=%d stop_pending=%d\n",
          (int)reason, (int)tl, (int)closed,
-         s->player->pending_stop_url[0] != '\0');
+         mpx_console_stop_pending(s->player));
   s->playing_key[0] = '\0';
   s->next_stop_retry_ms = s->now_ms + MPX_CONSOLE_STOP_RETRY_MS;
   return tl;
 }
 
 static inline void mpx_console_retry_stop(MpxConsoleAppState *s, bool force) {
-  if (s->player->pending_stop_url[0] == '\0' ||
+  if (!mpx_console_stop_pending(s->player) ||
       (!force && s->now_ms < s->next_stop_retry_ms)) {
     return;
   }
@@ -582,55 +592,64 @@ static inline MpxStatus mpx_console_apply_remote(MpxConsoleAppState *s,
   return st;
 }
 
-/* An advertised SyncPlay origin receives the account token, so it is
- * adopted only over TLS on plex.tv / *.plex.tv or when it matches the
- * configured origin. */
-static inline bool mpx_console_trusted_syncplay(const MpxConsoleAppState *s,
-                                                const char *url) {
-  static const char suffix[] = ".plex.tv";
-  const size_t suffix_len = sizeof(suffix) - 1u;
-  MpxUrlParts adv, cfg;
-  if (mpx_url_parse(url, &adv) != MPX_OK) {
-    return false;
+/* The title a new room is for: the playing title, else the focused one. */
+static inline const MpxCatalogItem *mpx_console_room_media(const MpxApp *app) {
+  if (app->player_in_room && app->player_shelf < MPX_APP_SHELF_COUNT &&
+      app->player_col < app->shelves[app->player_shelf].item_count) {
+    return &app->shelves[app->player_shelf].items[app->player_col];
   }
-  if (mpx_url_parse(s->syncplay_url, &cfg) == MPX_OK && adv.tls == cfg.tls &&
-      adv.port == cfg.port && strcmp(adv.host, cfg.host) == 0) {
-    return true;
-  }
-  size_t n = strlen(adv.host);
-  return adv.tls &&
-         (strcmp(adv.host, "plex.tv") == 0 ||
-          (n > suffix_len && strcmp(adv.host + n - suffix_len, suffix) == 0));
+  return mpx_app_focused_item(app);
 }
 
-/* Joins the account's first Watch Together room over /rooms, creating one
- * when there is none, then sends the SyncPlay Hello for it. */
+/* Joins the account's Watch Together room for the current title over
+ * /rooms, creating one when none matches its sourceUri, then sends the
+ * SyncPlay Hello. A new room starts SyncPlay arbitration from commandId 0;
+ * a reconnect to the same room keeps pending claims. The advertised
+ * SyncPlay origin receives the account token, so an untrusted one fails
+ * the join (mpx_plex_resolve_syncplay_url). */
 static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
   if (s->app.room_code[0] == '\0') {
+    const MpxCatalogItem *item = mpx_console_room_media(&s->app);
+    if (item == NULL) {
+      return MPX_ERR_NOT_FOUND;
+    }
     MpxPlexRoom room;
-    MpxStatus st = mpx_plex_discover_room(&s->plex, s->together_url, &room);
-    printf("MPX_SYNC room_discover=%d\n", (int)st);
+    char source_uri[sizeof(room.source_uri)];
+    MpxStatus st = mpx_plex_build_source_uri(
+        s->plex.machine_id, item->rating_key, source_uri, sizeof(source_uri));
+    if (st != MPX_OK) {
+      return st;
+    }
+    st = mpx_plex_discover_room_for_media(&s->plex, s->together_url, source_uri,
+                                          &room);
+    printf("MPX_SYNC room_discover=%d source=%s\n", (int)st, source_uri);
     if (st == MPX_ERR_NOT_FOUND) {
-      st = mpx_plex_create_room(&s->plex, s->together_url, &room);
+      st = mpx_plex_create_room_for_media(&s->plex, s->together_url,
+                                          item->title, source_uri, &room);
       printf("MPX_SYNC room_create=%d\n", (int)st);
     }
     if (st != MPX_OK) {
       return st;
     }
-    const char *syncplay = s->syncplay_url;
-    if (room.syncplay_url[0] != '\0') {
-      bool trusted = mpx_console_trusted_syncplay(s, room.syncplay_url);
-      printf("MPX_SYNC advertised_syncplay=%s trusted=%d\n", room.syncplay_url,
-             (int)trusted);
-      if (trusted) {
-        syncplay = room.syncplay_url;
-      }
+    char syncplay[sizeof(s->plex.syncplay_base_url)];
+    st = mpx_plex_resolve_syncplay_url(&s->plex, room.syncplay_url, syncplay,
+                                       sizeof(syncplay));
+    printf("MPX_SYNC advertised_syncplay=%s resolve=%d\n",
+           room.syncplay_url[0] != '\0' ? room.syncplay_url : "-", (int)st);
+    if (st == MPX_OK) {
+      st = mpx_plex_set_endpoints(&s->plex, s->plex.auth_base_url,
+                                  s->plex.server_base_url, syncplay);
     }
-    st = mpx_plex_set_endpoints(&s->plex, s->plex.auth_base_url,
-                                s->plex.server_base_url, syncplay);
+    if (st == MPX_OK) {
+      MpxDriftConfig drift = s->app.sync.drift;
+      st = mpx_sync_init(&s->app.sync, s->plex.client_id, 0u,
+                         s->app.player_paused, s->app.player_pos_ms, s->now_ms,
+                         drift);
+    }
     if (st != MPX_OK) {
       return st;
     }
+    s->ws_sent_command = 0u;
     snprintf(s->app.room_code, sizeof(s->app.room_code), "%s", room.code);
   }
   return mpx_plex_ws_connect(&s->plex, s->app.room_code);
@@ -695,7 +714,8 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
   /* Drain a bounded number of frames per video frame. */
   for (int i = 0; i < 4 && s->plex.ws_connected; ++i) {
     MpxSyncEvent evt;
-    MpxStatus st = mpx_plex_ws_poll(&s->plex, s->now_ms, &evt);
+    MpxStatus st =
+        mpx_plex_ws_poll_sync(&s->plex, &s->app.sync, s->now_ms, &evt);
     if (st == MPX_OK) {
       st = mpx_console_apply_remote(s, media, &evt);
       if (st != MPX_OK) {

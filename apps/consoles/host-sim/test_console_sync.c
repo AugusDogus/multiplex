@@ -4,10 +4,11 @@
  * A PS4 HAL client and a Switch HAL client run the shared console_app.h
  * runner (Mbed TLS) against @multiplex/emulate behind an OpenSSL TLS proxy
  * in this process. Checks PIN auth, discovery, /identity, the paginated
- * catalog, HLS + MPEG-TS playback, Watch Together room creation and
- * discovery over /rooms, SyncPlay pause/resume/seek/drift between the
- * clients, transcode teardown, and PIN recovery from a 401 on the final
- * stopped /:/timeline report (injected by the proxy).
+ * catalog, HLS + MPEG-TS playback, media-matched Watch Together room
+ * creation and discovery over /rooms (past a decoy room for another title),
+ * SyncPlay pause/resume/seek/drift between the clients, transcode teardown,
+ * SyncPlay arbitration reset on a fresh room, and PIN recovery from a 401 on
+ * the final stopped /:/timeline report (injected by the proxy).
  *
  * Usage: test-console-sync <emulator_port> <ca.pem> <server.pem> <server.key>
  * (run through test-console-sync.sh).
@@ -427,13 +428,23 @@ static bool a_pin_recovery(void) {
 }
 
 static bool a_stop_retried(void) {
-  return g_a.player->pending_stop_url[0] == '\0';
+  return !mpx_console_stop_pending(g_a.player);
 }
 
 static bool a_online(void) { return g_a.s->link == MPX_CONSOLE_LINK_ONLINE; }
 
 static bool a_stops_released(void) {
-  return g_a.player->pending_stop_url[0] == '\0' && active_transcodes() == 0u;
+  return !mpx_console_stop_pending(g_a.player) && active_transcodes() == 0u;
+}
+
+static char g_room1[MPX_APP_ROOM_CODE_MAX];
+/* A fresh room starts paused at commandId 0; stale arbitration from an
+ * earlier room would reject its State. */
+static bool a_fresh_room_synced(void) {
+  return g_a.s->plex.ws_connected && g_a.s->app.room_code[0] != '\0' &&
+         strcmp(g_a.s->app.room_code, g_room1) != 0 &&
+         g_a.s->app.sync.command_id == 0u && g_a.s->app.sync.paused &&
+         g_a.s->app.player_paused;
 }
 
 static void start_client(Client *c) {
@@ -480,6 +491,67 @@ static void check_hls_open(const Client *c) {
   printf("PASS: %s HTTPS HLS start.m3u8?waitForSegments=1 + MPEG-TS "
          "(segments=%" PRIu64 " ts_packets=%" PRIu64 ")\n",
          c->name, c->player->segments_fetched, c->player->ts.packets_parsed);
+}
+
+static void source_uri_for(const Client *c, const char *key, char *out,
+                           size_t cap) {
+  MpxStatus st =
+      mpx_plex_build_source_uri(c->s->plex.machine_id, key, out, cap);
+  CHECK(st == MPX_OK, "%s sourceUri for %s st=%d", c->name, key, (int)st);
+}
+
+/* Moves home focus on the movie shelf to the title with rating_key. */
+static void focus_movie(Client *c, const char *key) {
+  CHECK(c->s->app.screen == MPX_SCREEN_HOME &&
+            c->s->app.active_shelf == MPX_MEDIA_MOVIE,
+        "%s on the movie shelf (screen=%d shelf=%d)", c->name,
+        (int)c->s->app.screen, (int)c->s->app.active_shelf);
+  size_t count = c->s->app.shelves[MPX_MEDIA_MOVIE].item_count;
+  while (c->s->app.shelf_focus_col[MPX_MEDIA_MOVIE] > 0u) {
+    press(c, MPX_BTN_LEFT);
+  }
+  for (size_t i = 0u; i < count; ++i) {
+    const MpxCatalogItem *item = mpx_app_focused_item(&c->s->app);
+    if (item != NULL && strcmp(item->rating_key, key) == 0) {
+      return;
+    }
+    press(c, MPX_BTN_RIGHT);
+  }
+  CHECK(false, "%s has movie %s in its catalog", c->name, key);
+}
+
+/* Returns the sourceUri of room in a GET /rooms body, or "" if absent. */
+static void room_source(const char *body, const char *room, char *out,
+                        size_t cap) {
+  char quoted[MPX_APP_ROOM_CODE_MAX + 8];
+  snprintf(quoted, sizeof(quoted), "\"id\":\"%s\"", room);
+  out[0] = '\0';
+  const char *at = strstr(body, quoted);
+  const char *end = at != NULL ? strchr(at, '}') : NULL;
+  const char *src = at != NULL ? strstr(at, "\"sourceUri\":\"") : NULL;
+  if (src == NULL || end == NULL || src > end) {
+    return;
+  }
+  src += strlen("\"sourceUri\":\"");
+  size_t n = strcspn(src, "\"");
+  if (n < cap) {
+    memcpy(out, src, n);
+    out[n] = '\0';
+  }
+}
+
+static void check_room_media(const Client *c, const char *room,
+                             const char *key) {
+  char want[256], got[256];
+  source_uri_for(c, key, want, sizeof(want));
+  const char *body =
+      harness_request("GET", "/rooms", c->s->plex.account_token, NULL);
+  room_source(body, room, got, sizeof(got));
+  char path[40];
+  snprintf(path, sizeof(path), "/library/metadata/%s", key);
+  CHECK(mpx_plex_source_uri_matches(want, got) && strstr(got, path) != NULL,
+        "room %s is for movie %s (sourceUri=%s want=%s): %s", room, key, got,
+        want, body);
 }
 
 /* Home -> detail -> Play, outside any room. */
@@ -545,20 +617,37 @@ int main(int argc, char **argv) {
   check_online(&g_a);
   check_online(&g_b);
 
-  /* 2. A plays solo, then MENU opens Watch Together: with no room yet the
-   * runner's GET /rooms is empty, so it POSTs /rooms and joins over WSS. */
+  /* 2. A decoy room for movie 101 is listed first. A selects movie 102,
+   * plays solo, then MENU opens Watch Together: no listed room matches
+   * 102's sourceUri, so the runner POSTs /rooms for 102 and joins over WSS
+   * (the decoy must not be joined). */
+  char decoy_body[384], decoy_src[256];
+  source_uri_for(&g_a, "101", decoy_src, sizeof(decoy_src));
+  snprintf(decoy_body, sizeof(decoy_body),
+           "{\"title\":\"First Light\",\"sourceUri\":\"%s\"}", decoy_src);
+  const char *decoy_resp =
+      harness_request("POST", "/rooms", g_a.s->plex.account_token, decoy_body);
+  char decoy[MPX_APP_ROOM_CODE_MAX];
+  const char *decoy_id = strstr(decoy_resp, "\"id\":\"");
+  CHECK(decoy_id != NULL, "decoy room created: %s", decoy_resp);
+  decoy_id += strlen("\"id\":\"");
+  snprintf(decoy, sizeof(decoy), "%.*s", (int)strcspn(decoy_id, "\""),
+           decoy_id);
+  focus_movie(&g_a, "102");
   play_solo(&g_a);
+  CHECK(strcmp(g_a.s->playing_key, "102") == 0, "A plays movie 102 (key=%s)",
+        g_a.s->playing_key);
   press(&g_a, MPX_BTN_MENU);
   check_room_joined(&g_a);
   char room[MPX_APP_ROOM_CODE_MAX];
   snprintf(room, sizeof(room), "%s", g_a.s->app.room_code);
-  const char *body =
-      harness_request("GET", "/rooms", g_a.s->plex.account_token, NULL);
-  char quoted[MPX_APP_ROOM_CODE_MAX + 8];
-  snprintf(quoted, sizeof(quoted), "\"id\":\"%s\"", room);
-  CHECK(strstr(body, quoted) != NULL, "A's created room %s listed: %s", room,
-        body);
-  printf("PASS: A created room %s via POST /rooms and joined over WSS\n", room);
+  CHECK(strcmp(room, decoy) != 0, "A skipped the movie 101 decoy room %s",
+        decoy);
+  check_room_media(&g_a, room, "102");
+  check_room_media(&g_a, decoy, "101");
+  printf("PASS: A created room %s for movie 102 via POST /rooms (skipped "
+         "decoy %s for 101) and joined over WSS\n",
+         room, decoy);
 
   /* 3. A adopts the paused room state, then plays. */
   CHECK(pump_until_ms(5000u, a_joined_paused),
@@ -571,17 +660,23 @@ int main(int argc, char **argv) {
   /* 4. B accepts A's invite (room membership), then opens Watch Together
    * from the detail screen; its GET /rooms discovers A's room. */
   char join[64];
+  snprintf(join, sizeof(join), "/rooms/%s/join", decoy);
+  (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
   snprintf(join, sizeof(join), "/rooms/%s/join", room);
   (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
+  focus_movie(&g_b, "102");
   press(&g_b, MPX_BTN_ACCEPT); /* home -> detail */
   press(&g_b, MPX_BTN_DOWN);   /* Play -> Watch Together */
   press(&g_b, MPX_BTN_ACCEPT); /* start playback in the room */
   check_hls_open(&g_b);
   check_room_joined(&g_b);
-  CHECK(strcmp(g_b.s->app.room_code, room) == 0,
-        "B discovered A's room (a=%s b=%s)", room, g_b.s->app.room_code);
-  printf("PASS: B discovered room %s via GET /rooms and joined over WSS\n",
-         room);
+  CHECK(strcmp(g_b.s->playing_key, "102") == 0 &&
+            strcmp(g_b.s->app.room_code, room) == 0,
+        "B discovered A's movie 102 room (a=%s b=%s key=%s)", room,
+        g_b.s->app.room_code, g_b.s->playing_key);
+  printf("PASS: B discovered movie 102 room %s via GET /rooms sourceUri "
+         "(skipped decoy %s) and joined over WSS\n",
+         room, decoy);
   CHECK(pump_until_ms(5000u, b_synced_playing),
         "B synchronized (a=%" PRIu64 " b=%" PRIu64 " state=%d)", pos(&g_a),
         pos(&g_b), (int)g_b.player->state);
@@ -636,20 +731,19 @@ int main(int argc, char **argv) {
    * so the stop stays pending and the periodic retry must release it. */
   (void)harness_request("POST", "/emulate/fault", NULL, "{\"dropNext\":2}");
   frame(&g_a, MPX_BTN_BACK);
-  CHECK(g_a.s->playing_key[0] == '\0' &&
-            g_a.player->pending_stop_url[0] != '\0' &&
+  CHECK(g_a.s->playing_key[0] == '\0' && mpx_console_stop_pending(g_a.player) &&
             active_transcodes() == 2u,
         "A's dropped transcode stop is pending");
   CHECK(pump_until_ms(8000u, a_stop_retried),
         "A retried the transcode stop (pending=%d)",
-        g_a.player->pending_stop_url[0] != '\0');
+        mpx_console_stop_pending(g_a.player));
   CHECK(active_transcodes() == 1u, "A's transcode released by the retry");
   printf("PASS: dropped transcode stop retried\n");
   press(&g_b, MPX_BTN_BACK);
   pump_for_ms(200u);
   CHECK(g_a.s->playing_key[0] == '\0' && g_b.s->playing_key[0] == '\0' &&
-            g_a.player->pending_stop_url[0] == '\0' &&
-            g_b.player->pending_stop_url[0] == '\0' &&
+            !mpx_console_stop_pending(g_a.player) &&
+            !mpx_console_stop_pending(g_b.player) &&
             !g_a.s->plex.ws_connected && !g_b.s->plex.ws_connected,
         "media closed and rooms left");
   CHECK(g_a.s->app.last_drift_ms == 0 && g_b.s->app.last_drift_ms == 0 &&
@@ -663,7 +757,47 @@ int main(int argc, char **argv) {
         "both consoles still online");
   printf("PASS: transcode teardown activeTranscodes=0\n");
 
-  /* 9. Accounts reset: the PMS rejects the token mid-playback (401 on
+  /* 9. Room 1 issued claims, then A left it and the host deletes it. A fresh
+   * room for the same title starts paused at commandId 0: A must reset its
+   * SyncPlay arbitration on entry and adopt that state, not reject it as
+   * older than Room 1's claims. */
+  uint64_t room1_cmd = g_a.s->app.sync.command_id;
+  uint64_t a_sent = g_a.s->ws_states_sent;
+  CHECK(room1_cmd >= 1u && !g_a.s->app.player_paused,
+        "Room 1 issued claims (command_id=%" PRIu64 " paused=%d)", room1_cmd,
+        (int)g_a.s->app.player_paused);
+  snprintf(g_room1, sizeof(g_room1), "%s", room);
+  char del[64];
+  snprintf(del, sizeof(del), "/rooms/%s", room);
+  (void)harness_request("DELETE", del, g_a.s->plex.account_token, NULL);
+  CHECK(g_a.s->app.screen == MPX_SCREEN_HOME, "A home (screen=%d)",
+        (int)g_a.s->app.screen);
+  focus_movie(&g_a, "102");
+  press(&g_a, MPX_BTN_MENU);
+  CHECK(pump_until_ms(5000u, a_fresh_room_synced),
+        "A synced to fresh room (room=%s ws=%d command_id=%" PRIu64
+        " sync_paused=%d paused=%d)",
+        g_a.s->app.room_code, (int)g_a.s->plex.ws_connected,
+        g_a.s->app.sync.command_id, (int)g_a.s->app.sync.paused,
+        (int)g_a.s->app.player_paused);
+  char room2[MPX_APP_ROOM_CODE_MAX];
+  snprintf(room2, sizeof(room2), "%s", g_a.s->app.room_code);
+  CHECK(strcmp(room2, decoy) != 0, "A skipped the decoy for Room 2");
+  check_room_media(&g_a, room2, "102");
+  pump_for_ms(1500u); /* include at least one server State tick */
+  CHECK(a_fresh_room_synced() && g_a.s->ws_states_sent == a_sent &&
+            g_a.s->ws_sent_command == 0u,
+        "Room 2 stays at commandId 0 without claims (command_id=%" PRIu64
+        " sent=%" PRIu64 ")",
+        g_a.s->app.sync.command_id, g_a.s->ws_states_sent);
+  printf("PASS: fresh room %s after deleting %s: connected=1 paused=1 "
+         "command_id=0 (Room 1 reached %" PRIu64 ")\n",
+         room2, room, room1_cmd);
+  press(&g_a, MPX_BTN_BACK);
+  CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0',
+        "A left Room 2");
+
+  /* 10. Accounts reset: the PMS rejects the token mid-playback (401 on
    * /:/timeline) -> media closed, token cleared, PIN recovery. */
   play_solo(&g_a);
   (void)harness_request("POST", "/emulate/reset", NULL, "{}");
@@ -676,7 +810,7 @@ int main(int argc, char **argv) {
          "approved\n",
          g_a.s->plex.pin_code);
 
-  /* 10. The final stopped /:/timeline report gets a 401 while backing out of
+  /* 11. The final stopped /:/timeline report gets a 401 while backing out of
    * playback: A must not stay "authenticated" with an empty token. It
    * returns to PIN auth, rediscovers its server after approval, and plays
    * again cleanly. */
@@ -713,7 +847,7 @@ int main(int argc, char **argv) {
         (int)g_a.s->app.screen);
   CHECK(pump_until_ms(12000u, a_stops_released),
         "transcodes released (pending=%d)",
-        g_a.player->pending_stop_url[0] != '\0');
+        mpx_console_stop_pending(g_a.player));
   printf("PASS: stopped /:/timeline 401 -> PIN %s, rediscovery, clean "
          "playback\n",
          g_a.s->plex.pin_code);
