@@ -110,9 +110,11 @@ test("a quality cap skips direct play and asks the transcoder for that bitrate a
       ),
     ),
   );
-  // Only the audio is probed (to copy or convert it); the file is never asked to direct play.
+  // Only the audio is probed (to copy or convert it, by file and then by hls.js's MSE); the
+  // file is never asked to direct play.
   expect(e.asked).toEqual([
     { type: "file", audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } },
+    { type: "media-source", audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' } },
   ]);
   if (intent.kind !== "Hls") throw new Error("expected HLS");
   expect(Object.fromEntries(new URL(intent.url).searchParams)).toMatchObject({
@@ -352,6 +354,95 @@ test("audio the browser accepts (AAC) still direct plays and is copied when tran
   expect(audioParams(await planWith(asMkv(aac), noOpus))).toEqual(copied);
   expect(audioParams(await planWith(aac, noOpus, { quality: capped }))).toEqual(copied);
   expect(audioParams(await planWith(aac, noOpus, { burn: true }))).toEqual(copied);
+});
+
+/** Every file probe passes; `media-source` audio probes are answered by `mse` (by codecs). */
+const mseRejecting = (
+  mse: (codecs: string) => boolean,
+  overrides: Partial<MediaEnvironment> = {},
+): MediaEnvironment & { readonly asked: MediaDecodingConfiguration[] } => {
+  const asked: MediaDecodingConfiguration[] = [];
+  return {
+    asked,
+    decodingInfo: (config) => {
+      asked.push(config);
+      const codecs = /codecs="([^"]*)"/.exec(config.audio?.contentType ?? "")?.[1];
+      const supported = config.type !== "media-source" || codecs === undefined || mse(codecs);
+      return Promise.resolve({ supported, smooth: supported });
+    },
+    canPlayNativeHls: false,
+    mseSupported: true,
+    ...overrides,
+  };
+};
+
+test("audio a file decodes but hls.js's MSE rejects (Opus, FLAC) is converted when transcoding", async () => {
+  const capped = Quality.presets.find((q) => Quality.id(q) === "720p");
+  if (!capped) throw new Error("720p preset");
+  const converted = { directPlay: "0", directStreamAudio: "0" };
+  const check = async (codec: "opus" | "flac") => {
+    const noMse = mseRejecting((c) => c !== codec);
+    const item = withAudio(codec, [{ codec, selected: true }]);
+    // Direct play is judged on the file alone and still direct plays.
+    expect((await planWith(item, noMse)).kind).toBe("Direct");
+    expect(audioParams(await planWith(asMkv(item), noMse))).toEqual(converted);
+    expect(audioParams(await planWith(item, noMse, { quality: capped }))).toEqual(converted);
+    // A non-first audio track cannot direct play, so it goes through the transcoder too.
+    const second = withAudio(codec, [{ codec: "aac" }, { codec, selected: true }]);
+    expect(audioParams(await planWith(second, noMse))).toEqual(converted);
+    expect(noMse.asked).toContainEqual({
+      type: "media-source",
+      audio: { contentType: `audio/mp4; codecs="${codec}"` },
+    });
+  };
+  await Promise.all([check("opus"), check("flac")]);
+  // Safari's native HLS does not go through MSE: the file probe alone decides.
+  const native = mseRejecting(() => false, { mseSupported: false, canPlayNativeHls: true });
+  const opus = asMkv(withAudio("opus", [{ codec: "opus", selected: true }]));
+  expect(audioParams(await planWith(opus, native))).toEqual({
+    directPlay: "0",
+    directStreamAudio: "1",
+  });
+  expect(native.asked.some((config) => config.type === "media-source")).toBe(false);
+});
+
+test("audio hls.js's MSE accepts (AAC) is copied when transcoding", async () => {
+  const mse = mseRejecting((c) => c === "mp4a.40.2");
+  const aac = asMkv(withAudio("aac", [{ codec: "aac", selected: true }]));
+  expect(audioParams(await planWith(aac, mse))).toEqual({
+    directPlay: "0",
+    directStreamAudio: "1",
+  });
+  expect(mse.asked).toContainEqual({
+    type: "media-source",
+    audio: { contentType: 'audio/mp4; codecs="mp4a.40.2"' },
+  });
+});
+
+/** Plans the AAC movie with Plex's `videoCodec` spelled as given; returns its intent and probes. */
+const planVideoCodec = async (videoCodec: string) => {
+  const item: MediaItem = {
+    ...movie,
+    Media: [
+      {
+        container: "mp4",
+        videoCodec,
+        audioCodec: "aac",
+        Part: [{ key: "/library/parts/9/file.mp4", container: "mp4" }],
+      },
+    ],
+  };
+  const e = env(true);
+  const intent = await planWith(item, e);
+  return { kind: intent.kind, videoProbes: e.asked.map((config) => config.video?.contentType) };
+};
+
+test("an uppercase or padded video codec (H264, HEVC) still direct plays", async () => {
+  const [h264, hevc] = await Promise.all([planVideoCodec("H264"), planVideoCodec(" HEVC ")]);
+  expect(h264.kind).toBe("Direct");
+  expect(h264.videoProbes).toContain('video/mp4; codecs="avc1.640028"');
+  expect(hevc.kind).toBe("Direct");
+  expect(hevc.videoProbes).toContain('video/mp4; codecs="hvc1.1.6.L120.90"');
 });
 
 test("a listed audio track without a codec is converted, never taken from the aggregate", async () => {

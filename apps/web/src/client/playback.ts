@@ -16,7 +16,7 @@ export type MediaEnvironment = {
   readonly mseSupported: boolean;
 };
 
-export type HlsEngine = "native" | "hls.js";
+type HlsEngine = "native" | "hls.js";
 
 /** A playback quality ceiling. `Capped` always goes through the universal transcoder. */
 export type Quality =
@@ -158,7 +158,7 @@ function sessionParams(url: URL, ctx: PlexContext, server: VerifiedServer) {
  * the first segments exist, so the player never stalls on an empty manifest. Every call mints a
  * fresh `session`, so a re-plan (audio, subtitles, quality) never rejoins a stale PMS session.
  */
-export function transcodeUrl(
+function transcodeUrl(
   ctx: PlexContext,
   server: VerifiedServer,
   item: MediaItem,
@@ -292,7 +292,8 @@ const unsupported = (item: MediaItem, why: string) =>
  * file's video and current audio decode smoothly and its first audio track is the one Plex plays
  * for the part, HLS (native or hls.js) otherwise, images for photos. A video's current audio is
  * copied or direct played only when `decodingInfo` confirms the browser decodes its codec on its
- * own; any other audio (unmapped, missing, or rejected) is converted by the transcoder.
+ * own (and, for a copy played through hls.js, that MSE accepts it); any other audio (unmapped,
+ * missing, or rejected) is converted by the transcoder.
  */
 export function planPlayback(
   ctx: PlexContext,
@@ -352,6 +353,10 @@ export function planPlayback(
     const hasAudio = current !== undefined || (audioName !== undefined && audioName !== "");
     const audioCodec =
       audioName === undefined || audioName === "" ? undefined : audioCodecs[audioName];
+    const probe = (config: MediaDecodingConfiguration) =>
+      Effect.promise(() =>
+        env.decodingInfo(config).catch(() => ({ supported: false, smooth: false })),
+      );
     // No audio needs no decoder. Otherwise the browser must confirm it decodes the codec on its
     // own: an unmapped (DTS, TrueHD, AC-3) or missing codec is never assumed decodable, and a
     // mapped one (Opus, FLAC) may still be rejected. Music files are judged by `decodingInfo` on
@@ -361,18 +366,14 @@ export function planPlayback(
         ? true
         : audioCodec === undefined
           ? false
-          : (yield* Effect.promise(() =>
-              env
-                .decodingInfo({
-                  type: "file",
-                  audio: { contentType: `audio/mp4; codecs="${audioCodec}"` },
-                })
-                .catch(() => ({ supported: false, smooth: false })),
-            )).supported;
-    const audio: AudioDelivery = audioDecodable ? "Copy" : "Convert";
+          : (yield* probe({
+              type: "file",
+              audio: { contentType: `audio/mp4; codecs="${audioCodec}"` },
+            })).supported;
 
     const mime = isAudio ? audioMime[container] : videoMime[container];
-    const videoCodec = media.videoCodec ? videoCodecs[media.videoCodec] : undefined;
+    const videoName = media.videoCodec?.trim().toLowerCase();
+    const videoCodec = videoName ? videoCodecs[videoName] : undefined;
     const config: MediaDecodingConfiguration | undefined = !mime
       ? undefined
       : isAudio
@@ -398,9 +399,7 @@ export function planPlayback(
             }
           : undefined;
     if (config && mime && !mustTranscode && directAudioMatches && (isAudio || audioDecodable)) {
-      const info = yield* Effect.promise(() =>
-        env.decodingInfo(config).catch(() => ({ supported: false, smooth: false })),
-      );
+      const info = yield* probe(config);
       if (info.supported && (isAudio || info.smooth))
         return {
           kind: "Direct",
@@ -416,6 +415,18 @@ export function planPlayback(
         item,
         "the file needs transcoding and this browser cannot play HLS",
       );
+    // hls.js feeds copied audio to MSE as fMP4, which can reject a codec (Opus, FLAC) the browser
+    // decodes from a file, so under hls.js audio is copied only when MSE accepts it too.
+    const audio: AudioDelivery = !audioDecodable
+      ? "Convert"
+      : isAudio || audioCodec === undefined || engine !== "hls.js"
+        ? "Copy"
+        : (yield* probe({
+              type: "media-source",
+              audio: { contentType: `audio/mp4; codecs="${audioCodec}"` },
+            })).supported
+          ? "Copy"
+          : "Convert";
     const transcode = transcodeUrl(ctx, server, item, kind, offsetSeconds, {
       quality,
       tracks,
