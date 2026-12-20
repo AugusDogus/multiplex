@@ -1,7 +1,7 @@
 import { Result, Schema as S } from "effect";
 
 /** SyncPlay 1.6.4 frames as `together.plex.tv` / `syncplay.plex.tv` speak them. Positions are seconds. */
-export const protocolVersion = "1.6.4";
+const protocolVersion = "1.6.4";
 
 const count = S.Int.check(S.isGreaterThanOrEqualTo(0));
 const social = {

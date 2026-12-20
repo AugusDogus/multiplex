@@ -11,7 +11,7 @@ export type SeatView = {
 };
 
 /** Reaction names on the wire, glyphs on screen. */
-export const ReactionGlyphs = {
+const ReactionGlyphs = {
   popcorn: "🍿",
   laugh: "😂",
   heart: "❤️",
@@ -22,7 +22,7 @@ export type ReactionName = keyof typeof ReactionGlyphs;
 const isReactionName = (name: string): name is ReactionName => Object.hasOwn(ReactionGlyphs, name);
 const reactionNames = Object.keys(ReactionGlyphs).filter(isReactionName);
 /** Unknown names from newer clients render as their raw text rather than disappearing. */
-export const glyph = (emoji: string) => (isReactionName(emoji) ? ReactionGlyphs[emoji] : emoji);
+const glyph = (emoji: string) => (isReactionName(emoji) ? ReactionGlyphs[emoji] : emoji);
 
 export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
   const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
@@ -130,7 +130,7 @@ export function ReactionPicker(props: { readonly onReact: (emoji: ReactionName) 
   );
 }
 
-export function ChatDrawer(props: {
+function ChatDrawer(props: {
   readonly messages: readonly ChatMessage[];
   readonly you: string;
   readonly onSend: (body: string) => void;

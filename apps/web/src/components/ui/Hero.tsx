@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { SeatDots, type SeatView } from "./Room";
 
-export type HeroAction = { readonly label: string; readonly onPress: () => void };
+type HeroAction = { readonly label: string; readonly onPress: () => void };
 
 export type HeroProps = {
   readonly title: string;

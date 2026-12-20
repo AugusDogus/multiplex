@@ -14,7 +14,7 @@ function profile(id: number, admin: boolean) {
   };
 }
 
-export function user(id: number, authToken: string, admin: boolean) {
+function user(id: number, authToken: string, admin: boolean) {
   return {
     ...profile(id, admin),
     authToken,

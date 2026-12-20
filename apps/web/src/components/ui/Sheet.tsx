@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 
-export type SheetPlacement = "bottom" | "side";
+type SheetPlacement = "bottom" | "side";
 
 export type SheetProps = {
   readonly open: boolean;

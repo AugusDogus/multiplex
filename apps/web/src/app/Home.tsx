@@ -18,7 +18,7 @@ export const shelfTypes: Record<MediaKind, readonly string[]> = {
   photos: ["photoalbum", "photo"],
 };
 
-export function tileShape(item: MediaItem, channels: readonly Channel[]): TileShape {
+function tileShape(item: MediaItem, channels: readonly Channel[]): TileShape {
   switch (item.type) {
     case "episode":
     case "clip":

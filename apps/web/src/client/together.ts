@@ -4,7 +4,7 @@ import type { Session } from "./auth";
 import { type RequestError, SyncPlayError } from "./errors";
 import { requestJson, requestVoid } from "./http";
 
-export const RoomUser = S.Struct({ id: S.Int, title: S.String });
+const RoomUser = S.Struct({ id: S.Int, title: S.String });
 
 export const Room = S.Struct({
   id: S.String,

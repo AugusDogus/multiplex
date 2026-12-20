@@ -136,7 +136,7 @@ function DownloadLink(props: { readonly server: VerifiedServer; readonly item: M
 }
 
 /** Mark Watched / Mark Unwatched, scrobbling the item (or every episode of a show or season). */
-export function WatchedToggle(props: {
+function WatchedToggle(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly item: MediaItem;

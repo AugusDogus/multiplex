@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-export type SettingsChoice = { readonly id: string; readonly label: string };
+type SettingsChoice = { readonly id: string; readonly label: string };
 
 /** One picker in the player settings popover, e.g. audio tracks or quality. */
 export type SettingsGroup = {

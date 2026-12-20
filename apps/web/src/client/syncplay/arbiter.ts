@@ -18,7 +18,7 @@ export const Drift = {
 /** Longest a soft nudge may hold a non-1.0x rate before the player returns to 1.0x. */
 const maxNudgeMs = Drift.hardSeekThresholdMs / (Drift.maxRate - 1);
 
-export type Authority = { readonly kind: "Confirmed" } | { readonly kind: "Claimed" };
+type Authority = { readonly kind: "Confirmed" } | { readonly kind: "Claimed" };
 
 export type ArbiterState = {
   readonly localDeviceId: string;

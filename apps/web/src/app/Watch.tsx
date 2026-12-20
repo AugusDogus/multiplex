@@ -66,7 +66,7 @@ const viewport = () => ({
   height: window.innerHeight * devicePixelRatio,
 });
 
-export function planFor(client: WebClient, server: VerifiedServer, item: MediaItem, prefs: Prefs) {
+function planFor(client: WebClient, server: VerifiedServer, item: MediaItem, prefs: Prefs) {
   // Timelines start at zero; Transport seeks to the resume point so room positions stay absolute.
   return client.plan(server, item, browserMediaEnvironment(), {
     offsetSeconds: 0,

@@ -11,7 +11,7 @@ export const Pin = S.Struct({
 });
 export type Pin = typeof Pin.Type;
 
-export const PlexUser = S.Struct({
+const PlexUser = S.Struct({
   id: S.Int,
   uuid: S.String,
   username: S.String,
@@ -19,7 +19,7 @@ export const PlexUser = S.Struct({
   thumb: S.optionalKey(S.String),
   authToken: S.optionalKey(S.String),
 });
-export type PlexUser = typeof PlexUser.Type;
+type PlexUser = typeof PlexUser.Type;
 
 /** A signed-in account: the token stays next to the identity that obtained it. */
 export type Session = {

@@ -39,7 +39,7 @@ export const MediaKind = {
 } as const;
 
 const Section = S.Struct({ key: S.String, type: S.String, title: S.String });
-export type Section = typeof Section.Type;
+type Section = typeof Section.Type;
 
 /** One elementary stream of a part. `streamType` 1 is video, 2 audio, 3 subtitles. */
 const Stream = S.Struct({
@@ -247,7 +247,7 @@ export const LibrarySort = {
     })[sort],
 } as const;
 
-export type LibraryPage = {
+type LibraryPage = {
   readonly items: readonly MediaItem[];
   readonly offset: number;
   readonly totalSize: number;
@@ -264,7 +264,7 @@ export type TimelineReport = {
   readonly durationMs: number;
 };
 
-export type SearchKind = "movies" | "shows" | "episodes" | "music" | "photos";
+type SearchKind = "movies" | "shows" | "episodes" | "music" | "photos";
 export type SearchGroup = {
   readonly kind: SearchKind;
   readonly label: string;
