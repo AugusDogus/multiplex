@@ -32,6 +32,7 @@
  * adjust the app after begin_frame (e.g. Switch docked/handheld tier).
  * POSIX targets must define _POSIX_C_SOURCE before their first include.
  */
+#include "console_artwork.h"
 #include "mpx_app.h"
 #include "mpx_player.h"
 #include "mpx_plex.h"
@@ -99,6 +100,7 @@ typedef struct MpxConsoleAppState {
   MpxApp app;
   MpxDrawList drawlist;
   MpxPlexClient plex;
+  MpxConsoleArtwork artwork;
   uint8_t plex_io[65536];
   MpxMediaPlayer *player;
   MpxConsoleLink link;
@@ -245,6 +247,7 @@ static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
   printf("MPX_PLEX catalog=%d\n", (int)st);
   if (st == MPX_OK) {
     s->link = MPX_CONSOLE_LINK_ONLINE;
+    mpx_artwork_begin(&s->artwork, &s->app);
   } else if (st == MPX_ERR_UNAUTHORIZED) {
     /* The client already deleted the rejected server-bound token. */
     printf("MPX_PLEX unauthorized -> PIN recovery\n");
@@ -541,7 +544,12 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
 
   if (st == MPX_OK && player->state == MPX_PLAYER_PLAYING &&
       s->app.player_paused) {
-    st = media->pause(media->ctx);
+    /* The elapsed interval preceded this input. A pause rolled back on
+     * disconnect must not cost a full frame of playback on each retry. */
+    if (s->app.screen == MPX_SCREEN_ROOM)
+      st = mpx_player_step(player, step_ms);
+    if (st == MPX_OK && player->state == MPX_PLAYER_PLAYING)
+      st = media->pause(media->ctx);
   } else if (st == MPX_OK && player->state == MPX_PLAYER_PAUSED &&
              !s->app.player_paused) {
     st = media->play(media->ctx);
@@ -914,6 +922,8 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
     mpx_console_update_room(s, &hal->media);
   }
   mpx_console_retry_stop(s, false);
+  if (s->link == MPX_CONSOLE_LINK_ONLINE)
+    mpx_artwork_step(&s->artwork, &s->app, &s->plex, &hal->gfx);
 
   MpxRect vp;
   if (hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK) {

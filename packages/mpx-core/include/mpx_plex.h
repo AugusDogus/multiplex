@@ -66,6 +66,9 @@ MpxStatus mpx_plex_fetch_section_page(MpxPlexClient *client,
                                       size_t max_items, size_t *out_count,
                                       uint32_t *out_total);
 MpxStatus mpx_plex_fetch_catalog(MpxPlexClient *client, MpxApp *app);
+MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *client, const char *path,
+                                 uint32_t width, uint32_t height,
+                                 uint8_t *out_buf, size_t cap, size_t *out_len);
 MpxStatus mpx_plex_start_playback(MpxPlexClient *client, MpxMediaHal *media,
                                   const char *rating_key, MpxMediaKind kind,
                                   uint64_t start_ms);

@@ -22,6 +22,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_console_io.c"
   "${MPX_CORE}/src/mpx_player.c"
   "${MPX_CORE}/src/mpx_plex.c"
+  "${MPX_CORE}/src/mpx_jpeg.c"
   "${MPX_CORE}/src/mpx_app.c"
   "${MPX_CORE}/src/mpx_fb_render.c"
 )

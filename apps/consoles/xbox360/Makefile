@@ -29,6 +29,7 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
 	$(CORE_DIR)/src/mpx_plex.c \
+	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(CORE_DIR)/src/mpx_app.c \
 	$(CORE_DIR)/src/mpx_fb_render.c
 

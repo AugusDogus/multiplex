@@ -32,9 +32,21 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
 	$(CORE_DIR)/src/mpx_plex.c \
+	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(CORE_DIR)/src/mpx_app.c \
 	$(CORE_DIR)/src/mpx_fb_render.c
-HDRS := $(wildcard $(CURDIR)/*.h $(CORE_DIR)/include/*.h) $(CURDIR)/../console_app.h
+
+# Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
+# MBEDTLS_CFLAGS / MBEDTLS_LIBS at a target build of Mbed TLS (3.6 or 4.x).
+MBEDTLS_CFLAGS ?=
+MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
+ifeq ($(ENABLE_TLS),1)
+CFLAGS += -DMPX_ENABLE_TLS $(MBEDTLS_CFLAGS)
+SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
+LIBS := $(MBEDTLS_LIBS) $(LIBS)
+endif
+
+HDRS := $(wildcard $(CURDIR)/*.h $(CORE_DIR)/include/*.h) $(CURDIR)/../console_app.h $(CURDIR)/../console_artwork.h
 
 .PHONY: all x run dump clean
 

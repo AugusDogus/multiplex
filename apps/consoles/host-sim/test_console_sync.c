@@ -813,6 +813,16 @@ int main(int argc, char **argv) {
         (int)g_a.s->link, (int)g_b.s->link);
   check_online(&g_a);
   check_online(&g_b);
+  /* The emulator serves SVG. Both runners must finish the artwork pass
+   * without uploading it or losing the authenticated catalog. */
+  for (unsigned i = 0; i < MPX_ART_POSTERS + 1 &&
+                       (g_a.s->artwork.pending || g_b.s->artwork.pending);
+       ++i)
+    pump(0u, 0u);
+  CHECK(both_online() && !g_a.s->artwork.pending && !g_b.s->artwork.pending &&
+            g_a.s->artwork.failed && g_b.s->artwork.failed &&
+            !g_a.s->artwork.loaded && !g_b.s->artwork.loaded,
+        "SVG artwork keeps the fallback on both consoles");
 
   /* 2. A decoy room for movie 101 is listed first. A selects movie 102,
    * plays solo, then MENU opens Watch Together: no listed room matches
@@ -977,7 +987,10 @@ int main(int argc, char **argv) {
   g_claim = g_a.s->app.sync.command_id;
   g_fail_pause_sends = 1;
   g_fail_connects = 1;
+  uint64_t before_failed_pause = pos(&g_a);
   press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(pos(&g_a) > before_failed_pause,
+        "failed pause preserved playback elapsed before the input");
   CHECK(g_fail_pause_sends == 0 && !g_a.s->plex.ws_connected &&
             g_a.s->ws_states_sent == a_frames &&
             g_a.s->app.sync.command_id == g_claim &&

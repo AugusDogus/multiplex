@@ -25,7 +25,7 @@ enum {
   /* Largest Xenos scanout (1080p); the linear render target is static. */
   MPX_XBOX360_FB_MAX_W = 1920,
   MPX_XBOX360_FB_MAX_H = 1080,
-  MPX_XBOX360_TEX_POOL_BYTES = 1024 * 1024
+  MPX_XBOX360_TEX_POOL_BYTES = 2 * 1024 * 1024
 };
 
 typedef struct MpxXbox360Vertex {

@@ -61,7 +61,7 @@ typedef struct MpxFbVideoHook {
 } MpxFbVideoHook;
 
 enum {
-  MPX_FB_MAX_TEXTURES = 16
+  MPX_FB_MAX_TEXTURES = 32
 };
 
 typedef struct MpxFbTexSlot {
@@ -77,7 +77,7 @@ typedef struct MpxFbTexSlot {
 typedef struct MpxFbRenderer {
   MpxFbTexSlot textures[MPX_FB_MAX_TEXTURES];
   uint8_t *tex_pool;
-  size_t tex_pool_cap;
+  size_t tex_pool_cap, tex_pool_used;
   MpxFbVideoHook video_hook;
   uint64_t video_position_ms;
   uint32_t frames_rendered;

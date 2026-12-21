@@ -341,40 +341,43 @@ MpxStatus mpx_plex_load_token(MpxPlexClient *c) {
   return MPX_OK;
 }
 
-typedef enum PlexRoute { PIN, RESOURCES, IDENTITY, PMS } PlexRoute;
+typedef enum PlexRoute { PIN, RESOURCES, IDENTITY, PMS, ARTWORK } PlexRoute;
 
 static const char *account_token(const MpxPlexClient *c) {
   return c->account_token[0] ? c->account_token : c->token;
 }
 
-static MpxStatus request_at(MpxPlexClient *c, PlexRoute route, const char *base,
-                            const char *method, const char *path,
-                            const char *json, MpxStrSlice *body) {
+static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
+                              const char *base, const char *method,
+                              const char *path, const char *json, uint8_t *buf,
+                              size_t cap, MpxStrSlice *body) {
   if (!c || !c->net.http_request)
     return MPX_ERR_INVALID_ARG;
-  const char *token = route == PMS         ? c->token
-                      : route == RESOURCES ? account_token(c)
-                                           : "";
-  if ((route == PMS || route == RESOURCES) && !identifier(token))
+  const char *token = route == PMS || route == ARTWORK ? c->token
+                      : route == RESOURCES             ? account_token(c)
+                                                       : "";
+  if ((route == PMS || route == ARTWORK || route == RESOURCES) &&
+      !identifier(token))
     return MPX_ERR_INVALID_ARG;
-  char url[640], headers[640];
+  char url[768], headers[640];
   int n = snprintf(url, sizeof(url), "%s%s", base, path);
   if (n < 0 || (size_t)n >= sizeof(url))
     return MPX_ERR_BUFFER_TOO_SMALL;
   n = snprintf(headers, sizeof(headers),
-               "Accept: application/json\r\nX-Plex-Product: Multiplex\r\n"
+               "Accept: %s\r\nX-Plex-Product: Multiplex\r\n"
                "X-Plex-Version: 2.0.0\r\nX-Plex-Platform: Console\r\n"
                "X-Plex-Device: Console\r\nX-Plex-Client-Identifier: %s\r\n"
                "%s%s%s%s",
+               route == ARTWORK ? "image/jpeg" : "application/json",
                c->client_id, token[0] ? "X-Plex-Token: " : "", token,
                token[0] ? "\r\n" : "",
                json ? "Content-Type: application/json\r\n" : "");
   if (n < 0 || (size_t)n >= sizeof(headers))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxHttpResponse resp = {0};
-  MpxStatus st = c->net.http_request(
-      c->net.ctx, method, url, headers, (const uint8_t *)json,
-      json ? strlen(json) : 0, c->io_buf, c->io_cap, &resp);
+  MpxStatus st = c->net.http_request(c->net.ctx, method, url, headers,
+                                     (const uint8_t *)json,
+                                     json ? strlen(json) : 0, buf, cap, &resp);
   if (resp.status_code == 401) {
     if (route == PMS)
       unauthorized(c);
@@ -385,11 +388,49 @@ static MpxStatus request_at(MpxPlexClient *c, PlexRoute route, const char *base,
   if (resp.status_code == 404)
     return MPX_ERR_NOT_FOUND;
   if (resp.status_code < 200 || resp.status_code >= 300 ||
-      resp.body_len > c->io_cap)
+      (route == ARTWORK && resp.status_code != 200) || resp.body_len > cap)
     return MPX_ERR_PROTOCOL;
   if (body)
-    *body = (MpxStrSlice){(const char *)c->io_buf, resp.body_len};
+    *body = (MpxStrSlice){(const char *)buf, resp.body_len};
   return MPX_OK;
+}
+
+static MpxStatus request_at(MpxPlexClient *c, PlexRoute route, const char *base,
+                            const char *method, const char *path,
+                            const char *json, MpxStrSlice *body) {
+  if (!c)
+    return MPX_ERR_INVALID_ARG;
+  return request_into(c, route, base, method, path, json, c->io_buf, c->io_cap,
+                      body);
+}
+
+MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
+                                 uint32_t width, uint32_t height,
+                                 uint8_t *out_buf, size_t cap,
+                                 size_t *out_len) {
+  if (!out_len)
+    return MPX_ERR_INVALID_ARG;
+  *out_len = 0;
+  if (!c || !path || !width || !height || !out_buf || !cap ||
+      (*path != '/' && strncmp(path, "http://", 7) &&
+       strncmp(path, "https://", 8)))
+    return MPX_ERR_INVALID_ARG;
+  char query[512];
+  int n = snprintf(query, sizeof(query),
+                   "/photo/:/transcode?width=%" PRIu32 "&height=%" PRIu32
+                   "&minSize=1&upscale=1&format=jpg&url=",
+                   width, height);
+  if (n < 0 || (size_t)n >= sizeof(query))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  MpxStatus st = percent_encode(path, query + n, sizeof(query) - (size_t)n);
+  if (st != MPX_OK)
+    return st;
+  MpxStrSlice body;
+  st = request_into(c, ARTWORK, c->server_base_url, "GET", query, NULL, out_buf,
+                    cap, &body);
+  if (st == MPX_OK)
+    *out_len = body.len;
+  return st;
 }
 
 static MpxStatus request(MpxPlexClient *c, PlexRoute route, const char *method,
@@ -556,13 +597,58 @@ MpxStatus mpx_plex_pin_poll(MpxPlexClient *c) {
   return st;
 }
 
+typedef struct {
+  MpxStrSlice cursor;
+  bool xml, first;
+} CatalogCollection;
+
+static MpxStatus catalog_next(CatalogCollection *arr, const char *tag,
+                              MpxStrSlice *obj) {
+  if (arr->xml)
+    return mpx_xml_next_tag(&arr->cursor, tag, obj);
+  return mpx_json_array_next(&arr->cursor, &arr->first, obj);
+}
+
+static MpxStatus catalog_id(bool xml, MpxStrSlice obj, const char *key,
+                            char out[16]) {
+  if (!xml)
+    return read_id(obj, key, out, 16);
+  char id[17];
+  MpxStatus st = mpx_xml_find_attr(obj, key, id, sizeof(id));
+  if (st != MPX_OK)
+    return st;
+  if (!identifier(id) || strlen(id) >= 16)
+    return MPX_ERR_PARSE;
+  memcpy(out, id, strlen(id) + 1);
+  return MPX_OK;
+}
+
 static MpxStatus collection(MpxPlexClient *c, const char *path,
-                            const char *name, MpxStrSlice *arr,
+                            const char *name, CatalogCollection *arr,
                             uint32_t *total) {
   MpxStrSlice body, mc;
   MpxStatus st = request(c, PMS, "GET", path, &body);
   if (st != MPX_OK)
     return st;
+  *arr = (CatalogCollection){.first = true};
+  while (body.len && *body.ptr && strchr(" \t\r\n", *body.ptr)) {
+    ++body.ptr;
+    --body.len;
+  }
+  if (body.len && *body.ptr == '<') {
+    if (mpx_xml_next_tag(&body, "MediaContainer", &mc) != MPX_OK)
+      return MPX_ERR_PARSE;
+    if (total) {
+      uint64_t n;
+      if (mpx_xml_find_attr_u64(mc, "totalSize", &n) != MPX_OK ||
+          n > UINT32_MAX)
+        return MPX_ERR_PARSE;
+      *total = (uint32_t)n;
+    }
+    arr->xml = true;
+    arr->cursor = body;
+    return MPX_OK;
+  }
   if (mpx_json_find_value(body, "MediaContainer", &mc) != MPX_OK)
     return MPX_ERR_PARSE;
   if (total) {
@@ -571,12 +657,12 @@ static MpxStatus collection(MpxPlexClient *c, const char *path,
       return MPX_ERR_PARSE;
     *total = (uint32_t)n;
   }
-  st = mpx_json_find_value(mc, name, arr);
+  st = mpx_json_find_value(mc, name, &arr->cursor);
   if (st == MPX_ERR_NOT_FOUND) {
     uint64_t size;
     if (mpx_json_find_u64(mc, "size", &size) != MPX_OK || size)
       return MPX_ERR_PARSE;
-    *arr = mpx_slice_from_cstr("[]");
+    arr->cursor = mpx_slice_from_cstr("[]");
     return MPX_OK;
   }
   return st;
@@ -612,10 +698,14 @@ static void append_joined(char *dst, size_t cap, const char *seg) {
   dst[len + n] = 0;
 }
 
-static void read_vcn_field(MpxStrSlice obj, const char *key, char *out,
-                           size_t cap) {
+static void read_vcn_field(bool xml, MpxStrSlice obj, const char *key,
+                           char *out, size_t cap) {
   if (out[0])
     return;
+  if (xml) {
+    (void)mpx_xml_find_attr(obj, key, out, cap);
+    return;
+  }
   if (mpx_json_find_str(obj, key, out, cap) == MPX_OK && out[0])
     return;
   uint64_t num = 0;
@@ -623,44 +713,58 @@ static void read_vcn_field(MpxStrSlice obj, const char *key, char *out,
     snprintf(out, cap, "%u", (unsigned)num);
 }
 
-static MpxStatus read_items(MpxStrSlice arr, MpxMediaKind kind,
+static MpxStatus read_items(CatalogCollection arr, MpxMediaKind kind,
                             MpxCatalogItem *items, size_t limit,
                             size_t *count) {
-  bool first = true;
+  MpxStatus (*str)(MpxStrSlice, const char *, char *, size_t) =
+      arr.xml ? mpx_xml_find_attr : mpx_json_find_str;
+  MpxStatus (*number)(MpxStrSlice, const char *, uint64_t *) =
+      arr.xml ? mpx_xml_find_attr_u64 : mpx_json_find_u64;
   size_t n = 0;
   while (n < limit) {
     MpxStrSlice obj;
-    MpxStatus st = mpx_json_array_next(&arr, &first, &obj);
+    MpxStatus st =
+        catalog_next(&arr, kind == MPX_MEDIA_LIVE_TV ? "Channel" : NULL, &obj);
     if (st == MPX_ERR_NOT_FOUND)
       break;
     if (st != MPX_OK)
       return st;
     MpxCatalogItem item = {0};
     item.kind = kind;
-    st = read_id(obj, "ratingKey", item.rating_key, sizeof(item.rating_key));
+    st = catalog_id(arr.xml, obj, "ratingKey", item.rating_key);
+    /* XML metadata can contain nested Media, Part, Genre and other tags. */
+    if (arr.xml && st == MPX_ERR_NOT_FOUND && kind != MPX_MEDIA_LIVE_TV)
+      continue;
     if (st == MPX_ERR_NOT_FOUND && kind == MPX_MEDIA_LIVE_TV) {
-      st = read_id(obj, "id", item.rating_key, sizeof(item.rating_key));
+      st = catalog_id(arr.xml, obj, "id", item.rating_key);
       if (st == MPX_ERR_NOT_FOUND)
-        st = read_id(obj, "gridKey", item.rating_key, sizeof(item.rating_key));
+        st = catalog_id(arr.xml, obj, "gridKey", item.rating_key);
       if (st == MPX_ERR_NOT_FOUND)
-        st = read_id(obj, "channelIdentifier", item.rating_key,
-                     sizeof(item.rating_key));
+        st = catalog_id(arr.xml, obj, "channelIdentifier", item.rating_key);
     }
     if (st != MPX_OK)
       return st;
-    st = mpx_json_find_str(obj, "title", item.title, sizeof(item.title));
+    st = str(obj, "title", item.title, sizeof(item.title));
     if (st != MPX_OK || !item.title[0])
       return MPX_ERR_PARSE;
+    /* The display-string readers truncate. Never request a partial path. */
+    char path[sizeof(item.thumb) + 1];
+    if (str(obj, "thumb", path, sizeof(path)) == MPX_OK &&
+        strlen(path) < sizeof(item.thumb))
+      memcpy(item.thumb, path, strlen(path) + 1);
+    if (str(obj, "art", path, sizeof(path)) == MPX_OK &&
+        strlen(path) < sizeof(item.art))
+      memcpy(item.art, path, strlen(path) + 1);
     uint64_t dur = 0, pos = 0, year = 0, parent_idx = 0, idx = 0;
-    st = mpx_json_find_u64(obj, "duration", &dur);
+    st = number(obj, "duration", &dur);
     if ((st != MPX_OK && st != MPX_ERR_NOT_FOUND) || dur > UINT32_MAX)
       return MPX_ERR_PARSE;
-    st = mpx_json_find_u64(obj, "viewOffset", &pos);
+    st = number(obj, "viewOffset", &pos);
     if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
       return st;
-    (void)mpx_json_find_u64(obj, "year", &year);
-    (void)mpx_json_find_u64(obj, "parentIndex", &parent_idx);
-    (void)mpx_json_find_u64(obj, "index", &idx);
+    (void)number(obj, "year", &year);
+    (void)number(obj, "parentIndex", &parent_idx);
+    (void)number(obj, "index", &idx);
     item.duration_ms = (uint32_t)dur;
     if (dur)
       item.progress_pct = pos >= dur ? 100 : (uint8_t)(pos * 100 / dur);
@@ -677,16 +781,16 @@ static MpxStatus read_items(MpxStrSlice arr, MpxMediaKind kind,
 
     if (kind == MPX_MEDIA_LIVE_TV) {
       char vcn[16] = {0}, call_sign[24] = {0};
-      read_vcn_field(obj, "vcn", vcn, sizeof(vcn));
-      read_vcn_field(obj, "channelNumber", vcn, sizeof(vcn));
-      read_vcn_field(obj, "channelVcn", vcn, sizeof(vcn));
-      (void)mpx_json_find_str(obj, "callSign", call_sign, sizeof(call_sign));
-      if (!vcn[0] || !call_sign[0]) {
+      read_vcn_field(arr.xml, obj, "vcn", vcn, sizeof(vcn));
+      read_vcn_field(arr.xml, obj, "channelNumber", vcn, sizeof(vcn));
+      read_vcn_field(arr.xml, obj, "channelVcn", vcn, sizeof(vcn));
+      (void)str(obj, "callSign", call_sign, sizeof(call_sign));
+      if (!arr.xml && (!vcn[0] || !call_sign[0])) {
         MpxStrSlice media_arr, media0;
         bool mfirst = true;
         if (mpx_json_find_value(obj, "Media", &media_arr) == MPX_OK &&
             mpx_json_array_next(&media_arr, &mfirst, &media0) == MPX_OK) {
-          read_vcn_field(media0, "channelVcn", vcn, sizeof(vcn));
+          read_vcn_field(false, media0, "channelVcn", vcn, sizeof(vcn));
           if (!call_sign[0])
             (void)mpx_json_find_str(media0, "channelCallSign", call_sign,
                                     sizeof(call_sign));
@@ -709,8 +813,7 @@ static MpxStatus read_items(MpxStrSlice arr, MpxMediaKind kind,
         (void)mpx_format_episode_code((uint32_t)parent_idx, (uint32_t)idx,
                                       ep_code, sizeof(ep_code));
       char show_title[32] = {0};
-      (void)mpx_json_find_str(obj, "grandparentTitle", show_title,
-                              sizeof(show_title));
+      (void)str(obj, "grandparentTitle", show_title, sizeof(show_title));
       if (ep_code[0]) {
         append_joined(item.subtitle, sizeof(item.subtitle), ep_code);
         append_joined(item.subtitle, sizeof(item.subtitle), dur_buf);
@@ -733,9 +836,9 @@ static MpxStatus read_items(MpxStrSlice arr, MpxMediaKind kind,
       append_joined(item.metadata, sizeof(item.metadata), rem_buf);
     } else if (kind == MPX_MEDIA_MUSIC) {
       char artist[32] = {0};
-      (void)mpx_json_find_str(obj, "grandparentTitle", artist, sizeof(artist));
+      (void)str(obj, "grandparentTitle", artist, sizeof(artist));
       if (!artist[0])
-        (void)mpx_json_find_str(obj, "parentTitle", artist, sizeof(artist));
+        (void)str(obj, "parentTitle", artist, sizeof(artist));
       append_joined(item.subtitle, sizeof(item.subtitle),
                     artist[0] ? artist : year_buf);
       append_joined(item.subtitle, sizeof(item.subtitle), dur_buf);
@@ -770,7 +873,7 @@ MpxStatus mpx_plex_fetch_section_page(MpxPlexClient *c, const char *key,
                    key, start, size);
   if (n < 0 || (size_t)n >= sizeof(path))
     return MPX_ERR_BUFFER_TOO_SMALL;
-  MpxStrSlice arr;
+  CatalogCollection arr;
   uint32_t total;
   MpxStatus st = collection(c, path, "Metadata", &arr, &total);
   if (st != MPX_OK)
@@ -803,7 +906,7 @@ static void merge_items(MpxCatalogShelf *shelf, const MpxCatalogItem *items,
 static MpxStatus fetch_catalog(MpxPlexClient *c, MpxApp *app) {
   if (!c || !app || !identifier(c->token))
     return MPX_ERR_INVALID_ARG;
-  MpxStrSlice arr;
+  CatalogCollection arr;
   MpxStatus st = collection(c, "/library/sections", "Directory", &arr, NULL);
   if (st != MPX_OK)
     return st;
@@ -813,16 +916,16 @@ static MpxStatus fetch_catalog(MpxPlexClient *c, MpxApp *app) {
     int index;
   } sections[32];
   size_t count = 0;
-  bool first = true;
   for (;;) {
     MpxStrSlice obj;
-    st = mpx_json_array_next(&arr, &first, &obj);
+    st = catalog_next(&arr, "Directory", &obj);
     if (st == MPX_ERR_NOT_FOUND)
       break;
     if (st != MPX_OK)
       return st;
     char type[24];
-    if (mpx_json_find_str(obj, "type", type, sizeof(type)) != MPX_OK)
+    if ((arr.xml ? mpx_xml_find_attr : mpx_json_find_str)(
+            obj, "type", type, sizeof(type)) != MPX_OK)
       return MPX_ERR_PARSE;
     int i = shelf_index(type);
     if (i < 0)
@@ -830,7 +933,7 @@ static MpxStatus fetch_catalog(MpxPlexClient *c, MpxApp *app) {
     if (count == sizeof(sections) / sizeof(*sections))
       return MPX_ERR_CAPACITY;
     sections[count].index = i;
-    st = read_id(obj, "key", sections[count].key, sizeof(sections[count].key));
+    st = catalog_id(arr.xml, obj, "key", sections[count].key);
     if (st != MPX_OK)
       return st;
     count++;
@@ -855,14 +958,14 @@ static MpxStatus fetch_catalog(MpxPlexClient *c, MpxApp *app) {
   }
   /* Query real PMS Live TV DVRs -> EPG channels first; only fall back to the
    * emulator-only /livetv/epg path on local emulator hosts. */
-  MpxStrSlice dvr_arr;
+  CatalogCollection dvr_arr;
   st = collection(c, "/livetv/dvrs", "Dvr", &dvr_arr, NULL);
   if (st == MPX_OK) {
-    bool dfirst = true;
     MpxStrSlice dvr_obj;
-    if (mpx_json_array_next(&dvr_arr, &dfirst, &dvr_obj) == MPX_OK) {
+    if (catalog_next(&dvr_arr, "Dvr", &dvr_obj) == MPX_OK) {
       char lineup[128] = {0}, encoded[384] = {0}, ch_path[448];
-      (void)mpx_json_find_str(dvr_obj, "lineup", lineup, sizeof(lineup));
+      (void)(dvr_arr.xml ? mpx_xml_find_attr : mpx_json_find_str)(
+          dvr_obj, "lineup", lineup, sizeof(lineup));
       if (lineup[0] &&
           percent_encode(lineup, encoded, sizeof(encoded)) == MPX_OK) {
         snprintf(ch_path, sizeof(ch_path), "/livetv/epg/channels?lineup=%s",

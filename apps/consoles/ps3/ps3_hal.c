@@ -22,7 +22,7 @@ static uint32_t g_ps3_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 #endif
 
 static MpxPlayerBuffer g_ps3_media_buf;
-static uint8_t g_ps3_textures[512u * 1024u];
+static uint8_t g_ps3_textures[2u * 1024u * 1024u];
 
 #if defined(MPX_PS3_SDK)
 _Alignas(1048576) static uint8_t g_ps3_rsx_io[1048576];
@@ -350,12 +350,16 @@ static MpxStatus ps3_input_poll(void *vctx, MpxInputState *out) {
 static MpxStatus ps3_storage_init(MpxKeyValueStorage *storage,
                                   MpxStorageHal *hal) {
 #if defined(MPX_PS3_SDK)
-  const char *dir = "/dev_hdd0/tmp/multiplex";
-  struct stat info;
-  if ((mkdir(dir, 0700) == 0 ||
-       (errno == EEXIST && stat(dir, &info) == 0 && S_ISDIR(info.st_mode))) &&
-      mpx_kv_storage_init_posix(storage, dir, hal) == MPX_OK) {
-    return MPX_OK;
+  static const char *const k_dirs[] = {"/dev_hdd0/data/multiplex",
+                                       "/dev_hdd0/tmp/multiplex"};
+  for (size_t i = 0u; i < sizeof(k_dirs) / sizeof(k_dirs[0]); ++i) {
+    struct stat info;
+    if ((mkdir(k_dirs[i], 0700) == 0 ||
+         (errno == EEXIST && stat(k_dirs[i], &info) == 0 &&
+          S_ISDIR(info.st_mode))) &&
+        mpx_kv_storage_init_posix(storage, k_dirs[i], hal) == MPX_OK) {
+      return MPX_OK;
+    }
   }
 #endif
   return mpx_kv_storage_init_ram(storage, hal);

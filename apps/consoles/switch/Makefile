@@ -33,6 +33,7 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
 	$(CORE_DIR)/src/mpx_plex.c \
+	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(CORE_DIR)/src/mpx_app.c
 
 # Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1.
@@ -65,7 +66,7 @@ $(TLS_OBJ): $(CORE_DIR)/src/mpx_tls_mbedtls.c $(CURDIR)/switch_tls_compat.h Make
 	$(CC) $(CFLAGS) -include $(CURDIR)/switch_tls_compat.h -c $< -o $@
 endif
 
-$(BUILD_DIR)/multiplex.elf: $(SRCS) $(TLS_OBJ) $(CURDIR)/switch_hal.h $(CURDIR)/../console_app.h Makefile
+$(BUILD_DIR)/multiplex.elf: $(SRCS) $(TLS_OBJ) $(CURDIR)/switch_hal.h $(CURDIR)/../console_app.h $(CURDIR)/../console_artwork.h Makefile
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(TLS_OBJ) $(LDFLAGS) $(LIBS) -o $@
 

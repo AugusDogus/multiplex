@@ -174,10 +174,32 @@ MpxStatus mpx_sock_net_init_libogc(MpxSockNetContext *ctx, bool dhcp,
 }
 #endif
 
+/* Plex *.plex.direct hostnames encode their IPv4 address as a-b-c-d.<id>.plex.direct. */
+static bool parse_plex_direct_ipv4(const char *host, uint8_t out[4]) {
+  const char *dot = strchr(host, '.');
+  if (!dot)
+    return false;
+  size_t suffix_len = strlen(".plex.direct");
+  size_t host_len = strlen(host);
+  if (host_len <= suffix_len ||
+      strcmp(host + host_len - suffix_len, ".plex.direct") != 0)
+    return false;
+  char dotted[16];
+  size_t prefix_len = (size_t)(dot - host);
+  if (prefix_len < 7 || prefix_len >= sizeof(dotted))
+    return false;
+  for (size_t i = 0; i < prefix_len; ++i)
+    dotted[i] = host[i] == '-' ? '.' : host[i];
+  dotted[prefix_len] = '\0';
+  return mpx_parse_ipv4(dotted, out) == MPX_OK;
+}
+
 static MpxStatus resolve(MpxSockNetContext *ctx, const char *host,
                          struct in_addr *addr) {
   uint8_t *ip = (uint8_t *)&addr->s_addr;
   if (mpx_parse_ipv4(host, ip) == MPX_OK)
+    return MPX_OK;
+  if (parse_plex_direct_ipv4(host, ip))
     return MPX_OK;
   if (ctx->resolve_ipv4)
     return ctx->resolve_ipv4(host, ip);

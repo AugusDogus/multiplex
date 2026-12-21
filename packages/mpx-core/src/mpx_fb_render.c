@@ -542,12 +542,26 @@ static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
   for (int32_t y = vis.y0; y < vis.y1; ++y) {
     int32_t dy = y - rc.y0;
     int32_t v_q8 = ((dy * 2 + 1) * 128) / h;
-    uint32_t sy = (tex_px != NULL && slot->height > 0u)
-                      ? (uint32_t)(((int64_t)dy * slot->height) / h)
-                      : 0u;
-    if (tex_px != NULL && sy >= slot->height) {
-      sy = (uint32_t)slot->height - 1u;
+    uint32_t sy0 = 0u, sy1 = 0u, fy = 0u;
+    if (tex_px != NULL && slot->height > 0u) {
+      int64_t cy = (((int64_t)dy * 2 + 1) * slot->height * 128) / h - 128;
+      if (cy < 0) {
+        cy = 0;
+      }
+      int64_t max_y = ((int64_t)slot->height - 1) * 256;
+      if (cy > max_y) {
+        cy = max_y;
+      }
+      sy0 = (uint32_t)(cy >> 8);
+      sy1 = sy0 + 1u < slot->height ? sy0 + 1u : sy0;
+      fy = (uint32_t)(cy & 255);
     }
+    const uint8_t *row0 =
+        tex_px != NULL ? tex_px + (size_t)sy0 * slot->width * 4u : NULL;
+    const uint8_t *row1 =
+        tex_px != NULL ? tex_px + (size_t)sy1 * slot->width * 4u : NULL;
+    uint32_t ify = 256u - fy;
+
     for (int32_t x = vis.x0; x < vis.x1; ++x) {
       int32_t dx = x - rc.x0;
       uint8_t cov = 255u;
@@ -560,15 +574,38 @@ static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
       }
       uint8_t sr = 0u, sg = 0u, sb = 0u, sa = 255u;
       if (tex_px != NULL && slot->width > 0u) {
-        uint32_t sx = (uint32_t)(((int64_t)dx * slot->width) / w);
-        if (sx >= slot->width) {
-          sx = (uint32_t)slot->width - 1u;
+        int64_t cx = (((int64_t)dx * 2 + 1) * slot->width * 128) / w - 128;
+        if (cx < 0) {
+          cx = 0;
         }
-        const uint8_t *p = tex_px + ((size_t)sy * slot->width + sx) * 4u;
-        sr = p[0];
-        sg = p[1];
-        sb = p[2];
-        sa = p[3];
+        int64_t max_x = ((int64_t)slot->width - 1) * 256;
+        if (cx > max_x) {
+          cx = max_x;
+        }
+        uint32_t sx0 = (uint32_t)(cx >> 8);
+        uint32_t sx1 = sx0 + 1u < slot->width ? sx0 + 1u : sx0;
+        uint32_t fx = (uint32_t)(cx & 255);
+        uint32_t ifx = 256u - fx;
+        const uint8_t *p00 = row0 + (size_t)sx0 * 4u;
+        const uint8_t *p10 = row0 + (size_t)sx1 * 4u;
+        const uint8_t *p01 = row1 + (size_t)sx0 * 4u;
+        const uint8_t *p11 = row1 + (size_t)sx1 * 4u;
+        uint32_t w00 = (ifx * ify) >> 8;
+        uint32_t w10 = (fx * ify) >> 8;
+        uint32_t w01 = (ifx * fy) >> 8;
+        uint32_t w11 = 256u - w00 - w10 - w01;
+        sr = (uint8_t)((p00[0] * w00 + p10[0] * w10 + p01[0] * w01 +
+                        p11[0] * w11 + 128u) >>
+                       8);
+        sg = (uint8_t)((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 +
+                        p11[1] * w11 + 128u) >>
+                       8);
+        sb = (uint8_t)((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 +
+                        p11[2] * w11 + 128u) >>
+                       8);
+        sa = (uint8_t)((p00[3] * w00 + p10[3] * w10 + p01[3] * w01 +
+                        p11[3] * w11 + 128u) >>
+                       8);
       } else {
         int32_t u_q8 = ((dx * 2 + 1) * 128) / w;
         cinema_fallback_rgb(cmd->data.texture_quad.texture_id, u_q8, v_q8, x, y,
@@ -886,6 +923,8 @@ MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
       rgba_pixels == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
+  if (width > SIZE_MAX / 4u / height)
+    return MPX_ERR_INVALID_ARG;
   size_t required = (size_t)width * (size_t)height * 4u;
   if (byte_len < required) {
     return MPX_ERR_INVALID_ARG;
@@ -906,41 +945,35 @@ MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
   }
 
   MpxFbTexSlot *slot = &r->textures[slot_idx];
-  size_t slot_cap =
-      (r->tex_pool != NULL) ? (r->tex_pool_cap / MPX_FB_MAX_TEXTURES) : 0u;
-  uint16_t dst_w = width;
-  uint16_t dst_h = height;
-  if (slot_cap > 0u) {
-    while ((size_t)dst_w * (size_t)dst_h * 4u > slot_cap && dst_w > 1u &&
-           dst_h > 1u) {
-      dst_w = (uint16_t)((dst_w + 1u) >> 1);
-      dst_h = (uint16_t)((dst_h + 1u) >> 1);
-    }
-    size_t dst_bytes = (size_t)dst_w * (size_t)dst_h * 4u;
-    if (dst_bytes <= slot_cap) {
-      uint32_t offset = (uint32_t)(slot_idx * slot_cap);
-      uint8_t *dst = r->tex_pool + offset;
-      if (dst_w == width && dst_h == height) {
-        memcpy(dst, rgba_pixels, dst_bytes);
-      } else {
-        for (uint16_t y = 0u; y < dst_h; ++y) {
-          uint32_t sy = ((uint32_t)y * height) / dst_h;
-          for (uint16_t x = 0u; x < dst_w; ++x) {
-            uint32_t sx = ((uint32_t)x * width) / dst_w;
-            memcpy(dst + ((size_t)y * dst_w + x) * 4u,
-                   rgba_pixels + ((size_t)sy * width + sx) * 4u, 4u);
-          }
-        }
-      }
-      slot->pool_offset = offset;
-      slot->byte_len = (uint32_t)dst_bytes;
-    } else {
-      slot->pool_offset = 0u;
-      slot->byte_len = 0u;
-    }
+  /* A hero and posters have different footprints. Keep the live data
+   * packed so all slots share the full pool without fixed-size slices. */
+  size_t available = r->tex_pool_cap - r->tex_pool_used + slot->byte_len;
+  uint16_t dst_w = width, dst_h = height;
+  while ((size_t)dst_w * dst_h * 4u > available && dst_w > 1u && dst_h > 1u) {
+    dst_w = (uint16_t)((dst_w + 1u) >> 1);
+    dst_h = (uint16_t)((dst_h + 1u) >> 1);
+  }
+  size_t bytes = (size_t)dst_w * dst_h * 4u;
+  if (bytes > available || bytes > UINT32_MAX ||
+      r->tex_pool_used - slot->byte_len > UINT32_MAX - bytes)
+    return MPX_ERR_CAPACITY;
+  if (slot->in_use)
+    (void)mpx_fb_destroy_texture(r, texture_id);
+  slot->pool_offset = (uint32_t)r->tex_pool_used;
+  slot->byte_len = (uint32_t)bytes;
+  uint8_t *dst = r->tex_pool + slot->pool_offset;
+  r->tex_pool_used += bytes;
+  if (dst_w == width && dst_h == height) {
+    memcpy(dst, rgba_pixels, bytes);
   } else {
-    slot->pool_offset = 0u;
-    slot->byte_len = 0u;
+    for (uint16_t y = 0u; y < dst_h; ++y) {
+      uint32_t sy = ((uint32_t)y * height) / dst_h;
+      for (uint16_t x = 0u; x < dst_w; ++x) {
+        uint32_t sx = ((uint32_t)x * width) / dst_w;
+        memcpy(dst + ((size_t)y * dst_w + x) * 4u,
+               rgba_pixels + ((size_t)sy * width + sx) * 4u, 4u);
+      }
+    }
   }
 
   slot->in_use = true;
@@ -959,6 +992,15 @@ MpxStatus mpx_fb_destroy_texture(MpxFbRenderer *r, uint32_t texture_id) {
   }
   for (size_t i = 0u; i < MPX_FB_MAX_TEXTURES; ++i) {
     if (r->textures[i].in_use && r->textures[i].texture_id == texture_id) {
+      size_t offset = r->textures[i].pool_offset;
+      uint32_t bytes = r->textures[i].byte_len;
+      r->tex_pool_used -= bytes;
+      memmove(r->tex_pool + offset, r->tex_pool + offset + bytes,
+              r->tex_pool_used - offset);
+      for (size_t j = 0; j < MPX_FB_MAX_TEXTURES; ++j) {
+        if (r->textures[j].pool_offset > offset)
+          r->textures[j].pool_offset -= bytes;
+      }
       memset(&r->textures[i], 0, sizeof(r->textures[i]));
       return MPX_OK;
     }

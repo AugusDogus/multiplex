@@ -1,4 +1,5 @@
 #include "gx_app.h"
+#include "../console_artwork.h"
 #include "gx_media_codec.h"
 #include "gx_tls.h"
 #include "mpx_plex.h"
@@ -30,6 +31,7 @@
 #endif
 
 static MpxApp g_app;
+static MpxConsoleArtwork g_artwork;
 static MpxDrawList g_drawlist;
 static MpxGxContext g_gx;
 static MpxPlatformHal g_hal;
@@ -51,7 +53,7 @@ static uint8_t g_plex_io_buf[65536];
 
 _Static_assert(sizeof(g_app) + sizeof(g_drawlist) + sizeof(g_hal) +
                        sizeof(g_plex) + sizeof(g_plex_io_buf) +
-                       sizeof(g_codec) <=
+                       sizeof(g_artwork) + sizeof(g_codec) <=
                    4u * 1024u * 1024u,
                "GX app exceeds its 4 MiB MEM1 budget");
 
@@ -86,6 +88,8 @@ static MpxStatus fetch_catalog(void) {
   MpxStatus st = mpx_plex_fetch_catalog(&g_plex, &g_app);
   printf("MPX_PLEX catalog=%d\n", st);
   g_live = st == MPX_OK;
+  if (g_live)
+    mpx_artwork_begin(&g_artwork, &g_app);
   return st;
 }
 
@@ -662,6 +666,9 @@ int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *cfg) {
     MpxInputState input = {0};
     g_hal.input.poll(g_hal.input.ctx, &input);
     tick(input, frame_ms, (uint32_t)(frame_ms - previous_ms));
+
+    if (g_live)
+      mpx_artwork_step(&g_artwork, &g_app, &g_plex, &g_hal.gfx);
 
     MpxRect vp;
     g_hal.gfx.begin_frame(g_hal.gfx.ctx, &vp);

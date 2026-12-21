@@ -25,7 +25,7 @@ extern "C" {
 enum {
   MPX_XBOX_RAM_BUDGET_BYTES = 64 * 1024 * 1024,
   MPX_XBOX_PUSHBUF_DWORDS = 8192,
-  MPX_XBOX_TEX_POOL_BYTES = 256 * 1024
+  MPX_XBOX_TEX_POOL_BYTES = 1024 * 1024
 };
 
 typedef struct MpxXboxContext {

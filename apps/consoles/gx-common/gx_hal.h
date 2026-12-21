@@ -74,6 +74,7 @@ typedef struct MpxGxContext {
   MpxKeyValueStorage storage_ctx;
   MpxStorageHal ram_storage;
   bool card_mounted;
+  bool isfs_mounted;
 } MpxGxContext;
 
 MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,

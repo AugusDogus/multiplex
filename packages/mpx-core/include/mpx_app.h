@@ -48,7 +48,10 @@ typedef enum MpxRoomFocusZone {
 
 typedef struct MpxCatalogItem {
   MpxMediaKind kind;
-  uint32_t texture_id;
+  union {
+    uint32_t texture_id;
+    uint32_t poster_texture_id;
+  };
   uint32_t backdrop_texture_id;
   uint32_t duration_ms;
   uint8_t progress_pct;
@@ -57,6 +60,8 @@ typedef struct MpxCatalogItem {
   char subtitle[MPX_APP_SUBTITLE_MAX];
   char metadata[MPX_APP_META_MAX];
   char rating_key[16];
+  char thumb[128];
+  char art[128];
 } MpxCatalogItem;
 
 typedef struct MpxCatalogShelf {

@@ -1446,9 +1446,16 @@ static MpxStatus render_home_shelf(MpxApp *app, MpxDrawList *list,
     }
 
     /* Rounded poster artwork texture */
-    st = mpx_draw_texture_quad_rounded(list, art, it->texture_id,
-                                       MPX_COLOR_TEXT_PRIMARY_RGBA8, card_rad,
-                                       (uint8_t)(card_layer + 1u));
+    if (it->poster_texture_id) {
+      st = mpx_draw_texture_quad_rounded(list, art, it->poster_texture_id,
+                                         MPX_COLOR_TEXT_PRIMARY_RGBA8, card_rad,
+                                         (uint8_t)(card_layer + 1u));
+    } else {
+      st = mpx_draw_gradient_quad(
+          list, art, MPX_COLOR_SURFACE2_RGBA8, MPX_COLOR_SURFACE1_RGBA8,
+          MPX_COLOR_CANVAS_RGBA8, MPX_COLOR_CANVAS_RGBA8, card_rad,
+          MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE, (uint8_t)(card_layer + 1u));
+    }
     if (st != MPX_OK) {
       (void)mpx_draw_clip_pop(list, layer);
       return st;
@@ -1578,9 +1585,8 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
       even_i16(is_t4 ? (vp.h * 58) / 100 : (vp.h * 55) / 100);
   MpxRect bleed_r = {0, 0, vp.w, hero_bleed_h};
   uint32_t hero_backdrop_id =
-      feat->backdrop_texture_id != 0u
-          ? feat->backdrop_texture_id
-          : (feat->texture_id != 0u ? feat->texture_id + 1000u : 0u);
+      feat->backdrop_texture_id ? feat->backdrop_texture_id
+                                : feat->poster_texture_id;
   MpxStatus st = MPX_OK;
   if (hero_backdrop_id != 0u) {
     st = mpx_draw_texture_quad_full_bleed(

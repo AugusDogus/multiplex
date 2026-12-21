@@ -13,6 +13,8 @@
 #include "mpx_hal.h"
 #include "mpx_ws.h"
 
+#include "../../../apps/consoles/console_artwork.h"
+#include "jpeg_420.h"
 #include "gx_hal.h"
 #include "ps2_hal.h"
 #include "ps3_hal.h"
@@ -212,8 +214,24 @@ static bool server_handle(int fd) {
     static const char body[] = "{\"MediaContainer\":{\"machineIdentifier\":"
                                "\"hal-test-pms\",\"version\":\"1.40.0\"}}";
     server_respond(fd, "200 OK", "application/json", body, sizeof(body) - 1u);
-  } else if (strncmp(req, "GET /video/:/transcode/universal/start.m3u8?",
-                     44) == 0) {
+  } else if (strstr(req, "GET /photo/:/transcode?")) {
+    SERVER_CHECK(strstr(req, "Accept: image/jpeg\r\n") &&
+                     strstr(req, "X-Plex-Token: test-token\r\n"),
+                 "PMS artwork request headers");
+    if (strstr(req, "&url=%2Fmissing ")) {
+      server_respond(fd, "200 OK", "image/svg+xml", "<svg/>", 6);
+    } else {
+      bool hero = strstr(req, "&url=%2Fart ") != NULL;
+      SERVER_CHECK(hero ? (strstr(req, "width=240&height=136&") ||
+                           strstr(req, "width=320&height=180&"))
+                        : (strstr(req, "&url=%2Fthumb ") &&
+                           (strstr(req, "width=96&height=144&") ||
+                            strstr(req, "width=128&height=192&"))),
+                   "PMS hero or poster dimensions");
+      server_respond(fd, "200 OK", "image/jpeg", jpeg_420, sizeof(jpeg_420));
+    }
+  } else if (strncmp(req, "GET /video/:/transcode/universal/start.m3u8?", 44) ==
+             0) {
     const char *eol = strstr(req, " HTTP/1.1\r\n");
     const char *wait = strstr(req, "waitForSegments=1");
     SERVER_CHECK(wait != NULL && eol != NULL && wait < eol,
@@ -458,6 +476,43 @@ static void verify_real_hal_subsystems(const char *name, MpxPlatformHal *hal,
         name);
 }
 
+static void verify_artwork(MpxPlatformHal *hal, MpxApp *app, uint16_t port) {
+  static MpxConsoleArtwork art;
+  memset(&art, 0, sizeof(art));
+  MpxPlexClient client;
+  uint8_t io[512];
+  char base[64];
+  snprintf(base, sizeof(base), "http://127.0.0.1:%u", (unsigned)port);
+  CHECK(mpx_plex_init(&client, hal->net, hal->storage, base, "hal", io,
+                      sizeof(io)) == MPX_OK,
+        "artwork client");
+  strcpy(client.token, "test-token");
+  app->shelves[0].item_count = 2;
+  MpxCatalogItem *items = app->shelves[0].items;
+  strcpy(items[0].art, "/art");
+  strcpy(items[0].thumb, "/thumb");
+  strcpy(items[1].thumb, "/missing");
+  CHECK(mpx_app_set_screen(app, MPX_SCREEN_HOME) == MPX_OK, "live home");
+  mpx_artwork_begin(&art, app);
+  mpx_artwork_step(&art, app, &client, &hal->gfx);
+  CHECK(items[0].backdrop_texture_id && !items[0].poster_texture_id,
+        "first frame loads only the hero");
+  mpx_artwork_step(&art, app, &client, &hal->gfx);
+  CHECK(items[0].poster_texture_id &&
+            items[0].poster_texture_id != items[0].backdrop_texture_id,
+        "second frame loads the poster");
+  mpx_artwork_step(&art, app, &client, &hal->gfx);
+  CHECK(!items[1].poster_texture_id && !art.pending && art.loaded == 2 &&
+            art.failed == 1,
+        "non-JPEG keeps the placeholder");
+  CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, items[0].backdrop_texture_id) ==
+            MPX_OK,
+        "hero uploaded");
+  CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, items[0].poster_texture_id) ==
+            MPX_OK,
+        "poster uploaded");
+}
+
 static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
                                 MpxTier tier, uint16_t port) {
   static MpxApp app;
@@ -484,6 +539,7 @@ static void verify_hal_contract(const char *name, MpxPlatformHal *hal,
 
   MpxAppConfig cfg = {name, name, tier, UINT64_C(64) * 1024u * 1024u};
   CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, name);
+  verify_artwork(hal, &app, port);
   CHECK(mpx_app_seed_demo(&app) == MPX_OK, name);
   CHECK(mpx_app_render(&app, &home_list, 16667u) == MPX_OK, name);
   CHECK(mpx_app_set_screen(&app, MPX_SCREEN_ROOM) == MPX_OK, name);
@@ -655,6 +711,13 @@ int main(void) {
                                sizeof(oversized)) == MPX_ERR_CAPACITY &&
             gc_ctx.textures[0].width == 5u,
         "gc oversized replacement preserves the prior texture");
+  static uint8_t hero[240 * 135 * 4];
+  hero[sizeof(hero) - 1] = 255;
+  CHECK(hal.gfx.upload_texture(hal.gfx.ctx, 42u, 240, 135, hero,
+                               sizeof(hero)) == MPX_OK &&
+            tiled[240 * 136 * 4 - 64 + 22] == 255 &&
+            tiled[240 * 136 * 4 - 64 + 30] == 0,
+        "gc pads the last 240x135 hero tile to 240x136");
   CHECK(hal.gfx.upload_texture(hal.gfx.ctx, 42u, 2u, 2u, dummy_px,
                                sizeof(dummy_px)) == MPX_OK,
         "gc texture upload");

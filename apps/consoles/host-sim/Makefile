@@ -19,6 +19,7 @@ CORE_SRCS := \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
 	$(CORE_DIR)/src/mpx_plex.c \
+	$(CORE_DIR)/src/mpx_jpeg.c \
 	$(CORE_DIR)/src/mpx_app.c
 
 # Host-only FFmpeg H.264 + AAC decoding for live playback verification.
@@ -46,7 +47,7 @@ TARGET := $(BUILD_DIR)/mpx-host-sim
 SYNC_TEST := $(BUILD_DIR)/test-console-sync
 SYNC_TEST_SRCS := $(CURDIR)/test_console_sync.c $(CURDIR)/../ps4/ps4_hal.c \
 	$(CURDIR)/../switch/switch_hal.c
-SYNC_TEST_DEPS := $(SYNC_TEST_SRCS) $(CURDIR)/../console_app.h \
+SYNC_TEST_DEPS := $(SYNC_TEST_SRCS) $(CURDIR)/../console_app.h $(CURDIR)/../console_artwork.h \
 	$(CURDIR)/../ps4/ps4_hal.h $(CURDIR)/../switch/switch_hal.h \
 	$(CURDIR)/test-console-sync.sh $(CORE_SRCS) $(TLS_SRCS) Makefile
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \

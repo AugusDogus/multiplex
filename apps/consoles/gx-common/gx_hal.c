@@ -28,6 +28,8 @@ _Alignas(32) static uint8_t g_card_workarea[CARD_WORKAREA_SIZE];
 _Alignas(32) static uint8_t g_card_sector[8192];
 #else
 #include <network.h>
+#include <ogc/isfs.h>
+_Alignas(32) static uint8_t g_isfs_buf[MPX_KV_VALUE_MAX];
 #endif
 #include "gx_cinema.h"
 #if defined(__WII__)
@@ -1097,6 +1099,118 @@ static MpxStatus gx_card_delete(void *vctx, const char *key) {
   }
   return rc == CARD_ERROR_NOFILE ? MPX_ERR_NOT_FOUND : MPX_OK;
 }
+#elif defined(__WII__)
+enum { GX_ISFS_EEXIST = -105, GX_ISFS_ENOENT = -106, GX_ISFS_NAME_MAX = 12 };
+
+/* Wii IOS ISFS enforces a 12-character limit per path component and clears
+ * /tmp on launch. Persist under /shared2/mpx/<k> (or /shared2/mpx/<k0>/<k1>
+ * when len > 12 so 20-byte FNV-1a token keys fit natively). */
+static bool gx_isfs_path(const char *key, char dir[ISFS_MAXPATH],
+                         char path[ISFS_MAXPATH]) {
+  if (key == NULL || *key == '\0') {
+    return false;
+  }
+  size_t n = strspn(
+      key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+  if (key[n] != '\0' || n > GX_ISFS_NAME_MAX * 2u) {
+    return false;
+  }
+  if (n <= GX_ISFS_NAME_MAX) {
+    memcpy(dir, "/shared2/mpx", 13u);
+    memcpy(path, "/shared2/mpx/", 13u);
+    memcpy(path + 13u, key, n + 1u);
+    return true;
+  }
+  size_t head = n - GX_ISFS_NAME_MAX;
+  memcpy(dir, "/shared2/mpx/", 13u);
+  memcpy(dir + 13u, key, head);
+  dir[13u + head] = '\0';
+  memcpy(path, dir, 13u + head);
+  path[13u + head] = '/';
+  memcpy(path + 14u + head, key + head, GX_ISFS_NAME_MAX + 1u);
+  return true;
+}
+
+static MpxStatus gx_isfs_read(void *vctx, const char *key, uint8_t *buf,
+                              size_t cap, size_t *out_len) {
+  MpxGxContext *ctx = (MpxGxContext *)vctx;
+  char dir[ISFS_MAXPATH], path[ISFS_MAXPATH];
+  if (ctx == NULL || buf == NULL || out_len == NULL ||
+      !gx_isfs_path(key, dir, path)) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  MpxStorageHal *ram = &ctx->ram_storage;
+  MpxStatus st = ram->read_blob(ram->ctx, key, buf, cap, out_len);
+  if (st != MPX_ERR_NOT_FOUND) {
+    return st;
+  }
+  s32 fd = ISFS_Open(path, ISFS_OPEN_READ);
+  if (fd < 0) {
+    return fd == GX_ISFS_ENOENT ? MPX_ERR_NOT_FOUND : MPX_ERR_IO;
+  }
+  DCInvalidateRange(g_isfs_buf, sizeof(g_isfs_buf));
+  s32 n = ISFS_Read(fd, g_isfs_buf, (u32)sizeof(g_isfs_buf));
+  (void)ISFS_Close(fd);
+  if (n < 0) {
+    return MPX_ERR_IO;
+  }
+  st = ram->write_blob(ram->ctx, key, g_isfs_buf, (size_t)n);
+  return st == MPX_OK ? ram->read_blob(ram->ctx, key, buf, cap, out_len) : st;
+}
+
+static MpxStatus gx_isfs_write(void *vctx, const char *key, const uint8_t *data,
+                               size_t len) {
+  MpxGxContext *ctx = (MpxGxContext *)vctx;
+  char dir[ISFS_MAXPATH], path[ISFS_MAXPATH];
+  if (ctx == NULL || (data == NULL && len > 0u) ||
+      !gx_isfs_path(key, dir, path)) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  if (len > MPX_KV_VALUE_MAX) {
+    return MPX_ERR_CAPACITY;
+  }
+  (void)ISFS_CreateDir("/shared2/mpx", 0u, ISFS_OPEN_RW, ISFS_OPEN_RW,
+                       ISFS_OPEN_RW);
+  (void)ISFS_CreateDir(dir, 0u, ISFS_OPEN_RW, ISFS_OPEN_RW, ISFS_OPEN_RW);
+  (void)ISFS_Delete(path);
+  s32 rc = ISFS_CreateFile(path, 0u, ISFS_OPEN_RW, ISFS_OPEN_RW, ISFS_OPEN_RW);
+  if (rc < 0 && rc != GX_ISFS_EEXIST) {
+    return MPX_ERR_IO;
+  }
+  s32 fd = ISFS_Open(path, ISFS_OPEN_WRITE);
+  if (fd < 0) {
+    return MPX_ERR_IO;
+  }
+  if (len > 0u) {
+    memcpy(g_isfs_buf, data, len);
+    DCFlushRange(g_isfs_buf, (u32)len);
+    rc = ISFS_Write(fd, g_isfs_buf, (u32)len);
+  } else {
+    rc = 0;
+  }
+  s32 cl = ISFS_Close(fd);
+  if (rc < 0 || cl < 0) {
+    return MPX_ERR_IO;
+  }
+  return ctx->ram_storage.write_blob(&ctx->storage_ctx, key, data, len);
+}
+
+static MpxStatus gx_isfs_delete(void *vctx, const char *key) {
+  MpxGxContext *ctx = (MpxGxContext *)vctx;
+  char dir[ISFS_MAXPATH], path[ISFS_MAXPATH];
+  if (ctx == NULL || !gx_isfs_path(key, dir, path)) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  s32 rc = ISFS_Delete(path);
+  if (rc < 0 && rc != GX_ISFS_ENOENT) {
+    return MPX_ERR_IO;
+  }
+  MpxStatus st = ctx->ram_storage.delete_blob(&ctx->storage_ctx, key);
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND) {
+    return st;
+  }
+  return rc == GX_ISFS_ENOENT ? MPX_ERR_NOT_FOUND : MPX_OK;
+}
 #endif
 
 MpxStatus mpx_gx_hal_init_network(MpxGxContext *ctx, bool use_dhcp,
@@ -1272,6 +1386,13 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
     out_hal->storage =
         (MpxStorageHal){ctx, gx_card_read, gx_card_write, gx_card_delete};
   }
+#elif defined(__WII__)
+  if (ISFS_Initialize() == ISFS_OK) {
+    ctx->isfs_mounted = true;
+    ctx->ram_storage = out_hal->storage;
+    out_hal->storage =
+        (MpxStorageHal){ctx, gx_isfs_read, gx_isfs_write, gx_isfs_delete};
+  }
 #endif
 
   ctx->initialized = true;
@@ -1308,6 +1429,11 @@ MpxStatus mpx_gx_hal_shutdown(MpxGxContext *ctx) {
       st = MPX_ERR_IO;
     }
     ctx->card_mounted = false;
+  }
+#elif defined(__WII__)
+  if (ctx->isfs_mounted) {
+    (void)ISFS_Deinitialize();
+    ctx->isfs_mounted = false;
   }
 #endif
   ctx->initialized = false;

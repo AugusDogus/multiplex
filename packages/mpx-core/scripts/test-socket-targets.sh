@@ -57,7 +57,7 @@ if command -v podman >/dev/null && podman image exists "$image"; then
       "$DEVKITPPC/bin/powerpc-eabi-gcc" -std=c11 -Wall -Wextra -Werror -pedantic \
         -O2 -DGEKKO $target -mcpu=750 -meabi -mhard-float -I/core/include \
         -isystem "$DEVKITPRO/libogc/include" -c /core/src/mpx_sock_hal.c \
-        /core/src/mpx_player.c /core/src/mpx_plex.c
+        /core/src/mpx_player.c /core/src/mpx_plex.c /core/src/mpx_jpeg.c
       echo "PASS: devkitPPC $target socket, player and Plex objects"
       if [ -d /mbedtls ]; then
         "$DEVKITPPC/bin/powerpc-eabi-gcc" -std=c11 -Wall -Wextra -Werror -pedantic \
