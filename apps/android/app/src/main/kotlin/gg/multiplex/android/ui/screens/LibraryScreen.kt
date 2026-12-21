@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.downloads.DownloadState
@@ -81,30 +82,39 @@ private fun bottomClearance(): Dp {
  * across Movies and TV, offline downloads, then a shelf per Movies, TV and Music library.
  */
 @Composable
-fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit, onLiveTv: () -> Unit, onPhotos: () -> Unit) {
+fun HomeScreen(
+    home: Home,
+    viewModel: AppViewModel,
+    onPlay: () -> Unit,
+    onOpen: (MediaItem) -> Unit,
+    onLiveTv: () -> Unit,
+    onPhotos: () -> Unit,
+    onOpenKind: (MediaKind) -> Unit = {},
+) {
     val downloads = LocalDownloads.current
     val offline = downloads.values.filterIsInstance<DownloadState.Done>().map { it.item }
     val shelves = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv || it.kind == MediaKind.Music }
+    val hasLiveTv = home.liveTv?.channels?.isNotEmpty() == true
+    val hasPhotos = home.libraries.any { it.kind == MediaKind.Photos && it.items.isNotEmpty() }
     val featured = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv }.flatMap { it.items }
     val hero = featured.firstOrNull { it.art != null } ?: featured.firstOrNull()
     val resume = resumeFor(null, home.continueWatching)
     val spacing = Multiplex.spacing
+    val expanded = Multiplex.viewport.isExpanded
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance()), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
-        if (hero != null) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = if (expanded && hero != null) 0.dp else LocalChromePadding.current.calculateTopPadding(),
+            bottom = bottomClearance(),
+        ),
+        verticalArrangement = Arrangement.spacedBy(spacing.gutter),
+    ) {
+        if (expanded && hero != null) {
             item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
-        } else {
-            item(key = "top") { Spacer(Modifier.height(LocalChromePadding.current.calculateTopPadding())) }
-        }
-        // Secondary libraries sit with the hero, matching iOS and Web, never stranded by the nav bar.
-        item(key = "kinds") {
-            LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-                item(key = "live") { KindChip(MediaKind.LiveTv.label, Icons.Default.LiveTv, onLiveTv) }
-                item(key = "photos") { KindChip(MediaKind.Photos.label, Icons.Default.PhotoLibrary, onPhotos) }
-            }
         }
         if (resume.isNotEmpty()) {
-            item(key = "continue") { ContinueWatchingShelf(resume, onResume = { viewModel.open(it); onPlay() }) }
+            item(key = "continue") { ContinueWatchingShelf(resume, posterOnly = !expanded, onResume = { viewModel.open(it); onPlay() }) }
         }
         if (offline.isNotEmpty()) {
             item(key = "downloads") {
@@ -121,7 +131,22 @@ fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: 
                 }
             }
         }
-        items(shelves, key = { it.section.key }) { library -> LibraryShelf(library, onOpen) }
+        items(shelves, key = { it.section.key }) { library ->
+            LibraryShelf(
+                library,
+                serverName = home.server.name,
+                onOpen = onOpen,
+                onHeaderClick = { onOpenKind(library.kind) },
+            )
+        }
+        if (hasLiveTv || hasPhotos) {
+            item(key = "kinds") {
+                LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                    if (hasLiveTv) item(key = "live") { KindChip(MediaKind.LiveTv.label, Icons.Default.LiveTv, onLiveTv) }
+                    if (hasPhotos) item(key = "photos") { KindChip(MediaKind.Photos.label, Icons.Default.PhotoLibrary, onPhotos) }
+                }
+            }
+        }
     }
 }
 
@@ -157,10 +182,21 @@ private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, o
 }
 
 @Composable
-private fun LibraryShelf(library: Library, onOpen: (MediaItem) -> Unit) {
+private fun LibraryShelf(
+    library: Library,
+    onOpen: (MediaItem) -> Unit,
+    serverName: String? = null,
+    onHeaderClick: (() -> Unit)? = null,
+) {
     val aspect = aspectFor(library.kind)
     val width = posterWidth(aspect)
-    MultiplexShelf(library.section.title, library.items, key = { it.ratingKey }) { item ->
+    MultiplexShelf(
+        title = library.section.title,
+        items = library.items,
+        key = { it.ratingKey },
+        subtitle = serverName,
+        onHeaderClick = onHeaderClick,
+    ) { item ->
         MultiplexTile(item.title, item.thumb, aspect, width, onClick = { onOpen(item) }, subtitle = item.year?.toString() ?: item.parentTitle)
     }
 }
@@ -224,19 +260,29 @@ fun LibraryScreen(
     }
 }
 
-/** Continue Watching: 16:9 stills with resume bars; a tap resumes immediately. */
+/** Continue Watching: crisp 2:3 posters on compact phones (3 across), 16:9 stills on expanded screens. */
 @Composable
-private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) -> Unit) {
-    // A still spans two poster columns so the next one still peeks in.
-    val width = posterWidth() * 2
+private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) -> Unit, posterOnly: Boolean = false) {
+    val aspect = if (posterOnly) MultiplexTokens.Primitive.TilePoster else MultiplexTokens.Primitive.TileStill
+    val width = if (posterOnly) posterWidth(MultiplexTokens.Primitive.TilePoster) else posterWidth() * 2
     MultiplexShelf("Continue Watching", items, key = { it.ratingKey }) { item ->
+        val art = if (posterOnly) {
+            if (item.type == "episode") item.grandparentThumb ?: item.thumb else item.thumb ?: item.art
+        } else {
+            continueWatchingArt(item)
+        }
+        val sub = if (posterOnly) {
+            episodeNumber(item) ?: item.year?.toString()
+        } else {
+            episodeNumber(item)?.let { "$it · ${item.title}" } ?: item.year?.toString()
+        }
         MultiplexTile(
             title = item.grandparentTitle ?: item.title,
-            imagePath = continueWatchingArt(item),
-            aspect = MultiplexTokens.Primitive.TileStill,
+            imagePath = art,
+            aspect = aspect,
             width = width,
             onClick = { onResume(item) },
-            subtitle = episodeNumber(item)?.let { "$it · ${item.title}" } ?: item.year?.toString(),
+            subtitle = sub,
             progress = item.progress,
         )
     }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -40,9 +41,11 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -250,7 +253,23 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         LibraryScreen(kind, home.libraries, home.continueWatching, viewModel, onPlay = openPlayer, onOpen = openItem)
                     }
                     when (destination) {
-                        Destination.Home -> HomeScreen(home, viewModel, onPlay = openPlayer, onOpen = openItem, onLiveTv = { page = Page.LiveTv }, onPhotos = { page = Page.Photos })
+                        Destination.Home -> HomeScreen(
+                            home,
+                            viewModel,
+                            onPlay = openPlayer,
+                            onOpen = openItem,
+                            onLiveTv = { page = Page.LiveTv },
+                            onPhotos = { page = Page.Photos },
+                            onOpenKind = { kind ->
+                                when (kind) {
+                                    MediaKind.Movies -> destination = Destination.Movies
+                                    MediaKind.Tv -> destination = Destination.Tv
+                                    MediaKind.Music -> destination = Destination.Music
+                                    MediaKind.LiveTv -> page = Page.LiveTv
+                                    MediaKind.Photos -> page = Page.Photos
+                                }
+                            },
+                        )
                         Destination.Movies -> library(MediaKind.Movies)
                         Destination.Tv -> library(MediaKind.Tv)
                         Destination.Music -> library(MediaKind.Music)
@@ -259,10 +278,11 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 }
                 TopChrome(
                     home = home,
+                    solid = !Multiplex.viewport.isExpanded && destination == Destination.Home,
                     onServers = { serversOpen = true },
                     onSearch = { searching = true },
                     onProfiles = { profilesOpen = true },
-                    modifier = Modifier.align(Alignment.TopEnd).onSizeChanged { topChromePx = it.height }.statusBarsPadding().padding(spacing.half),
+                    modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height },
                 )
             }
         }
@@ -293,28 +313,21 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
         } else {
             Box(Modifier.fillMaxSize()) {
                 content(Modifier.fillMaxSize().hazeSource(haze))
-                // Shelves fade into the canvas under the floating bar, so artwork never peeks through the gap beneath it.
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(with(density) { bottomChromePx.toDp() })
-                        .background(Brush.verticalGradient(0f to Multiplex.palette.canvas.copy(alpha = 0f), 1f to Multiplex.palette.canvas)),
-                )
                 Column(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .onSizeChanged { bottomChromePx = it.height }
-                        .navigationBarsPadding()
-                        .padding(horizontal = spacing.half, vertical = spacing.quarter),
+                        .fillMaxWidth()
+                        .onSizeChanged { bottomChromePx = it.height },
                     verticalArrangement = Arrangement.spacedBy(spacing.quarter),
                 ) {
-                    MiniPlayerSlot(viewModel, onOpen = openPlayer)
-                    // Floating monochrome navigation bar over Haze glass; five tabs never clip their labels.
+                    Box(Modifier.padding(horizontal = spacing.half)) {
+                        MiniPlayerSlot(viewModel, onOpen = openPlayer)
+                    }
+                    // Grounded full-width edge-to-edge Material 3 navigation bar: zero bottom gap or poster bleed.
+                    HorizontalDivider(color = Multiplex.palette.surface3)
                     NavigationBar(
-                        modifier = Modifier.fillMaxWidth().clip(Multiplex.sheetShape).multiplexGlass(haze),
-                        containerColor = Color.Transparent,
-                        windowInsets = WindowInsets(0),
+                        modifier = Modifier.fillMaxWidth(),
+                        containerColor = Multiplex.palette.surface1,
                     ) {
                         val navColors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Multiplex.palette.textPrimary,
@@ -450,25 +463,76 @@ private fun PlayerSlot(viewModel: AppViewModel, serverName: String, synced: Bool
     }
 }
 
-/** Server switcher, search and profile switcher, floating over every top-level tab. */
+/** Clean wordmark + quiet icon actions on Home; floating server pill + icons over hero tabs. */
 @Composable
-private fun TopChrome(home: Home, onServers: () -> Unit, onSearch: () -> Unit, onProfiles: () -> Unit, modifier: Modifier = Modifier) {
+private fun TopChrome(
+    home: Home,
+    solid: Boolean,
+    onServers: () -> Unit,
+    onSearch: () -> Unit,
+    onProfiles: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = Multiplex.spacing
+    val barModifier = modifier
+        .fillMaxWidth()
+        .then(if (solid) Modifier.background(Multiplex.palette.canvas.copy(alpha = 0.96f)) else Modifier)
+        .statusBarsPadding()
+        .padding(horizontal = spacing.gutter, vertical = spacing.quarter)
+
     Row(
-        modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter, Alignment.End),
+        barModifier,
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FilledTonalButton(onClick = onServers, modifier = Modifier.weight(1f, fill = false)) {
-            Icon(Icons.Default.Dns, null)
-            Text(home.server.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (solid) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.half),
+            ) {
+                MultiplexLogo(size = spacing.gutter + spacing.quarter, tint = Multiplex.palette.textPrimary)
+                Text(
+                    "Multiplex",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Multiplex.palette.textPrimary,
+                )
+            }
+        } else {
+            FilledTonalButton(onClick = onServers) {
+                Icon(Icons.Default.Dns, null)
+                Text(home.server.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        FilledTonalIconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
-        FilledTonalIconButton(onClick = onProfiles) {
-            val thumb = home.session.user.thumb
-            if (thumb != null) {
-                AsyncImage(model = thumb, contentDescription = "Profiles (${home.session.user.title})", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(spacing.quarter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (solid) {
+                IconButton(onClick = onSearch) {
+                    Icon(Icons.Default.Search, "Search", tint = Multiplex.palette.textPrimary)
+                }
+                IconButton(onClick = onServers) {
+                    Icon(Icons.Default.Dns, "Servers (${home.server.name})", tint = Multiplex.palette.textPrimary)
+                }
             } else {
-                Icon(Icons.Default.AccountCircle, "Profiles (${home.session.user.title})")
+                FilledTonalIconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
+            }
+            IconButton(onClick = onProfiles) {
+                val thumb = home.session.user.thumb
+                if (thumb != null) {
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = "Profiles (${home.session.user.title})",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(spacing.gutter + spacing.half).clip(CircleShape),
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.AccountCircle,
+                        "Profiles (${home.session.user.title})",
+                        tint = Multiplex.palette.textPrimary,
+                    )
+                }
             }
         }
     }

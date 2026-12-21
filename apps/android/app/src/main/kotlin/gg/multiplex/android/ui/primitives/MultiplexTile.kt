@@ -1,6 +1,7 @@
 package gg.multiplex.android.ui.primitives
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,6 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -114,12 +120,30 @@ fun MultiplexTile(
             }
             badge?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }
             progress?.let {
-                LinearProgressIndicator(
-                    progress = { it },
-                    color = Multiplex.palette.accent,
-                    trackColor = Multiplex.palette.surface4,
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp),
-                )
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                1f to Multiplex.palette.canvas.copy(alpha = 0.72f),
+                            ),
+                        )
+                        .padding(horizontal = Multiplex.spacing.quarter, vertical = Multiplex.spacing.quarter),
+                ) {
+                    LinearProgressIndicator(
+                        progress = { it },
+                        color = Multiplex.palette.accent,
+                        trackColor = Multiplex.palette.textPrimary.copy(alpha = 0.28f),
+                        strokeCap = StrokeCap.Round,
+                        drawStopIndicator = {},
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp)
+                            .clip(CircleShape),
+                    )
+                }
             }
         }
         Text(title, style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -129,9 +153,18 @@ fun MultiplexTile(
     }
 }
 
-/** Poster height from the tier's poster token, scaled to the viewport. */
+/**
+ * Poster width scaled to the viewport. On compact phones, sized so 3 crisp posters fit across
+ * with a subtle peek of the 4th (matching high-density native media apps).
+ */
 @Composable
 fun posterWidth(aspect: MultiplexAspect = MultiplexTokens.Primitive.TilePoster): Dp {
+    val viewport = Multiplex.viewport
+    if (!viewport.isExpanded && aspect == MultiplexTokens.Primitive.TilePoster) {
+        val spacing = Multiplex.spacing
+        val available = viewport.width - spacing.gutter * 2 - spacing.half * 2
+        return (available / 3.12f).coerceAtLeast(viewport.logical(Multiplex.env.caps.posterHeight) * aspect.ratio * 0.65f)
+    }
     val caps = Multiplex.env.caps
-    return Multiplex.viewport.logical(caps.posterHeight) * aspect.ratio
+    return viewport.logical(caps.posterHeight) * aspect.ratio
 }
