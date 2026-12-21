@@ -8,13 +8,12 @@ use crate::{
     net::Client,
     playback::PlaybackTelemetry,
 };
-use mpx_core_rs::{LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
+use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
 use mpx_protocol::{
-    ArtworkRef, AudioCodec, ChatMessage, ClientCapabilities, DriftConfig, LibraryShelf,
-    LiveTvChannel, LobbyStartPolicy, MediaItem, MediaKind, MovieItem, MusicTrack, Participant,
-    PhotoItem, ReactionEvent, TierProfile, TvEpisode,
+    ArtworkRef, AudioCodec, ClientCapabilities, DriftConfig, LibraryShelf, LiveTvChannel,
+    LobbyStartPolicy, MediaItem, MediaKind, MovieItem, MusicTrack, Participant, PhotoItem,
+    TierProfile, TvEpisode,
 };
-use mpx_tokens::primitive;
 use rune::Key;
 
 use crate::playback::{
@@ -143,10 +142,10 @@ pub struct WatchTogetherState {
     pub participants: Vec<Participant>,
     pub syncplay: SyncplayMachine,
     pub lobby: LobbyMachine,
-    pub social: SocialLog,
+    /// Plex user id of this desktop's seat, used for the Ready toggle and host-only Start.
+    pub local_user_id: u64,
     pub last_drift_ms: i64,
     pub clock_ms: u64,
-    pub(crate) next_msg_seq: u64,
 }
 
 impl WatchTogetherState {
@@ -191,8 +190,6 @@ impl WatchTogetherState {
                 capabilities: ClientCapabilities {
                     can_create_room: false,
                     can_host_control: false,
-                    can_send_chat: false,
-                    can_send_reactions: true,
                     supports_episode_rotation: true,
                     tier: TierProfile::Tier4,
                 },
@@ -219,67 +216,16 @@ impl WatchTogetherState {
             DriftConfig::default(),
         );
 
-        let mut social = SocialLog::new(
-            primitive::CHAT_MAX_MESSAGES as usize,
-            primitive::REACTION_MAX_CONCURRENT as usize,
-        );
-        social.push_chat(ChatMessage {
-            id: String::from("msg-1"),
-            user_id: 1001,
-            author: String::from("Augie"),
-            body: String::from("4K Direct Play locked, zero drift across tiers."),
-            sent_at_ms: 11_200,
-        });
-        social.push_chat(ChatMessage {
-            id: String::from("msg-2"),
-            user_id: 1002,
-            author: String::from("Maya"),
-            body: String::from("Soundtrack sounds incredible on Apple TV!"),
-            sent_at_ms: 11_600,
-        });
-        social.push_reaction(ReactionEvent {
-            id: String::from("rx-1"),
-            user_id: 1003,
-            emoji: String::from("POPCORN"),
-            sent_at_ms: 11_900,
-            expires_at_ms: Some(25_000),
-        });
-        social.push_reaction(ReactionEvent {
-            id: String::from("rx-2"),
-            user_id: 1002,
-            emoji: String::from("FIRE"),
-            sent_at_ms: 11_950,
-            expires_at_ms: Some(25_000),
-        });
-
         Self {
             room_id: String::from("wt-multiplex-cinema-01"),
             room_title: String::from("Friday Night Cinema"),
             participants,
             syncplay,
             lobby,
-            social,
+            local_user_id: 1001,
             last_drift_ms: 14,
             clock_ms: 12_000,
-            next_msg_seq: 3,
         }
-    }
-
-    /// Triggers a Watch Together reaction burst from the local desktop seat.
-    pub fn send_reaction(&mut self, emoji: &str) {
-        self.clock_ms = self.clock_ms.saturating_add(250);
-        let id = format!("rx-{}", self.next_msg_seq);
-        self.next_msg_seq = self.next_msg_seq.saturating_add(1);
-        self.social.push_reaction(ReactionEvent {
-            id,
-            user_id: 1001,
-            emoji: emoji.to_owned(),
-            sent_at_ms: self.clock_ms,
-            expires_at_ms: Some(
-                self.clock_ms
-                    .saturating_add(u64::from(primitive::REACTION_DURATION_MS)),
-            ),
-        });
     }
 
     /// Applies a local play/pause toggle through [`SyncplayMachine`].
@@ -325,7 +271,6 @@ enum Input {
     Browse,
     Join(String),
     Pin(String, String),
-    Chat(String),
     Search(String),
 }
 
@@ -1085,12 +1030,11 @@ impl DesktopState {
                 "•".repeat(pin.len())
             ),
             Input::Join(id) => format!("Room ID  {id}_"),
-            Input::Chat(body) => format!("Message  {body}_"),
             Input::Browse if !self.status.is_empty() => self.status.clone(),
             Input::Browse if self.room.room_id.is_empty() => {
                 "R  Room    N  Create    I  Invite    J  Join    1-5  Libraries".into()
             }
-            Input::Browse => "C  Chat    G  React    L  Leave    A/S  Tracks".into(),
+            Input::Browse => "Y  Ready    L  Leave    A/S  Tracks".into(),
         }
     }
     fn set_offset(&mut self, key: &str, offset: u64) {
@@ -1406,11 +1350,53 @@ impl DesktopState {
         next.copied().unwrap_or(tab)
     }
 
-    pub fn react(&mut self, emoji: &str) {
+    /// The local seat in the current Watch Together room, if this desktop has one.
+    #[must_use]
+    pub fn local_seat(&self) -> Option<&Participant> {
+        self.room
+            .participants
+            .iter()
+            .find(|p| p.plex_user_id == self.room.local_user_id)
+    }
+
+    /// Whether the host may start: the lobby policy is met and every present seat is ready.
+    #[must_use]
+    pub fn room_can_start(&self) -> bool {
+        self.room.lobby.can_start_playback()
+            && self
+                .room
+                .participants
+                .iter()
+                .filter(|p| p.is_present)
+                .all(|p| p.is_ready)
+    }
+
+    /// Flips the local seat's SyncPlay ready flag. Live rooms wait for the server echo.
+    pub fn toggle_ready(&mut self) {
+        let Some(ready) = self.local_seat().map(|p| !p.is_ready) else {
+            return;
+        };
         if self.is_live() {
-            self.send(Command::React(emoji.into()))
-        } else {
-            self.room.send_reaction(emoji)
+            self.send(Command::Ready(ready));
+        } else if let Some(seat) = self
+            .room
+            .participants
+            .iter_mut()
+            .find(|p| p.plex_user_id == self.room.local_user_id)
+        {
+            seat.is_ready = ready;
+        }
+    }
+
+    /// Host-only Start: resumes the room's playback through SyncPlay.
+    pub fn start_room(&mut self) {
+        if !self.local_seat().is_some_and(|p| p.is_host) || !self.room_can_start() {
+            return;
+        }
+        if self.is_live() {
+            self.send(Command::Pause(false));
+        } else if self.is_paused() {
+            self.toggle_playback();
         }
     }
     pub fn play_selected(&mut self) {
@@ -1444,7 +1430,6 @@ impl DesktopState {
                     Input::Search(query) if !query.trim().is_empty() => {
                         self.send(Command::Search(query))
                     }
-                    Input::Chat(body) if !body.trim().is_empty() => self.send(Command::Chat(body)),
                     Input::Join(id) if !id.trim().is_empty() => {
                         self.send(Command::Join(id.trim().to_owned()))
                     }
@@ -1464,9 +1449,7 @@ impl DesktopState {
                             }
                             _ => {}
                         }
-                    } else if let Input::Search(text) | Input::Chat(text) | Input::Join(text) =
-                        &mut self.input
-                    {
+                    } else if let Input::Search(text) | Input::Join(text) = &mut self.input {
                         match key {
                             Key::Backspace => {
                                 text.pop();
@@ -1552,11 +1535,7 @@ impl DesktopState {
                     self.show_room_panel = true;
                     self.input = Input::Join(String::new());
                 }
-                "c" if in_room => {
-                    self.show_room_panel = true;
-                    self.input = Input::Chat(String::new());
-                }
-                "f" | "g" if in_room => self.react("CLAP"),
+                "y" if in_room => self.toggle_ready(),
                 "l" if in_room => self.send(Command::Leave),
                 "a" | "s" if self.player.is_some() => self.panel = Panel::Settings,
                 "1" | "2" | "3" | "4" | "5" => self.browse(usize::from(t.as_bytes()[0] - b'1'), 0),
@@ -1750,9 +1729,7 @@ impl DesktopState {
             } => {
                 self.select_tile(shelf_idx, tile_idx);
             }
-            FocusTarget::RoomSeat { .. } => {
-                self.react("CLAP");
-            }
+            FocusTarget::RoomSeat { .. } => {}
             FocusTarget::Transport(ctrl) => match ctrl {
                 TransportControl::PlayPause => self.toggle_playback(),
                 TransportControl::SeekBack => self.seek_relative_ms(-15_000),

@@ -145,7 +145,7 @@ test("SyncPlay requires an approved token and membership even with a claimed use
   expect(code).toBe(1008);
   expect(await (await request("/emulate/status")).json()).toMatchObject({ clients: 0 });
 });
-test("PIN, discovery, five libraries, room, two SyncPlay peers and social fan-out", async () => {
+test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observer", async () => {
   const preflight = await request("/api/v2/pins", "", "OPTIONS");
   expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("*");
   expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
@@ -245,24 +245,12 @@ test("PIN, discovery, five libraries, room, two SyncPlay peers and social fan-ou
   expect(await alice.next("State")).toMatchObject({ ignoringOnTheFly: { client: 1 } });
   bob.send({ State: { commandId: 1, playstate: { paused: true, position: 0 } } });
   expect(await bob.next("State")).toMatchObject({ commandId: 1, playstate: { position: 42 } });
-  alice.send({ Chat: { id: "m1", body: "Ready?" } });
-  bob.send({ Reaction: { id: "r1", emoji: "popcorn" } });
-  await Promise.all(
-    [alice, bob].map(async (peer) => {
-      expect(await peer.next("Chat")).toMatchObject({ body: "Ready?", userId: 1 });
-      expect(await peer.next("Reaction")).toMatchObject({ emoji: "popcorn", userId: 2 });
-    }),
-  );
-  // An observer joining late gets the latest state and deduplicated chat, never old bursts.
-  alice.send({ Chat: { id: "m1", body: "Duplicate" } });
-  alice.send({ Chat: { id: "m2", body: "Next" } });
-  expect(await bob.next("Chat")).toMatchObject({ id: "m2", body: "Next" });
+  // An observer joining late gets the latest confirmed playback state.
   const observer = await client("observer", room.id, a, 1);
-  expect(await observer.next("Chat")).toMatchObject({ id: "m1", body: "Ready?" });
-  expect(await observer.next("Chat")).toMatchObject({ id: "m2" });
-  bob.send({ Reaction: { id: "r1", emoji: "duplicate" } });
-  bob.send({ Reaction: { id: "r2", emoji: "wave" } });
-  expect(await observer.next("Reaction")).toMatchObject({ id: "r2", emoji: "wave" });
+  observer.send({ List: {} });
+  expect(await observer.next("List")).toMatchObject({
+    [room.id]: { alice: { isReady: true }, bob: { isReady: null }, observer: { isReady: null } },
+  });
   bob.send({ State: { playstate: { paused: false, position: 65 }, commandId: 2 } });
   expect(await alice.next("State")).toMatchObject({
     commandId: 2,

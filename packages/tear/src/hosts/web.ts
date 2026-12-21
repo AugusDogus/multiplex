@@ -10,8 +10,7 @@ export type WebAction =
   /** Hero "Watch Together", then "Start room" in the invite sheet. */
   | { readonly kind: "watch-together" }
   | { readonly kind: "start-room" }
-  | { readonly kind: "toggle-ready" }
-  | { readonly kind: "chat"; readonly body: string };
+  | { readonly kind: "toggle-ready" };
 
 /** The page as a viewer sees it, read from the DOM. */
 export type WebSnapshot = {
@@ -22,13 +21,12 @@ export type WebSnapshot = {
   readonly server: string | null;
   readonly sheet: string | null;
   readonly tiles: number;
-  /** The Watch Together room on screen: its id, phase, seats and chat log. */
+  /** The Watch Together room on screen: its id, phase, seats (by username) and own readiness. */
   readonly room: {
     readonly id: string;
     readonly phase: string;
-    readonly seats: readonly string[];
+    readonly seats: readonly { readonly username: string; readonly ready: boolean }[];
     readonly ready: boolean;
-    readonly chat: readonly string[];
   } | null;
 };
 
@@ -98,16 +96,6 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
       case "toggle-ready":
         await page.click(".mpx-room__actions button[aria-pressed]");
         return { done: true };
-      case "chat": {
-        // A long log scrolls the composer; forced input and a form submit need no scrolling,
-        // which would wait on animation frames tear holds while an act runs.
-        const composer = page.locator("form.mpx-chat__composer");
-        await composer.locator("input").fill(action.body, { force: true });
-        await composer.evaluate((form) => {
-          if (form instanceof HTMLFormElement) form.requestSubmit();
-        });
-        return { done: true };
-      }
     }
   },
   observe: (page: Page) =>
@@ -135,9 +123,14 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
           return {
             id: overline.replace(/^Room /, ""),
             phase: room.getAttribute("data-phase") ?? "",
-            seats: Array.from(room.querySelectorAll(".mpx-seat__name"), (e) => e.textContent ?? ""),
+            seats: Array.from(room.querySelectorAll(".mpx-seat"), (seat) => ({
+              username: (seat.querySelector(".mpx-seat__name")?.textContent ?? "").replace(
+                / \(you\)$/,
+                "",
+              ),
+              ready: seat.getAttribute("data-ready") === "true",
+            })),
             ready: room.querySelector(".mpx-room__actions button[aria-pressed=true]") !== null,
-            chat: Array.from(room.querySelectorAll(".mpx-chat__body"), (e) => e.textContent ?? ""),
           };
         })(),
       };

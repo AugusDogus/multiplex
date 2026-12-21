@@ -53,7 +53,7 @@ class LivenessWatchdogTest {
         val listeners = mutableListOf<SyncPlaySocketListener>()
         val session = SyncPlaySession(
             SyncPlayOptions(
-                url = "ws://emulator/ws", token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4,
+                url = "ws://emulator/ws", token = null, room = "room-1", username = "augie",
                 liveness = LivenessConfig(idlePingMs = 1_000, pongTimeoutMs = 500),
             ),
             transport = { _, listener ->
@@ -173,7 +173,7 @@ class LivenessWatchdogTest {
         val time = VirtualTime(start = 1_000)
         lateinit var listener: SyncPlaySocketListener
         val session = SyncPlaySession(
-            SyncPlayOptions(url = "ws://emulator/ws", token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+            SyncPlayOptions(url = "ws://emulator/ws", token = null, room = "room-1", username = "augie"),
             transport = { _, l ->
                 listener = l
                 FakeSocket()

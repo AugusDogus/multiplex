@@ -78,7 +78,7 @@ test("timeline races preserve resume offsets, one completion and explicit resets
   );
 });
 
-test("four players recover from scrub loss and failover during a social flood", () => {
+test("four players recover from scrub loss and failover", () => {
   const runs = Array.from({ length: 64 }, (_, seed) => simulateChaos(seed, suite));
   expect(runs.filter((run) => run.failures.length > 0)).toEqual([]);
   expect(runs.map(({ seed }) => simulateChaos(seed, suite))).toEqual(runs);

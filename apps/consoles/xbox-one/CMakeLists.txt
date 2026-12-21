@@ -13,7 +13,6 @@ add_executable(multiplex
   main.c
   xbox_one_hal.c
   "${MPX_CORE}/src/mpx_syncplay.c"
-  "${MPX_CORE}/src/mpx_social.c"
   "${MPX_CORE}/src/mpx_drawlist.c"
   "${MPX_CORE}/src/mpx_http.c"
   "${MPX_CORE}/src/mpx_hls.c"

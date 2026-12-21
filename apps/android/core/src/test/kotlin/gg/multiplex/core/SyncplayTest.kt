@@ -63,11 +63,11 @@ class SyncplayTest {
 
     @Test
     fun `frames round trip positions in seconds`() {
-        val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0), nowMs = 0)
+        val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0))
         val ping = buildJsonObject { put("clientLatencyCalculation", 0.0) }
         assertEquals(InboundFrame.State(3, false, 12_345, true, null, clientAck = 3, ping = ping), state)
         assertTrue(Frames.hello("augie", "room-1").contains("\"version\":\"1.6.4\""))
-        assertTrue(Frames.decode("{not json", 0) is InboundFrame.Malformed)
+        assertTrue(Frames.decode("{not json") is InboundFrame.Malformed)
     }
 
     @Test
@@ -75,7 +75,7 @@ class SyncplayTest {
         val sent = mutableListOf<String>()
         lateinit var listener: SyncPlaySocketListener
         val session = SyncPlaySession(
-            SyncPlayOptions(url = "ws://emulator/ws", token = "t", room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+            SyncPlayOptions(url = "ws://emulator/ws", token = "t", room = "room-1", username = "augie"),
             transport = { _, l ->
                 listener = l
                 object : SyncPlaySocket {
@@ -99,11 +99,13 @@ class SyncplayTest {
         assertEquals(5L, session.state.value.machine.commandId)
         assertTrue(sent.last().contains("\"commandId\":5"))
 
-        listener.onMessage("""{"Chat":{"id":"m1","username":"sam","body":"hi"}}""")
-        listener.onMessage("""{"Chat":{"id":"m1","username":"sam","body":"hi"}}""")
-        listener.onMessage("""{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn"}}""")
-        assertEquals(listOf("m1"), session.state.value.social.messages.map { it.id })
-        assertEquals("popcorn", session.state.value.social.lastReaction?.emoji)
+        listener.onMessage("""{"List":{"room-1":{"augie":{"isReady":null},"sam":{"isReady":false}}}}""")
+        assertEquals(setOf("augie", "sam"), session.state.value.seats.keys)
+        assertEquals(false, session.state.value.seats["sam"]?.isReady)
+        assertEquals(PlexResult.ok(Unit), session.setReady(true))
+        assertEquals("""{"Set":{"ready":{"isReady":true}}}""", sent.last())
+        listener.onMessage("""{"Set":{"ready":{"username":"augie","isReady":true}}}""")
+        assertEquals(true, session.state.value.seats["augie"]?.isReady)
     }
 
     @Test
@@ -112,7 +114,7 @@ class SyncplayTest {
         lateinit var listener: SyncPlaySocketListener
         var opened = ""
         val session = SyncPlaySession(
-            SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+            SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = null, room = "room-1", username = "augie"),
             transport = { url, l ->
                 opened = url
                 listener = l
@@ -140,7 +142,7 @@ class SyncplayTest {
     }
 
     private fun liveSession(sent: MutableList<String>, onListener: (SyncPlaySocketListener) -> Unit) = SyncPlaySession(
-        SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4),
+        SyncPlayOptions(url = "wss://syncplay.plex.tv/ws", token = null, room = "room-1", username = "augie"),
         transport = { _, l ->
             onListener(l)
             object : SyncPlaySocket {

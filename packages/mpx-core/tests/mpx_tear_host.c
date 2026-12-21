@@ -16,15 +16,12 @@ typedef enum Coverage {
   ROLLBACK,
   SOFT_NUDGE,
   HARD_SEEK,
-  SOCIAL_EVICTION,
   LABEL_COUNT
 } Coverage;
 
 typedef struct Room {
   MpxSyncState peers[2];
   MpxSyncEvent confirmed;
-  MpxSocialRing social;
-  unsigned messages;
   bool planted;
   Coverage label;
   bool seen[LABEL_COUNT];
@@ -34,8 +31,7 @@ static const char *const labels[LABEL_COUNT] = {
     [SELF_ECHO] = "self-echo",
     [ROLLBACK] = "blackhole-rollback",
     [SOFT_NUDGE] = "soft-nudge",
-    [HARD_SEEK] = "hard-seek",
-    [SOCIAL_EVICTION] = "social-eviction"};
+    [HARD_SEEK] = "hard-seek"};
 
 static void open_room(Room *r, bool planted) {
   *r = (Room){.planted = planted};
@@ -43,7 +39,6 @@ static void open_room(Room *r, bool planted) {
   for (size_t i = 0; i < 2; ++i)
     mpx_sync_init(&r->peers[i], i ? "b" : "a", 0, false, 10000, 0,
                   mpx_drift_config_default());
-  mpx_social_init(&r->social, 2, 2);
 }
 
 /* Silent transport. The actual Plex watchdog must send one probe and close. */
@@ -125,30 +120,6 @@ static const char *blackhole(Room *r, size_t i) {
   return NULL;
 }
 
-static const char *social(Room *r) {
-  MpxChatMessage chat = {0};
-  MpxReactionEvent reaction = {0};
-  snprintf(chat.id, sizeof(chat.id), "%u", ++r->messages);
-  strcpy(reaction.id, chat.id);
-  if (!mpx_social_push_chat(&r->social, &chat) ||
-      mpx_social_push_chat(&r->social, &chat) ||
-      !mpx_social_push_reaction(&r->social, &reaction) ||
-      mpx_social_push_reaction(&r->social, &reaction))
-    return "social-dedup";
-  const MpxChatMessage *first = mpx_social_chat_at(&r->social, 0);
-  const MpxReactionEvent *last = mpx_social_last_reaction(&r->social);
-  char oldest[MPX_MSG_ID_MAX];
-  snprintf(oldest, sizeof(oldest), "%u", r->messages > 1 ? r->messages - 1 : 1);
-  size_t count = r->messages > 1 ? 2 : 1;
-  if (mpx_social_chat_count(&r->social) != count ||
-      r->social.reaction_count != count || !first ||
-      strcmp(first->id, oldest) || !last || strcmp(last->id, reaction.id))
-    return "bounded-social-order";
-  if (r->messages > 2)
-    r->label = SOCIAL_EVICTION;
-  return NULL;
-}
-
 typedef enum Action {
   CLAIM,
   TOGGLE,
@@ -156,14 +127,12 @@ typedef enum Action {
   BLACKHOLE,
   NUDGE,
   SEEK,
-  SOCIAL,
   ACTION_COUNT
 } Action;
 
 static const char *const actions[ACTION_COUNT] = {
     [CLAIM] = "claim",         [TOGGLE] = "toggle", [ACK] = "ack",
-    [BLACKHOLE] = "blackhole", [NUDGE] = "nudge",   [SEEK] = "seek",
-    [SOCIAL] = "social"};
+    [BLACKHOLE] = "blackhole", [NUDGE] = "nudge",   [SEEK] = "seek"};
 
 static Action read_action(MpxStrSlice request, uint64_t *peer) {
   MpxStrSlice action;
@@ -184,8 +153,6 @@ static Action read_action(MpxStrSlice request, uint64_t *peer) {
 static const char *act(Room *r, Action op, size_t i) {
   MpxSyncState *p = &r->peers[i], *other = &r->peers[1 - i];
   r->label = NONE;
-  if (op == SOCIAL)
-    return social(r);
   if (op == CLAIM || op == TOGGLE) {
     if (other->authority == MPX_AUTH_CLAIMED)
       return NULL;
@@ -325,9 +292,9 @@ static bool dispatch(FILE *out, Room *room, MpxStrSlice request) {
   } else if (!strcmp(op, "settle")) {
     fprintf(out,
             ",\"result\":{\"confirmed\":%" PRIu64 ",\"a\":%" PRIu64
-            ",\"b\":%" PRIu64 ",\"messages\":%u}",
+            ",\"b\":%" PRIu64 "}",
             room->confirmed.command_id, room->peers[0].command_id,
-            room->peers[1].command_id, room->messages);
+            room->peers[1].command_id);
   } else if (strcmp(op, "reply") && strcmp(op, "close") && strcmp(op, "turn")) {
     protocol = "Unsupported Tear request";
   }

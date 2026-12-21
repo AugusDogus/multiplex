@@ -1,26 +1,29 @@
 /**
  * Browser system: the production build of `apps/web` in headless Chromium, signed in against the
  * real `@multiplex/emulate` server through tear's switch, starts a Watch Together room from the
- * home screen and chats in its lobby, while `bob`, a real web client in its own process, joins the
- * same room and chats back. Each step reads the page's real DOM.
+ * home screen and toggles ready in its lobby, while `bob`, a real web client in its own process,
+ * joins the same room and toggles ready too. Each step reads the page's real DOM: both seats, and
+ * each viewer's readiness, must agree between the page and bob once nothing is held.
  */
 import { assert, choice, env, expect, test, type Choice, type TestAction } from "@anomaly/tear/mbt";
 import { emulatorHost } from "./hosts/emulator";
-import { type PeerAction, type PeerReply, type PeerSnapshot, peerHost } from "./hosts/peer";
+import { type PeerAction, type PeerSnapshot, peerHost } from "./hosts/peer";
 import { type WebAction, type WebSnapshot, webHost } from "./hosts/web";
 
 type Act = { readonly web: WebAction } | { readonly bob: PeerAction } | TestAction;
 type State = {
   bobJoining: boolean;
-  chats: number;
-  /** Chat bodies typed into the page's composer, and bob's chats the room acknowledged. */
-  webChats: string[];
-  bobChats: string[];
+  /** Bob's ready toggles still awaiting a reply. */
+  bobReadying: number;
   held: string[];
 };
 
 const hosts = { emulator: emulatorHost, web: webHost, bob: peerHost() };
 const links = ["bob>emulator", "emulator>bob"];
+
+/** Seats sorted by username, the order bob's snapshot reports them in. */
+const bySeat = (seats: readonly { readonly username: string; readonly ready: boolean }[]) =>
+  seats.toSorted((x, y) => (x.username < y.username ? -1 : x.username > y.username ? 1 : 0));
 
 const snapshots = (w: { readonly snapshots: unknown }) =>
   w.snapshots as { readonly web?: WebSnapshot; readonly bob?: PeerSnapshot };
@@ -34,7 +37,7 @@ export default test<Act, State, typeof hosts>({
   horizonMs: 250,
   allowPending: true,
   cover: { "page-in-room": 50, "bob-in-page-room": 25 },
-  state: () => ({ bobJoining: false, chats: 0, webChats: [], bobChats: [], held: [] }),
+  state: () => ({ bobJoining: false, bobReadying: 0, held: [] }),
   choices(w): Choice<Act>[] {
     const { web: page, bob } = snapshots(w);
     if (!page || !bob) return [];
@@ -50,14 +53,11 @@ export default test<Act, State, typeof hosts>({
       else out.push(web({ kind: "watch-together" }), web({ kind: "open-rooms" }, 1));
     }
     if (page.room) {
-      out.push(web({ kind: "toggle-ready" }, 2));
-      out.push(web({ kind: "chat", body: `page-${s.chats + 1}` }, 4));
+      out.push(web({ kind: "toggle-ready" }, 4));
       if (!bob.joined && !s.bobJoining)
         out.push(choice<Act>({ bob: { kind: "join", room: page.room.id } }, 8));
-      if (bob.open) {
-        out.push(choice<Act>({ bob: { kind: "chat", body: `bob-${s.chats + 1}` } }, 4));
-        out.push(choice<Act>({ bob: { kind: "react", emoji: "👏" } }, 1));
-      }
+      if (bob.open)
+        out.push(choice<Act>({ bob: { kind: "ready", isReady: bob.ready !== true } }, 4));
       for (const link of links)
         out.push(choice<Act>(s.held.includes(link) ? env.release(link) : env.hold(link), 1));
     }
@@ -66,18 +66,13 @@ export default test<Act, State, typeof hosts>({
   act(w, a) {
     const s = w.state;
     if ("web" in a) {
-      const action = a.web as WebAction;
-      if (action.kind === "chat") {
-        s.chats += 1;
-        s.webChats.push(action.body);
-      }
-      w.hosts.web.send(action);
+      w.hosts.web.send(a.web as WebAction);
       return;
     }
     if ("bob" in a) {
       const action = a.bob as PeerAction;
       if (action.kind === "join") s.bobJoining = true;
-      if (action.kind === "chat") s.chats += 1;
+      if (action.kind === "ready") s.bobReadying += 1;
       w.hosts.bob.send(action);
       return;
     }
@@ -91,12 +86,11 @@ export default test<Act, State, typeof hosts>({
       w.env.release(link);
     } else w.env.advance(1000);
   },
-  reply(w, sent, value) {
+  reply(w, sent) {
     if (sent.host !== "bob") return;
     const action = sent.action as PeerAction;
-    const r = value as PeerReply;
     if (action.kind === "join") w.state.bobJoining = false;
-    if (action.kind === "chat" && r.ok) w.state.bobChats.push(action.body);
+    if (action.kind === "ready") w.state.bobReadying -= 1;
   },
   check(w) {
     const { web: page, bob } = snapshots(w);
@@ -107,17 +101,15 @@ export default test<Act, State, typeof hosts>({
     }
     if (!page.room) return;
     w.collect("page-in-room");
-    const chat = page.room.chat;
-    assert(new Set(chat).size === chat.length, "page-chat-unique", chat.join(", "));
+    const names = page.room.seats.map((seat) => seat.username);
+    assert(new Set(names).size === names.length, "page-seats-unique", names.join(", "));
     const s = w.state;
     if (!bob.open || bob.room !== page.room.id || s.bobJoining || s.held.length > 0) return;
+    if (s.bobReadying > 0) return;
     w.collect("bob-in-page-room");
     expect(page.room.seats.length, "page-shows-both-seats").toEqual(2);
-    const bobBodies = bob.chat.map((m) => m.body);
-    for (const body of s.webChats)
-      assert(bobBodies.includes(body), "page-chat-reached-bob", `bob never got "${body}"`);
-    for (const body of s.bobChats)
-      assert(chat.includes(body), "bob-chat-on-page", `the page never showed bob's "${body}"`);
-    expect(chat.toSorted(), "same-chat").toEqual(bobBodies.toSorted());
+    // The page and bob both read seats from the room's Set frames, so once nothing is held they
+    // must agree on who is seated and who is ready, including each viewer's own toggle.
+    expect(bySeat(page.room.seats), "same-seats").toEqual([...bob.seats]);
   },
 });

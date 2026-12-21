@@ -9,7 +9,6 @@
 pub mod discovery;
 pub mod lobby;
 pub mod rotation;
-pub mod social;
 pub mod syncplay;
 
 pub use discovery::{DiscoveryError, RankedConnection, rank_connections, verify_endpoint};
@@ -18,7 +17,6 @@ pub use rotation::{
     AtomicRoomSwap, LeaderCandidate, LeaderClaim, RotationError, RotationMachine, RotationPhase,
     elect_leader_order, evaluate_leader_claim, failover_delay_ms,
 };
-pub use social::SocialLog;
 pub use syncplay::{
     Authority, RejectReason, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
 };

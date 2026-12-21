@@ -15,7 +15,6 @@ import gg.multiplex.android.ui.screens.aspectForType
 import gg.multiplex.android.ui.screens.connectionLabel
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.speedLabel
-import gg.multiplex.android.ui.primitives.ReactionKind
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.glassAvailable
 import gg.multiplex.core.discovery.VerifiedServer
@@ -95,8 +94,7 @@ class AppUnitTest {
     }
 
     @Test
-    fun `reactions render glyphs and clocks format hours`() {
-        assertEquals(ReactionKind.Popcorn.glyph, ReactionKind.glyph("popcorn"))
+    fun `clocks format hours and short durations`() {
         assertEquals("1:01:05", formatClock(3_665_000))
         assertEquals("0:09", formatClock(9_000))
     }

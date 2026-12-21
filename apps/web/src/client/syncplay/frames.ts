@@ -4,13 +4,6 @@ import { Result, Schema as S } from "effect";
 const protocolVersion = "1.6.4";
 
 const count = S.Int.check(S.isGreaterThanOrEqualTo(0));
-const social = {
-  id: S.String,
-  userId: S.optionalKey(S.NullOr(count)),
-  username: S.optionalKey(S.String),
-  author: S.optionalKey(S.String),
-  sentAtMs: S.optionalKey(S.Finite),
-};
 
 const Inbound = S.Union([
   S.Struct({
@@ -53,8 +46,6 @@ const Inbound = S.Union([
       S.Record(S.String, S.Struct({ isReady: S.optionalKey(S.NullOr(S.Boolean)) })),
     ),
   }),
-  S.Struct({ Chat: S.Struct({ ...social, body: S.String }) }),
-  S.Struct({ Reaction: S.Struct({ ...social, emoji: S.String }) }),
   S.Struct({ Pong: S.Json }),
   S.Struct({ Ping: S.Json }),
   S.Struct({ Error: S.Json }),
@@ -82,9 +73,6 @@ export const Frames = {
 
   ready: (isReady: boolean) => JSON.stringify({ Set: { ready: { isReady } } }),
   list: () => JSON.stringify({ List: {} }),
-  chat: (id: string, body: string) => JSON.stringify({ Chat: { id, body, sentAtMs: Date.now() } }),
-  reaction: (id: string, emoji: string) =>
-    JSON.stringify({ Reaction: { id, emoji, sentAtMs: Date.now() } }),
   ping: (value: number) => JSON.stringify({ Ping: value }),
   pong: (value: unknown) => JSON.stringify({ Pong: value }),
   /**

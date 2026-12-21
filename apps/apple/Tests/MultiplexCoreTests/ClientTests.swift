@@ -1438,7 +1438,7 @@ struct SyncPlayTests {
 
     static func session(_ socket: FakeSocket) -> SyncPlaySession {
         SyncPlaySession(
-            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "tok", room: "room-1", username: "augie", maxMessages: 2, maxReactions: 4, timeout: .seconds(2)),
+            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "tok", room: "room-1", username: "augie", timeout: .seconds(2)),
             transport: socket,
             now: { 10_000 }
         )
@@ -1475,24 +1475,13 @@ struct SyncPlayTests {
         await session.close()
     }
 
-    @Test func chatIsDedupedAndBoundedFromTheWire() async throws {
-        let socket = FakeSocket(onSend: Self.serverReplies)
-        let session = Self.session(socket)
-        try await session.connect()
-        for id in ["m1", "m1", "m2", "m3"] {
-            await socket.deliver(#"{"Chat":{"id":"\#(id)","username":"sam","body":"hi","sentAtMs":1}}"#)
+    @Test func unknownNonPlexFramesAreRejectedAtDecodeBoundary() {
+        #expect(throws: PlexError.syncPlay(.undecodableFrame(reason: "no known SyncPlay frame key"))) {
+            _ = try SyncPlayFrames.decode(#"{"Chat":{"id":"m1","username":"sam","body":"hi","sentAtMs":1}}"#)
         }
-        await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
-
-        var chats: [String] = []
-        for await event in session.events {
-            if case let .chat(message) = event { chats.append(message.id) }
-            if case .reaction = event { break }
+        #expect(throws: PlexError.syncPlay(.undecodableFrame(reason: "no known SyncPlay frame key"))) {
+            _ = try SyncPlayFrames.decode(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
         }
-        #expect(chats == ["m1", "m2", "m3"])
-        #expect(await session.social.messages.map(\.id) == ["m2", "m3"])
-        #expect(await session.social.lastReaction?.emoji == "popcorn")
-        await session.close()
     }
 
     @Test func liveCounterOnlyFramesAreAcknowledgedAndPingIsAnswered() async throws {
@@ -1513,15 +1502,15 @@ struct SyncPlayTests {
         #expect(ack.contains(#""ignoringOnTheFly":{"client":0,"server":1}"#) && !ack.contains("commandId"))
 
         await socket.deliver(#"{"Ping":42}"#)
-        await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
-        for await event in session.events { if case .reaction = event { break } }
+        await socket.deliver(#"{"Set":{"ready":{"username":"sam","isReady":true}}}"#)
+        for await event in session.events { if case .seats = event { break } }
         #expect(await socket.sent.contains(#"{"Pong":42}"#))
         await session.close()
     }
 
     static func liveSession(_ socket: FakeSocket) -> SyncPlaySession {
         SyncPlaySession(
-            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: nil, room: "room-1", username: "augie", maxMessages: 2, maxReactions: 4, timeout: .seconds(2)),
+            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: nil, room: "room-1", username: "augie", timeout: .seconds(2)),
             transport: socket,
             now: { 10_000 }
         )
@@ -1562,8 +1551,8 @@ struct SyncPlayTests {
         #expect(SyncPlaySession.remoteEvent(for: try Self.state(current), machine: claimed, username: "augie", nowMs: 1, localPositionMs: nil) != nil)
         await socket.deliver(stale)
         await socket.deliver(current)
-        await socket.deliver(#"{"Reaction":{"id":"r1","username":"sam","emoji":"popcorn","sentAtMs":2}}"#)
-        for await event in session.events { if case .reaction = event { break } }
+        await socket.deliver(#"{"Set":{"ready":{"username":"sam","isReady":true}}}"#)
+        for await event in session.events { if case .seats = event { break } }
         #expect(await session.machine.authority == .confirmed)
         #expect(await session.machine.commandID == 2)
         await session.close()
@@ -1576,7 +1565,7 @@ struct SyncPlayTests {
 
     @Test func silentServerTimesOut() async {
         let session = SyncPlaySession(
-            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "t", room: "quiet", username: "augie", maxMessages: 2, maxReactions: 2, timeout: .milliseconds(50)),
+            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "t", room: "quiet", username: "augie", timeout: .milliseconds(50)),
             transport: FakeSocket()
         )
         await #expect(throws: PlexError.syncPlay(.timeout(room: "quiet", waitedMs: 50))) {
@@ -1587,7 +1576,7 @@ struct SyncPlayTests {
     @Test func actionsBeforeConnectAreRefused() async {
         let session = Self.session(FakeSocket())
         await #expect(throws: PlexError.syncPlay(.notConnected(room: "room-1"))) {
-            try await session.sendChat("hello")
+            try await session.setReady(true)
         }
         await #expect(throws: PlexError.syncPlay(.notConnected(room: "room-1"))) {
             try await session.seek(to: 42_000)
@@ -1622,8 +1611,6 @@ struct SyncPlayTests {
                 token: "tok",
                 room: "room-1",
                 username: "augie",
-                maxMessages: 4,
-                maxReactions: 4,
                 timeout: .seconds(2),
                 liveness: .init(idlePingMs: 15_000, pongTimeoutMs: 5_000)
             ),
@@ -1708,8 +1695,6 @@ struct SyncPlayTests {
                 token: "tok",
                 room: "room-1",
                 username: "augie",
-                maxMessages: 4,
-                maxReactions: 4,
                 timeout: .seconds(2),
                 liveness: .init(idlePingMs: 30, pongTimeoutMs: 30)
             ),
@@ -1750,8 +1735,6 @@ struct SyncPlayTests {
                 token: "tok",
                 room: "room-1",
                 username: "augie",
-                maxMessages: 4,
-                maxReactions: 4,
                 timeout: .seconds(2),
                 liveness: .init(idlePingMs: 15_000, pongTimeoutMs: 5_000)
             ),
@@ -1772,9 +1755,9 @@ struct SyncPlayTests {
         // Server answers with Pong before pongTimeoutMs elapses.
         clock.advance(by: 2_000)
         await socket.deliver(#"{"Pong":25000}"#)
-        await socket.deliver(#"{"Reaction":{"id":"r-alive","username":"sam","emoji":"fire","sentAtMs":27000}}"#)
+        await socket.deliver(#"{"Set":{"ready":{"username":"sam","isReady":true}}}"#)
         for await event in session.events {
-            if case .reaction = event { break }
+            if case .seats = event { break }
         }
 
         // Advance past the original pong timeout (30_000ms) while staying within 15_000ms of the Pong (27_000ms).
@@ -1802,8 +1785,6 @@ struct SyncPlayTests {
                 token: "tok",
                 room: "room-1",
                 username: "augie",
-                maxMessages: 4,
-                maxReactions: 4,
                 timeout: .seconds(2)
             ),
             transport: transport,
@@ -1861,8 +1842,6 @@ struct SyncPlayTests {
                 token: "tok",
                 room: "room-1",
                 username: "augie",
-                maxMessages: 4,
-                maxReactions: 4,
                 timeout: .seconds(2),
                 localPositionMs: { measured.get() }
             ),

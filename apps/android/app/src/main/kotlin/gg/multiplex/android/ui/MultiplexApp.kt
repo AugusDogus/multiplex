@@ -116,7 +116,7 @@ import gg.multiplex.android.ui.screens.PlaybackErrorBanner
 import gg.multiplex.android.ui.screens.ProfileSheet
 import gg.multiplex.android.ui.screens.PromptPill
 import gg.multiplex.android.ui.screens.QualitySheet
-import gg.multiplex.android.ui.screens.RoomChatSheet
+import gg.multiplex.android.ui.screens.RoomSheet
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.ServerSheet
 import gg.multiplex.android.ui.screens.ShowScreen
@@ -253,7 +253,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
 
     BackHandler(enabled = destination != Destination.Home) { destination = Destination.Home }
 
-    // Starting or joining a room opens its video; the room tab keeps chat and seats one tap away.
+    // Starting or joining a room opens its video; the Rooms tab keeps the roster one tap away.
     val roomId = (together as? TogetherState.InRoom)?.room?.id
     LaunchedEffect(roomId) {
         if (roomId != null) {
@@ -291,7 +291,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         onOpen = openItem,
                         onTune = { airing, channel -> viewModel.tune(airing, channel); playerOpen = true },
                     )
-                    Destination.Rooms -> TogetherScreen(viewModel, home, onWatch = openPlayer)
+                    Destination.Rooms -> TogetherScreen(viewModel, onWatch = openPlayer)
                 }
             }
         }
@@ -590,6 +590,7 @@ private const val HERO_FROST_FRACTION = 0.62f
 
 private enum class PlayerSheet { Tracks, Speed, Quality, Room }
 private const val CHROME_IDLE_MS = 4_000L
+private const val SKIP_CONFIRMATION_MS = 1_200L
 
 /** A double-tap skip to confirm on screen; [serial] restarts the confirmation on repeated taps. */
 private data class SkipFlash(val skip: Skip, val serial: Int)
@@ -603,7 +604,7 @@ private data class SkipFlash(val skip: Skip, val serial: Int)
 @Composable
 private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, serverName: String, synced: Boolean, onClose: () -> Unit) {
     var backProgress by remember { mutableFloatStateOf(0f) }
-    var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
+    var sheet by remember(synced) { mutableStateOf<PlayerSheet?>(null) }
     val details by viewModel.playing.collectAsStateWithLifecycle()
     val video by viewModel.videoPlayback.collectAsStateWithLifecycle()
     val rawTracks by viewModel.engine.tracks.collectAsStateWithLifecycle()
@@ -650,7 +651,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     var flash by remember(status.nowPlaying) { mutableStateOf<SkipFlash?>(null) }
     LaunchedEffect(flash) {
         if (flash != null) {
-            delay(MultiplexTokens.Primitive.ReactionDurationMs.toLong())
+            delay(SKIP_CONFIRMATION_MS)
             flash = null
         }
     }
@@ -740,7 +741,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 }
                 if (synced) {
                     IconButton(onClick = { sheet = PlayerSheet.Room }) {
-                        Icon(Icons.Default.Groups, "Room chat and reactions", tint = Multiplex.palette.textPrimary)
+                        Icon(Icons.Default.Groups, "Watch Together room", tint = Multiplex.palette.textPrimary)
                     }
                 }
             }
@@ -748,7 +749,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     }
     if (pip) return
     when (sheet) {
-        PlayerSheet.Room -> if (synced) RoomChatSheet(viewModel, onDismiss = { sheet = null })
+        PlayerSheet.Room -> if (synced) RoomSheet(viewModel, onDismiss = { sheet = null })
         PlayerSheet.Tracks -> TrackSheet(tracks, onSelect = viewModel::selectTrack, onSubtitlesOff = viewModel::disableSubtitles, onDismiss = { sheet = null })
         PlayerSheet.Speed -> if (!synced) SpeedSheet(status.rate, onPick = viewModel::setSpeed, onDismiss = { sheet = null })
         PlayerSheet.Quality -> QualitySheet(quality, serverName, onPick = viewModel::setQuality, onDismiss = { sheet = null })

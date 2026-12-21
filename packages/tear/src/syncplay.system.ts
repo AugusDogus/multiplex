@@ -2,12 +2,13 @@
  * Whole-system Watch Together test: the real `@multiplex/emulate` server and two real
  * `@multiplex/web` viewers (`alice`, `bob`), each in its own process, every HTTP request and
  * SyncPlay WebSocket frame through tear's switch on one virtual clock. Viewers sign in with a PIN,
- * share a room, play, pause, seek, chat and react while the test holds, releases and cuts their
+ * share a room, play, pause, seek and toggle ready while the test holds, releases and cuts their
  * links, advances time (room heartbeats) and restarts processes.
  *
  * At rest, with both viewers connected and nothing held, the room must agree: the same command,
- * play state, position and chat log, and every chat a viewer was told was sent must have reached
- * the room unless a cut or restart could have dropped it.
+ * play state and position. A viewer's own seat must show the last ready toggle it was told went
+ * out unless a cut, restart or rejoin could have reset it, and a toggle sent while disconnected
+ * must fail rather than report success.
  *
  * Holding `emulator>viewer` long enough is a silent blackhole: no frame, FIN or RST reaches the
  * viewer, so only its liveness watchdog (2s idle, 1s for a Pong) can notice and close the link.
@@ -42,12 +43,20 @@ type State = {
   cut: PeerName[];
   /** Viewers whose inbound link (`emulator>viewer`) has been held at some point. */
   silenced: PeerName[];
-  chats: number;
+  /** Viewers whose reconnect is in flight. */
+  reconnecting: PeerName[];
   /**
-   * Chats viewers sent, whether they were told it went out, and whether the network may have
-   * dropped it (sent on a cut link the viewer still believed open, or before a cut or restart).
+   * Ready toggles viewers sent, in order: the reply so far, whether the viewer was disconnected
+   * (and not reconnecting) when it sent, and whether the room may have lost or reset it (sent on
+   * a cut link the viewer still believed open, or before a cut, restart, rejoin or reconnect).
    */
-  chatLog: { peer: PeerName; body: string; acked: boolean; droppable: boolean }[];
+  readyLog: {
+    peer: PeerName;
+    isReady: boolean;
+    reply: "pending" | "sent" | "failed";
+    offline: boolean;
+    droppable: boolean;
+  }[];
   events: string[];
 };
 
@@ -82,8 +91,8 @@ export default test<Act, State, typeof hosts>({
     held: [],
     cut: [],
     silenced: [],
-    chats: 0,
-    chatLog: [],
+    reconnecting: [],
+    readyLog: [],
     events: [],
   }),
   choices(w): Choice<Act>[] {
@@ -102,14 +111,13 @@ export default test<Act, State, typeof hosts>({
       if (!snap.open) {
         const blocked = s.held.includes(`emulator>${peer}`) || s.held.includes(`${peer}>emulator`);
         if (!blocked) send({ kind: "reconnect" }, 12);
-        // The chat box stays on screen while disconnected; the send must fail, not vanish.
-        send({ kind: "chat", body: `${peer}-${s.chats + 1}` }, 4);
+        // The ready button stays on screen while disconnected; the send must fail, not vanish.
+        send({ kind: "ready", isReady: snap.ready !== true }, 4);
         continue;
       }
       for (const positionMs of positions) send({ kind: "seek", positionMs });
       send({ kind: snap.paused ? "play" : "pause", positionMs: snap.positionMs }, 6);
-      send({ kind: "chat", body: `${peer}-${s.chats + 1}` }, 6);
-      send({ kind: "react", emoji: "🎉" });
+      send({ kind: "ready", isReady: snap.ready !== true }, 6);
       out.push(choice<Act>(env.cut(`${peer}>emulator`), 3));
     }
     for (const link of links) {
@@ -136,19 +144,25 @@ export default test<Act, State, typeof hosts>({
       const peer: PeerName = "alice" in a ? "alice" : "bob";
       const action = ("alice" in a ? a.alice : a.bob) as PeerAction;
       if (action.kind === "join") s.joining.push(peer);
-      if (action.kind === "join" || action.kind === "reconnect")
+      if (action.kind === "join" || action.kind === "reconnect") {
         s.cut = s.cut.filter((p) => p !== peer);
-      if (action.kind === "chat") {
-        s.chats += 1;
+        // A fresh Hello seats the viewer as not ready.
+        for (const r of s.readyLog) if (r.peer === peer) r.droppable = true;
+      }
+      if (action.kind === "ready") {
         const open = snapshotOf(w.snapshots, peer)?.open === true;
-        s.chatLog.push({
+        s.readyLog.push({
           peer,
-          body: action.body,
-          acked: false,
+          isReady: action.isReady,
+          reply: "pending",
+          offline: !open && !s.reconnecting.includes(peer),
           droppable: open && s.cut.includes(peer),
         });
       }
-      if (action.kind === "reconnect") s.events.push("reconnect");
+      if (action.kind === "reconnect") {
+        s.reconnecting.push(peer);
+        s.events.push("reconnect");
+      }
       w.hosts[peer].send(action);
       return;
     }
@@ -168,7 +182,7 @@ export default test<Act, State, typeof hosts>({
         return w.env.release(link);
       case "cut": {
         const peer = peers.find((p) => change.between?.includes(p));
-        for (const c of s.chatLog) c.droppable = true;
+        for (const r of s.readyLog) r.droppable = true;
         if (peer) s.cut.push(peer);
         return w.env.cut((change.between ?? []).join(">"));
       }
@@ -176,7 +190,7 @@ export default test<Act, State, typeof hosts>({
         return w.env.advance(1000);
       case "restart": {
         const host = change.host ?? "";
-        for (const c of s.chatLog) c.droppable = true;
+        for (const r of s.readyLog) r.droppable = true;
         s.events.push("restart");
         if (host === "emulator") {
           // Rooms and tokens live in the emulator's memory: everyone signs in again.
@@ -201,10 +215,9 @@ export default test<Act, State, typeof hosts>({
         s.stale = s.stale.filter((p) => p !== peer);
       }
     }
-    const chat = s.chatLog.find(
-      (c) => c.peer === peer && c.body === (action as { body?: string }).body,
-    );
-    if (action.kind === "chat" && r.ok && chat) chat.acked = true;
+    if (action.kind === "reconnect") s.reconnecting = s.reconnecting.filter((p) => p !== peer);
+    const ready = s.readyLog.find((entry) => entry.peer === peer && entry.reply === "pending");
+    if (action.kind === "ready" && ready) ready.reply = r.ok ? "sent" : "failed";
   },
   check(w) {
     const s = w.state;
@@ -220,32 +233,29 @@ export default test<Act, State, typeof hosts>({
         "no-spurious-heartbeat-timeout",
         `${peer}'s watchdog closed its link ${snap.heartbeatTimeouts} time(s), but frames from the emulator were never held`,
       );
-      const ids = snap.chat.map((m) => m.id);
-      assert(
-        new Set(ids).size === ids.length,
-        "chat-unique",
-        `duplicate chat ids: ${ids.join(", ")}`,
-      );
-      const reactions = snap.reactions;
-      assert(
-        new Set(reactions).size === reactions.length,
-        "reactions-unique",
-        reactions.join(", "),
-      );
-    }
-    // A viewer connected with nothing held has every chat it was told went out (the room
-    // echoes chats to their sender and replays them on rejoin).
-    for (const c of s.chatLog) {
-      const snap = c.peer === "alice" ? a : b;
+      const names = snap.seats.map((seat) => seat.username);
+      assert(new Set(names).size === names.length, "seats-unique", names.join(", "));
+      const mine = s.readyLog.filter((r) => r.peer === peer);
+      for (const r of mine)
+        assert(
+          !(r.offline && r.reply === "sent"),
+          "offline-ready-fails",
+          `${peer} was told its ready toggle went out while it was disconnected`,
+        );
+      // A viewer connected with nothing held sees the room echo its last ready toggle on its own
+      // seat. A missing seat is a presence race, not a readiness one.
       const quiet =
         snap.open &&
-        !s.joining.includes(c.peer) &&
-        !s.held.some((l) => l.split(">").includes(c.peer));
-      if (!c.acked || c.droppable || !quiet || snap.chat.length >= 20) continue;
+        !s.joining.includes(peer) &&
+        !s.reconnecting.includes(peer) &&
+        !s.held.some((l) => l.split(">").includes(peer));
+      const last = mine.findLast((r) => r.reply === "sent");
+      if (!quiet || snap.ready === null || mine.some((r) => r.reply === "pending")) continue;
+      if (!last || last.droppable || last.offline) continue;
       assert(
-        snap.chat.some((m) => m.body === c.body),
-        "sent-chat-reached-room",
-        `${c.peer} was told "${c.body}" was sent, but the room never echoed it`,
+        snap.ready === last.isReady,
+        "sent-ready-reached-room",
+        `${peer} was told it set ready=${last.isReady}, but the room echoes ready=${snap.ready}`,
       );
     }
     if (a.heartbeatTimeouts > 0 || b.heartbeatTimeouts > 0) w.collect("blackhole-detected");
@@ -267,9 +277,5 @@ export default test<Act, State, typeof hosts>({
       "same-position",
       `alice is at ${a.positionMs} ms, bob at ${b.positionMs} ms`,
     );
-    if (a.chat.length < 20 && b.chat.length < 20)
-      expect(a.chat.map((m) => m.id).toSorted(), "same-chat").toEqual(
-        b.chat.map((m) => m.id).toSorted(),
-      );
   },
 });

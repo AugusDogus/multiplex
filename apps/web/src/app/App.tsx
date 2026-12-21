@@ -7,7 +7,7 @@ import { createWebClient, type WebClient } from "../client/index";
 import { type Channel, MediaKind, type MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
-import { MultiplexLimits, MultiplexLogo, Sheet } from "../components/ui";
+import { MultiplexLogo, Sheet } from "../components/ui";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
 import { connectionLabel, type Destination, Header } from "./Header";
@@ -613,10 +613,7 @@ export function App() {
   ) {
     const probe: PositionProbe = { current: () => undefined };
     const sync = await runResult(
-      client.syncplay(session, room, {
-        chatMax: MultiplexLimits.chatMaxMessages,
-        localPositionMs: () => probe.current(),
-      }),
+      client.syncplay(session, room, { localPositionMs: () => probe.current() }),
     );
     if (Result.isFailure(sync)) {
       setNotice(describe(sync.failure));

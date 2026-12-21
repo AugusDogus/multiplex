@@ -16,12 +16,7 @@ extern "C" {
 enum {
   MPX_DEVICE_ID_MAX = 48,
   MPX_MAX_PARTICIPANTS = 16,
-  MPX_SOCIAL_MAX_CHAT = 32,
-  MPX_SOCIAL_MAX_REACTIONS = 16,
-  MPX_MSG_ID_MAX = 32,
-  MPX_AUTHOR_MAX = 32,
-  MPX_BODY_MAX = 160,
-  MPX_EMOJI_MAX = 24,
+  MPX_TEXT_LINE_MAX = 160,
   MPX_DRAWLIST_MAX_CMDS = 384,
   MPX_DRAWLIST_TEXT_ARENA = 4096,
   MPX_MAX_CLIP_DEPTH = 8,
@@ -162,52 +157,6 @@ size_t mpx_elect_leaders(const MpxParticipant *participants, size_t count,
                          size_t *out_indices, size_t max_out);
 
 uint64_t mpx_leader_failover_delay_ms(size_t rank, uint32_t create_stagger_ms);
-
-/* ============================================================================
- * Bounded Deduplicated Watch Together Social Ring (Chat + Reactions)
- * ============================================================================ */
-
-typedef struct MpxChatMessage {
-  char id[MPX_MSG_ID_MAX];
-  uint64_t user_id;
-  char author[MPX_AUTHOR_MAX];
-  char body[MPX_BODY_MAX];
-  uint64_t sent_at_ms;
-} MpxChatMessage;
-
-typedef struct MpxReactionEvent {
-  char id[MPX_MSG_ID_MAX];
-  uint64_t user_id;
-  char emoji[MPX_EMOJI_MAX];
-  uint64_t sent_at_ms;
-} MpxReactionEvent;
-
-typedef struct MpxSocialRing {
-  MpxChatMessage chats[MPX_SOCIAL_MAX_CHAT];
-  size_t chat_capacity;
-  size_t chat_head;
-  size_t chat_count;
-
-  MpxReactionEvent reactions[MPX_SOCIAL_MAX_REACTIONS];
-  size_t reaction_capacity;
-  size_t reaction_head;
-  size_t reaction_count;
-} MpxSocialRing;
-
-MpxStatus mpx_social_init(MpxSocialRing *ring, size_t max_messages,
-                          size_t max_reactions);
-
-bool mpx_social_push_chat(MpxSocialRing *ring, const MpxChatMessage *message);
-
-bool mpx_social_push_reaction(MpxSocialRing *ring,
-                              const MpxReactionEvent *reaction);
-
-size_t mpx_social_chat_count(const MpxSocialRing *ring);
-
-const MpxChatMessage *mpx_social_chat_at(const MpxSocialRing *ring,
-                                         size_t oldest_index);
-
-const MpxReactionEvent *mpx_social_last_reaction(const MpxSocialRing *ring);
 
 /* ============================================================================
  * Multiplex Semantic Palette, Fixed-Point Motion, Safe-Area Layout & GPU DrawList
@@ -489,7 +438,6 @@ typedef struct MpxRoomSpec {
   const char *room_name;
   const MpxParticipant *participants;
   size_t participant_count;
-  const MpxSocialRing *social;
   int32_t drift_ms;
   bool synced;
 } MpxRoomSpec;

@@ -28,6 +28,6 @@ pub use playback::{
     PlaybackIntent, SubtitleFormat, TierProfile, VideoCodec,
 };
 pub use watch_together::{
-    ChatMessage, ClientCapabilities, DriftConfig, LobbyStartPolicy, Participant, ReactionEvent,
-    RotationConfig, SyncplayCommand, SyncplayState, WatchTogetherRoom,
+    ClientCapabilities, DriftConfig, LobbyStartPolicy, Participant, RotationConfig,
+    SyncplayCommand, SyncplayState, WatchTogetherRoom,
 };

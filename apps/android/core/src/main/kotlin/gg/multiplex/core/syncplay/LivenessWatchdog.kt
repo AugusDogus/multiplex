@@ -46,7 +46,7 @@ data class LivenessWatchdog(
     val deadlineMs: Long
         get() = probeSentAtMs?.let { it + config.pongTimeoutMs } ?: (lastInboundMs + config.idlePingMs)
 
-    /** Any inbound frame (State tick, Pong, chat, ...) proves the link is alive. */
+    /** Any inbound frame (such as a State tick or Pong) proves the link is alive. */
     fun onInbound(nowMs: Long): LivenessWatchdog = copy(lastInboundMs = maxOf(lastInboundMs, nowMs), probeSentAtMs = null)
 
     fun poll(nowMs: Long): LivenessStep = when {

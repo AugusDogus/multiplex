@@ -155,7 +155,7 @@ public struct PlayerScreen: View {
         .overlay(alignment: .trailing) {
             if roomVisible {
                 RoomPanel()
-                    .frame(maxWidth: theme.vh(100) * CGFloat(MultiplexTokens.Primitive.heroBackdrop.ratio) * CGFloat(MultiplexTokens.Primitive.chatDrawerWidthPct / 100))
+                    .frame(maxWidth: CGFloat(theme.capabilities.posterWidth) * 1.8)
                     .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
                     .padding(theme.edgeInset)
                     .transition(.move(edge: .trailing))
@@ -709,25 +709,39 @@ public struct WatchTogetherInviteSheet: View {
     }
 }
 
-/// Seats, chat and reactions for the active room.
+/// Active Watch Together room: SyncPlay status, invite link, participant roster, ready toggle and leave.
 public struct RoomPanel: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
 
     public init() {}
 
     public var body: some View {
-        MultiplexRoom(
-            seats: app.room.seats,
-            messages: app.room.messages,
-            bursts: app.room.bursts,
-            canChat: app.room.isActive,
-            inviteCode: app.room.room?.id,
-            isInviteCopied: app.room.copyFeedback.isCopied,
-            inviteToastMessage: app.room.copyFeedback.toastMessage,
-            onCopyInvite: { app.room.copyInviteLink() },
-            onSend: { app.room.sendChat($0) },
-            onReact: { app.room.react($0) }
-        )
+        if let room = app.room.room {
+            MultiplexRoom(
+                title: room.title,
+                sync: app.room.sync,
+                seats: app.room.seats,
+                inviteCode: room.id,
+                isInviteCopied: app.room.copyFeedback.isCopied,
+                inviteToastMessage: app.room.copyFeedback.toastMessage,
+                isLocalReady: app.room.isLocalReady,
+                isActive: app.room.isActive,
+                onCopyInvite: { app.room.copyInviteLink() },
+                onToggleReady: { app.room.toggleReady() },
+                onLeave: { app.room.leave() }
+            )
+        } else {
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                Text("Watch Together")
+                    .font(theme.font(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                Text("Not in a Watch Together room. Start one from any movie or episode, or join from the Rooms tab.")
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            .padding(theme.gap)
+        }
     }
 }
 
@@ -792,18 +806,12 @@ public struct WatchTogetherView: View {
     public var body: some View {
         NavigationStack {
             Group {
-                if let room = app.room.room {
-                    VStack(alignment: .leading, spacing: theme.gap) {
-                        HStack {
-                            Text(room.title).font(theme.font(.title))
-                            Spacer()
-                            Button("Ready") { app.room.setReady(true) }
-                            Button("Leave", role: .destructive) { app.room.leave() }
-                        }
-                        .multiplexGlassButton()
+                if app.room.room != nil {
+                    ScrollView {
                         RoomPanel()
+                            .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+                            .padding(theme.edgeInset)
                     }
-                    .padding(theme.edgeInset)
                 } else if app.room.rooms.isEmpty {
                     Text("No Watch Together rooms yet. Start one from any movie or episode with Watch Together.")
                         .font(theme.font(.body))

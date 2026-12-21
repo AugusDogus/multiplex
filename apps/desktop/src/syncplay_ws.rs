@@ -1,10 +1,7 @@
-//! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state and
-//! social expiry use milliseconds. Only explicit user actions raise a claim.
-use mpx_core_rs::{
-    Authority, LobbyMachine, SocialLog, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
-};
-use mpx_protocol::{ChatMessage, DriftConfig, LobbyStartPolicy, Participant, ReactionEvent};
-use mpx_tokens::primitive;
+//! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state uses
+//! milliseconds. Only explicit user actions raise a claim.
+use mpx_core_rs::{Authority, LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
+use mpx_protocol::{DriftConfig, LobbyStartPolicy, Participant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -18,7 +15,6 @@ use tungstenite::{
     protocol::WebSocketConfig, stream::MaybeTlsStream,
 };
 use url::Url;
-use uuid::Uuid;
 
 use crate::{
     net::{Error, Result, Room, Session, User, now_ms},
@@ -43,17 +39,6 @@ enum Frame {
         ready: Option<Ready>,
     },
     List(HashMap<String, HashMap<String, Ready>>),
-    Chat {
-        #[serde(flatten)]
-        social: Social,
-        body: String,
-        author: Option<String>,
-    },
-    Reaction {
-        #[serde(flatten)]
-        social: Social,
-        emoji: String,
-    },
     Ping(Value),
     Pong(Value),
     Error(serde::de::IgnoredAny),
@@ -83,14 +68,6 @@ struct PresenceEvent {
 struct Ready {
     username: Option<String>,
     is_ready: Option<bool>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Social {
-    id: String,
-    user_id: Option<u64>,
-    username: Option<String>,
-    sent_at_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -185,7 +162,6 @@ impl LivenessWatchdog {
 pub struct Syncplay {
     ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
     pub state: WatchTogetherState,
-    user: User,
     is_emulator: bool,
     watchdog: LivenessWatchdog,
     before_claim: Option<SyncplayMachine>,
@@ -209,13 +185,9 @@ impl WatchTogetherState {
                 host,
                 users.iter().map(|u| u.id),
             ),
-            social: SocialLog::new(
-                primitive::CHAT_MAX_MESSAGES as usize,
-                primitive::REACTION_MAX_CONCURRENT as usize,
-            ),
+            local_user_id: 0,
             last_drift_ms: 0,
             clock_ms: now,
-            next_msg_seq: 0,
         }
     }
     fn presence(&mut self, name: &str, present: bool, ready: Option<bool>) {
@@ -303,11 +275,11 @@ impl Syncplay {
         let mut state = WatchTogetherState::empty(&device, &room.users);
         state.room_id = room.id;
         state.room_title = room.title;
+        state.local_user_id = session.user.id;
         let username=json!({"userID":session.user.id.to_string(),"deviceIdentifier":device,"deviceName":"Multiplex Desktop"}).to_string();
         let mut this = Self {
             ws: Some(ws),
             state,
-            user: session.user.clone(),
             is_emulator: session.emulator_origin().is_some(),
             watchdog: LivenessWatchdog::new(15_000, 5_000),
             before_claim: None,
@@ -345,15 +317,6 @@ impl Syncplay {
     }
     pub fn ready(&mut self, value: bool) -> Result<()> {
         self.send(json!({"Set":{"ready":{"isReady":value}}}))
-    }
-    pub fn chat(&mut self, body: &str) -> Result<()> {
-        if body.trim().is_empty() {
-            return Err(Error::Frame);
-        }
-        self.send(json!({"Chat":{"id":Uuid::new_v4().to_string(),"body":body,"author":self.user.name(),"userId":self.user.id,"sentAtMs":now_ms()}}))
-    }
-    pub fn react(&mut self, emoji: &str) -> Result<()> {
-        self.send(json!({"Reaction":{"id":Uuid::new_v4().to_string(),"emoji":emoji,"userId":self.user.id,"sentAtMs":now_ms()}}))
     }
     pub fn control(&mut self, position_ms: u64, paused: Option<bool>) -> Result<SyncplayOutcome> {
         if self.ws.is_none() {
@@ -393,9 +356,6 @@ impl Syncplay {
         sample: impl FnOnce() -> Option<u64>,
     ) -> Result<Option<SyncplayOutcome>> {
         self.state.clock_ms = now_ms();
-        self.state
-            .social
-            .prune_expired_reactions(self.state.clock_ms);
         let ws = self.ws.as_mut().ok_or(Error::Socket)?;
         let message = match ws.read() {
             Ok(message) => message,
@@ -465,30 +425,6 @@ impl Syncplay {
                         .presence(&name, true, Some(is_ready.unwrap_or(false)));
                 }
             }
-            Frame::Chat {
-                social,
-                body,
-                author,
-            } => {
-                let (user_id, name) = self.author(&social);
-                self.state.social.push_chat(ChatMessage {
-                    id: social.id,
-                    user_id,
-                    author: author.unwrap_or(name),
-                    body,
-                    sent_at_ms: social.sent_at_ms.unwrap_or(now),
-                });
-            }
-            Frame::Reaction { social, emoji } => {
-                let (user_id, _) = self.author(&social);
-                self.state.social.push_reaction(ReactionEvent {
-                    id: social.id,
-                    user_id,
-                    emoji,
-                    sent_at_ms: social.sent_at_ms.unwrap_or(now),
-                    expires_at_ms: Some(now.saturating_add(primitive::REACTION_DURATION_MS.into())),
-                });
-            }
             Frame::State {
                 command,
                 playstate,
@@ -542,20 +478,6 @@ impl Syncplay {
             }
         }
         Ok(None)
-    }
-    fn author(&self, social: &Social) -> (u64, String) {
-        let name = social.username.as_deref().unwrap_or("Viewer");
-        let id = social
-            .user_id
-            .or_else(|| identity(name).map(|p| p.0))
-            .unwrap_or_default();
-        let author = self
-            .state
-            .participants
-            .iter()
-            .find(|p| p.plex_user_id == id)
-            .map_or(name, |p| &p.display_name);
-        (id, author.into())
     }
 }
 impl Drop for Syncplay {

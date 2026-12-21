@@ -8,15 +8,13 @@ public struct Seat: Sendable, Equatable, Identifiable {
 }
 
 /// Direct SyncPlay 1.6.4 peer over `syncplay.plex.tv` (or the emulator). Holds the arbitrated
-/// playback state, seats, the bounded chat log and recent reactions. Every inbound frame is
-/// decoded at the boundary, reduced, then published on `events`.
+/// playback state and seats. Every inbound frame is decoded at the boundary, reduced, then
+/// published on `events`.
 public actor SyncPlaySession {
     public enum Event: Sendable, Equatable {
         case welcome(username: String)
         case seats([Seat])
         case playback(SyncplayOutcome, setBy: String?)
-        case chat(ChatMessage)
-        case reaction(Reaction)
         case protocolError(String)
         case closed(reason: String)
     }
@@ -27,8 +25,6 @@ public actor SyncPlaySession {
         public let token: String?
         public let room: String
         public let username: String
-        public let maxMessages: Int
-        public let maxReactions: Int
         public let drift: DriftConfig
         public let timeout: Duration
         public let liveness: SyncPlayLivenessConfig
@@ -40,8 +36,6 @@ public actor SyncPlaySession {
             token: String?,
             room: String,
             username: String,
-            maxMessages: Int,
-            maxReactions: Int,
             drift: DriftConfig = .standard,
             timeout: Duration = .seconds(8),
             localPositionMs: (@Sendable () async -> UInt64?)? = nil,
@@ -51,8 +45,6 @@ public actor SyncPlaySession {
             self.token = token
             self.room = room
             self.username = username
-            self.maxMessages = maxMessages
-            self.maxReactions = maxReactions
             self.drift = drift
             self.timeout = timeout
             self.liveness = liveness
@@ -79,14 +71,12 @@ public actor SyncPlaySession {
     private let now: @Sendable () -> UInt64
 
     public private(set) var machine: SyncplayMachine
-    public private(set) var social: SocialLog
     public private(set) var watchdog: SyncPlayLivenessWatchdog
     private var seatsByName: [String: Seat] = [:]
     private var link: Link = .idle
     private var connectionID: UInt64 = 0
     private var receiveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
-    private var counter: UInt64 = 0
     private var authoritative = false
 
     /// Whether the room has an authoritative timeline: a numbered command, or a live counter-only
@@ -104,7 +94,6 @@ public actor SyncPlaySession {
         self.now = now
         let startedMs = now()
         machine = SyncplayMachine(localDeviceID: options.username, lastUpdateMs: startedMs, drift: options.drift)
-        social = SocialLog(maxMessages: options.maxMessages, maxReactions: options.maxReactions)
         watchdog = SyncPlayLivenessWatchdog(config: options.liveness, startedAtMs: startedMs)
     }
 
@@ -379,24 +368,6 @@ public actor SyncPlaySession {
             let members = rooms[options.room] ?? [:]
             seatsByName = Dictionary(uniqueKeysWithValues: members.map { ($0.key, Seat(username: $0.key, isReady: $0.value.isReady)) })
             continuation.yield(.seats(seats))
-        case let .chat(frame):
-            let message = ChatMessage(
-                id: frame.id,
-                userID: frame.userId,
-                author: frame.displayAuthor,
-                body: frame.body ?? "",
-                sentAtMs: frame.sentAtMs ?? now()
-            )
-            if social.push(message) { continuation.yield(.chat(message)) }
-        case let .reaction(frame):
-            let reaction = Reaction(
-                id: frame.id,
-                userID: frame.userId,
-                author: frame.displayAuthor,
-                emoji: frame.emoji ?? "",
-                sentAtMs: frame.sentAtMs ?? now()
-            )
-            if social.push(reaction) { continuation.yield(.reaction(reaction)) }
         case let .error(payload):
             continuation.yield(.protocolError("Server rejected a frame: \(payload)"))
         case let .ping(value):
@@ -462,18 +433,5 @@ public actor SyncPlaySession {
 
     public func refreshSeats() async throws(PlexError) {
         try await send(SyncPlayFrames.list())
-    }
-
-    public func sendChat(_ body: String) async throws(PlexError) {
-        try await send(SyncPlayFrames.chat(id: nextID(), body: body, nowMs: now()))
-    }
-
-    public func react(_ emoji: String) async throws(PlexError) {
-        try await send(SyncPlayFrames.reaction(id: nextID(), emoji: emoji, nowMs: now()))
-    }
-
-    private func nextID() -> String {
-        counter += 1
-        return "\(options.username)-\(now())-\(counter)"
     }
 }

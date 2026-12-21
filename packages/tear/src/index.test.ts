@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { simulate, suite, vectors, verify } from "./index";
-import { apply, log } from "./model";
+import { apply } from "./model";
 
 test("every conformance vector passes, and an incorrect expectation fails by ID", () => {
   expect(suite.syncplayVectors).toHaveLength(11);
@@ -73,17 +73,4 @@ test("a confirmed heartbeat projects the room at 1x unless a measurement is avai
     action: "soft_nudge",
     state: { playbackRate: 0.985 },
   });
-});
-
-const burst = (id: string, emoji: string) =>
-  ({ kind: "reaction", id, userId: 1, emoji, sentAtMs: 1 }) as const;
-test("bounded reactions deduplicate before eviction", () => {
-  const events = [
-    burst("1", "one"),
-    burst("2", "two"),
-    burst("2", "duplicate"),
-    burst("3", "three"),
-  ];
-  expect([...log(events, 2).reactions.values()]).toEqual(["two", "three"]);
-  expect(log(events, 0).reactions.size).toBe(0);
 });

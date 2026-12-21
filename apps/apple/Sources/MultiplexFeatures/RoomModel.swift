@@ -2,7 +2,6 @@
 import Foundation
 import MultiplexCore
 import MultiplexDesign
-import MultiplexDesignTokens
 import MultiplexMedia
 import Observation
 #if os(iOS)
@@ -17,8 +16,7 @@ public final class RoomModel {
     public private(set) var room: Room?
     public private(set) var rooms: [Room] = []
     public private(set) var seats: [MultiplexRoom.Seat] = []
-    public private(set) var messages: [MultiplexRoom.Message] = []
-    public private(set) var bursts: [MultiplexRoom.Burst] = []
+    public private(set) var isLocalReady = false
     public private(set) var sync: MultiplexSyncState = .solo
     public private(set) var error: PlexError?
     public private(set) var isConnecting = false
@@ -118,8 +116,6 @@ public final class RoomModel {
                 token: context.endpoints.isEmulator ? session.token : nil,
                 room: room.id,
                 username: session.user.username,
-                maxMessages: MultiplexTokens.Primitive.chatMaxMessages,
-                maxReactions: MultiplexTokens.Primitive.reactionMaxConcurrent,
                 localPositionMs: probe
             ))
             playerReady = false
@@ -187,8 +183,7 @@ public final class RoomModel {
         room = nil
         player?.isRoomActive = false
         seats = []
-        messages = []
-        bursts = []
+        isLocalReady = false
         sync = .solo
         Task {
             await leaving.0?.close()
@@ -216,22 +211,22 @@ public final class RoomModel {
         }
     }
 
-    public func sendChat(_ body: String) {
-        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
-            try await syncPlay.sendChat(body)
-        }
-    }
-
-    public func react(_ reaction: String) {
-        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
-            try await syncPlay.react(reaction)
-        }
-    }
-
     public func setReady(_ ready: Bool) {
-        perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
-            try await syncPlay.setReady(ready)
+        guard let syncPlay else { return }
+        let previous = isLocalReady
+        isLocalReady = ready
+        Task {
+            do throws(PlexError) {
+                try await syncPlay.setReady(ready)
+            } catch {
+                self.isLocalReady = previous
+                self.error = error
+            }
         }
+    }
+
+    public func toggleReady() {
+        setReady(!isLocalReady)
     }
 
     private func perform(_ action: @escaping @Sendable (SyncPlaySession) async throws(PlexError) -> Void) {
@@ -265,17 +260,14 @@ public final class RoomModel {
         case let .seats(list):
             let host = room?.users.first?.title
             seats = list.map { .init(id: $0.username, name: $0.username, isReady: $0.isReady, isHost: $0.username == host) }
+            if let me, let mine = list.first(where: { $0.username == me }), let ready = mine.isReady {
+                isLocalReady = ready
+            }
         case let .playback(outcome, _):
             // Before the room's item is ready, keep the room state in the session's machine and
             // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.
             guard playerReady else { return }
             apply(outcome.action)
-        case let .chat(message):
-            messages.append(.init(id: message.id, author: message.author, body: message.body, isMine: message.author == me))
-            messages = Array(messages.suffix(MultiplexTokens.Primitive.chatMaxMessages))
-        case let .reaction(reaction):
-            bursts.append(.init(id: reaction.id, reaction: reaction.emoji))
-            bursts = Array(bursts.suffix(MultiplexTokens.Primitive.reactionMaxConcurrent))
         case let .protocolError(message):
             error = .syncPlay(.undecodableFrame(reason: message))
         case let .closed(reason):

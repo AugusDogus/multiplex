@@ -88,7 +88,7 @@ export function createWebClient(ctx: PlexContext) {
     syncplay: (
       session: Session,
       room: Room,
-      options: { readonly chatMax: number; readonly localPositionMs?: () => number | undefined },
+      options: { readonly localPositionMs?: () => number | undefined } = {},
     ) =>
       Effect.fromResult(Together.syncplayUrl(ctx, room)).pipe(
         Effect.flatMap((url) =>

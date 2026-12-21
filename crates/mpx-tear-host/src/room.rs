@@ -7,12 +7,10 @@
 
 use mpx_core_rs::{
     Authority, LeaderCandidate, LobbyMachine, RejectReason, RotationError, RotationMachine,
-    RotationPhase, SocialLog, SyncplayAction, SyncplayEvent, SyncplayMachine, elect_leader_order,
+    RotationPhase, SyncplayAction, SyncplayEvent, SyncplayMachine, elect_leader_order,
     evaluate_leader_claim, failover_delay_ms,
 };
-use mpx_protocol::{
-    ChatMessage, DriftConfig, LobbyStartPolicy, ReactionEvent, RotationConfig, SyncplayState,
-};
+use mpx_protocol::{DriftConfig, LobbyStartPolicy, RotationConfig, SyncplayState};
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
@@ -20,9 +18,6 @@ use tear_host::{Failure, Host, HostCtx, expect_eq, parallel_round};
 
 /// The bug `--plant-bug` turns on.
 pub const STALE_CLAIM_WINS: &str = "stale-claim-wins";
-pub const CHAT_CAPACITY: usize = 3;
-pub const REACTION_CAPACITY: usize = 3;
-pub const REACTION_TTL_MS: u64 = 3_000;
 const HOST_USER_ID: u64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,43 +30,23 @@ pub enum Op {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     /// A peer issues a local play, pause or seek, which it broadcasts through the relay.
-    Command {
-        peer: usize,
-        op: Op,
-    },
+    Command { peer: usize, op: Op },
     /// One peer receives the next relayed broadcast it has not seen.
-    Deliver {
-        peer: usize,
-    },
+    Deliver { peer: usize },
     /// Every peer drains the relay.
     DeliverAll,
-    /// The room's clock moves forward; expired reactions are pruned.
-    Advance {
-        ms: u64,
-    },
+    /// The room's clock moves forward.
+    Advance { ms: u64 },
     /// A participant joins or leaves the lobby.
-    Presence {
-        peer: usize,
-        present: bool,
-    },
+    Presence { peer: usize, present: bool },
     /// The current episode nears its end and the room starts preparing the next one.
     Trigger,
     /// A peer that believes it is authorized sends its create-room request.
-    Claim {
-        peer: usize,
-    },
+    Claim { peer: usize },
     /// The oldest in-flight create-room request reaches the relay.
     Land,
     /// The room swaps atomically to the prepared room.
     Commit,
-    Chat {
-        peer: usize,
-        id: u8,
-    },
-    React {
-        peer: usize,
-        id: u8,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +117,6 @@ pub enum Reply {
     },
     Advanced {
         now_ms: u64,
-        pruned: usize,
     },
     Presence {
         everyone_present: bool,
@@ -154,10 +128,6 @@ pub enum Reply {
     Claim(ClaimReply),
     Landed(LandReply),
     Commit(CommitReply),
-    Social {
-        inserted: bool,
-        evicted: bool,
-    },
 }
 
 #[derive(Serialize)]
@@ -203,7 +173,6 @@ pub struct Room {
     in_flight: VecDeque<ClaimRequest>,
     pub lobby: LobbyMachine,
     pub rotation: RotationMachine,
-    pub social: SocialLog,
     generation: u64,
     episode: u64,
 }
@@ -242,7 +211,6 @@ impl Room {
             in_flight: VecDeque::new(),
             lobby: LobbyMachine::new(LobbyStartPolicy::AllInvitedPresent, HOST_USER_ID, [1, 2, 3]),
             rotation: RotationMachine::new("room-0", "episode-0", 0, RotationConfig::default()),
-            social: SocialLog::new(CHAT_CAPACITY, REACTION_CAPACITY),
             generation: 0,
             episode: 0,
         };
@@ -381,11 +349,8 @@ impl Room {
             }),
             Action::Advance { ms } => {
                 self.now_ms = self.now_ms.saturating_add(ms);
-                let before = self.social.reactions().len();
-                self.social.prune_expired_reactions(self.now_ms);
                 Ok(Reply::Advanced {
                     now_ms: self.now_ms,
-                    pruned: before - self.social.reactions().len(),
                 })
             }
             Action::Presence { peer, present } => self.presence(peer, present),
@@ -396,8 +361,6 @@ impl Room {
             )),
             Action::Land => Ok(Reply::Landed(self.land())),
             Action::Commit => self.commit(),
-            Action::Chat { peer, id } => self.chat(peer, id),
-            Action::React { peer, id } => self.react(peer, id),
         }
     }
 
@@ -604,99 +567,6 @@ impl Room {
             item_key: swap.to_item_key,
         }))
     }
-
-    fn chat(&mut self, peer: usize, id: u8) -> Result<Reply, Failure> {
-        let user_id = self.peer(peer)?.user_id;
-        let id = format!("m{id}");
-        let before: Vec<String> = self
-            .social
-            .messages()
-            .iter()
-            .map(|m| m.id.clone())
-            .collect();
-        let inserted = self.social.push_chat(ChatMessage {
-            id: id.clone(),
-            user_id,
-            author: format!("user-{user_id}"),
-            body: "hello".into(),
-            sent_at_ms: self.now_ms,
-        });
-        let after: Vec<String> = self
-            .social
-            .messages()
-            .iter()
-            .map(|m| m.id.clone())
-            .collect();
-        let evicted = check_ring("chat", CHAT_CAPACITY, &id, &before, inserted, &after)?;
-        Ok(Reply::Social { inserted, evicted })
-    }
-
-    fn react(&mut self, peer: usize, id: u8) -> Result<Reply, Failure> {
-        let user_id = self.peer(peer)?.user_id;
-        let id = format!("r{id}");
-        let before: Vec<String> = self
-            .social
-            .reactions()
-            .iter()
-            .map(|r| r.id.clone())
-            .collect();
-        let inserted = self.social.push_reaction(ReactionEvent {
-            id: id.clone(),
-            user_id,
-            emoji: "+1".into(),
-            sent_at_ms: self.now_ms,
-            expires_at_ms: Some(self.now_ms + REACTION_TTL_MS),
-        });
-        let after: Vec<String> = self
-            .social
-            .reactions()
-            .iter()
-            .map(|r| r.id.clone())
-            .collect();
-        let evicted = check_ring(
-            "reaction",
-            REACTION_CAPACITY,
-            &id,
-            &before,
-            inserted,
-            &after,
-        )?;
-        Ok(Reply::Social { inserted, evicted })
-    }
-}
-
-/// Checks one bounded, deduplicated ring insert; returns whether the oldest entry was evicted.
-fn check_ring(
-    ring: &str,
-    capacity: usize,
-    id: &str,
-    before: &[String],
-    inserted: bool,
-    after: &[String],
-) -> Result<bool, Failure> {
-    let duplicate = before.iter().any(|existing| existing == id);
-    expect_eq!(&format!("{ring}-dedup"), inserted, !duplicate);
-    let evicted = inserted && before.len() == capacity;
-    let expected_len = if inserted && !evicted {
-        before.len() + 1
-    } else {
-        before.len()
-    };
-    expect_eq!(&format!("{ring}-bounded"), after.len(), expected_len);
-    if inserted {
-        expect_eq!(
-            &format!("{ring}-appends"),
-            after.last().map(String::as_str),
-            Some(id)
-        );
-        let kept = &before[usize::from(evicted)..];
-        expect_eq!(
-            &format!("{ring}-evicts-oldest"),
-            &after[..after.len() - 1],
-            kept
-        );
-    }
-    Ok(evicted)
 }
 
 fn bad_peer(peer: usize) -> Failure {

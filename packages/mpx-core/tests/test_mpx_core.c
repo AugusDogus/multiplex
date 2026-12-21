@@ -567,111 +567,6 @@ static void run_leader_vectors(JsonCursor root) {
   printf("  [PASS] leaderElectionVectors (%zu vectors + top-K scan)\n", count);
 }
 
-static void run_social_vectors(JsonCursor root) {
-  JsonCursor arr;
-  EXPECT(json_find_field(root, "socialVectors", &arr), "missing socialVectors");
-
-  bool first = true;
-  JsonCursor item;
-  size_t count = 0;
-  while (json_next_array_item(&arr, &first, &item)) {
-    count++;
-    char vec_id[64] = {0};
-    JsonCursor val;
-    if (json_find_field(item, "id", &val)) {
-      json_parse_string(&val, vec_id, sizeof(vec_id));
-    }
-
-    uint64_t max_msgs = 0;
-    EXPECT(json_find_field(item, "maxMessages", &val) &&
-               json_parse_u64(&val, &max_msgs),
-           "%s maxMessages", vec_id);
-
-    MpxSocialRing ring;
-    EXPECT(mpx_social_init(&ring, (size_t)max_msgs, MPX_SOCIAL_MAX_REACTIONS) ==
-               MPX_OK,
-           "%s social_init", vec_id);
-
-    JsonCursor evts_arr;
-    EXPECT(json_find_field(item, "events", &evts_arr), "%s events", vec_id);
-    bool efirst = true;
-    JsonCursor eitem;
-    while (json_next_array_item(&evts_arr, &efirst, &eitem)) {
-      char kind[32] = {0};
-      EXPECT(json_find_field(eitem, "kind", &val) &&
-                 json_parse_string(&val, kind, sizeof(kind)),
-             "%s event.kind", vec_id);
-      if (strcmp(kind, "chat") == 0) {
-        MpxChatMessage msg;
-        memset(&msg, 0, sizeof(msg));
-        EXPECT(json_find_field(eitem, "id", &val) &&
-                   json_parse_string(&val, msg.id, sizeof(msg.id)),
-               "%s chat.id", vec_id);
-        EXPECT(json_find_field(eitem, "userId", &val) &&
-                   json_parse_u64(&val, &msg.user_id),
-               "%s chat.userId", vec_id);
-        EXPECT(json_find_field(eitem, "author", &val) &&
-                   json_parse_string(&val, msg.author, sizeof(msg.author)),
-               "%s chat.author", vec_id);
-        EXPECT(json_find_field(eitem, "body", &val) &&
-                   json_parse_string(&val, msg.body, sizeof(msg.body)),
-               "%s chat.body", vec_id);
-        EXPECT(json_find_field(eitem, "sentAtMs", &val) &&
-                   json_parse_u64(&val, &msg.sent_at_ms),
-               "%s chat.sentAtMs", vec_id);
-        (void)mpx_social_push_chat(&ring, &msg);
-      } else if (strcmp(kind, "reaction") == 0) {
-        MpxReactionEvent rx;
-        memset(&rx, 0, sizeof(rx));
-        EXPECT(json_find_field(eitem, "id", &val) &&
-                   json_parse_string(&val, rx.id, sizeof(rx.id)),
-               "%s rx.id", vec_id);
-        EXPECT(json_find_field(eitem, "userId", &val) &&
-                   json_parse_u64(&val, &rx.user_id),
-               "%s rx.userId", vec_id);
-        EXPECT(json_find_field(eitem, "emoji", &val) &&
-                   json_parse_string(&val, rx.emoji, sizeof(rx.emoji)),
-               "%s rx.emoji", vec_id);
-        EXPECT(json_find_field(eitem, "sentAtMs", &val) &&
-                   json_parse_u64(&val, &rx.sent_at_ms),
-               "%s rx.sentAtMs", vec_id);
-        (void)mpx_social_push_reaction(&ring, &rx);
-      } else {
-        EXPECT(false, "%s unknown social event kind %s", vec_id, kind);
-      }
-    }
-
-    JsonCursor exp_ids;
-    EXPECT(json_find_field(item, "expectChatIds", &exp_ids),
-           "%s expectChatIds", vec_id);
-    size_t idx = 0;
-    bool ifirst = true;
-    JsonCursor id_item;
-    while (json_next_array_item(&exp_ids, &ifirst, &id_item)) {
-      char exp_id[MPX_MSG_ID_MAX] = {0};
-      EXPECT(json_parse_string(&id_item, exp_id, sizeof(exp_id)),
-             "%s exp_id[%zu]", vec_id, idx);
-      const MpxChatMessage *actual = mpx_social_chat_at(&ring, idx);
-      EXPECT(actual != NULL && strcmp(actual->id, exp_id) == 0,
-             "%s chat[%zu] mismatch: got %s expected %s", vec_id, idx,
-             actual != NULL ? actual->id : "<null>", exp_id);
-      idx++;
-    }
-    EXPECT(mpx_social_chat_count(&ring) == idx, "%s chat count mismatch",
-           vec_id);
-
-    char exp_emoji[MPX_EMOJI_MAX] = {0};
-    EXPECT(json_find_field(item, "expectLastReactionEmoji", &val) &&
-               json_parse_string(&val, exp_emoji, sizeof(exp_emoji)),
-           "%s expectLastReactionEmoji", vec_id);
-    const MpxReactionEvent *last_rx = mpx_social_last_reaction(&ring);
-    EXPECT(last_rx != NULL && strcmp(last_rx->emoji, exp_emoji) == 0,
-           "%s last reaction mismatch", vec_id);
-  }
-  EXPECT(count > 0u, "expected at least one social vector");
-  printf("  [PASS] socialVectors (%zu vectors)\n", count);
-}
-
 static void run_drawlist_and_layout_tests(void) {
   /* Verify compiled DTCG Multiplex tokens are wired directly into palette & tiers */
   MpxMultiplexPalette pal = mpx_multiplex_palette();
@@ -769,13 +664,6 @@ static void run_drawlist_and_layout_tests(void) {
                                  MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
                                  MPX_MEDIA_PHOTO};
 
-  MpxSocialRing social;
-  EXPECT(mpx_social_init(&social, 3, 4) == MPX_OK, "social init");
-  MpxChatMessage m = {"m1", 100u, "Augie", "Ready for Watch Together", 1000u};
-  MpxReactionEvent r = {"r1", 200u, "popcorn", 1200u};
-  EXPECT(mpx_social_push_chat(&social, &m), "push chat");
-  EXPECT(mpx_social_push_reaction(&social, &r), "push rx");
-
   MpxParticipant parts[2] = {
       {100u, "gc-livingroom", false, true},
       {200u, "rune-desk", true, true},
@@ -811,8 +699,7 @@ static void run_drawlist_and_layout_tests(void) {
       EXPECT(mpx_ui_emit_transport(&list, &transport, 14u) == MPX_OK,
              "emit transport");
 
-      MpxRoomSpec room = {kinds[ki], "Watch Together", parts, 2u, &social, 14,
-                          true};
+      MpxRoomSpec room = {kinds[ki], "Watch Together", parts, 2u, 14, true};
       EXPECT(mpx_ui_emit_room(&list, &room, 20u) == MPX_OK, "emit room");
 
       /* Deliberately request a 1px stroke & overscanned rect; engine MUST clamp/promote */
@@ -891,8 +778,7 @@ static void run_perf_json_test(void) {
   perf.fps_milli = 59940u;
   perf.frame_time_us = 16683u;
   perf.draw_cmd_count = 64u;
-  perf.mem_used_bytes = sizeof(MpxDrawList) + sizeof(MpxSyncState) +
-                        sizeof(MpxSocialRing);
+  perf.mem_used_bytes = sizeof(MpxDrawList) + sizeof(MpxSyncState);
   perf.mem_budget_bytes = 24u * 1024u * 1024u;
   perf.drift_ms = -8;
   perf.buffer_health_ms = 5200u;
@@ -1227,9 +1113,8 @@ static void run_app_controller_tests(void) {
   EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "app init");
   EXPECT(app.screen == MPX_SCREEN_PIN_AUTH && !app.authenticated,
          "prod init starts on PIN auth unauthenticated");
-  EXPECT(app.shelves[0].item_count == 0u && app.seat_count == 0u &&
-             mpx_social_chat_count(&app.social) == 0u,
-         "prod init has empty catalog, seats, and chat");
+  EXPECT(app.shelves[0].item_count == 0u && app.seat_count == 0u,
+         "prod init has empty catalog and seats");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK,
          "prod empty PIN screen renders cleanly");
   EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK &&
@@ -1370,7 +1255,7 @@ static void run_app_controller_tests(void) {
   EXPECT(app.player_col == 1u, "live tv channel switched");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render live tv");
 
-  /* Watch Together Room: ready toggle, chat send, reaction picker, SyncPlay */
+  /* Watch Together Room: ready toggle, pause, leave */
   inp.buttons_pressed = MPX_BTN_MENU;
   (void)mpx_app_tick(&app, &inp, 2100u);
   EXPECT(app.screen == MPX_SCREEN_ROOM &&
@@ -1382,17 +1267,31 @@ static void run_app_controller_tests(void) {
   (void)mpx_app_tick(&app, &inp, 2200u);
   EXPECT(app.seats[app.local_seat_index].ready == !was_ready, "ready toggled");
 
-  size_t chats_before = mpx_social_chat_count(&app.social);
-  app.room_zone = MPX_ROOM_FOCUS_CHAT_SEND;
+  /* The Room has one row of controls: Ready, Pause / Resume, Leave */
+  inp.buttons_pressed = MPX_BTN_RIGHT;
   (void)mpx_app_tick(&app, &inp, 2300u);
-  EXPECT(mpx_social_chat_count(&app.social) == chats_before + 1u,
-         "chat message pushed");
-
-  app.room_zone = MPX_ROOM_FOCUS_REACTIONS;
-  app.reaction_focus_idx = 1u; /* FIRE */
-  (void)mpx_app_tick(&app, &inp, 2400u);
-  EXPECT(strcmp(app.last_reaction_label, "FIRE") == 0, "reaction burst FIRE");
+  (void)mpx_app_tick(&app, &inp, 2310u);
+  (void)mpx_app_tick(&app, &inp, 2320u);
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "right stops at Leave");
+  inp.buttons_pressed = MPX_BTN_DOWN;
+  (void)mpx_app_tick(&app, &inp, 2330u);
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "down keeps room focus");
+  inp.buttons_pressed = MPX_BTN_LEFT;
+  (void)mpx_app_tick(&app, &inp, 2340u);
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY, "left moves to Pause");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render room t4");
+
+  app.room_zone = MPX_ROOM_FOCUS_LEAVE;
+  inp.buttons_pressed = MPX_BTN_ACCEPT;
+  (void)mpx_app_tick(&app, &inp, 2400u);
+  EXPECT(app.screen == MPX_SCREEN_HOME && !app.player_in_room &&
+             app.room_zone == MPX_ROOM_FOCUS_READY,
+         "leave exits the room to Home");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
+  inp.buttons_pressed = MPX_BTN_MENU;
+  (void)mpx_app_tick(&app, &inp, 2450u);
+  EXPECT(app.screen == MPX_SCREEN_ROOM && app.player_in_room,
+         "menu re-enters the room after leaving");
 
   char perf_buf[512];
   size_t perf_len = 0u;
@@ -1437,7 +1336,6 @@ int main(int argc, char **argv) {
   JsonCursor root = {raw, raw + raw_len};
   run_syncplay_vectors(root);
   run_leader_vectors(root);
-  run_social_vectors(root);
   run_drawlist_and_layout_tests();
   run_perf_json_test();
   run_http_and_extractors_tests();
@@ -1446,13 +1344,12 @@ int main(int argc, char **argv) {
 
   free(raw);
 
-  size_t total_static_core = sizeof(MpxSyncState) + sizeof(MpxSocialRing) +
+  size_t total_static_core = sizeof(MpxSyncState) +
                              sizeof(MpxDrawList) + sizeof(MpxPerfFrame) +
                              sizeof(MpxPlatformHal) + sizeof(MpxHttpParser) +
                              sizeof(MpxHlsSegmentRing) + sizeof(MpxApp);
   printf("\n=== mpx-core C11 Struct Footprint Stats ===\n");
   printf("  sizeof(MpxSyncState)      = %zu bytes\n", sizeof(MpxSyncState));
-  printf("  sizeof(MpxSocialRing)     = %zu bytes\n", sizeof(MpxSocialRing));
   printf("  sizeof(MpxDrawCmd)        = %zu bytes\n", sizeof(MpxDrawCmd));
   printf("  sizeof(MpxDrawList)       = %zu bytes (%d cmds + %dB text arena)\n",
          sizeof(MpxDrawList), MPX_DRAWLIST_MAX_CMDS, MPX_DRAWLIST_TEXT_ARENA);

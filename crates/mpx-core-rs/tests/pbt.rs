@@ -1,11 +1,10 @@
 use mpx_core_rs::{
-    Authority, DiscoveryError, LeaderCandidate, RejectReason, SocialLog, SyncplayAction,
-    SyncplayEvent, SyncplayMachine, elect_leader_order, evaluate_leader_claim, rank_connections,
-    verify_endpoint,
+    Authority, DiscoveryError, LeaderCandidate, RejectReason, SyncplayAction, SyncplayEvent,
+    SyncplayMachine, elect_leader_order, evaluate_leader_claim, rank_connections, verify_endpoint,
 };
 use mpx_protocol::{
-    ChatMessage, ConnectionProtocol, ConnectionSchemePolicy, DriftConfig, PlexServerResource,
-    ReactionEvent, RotationConfig, ServerConnection,
+    ConnectionProtocol, ConnectionSchemePolicy, DriftConfig, PlexServerResource, RotationConfig,
+    ServerConnection,
 };
 use tear_pbt::prelude::*;
 
@@ -283,74 +282,5 @@ fn discovery_enforces_scheme_and_identity_at_both_boundaries() {
     })
     .cover("https", 10.0)
     .cover("insecure", 20.0)
-    .check();
-}
-
-#[tear_pbt::test]
-fn social_rings_deduplicate_and_evict_oldest() {
-    property(
-        (
-            gens::usize_range(0..=6),
-            gens::usize_range(0..=6),
-            gens::vec(gens::u8_range(0..=9), 1..=24),
-        ),
-        |cx, (chat_cap, reaction_cap, ids)| {
-            let mut log = SocialLog::new(chat_cap, reaction_cap);
-            for id in ids {
-                let id = id.to_string();
-                let before = log.clone();
-                let chat = ChatMessage {
-                    id: id.clone(),
-                    user_id: 1,
-                    author: "a".into(),
-                    body: "hello".into(),
-                    sent_at_ms: 0,
-                };
-                let reaction = ReactionEvent {
-                    id: id.clone(),
-                    user_id: 1,
-                    emoji: "👍".into(),
-                    sent_at_ms: 0,
-                    expires_at_ms: None,
-                };
-                let added_chat = log.push_chat(chat.clone());
-                let added_reaction = log.push_reaction(reaction.clone());
-                prop_assert_eq!(
-                    added_chat,
-                    chat_cap > 0 && !before.messages().iter().any(|m| m.id == id)
-                );
-                prop_assert_eq!(
-                    added_reaction,
-                    reaction_cap > 0 && !before.reactions().iter().any(|r| r.id == id)
-                );
-                for (len, cap, added) in [
-                    (before.messages().len(), chat_cap, added_chat),
-                    (before.reactions().len(), reaction_cap, added_reaction),
-                ] {
-                    if added && len == cap {
-                        cx.collect("eviction");
-                    } else if !added && cap > 0 {
-                        cx.collect("duplicate");
-                    }
-                }
-                let chats = before
-                    .messages()
-                    .iter()
-                    .chain(added_chat.then_some(&chat))
-                    .rev()
-                    .take(chat_cap);
-                let reactions = before
-                    .reactions()
-                    .iter()
-                    .chain(added_reaction.then_some(&reaction))
-                    .rev()
-                    .take(reaction_cap);
-                prop_assert!(log.messages().iter().rev().eq(chats));
-                prop_assert!(log.reactions().iter().rev().eq(reactions));
-            }
-        },
-    )
-    .cover("eviction", 10.0)
-    .cover("duplicate", 5.0)
     .check();
 }

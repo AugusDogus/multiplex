@@ -14,7 +14,7 @@ build_test() {
     "$core/src/mpx_player.c" "$core/src/mpx_hls.c" "$core/src/mpx_ts.c" "$@" \
     $(pkg-config --cflags --libs libavcodec libavutil faad2) -o "$tmp/$name"
 }
-build_test room "$core/src/mpx_app.c" "$core/src/mpx_social.c" \
+build_test room "$core/src/mpx_app.c" \
   "$core/src/mpx_syncplay.c" "$core/src/mpx_plex.c" "$core/src/mpx_http.c" \
   "$core/src/mpx_sock_hal.c" "$core/src/mpx_drawlist.c"
 "$tmp/room"

@@ -13,7 +13,7 @@ import type { PlaybackIntent } from "../../client/playback";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
-import { ReactionPicker, type ReactionName, SeatDots, type SeatView } from "./Room";
+import { SeatDots, type SeatView } from "./Room";
 import { clock, SeekBar, VolumeSlider } from "./Scrubber";
 
 export type DriftStatus =
@@ -175,11 +175,8 @@ export type TransportProps = {
   readonly command?: SyncCommand;
   readonly drift: DriftStatus;
   readonly seats?: readonly SeatView[];
-  readonly chatOpen?: boolean;
   readonly onSeek: (positionMs: number) => void;
   readonly onPlayPause: (paused: boolean, positionMs: number) => void;
-  readonly onReact?: (emoji: ReactionName) => void;
-  readonly onToggleChat?: () => void;
   readonly onClose: () => void;
   readonly handle?: Ref<TransportHandle>;
   /** Track pickers (audio, subtitles, quality). Speed is added for solo VOD playback. */
@@ -189,7 +186,7 @@ export type TransportProps = {
   /** Client-rendered subtitles for video, attached as a native `<track>`. */
   readonly textTrack?: TextTrackSource;
   readonly onSample?: (sample: PlaybackSample) => void;
-  /** Room overlay (chat drawer, reaction bursts). */
+  /** Overlay on the stage, such as a room notice. */
   readonly children?: ReactNode;
 };
 
@@ -244,7 +241,6 @@ export function Transport(props: TransportProps) {
   const [failure, setFailure] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [waiting, setWaiting] = useState(true);
-  const [picker, setPicker] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const lastSubtitle = useRef<string | undefined>(undefined);
   const [rate, setRate] = useState(1);
@@ -577,8 +573,6 @@ export function Transport(props: TransportProps) {
       }
       case "Escape":
         if (settingsOpen) setSettingsOpen(false);
-        else if (picker) setPicker(false);
-        else if (props.chatOpen === true) return;
         else props.onClose();
         break;
       default:
@@ -598,9 +592,7 @@ export function Transport(props: TransportProps) {
     !video ||
     time.paused ||
     scrub !== null ||
-    picker ||
     settingsOpen ||
-    props.chatOpen === true ||
     awake ||
     chromeFocus ||
     blocked ||
@@ -667,7 +659,6 @@ export function Transport(props: TransportProps) {
       className="mpx-transport"
       data-media={intent.kind === "Image" ? "photo" : intent.media}
       data-chrome={chromeShown ? "shown" : "hidden"}
-      data-chat={props.chatOpen === true ? "open" : "closed"}
       aria-label={`Now playing: ${props.title}`}
       onPointerDown={(event) => {
         tapRevealed.current = event.pointerType === "touch" && !chromeShown;
@@ -869,41 +860,6 @@ export function Transport(props: TransportProps) {
                 </button>
                 <VolumeSlider level={volume.level} muted={volume.muted} onChange={changeVolume} />
               </div>
-              {props.onReact ? (
-                <div className="mpx-transport__react">
-                  <button
-                    type="button"
-                    className="mpx-icon-button"
-                    aria-expanded={picker}
-                    aria-label="Reactions"
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      setPicker((open) => !open);
-                    }}
-                  >
-                    <PlayerIcon name="smile" small />
-                  </button>
-                  {picker ? (
-                    <ReactionPicker
-                      onReact={(emoji) => {
-                        props.onReact?.(emoji);
-                        setPicker(false);
-                      }}
-                    />
-                  ) : null}
-                </div>
-              ) : null}
-              {props.onToggleChat ? (
-                <button
-                  type="button"
-                  className="mpx-icon-button"
-                  aria-pressed={props.chatOpen === true}
-                  aria-label="Chat"
-                  onClick={props.onToggleChat}
-                >
-                  <PlayerIcon name="chat" small />
-                </button>
-              ) : null}
               {hasSettings ? (
                 <div className="mpx-transport__react">
                   <button
@@ -911,10 +867,7 @@ export function Transport(props: TransportProps) {
                     className="mpx-icon-button"
                     aria-expanded={settingsOpen}
                     aria-label="Settings"
-                    onClick={() => {
-                      setPicker(false);
-                      setSettingsOpen((open) => !open);
-                    }}
+                    onClick={() => setSettingsOpen((open) => !open)}
                   >
                     <PlayerIcon name="settings" small />
                   </button>

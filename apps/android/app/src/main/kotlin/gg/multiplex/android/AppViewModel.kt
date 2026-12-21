@@ -113,7 +113,13 @@ sealed interface Phase {
 
 sealed interface TogetherState {
     data class Lobby(val rooms: List<Room>, val loading: Boolean) : TogetherState
-    data class InRoom(val room: Room, val session: SyncPlaySession, val itemRatingKey: String? = null) : TogetherState
+    data class InRoom(
+        val room: Room,
+        val session: SyncPlaySession,
+        val itemRatingKey: String?,
+        // The room roster does not identify its creator. Only a successful create tells us who hosted.
+        val hostUsername: String?,
+    ) : TogetherState
 }
 
 data class Lightbox(val photos: List<MediaItem>, val index: Int)
@@ -947,7 +953,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val input = RoomInput(item.title, SourceUri(h.server.machineIdentifier, item.key).toString(), users = _invitees.value.sorted())
             when (val created = graph.together.create(h.session, input)) {
                 is PlexResult.Err -> _notice.value = created.error.message
-                is PlexResult.Ok -> enter(h, created.value, item)
+                is PlexResult.Ok -> enter(h, created.value, item, hostUsername = h.session.user.username)
             }
         }
     }
@@ -967,12 +973,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 null
             }
-            if (item == null && source != null) _notice.value = "This room plays from a server you are not connected to; you can chat, but playback will not start here."
-            enter(h, joined, item)
+            if (item == null && source != null) _notice.value = "This room’s video is unavailable on the selected server. Check your server access and rejoin the room."
+            enter(h, joined, item, hostUsername = null)
         }
     }
 
-    private suspend fun enter(h: Home, room: Room, item: MediaItem?) {
+    private suspend fun enter(h: Home, room: Room, item: MediaItem?, hostUsername: String?) {
         if (home?.scope != h.scope) return
         leaveRoom()
         val url = when (val resolved = graph.together.syncplayUrl(room)) {
@@ -987,8 +993,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 token = h.session.token.takeIf { graph.plex.endpoints is Endpoints.Emulator },
                 room = room.id,
                 username = h.session.user.username,
-                chatMax = MultiplexTokens.Primitive.ChatMaxMessages,
-                reactionMax = MultiplexTokens.Primitive.ReactionMaxConcurrent,
             ),
             graph.syncPlayTransport,
             // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
@@ -1001,7 +1005,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
         )
-        val inRoom = TogetherState.InRoom(room, session, item?.ratingKey)
+        val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hostUsername)
         _together.value = inRoom
         roomJob = viewModelScope.launch {
             session.events.collect { event ->

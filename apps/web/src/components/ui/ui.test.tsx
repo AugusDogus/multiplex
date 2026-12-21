@@ -8,11 +8,9 @@ import { Captions, ScrollLock, StreamStart } from "./Transport";
 import {
   DriftStatus,
   Hero,
-  MultiplexLimits,
   MultiplexLogo,
   multiplexLogoPath,
   PlayerSettings,
-  ReactionBursts,
   Room,
   type RoomProps,
   type SeatView,
@@ -148,12 +146,12 @@ test("Sheet only renders its panel while open", () => {
   );
   expect(closed).not.toContain("body");
   const open = renderToStaticMarkup(
-    <Sheet open title="Chat" placement="side" onClose={noop}>
+    <Sheet open title="Settings" placement="side" onClose={noop}>
       body
     </Sheet>,
   );
   expect(open).toContain('data-placement="side"');
-  expect(open).toContain("Chat");
+  expect(open).toContain("Settings");
   expect(open).toContain("body");
 });
 
@@ -166,7 +164,6 @@ describe("Transport", () => {
     seats,
     onSeek: noop,
     onPlayPause: noop,
-    onReact: noop,
     onClose: noop,
   };
   const live: PlaybackIntent = {
@@ -183,7 +180,6 @@ describe("Transport", () => {
     expect(html).toContain("mpx-live-badge");
     expect(html).toContain("Catching up 180ms");
     expect(html).toContain("mpx-seat-dots");
-    expect(html).toContain('aria-label="Reactions"');
     expect(html).not.toContain("mpx-scrubber");
   });
 
@@ -225,8 +221,6 @@ describe("Transport", () => {
     expect(solo).toContain('data-layer="buffered"');
     expect(solo).toContain('data-layer="played"');
     // Solo playback: no room controls, no drift badge, no seat dots.
-    expect(solo).not.toContain('aria-label="Reactions"');
-    expect(solo).not.toContain('aria-label="Chat"');
     expect(solo).not.toContain("mpx-drift");
     expect(solo).not.toContain("mpx-seat-dots");
     // Stroke icons are decorative; the buttons carry the labels.
@@ -496,24 +490,16 @@ describe("Room", () => {
   const props: RoomProps = {
     title: "Movie Night",
     roomId: "room-1",
-    phase: "lobby",
     seats,
-    you: "alice",
     isHost: true,
-    messages: [{ id: "m1", userId: 1, author: "bob", body: "Ready?", sentAtMs: 0 }],
-    bursts: [],
-    chatOpen: true,
     onReady: noop,
     onStart: noop,
-    onSend: noop,
-    onBurstDone: noop,
     onLeave: noop,
   };
 
   test("Start stays disabled until every seat is ready", () => {
     const waiting = renderToStaticMarkup(<Room {...props} />);
     expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>Start<\/button>/);
-    expect(waiting).toContain("Ready?");
     const ready = renderToStaticMarkup(
       <Room {...props} seats={seats.map((s): SeatView => Object.assign({}, s, { ready: true }))} />,
     );
@@ -521,19 +507,6 @@ describe("Room", () => {
     expect(renderToStaticMarkup(<Room {...props} isHost={false} />)).toContain(
       "Waiting for the host to start",
     );
-  });
-
-  test("reaction bursts are bounded by Multiplex tokens", () => {
-    const bursts = Array.from({ length: 5 }, (_, i) => ({
-      key: `r${i}`,
-      reaction: { id: `r${i}`, userId: 1, author: "bob", emoji: "popcorn", sentAtMs: i },
-    }));
-    const html = renderToStaticMarkup(<ReactionBursts bursts={bursts} onDone={noop} />);
-    expect(html.match(/class="mpx-burst"/g)).toHaveLength(MultiplexLimits.reactionMaxConcurrent);
-    expect(html.match(/mpx-burst__particle/g)).toHaveLength(
-      MultiplexLimits.reactionMaxConcurrent * MultiplexLimits.reactionParticles,
-    );
-    expect(html).toContain("🍿");
   });
 });
 
@@ -633,17 +606,10 @@ describe("Watch Together invite", () => {
   const lobby: RoomProps = {
     title: "Movie Night",
     roomId: "room-1",
-    phase: "lobby",
     seats,
-    you: "alice",
     isHost: true,
-    messages: [],
-    bursts: [],
-    chatOpen: true,
     onReady: noop,
     onStart: noop,
-    onSend: noop,
-    onBurstDone: noop,
     onLeave: noop,
   };
 

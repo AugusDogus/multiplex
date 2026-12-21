@@ -44,8 +44,7 @@ import kotlin.math.roundToLong
 
 /**
  * `android-syncplay`: three real [SyncPlaySession] peers (real [gg.multiplex.core.syncplay.SyncplayMachine]
- * arbiter, [LivenessWatchdog], [SocialLog][gg.multiplex.core.syncplay.SocialLog] and
- * [LeaderElection]) behind an in-memory SyncPlay relay that arbitrates like `packages/emulate`.
+ * arbiter, [LivenessWatchdog] and [LeaderElection]) behind an in-memory SyncPlay relay that arbitrates like `packages/emulate`.
  * Links can turn into silent blackholes: frames vanish and no close ever arrives, so only the
  * watchdog can notice. Time is virtual; nothing sleeps.
  *
@@ -57,7 +56,7 @@ internal object AndroidSyncPlayModel : TearModel {
 
     override val info = TestInfo(
         id = "android-syncplay",
-        description = "Three real Android SyncPlaySession peers: arbiter claims, silent-blackhole watchdog, claim rollback, reconnect, leader election, social log",
+        description = "Three real Android SyncPlaySession peers: arbiter claims, silent-blackhole watchdog, claim rollback, reconnect, leader election",
         maxSteps = 30,
         bug = BUG,
         concurrency = 2,
@@ -76,7 +75,6 @@ internal object AndroidSyncPlayModel : TearModel {
             Cover("backup-failover-claim", 5.0),
             Cover("stagger-wait", 10.0),
             Cover("observer-refused", 10.0),
-            Cover("chat-replay-deduped", 10.0),
         ),
     )
 
@@ -108,7 +106,7 @@ internal object AndroidSyncPlayModel : TearModel {
 
         private val sessions: List<SyncPlaySession> = PEERS.mapIndexed { index, name ->
             SyncPlaySession(
-                SyncPlayOptions(url = "ws://relay/$ROOM", token = null, room = ROOM, username = name, chatMax = 3, reactionMax = 4, liveness = LIVENESS),
+                SyncPlayOptions(url = "ws://relay/$ROOM", token = null, room = ROOM, username = name, liveness = LIVENESS),
                 transport = { _, listener -> Link(index, listener).also { links[index] = it; queue += Delivery.Open(it) } },
                 clock = time.clock,
                 scheduler = scheduler,
@@ -181,8 +179,6 @@ internal object AndroidSyncPlayModel : TearModel {
             var anchorMs = time.nowMs
             var setBy: String? = null
             val members = LinkedHashMap<Link, String>()
-            val chats = LinkedHashMap<String, JsonObject>()
-            val reactions = linkedSetOf<String>()
             var rejectedClaims = 0
 
             fun position(): Long = if (paused) positionMs else positionMs + (time.nowMs - anchorMs)
@@ -230,7 +226,6 @@ internal object AndroidSyncPlayModel : TearModel {
                         }
                     })
                     broadcast(buildJsonObject { putJsonObject("Set") { putJsonObject("user") { putJsonObject(name) { putJsonObject("event") { put("joined", true) } } } } })
-                    chats.values.forEach { send(link, it) }
                     state(link)
                     return
                 }
@@ -240,24 +235,6 @@ internal object AndroidSyncPlayModel : TearModel {
                     send(link, buildJsonObject {
                         putJsonObject("List") { putJsonObject(ROOM) { members.values.forEach { putJsonObject(it) { put("isReady", JsonNull) } } } }
                     })
-                }
-                for (kind in listOf("Chat", "Reaction")) {
-                    val body = frame[kind]?.jsonObject ?: continue
-                    val id = body["id"]?.jsonPrimitive?.contentOrNull ?: continue
-                    val data = buildJsonObject {
-                        body.forEach { (key, value) -> put(key, value) }
-                        put("userId", PEERS.indexOf(member) + 1L)
-                        put("username", member)
-                    }
-                    val out = buildJsonObject { put(kind, data) }
-                    if (kind == "Chat") {
-                        if (id in chats) continue
-                        chats[id] = out
-                        if (chats.size > 100) chats.remove(chats.keys.first())
-                    } else if (!reactions.add(id)) {
-                        continue
-                    }
-                    broadcast(out)
                 }
                 frame["State"]?.jsonObject?.let { state ->
                     val claim = state["commandId"]?.jsonPrimitive?.longOrNull
@@ -344,24 +321,9 @@ internal object AndroidSyncPlayModel : TearModel {
             action["Reconnect"]?.jsonObject?.let { body ->
                 val peer = peerOf(body)
                 if (sessions[peer].state.value.link != LinkState.Closed) return JsonPrimitive(false)
-                val seen = sessions[peer].state.value.social.messages.map { it.id }.toSet()
-                val replayed = relay.chats.keys.any { it in seen }
-                val result = connect(peer)
-                if (result is gg.multiplex.core.net.PlexResult.Ok) {
-                    labels += "reconnect-converged"
-                    if (replayed) labels += "chat-replay-deduped"
-                }
-                return JsonPrimitive(result is gg.multiplex.core.net.PlexResult.Ok)
-            }
-            action["Chat"]?.jsonObject?.let { body ->
-                val ok = sessions[peerOf(body)].sendChat("hello") is gg.multiplex.core.net.PlexResult.Ok
-                if (!deferFlush) flush()
-                return JsonPrimitive(ok)
-            }
-            action["React"]?.jsonObject?.let { body ->
-                val ok = sessions[peerOf(body)].react("popcorn") is gg.multiplex.core.net.PlexResult.Ok
-                if (!deferFlush) flush()
-                return JsonPrimitive(ok)
+                val connected = connect(peer) is gg.multiplex.core.net.PlexResult.Ok
+                if (connected) labels += "reconnect-converged"
+                return JsonPrimitive(connected)
             }
             action["Rotate"]?.jsonObject?.let { body -> return rotate(body["elapsedMs"]?.jsonPrimitive?.longOrNull ?: 0L) }
             throw TearAssertion("action", "unknown action $action")
@@ -461,12 +423,6 @@ internal object AndroidSyncPlayModel : TearModel {
                         )
                     }
                 }
-                val social = snapshot.social
-                if (social.messages.size > 3 || social.messages.map { it.id }.toSet().size != social.messages.size ||
-                    social.reactions.size > 4 || social.reactions.map { it.id }.toSet().size != social.reactions.size
-                ) {
-                    throw TearAssertion("social-bounded", "$name holds ${social.messages.size} chats and ${social.reactions.size} reactions, or a duplicate id")
-                }
             }
             return labels.toList().also { labels.clear() }
         }
@@ -493,8 +449,6 @@ internal object AndroidSyncPlayModel : TearModel {
                 Gen.choice("Blackhole", Gen.obj("Blackhole" to Gen.obj("peer" to peer)), weight = 1),
                 Gen.choice("Advance", Gen.obj("Advance" to Gen.obj("ms" to Gen.frequency(2 to Gen.int(100, 2_500), 1 to Gen.int(3_000, 6_000)))), weight = if (anyBlackholed) 4 else 2),
                 Gen.choice("Reconnect", Gen.obj("Reconnect" to Gen.obj("peer" to peer)), weight = if (anyClosed) 4 else 1),
-                Gen.choice("Chat", Gen.obj("Chat" to Gen.obj("peer" to peer)), weight = 1),
-                Gen.choice("React", Gen.obj("React" to Gen.obj("peer" to peer)), weight = 1),
                 Gen.choice(
                     "Rotate",
                     Gen.obj("Rotate" to Gen.obj("elapsedMs" to Gen.frequency(1 to Gen.int(0, 2_000), 1 to Gen.int(7_000, 9_000), 1 to Gen.int(15_000, 17_000)))),

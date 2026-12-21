@@ -13,7 +13,7 @@ extern "C" {
  * Deterministic Zero-Malloc Console Application Controller (MpxApp)
  * Drives PIN Auth, Home (5 media shelves + focus memory), Detail Sheet,
  * Media Player Transport (VOD / Live TV / Music / Photo), and Watch Together
- * Room (SyncPlay v1.6.4 + seats + ready + live chat + reaction picker).
+ * Room (SyncPlay v1.6.4 + roster + ready / pause / leave controls).
  * ============================================================================ */
 
 enum {
@@ -24,7 +24,6 @@ enum {
   MPX_APP_META_MAX = 72,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_REACTION_CHOICES = 5,
   MPX_APP_DETAIL_OPTIONS = 5
 };
 
@@ -45,8 +44,7 @@ typedef enum MpxHomeFocusZone {
 typedef enum MpxRoomFocusZone {
   MPX_ROOM_FOCUS_READY = 0,
   MPX_ROOM_FOCUS_SYNC_PLAY = 1,
-  MPX_ROOM_FOCUS_CHAT_SEND = 2,
-  MPX_ROOM_FOCUS_REACTIONS = 3
+  MPX_ROOM_FOCUS_LEAVE = 2
 } MpxRoomFocusZone;
 
 typedef struct MpxCatalogItem {
@@ -123,7 +121,7 @@ typedef struct MpxApp {
   bool player_in_room;
   MpxHlsSegmentRing hls_ring;
 
-  /* Watch Together Room (SyncPlay v1.6.4 + Social) */
+  /* Watch Together Room (SyncPlay v1.6.4) */
   char room_code[MPX_APP_ROOM_CODE_MAX];
   MpxSyncState sync;
   int32_t last_drift_ms;
@@ -131,13 +129,7 @@ typedef struct MpxApp {
   MpxRoomSeat seats[8];
   size_t seat_count;
   size_t local_seat_index;
-  MpxSocialRing social;
   MpxRoomFocusZone room_zone;
-  uint8_t reaction_focus_idx;
-  uint8_t quick_chat_idx;
-  uint32_t local_social_seq;
-  uint64_t last_reaction_burst_ms;
-  char last_reaction_label[MPX_EMOJI_MAX];
 
   /* Live Performance Telemetry */
   MpxPerfFrame perf;
@@ -147,7 +139,7 @@ typedef struct MpxApp {
 MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms);
 
 /*
- * Populates MpxApp with offline demo catalog, room seats, and chat feed.
+ * Populates MpxApp with offline demo catalog and room seats.
  * Intended for host-sim visual oracle and offline UI tests, not production boot.
  */
 MpxStatus mpx_app_seed_demo(MpxApp *app);

@@ -279,11 +279,6 @@ public enum MultiplexTokens {
         public static let miniPlayerHeightVh: Double = 9.0
         public static let roomSeatsMax: Int = 8
         public static let roomAvatarVh: Double = 6.0
-        public static let chatDrawerWidthPct: Double = 28.0
-        public static let chatMaxMessages: Int = 64
-        public static let reactionParticles: Int = 12
-        public static let reactionDurationMs: Int = 1200
-        public static let reactionMaxConcurrent: Int = 3
         public static let tilePoster = MultiplexAspect(width: 2, height: 3)
         public static let tileStill = MultiplexAspect(width: 16, height: 9)
         public static let tileChannel = MultiplexAspect(width: 16, height: 9)

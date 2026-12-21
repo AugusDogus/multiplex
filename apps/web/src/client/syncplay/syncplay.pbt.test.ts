@@ -7,7 +7,6 @@ import { Streams } from "../streams";
 import { Arbiter, type ArbiterEvent, type ArbiterState, Drift } from "./arbiter";
 import { Frames } from "./frames";
 import { type LeaderCandidate, LeaderElection } from "./leader";
-import { ChatLog, type ChatMessage, ReactionSeen } from "./social";
 
 // Small ranges on purpose: equal command ids, equal positions and threshold boundaries come up often.
 const ms = gen.int({ min: 0, max: 2000 });
@@ -31,7 +30,7 @@ propTest(
     gen.bool(),
     text,
     text,
-    (id, paused, positionMs, doSeek, chatId, body, cx) => {
+    (id, paused, positionMs, doSeek, username, room, cx) => {
       cx.collect(paused ? "paused" : "playing");
       cx.collect(id === 0 ? "first-command" : "later-command");
       const state = decoded(Frames.state(id, paused, positionMs, doSeek));
@@ -42,13 +41,9 @@ propTest(
       expect(state.State.ignoringOnTheFly?.client).toBe(id);
       // Seconds on the wire: the session multiplies back by 1000.
       expect(Math.abs(state.State.playstate.position * 1000 - positionMs)).toBeLessThan(1e-6);
-      const chat = decoded(Frames.chat(chatId, body));
-      expect("Chat" in chat && chat.Chat.id === chatId && chat.Chat.body === body).toBe(true);
-      const reaction = decoded(Frames.reaction(chatId, body));
-      expect("Reaction" in reaction && reaction.Reaction.emoji === body).toBe(true);
-      const hello = decoded(Frames.hello(body, chatId));
+      const hello = decoded(Frames.hello(username, room));
       expect(
-        "Hello" in hello && hello.Hello.username === body && hello.Hello.room.name === chatId,
+        "Hello" in hello && hello.Hello.username === username && hello.Hello.room.name === room,
       ).toBe(true);
     },
   )
@@ -191,47 +186,6 @@ function byIdentity(a: LeaderCandidate, b: LeaderCandidate) {
     Number(a.canCreateRoom) - Number(b.canCreateRoom)
   );
 }
-
-const message = gen
-  .record({ id: gen.constantFrom("m1", "m2", "m3", "m4", "m5"), body: text })
-  .map((m): ChatMessage => ({
-    id: m.id,
-    userId: null,
-    author: "alice",
-    body: m.body,
-    sentAtMs: 0,
-  }));
-
-propTest(
-  "ChatLog: bounded, id-unique, newest last, and replays return the same log",
-  property(
-    gen.int({ min: 1, max: 4 }),
-    gen.array(message, { maxLength: 12 }),
-    (max, messages, cx) => {
-      let log = ChatLog.empty(max);
-      let seen = ReactionSeen.empty(max);
-      for (const m of messages) {
-        const next = ChatLog.append(log, m);
-        if (log.messages.some((old) => old.id === m.id)) {
-          cx.collect("replay");
-          expect(next).toBe(log);
-        } else {
-          expect(next.messages.at(-1)).toEqual(m);
-          if (log.messages.length === max) cx.collect("evicted");
-        }
-        const ids = next.messages.map((n) => n.id);
-        expect(new Set(ids).size).toBe(ids.length);
-        expect(ids.length).toBeLessThanOrEqual(max);
-        log = next;
-        seen = ReactionSeen.add(seen, m.id);
-        expect(ReactionSeen.has(seen, m.id)).toBe(true);
-        expect(seen.ids.length).toBeLessThanOrEqual(max);
-      }
-    },
-  )
-    .cover("replay", 20)
-    .cover("evicted", 10),
-);
 
 const stream = gen.record({
   streamType: gen.constantFrom(2, 3),

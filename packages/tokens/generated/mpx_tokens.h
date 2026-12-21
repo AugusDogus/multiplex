@@ -127,11 +127,6 @@ static inline uint16_t mpx_ease_sample(uint16_t t) {
 #define MPX_MINI_PLAYER_HEIGHT_VH_Q16                UINT32_C(589824)
 #define MPX_ROOM_SEATS_MAX                           8u
 #define MPX_ROOM_AVATAR_VH_Q16                       UINT32_C(393216)
-#define MPX_CHAT_DRAWER_WIDTH_PCT_Q16                UINT32_C(1835008)
-#define MPX_CHAT_MAX_MESSAGES                        64u
-#define MPX_REACTION_PARTICLES                       12u
-#define MPX_REACTION_DURATION_MS                     1200u
-#define MPX_REACTION_MAX_CONCURRENT                  3u
 #define MPX_TILE_POSTER_ASPECT_W                     2u
 #define MPX_TILE_POSTER_ASPECT_H                     3u
 #define MPX_TILE_STILL_ASPECT_W                      16u

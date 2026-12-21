@@ -8,8 +8,6 @@ use crate::playback::TierProfile;
 pub struct ClientCapabilities {
     pub can_create_room: bool,
     pub can_host_control: bool,
-    pub can_send_chat: bool,
-    pub can_send_reactions: bool,
     pub supports_episode_rotation: bool,
     pub tier: TierProfile,
 }
@@ -19,8 +17,6 @@ impl Default for ClientCapabilities {
         Self {
             can_create_room: true,
             can_host_control: true,
-            can_send_chat: true,
-            can_send_reactions: true,
             supports_episode_rotation: true,
             tier: TierProfile::Tier1,
         }
@@ -165,27 +161,4 @@ pub struct WatchTogetherRoom {
     pub created_at_ms: u64,
     pub participants: Vec<Participant>,
     pub sync_state: SyncplayState,
-}
-
-/// Bounded Watch Together chat message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatMessage {
-    pub id: String,
-    pub user_id: u64,
-    pub author: String,
-    pub body: String,
-    pub sent_at_ms: u64,
-}
-
-/// Ephemeral Watch Together reaction burst.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReactionEvent {
-    pub id: String,
-    pub user_id: u64,
-    pub emoji: String,
-    pub sent_at_ms: u64,
-    #[serde(default)]
-    pub expires_at_ms: Option<u64>,
 }

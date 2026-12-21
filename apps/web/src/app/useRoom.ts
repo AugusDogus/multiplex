@@ -3,25 +3,15 @@ import type { Session } from "../client/auth";
 import { Arbiter } from "../client/syncplay/arbiter";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room } from "../client/together";
-import {
-  type Burst,
-  DriftStatus,
-  MultiplexLimits,
-  type RoomPhase,
-  type SeatView,
-  type SyncCommand,
-} from "../components/ui";
+import { DriftStatus, type RoomPhase, type SeatView, type SyncCommand } from "../components/ui";
 
 export type RoomView = {
   readonly phase: RoomPhase;
   readonly seats: readonly SeatView[];
-  readonly messages: ReturnType<SyncPlaySession["chat"]>;
-  readonly bursts: readonly Burst[];
   readonly command: SyncCommand | undefined;
   readonly drift: DriftStatus;
   readonly connected: boolean;
   readonly isHost: boolean;
-  readonly removeBurst: (key: string) => void;
 };
 
 /** React view of one SyncPlay session. Only remote decisions become player commands. */
@@ -30,8 +20,6 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
   const isHost = room.users[0]?.id === session.user.id;
   const [seats, setSeats] = useState(() => sync.seats());
   const [live, setLive] = useState(() => sync.hasAuthoritativeState());
-  const [messages, setMessages] = useState(() => sync.chat());
-  const [bursts, setBursts] = useState<readonly Burst[]>([]);
   const [connected, setConnected] = useState(() => sync.isOpen());
   const [drift, setDrift] = useState<DriftStatus>({ kind: "InSync" });
   const [command, setCommand] = useState<SyncCommand | undefined>(() => {
@@ -76,14 +64,6 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
             seq.current += 1;
             return setCommand({ seq: seq.current, paused: event.step.state.paused, action });
           }
-          case "Chat":
-            return setMessages(sync.chat());
-          case "Reaction":
-            return setBursts((all) =>
-              [...all, { key: event.reaction.id, reaction: event.reaction }].slice(
-                -MultiplexLimits.reactionMaxConcurrent,
-              ),
-            );
           case "Closed":
             return setConnected(sync.isOpen());
           default:
@@ -107,12 +87,9 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
   return {
     phase: live ? "live" : "lobby",
     seats: seatViews,
-    messages,
-    bursts,
     command,
     drift,
     connected,
     isHost,
-    removeBurst: (key) => setBursts((all) => all.filter((b) => b.key !== key)),
   };
 }

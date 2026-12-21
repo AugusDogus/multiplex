@@ -26,11 +26,6 @@ const candidate = S.Struct({
   canCreateRoom: S.Boolean,
   isPresent: S.Boolean,
 });
-const social = { id, userId: n, sentAtMs: n };
-const message = S.Union([
-  S.Struct({ ...social, kind: S.Literal("chat"), author: id, body: id }),
-  S.Struct({ ...social, kind: S.Literal("reaction"), emoji: id }),
-]);
 const vector = { id, description: S.String };
 export const Suite = S.Struct({
   version: S.Literal("2.1.0"),
@@ -66,15 +61,6 @@ export const Suite = S.Struct({
   ),
   leaderElectionVectors: S.NonEmptyArray(
     S.Struct({ ...vector, participants: S.Array(candidate), expectOrder: S.Array(id) }),
-  ),
-  socialVectors: S.NonEmptyArray(
-    S.Struct({
-      ...vector,
-      maxMessages: n,
-      events: S.Array(message),
-      expectChatIds: S.Array(id),
-      expectLastReactionEmoji: S.NullOr(id),
-    }),
   ),
 });
 export type Suite = typeof Suite.Type;
@@ -150,21 +136,4 @@ export function order(participants: readonly (typeof candidate.Type)[]) {
         a.plexUserId - b.plexUserId ||
         (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0),
     );
-}
-export function socialLog(capacity: number) {
-  const chats = new Map<string, string>();
-  const reactions = new Map<string, string>();
-  function append(event: typeof message.Type) {
-    const ring = event.kind === "chat" ? chats : reactions;
-    if (ring.has(event.id)) return;
-    ring.set(event.id, event.kind === "chat" ? event.body : event.emoji);
-    if (ring.size > capacity) ring.delete(ring.keys().next().value ?? "");
-  }
-  return { chats, reactions, append };
-}
-
-export function log(events: readonly (typeof message.Type)[], capacity: number) {
-  const { chats, reactions, append } = socialLog(capacity);
-  for (const event of events) append(event);
-  return { chats, reactions };
 }

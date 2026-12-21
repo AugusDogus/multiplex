@@ -2,7 +2,7 @@
 //!
 //! [`room::RoomHost`] opens three real `mpx_core_rs` peers behind a relay with a
 //! total order, and [`watch_together::WatchTogetherTest`] drives SyncPlay commands,
-//! lobby presence, staggered leader claims, atomic room swaps and social rings.
+//! lobby presence, staggered leader claims and atomic room swaps.
 //! `--plant-bug` plants `stale-claim-wins`: the relay accepts a second leader claim
 //! raced in the same round and overwrites the first creator's prepared room.
 

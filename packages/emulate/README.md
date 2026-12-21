@@ -21,14 +21,11 @@ are public, and the server binds to loopback.
 {"Hello":{"version":"1.6.4","username":"alice","room":{"name":"room-1"}}}
 {"Set":{"ready":{"isReady":true}}}
 {"State":{"commandId":1,"playstate":{"paused":false,"position":12,"doSeek":true}}}
-{"Chat":{"id":"m1","body":"Ready?"}}
-{"Reaction":{"id":"r1","emoji":"popcorn"}}
 ```
 
 The server also accepts legacy SyncPlay usernames and
 `ignoringOnTheFly` counters. Playback positions use seconds. A late peer
-gets the latest playback state and up to 100 chat messages. Reactions
-only reach connected peers.
+gets the latest playback state.
 
 POST `{"latencyMs":50,"dropNext":1,"staleResources":true}` to
 `/emulate/fault` to replace fault settings. Drops consume the next HTTP

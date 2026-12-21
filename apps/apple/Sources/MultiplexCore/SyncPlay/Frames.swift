@@ -93,18 +93,6 @@ public enum SyncPlayFrames {
         public let isReady: Bool?
     }
 
-    public struct Social: Codable, Sendable, Equatable {
-        public let id: String
-        public let userId: UInt64?
-        public let username: String?
-        public let author: String?
-        public let sentAtMs: UInt64?
-        public let body: String?
-        public let emoji: String?
-
-        public var displayAuthor: String { username ?? author ?? "Unknown viewer" }
-    }
-
     public struct Hello: Codable, Sendable, Equatable {
         public struct RoomName: Codable, Sendable, Equatable { public let name: String }
         public let version: String
@@ -117,8 +105,6 @@ public enum SyncPlayFrames {
         case state(State)
         case set(SetFrame)
         case list([String: [String: Member]])
-        case chat(Social)
-        case reaction(Social)
         case ping(JSONValue)
         case pong(JSONValue)
         case error(JSONValue)
@@ -129,15 +115,13 @@ public enum SyncPlayFrames {
         let state: State?
         let set: SetFrame?
         let list: [String: [String: Member]]?
-        let chat: Social?
-        let reaction: Social?
         let ping: JSONValue?
         let pong: JSONValue?
         let error: JSONValue?
 
         enum CodingKeys: String, CodingKey {
-            case hello = "Hello", state = "State", set = "Set", list = "List", chat = "Chat"
-            case reaction = "Reaction", ping = "Ping", pong = "Pong", error = "Error"
+            case hello = "Hello", state = "State", set = "Set", list = "List"
+            case ping = "Ping", pong = "Pong", error = "Error"
         }
 
         init(from decoder: any Decoder) throws {
@@ -146,8 +130,6 @@ public enum SyncPlayFrames {
             state = try c.decodeIfPresent(State.self, forKey: .state)
             set = try c.decodeIfPresent(SetFrame.self, forKey: .set)
             list = try c.decodeIfPresent([String: [String: Member]].self, forKey: .list)
-            chat = try c.decodeIfPresent(Social.self, forKey: .chat)
-            reaction = try c.decodeIfPresent(Social.self, forKey: .reaction)
             // `decodeIfPresent` collapses JSON `null` to `nil` for optional `JSONValue`, which
             // would silently drop `{"Ping":null}`, `{"Pong":null}`, and `{"Error":null}` frames.
             ping = c.contains(.ping) ? try c.decode(JSONValue.self, forKey: .ping) : nil
@@ -167,8 +149,6 @@ public enum SyncPlayFrames {
         if let state = envelope.state { return .state(state) }
         if let set = envelope.set { return .set(set) }
         if let list = envelope.list { return .list(list) }
-        if let chat = envelope.chat, chat.body != nil { return .chat(chat) }
-        if let reaction = envelope.reaction, reaction.emoji != nil { return .reaction(reaction) }
         if let ping = envelope.ping { return .ping(ping) }
         if let pong = envelope.pong { return .pong(pong) }
         if let error = envelope.error { return .error(error) }
@@ -248,13 +228,5 @@ public enum SyncPlayFrames {
 
     public static func list() throws(PlexError) -> String {
         try encode(.object(["List": .object([:])]))
-    }
-
-    public static func chat(id: String, body: String, nowMs: UInt64) throws(PlexError) -> String {
-        try encode(.object(["Chat": .object(["id": .string(id), "body": .string(body), "sentAtMs": .integer(Int64(clamping: nowMs))])]))
-    }
-
-    public static func reaction(id: String, emoji: String, nowMs: UInt64) throws(PlexError) -> String {
-        try encode(.object(["Reaction": .object(["id": .string(id), "emoji": .string(emoji), "sentAtMs": .integer(Int64(clamping: nowMs))])]))
     }
 }

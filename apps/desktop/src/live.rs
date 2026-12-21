@@ -46,8 +46,7 @@ pub(crate) enum Command {
     Toggle,
     Seek(SeekTarget),
     Audio { volume: u8, muted: bool },
-    Chat(String),
-    React(String),
+    Ready(bool),
     Stop,
 }
 pub(crate) enum Update {
@@ -1019,21 +1018,20 @@ impl Worker {
         Ok(())
     }
     fn reconnect_room(&mut self) -> Result<()> {
-        let previous = self.room.as_mut().ok_or(Error::Socket)?;
+        let previous = self.room.as_ref().ok_or(Error::Socket)?;
         let room = self.session.join(&previous.state.room_id)?;
         if room_rating_key(&room.source_uri, &self.session.endpoint.machine_identifier)?
             != self.playing_key
         {
             return Err(Error::Media);
         }
-        let mut fresh = Syncplay::connect(&self.session, room)?;
+        let fresh = Syncplay::connect(&self.session, room)?;
         // Match the fresh machine's paused state until the first room replay.
         if let Some(player) = &mut self.player {
             player.pause()?;
             player.set_rate(1.0)?;
         }
         self.reset_rate = None;
-        std::mem::swap(&mut previous.state.social, &mut fresh.state.social);
         self.room = Some(fresh);
         Ok(())
     }
@@ -1191,8 +1189,7 @@ impl Worker {
             }
             Command::Join(id) => self.enter(self.session.join(&id)?)?,
             Command::Leave => self.leave()?,
-            Command::Chat(body) => self.room_mut()?.chat(&body)?,
-            Command::React(emoji) => self.room_mut()?.react(&emoji)?,
+            Command::Ready(value) => self.room_mut()?.ready(value)?,
             Command::Audio { volume, muted } => self
                 .player
                 .as_mut()

@@ -4,16 +4,12 @@ import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.DriftConfig
 import gg.multiplex.core.syncplay.LeaderCandidate
 import gg.multiplex.core.syncplay.LeaderElection
-import gg.multiplex.core.syncplay.ChatMessage
-import gg.multiplex.core.syncplay.Reaction
 import gg.multiplex.core.syncplay.RotationConfig
-import gg.multiplex.core.syncplay.SocialLog
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -122,27 +118,6 @@ class ConformanceVectorsTest {
             }
             val expected = vector.getValue("expectOrder").jsonArray.map { it.jsonPrimitive.content }
             assertEquals(vector.str("id"), expected, LeaderElection.order(candidates).map { it.deviceId })
-        }
-    }
-
-    @Test
-    fun `every social vector passes`() {
-        val vectors = spec.getValue("socialVectors").jsonArray.map { it.jsonObject }
-        assertTrue(vectors.isNotEmpty())
-        for (vector in vectors) {
-            var log = SocialLog(maxMessages = vector.long("maxMessages").toInt(), maxReactions = 16)
-            for (event in vector.getValue("events").jsonArray.map { it.jsonObject }) {
-                val userId = event["userId"]?.jsonPrimitive?.long
-                val author = event["author"]?.jsonPrimitive?.contentOrNull ?: "Unknown viewer"
-                log = when (val kind = event.str("kind")) {
-                    "chat" -> log.pushChat(ChatMessage(event.str("id"), userId, author, event.str("body"), event.long("sentAtMs")))
-                    "reaction" -> log.pushReaction(Reaction(event.str("id"), userId, author, event.str("emoji"), event.long("sentAtMs")))
-                    else -> error("unknown social event kind $kind")
-                }
-            }
-            val id = vector.str("id")
-            assertEquals(id, vector.getValue("expectChatIds").jsonArray.map { it.jsonPrimitive.content }, log.messages.map { it.id })
-            assertEquals(id, vector.str("expectLastReactionEmoji"), log.lastReaction?.emoji)
         }
     }
 }

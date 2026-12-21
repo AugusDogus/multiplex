@@ -51,19 +51,12 @@ fn relay(a: &mut Peer, b: &mut Peer) -> Result {
         }}),
     )?;
     send(b, state)?;
-    for key in ["Chat", "Reaction"] {
-        let frame = read(a)?;
-        assert!(frame[key].is_object());
-        if key == "Reaction" {
-            let reply = read(a)?;
-            assert_eq!(
-                reply["State"]["ignoringOnTheFly"],
-                json!({"client":0,"server":7})
-            );
-            assert_eq!(reply["State"]["playstate"]["doSeek"], false);
-        }
-        send(b, frame)?;
-    }
+    let reply = read(a)?;
+    assert_eq!(
+        reply["State"]["ignoringOnTheFly"],
+        json!({"client":0,"server":7})
+    );
+    assert_eq!(reply["State"]["playstate"]["doSeek"], false);
     Ok(())
 }
 

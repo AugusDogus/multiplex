@@ -2,7 +2,6 @@ import { Effect, Result } from "effect";
 import { SyncPlayError } from "../errors";
 import { Arbiter, type ArbiterState, type ArbiterStep } from "./arbiter";
 import { Frames, type Inbound } from "./frames";
-import { ChatLog, type ChatMessage, type Reaction, ReactionSeen } from "./social";
 
 export type Seat = { readonly username: string; readonly isReady: boolean | null };
 
@@ -10,8 +9,6 @@ export type SyncPlayEvent =
   | { readonly kind: "Welcome"; readonly username: string }
   | { readonly kind: "Seats"; readonly seats: ReadonlyMap<string, Seat> }
   | { readonly kind: "Playback"; readonly step: ArbiterStep; readonly setBy: string | null }
-  | { readonly kind: "Chat"; readonly message: ChatMessage }
-  | { readonly kind: "Reaction"; readonly reaction: Reaction }
   | { readonly kind: "ProtocolError"; readonly message: string }
   | { readonly kind: "Closed"; readonly code: number; readonly reason: string };
 
@@ -22,7 +19,6 @@ export type SyncPlayOptions = {
   readonly token?: string;
   readonly room: string;
   readonly username: string;
-  readonly chatMax: number;
   readonly timeoutMs?: number;
   readonly now?: () => number;
   /** Measured player position, so heartbeats correct real drift rather than modelled drift. */
@@ -84,11 +80,9 @@ type Link =
   | { readonly kind: "Open"; readonly socket: WebSocket; readonly watchdog: Watchdog }
   | { readonly kind: "Closed" };
 
-const recentReactions = 32;
-
 /**
- * Direct SyncPlay 1.6.4 peer. Holds the arbitrated playback state, seats, the chat log and
- * recent reactions; every inbound frame is decoded at the boundary and then reduced.
+ * Direct SyncPlay 1.6.4 peer. Holds the arbitrated playback state and seats; every inbound frame
+ * is decoded at the boundary and then reduced.
  */
 export function connectSyncPlay(options: SyncPlayOptions) {
   const now = options.now ?? Date.now;
@@ -103,11 +97,6 @@ export function connectSyncPlay(options: SyncPlayOptions) {
    */
   let authoritative = false;
   let seats = new Map<string, Seat>();
-  let chat = ChatLog.empty(options.chatMax);
-  let seen = ReactionSeen.empty(recentReactions * 4);
-  let reactions: readonly Reaction[] = [];
-  let reactionCounter = 0;
-  let chatCounter = 0;
   const listeners = new Set<(event: SyncPlayEvent) => void>();
 
   function emit(event: SyncPlayEvent) {
@@ -200,34 +189,6 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         ]),
       );
       return emit({ kind: "Seats", seats });
-    }
-    if ("Chat" in frame) {
-      const c = frame.Chat;
-      const message: ChatMessage = {
-        id: c.id,
-        userId: c.userId ?? null,
-        author: c.username ?? c.author ?? "Unknown viewer",
-        body: c.body,
-        sentAtMs: c.sentAtMs ?? now(),
-      };
-      const next = ChatLog.append(chat, message);
-      if (next === chat) return;
-      chat = next;
-      return emit({ kind: "Chat", message });
-    }
-    if ("Reaction" in frame) {
-      const r = frame.Reaction;
-      if (ReactionSeen.has(seen, r.id)) return;
-      seen = ReactionSeen.add(seen, r.id);
-      const reaction: Reaction = {
-        id: r.id,
-        userId: r.userId ?? null,
-        author: r.username ?? r.author ?? "Unknown viewer",
-        emoji: r.emoji,
-        sentAtMs: r.sentAtMs ?? now(),
-      };
-      reactions = [...reactions, reaction].slice(-recentReactions);
-      return emit({ kind: "Reaction", reaction });
     }
     if ("Error" in frame)
       return emit({
@@ -357,8 +318,6 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     state: () => state,
     hasAuthoritativeState: () => authoritative || state.commandId > 0,
     seats: (): ReadonlyMap<string, Seat> => seats,
-    chat: () => chat.messages,
-    reactions: () => reactions,
     isOpen: () => link.kind === "Open",
     subscribe(listener: (event: SyncPlayEvent) => void) {
       listeners.add(listener);
@@ -372,10 +331,6 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       command(Arbiter.step(state, { kind: "local_playstate", nowMs: now(), paused, positionMs })),
     setReady: (isReady: boolean) => send(Frames.ready(isReady)),
     refreshSeats: () => send(Frames.list()),
-    sendChat: (body: string) =>
-      send(Frames.chat(`${options.username}-${now()}-${++chatCounter}`, body)),
-    react: (emoji: string) =>
-      send(Frames.reaction(`${options.username}-${now()}-${++reactionCounter}`, emoji)),
     /** Resolve once `predicate` holds, checking now and after every event. */
     waitUntil: (label: string, predicate: () => boolean, waitMs = timeoutMs) =>
       Effect.callback<void, SyncPlayError>((resume) => {
@@ -398,7 +353,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
             ),
         }),
       ),
-    /** Drop the socket and rejoin. Playback state is kept; the server replays state and chat. */
+    /** Drop the socket and rejoin. Playback state is kept; the server replays state and seats. */
     reconnect: () =>
       Effect.suspend(() => {
         disconnect("Reconnecting");

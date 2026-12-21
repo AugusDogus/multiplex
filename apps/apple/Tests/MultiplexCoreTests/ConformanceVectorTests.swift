@@ -55,31 +55,12 @@ struct Vectors: Decodable {
         let expectOrder: [String]
     }
 
-    struct SocialEvent: Decodable {
-        let kind: String
-        let id: String
-        let userId: UInt64
-        let author: String?
-        let body: String?
-        let emoji: String?
-        let sentAtMs: UInt64
-    }
-
-    struct SocialVector: Decodable {
-        let id: String
-        let maxMessages: Int
-        let events: [SocialEvent]
-        let expectChatIds: [String]
-        let expectLastReactionEmoji: String
-    }
-
     let version: String
     let protocolVersion: String
     let drift: Drift
     let rotation: RotationConfig
     let syncplayVectors: [SyncplayVector]
     let leaderElectionVectors: [LeaderVector]
-    let socialVectors: [SocialVector]
 
     static func load() throws -> Vectors {
         let root = URL(fileURLWithPath: #filePath)
@@ -203,36 +184,5 @@ struct ConformanceVectorTests {
         #expect(LeaderElection.claim(localDeviceID: "gc-1", candidates: candidates, elapsedMs: 60000) == nil)
         #expect(LeaderElection.claim(localDeviceID: "ios-1", candidates: candidates, elapsedMs: 60000) == nil)
         #expect(LeaderElection.failoverDelayMs(rank: 2) == 16000)
-    }
-
-    @Test func everySocialVectorPasses() {
-        #expect(!vectors.socialVectors.isEmpty)
-        for vector in vectors.socialVectors {
-            var log = SocialLog(maxMessages: vector.maxMessages, maxReactions: 8)
-            for event in vector.events {
-                switch event.kind {
-                case "chat":
-                    log.push(ChatMessage(id: event.id, userID: event.userId, author: event.author ?? "", body: event.body ?? "", sentAtMs: event.sentAtMs))
-                case "reaction":
-                    log.push(Reaction(id: event.id, userID: event.userId, author: event.author ?? "", emoji: event.emoji ?? "", sentAtMs: event.sentAtMs))
-                default:
-                    Issue.record("\(vector.id): unknown social event kind \(event.kind)")
-                }
-            }
-            #expect(log.messages.map(\.id) == vector.expectChatIds, "\(vector.id)")
-            #expect(log.lastReaction?.emoji == vector.expectLastReactionEmoji, "\(vector.id)")
-        }
-    }
-
-    @Test func reactionsExpireAndStayBounded() {
-        var log = SocialLog(maxMessages: 4, maxReactions: 2)
-        log.push(Reaction(id: "r1", userID: 1, author: "a", emoji: "popcorn", sentAtMs: 0, expiresAtMs: 100))
-        log.push(Reaction(id: "r2", userID: 1, author: "a", emoji: "fire", sentAtMs: 0, expiresAtMs: 500))
-        log.push(Reaction(id: "r3", userID: 1, author: "a", emoji: "heart", sentAtMs: 0))
-        #expect(log.reactions.map(\.id) == ["r2", "r3"])
-        let replayed = log.push(Reaction(id: "r3", userID: 1, author: "a", emoji: "heart", sentAtMs: 0))
-        #expect(!replayed)
-        log.pruneExpiredReactions(at: 500)
-        #expect(log.reactions.map(\.id) == ["r3"])
     }
 }

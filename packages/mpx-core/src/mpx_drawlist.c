@@ -592,9 +592,9 @@ MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
     }
   }
 
-  char buf[MPX_BODY_MAX + 4];
-  if (keep_bytes > MPX_BODY_MAX) {
-    keep_bytes = MPX_BODY_MAX;
+  char buf[MPX_TEXT_LINE_MAX + 4];
+  if (keep_bytes > MPX_TEXT_LINE_MAX) {
+    keep_bytes = MPX_TEXT_LINE_MAX;
   }
   if (keep_bytes > 0u) {
     memcpy(buf, text, keep_bytes);
@@ -1124,46 +1124,6 @@ MpxStatus mpx_ui_emit_room(MpxDrawList *list, const MpxRoomSpec *room,
       return st;
     }
     cursor_y = (int16_t)(cursor_y + 26);
-  }
-
-  /* Bounded chat feed + latest ephemeral reaction */
-  if (room->social != NULL) {
-    size_t chats = mpx_social_chat_count(room->social);
-    for (size_t i = 0; i < chats && cursor_y + 24 <= panel.y + panel.h - 32;
-         ++i) {
-      const MpxChatMessage *msg = mpx_social_chat_at(room->social, i);
-      if (msg == NULL) {
-        continue;
-      }
-      MpxRect line = {(int16_t)(panel.x + 8), cursor_y, (int16_t)(panel.w - 16),
-                      20};
-      st = mpx_draw_glyph_run(list, line, msg->body, p.text_muted,
-                              list->layout.font_body_px, MPX_ALIGN_LEFT,
-                              (uint8_t)(layer + 2u));
-      if (st != MPX_OK) {
-        return st;
-      }
-      cursor_y = (int16_t)(cursor_y + 22);
-    }
-
-    const MpxReactionEvent *rx = mpx_social_last_reaction(room->social);
-    if (rx != NULL) {
-      MpxRect pill = {(int16_t)(panel.x + 8),
-                      (int16_t)(panel.y + panel.h - 30),
-                      (int16_t)(panel.w - 16), 24};
-      st = mpx_draw_round_rect(list, pill, p.surface_elevated, status_color,
-                               list->layout.min_stroke_px, 4u, 4u,
-                               (uint8_t)(layer + 2u));
-      if (st != MPX_OK) {
-        return st;
-      }
-      st = mpx_draw_glyph_run(list, pill, rx->emoji, p.text_primary,
-                              list->layout.font_body_px, MPX_ALIGN_CENTER,
-                              (uint8_t)(layer + 3u));
-      if (st != MPX_OK) {
-        return st;
-      }
-    }
   }
 
   return MPX_OK;

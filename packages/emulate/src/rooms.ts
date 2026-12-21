@@ -10,7 +10,6 @@ const RoomFields = S.Struct({
   users: S.optionalKey(S.NullOr(S.Array(count))),
 });
 const roomInput = S.decodeUnknownResult(S.fromJsonString(RoomFields));
-const social = { id: text, userId: S.optionalKey(count), sentAtMs: S.optionalKey(count) };
 const decode = S.decodeUnknownResult(
   S.fromJsonString(
     S.Union([
@@ -44,8 +43,6 @@ const decode = S.decodeUnknownResult(
           ping: S.optionalKey(S.Struct({ clientLatencyCalculation: S.optionalKey(S.Finite) })),
         }),
       }),
-      S.Struct({ Chat: S.Struct({ ...social, body: text, author: S.optionalKey(text) }) }),
-      S.Struct({ Reaction: S.Struct({ ...social, emoji: text }) }),
     ]),
   ),
 );
@@ -59,8 +56,6 @@ type Member = {
 function createRoom(id: string, host: number, url: URL, input: typeof RoomFields.Type) {
   const users = new Set([host, ...(input.users ?? [])]);
   const peers = new Map<Socket, Member>();
-  const messages = new Map<string, unknown>();
-  const reactions = new Set<string>();
   let commandId = 0;
   let changed = performance.now();
   let playback: { position: number; paused: boolean; setBy: string | null } = {
@@ -125,7 +120,6 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
     peers.set(peer, { username, userId, isReady: null, clientTime: 0 });
     peer.send(JSON.stringify({ Hello: { version: "1.6.4", room: { name: id }, username } }));
     presence(username, "joined");
-    for (const frame of messages.values()) peer.send(JSON.stringify(frame));
     state(peer);
   }
   function receive(peer: Socket, frame: Exclude<ReturnType<typeof decodeFrame>, undefined>) {
@@ -142,26 +136,6 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
     if ("Set" in frame && frame.Set.ready) {
       member.isReady = frame.Set.ready.isReady;
       broadcast({ Set: { ready: { username: member.username, isReady: member.isReady } } });
-    }
-    if ("Chat" in frame || "Reaction" in frame) {
-      const chat = "Chat" in frame;
-      const event = chat ? frame.Chat : frame.Reaction;
-      const data = {
-        ...event,
-        userId: member.userId,
-        sentAtMs: event.sentAtMs ?? Date.now(),
-        username: member.username,
-      };
-      if (chat) {
-        if (messages.has(event.id)) return;
-        messages.set(event.id, { Chat: data });
-        if (messages.size > 100) messages.delete(messages.keys().next().value ?? "");
-      } else {
-        if (reactions.has(event.id)) return;
-        reactions.add(event.id);
-        if (reactions.size > 100) reactions.delete(reactions.values().next().value ?? "");
-      }
-      broadcast(chat ? { Chat: data } : { Reaction: data });
     }
     if ("State" in frame) {
       const { playstate, ignoringOnTheFly: counters, commandId: claim, ping } = frame.State;

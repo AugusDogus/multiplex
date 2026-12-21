@@ -258,11 +258,6 @@ object MultiplexTokens {
         const val MiniPlayerHeightVh: Float = 9.0f
         const val RoomSeatsMax: Int = 8
         const val RoomAvatarVh: Float = 6.0f
-        const val ChatDrawerWidthPct: Float = 28.0f
-        const val ChatMaxMessages: Int = 64
-        const val ReactionParticles: Int = 12
-        const val ReactionDurationMs: Int = 1200
-        const val ReactionMaxConcurrent: Int = 3
         val TilePoster = MultiplexAspect(2, 3)
         val TileStill = MultiplexAspect(16, 9)
         val TileChannel = MultiplexAspect(16, 9)

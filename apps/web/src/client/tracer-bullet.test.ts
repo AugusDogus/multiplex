@@ -113,8 +113,8 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
 
   // 6. Two SyncPlay peers.
   const [a, b] = await Promise.all([
-    run(alice.syncplay(aliceSession, room, { chatMax: 64 })),
-    run(bob.syncplay(bobSession, joined, { chatMax: 64 })),
+    run(alice.syncplay(aliceSession, room)),
+    run(bob.syncplay(bobSession, joined)),
   ]);
   const names = [aliceSession.user.username, bobSession.user.username];
   const seated = (s: typeof a) => names.every((n) => s.seats().has(n));
@@ -147,17 +147,7 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
   await run(a.setPaused(false, a.state().positionMs));
   await run(b.waitUntil("play", () => b.state().commandId === 2 && !b.state().paused));
 
-  // 9. Chat and reactions fan out to both peers.
-  await run(a.sendChat("Ready?"));
-  await run(b.react("popcorn"));
-  const social = (s: typeof a) =>
-    s.chat().some((m) => m.body === "Ready?") && s.reactions().some((r) => r.emoji === "popcorn");
-  await run(
-    Effect.all([a.waitUntil("social", () => social(a)), b.waitUntil("social", () => social(b))]),
-  );
-  expect(b.chat()).toMatchObject([{ body: "Ready?", author: aliceSession.user.username }]);
-
-  // 10. Bob drops; Alice seeks while he is away; Bob reconnects to the latest state without duplicate chat.
+  // 9. Bob drops; Alice seeks while he is away; Bob reconnects to the latest state.
   b.close();
   await run(a.waitUntil("bob left", () => !a.seats().has(bobSession.user.username)));
   await run(a.seek(90_000));
@@ -166,7 +156,6 @@ test("two browsers sign in, discover, browse five kinds and Watch Together with 
   await run(b.waitUntil("caught up", () => b.state().commandId === 3));
   expect(Math.abs(b.state().positionMs - 90_000)).toBeLessThan(1500);
   expect(b.state().paused).toBe(false);
-  expect(b.chat()).toHaveLength(1);
   await run(a.waitUntil("bob back", () => seated(a)));
 
   a.close();

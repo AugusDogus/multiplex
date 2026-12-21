@@ -9,7 +9,6 @@ OUT_DIR := $(CURDIR)/out
 
 CORE_SRCS := \
 	$(CORE_DIR)/src/mpx_syncplay.c \
-	$(CORE_DIR)/src/mpx_social.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \

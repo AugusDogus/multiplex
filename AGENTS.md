@@ -6,7 +6,7 @@ Client-direct Plex and Watch Together platform built from first principles for a
 
 - **Zero mandatory backend**: Every client authenticates directly against `plex.tv` (PIN / `plex.tv/link`), discovers and plays from Plex Media Server (`*.plex.direct` / LAN), and syncs Watch Together over `together.plex.tv` and `syncplay.plex.tv`.
 - **Optional companion (`apps/companion`)**: Hosted at `multiplex.gg` and self-hostable alongside Plex for rich link unfurls, scoped guest flows, and optional retro-console LAN assist.
-- **Protocol spec and golden traces (`spec/conformance/`)**: Single source of truth for Plex auth, discovery, playback intent, Movies, TV, Live TV, Music, Photos, and Watch Together (SyncPlay + chat + reactions).
+- **Protocol spec and golden traces (`spec/conformance/`)**: Single source of truth for Plex auth, discovery, playback intent, Movies, TV, Live TV, Music, Photos, and Watch Together (SyncPlay).
 - **Agent control plane (`rat-stack`)**: Effect v4 + Bun packages (`packages/capability`, `packages/emulate`, `packages/tear`, `apps/cli`) exposing one typed capability surface across CLI, HTTP, and MCP.
 - **Design tokens (`spec/tokens/multiplex.tokens.json`, `packages/tokens`)**: One DTCG JSON source compiled to CSS, Swift, Kotlin, Rust (Rune), and C11 (`mpx_tokens.h`), gated by Tier 1 to Tier 4 capability profiles.
 - **Client cores (`crates/mpx-core-rs`, `packages/mpx-core`, plus native TS/Kotlin/Swift cores)**: Deterministic state machines (Rust native/WASM-ready for Desktop, pure C11 for consoles, and idiomatic native TS/Kotlin/Swift cores for Web, Android, and Apple), all verified against one golden conformance suite (`spec/conformance/syncplay.vectors.json`).

@@ -141,8 +141,6 @@ private enum OutboundFrameCase: Sendable {
     case ping(JSONValue)
     case pong(JSONValue)
     case list
-    case chat(id: String, body: String, nowMs: UInt64)
-    case reaction(id: String, emoji: String, nowMs: UInt64)
 
     static let scalarJSON: Gen<JSONValue> = Gen.oneOf([
         Gen.constant(JSONValue.null),
@@ -194,20 +192,6 @@ private enum OutboundFrameCase: Sendable {
         jsonValueGen.map(OutboundFrameCase.ping),
         jsonValueGen.map(OutboundFrameCase.pong),
         Gen.constant(OutboundFrameCase.list),
-        Gen.record { d in
-            .chat(
-                id: try d.draw(.string(minLength: 1, maxLength: 20, charset: .alphanumeric)),
-                body: try d.draw(.string(minLength: 0, maxLength: 64, charset: .unicode)),
-                nowMs: try d.draw(.uint64(in: 0...9_999_999_999))
-            )
-        },
-        Gen.record { d in
-            .reaction(
-                id: try d.draw(.string(minLength: 1, maxLength: 20, charset: .alphanumeric)),
-                emoji: try d.draw(.constantFrom("🔥", "🍿", "❤️", "😂", "👏", "🎉")),
-                nowMs: try d.draw(.uint64(in: 0...9_999_999_999))
-            )
-        },
     ])
 }
 
@@ -658,24 +642,6 @@ struct SyncPlayPBTTests {
                 let wire = try SyncPlayFrames.list()
                 let decoded = try SyncPlayFrames.decode(wire)
                 try cx.assert(decoded == .list([:]))
-
-            case let .chat(id, body, nowMs):
-                cx.collect("chat")
-                let wire = try SyncPlayFrames.chat(id: id, body: body, nowMs: nowMs)
-                let decoded = try SyncPlayFrames.decode(wire)
-                guard case let .chat(social) = decoded else {
-                    try cx.fail("expected .chat, got \(decoded)")
-                }
-                try cx.assert(social.id == id && social.body == body && social.sentAtMs == nowMs)
-
-            case let .reaction(id, emoji, nowMs):
-                cx.collect("reaction")
-                let wire = try SyncPlayFrames.reaction(id: id, emoji: emoji, nowMs: nowMs)
-                let decoded = try SyncPlayFrames.decode(wire)
-                guard case let .reaction(social) = decoded else {
-                    try cx.fail("expected .reaction, got \(decoded)")
-                }
-                try cx.assert(social.id == id && social.emoji == emoji && social.sentAtMs == nowMs)
             }
         }
     }

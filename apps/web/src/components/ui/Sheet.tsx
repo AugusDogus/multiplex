@@ -6,7 +6,7 @@ export type SheetProps = {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly title: string;
-  /** Bottom sheet for details and room creation, side drawer for chat and settings. */
+  /** Bottom sheet for details and room creation, side drawer for settings. */
   readonly placement: SheetPlacement;
   readonly children: ReactNode;
 };

@@ -32,6 +32,8 @@ const HERO_FADE_H: f32 = HERO_H * 0.75;
 const HERO_BLOCK_H: f32 = HERO_FADE_H - space::MD * 2.0 - HEADER_H - space::XL;
 /// Hero synopsis measure: the token hero copy width (~60ch at the caption size, as on Web).
 const HERO_SYNOPSIS_W: f32 = VIEW_W * primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.0;
+/// Watch Together drawer width: seven tenths of the token hero copy measure (28% of the window).
+const ROOM_DRAWER_W: f32 = HERO_SYNOPSIS_W * 0.7;
 /// Hero synopsis line clamp.
 const HERO_SYNOPSIS_LINES: usize = 2;
 const SHELF_DENSITY: f32 = 0.68;
@@ -133,14 +135,6 @@ fn initials(name: &str) -> String {
         .to_uppercase()
 }
 
-fn author_color(s: &DesktopState, user_id: u64) -> Rgba8 {
-    s.room
-        .participants
-        .iter()
-        .position(|pt| pt.plex_user_id == user_id)
-        .map_or(P.offline, seat_color)
-}
-
 /// Circular avatar badge with initials over a soft key-colored gradient.
 fn avatar(name: &str, tint: Rgba8, size: f32) -> El {
     let style = TextStyle::new((size * 0.38).round(), 700.0);
@@ -184,7 +178,7 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     {
         return player_view(s, title, tel, cx.is_full_screen());
     }
-    let drawer_w = VIEW_W * primitive::CHAT_DRAWER_WIDTH_PCT / 100.;
+    let drawer_w = ROOM_DRAWER_W;
     let drawer = s.show_room_panel && s.screen != Screen::Rooms;
     let width =
         cx.window_size().0 - space::GUTTER * 2. - if drawer { drawer_w + space::XL } else { 0. };
@@ -1418,9 +1412,9 @@ fn status_pill(label: &'static str, tint: Rgba8) -> El {
 fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
     let focused = s.focus == FocusTarget::RoomSeat { seat_idx: idx };
     let (status, tint) = if !pt.is_present {
-        ("AWAY", P.offline)
+        ("OFFLINE", P.offline)
     } else if !pt.is_ready {
-        ("WAITING", P.warning)
+        ("NOT READY", P.warning)
     } else if pt.is_host {
         ("HOST", P.host)
     } else {
@@ -1463,7 +1457,6 @@ fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
         .motion(tokens::lift_spring())
         .on_press(move |state: &mut DesktopState| {
             state.focus = FocusTarget::RoomSeat { seat_idx: idx };
-            state.react("HEART");
         })
         .child(badge)
         .child(
@@ -1497,22 +1490,15 @@ fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
     seat
 }
 
-fn reaction_label(raw: &str) -> String {
-    let mut chars = raw.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first
-            .to_uppercase()
-            .chain(chars.flat_map(char::to_lowercase))
-            .collect()
-    })
-}
-
 /// Watch Together room: a side drawer on Home/Library, or the centered Rooms screen.
 fn room_panel(s: &DesktopState, width: f32) -> El {
     let snap = s.room.syncplay.snapshot();
-    let (lobby_status, lobby_tint) = if s.room.room_id.is_empty() {
+    let in_room = !s.room.room_id.is_empty();
+    let (sync_status, sync_tint) = if !in_room {
         ("N  CREATE    J  JOIN", P.text_tertiary)
-    } else if s.room.lobby.can_start_playback() {
+    } else if !snap.paused {
+        ("IN SYNC", P.sync_active)
+    } else if s.room_can_start() {
         ("LOBBY READY", P.sync_active)
     } else {
         ("WAITING FOR SEATS", P.warning)
@@ -1526,7 +1512,7 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
             .font(font(TypeRole::Title, 300.0))
             .color(c(P.text_primary)),
     );
-    if !s.room.room_id.is_empty() {
+    if in_room {
         title = title.child(
             el().key("copy-invite")
                 .role("button")
@@ -1539,7 +1525,7 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
                 .fill(a(P.text_primary, veil::SOFT))
                 .hover(a(P.text_primary, veil::RAISED))
                 .child(
-                    text("Copy link")
+                    text("Copy Invite")
                         .font(font(TypeRole::Overline, 200.))
                         .color(c(P.text_primary)),
                 ),
@@ -1558,11 +1544,11 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
                         .font(font(TypeRole::Overline, 300.0))
                         .color(c(P.text_tertiary)),
                 )
-                .child(status_pill(lobby_status, lobby_tint)),
+                .child(status_pill(sync_status, sync_tint)),
         )
         .child(title);
 
-    let header = if s.is_live() && s.room.room_id.is_empty() && !s.is_offline() {
+    let header = if s.is_live() && !in_room && !s.is_offline() {
         header.child(action("invite-friends", "Invite a friend", |s| {
             s.send(Command::Friends)
         }))
@@ -1573,9 +1559,10 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
         .key("room-seats")
         .role("list")
         .label("Watch Together Seats")
-        .max_h(VIEW_H / 4.)
         .scroll(rune::ScrollSpec::default())
         .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .gap(space::XS + space::XS / 2.0)
         .children(
             s.room
@@ -1585,108 +1572,19 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
                 .map(|(idx, pt)| seat_row(s, idx, pt)),
         );
 
-    let messages = s.room.social.messages();
-    let chat_feed = col()
-        .key("room-chat")
-        .role("log")
-        .label("Room Chat")
-        .scroll(rune::ScrollSpec::stick_bottom())
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(space::MD)
-        .child(
-            text("CHAT")
-                .font(font(TypeRole::Overline, 300.0))
-                .color(c(P.text_tertiary)),
-        )
-        .children(messages.iter().map(|msg| {
-            let tint = author_color(s, msg.user_id);
-            row()
-                .key(format!("chat-{}", msg.id))
-                .w_full()
-                .items_start()
-                .gap(space::SM)
-                .child(avatar(&msg.author, tint, space::XL))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(space::XS)
-                        .child(
-                            text(msg.author.as_str())
-                                .font(font(TypeRole::Overline, 300.0))
-                                .color(c(tint)),
-                        )
-                        .child(
-                            col()
-                                .w_full()
-                                .px(space::MD)
-                                .py(space::SM)
-                                .corners([space::XS, space::LG, space::LG, space::LG])
-                                .fill(a(P.text_primary, veil::SOFT))
-                                .border(space::LINE, a(P.text_primary, veil::FAINT))
-                                .child(
-                                    text(msg.body.as_str())
-                                        .role("note")
-                                        .label(msg.body.clone())
-                                        .font(font(TypeRole::Caption, 0.0))
-                                        .color(c(P.text_primary))
-                                        .w_full()
-                                        .wrap(),
-                                ),
-                        ),
-                )
-        }));
-
-    let reaction_bar = row()
-        .key("room-reactions")
-        .role("group")
-        .label("Room Reactions")
-        .w_full()
-        .flex_wrap()
-        .gap(space::SM)
-        .children(s.room.social.reactions().iter().map(|rx| {
-            let tint = author_color(s, rx.user_id);
-            row()
-                .key(format!("reaction-{}", rx.id))
-                .items_center()
-                .gap(space::XS + space::XS / 2.0)
-                .pl(space::XS)
-                .pr(space::MD)
-                .py(space::XS)
-                .radius(PILL)
-                .fill(a(tint, veil::SOFT))
-                .border(space::LINE, a(tint, veil::TRACK))
-                .child(
-                    el().size(space::SM, space::SM)
-                        .ml(space::XS)
-                        .radius(PILL)
-                        .fill(c(tint))
-                        .shadow(0.0, space::SM, a(tint, veil::GLASS)),
-                )
-                .child(
-                    text(reaction_label(&rx.emoji))
-                        .role("note")
-                        .label(rx.emoji.clone())
-                        .font(font(TypeRole::Overline, 200.0))
-                        .color(c(P.text_primary)),
-                )
-        }));
-
-    let footnote = text(if s.room.room_id.is_empty() {
-        String::from("Not in a room")
-    } else {
+    let footnote = text(if in_room {
         format!(
             "{}  ·  sync #{}  ·  {} ms drift",
             s.room.room_id, snap.command_id, s.room.last_drift_ms
         )
+    } else {
+        String::from("Not in a room")
     })
     .truncate()
     .font(font(TypeRole::Overline, 0.0))
     .color(c(P.text_tertiary));
 
-    glass(
+    let mut panel = glass(
         col()
             .key("multiplex-room")
             .role("region")
@@ -1704,10 +1602,51 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
         el().w_full()
             .h(space::LINE)
             .fill(a(P.text_primary, veil::FAINT)),
-    )
-    .child(chat_feed)
-    .child(reaction_bar)
-    .child(footnote)
+    );
+    if in_room {
+        panel = panel.child(room_controls(s, snap.paused));
+    }
+    panel.child(footnote)
+}
+
+/// Lobby controls: the local Ready toggle, the host's Start once every present seat is ready,
+/// and Leave Room.
+fn room_controls(s: &DesktopState, paused: bool) -> El {
+    let me = s.local_seat();
+    let ready = me.is_some_and(|p| p.is_ready);
+    let mut controls = row()
+        .key("room-controls")
+        .role("group")
+        .label("Room Controls")
+        .w_full()
+        .items_center()
+        .flex_wrap()
+        .gap(space::SM)
+        .child(
+            action(
+                "room-ready",
+                if ready { "Not ready" } else { "I'm ready" },
+                DesktopState::toggle_ready,
+            )
+            .checked(ready),
+        );
+    if paused {
+        controls = if me.is_some_and(|p| p.is_host) {
+            controls.child(
+                action("room-start", "Start", DesktopState::start_room)
+                    .disabled(!s.room_can_start()),
+            )
+        } else {
+            controls.child(
+                text("Waiting for the host to start")
+                    .font(font(TypeRole::Caption, 0.0))
+                    .color(c(P.text_tertiary)),
+            )
+        };
+    }
+    controls.child(action("room-leave", "Leave Room", |s| {
+        s.send(Command::Leave)
+    }))
 }
 
 fn transport_button(s: &DesktopState, ctrl: TransportControl) -> El {
@@ -2156,10 +2095,7 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscree
         body = body.child(col().h_full().justify_end().child(card));
     }
     if s.show_room_panel {
-        body = body.child(room_panel(
-            s,
-            VIEW_W * primitive::CHAT_DRAWER_WIDTH_PCT / 100.0,
-        ));
+        body = body.child(room_panel(s, ROOM_DRAWER_W));
     }
     chrome = chrome.child(body);
     if let Some(caption) = &s.cinema.caption {
@@ -2568,7 +2504,7 @@ fn panel(s: &DesktopState, root: El) -> El {
         .role("dialog")
         .label(title.to_owned())
         .pin(None, Some(space::XL), Some(space::XL), Some(space::XL))
-        .w(VIEW_W * primitive::CHAT_DRAWER_WIDTH_PCT / 100. + space::XL)
+        .w(ROOM_DRAWER_W + space::XL)
         .padding(space::LG)
         .gap(space::LG)
         .radius(tokens::sheet_radius())

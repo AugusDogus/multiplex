@@ -54,7 +54,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
-import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomDeepLink
 import gg.multiplex.android.TogetherState
@@ -62,7 +61,6 @@ import gg.multiplex.android.ui.primitives.CopyFeedback
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexRoom
 import gg.multiplex.android.ui.primitives.MultiplexSheet
-import gg.multiplex.android.ui.primitives.RoomChat
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
@@ -71,48 +69,24 @@ import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Watch Together lobby (rooms on together.plex.tv, friends to invite) and the live room with seats, chat and reactions. */
+/** Watch Together lobby (rooms on together.plex.tv, friends to invite) and the live SyncPlay room. */
 @Composable
-fun TogetherScreen(viewModel: AppViewModel, home: Home, onWatch: () -> Unit) {
+fun TogetherScreen(viewModel: AppViewModel, onWatch: () -> Unit) {
     val state by viewModel.together.collectAsStateWithLifecycle()
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val chrome = LocalChromePadding.current
     when (val s = state) {
         is TogetherState.InRoom -> {
-            val snapshot by s.session.state.collectAsStateWithLifecycle()
-            val invite = remember(s.room.id) { RoomDeepLink.invite(s.room.id) }
             val snackbar = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
             Box(Modifier.fillMaxSize().padding(chrome)) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        Modifier.padding(horizontal = spacing.gutter),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.half),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalButton(onClick = onWatch) { Text("Start watching") }
-                        invite?.let { link ->
-                            CopyInviteButton(link, onCopied = {
-                                scope.launch {
-                                    // A repeat copy replaces the toast instead of queueing another.
-                                    snackbar.currentSnackbarData?.dismiss()
-                                    snackbar.showSnackbar("Invite link copied")
-                                }
-                            })
-                        }
+                RoomPanel(viewModel, s, onWatch = onWatch, onCopied = {
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        snackbar.showSnackbar("Invite link copied")
                     }
-                    MultiplexRoom(
-                        title = s.room.title,
-                        snapshot = snapshot,
-                        localUsername = home.session.user.username,
-                        onReady = { report(viewModel, s.session.setReady(it)) },
-                        onSend = { report(viewModel, s.session.sendChat(it)) },
-                        onReact = { report(viewModel, s.session.react(it.wire)) },
-                        onLeave = viewModel::leaveRoom,
-                        modifier = Modifier.weight(1f).fillMaxSize(),
-                    )
-                }
+                })
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
         }
@@ -254,18 +228,34 @@ private fun FriendChip(friend: Friend, selected: Boolean, onToggle: () -> Unit) 
 }
 
 @Composable
-fun RoomChatSheet(viewModel: AppViewModel, onDismiss: () -> Unit) {
+fun RoomSheet(viewModel: AppViewModel, onDismiss: () -> Unit) {
     val together by viewModel.together.collectAsStateWithLifecycle()
     val room = together as? TogetherState.InRoom ?: return
-    val snapshot by room.session.state.collectAsStateWithLifecycle()
     MultiplexSheet(onDismiss = onDismiss) {
-        Column(Modifier.padding(Multiplex.spacing.half)) {
-            Text(room.room.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            RoomChat(
-                snapshot,
-                onSend = { report(viewModel, room.session.sendChat(it)) },
-                onReact = { report(viewModel, room.session.react(it.wire)) },
-            )
+        RoomPanel(viewModel, room)
+    }
+}
+
+@Composable
+private fun RoomPanel(
+    viewModel: AppViewModel,
+    room: TogetherState.InRoom,
+    onWatch: (() -> Unit)? = null,
+    onCopied: () -> Unit = {},
+) {
+    val snapshot by room.session.state.collectAsStateWithLifecycle()
+    val invite = remember(room.room.id) { RoomDeepLink.invite(room.room.id) }
+    MultiplexRoom(
+        title = room.room.title,
+        roomId = room.room.id,
+        snapshot = snapshot,
+        hostUsername = room.hostUsername,
+        onReady = { report(viewModel, room.session.setReady(it)) },
+        onLeave = viewModel::leaveRoom,
+    ) {
+        if (invite != null) CopyInviteButton(invite, onCopied)
+        if (onWatch != null && room.itemRatingKey != null) {
+            FilledTonalButton(onClick = onWatch) { Text("Start watching") }
         }
     }
 }

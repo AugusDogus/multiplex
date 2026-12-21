@@ -13,8 +13,8 @@ export type PeerAction =
   | { readonly kind: "join"; readonly room: string | null }
   | { readonly kind: "play" | "pause"; readonly positionMs: number }
   | { readonly kind: "seek"; readonly positionMs: number }
-  | { readonly kind: "chat"; readonly body: string }
-  | { readonly kind: "react"; readonly emoji: string }
+  /** Toggle this viewer's seat to ready or not ready (SyncPlay `Set.ready`). */
+  | { readonly kind: "ready"; readonly isReady: boolean }
   | { readonly kind: "reconnect" };
 
 export type PeerReply =
@@ -30,9 +30,10 @@ export type PeerSnapshot = {
   /** Where the shared timeline says playback is now (`Arbiter.positionAt`). */
   readonly positionMs: number;
   readonly authority: "Confirmed" | "Claimed";
-  readonly chat: readonly { readonly id: string; readonly body: string }[];
-  readonly reactions: readonly string[];
-  readonly seats: readonly string[];
+  /** This viewer's own seat as the room last echoed it, or `null` when it has no seat. */
+  readonly ready: boolean | null;
+  /** Seats by username, sorted, with whether each is ready. */
+  readonly seats: readonly { readonly username: string; readonly ready: boolean }[];
   /** Times this process's SyncPlay watchdog closed a silent link (code 4000). */
   readonly heartbeatTimeouts: number;
 };
@@ -59,7 +60,6 @@ type Peer = {
   heartbeatTimeouts: number;
 };
 
-const chatMax = 20;
 /** On tear's virtual clock: a link silent for 2.5s (1.7s idle, 0.8s for a Pong) is dead. */
 const liveness = { idlePingMs: 1700, pongTimeoutMs: 800 } as const;
 
@@ -68,8 +68,8 @@ const liveness = { idlePingMs: 1700, pongTimeoutMs: 800 } as const;
  * the emulator, Watch Together room create/join, and `connectSyncPlay` over a WebSocket, all
  * through tear's switch.
  *
- * Planted bug `swallow-send-error`: the page reports a chat as sent even when the session was
- * not connected (a success-shaped fallback), so the viewer believes a message the room never got.
+ * Planted bug `swallow-send-error`: the page reports a ready toggle as sent even when the session
+ * was not connected (a success-shaped fallback), so the viewer believes a change the room never got.
  */
 export function peerHost() {
   return js<Peer, PeerAction, PeerSnapshot>({
@@ -102,7 +102,6 @@ export function peerHost() {
                 token: signedIn.token,
                 room: room.id,
                 username: signedIn.user.username,
-                chatMax,
                 liveness,
               }),
             ),
@@ -130,12 +129,12 @@ export function peerHost() {
           paused: true,
           positionMs: 0,
           authority: "Confirmed",
-          chat: [],
-          reactions: [],
+          ready: null,
           seats: [],
           heartbeatTimeouts: peer.heartbeatTimeouts,
         };
       const state = sync.state();
+      const own = sync.seats().get(sync.username);
       return {
         joined: true,
         open: sync.isOpen(),
@@ -144,9 +143,11 @@ export function peerHost() {
         paused: state.paused,
         positionMs: peer.arbiter.positionAt(state, Date.now()),
         authority: state.authority.kind,
-        chat: sync.chat().map((m) => ({ id: m.id, body: m.body })),
-        reactions: sync.reactions().map((r) => r.id),
-        seats: [...sync.seats().keys()].toSorted(),
+        ready: own === undefined ? null : own.isReady === true,
+        seats: Array.from(sync.seats().values(), (seat) => ({
+          username: seat.username,
+          ready: seat.isReady === true,
+        })).toSorted((x, y) => (x.username < y.username ? -1 : x.username > y.username ? 1 : 0)),
         heartbeatTimeouts: peer.heartbeatTimeouts,
       };
     },
@@ -196,12 +197,10 @@ async function perform(peer: Peer, action: PeerAction, node: string): Promise<Pe
       return done(await peer.run(sync.setPaused(action.kind === "pause", action.positionMs)));
     case "seek":
       return done(await peer.run(sync.seek(action.positionMs)));
-    case "chat": {
-      const sent = done(await peer.run(sync.sendChat(action.body)));
+    case "ready": {
+      const sent = done(await peer.run(sync.setReady(action.isReady)));
       return peer.swallowSendErrors ? { ok: true } : sent;
     }
-    case "react":
-      return done(await peer.run(sync.react(action.emoji)));
     case "reconnect":
       return done(await peer.run(sync.reconnect()));
   }

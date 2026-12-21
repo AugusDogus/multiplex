@@ -3,7 +3,6 @@ import { Schema as S } from "effect";
 import raw from "../../../../../spec/conformance/syncplay.vectors.json";
 import { Arbiter, type ArbiterStep, Drift } from "./arbiter";
 import { LeaderElection } from "./leader";
-import { ChatLog, ReactionSeen } from "./social";
 
 const Playback = { commandId: S.Int, paused: S.Boolean, positionMs: S.Finite };
 const Vectors = S.Struct({
@@ -57,33 +56,6 @@ const Vectors = S.Struct({
       expectOrder: S.Array(S.String),
     }),
   ),
-  socialVectors: S.Array(
-    S.Struct({
-      id: S.String,
-      maxMessages: S.Int,
-      events: S.Array(
-        S.Union([
-          S.Struct({
-            kind: S.Literal("chat"),
-            id: S.String,
-            userId: S.Int,
-            author: S.String,
-            body: S.String,
-            sentAtMs: S.Finite,
-          }),
-          S.Struct({
-            kind: S.Literal("reaction"),
-            id: S.String,
-            userId: S.Int,
-            emoji: S.String,
-            sentAtMs: S.Finite,
-          }),
-        ]),
-      ),
-      expectChatIds: S.Array(S.String),
-      expectLastReactionEmoji: S.String,
-    }),
-  ),
 });
 const spec = S.decodeUnknownSync(Vectors)(raw);
 
@@ -134,36 +106,6 @@ describe("leader election conformance vectors", () => {
         ...vector.expectOrder,
       ]);
     });
-});
-
-describe("social conformance vectors", () => {
-  for (const vector of spec.socialVectors) {
-    test(vector.id, () => {
-      let log = ChatLog.empty(vector.maxMessages);
-      let lastEmoji: string | undefined;
-      for (const e of vector.events) {
-        if (e.kind === "chat") log = ChatLog.append(log, e);
-        else lastEmoji = e.emoji;
-      }
-      expect(log.messages.map((m) => m.id)).toEqual([...vector.expectChatIds]);
-      expect(lastEmoji).toBe(vector.expectLastReactionEmoji);
-    });
-  }
-});
-
-describe("ReactionSeen", () => {
-  test("deduplicates replayed reaction ids", () => {
-    const seen = ReactionSeen.add(ReactionSeen.empty(4), "r1");
-    expect(ReactionSeen.has(seen, "r1")).toBe(true);
-    expect(ReactionSeen.has(seen, "r2")).toBe(false);
-  });
-
-  test("forgets the oldest id once bounded capacity is exceeded", () => {
-    let seen = ReactionSeen.empty(2);
-    for (const id of ["r1", "r2", "r3"]) seen = ReactionSeen.add(seen, id);
-    expect(seen.ids).toEqual(["r2", "r3"]);
-    expect(ReactionSeen.has(seen, "r1")).toBe(false);
-  });
 });
 
 describe("claims, heartbeats and nudges", () => {

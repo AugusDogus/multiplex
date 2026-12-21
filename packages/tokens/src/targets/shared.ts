@@ -97,11 +97,6 @@ export const primitiveScalars = (
     ["miniPlayerHeightVh", Transport.miniPlayer.heightVh, "float"],
     ["roomSeatsMax", Room.seats.max, "int"],
     ["roomAvatarVh", Room.seats.avatarVh, "float"],
-    ["chatDrawerWidthPct", Room.chatDrawer.widthPct, "float"],
-    ["chatMaxMessages", Room.chatDrawer.maxMessages, "int"],
-    ["reactionParticles", Room.reactionBurst.particles, "int"],
-    ["reactionDurationMs", Room.reactionBurst.durationMs, "int"],
-    ["reactionMaxConcurrent", Room.reactionBurst.maxConcurrent, "int"],
   ];
 };
 

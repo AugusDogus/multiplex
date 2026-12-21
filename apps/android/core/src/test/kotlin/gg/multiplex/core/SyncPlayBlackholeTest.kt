@@ -61,7 +61,7 @@ class SyncPlayBlackholeTest {
         val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
         return SyncPlaySession(
             SyncPlayOptions(
-                url = url, token = null, room = "room-1", username = "augie", chatMax = 3, reactionMax = 4,
+                url = url, token = null, room = "room-1", username = "augie",
                 liveness = LivenessConfig(idlePingMs = 150, pongTimeoutMs = 150),
             ),
             OkHttpSyncPlayTransport(client),

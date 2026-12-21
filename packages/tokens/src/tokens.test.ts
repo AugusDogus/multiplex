@@ -191,7 +191,7 @@ describe("Multiplex token spec", () => {
     expect(Tile.photo).toEqual({ w: 4, h: 3 });
     expect(Sheet.lightbox).toEqual({ standard: { w: 4, h: 3 }, wide: { w: 16, h: 9 } });
     expect(Transport.miniPlayer.artwork).toEqual({ w: 1, h: 1 });
-    expect(multiplex.primitive.Room.chatDrawer.maxMessages).toBeGreaterThan(0);
+    expect(multiplex.primitive.Room.seats.max).toBeGreaterThan(0);
   });
 
   test("every text level reaches WCAG AA over canvas and every surface in both palettes", () => {

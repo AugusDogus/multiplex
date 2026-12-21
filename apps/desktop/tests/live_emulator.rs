@@ -95,12 +95,12 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
         );
     }
     a.control(43_250, None)?;
-    a.chat("Lights down")?;
-    a.react("CLAP")?;
-    while b.state.social.last_reaction().is_none() {
+    while b.state.syncplay.snapshot().position_ms != 43_250
+        || a.state.syncplay.authority() != mpx_core_rs::Authority::Confirmed
+    {
         a.poll()?;
         b.poll()?;
-        assert!(Instant::now() < deadline, "social relay timed out");
+        assert!(Instant::now() < deadline, "SyncPlay relay timed out");
     }
     assert_eq!(
         a.state.syncplay.snapshot().position_ms,
@@ -112,14 +112,6 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     );
     assert_eq!(a.state.syncplay.snapshot().command_id, 1);
     assert_eq!(b.state.syncplay.snapshot().position_ms, 43_250);
-    assert_eq!(
-        b.state.social.messages().back().map(|m| m.body.as_str()),
-        Some("Lights down")
-    );
-    assert_eq!(
-        b.state.social.last_reaction().map(|m| m.emoji.as_str()),
-        Some("CLAP")
-    );
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
     rt.state.hydrate(catalog, b.state.clone());
     if scripted {
@@ -139,8 +131,9 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     assert!(report.png_bytes > 4096 && report.distinct_rgb_samples >= 8);
     let tree = accessibility_json_string(&rt);
     assert!(tree.contains("First Light") && tree.contains("Viewer"));
-    assert!(rt.find("room-chat").is_some());
-    assert!(tree.contains("Lights down") && tree.contains("CLAP"));
+    assert!(rt.find("room-controls").is_some());
+    assert!(tree.contains("Leave Room"));
+    assert!(rt.find("room-chat").is_none() && rt.find("room-reactions").is_none());
     for tab in 1..=5 {
         rt.key(rune::KeyEvent {
             key: rune::Key::Text(tab.to_string()),
@@ -240,15 +233,11 @@ fn interactive_room_shortcuts() -> TestResult {
     state.handle_key(&Key::Text("n".into()));
     wait(&mut state, |s| s.room.lobby.everyone_present())?;
     let id = state.room.room_id.clone();
-    state.handle_key(&Key::Text("c".into()));
-    state.handle_key(&Key::Text("Desktop keyboard".into()));
-    state.handle_key(&Key::Enter);
-    state.handle_key(&Key::Text("f".into()));
-    wait(&mut state, |s| s.room.social.last_reaction().is_some())?;
-    assert_eq!(
-        state.room.social.messages().back().map(|m| m.body.as_str()),
-        Some("Desktop keyboard")
-    );
+    wait(&mut state, |s| s.local_seat().is_some_and(|p| p.is_ready))?;
+    state.handle_key(&Key::Text("y".into()));
+    wait(&mut state, |s| s.local_seat().is_some_and(|p| !p.is_ready))?;
+    state.handle_key(&Key::Text("y".into()));
+    wait(&mut state, |s| s.local_seat().is_some_and(|p| p.is_ready))?;
     state.handle_key(&Key::Text("l".into()));
     wait(&mut state, |s| s.room.room_id.is_empty())?;
     state.handle_key(&Key::Text("j".into()));

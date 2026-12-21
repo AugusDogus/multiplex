@@ -1,18 +1,14 @@
 import { Schema as S } from "effect";
 import { isDeepStrictEqual } from "node:util";
 import raw from "../../../spec/conformance/syncplay.vectors.json";
-import { Suite, apply, order, log } from "./model";
+import { Suite, apply, order } from "./model";
 export { simulateTimeline } from "./timeline.tear";
 export { simulateChaos } from "./chaos.tear";
 export { simulate } from "./syncplay.tear";
 
 // Unknown event kinds and newly added vector groups must fail loudly instead of being skipped.
 export const suite = S.decodeUnknownSync(Suite, { onExcessProperty: "error" })(raw);
-export const vectors = [
-  ...suite.syncplayVectors,
-  ...suite.leaderElectionVectors,
-  ...suite.socialVectors,
-];
+export const vectors = [...suite.syncplayVectors, ...suite.leaderElectionVectors];
 export function verify(input: Suite = suite) {
   const failures: string[] = [];
   let total = 0;
@@ -33,14 +29,6 @@ export function verify(input: Suite = suite) {
       v.id,
       order(v.participants).map((p) => p.deviceId),
       v.expectOrder,
-    );
-  }
-  for (const v of input.socialVectors) {
-    const { chats, reactions } = log(v.events, v.maxMessages);
-    check(
-      v.id,
-      { ids: [...chats.keys()], emoji: [...reactions.values()].at(-1) ?? null },
-      { ids: v.expectChatIds, emoji: v.expectLastReactionEmoji },
     );
   }
   return { total, passed: total - failures.length, failures };

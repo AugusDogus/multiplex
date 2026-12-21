@@ -10,7 +10,7 @@ Golden protocol vectors and behavioral invariants shared across all five Multipl
 
 ## Rules
 
-1. Every core implementation MUST load and pass all 13 vectors in `syncplay.vectors.json` with zero skipped cases, asserting exact `accepted`, `commandId`, `paused`, `positionMs`, `action`, and `playbackRate`.
+1. Every core implementation MUST load and pass all 12 vectors in `syncplay.vectors.json` with zero skipped cases, asserting exact `accepted`, `commandId`, `paused`, `positionMs`, `action`, and `playbackRate`.
 2. `packages/emulate` MUST implement the server side independently (never importing client arbitration reducers).
 3. Adding a new bug fix or minimized failing trace from `packages/tear` adds a vector here so all five runtimes lock down the regression simultaneously.
 
@@ -29,4 +29,3 @@ Golden protocol vectors and behavioral invariants shared across all five Multipl
   - When playing and `40 < abs(driftMs) <= 400`: emit `soft_nudge` with proportional rate `clamp(1.0 + (driftMs / 400.0) * 0.03, 0.97, 1.03)`.
   - When playing and `abs(driftMs) > 400`: emit `hard_seek` at `playbackRate = 1.0`.
 - **Leader election**: Capability-first (`canCreateRoom` desc), then `plexUserId` asc, then `deviceId` asc, filtering to `isPresent == true`.
-- **Social ring**: Bounded deduplicated chat ring by message `id`, plus bounded ephemeral reaction bursts.

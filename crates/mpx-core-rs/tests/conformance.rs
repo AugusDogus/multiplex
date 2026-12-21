@@ -4,13 +4,13 @@ use std::path::Path;
 
 use mpx_core_rs::{
     Authority, DiscoveryError, LeaderCandidate, LobbyError, LobbyMachine, RotationError,
-    RotationMachine, RotationPhase, SocialLog, SyncplayAction, SyncplayEvent, SyncplayMachine,
+    RotationMachine, RotationPhase, SyncplayAction, SyncplayEvent, SyncplayMachine,
     elect_leader_order, evaluate_leader_claim, failover_delay_ms, rank_connections,
     verify_endpoint,
 };
 use mpx_protocol::{
-    ChatMessage, ConnectionProtocol, ConnectionSchemePolicy, DriftConfig, LobbyStartPolicy,
-    PlexServerResource, ReactionEvent, RotationConfig, ServerConnection,
+    ConnectionProtocol, ConnectionSchemePolicy, DriftConfig, LobbyStartPolicy, PlexServerResource,
+    RotationConfig, ServerConnection,
 };
 use serde::Deserialize;
 
@@ -23,7 +23,6 @@ struct ConformanceFile {
     rotation: RotationConfig,
     syncplay_vectors: Vec<SyncplayVector>,
     leader_election_vectors: Vec<LeaderElectionVector>,
-    social_vectors: Vec<SocialVector>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,36 +79,6 @@ struct LeaderElectionVector {
     id: String,
     participants: Vec<LeaderCandidate>,
     expect_order: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SocialVector {
-    id: String,
-    max_messages: usize,
-    events: Vec<SocialVectorEvent>,
-    expect_chat_ids: Vec<String>,
-    expect_last_reaction_emoji: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum SocialVectorEvent {
-    #[serde(rename_all = "camelCase")]
-    Chat {
-        id: String,
-        user_id: u64,
-        author: String,
-        body: String,
-        sent_at_ms: u64,
-    },
-    #[serde(rename_all = "camelCase")]
-    Reaction {
-        id: String,
-        user_id: u64,
-        emoji: String,
-        sent_at_ms: u64,
-    },
 }
 
 fn load_vectors() -> Result<ConformanceFile, Box<dyn Error>> {
@@ -282,59 +251,6 @@ fn golden_leader_election_vectors_pass_100_percent() -> TestResult {
         let ordered = elect_leader_order(&vec.participants);
         let ids: Vec<String> = ordered.into_iter().map(|c| c.device_id).collect();
         assert_eq!(ids, vec.expect_order, "vector {} order", vec.id);
-    }
-    Ok(())
-}
-
-#[test]
-fn golden_social_vectors_pass_100_percent() -> TestResult {
-    let spec = load_vectors()?;
-    assert!(!spec.social_vectors.is_empty());
-
-    for vec in &spec.social_vectors {
-        let mut log = SocialLog::new(vec.max_messages, 16);
-        for evt in &vec.events {
-            match evt {
-                SocialVectorEvent::Chat {
-                    id,
-                    user_id,
-                    author,
-                    body,
-                    sent_at_ms,
-                } => {
-                    log.push_chat(ChatMessage {
-                        id: id.clone(),
-                        user_id: *user_id,
-                        author: author.clone(),
-                        body: body.clone(),
-                        sent_at_ms: *sent_at_ms,
-                    });
-                }
-                SocialVectorEvent::Reaction {
-                    id,
-                    user_id,
-                    emoji,
-                    sent_at_ms,
-                } => {
-                    log.push_reaction(ReactionEvent {
-                        id: id.clone(),
-                        user_id: *user_id,
-                        emoji: emoji.clone(),
-                        sent_at_ms: *sent_at_ms,
-                        expires_at_ms: None,
-                    });
-                }
-            }
-        }
-
-        let actual_ids: Vec<String> = log.messages().iter().map(|m| m.id.clone()).collect();
-        assert_eq!(actual_ids, vec.expect_chat_ids, "vector {} chatIds", vec.id);
-        assert_eq!(
-            log.last_reaction().map(|r| r.emoji.as_str()),
-            Some(vec.expect_last_reaction_emoji.as_str()),
-            "vector {} lastReactionEmoji",
-            vec.id
-        );
     }
     Ok(())
 }

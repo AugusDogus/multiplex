@@ -81,7 +81,6 @@ enum class LinkState { Idle, Connecting, Open, Closed }
 data class RoomSnapshot(
     val machine: SyncplayMachine,
     val seats: Map<String, Seat>,
-    val social: SocialLog,
     val link: LinkState,
     /** The last arbiter state the server confirmed; a dropped claim rolls [machine] back to it. */
     val confirmed: SyncplayMachine = machine,
@@ -108,8 +107,6 @@ internal enum class ClaimRecovery { RollBack, KeepStale }
 sealed interface SyncPlayEvent {
     data class Welcome(val username: String) : SyncPlayEvent
     data class Playback(val step: SyncplayStep, val setBy: String?) : SyncPlayEvent
-    data class Chat(val message: ChatMessage) : SyncPlayEvent
-    data class ReactionBurst(val reaction: Reaction) : SyncPlayEvent
     data class ProtocolError(val message: String) : SyncPlayEvent
     data class Closed(val code: Int, val reason: String) : SyncPlayEvent
 }
@@ -121,8 +118,6 @@ data class SyncPlayOptions(
     val token: String?,
     val room: String,
     val username: String,
-    val chatMax: Int,
-    val reactionMax: Int,
     val drift: DriftConfig = DriftConfig(),
     val liveness: LivenessConfig = LivenessConfig(),
 )
@@ -148,7 +143,6 @@ class SyncPlaySession(
         RoomSnapshot(
             machine = SyncplayMachine(options.username, 0, paused = true, positionMs = 0, lastUpdateMs = clock(), drift = options.drift),
             seats = emptyMap(),
-            social = SocialLog(options.chatMax, options.reactionMax),
             link = LinkState.Idle,
         ),
     )
@@ -164,7 +158,6 @@ class SyncPlaySession(
     private val generation = AtomicLong(0)
     private val link = AtomicReference<Link?>(null)
     private val pending = AtomicReference<CompletableDeferred<PlexResult<Unit>>?>(null)
-    private val counter = AtomicLong(0)
     private val liveness = AtomicReference<LivenessWatchdog?>(null)
     private val wakeup = AtomicReference<LivenessWakeup?>(null)
 
@@ -227,10 +220,6 @@ class SyncPlaySession(
 
     fun refreshSeats(): PlexResult<Unit> = send(Frames.list())
 
-    fun sendChat(body: String): PlexResult<Unit> = send(Frames.chat(nextId(), body, clock()))
-
-    fun react(emoji: String): PlexResult<Unit> = send(Frames.reaction(nextId(), emoji, clock()))
-
     /** Leaves the room. No [SyncPlayEvent.Closed] follows: the caller asked for it. */
     fun close() {
         synchronized(lock) {
@@ -240,8 +229,6 @@ class SyncPlaySession(
             _state.update { recover(it).copy(link = LinkState.Closed) }
         }
     }
-
-    private fun nextId() = "${options.username}-${clock()}-${counter.incrementAndGet()}"
 
     private fun recover(snapshot: RoomSnapshot): RoomSnapshot = when (claimRecovery) {
         ClaimRecovery.RollBack -> snapshot.droppingClaims()
@@ -389,24 +376,6 @@ class SyncPlaySession(
             is InboundFrame.Members -> _state.update { snapshot ->
                 if (frame.room != options.room) snapshot else snapshot.copy(seats = frame.members.mapValues { (name, ready) -> Seat(name, ready) })
             }
-            is InboundFrame.Chat -> {
-                var inserted = false
-                _state.update { snapshot ->
-                    val next = snapshot.social.pushChat(frame.message)
-                    inserted = next !== snapshot.social
-                    snapshot.copy(social = next)
-                }
-                if (inserted) _events.tryEmit(SyncPlayEvent.Chat(frame.message))
-            }
-            is InboundFrame.ReactionFrame -> {
-                var inserted = false
-                _state.update { snapshot ->
-                    val next = snapshot.social.pushReaction(frame.reaction)
-                    inserted = next !== snapshot.social
-                    snapshot.copy(social = next)
-                }
-                if (inserted) _events.tryEmit(SyncPlayEvent.ReactionBurst(frame.reaction))
-            }
             is InboundFrame.ServerError -> _events.tryEmit(SyncPlayEvent.ProtocolError("Server rejected a frame: ${frame.detail}"))
             is InboundFrame.Malformed -> _events.tryEmit(SyncPlayEvent.ProtocolError(frame.detail))
             is InboundFrame.Ping -> link.get()?.socket?.send(Frames.pong(frame.value))
@@ -463,7 +432,7 @@ class SyncPlaySession(
         override fun onMessage(text: String) {
             if (!current()) return
             liveness.updateAndGet { it?.onInbound(clock()) }
-            val frame = Frames.decode(text, clock())
+            val frame = Frames.decode(text)
             receive(frame)
             if (frame is InboundFrame.Hello) welcomed = true
             // The server answers Hello with the room's current State; then we are in sync.

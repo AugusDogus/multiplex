@@ -872,39 +872,6 @@ static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
                      b->server_name[0] != '\0' ? b->server_name : "Plex PMS");
     app->seats[1].ready = true;
   }
-
-  (void)mpx_social_init(&app->social, 16u, 8u);
-  MpxChatMessage c1;
-  memset(&c1, 0, sizeof(c1));
-  copy_str_bounded(c1.id, sizeof(c1.id), "live-c1");
-  c1.user_id = 100u;
-  copy_str_bounded(c1.author, sizeof(c1.author),
-                   b->server_name[0] != '\0' ? b->server_name : "Plex");
-  if (b->room_is_live) {
-    snprintf(c1.body, sizeof(c1.body), "together.plex.tv room ready (%zu seats)",
-             app->seat_count);
-  } else {
-    copy_str_bounded(c1.body, sizeof(c1.body),
-                     "Local Room preview (pass --room-id for live)");
-  }
-  c1.sent_at_ms = app->now_ms;
-  (void)mpx_social_push_chat(&app->social, &c1);
-
-  MpxChatMessage c2;
-  memset(&c2, 0, sizeof(c2));
-  copy_str_bounded(c2.id, sizeof(c2.id), "live-c2");
-  c2.user_id = 101u;
-  copy_str_bounded(c2.author, sizeof(c2.author),
-                   b->user_name[0] != '\0' ? b->user_name : "You");
-  copy_str_bounded(c2.body, sizeof(c2.body), "Live Plex catalog ready!");
-  c2.sent_at_ms = app->now_ms;
-  (void)mpx_social_push_chat(&app->social, &c2);
-
-  MpxReactionEvent rx = {"live-r1", 101u, "POPCORN", app->now_ms};
-  (void)mpx_social_push_reaction(&app->social, &rx);
-  app->last_reaction_burst_ms = app->now_ms;
-  copy_str_bounded(app->last_reaction_label, sizeof(app->last_reaction_label),
-                   "POPCORN");
 }
 
 /* Vertical [1, 2, 1]/4 CRT 480i deflicker filter (preserves horizontal detail) */
@@ -2095,32 +2062,6 @@ static void enrich_live_server_app(MpxApp *app, const LiveServerSession *ls,
                    ls->plex.machine_id[0] != '\0' ? ls->plex.machine_id
                                                   : "Live PMS");
   app->seats[1].ready = true;
-
-  (void)mpx_social_init(&app->social, 16u, 8u);
-  MpxChatMessage c1;
-  memset(&c1, 0, sizeof(c1));
-  copy_str_bounded(c1.id, sizeof(c1.id), "srv-c1");
-  c1.user_id = 100u;
-  copy_str_bounded(c1.author, sizeof(c1.author), "Server");
-  snprintf(c1.body, sizeof(c1.body), "HLS %" PRIu64 " TS pkts demuxed",
-           ls->ts_packets_parsed);
-  c1.sent_at_ms = app->now_ms;
-  (void)mpx_social_push_chat(&app->social, &c1);
-
-  MpxChatMessage c2;
-  memset(&c2, 0, sizeof(c2));
-  copy_str_bounded(c2.id, sizeof(c2.id), "srv-c2");
-  c2.user_id = 101u;
-  copy_str_bounded(c2.author, sizeof(c2.author), "Console");
-  copy_str_bounded(c2.body, sizeof(c2.body), "Live server catalog synced");
-  c2.sent_at_ms = app->now_ms;
-  (void)mpx_social_push_chat(&app->social, &c2);
-
-  MpxReactionEvent rx = {"srv-r1", 101u, "POPCORN", app->now_ms};
-  (void)mpx_social_push_reaction(&app->social, &rx);
-  app->last_reaction_burst_ms = app->now_ms;
-  copy_str_bounded(app->last_reaction_label, sizeof(app->last_reaction_label),
-                   "POPCORN");
 }
 
 /* PIN auth against the auth endpoint. With --auto-approve-emulate the local
@@ -2629,8 +2570,7 @@ int main(int argc, char **argv) {
 
   /* Watch Together Room screen (Tier 4 -> tier4-room.png) */
   (void)mpx_app_set_screen(&app, MPX_SCREEN_ROOM);
-  app.room_zone = MPX_ROOM_FOCUS_REACTIONS;
-  app.reaction_focus_idx = 1u; /* Fire selected */
+  app.room_zone = MPX_ROOM_FOCUS_READY;
   snprintf(path_buf, sizeof(path_buf), "%s/tier4-room.png", out_dir);
   if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-room")) {
     all_ok = false;

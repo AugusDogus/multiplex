@@ -1,5 +1,5 @@
 //! Transient UI shared by the library and the in-window player.
-use mpx_tokens::{TypeRole, primitive};
+use mpx_tokens::TypeRole;
 use rune::{El, Tx, col, el, row, text};
 
 use crate::{
@@ -7,6 +7,9 @@ use crate::{
     tokens::{self, space, veil},
     view::{P, a, c, font},
 };
+
+/// How long the "Invite link copied" toast stays up, matching Web's `copiedMs`.
+const INVITE_TOAST_SECS: f64 = 2.0;
 
 #[derive(Default)]
 pub(crate) struct Overlays {
@@ -22,7 +25,7 @@ impl Overlays {
             return;
         }
         tx.copy(link);
-        let deadline = tx.clock() + f64::from(primitive::REACTION_DURATION_MS) / 1000.;
+        let deadline = tx.clock() + INVITE_TOAST_SECS;
         state.overlays.invite_until = Some(deadline);
         tx.wake_at(deadline);
     }
@@ -68,7 +71,7 @@ fn shortcuts() -> El {
         ("←  →", "Seek 15 seconds"),
         ("F", "Toggle fullscreen"),
         ("M", "Mute or unmute"),
-        ("C", "Chat in a room"),
+        ("Y", "Toggle ready in a room"),
         ("/   ⌘K   Ctrl+K", "Search library"),
         ("?", "Keyboard shortcuts"),
         ("Esc", "Dismiss or go back"),

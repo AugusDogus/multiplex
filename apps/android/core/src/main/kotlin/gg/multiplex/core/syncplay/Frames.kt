@@ -35,8 +35,6 @@ sealed interface InboundFrame {
     ) : InboundFrame
     data class Presence(val joined: List<String>, val left: List<String>, val ready: Pair<String, Boolean?>?) : InboundFrame
     data class Members(val room: String, val members: Map<String, Boolean?>) : InboundFrame
-    data class Chat(val message: ChatMessage) : InboundFrame
-    data class ReactionFrame(val reaction: Reaction) : InboundFrame
     data class Ping(val value: JsonElement) : InboundFrame
     data object Pong : InboundFrame
     data class ServerError(val detail: String) : InboundFrame
@@ -49,8 +47,6 @@ private data class Envelope(
     @SerialName("State") val state: StateBody? = null,
     @SerialName("Set") val set: SetBody? = null,
     @SerialName("List") val list: Map<String, Map<String, ListMember>>? = null,
-    @SerialName("Chat") val chat: SocialBody? = null,
-    @SerialName("Reaction") val reaction: SocialBody? = null,
     @SerialName("Ping") val ping: JsonElement? = null,
     @SerialName("Pong") val pong: JsonElement? = null,
     @SerialName("Error") val error: JsonElement? = null,
@@ -77,21 +73,8 @@ private data class StateBody(val commandId: Long? = null, val playstate: PlaySta
 
 @Serializable private data class ListMember(val isReady: Boolean? = null)
 
-@Serializable
-private data class SocialBody(
-    val id: String,
-    val userId: Long? = null,
-    val username: String? = null,
-    val author: String? = null,
-    val sentAtMs: Long? = null,
-    val body: String? = null,
-    val emoji: String? = null,
-)
-
 object Frames {
-    private const val UNKNOWN_AUTHOR = "Unknown viewer"
-
-    fun decode(raw: String, nowMs: Long): InboundFrame {
+    fun decode(raw: String): InboundFrame {
         val envelope = try {
             PlexJson.decodeFromString(Envelope.serializer(), raw)
         } catch (e: SerializationException) {
@@ -125,14 +108,6 @@ object Frames {
             val (room, members) = rooms.entries.firstOrNull()?.toPair() ?: return InboundFrame.Members("", emptyMap())
             return InboundFrame.Members(room, members.mapValues { it.value.isReady })
         }
-        envelope.chat?.let { c ->
-            val body = c.body ?: return InboundFrame.Malformed("Chat frame ${c.id} has no body")
-            return InboundFrame.Chat(ChatMessage(c.id, c.userId, c.username ?: c.author ?: UNKNOWN_AUTHOR, body, c.sentAtMs ?: nowMs))
-        }
-        envelope.reaction?.let { r ->
-            val emoji = r.emoji ?: return InboundFrame.Malformed("Reaction frame ${r.id} has no emoji")
-            return InboundFrame.ReactionFrame(Reaction(r.id, r.userId, r.username ?: r.author ?: UNKNOWN_AUTHOR, emoji, r.sentAtMs ?: nowMs))
-        }
         envelope.ping?.let { return InboundFrame.Ping(it) }
         if (envelope.pong != null) return InboundFrame.Pong
         envelope.error?.let { return InboundFrame.ServerError(it.toString()) }
@@ -165,22 +140,6 @@ object Frames {
     }.toString()
 
     fun list(): String = buildJsonObject { putJsonObject("List") {} }.toString()
-
-    fun chat(id: String, body: String, nowMs: Long): String = buildJsonObject {
-        putJsonObject("Chat") {
-            put("id", id)
-            put("body", body)
-            put("sentAtMs", nowMs)
-        }
-    }.toString()
-
-    fun reaction(id: String, emoji: String, nowMs: Long): String = buildJsonObject {
-        putJsonObject("Reaction") {
-            put("id", id)
-            put("emoji", emoji)
-            put("sentAtMs", nowMs)
-        }
-    }.toString()
 
     fun pong(value: JsonElement): String = buildJsonObject { put("Pong", value) }.toString()
 

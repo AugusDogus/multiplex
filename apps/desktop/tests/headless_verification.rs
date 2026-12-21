@@ -5,7 +5,7 @@
 //!    via Rune's real offscreen GPU renderer (valid PNG header, exact size, non-uniform pixels).
 //! 2. Semantic element / accessibility tree dump containing expected Multiplex roles and labels.
 //! 3. Scripted keyboard/D-pad focus navigation updating `DesktopState`, `SyncplayMachine`,
-//!    `SocialLog`, and `MockVideoSurface`.
+//!    and `MockVideoSurface`.
 //! 4. `MockVideoSurface` and feature-gated `MpvPlaybackBackend` contracts.
 
 use std::path::PathBuf;
@@ -79,8 +79,9 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
         "room-seat-0",
         "room-seat-1",
         "room-seat-2",
-        "room-chat",
-        "room-reactions",
+        "room-controls",
+        "room-ready",
+        "room-leave",
         "multiplex-transport",
         "video-surface",
         "transport-play-pause",
@@ -109,6 +110,7 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
         "Seat Augie",
         "Seat Maya",
         "Seat Kenji",
+        "Leave Room",
         "Transport Player",
         "Active Video Surface",
         "MOVIE: Blade Runner 2049",
@@ -170,6 +172,21 @@ fn header_nav_switches_between_home_library_and_rooms() {
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Home);
     assert!(rt.find("multiplex-hero").is_some());
+}
+
+#[test]
+fn room_ready_toggle_flips_the_local_seat() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
+    rt.frame(0.);
+    assert!(rt.state.local_seat().is_some_and(|p| p.is_ready));
+    rt.click("room-ready");
+    rt.frame(0.);
+    assert!(rt.state.local_seat().is_some_and(|p| !p.is_ready));
+    assert!(!rt.state.room_can_start());
+    assert!(rt.find_by_role("button", "I'm ready").is_ok());
+    rt.click("room-ready");
+    rt.frame(0.);
+    assert!(rt.state.local_seat().is_some_and(|p| p.is_ready));
 }
 
 #[test]
@@ -282,12 +299,13 @@ fn scripted_dpad_and_keyboard_navigation_drives_focus_and_syncplay() -> Result<(
         "selecting media must advance SyncPlay command_id"
     );
 
-    // Tab moves focus into Watch Together Room seat 0; Enter triggers an ephemeral reaction burst
+    // Tab moves focus into Watch Together Room seat 0; Enter on a seat only keeps focus there
     send_key(&mut rt, Key::Tab);
     assert_eq!(rt.state.focus, FocusTarget::RoomSeat { seat_idx: 0 });
+    let room_cmd_id = rt.state.room.syncplay.snapshot().command_id;
     send_key(&mut rt, Key::Enter);
-    let last_rx = rt.state.room.social.last_reaction();
-    assert_eq!(last_rx.map(|rx| rx.emoji.as_str()), Some("CLAP"));
+    assert_eq!(rt.state.focus, FocusTarget::RoomSeat { seat_idx: 0 });
+    assert_eq!(rt.state.room.syncplay.snapshot().command_id, room_cmd_id);
 
     // Tab moves focus to Transport controls; Space toggles pause through SyncPlay + MockVideoSurface
     send_key(&mut rt, Key::Tab);

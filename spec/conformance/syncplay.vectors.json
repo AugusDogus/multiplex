@@ -338,57 +338,5 @@
       ],
       "expectOrder": ["rune-1", "web-2", "gc-1"]
     }
-  ],
-  "socialVectors": [
-    {
-      "id": "social-01-chat-bounded-ring-and-reaction",
-      "description": "Chat messages are deduplicated by id and capped at maxMessages; reactions remain bounded and typed",
-      "maxMessages": 3,
-      "events": [
-        {
-          "kind": "chat",
-          "id": "m1",
-          "userId": 100,
-          "author": "Augie",
-          "body": "Ready?",
-          "sentAtMs": 1000
-        },
-        {
-          "kind": "chat",
-          "id": "m1",
-          "userId": 100,
-          "author": "Augie",
-          "body": "Ready?",
-          "sentAtMs": 1000
-        },
-        {
-          "kind": "chat",
-          "id": "m2",
-          "userId": 200,
-          "author": "Sam",
-          "body": "Yep!",
-          "sentAtMs": 1200
-        },
-        {
-          "kind": "chat",
-          "id": "m3",
-          "userId": 100,
-          "author": "Augie",
-          "body": "Starting",
-          "sentAtMs": 1400
-        },
-        {
-          "kind": "chat",
-          "id": "m4",
-          "userId": 200,
-          "author": "Sam",
-          "body": "Nice",
-          "sentAtMs": 1600
-        },
-        { "kind": "reaction", "id": "r1", "userId": 200, "emoji": "popcorn", "sentAtMs": 1700 }
-      ],
-      "expectChatIds": ["m2", "m3", "m4"],
-      "expectLastReactionEmoji": "popcorn"
-    }
   ]
 }

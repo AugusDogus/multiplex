@@ -673,34 +673,6 @@
           "$type": "number",
           "$value": 6
         }
-      },
-      "chatDrawer": {
-        "widthPct": {
-          "$type": "number",
-          "$value": 28
-        },
-        "maxMessages": {
-          "$type": "number",
-          "$value": 64,
-          "$description": "Bounded room message log length."
-        }
-      },
-      "reactionBurst": {
-        "particles": {
-          "$type": "number",
-          "$value": 12
-        },
-        "durationMs": {
-          "$type": "duration",
-          "$value": {
-            "value": 1200,
-            "unit": "ms"
-          }
-        },
-        "maxConcurrent": {
-          "$type": "number",
-          "$value": 3
-        }
       }
     }
   },

@@ -127,12 +127,6 @@ export type Multiplex = {
     };
     readonly Room: {
       readonly seats: { readonly max: number; readonly avatarVh: number };
-      readonly chatDrawer: { readonly widthPct: number; readonly maxMessages: number };
-      readonly reactionBurst: {
-        readonly particles: number;
-        readonly durationMs: number;
-        readonly maxConcurrent: number;
-      };
     };
   };
   readonly tier: Readonly<Record<Tier, TierCapabilities>>;
@@ -166,11 +160,7 @@ export const MEDIA_COVERAGE: Readonly<
     { path: "primitive.Sheet.lightbox.standard", aspect: { w: 4, h: 3 } },
     { path: "primitive.Sheet.lightbox.wide", aspect: { w: 16, h: 9 } },
   ],
-  watchTogether: [
-    { path: "primitive.Room.seats", aspect: undefined },
-    { path: "primitive.Room.chatDrawer", aspect: undefined },
-    { path: "primitive.Room.reactionBurst", aspect: undefined },
-  ],
+  watchTogether: [{ path: "primitive.Room.seats", aspect: undefined }],
 };
 
 // ---------------------------------------------------------------------------
@@ -551,15 +541,6 @@ const read = (r: Reader): Multiplex => ({
       seats: {
         max: r.integer("primitive.Room.seats.max"),
         avatarVh: r.number("primitive.Room.seats.avatarVh"),
-      },
-      chatDrawer: {
-        widthPct: r.number("primitive.Room.chatDrawer.widthPct"),
-        maxMessages: r.integer("primitive.Room.chatDrawer.maxMessages"),
-      },
-      reactionBurst: {
-        particles: r.integer("primitive.Room.reactionBurst.particles"),
-        durationMs: r.ms("primitive.Room.reactionBurst.durationMs"),
-        maxConcurrent: r.integer("primitive.Room.reactionBurst.maxConcurrent"),
       },
     },
   },

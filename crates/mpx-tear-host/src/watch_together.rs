@@ -16,7 +16,7 @@ use crate::room::{
 const ROOM: &str = "room";
 
 /// Labels every passing batch must reach, with the minimum share of passing trials.
-const COVER: [(&str, f64); 13] = [
+const COVER: [(&str, f64); 11] = [
     ("sticky-presence", 20.0),
     ("self-echo-suppressed", 20.0),
     ("stale-command-rejected", 5.0),
@@ -28,8 +28,6 @@ const COVER: [(&str, f64); 13] = [
     ("concurrent-claims", 0.5),
     ("stale-claim-refused", 0.5),
     ("atomic-swap", 10.0),
-    ("chat-eviction", 1.0),
-    ("reaction-expired", 20.0),
 ];
 
 /// The creator the replies accepted for the rotation in progress.
@@ -73,13 +71,6 @@ fn command_gen() -> GenDesc {
     g::object([("Command", g::object([("peer", g::int(0, 2)), ("op", op)]))])
 }
 
-fn social_gen(kind: &str) -> GenDesc {
-    g::object([(
-        kind.to_owned(),
-        g::object([("peer", g::int(0, 2)), ("id", g::int(0, 4))]),
-    )])
-}
-
 fn decode_reply(reply: Value) -> Result<Reply, Failure> {
     serde_json::from_value(reply).map_err(|err| {
         Failure::assert(
@@ -97,7 +88,7 @@ impl Test for WatchTogetherTest {
         TestInfo {
             id: "watch-together".into(),
             description: Some(
-                "Three real mpx-core-rs peers: SyncPlay relay, sticky lobby, staggered leader claims, atomic swaps, social rings".into(),
+                "Three real mpx-core-rs peers: SyncPlay relay, sticky lobby, staggered leader claims, atomic swaps".into(),
             ),
             max_steps: Some(40),
             bug: Some(STALE_CLAIM_WINS.into()),
@@ -174,8 +165,6 @@ impl Test for WatchTogetherTest {
         let land = if window { 4 } else { 2 };
         choices.push(Choice::exact(Action::Land).weight(weight(room.claims_in_flight(), land)));
         choices.push(Choice::exact(Action::Commit).weight(weight(prepared, 3)));
-        choices.push(Choice::generated("chat", social_gen("Chat")));
-        choices.push(Choice::generated("react", social_gen("React")));
         choices
     }
 
@@ -272,21 +261,11 @@ impl Test for WatchTogetherTest {
                 expect_eq!("winning-room", Some(to_room), creator.map(|c| c.room));
                 w.emit("atomic-swap", ());
             }
-            Reply::Social { evicted: true, .. } => w.emit(
-                if matches!(action, Action::Chat { .. }) {
-                    "chat-eviction"
-                } else {
-                    "reaction-eviction"
-                },
-                (),
-            ),
-            Reply::Advanced { pruned, .. } if pruned > 0 => w.emit("reaction-expired", ()),
             Reply::Commit(CommitReply::NotReady)
             | Reply::Command { .. }
             | Reply::CommandRefused
             | Reply::Advanced { .. }
-            | Reply::Triggered { .. }
-            | Reply::Social { .. } => {}
+            | Reply::Triggered { .. } => {}
         }
         Ok(())
     }
@@ -324,24 +303,6 @@ impl Test for WatchTogetherTest {
             room.prepared_room(),
             w.state.creator.as_ref().map(|c| c.room.as_str())
         );
-
-        let messages = room.social.messages();
-        let unique: BTreeSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
-        expect_eq!("chat-unique", unique.len(), messages.len());
-        if let Some(stale) = room
-            .social
-            .reactions()
-            .iter()
-            .find(|r| r.expires_at_ms.is_some_and(|exp| exp <= room.now_ms))
-        {
-            return Err(Failure::assert(
-                "reactions-pruned",
-                format!(
-                    "reaction {} expired at {:?} but is still shown at {}",
-                    stale.id, stale.expires_at_ms, room.now_ms
-                ),
-            ));
-        }
 
         if w.state.requests.len() >= 2 && w.state.step == w.step {
             w.collect("concurrent-claims");

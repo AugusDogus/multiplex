@@ -1,9 +1,6 @@
-import { apply, order, socialLog, type Playback, type Suite } from "./model";
+import { apply, order, type Playback, type Suite } from "./model";
 import { simulation } from "./simulation";
 
-const capacity = 32;
-const burstCount = 16;
-const burstSize = 64;
 const project = (state: Playback, now: number) =>
   state.positionMs + (state.paused ? 0 : now - state.lastUpdateMs);
 
@@ -98,7 +95,6 @@ export function simulateChaos(seed: number, { drift, rotation }: Suite) {
       measure,
       transit,
       heartbeat,
-      social: socialLog(capacity),
       read: () => state,
       present: () => connected,
       seek(positionMs: number) {
@@ -208,36 +204,6 @@ export function simulateChaos(seed: number, { drift, rotation }: Suite) {
     );
   });
 
-  // Replay each ID while resident, including during election and after rejoin.
-  for (let burst = 0; burst < burstCount; burst++) {
-    at(7500 + burst * 250, () => {
-      const sender = burst % 2 === 0 ? apple : desktop;
-      const sentAtMs = now();
-      for (const peer of peers) {
-        peer.transit(draw(100), () => {
-          const { chats, reactions, append } = peer.social;
-          for (let i = 0; i < burstSize; i++) {
-            const id = String(burst * burstSize + i);
-            const common = { id, userId: sender.plexUserId, sentAtMs };
-            const chat = { ...common, kind: "chat", author: sender.deviceId, body: id } as const;
-            const reaction = { ...common, kind: "reaction", emoji: "🎬" } as const;
-            append(chat);
-            append(reaction);
-            append({ ...chat, body: "duplicate" });
-            append({ ...reaction, emoji: "duplicate" });
-            check(
-              chats.size <= capacity &&
-                reactions.size <= capacity &&
-                chats.get(id) === id &&
-                reactions.get(id) === reaction.emoji,
-              "social ring overflow or duplicate",
-            );
-          }
-        });
-      }
-    });
-  }
-
   drain();
   check(
     elections === 1 &&
@@ -251,24 +217,14 @@ export function simulateChaos(seed: number, { drift, rotation }: Suite) {
     "missed transport or clock fault",
   );
   const targetMs = project(room, now());
-  const tail = Array.from({ length: capacity }, (_, i) =>
-    String(burstCount * burstSize - capacity + i),
-  );
   const positions = peers.map((peer) => {
     const state = peer.read();
-    const { chats, reactions } = peer.social;
     check(
       state.authority === "confirmed" &&
         state.commandId === room.commandId &&
         state.paused === room.paused &&
         project(state, now()) === targetMs,
       `${peer.deviceId} room timeline diverged`,
-    );
-    check(
-      chats.size === capacity &&
-        reactions.size === capacity &&
-        tail.every((id) => chats.has(id) && reactions.has(id)),
-      `${peer.deviceId} lost recent social events`,
     );
     const measured = peer.measure();
     check(

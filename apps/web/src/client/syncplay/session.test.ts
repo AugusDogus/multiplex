@@ -78,9 +78,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 test("live sockets omit the Plex token and a counter-only playing State is authoritative", async () => {
   const { url, peers } = serve(tick(75, {}));
-  const sync = await Effect.runPromise(
-    connectSyncPlay({ url, room: "r", username: "alice", chatMax: 8 }),
-  );
+  const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "alice" }));
   expect(peers[0]?.url.searchParams.has("X-Plex-Token")).toBe(false);
   expect(sync.state().commandId).toBe(0);
   expect(sync.hasAuthoritativeState()).toBe(true);
@@ -89,18 +87,14 @@ test("live sockets omit the Plex token and a counter-only playing State is autho
 
 test("a fresh counter-only room at 0s stays in the lobby", async () => {
   const { url } = serve(tick(0, {}, true));
-  const sync = await Effect.runPromise(
-    connectSyncPlay({ url, room: "r", username: "alice", chatMax: 8 }),
-  );
+  const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "alice" }));
   expect(sync.hasAuthoritativeState()).toBe(false);
   sync.close();
 });
 
 test("ordinary counter-only heartbeats get a State reply with ping", async () => {
   const { url, peers } = serve(tick(10, {}));
-  const sync = await Effect.runPromise(
-    connectSyncPlay({ url, room: "r", username: "alice", chatMax: 8 }),
-  );
+  const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "alice" }));
   await settle();
   const replies = peers[0]?.received.filter(
     (f) => typeof f === "object" && f !== null && "State" in f,
@@ -119,9 +113,7 @@ test("ordinary counter-only heartbeats get a State reply with ping", async () =>
 
 test("a counter-only client ack confirms only the claim it names", async () => {
   const { url, peers } = serve(tick(10, {}));
-  const sync = await Effect.runPromise(
-    connectSyncPlay({ url, room: "r", username: "alice", chatMax: 8 }),
-  );
+  const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "alice" }));
   await Effect.runPromise(sync.seek(20_000));
   await Effect.runPromise(sync.seek(30_000));
   expect(sync.state()).toMatchObject({ commandId: 2, authority: { kind: "Claimed" } });
@@ -137,7 +129,7 @@ test("a counter-only client ack confirms only the claim it names", async () => {
 test("emulator sockets carry the token", async () => {
   const { url, peers } = serve(tick(0, {}, true));
   const sync = await Effect.runPromise(
-    connectSyncPlay({ url, token: "t", room: "r", username: "alice", chatMax: 8 }),
+    connectSyncPlay({ url, token: "t", room: "r", username: "alice" }),
   );
   expect(peers[0]?.url.searchParams.get("X-Plex-Token")).toBe("t");
   sync.close();
@@ -150,9 +142,7 @@ test("unacknowledged claims roll back on disconnect so replayed room state appli
       playstate: { paused: true, position: 15, setBy: "alice" },
     },
   });
-  const sync = await Effect.runPromise(
-    connectSyncPlay({ url, room: "r", username: "bob", chatMax: 8 }),
-  );
+  const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "bob" }));
   expect(sync.state()).toMatchObject({
     commandId: 1,
     positionMs: 15_000,
@@ -187,7 +177,6 @@ test("liveness pings an idle link and a Pong keeps it open", async () => {
       url,
       room: "r",
       username: "alice",
-      chatMax: 8,
       liveness: { idlePingMs: 30, pongTimeoutMs: 30 },
     }),
   );
@@ -204,7 +193,6 @@ test("a silent blackhole is detected without FIN or RST, the claim sent into it 
       url,
       room: "r",
       username: "alice",
-      chatMax: 8,
       liveness: { idlePingMs: 40, pongTimeoutMs: 40 },
     }),
   );
@@ -317,7 +305,6 @@ test("HLS mid-segment stalls nudge moderate drift, hard-seek large drift, then r
       url,
       room: "r",
       username: "alice",
-      chatMax: 8,
       liveness: "off",
       localPositionMs: () => hls.positionMs,
     }),

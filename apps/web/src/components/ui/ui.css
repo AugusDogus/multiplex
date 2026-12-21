@@ -18,11 +18,6 @@
   --web-hairline: var(--mpx-min-stroke) solid var(--mpx-color-surface4);
   --web-focus-ring: var(--mpx-focus-outline-width) solid var(--mpx-focus-outline-color);
   --web-glow: 0 0 var(--mpx-focus-glow-radius) var(--mpx-focus-glow-color);
-  /* Live chat drawer width; the cinema chrome insets by the same amount when chat is open. */
-  --web-chat-drawer: min(
-    calc(100% - var(--web-space-4)),
-    max(calc(var(--mpx-chat-drawer-width-pct) * 1%), calc(var(--mpx-poster-width) * 1.75))
-  );
   --web-scrim: color-mix(
     in srgb,
     var(--mpx-color-canvas) calc(var(--mpx-sheet-scrim-opacity) * 100%),
@@ -49,29 +44,28 @@
 /* ---------- Scrollbars ---------- */
 
 /*
- * Every scroller inside a sheet (Details, Search, rooms), the player settings and chat gets a
- * thin token-coloured bar, never the bright native one. `scrollbar-color` inherits; Safari's
+ * Every scroller inside a sheet (Details, Search, rooms) and the player settings gets a thin
+ * token-coloured bar, never the bright native one. `scrollbar-color` inherits; Safari's
  * WebKit pseudo-elements do not, so they are matched on every descendant.
  */
 .mpx-sheet,
-.mpx-settings,
-.mpx-chat {
+.mpx-settings {
   scrollbar-width: thin;
   scrollbar-color: var(--web-scrollbar-thumb) transparent;
 }
-:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar {
+:is(.mpx-sheet, .mpx-settings) ::-webkit-scrollbar {
   inline-size: var(--web-space-1);
   block-size: var(--web-space-1);
 }
-:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-thumb {
+:is(.mpx-sheet, .mpx-settings) ::-webkit-scrollbar-thumb {
   border-radius: var(--web-radius-pill);
   background: var(--web-scrollbar-thumb);
 }
-:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-thumb:hover {
+:is(.mpx-sheet, .mpx-settings) ::-webkit-scrollbar-thumb:hover {
   background: var(--web-scrollbar-thumb-hover);
 }
-:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-track,
-:is(.mpx-sheet, .mpx-settings, .mpx-chat) ::-webkit-scrollbar-corner {
+:is(.mpx-sheet, .mpx-settings) ::-webkit-scrollbar-track,
+:is(.mpx-sheet, .mpx-settings) ::-webkit-scrollbar-corner {
   background: transparent;
 }
 
@@ -629,10 +623,7 @@
 .mpx-sheet[data-placement="side"] {
   margin: 0 0 0 auto;
   block-size: 100dvh;
-  inline-size: min(
-    100vw,
-    max(calc(var(--mpx-chat-drawer-width-pct) * 1vw), calc(var(--mpx-poster-width) * 2))
-  );
+  inline-size: min(100vw, calc(var(--mpx-poster-width) * 2));
 }
 .mpx-sheet[data-placement="side"] .mpx-sheet__panel {
   block-size: 100%;
@@ -725,10 +716,6 @@
     opacity var(--mpx-duration-sheet) var(--mpx-ease),
     inset-inline-end var(--mpx-duration-sheet) var(--mpx-ease);
 }
-/* The live chat drawer sits beside the chrome rather than under it. */
-.mpx-transport[data-chat="open"] .mpx-transport__chrome {
-  inset-inline-end: calc(var(--web-chat-drawer) + var(--web-space-3));
-}
 .mpx-transport[data-chrome="hidden"] .mpx-transport__chrome {
   opacity: 0;
   pointer-events: none;
@@ -809,7 +796,7 @@
   pointer-events: none;
   opacity: 0;
   transition: opacity var(--mpx-duration-sheet) var(--mpx-ease);
-  animation: mpx-spin calc(var(--mpx-reaction-duration) * 0.75) linear infinite;
+  animation: mpx-spin calc(var(--mpx-duration-sheet) * 4) linear infinite;
 }
 .mpx-transport__spinner[data-visible="true"] {
   opacity: 1;
@@ -1149,9 +1136,6 @@
   gap: var(--web-space-3);
   transition: inset-inline-end var(--mpx-duration-sheet) var(--mpx-ease);
 }
-.mpx-transport[data-chat="open"] .mpx-transport__prompts {
-  inset-inline-end: calc(var(--web-chat-drawer) + var(--web-space-4));
-}
 .mpx-button.mpx-transport__skip {
   padding: var(--web-space-2) var(--web-space-4);
   border: var(--mpx-min-stroke) solid var(--mpx-color-text-primary);
@@ -1225,49 +1209,11 @@
   background-color: color-mix(in srgb, var(--mpx-color-canvas) 72%, transparent);
 }
 
-.mpx-reaction-picker {
-  position: absolute;
-  inset-block-end: calc(100% + var(--web-space-2));
-  inset-inline-end: 0;
-  display: flex;
-  gap: var(--web-space-1);
-  padding: var(--web-space-1);
-  border-radius: var(--web-radius-pill);
-  background: var(--mpx-color-surface3);
-  box-shadow: var(--web-glow);
-  transform-origin: bottom right;
-  transition:
-    transform var(--mpx-duration-lift) var(--mpx-ease),
-    opacity var(--mpx-duration-lift) var(--mpx-ease);
-}
-@starting-style {
-  .mpx-reaction-picker {
-    transform: scale(0.95);
-    opacity: 0;
-  }
-}
-
 /* ---------- Room ---------- */
 
 .mpx-room[data-phase="lobby"] {
   display: grid;
   gap: var(--web-space-4);
-}
-.mpx-room[data-phase="live"] {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.mpx-room[data-phase="live"] .mpx-chat {
-  pointer-events: auto;
-  position: absolute;
-  inset-block: var(--web-space-3);
-  inset-inline-end: var(--web-space-3);
-  inline-size: var(--web-chat-drawer);
-  background: color-mix(in srgb, var(--mpx-color-surface1) 92%, transparent);
-  border: var(--web-hairline);
-  border-radius: var(--mpx-sheet-radius);
-  padding: var(--web-space-3);
 }
 .mpx-room__overline {
   margin: 0;
@@ -1310,7 +1256,7 @@
 
 /*
  * Toast: a non-blocking confirmation pinned to the top centre so it never covers the player
- * transport bar or chat input. It drops a few pixels as it fades in and never takes focus;
+ * transport bar. It drops a few pixels as it fades in and never takes focus;
  * screen readers hear it through role="status".
  */
 .mpx-toast {
@@ -1410,97 +1356,12 @@
   gap: var(--web-space-3);
 }
 
-.mpx-chat {
-  display: grid;
-  grid-template-rows: 1fr auto;
-  gap: var(--web-space-3);
-  min-block-size: 0;
-}
-.mpx-chat__log {
-  display: grid;
-  align-content: end;
-  gap: var(--web-space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  overflow-y: auto;
-  min-block-size: calc(var(--mpx-poster-gap) * 4);
-}
-.mpx-chat__message {
-  display: grid;
-  gap: var(--web-space-1);
-  padding: var(--web-space-2) var(--web-space-3);
-  border-radius: var(--web-radius-control);
-  background: var(--mpx-color-surface2);
-  justify-self: start;
-  max-inline-size: 90%;
-}
-.mpx-chat__message[data-you="true"] {
-  justify-self: end;
-  background: color-mix(in srgb, var(--mpx-color-accent) 18%, var(--mpx-color-surface2));
-}
-.mpx-chat__author {
-  font-size: var(--mpx-font-size-overline);
-  color: var(--mpx-color-text-tertiary);
-}
-.mpx-chat__body {
-  font-size: var(--mpx-font-size-caption);
-  overflow-wrap: anywhere;
-}
-.mpx-chat__composer {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: var(--web-space-2);
-}
-
-/* Reaction bursts: particles fan out from a slot, then fade. */
-.mpx-bursts {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-}
-.mpx-burst {
-  position: absolute;
-  inset-block-end: 20%;
-  inset-inline-start: calc(30% + var(--slot) * 20%);
-  /* Outlives the last staggered particle (delay up to an eighth of the duration). */
-  animation: mpx-burst-life calc(var(--mpx-reaction-duration) * 1.125) linear forwards;
-}
-.mpx-burst__particle {
-  --angle: calc(var(--i) / var(--n) * 1turn);
-  position: absolute;
-  font-size: var(--mpx-font-size-title);
-  animation: mpx-particle var(--mpx-reaction-duration) var(--mpx-ease) forwards;
-  animation-delay: calc(var(--i) * var(--mpx-reaction-duration) / var(--n) / 8);
-  opacity: 0;
-}
-@keyframes mpx-burst-life {
-  to {
-    opacity: 1;
-  }
-}
-@keyframes mpx-particle {
-  0% {
-    opacity: 0;
-    transform: rotate(var(--angle)) translateY(0) rotate(calc(-1 * var(--angle))) scale(0.6);
-  }
-  15% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    transform: rotate(var(--angle)) translateY(calc(var(--mpx-poster-height) * -0.6))
-      rotate(calc(-1 * var(--angle))) scale(1);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .mpx-tile__art,
   .mpx-tile__art::after,
   .mpx-button,
   .mpx-icon-button,
   .mpx-sheet__panel,
-  .mpx-reaction-picker,
   .mpx-settings,
   .mpx-toast,
   .mpx-shelf__more,
@@ -1511,7 +1372,7 @@
     transition-property: opacity, background-color, box-shadow;
   }
   .mpx-transport__spinner {
-    animation-duration: calc(var(--mpx-reaction-duration) * 3);
+    animation-duration: calc(var(--mpx-duration-sheet) * 16);
   }
   .mpx-tile:focus-visible .mpx-tile__art,
   .mpx-tile:active .mpx-tile__art,
@@ -1529,19 +1390,6 @@
     }
     .mpx-toast {
       transform: translateX(-50%);
-    }
-  }
-  .mpx-burst__particle {
-    animation-name: mpx-particle-fade;
-    animation-delay: 0s;
-  }
-  @keyframes mpx-particle-fade {
-    0%,
-    100% {
-      opacity: 0;
-    }
-    30% {
-      opacity: 1;
     }
   }
 }

@@ -649,7 +649,6 @@ export function TogetherSession(props: {
   const [planned, setPlanned] = useState<Planned | null>(null);
   const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: true });
   const [notice, setNotice] = useState<string | null>(null);
-  const [chatOpen, setChatOpen] = useState(false);
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, setNotice);
@@ -719,17 +718,10 @@ export function TogetherSession(props: {
         <Room
           title={item.title}
           roomId={props.room.id}
-          phase="lobby"
           seats={view.seats}
-          you={sync.username}
           isHost={view.isHost}
-          messages={view.messages}
-          bursts={view.bursts}
-          chatOpen
           onReady={(ready) => act(sync.setReady(ready))}
           onStart={() => act(sync.setPaused(false, 0))}
-          onSend={(body) => act(sync.sendChat(body))}
-          onBurstDone={view.removeBurst}
           onLeave={leave}
           invite={{ url: inviteUrl, copy: () => copyText(inviteUrl) }}
         />
@@ -750,7 +742,6 @@ export function TogetherSession(props: {
       {...(view.command ? { command: view.command } : {})}
       drift={view.drift}
       seats={view.seats}
-      chatOpen={chatOpen}
       handle={handle}
       settings={settings.groups}
       {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
@@ -758,27 +749,9 @@ export function TogetherSession(props: {
       onSample={progress.onSample}
       onSeek={(ms) => act(sync.seek(ms))}
       onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
-      onReact={(emoji) => act(sync.react(emoji))}
-      onToggleChat={() => setChatOpen((open) => !open)}
       onClose={leave}
     >
       {banner}
-      <Room
-        title={item.title}
-        roomId={props.room.id}
-        phase="live"
-        seats={view.seats}
-        you={sync.username}
-        isHost={view.isHost}
-        messages={view.messages}
-        bursts={view.bursts}
-        chatOpen={chatOpen}
-        onReady={(ready) => act(sync.setReady(ready))}
-        onStart={() => {}}
-        onSend={(body) => act(sync.sendChat(body))}
-        onBurstDone={view.removeBurst}
-        onLeave={leave}
-      />
     </Transport>
   );
 }

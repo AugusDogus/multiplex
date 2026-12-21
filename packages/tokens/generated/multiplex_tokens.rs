@@ -353,11 +353,6 @@ pub mod primitive {
     pub const MINI_PLAYER_HEIGHT_VH: f32 = 9.0;
     pub const ROOM_SEATS_MAX: u32 = 8;
     pub const ROOM_AVATAR_VH: f32 = 6.0;
-    pub const CHAT_DRAWER_WIDTH_PCT: f32 = 28.0;
-    pub const CHAT_MAX_MESSAGES: u32 = 64;
-    pub const REACTION_PARTICLES: u32 = 12;
-    pub const REACTION_DURATION_MS: u32 = 1200;
-    pub const REACTION_MAX_CONCURRENT: u32 = 3;
     pub const TILE_POSTER: Aspect = Aspect { w: 2, h: 3 };
     pub const TILE_STILL: Aspect = Aspect { w: 16, h: 9 };
     pub const TILE_CHANNEL: Aspect = Aspect { w: 16, h: 9 };
