@@ -758,7 +758,7 @@ typedef struct MpxTypeScale {
 static MpxTypeScale type_scale_for_tier(MpxTier tier) {
   MpxTypeScale ts;
   if (tier == MPX_TIER_4) {
-    ts.caption = 12u; /* atlas 14px SemiBold: smallest 480i label stays >= 14px */
+    ts.caption = 14u; /* Minimum legible CRT size, shared with body. */
     ts.body = 14u;
     ts.title = 18u;
     ts.display = 28u;
@@ -768,7 +768,7 @@ static MpxTypeScale type_scale_for_tier(MpxTier tier) {
     ts.title = 24u;
     ts.display = 40u;
   } else {
-    ts.caption = 20u; /* native 20px SemiBold metadata for couch distance */
+    ts.caption = 20u; /* native 20px Medium metadata for couch distance */
     ts.body = 24u;
     ts.title = 28u;
     ts.display = 58u;
@@ -813,27 +813,6 @@ static MpxAvatarStyle avatar_style_for_name(const char *name) {
   }
 }
 
-static void seat_initials(const char *name, char out[3]) {
-  out[0] = '?';
-  out[1] = '\0';
-  out[2] = '\0';
-  if (name == NULL || name[0] == '\0') {
-    return;
-  }
-  char c0 = name[0];
-  if (c0 >= 'a' && c0 <= 'z') {
-    c0 = (char)(c0 - 'a' + 'A');
-  }
-  out[0] = c0;
-  if (name[1] != '\0' && name[1] != ' ') {
-    char c1 = name[1];
-    if (c1 >= 'a' && c1 <= 'z') {
-      c1 = (char)(c1 - 'a' + 'A');
-    }
-    out[1] = c1;
-  }
-}
-
 /* "H:MM:SS" (or "M:SS" under an hour) playback clock. */
 static void format_clock(uint64_t ms, char *buf, size_t cap) {
   uint64_t total_s = ms / 1000u;
@@ -845,26 +824,6 @@ static void format_clock(uint64_t ms, char *buf, size_t cap) {
   } else {
     snprintf(buf, cap, "%" PRIu64 ":%02" PRIu64, m, sec);
   }
-}
-
-/* Splits a seat label like "Maya \xC2\xB7 Apple TV" into the person's name
- * (copied into who) and a pointer to the device part, or NULL when the label
- * has no " \xC2\xB7 " separator. */
-static const char *split_seat_name(const char *display, char *who,
-                                   size_t cap) {
-  static const char k_sep[] = " \xC2\xB7 ";
-  const char *sep = strstr(display, k_sep);
-  if (sep == NULL) {
-    copy_cstr(who, cap, display);
-    return NULL;
-  }
-  size_t n = (size_t)(sep - display);
-  if (n >= cap) {
-    n = cap - 1u;
-  }
-  memcpy(who, display, n);
-  who[n] = '\0';
-  return sep + (sizeof(k_sep) - 1u);
 }
 
 /* Signature Multiplex hairline: 1px on HD, min_stroke_px (2px) on 480i so the
@@ -985,7 +944,55 @@ static MpxStatus render_brand_mark(MpxApp *app, MpxDrawList *list,
   return st;
 }
 
-/* Quiet floating monochrome cinema top navigation bar */
+static MpxStatus draw_seat_badges(MpxDrawList *list,
+                                  const MpxRoomSeat *const *badge_seats,
+                                  uint8_t badge_count, int16_t x, int16_t y,
+                                  int16_t av_sz, int16_t av_step,
+                                  uint8_t font_px) {
+  MpxStatus st;
+  for (uint8_t a = 0u; a < badge_count; ++a) {
+    const MpxRoomSeat *seat = badge_seats[a];
+    const char *label_src = seat->display_name[0] != '\0'
+                                ? seat->display_name
+                                : seat->participant.device_id;
+    char initial[2] = {'?', '\0'};
+    if (label_src[0] != '\0') {
+      char ch = label_src[0];
+      if (ch >= 'a' && ch <= 'z') {
+        ch = (char)(ch - 'a' + 'A');
+      }
+      initial[0] = ch;
+    }
+    MpxRect avr = {(int16_t)(x + (int16_t)a * av_step), y, av_sz, av_sz};
+    if (a > 0u && !list->layout.even_scanlines) {
+      /* Crisp canvas cutout halo so overlapping HD badges stay distinct (avoid
+       * thin contrasting crescents between overlapping badges on 480i) */
+      MpxRect halo = {(int16_t)(avr.x - 2), even_i16(avr.y - 2),
+                      (int16_t)(avr.w + 4), even_i16(avr.h + 4)};
+      st = mpx_draw_round_rect(
+          list, halo, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xF0u),
+          mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xF0u), 0u,
+          (uint16_t)(halo.h / 2), 2u, (uint8_t)(5u + a));
+      if (st != MPX_OK) {
+        return st;
+      }
+    }
+    const MpxAvatarStyle av = avatar_style_for_name(label_src);
+    st = mpx_draw_round_rect(list, avr, av.bg, av.bg, 0u, (uint16_t)(av_sz / 2),
+                             2u, (uint8_t)(5u + a));
+    if (st != MPX_OK) {
+      return st;
+    }
+    st = mpx_draw_glyph_run(list, avr, initial, av.fg, font_px,
+                            MPX_ALIGN_CENTER, (uint8_t)(5u + a));
+    if (st != MPX_OK) {
+      return st;
+    }
+  }
+
+  return MPX_OK;
+}
+
 static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
   const MpxRect safe = list->layout.safe_rect;
   const bool is_t4 = app->tier == MPX_TIER_4;
@@ -1108,47 +1115,11 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  /* Dynamic monochrome circular avatars from real seats (never hardcoded A/M/K) */
-  int16_t av_y = even_i16(wt_y + (wt_h - av_sz) / 2);
-  for (uint8_t a = 0u; a < badge_count; ++a) {
-    const MpxRoomSeat *seat = badge_seats[a];
-    const char *label_src = seat->display_name[0] != '\0'
-                                ? seat->display_name
-                                : seat->participant.device_id;
-    char initial[2] = {'?', '\0'};
-    if (label_src != NULL && label_src[0] != '\0') {
-      char ch = label_src[0];
-      if (ch >= 'a' && ch <= 'z') {
-        ch = (char)(ch - 'a' + 'A');
-      }
-      initial[0] = ch;
-    }
-    MpxRect avr = {(int16_t)(wt_x + wt_pad + (int16_t)a * av_step), av_y, av_sz,
-                   av_sz};
-    if (a > 0u && !is_t4) {
-      /* Crisp canvas cutout halo so overlapping HD badges stay distinct (480i
-       * badges sit side by side: overlap crescents would flicker interlaced) */
-      MpxRect halo = {(int16_t)(avr.x - 2), even_i16(avr.y - 2),
-                      (int16_t)(avr.w + 4), even_i16(avr.h + 4)};
-      st = mpx_draw_round_rect(
-          list, halo, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xF0u),
-          mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xF0u), 0u,
-          (uint16_t)(halo.h / 2), 2u, (uint8_t)(5u + a));
-      if (st != MPX_OK) {
-        return st;
-      }
-    }
-    const MpxAvatarStyle av = avatar_style_for_name(label_src);
-    st = mpx_draw_round_rect(list, avr, av.bg, av.bg, 0u,
-                             (uint16_t)(av_sz / 2), 2u, (uint8_t)(5u + a));
-    if (st != MPX_OK) {
-      return st;
-    }
-    st = mpx_draw_glyph_run(list, avr, initial, av.fg, wt_font,
-                            MPX_ALIGN_CENTER, (uint8_t)(5u + a));
-    if (st != MPX_OK) {
-      return st;
-    }
+  st = draw_seat_badges(
+      list, badge_seats, badge_count, (int16_t)(wt_x + wt_pad),
+      even_i16(wt_y + (wt_h - av_sz) / 2), av_sz, av_step, wt_font);
+  if (st != MPX_OK) {
+    return st;
   }
 
   MpxRect wt_tr =
@@ -2054,437 +2025,281 @@ static MpxStatus render_player(MpxApp *app, MpxDrawList *list) {
   return st;
 }
 
-static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
-  const MpxRect safe = list->layout.safe_rect;
-  const MpxRect vp = list->layout.viewport;
-  const bool is_t4 = app->tier == MPX_TIER_4;
-  const MpxTypeScale ts = type_scale_for_tier(app->tier);
+typedef struct RoomPresence {
+  const MpxRoomSeat *badges[3];
+  uint8_t badge_count;
+  unsigned present;
+  unsigned waiting;
+  const MpxRoomSeat *buffering;
+} RoomPresence;
 
-  const MpxCatalogShelf *psh =
-      app->player_shelf < MPX_APP_SHELF_COUNT ? &app->shelves[app->player_shelf]
-                                              : &app->shelves[0];
-  const MpxCatalogItem *np_item =
-      (psh->item_count > 0u && app->player_col < psh->item_count)
-          ? &psh->items[app->player_col]
-          : NULL;
-  uint32_t room_backdrop_id = 0u;
-  if (np_item != NULL) {
-    room_backdrop_id =
-        np_item->backdrop_texture_id != 0u
-            ? np_item->backdrop_texture_id
-            : (np_item->texture_id != 0u ? np_item->texture_id + 1000u : 0u);
-  }
-
-  /* =========================================================================
-   * 1. FULL-BLEED DARK CINEMA AMBIENT BACKDROP (NO NEON CAGES!)
-   * ========================================================================= */
-  MpxStatus st = MPX_OK;
-  if (room_backdrop_id != 0u) {
-    st = mpx_draw_texture_quad_full_bleed(
-        list, vp, room_backdrop_id, MPX_COLOR_TEXT_PRIMARY_RGBA8, 0u);
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-  st = mpx_draw_gradient_quad(
-      list, vp, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xDCu),
-      mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xEAu),
-      mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xFAu), MPX_COLOR_CANVAS_RGBA8, 0u,
-      MPX_CORNER_ALL, MPX_DRAW_FLAG_FULL_BLEED, 1u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  /* Subtle monochrome white ambient sheen in upper left */
-  MpxRect room_glow = {0, 0, (int16_t)((vp.w * 55) / 100),
-                       even_i16((vp.h * 50) / 100)};
-  st = mpx_draw_gradient_quad(
-      list, room_glow, mpx_with_alpha(MPX_COLOR_ACCENT_GLOW_RGBA8, 0x12u),
-      mpx_with_alpha(MPX_COLOR_ACCENT_GLOW_RGBA8, 0x00u),
-      mpx_with_alpha(MPX_COLOR_ACCENT_GLOW_RGBA8, 0x00u),
-      mpx_with_alpha(MPX_COLOR_ACCENT_GLOW_RGBA8, 0x00u), 0u, MPX_CORNER_ALL,
-      MPX_DRAW_FLAG_FULL_BLEED, 1u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Count present seats */
-  size_t online_count = 0u;
-  for (size_t i = 0u; i < app->seat_count && i < 8u; ++i) {
-    if (app->seats[i].participant.is_present) {
-      online_count++;
-    }
-  }
-
-  const char *room_sub = "\xC2\xB7  Watch Together";
-  char sync_pill[48];
-  snprintf(sync_pill, sizeof(sync_pill), "SyncPlay  \xC2\xB7  %+" PRId32 "ms",
-           app->last_drift_ms);
-  st = render_simple_top_bar(
-      app, list, room_sub, sync_pill,
-      app->sync_ok ? MPX_COLOR_SYNC_ACTIVE_RGBA8 : MPX_COLOR_WARNING_RGBA8);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* =========================================================================
-   * 2. CALM TWO-COLUMN ROOM (Strictly Inside Safe Rect)
-   * ========================================================================= */
-  int16_t top_y = even_i16(safe.y + (is_t4 ? 2 : 6) + (is_t4 ? 32 : 52) +
-                           (is_t4 ? 8 : 16));
-  int16_t body_h = even_i16((safe.y + safe.h) - top_y);
-  int16_t gap = is_t4 ? 16 : 32;
-  int16_t left_w = even_i16((safe.w * 58) / 100);
-  int16_t right_x = (int16_t)(safe.x + left_w + gap);
-  int16_t right_w = (int16_t)(safe.w - left_w - gap);
-
-  /* Controls sit on the bottom edge, inset by the focus ring outset so the
-   * ring never clips at the safe rect. */
-  int16_t act_h = is_t4 ? 32 : 52;
-  int16_t act_y = even_i16(safe.y + safe.h - act_h - FOCUS_RING_OUTSET);
-  int16_t status_gap = is_t4 ? 14 : 24;
-  int16_t status_row1_h = is_t4 ? 22 : 34;
-  int16_t status_row2_h = is_t4 ? 20 : 30;
-  int16_t status_h = (int16_t)(status_row1_h + status_row2_h);
-
-  /* --- LEFT COLUMN: Rounded 16:9 Video Preview Card --- */
-  int16_t vid_h = even_i16((left_w * 9) / 16);
-  int16_t vid_max = even_i16(act_y - FOCUS_RING_OUTSET - status_gap * 2 -
-                             status_h - top_y);
-  if (vid_h > vid_max) {
-    vid_h = vid_max;
-  }
-  uint16_t vid_rad = is_t4 ? 10u : 16u;
-  MpxRect vid_r = {safe.x, top_y, left_w, vid_h};
-
-  st = mpx_draw_shadow_rect(
-      list, vid_r, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xC4u), vid_rad,
-      is_t4 ? 8u : 16u, 0, is_t4 ? 4 : 8, 2u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  st = mpx_draw_video_plane_rounded(list, vid_r, 0u, 16u, 9u,
-                                    MPX_COLOR_CANVAS_RGBA8, vid_rad, 3u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Smooth bottom scrim inside video preview */
-  int16_t vscrim_h = even_i16(is_t4 ? 56 : 96);
-  MpxRect vscrim = {vid_r.x, even_i16(vid_r.y + vid_r.h - vscrim_h), vid_r.w,
-                    vscrim_h};
-  st = mpx_draw_gradient_quad(
-      list, vscrim, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0x00u),
-      mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0x00u),
-      mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xE8u),
-      mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xE8u), vid_rad,
-      (uint8_t)(MPX_CORNER_BL | MPX_CORNER_BR), MPX_DRAW_FLAG_NONE, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  const char *np_title = np_item != NULL ? np_item->title : "No Media Selected";
-  uint64_t np_dur = np_item != NULL ? np_item->duration_ms : 0u;
-  uint64_t np_pos =
-      app->player_in_room ? app->player_pos_ms : app->sync.position_ms;
-  if (np_dur > 0u && np_pos > np_dur) {
-    np_pos = np_dur;
-  }
-
-  int16_t np_y = even_i16(vid_r.y + vid_r.h - (is_t4 ? 38 : 58));
-  MpxRect np_tr = {(int16_t)(vid_r.x + (is_t4 ? 12 : 20)), np_y,
-                   (int16_t)(vid_r.w - (is_t4 ? 24 : 40)), is_t4 ? 20 : 28};
-  st = mpx_draw_glyph_run_ellipsized(list, np_tr, np_title,
-                                     MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.body,
-                                     MPX_ALIGN_LEFT, 5u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Sleek progress bar inside video preview bottom edge */
-  int16_t vbar_pad = is_t4 ? 12 : 20;
-  int16_t vbar_h = is_t4 ? 4 : 6;
-  int16_t vbar_w = (int16_t)(vid_r.w - vbar_pad * 2);
-  MpxRect vtrack = {(int16_t)(vid_r.x + vbar_pad),
-                    even_i16(vid_r.y + vid_r.h - (is_t4 ? 10 : 16)), vbar_w,
-                    vbar_h};
-  st = mpx_draw_round_rect(
-      list, vtrack, mpx_with_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, 0x36u),
-      mpx_with_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, 0x36u), 0u,
-      (uint16_t)(vbar_h / 2), 2u, 5u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  int16_t vfill_w =
-      np_dur > 0u ? (int16_t)((np_pos * (uint64_t)vbar_w) / np_dur) : 0;
-  if (vfill_w >= vbar_h) {
-    MpxRect vfill = {vtrack.x, vtrack.y, vfill_w, vbar_h};
-    st = mpx_draw_round_rect(list, vfill, MPX_COLOR_ACCENT_RGBA8,
-                             MPX_COLOR_ACCENT_RGBA8, 0u,
-                             (uint16_t)(vbar_h / 2), 2u, 6u);
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  st = mpx_draw_round_rect(list, vid_r, 0u, hairline_color(),
-                           list->layout.min_stroke_px, vid_rad, 4u, 7u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* --- LEFT COLUMN: Playback + Readiness Summary --- */
-  size_t ready_count = 0u;
-  for (size_t i = 0u; i < app->seat_count && i < 8u; ++i) {
-    if (app->seats[i].participant.is_present && app->seats[i].ready) {
-      ready_count++;
-    }
-  }
-  int16_t status_x = (int16_t)(safe.x + (is_t4 ? 4 : 8));
-  int16_t status_w = (int16_t)(left_w - (is_t4 ? 8 : 16));
-  int16_t status_y = even_i16(vid_r.y + vid_r.h + status_gap);
-
-  int16_t sdot = is_t4 ? 8 : 12;
-  MpxColor state_color =
-      app->sync.paused ? MPX_COLOR_WARNING_RGBA8 : MPX_COLOR_SYNC_ACTIVE_RGBA8;
-  MpxRect sdot_r = {status_x, even_i16(status_y + (status_row1_h - sdot) / 2),
-                    sdot, sdot};
-  st = mpx_draw_round_rect(list, sdot_r, state_color, state_color, 0u,
-                           is_t4 ? 2u : (uint16_t)(sdot / 2), 2u, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  char pos_buf[32];
-  char dur_buf[32];
-  format_clock(np_pos, pos_buf, sizeof(pos_buf));
-  char state_line[96];
-  if (np_dur > 0u) {
-    format_clock(np_dur, dur_buf, sizeof(dur_buf));
-    snprintf(state_line, sizeof(state_line), "%s  \xC2\xB7  %s / %s",
-             app->sync.paused ? "Paused" : "Playing", pos_buf, dur_buf);
-  } else {
-    snprintf(state_line, sizeof(state_line), "%s  \xC2\xB7  %s",
-             app->sync.paused ? "Paused" : "Playing", pos_buf);
-  }
-  MpxRect state_r = {(int16_t)(sdot_r.x + sdot + (is_t4 ? 8 : 12)), status_y,
-                     (int16_t)(status_w - sdot - (is_t4 ? 8 : 12)),
-                     status_row1_h};
-  st = mpx_draw_glyph_run_ellipsized(list, state_r, state_line,
-                                     MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.body,
-                                     MPX_ALIGN_LEFT, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  char ready_line[48];
-  if (online_count > 0u && ready_count >= online_count) {
-    snprintf(ready_line, sizeof(ready_line), "Everyone is ready");
-  } else {
-    snprintf(ready_line, sizeof(ready_line),
-             "Waiting for everyone  \xC2\xB7  %lu of %lu ready",
-             (unsigned long)ready_count, (unsigned long)online_count);
-  }
-  MpxRect ready_r = {state_r.x, (int16_t)(status_y + status_row1_h),
-                     state_r.w, status_row2_h};
-  st = mpx_draw_glyph_run_ellipsized(list, ready_r, ready_line,
-                                     MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                                     ts.caption, MPX_ALIGN_LEFT, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* --- LEFT COLUMN: Pause / Play and Leave Capsules --- */
-  static const MpxRoomFocusZone k_zones[2] = {MPX_ROOM_FOCUS_SYNC_PLAY,
-                                              MPX_ROOM_FOCUS_LEAVE};
-  const char *act_labels[2] = {app->sync.paused ? "Play" : "Pause", "Leave"};
-  /* Gap clears both neighbours' focus ring outsets */
-  int16_t act_gap = (int16_t)(FOCUS_RING_OUTSET * 2 + (is_t4 ? 4 : 12));
-  int16_t act_x = (int16_t)(safe.x + FOCUS_RING_OUTSET);
-  int16_t act_row_w = (int16_t)(left_w - FOCUS_RING_OUTSET * 2);
-  int16_t act_w = even_i16((act_row_w - act_gap) / 2);
-  uint16_t act_rad = (uint16_t)(act_h / 2);
-  for (size_t i = 0u; i < 2u; ++i) {
-    bool foc = app->room_zone == k_zones[i];
-    int16_t w = i == 1u ? (int16_t)(act_row_w - act_w - act_gap) : act_w;
-    MpxRect btn = {(int16_t)(act_x + (int16_t)i * (act_w + act_gap)), act_y, w,
-                   act_h};
-    st = mpx_draw_round_rect(
-        list, btn,
-        foc ? MPX_COLOR_ACCENT_RGBA8
-            : mpx_with_alpha(MPX_COLOR_SURFACE2_RGBA8, 0xDCu),
-        foc ? MPX_FOCUS_OUTLINE_RGBA8 : hairline_color(),
-        /* Focused white fill is strokeless (as on Home): a bright stroke
-         * ridge on the corner arcs lights a single 480i scanline. */
-        foc ? 0u : list->layout.min_stroke_px, act_rad, 6u, 4u);
-    if (st != MPX_OK) {
-      return st;
-    }
-    if (foc) {
-      st = draw_focus_ring(list, btn, act_rad, 6u);
-      if (st != MPX_OK) {
-        return st;
-      }
-    }
-    st = mpx_draw_glyph_run(
-        list, btn, act_labels[i],
-        foc ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.body,
-        MPX_ALIGN_CENTER, 5u);
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-
-  /* =========================================================================
-   * 3. RIGHT COLUMN: WATCHING TOGETHER ROSTER PANEL
-   * ========================================================================= */
-  uint16_t panel_rad = is_t4 ? 12u : 18u;
-  MpxRect panel = {right_x, top_y, right_w, body_h};
-  st = mpx_draw_shadow_rect(
-      list, panel, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xC0u), panel_rad,
-      is_t4 ? 8u : 16u, 0, is_t4 ? 4 : 8, 2u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  st = mpx_draw_round_rect(
-      list, panel, mpx_with_alpha(MPX_COLOR_SURFACE1_RGBA8, 0xECu),
-      hairline_color(), list->layout.min_stroke_px, panel_rad, 8u, 3u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  int16_t cpad = is_t4 ? 14 : 24;
-  int16_t inner_x = (int16_t)(panel.x + cpad);
-  int16_t inner_w = (int16_t)(panel.w - cpad * 2);
-
-  /* Header: "Watching Together" + quiet online count */
-  int16_t hdr_h = is_t4 ? 24 : 36;
-  int16_t hdr_y = even_i16(panel.y + (is_t4 ? 12 : 20));
-  char online_buf[24];
-  snprintf(online_buf, sizeof(online_buf), "%lu online",
-           (unsigned long)online_count);
-  int16_t online_w =
-      (int16_t)(mpx_measure_text_px(app->tier, online_buf, ts.caption) + 4);
-  MpxRect online_r = {(int16_t)(inner_x + inner_w - online_w), hdr_y, online_w,
-                      hdr_h};
-  st = mpx_draw_glyph_run(list, online_r, online_buf,
-                          MPX_COLOR_TEXT_SECONDARY_RGBA8, ts.caption,
-                          MPX_ALIGN_RIGHT, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  MpxRect hdr_r = {inner_x, hdr_y,
-                   (int16_t)(inner_w - online_w - (is_t4 ? 6 : 12)), hdr_h};
-  st = mpx_draw_glyph_run_ellipsized(list, hdr_r, "Watching Together",
-                                     MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                                     is_t4 ? ts.body : ts.title,
-                                     MPX_ALIGN_LEFT, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  int16_t stroke = (int16_t)list->layout.min_stroke_px;
-  MpxRect hdr_rule = {inner_x, even_i16(hdr_y + hdr_h + (is_t4 ? 8 : 14)),
-                      inner_w, stroke};
-  st = mpx_draw_fill_rect(list, hdr_rule, hairline_color(), hairline_color(), 0u,
-                          4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
-  /* Roster rows: badge, name over device, quiet read-only status pill */
-  int16_t row_h = is_t4 ? 48 : 84;
-  int16_t row_gap = is_t4 ? 10 : 18;
-  int16_t av_sz = is_t4 ? 28 : 52;
-  int16_t min_pill_w = is_t4 ? 58 : 96;
-  int16_t pill_h = is_t4 ? 20 : 30;
-  int16_t name_h = is_t4 ? 20 : 30;
-  int16_t dev_h = is_t4 ? 18 : 26;
-  int16_t rows_limit = even_i16(panel.y + panel.h - (is_t4 ? 12 : 20));
-  int16_t cy = even_i16(hdr_rule.y + stroke + (is_t4 ? 12 : 20));
-
-  for (size_t i = 0u; i < app->seat_count && i < 8u; ++i) {
-    if (cy + row_h > rows_limit) {
-      break;
-    }
+static RoomPresence room_presence(const MpxApp *app) {
+  RoomPresence room = {0};
+  for (size_t i = 0; i < app->seat_count && i < MPX_ROOM_SEATS_MAX; ++i) {
     const MpxRoomSeat *seat = &app->seats[i];
-    bool present = seat->participant.is_present;
+    if (!seat->participant.is_present) {
+      continue;
+    }
+    ++room.present;
+    if (room.badge_count < 3u) {
+      room.badges[room.badge_count++] = seat;
+    }
+    if (!seat->ready) {
+      ++room.waiting;
+      room.buffering = seat;
+    }
+  }
+  return room;
+}
 
-    /* Monochrome identity badge (same palette as Home) with 2-letter initials.
-     * 480i: rounded-square badge. A bright full circle's outermost columns
-     * light only 1 scanline, which flickers interlaced; straight sides don't. */
-    MpxRect avr = {inner_x, even_i16(cy + (row_h - av_sz) / 2), av_sz, av_sz};
-    const MpxAvatarStyle av = avatar_style_for_name(seat->display_name);
-    uint16_t av_rad = is_t4 ? 8u : (uint16_t)(av_sz / 2);
-    st = mpx_draw_round_rect(list, avr, av.bg, av.bg, 0u, av_rad, 2u, 4u);
-    if (st != MPX_OK) {
-      return st;
-    }
-    char inits[3];
-    seat_initials(seat->display_name, inits);
-    st = mpx_draw_glyph_run(list, avr, inits, av.fg, ts.caption,
-                            MPX_ALIGN_CENTER, 5u);
-    if (st != MPX_OK) {
-      return st;
-    }
+/* Keep enough shade behind the labels even over a white frame, fading to
+ * transparent towards the unobstructed middle of the picture. */
+static MpxStatus room_scrim(MpxDrawList *list, int16_t y, int16_t h,
+                            MpxColor top, MpxColor bottom) {
+  MpxRect rect = {0, y, list->layout.viewport.w, h};
+  return mpx_draw_gradient_quad(list, rect, top, top, bottom, bottom, 0u,
+                                MPX_CORNER_ALL, MPX_DRAW_FLAG_FULL_BLEED, 1u);
+}
 
-    /* Read-only per-seat status pill on the right: Ready / Buffering / Offline */
-    const char *tag =
-        !present ? "Offline" : (seat->ready ? "Ready" : "Buffering");
-    MpxColor pill_bg =
-        !present ? mpx_with_alpha(MPX_COLOR_SURFACE3_RGBA8, 0xC0u)
-                 : (seat->ready
-                        ? mpx_with_alpha(MPX_COLOR_SYNC_ACTIVE_RGBA8, 0x1Cu)
-                        : mpx_with_alpha(MPX_COLOR_WARNING_RGBA8, 0x1Cu));
-    MpxColor pill_fg =
-        !present ? MPX_COLOR_TEXT_SECONDARY_RGBA8
-                 : (seat->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8
-                                : MPX_COLOR_WARNING_RGBA8);
-    int16_t tag_w = (int16_t)(mpx_measure_text_px(app->tier, tag, ts.caption) +
-                              (is_t4 ? 14 : 24));
-    int16_t pill_w = tag_w > min_pill_w ? even_i16(tag_w + 1) : min_pill_w;
-    MpxRect tag_r = {(int16_t)(inner_x + inner_w - pill_w),
-                     even_i16(cy + (row_h - pill_h) / 2), pill_w, pill_h};
-    st = mpx_draw_round_rect(list, tag_r, pill_bg, pill_bg, 0u,
-                             (uint16_t)(pill_h / 2), 4u, 4u);
-    if (st != MPX_OK) {
-      return st;
+static MpxStatus room_header(MpxApp *app, MpxDrawList *list,
+                             const RoomPresence *room, const char *title) {
+  const MpxRect safe = list->layout.safe_rect;
+  const MpxTypeScale ts = type_scale_for_tier(app->tier);
+  const int16_t gap = even_i16(ts.caption / 2);
+  const int16_t avatar = even_i16(ts.caption * 7 / 4);
+  const int16_t step = (int16_t)(avatar - gap / 2);
+  const int16_t group =
+      room->badge_count == 0u
+          ? 0
+          : (int16_t)(avatar + (room->badge_count - 1) * step + gap);
+  const int16_t h = (int16_t)(avatar + 2 * gap);
+  const int16_t y = even_i16(safe.y + gap);
+  const bool synced = room->present > 0 && !room->waiting && app->sync_ok;
+  char status[64];
+  if (room->waiting == 1u) {
+    const char *name = room->buffering->display_name;
+    const char *sep = strstr(name, " · ");
+    int len = (int)(sep ? (size_t)(sep - name) : strlen(name));
+    if (len > 0) {
+      snprintf(status, sizeof(status), "Buffering: %.*s", len, name);
+    } else {
+      copy_cstr(status, sizeof(status), "1 viewer buffering");
     }
-    st = mpx_draw_glyph_run(list, tag_r, tag, pill_fg, ts.caption,
-                            MPX_ALIGN_CENTER, 5u);
-    if (st != MPX_OK) {
-      return st;
-    }
+  } else if (room->waiting) {
+    snprintf(status, sizeof(status), "%u viewers buffering", room->waiting);
+  } else if (!room->present) {
+    copy_cstr(status, sizeof(status), "Watch Together");
+  } else {
+    snprintf(status, sizeof(status), "%u watching · %s", room->present,
+             synced ? "In sync" : "Syncing…");
+  }
 
-    /* Name over device ("Maya" / "Apple TV"); single line if no device */
-    char who[sizeof(seat->display_name)];
-    const char *device = split_seat_name(seat->display_name, who, sizeof(who));
-    int16_t text_x = (int16_t)(avr.x + av_sz + (is_t4 ? 10 : 16));
-    int16_t text_w = (int16_t)(tag_r.x - (is_t4 ? 8 : 12) - text_x);
-    bool two_line = device != NULL && device[0] != '\0';
-    int16_t block_h = two_line ? (int16_t)(name_h + dev_h) : name_h;
-    MpxRect who_r = {text_x, even_i16(cy + (row_h - block_h) / 2), text_w,
-                     name_h};
-    st = mpx_draw_glyph_run_ellipsized(
-        list, who_r, who,
-        present ? MPX_COLOR_TEXT_PRIMARY_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8,
-        ts.body, MPX_ALIGN_LEFT, 4u);
+  int16_t tw = (int16_t)mpx_measure_text_px(app->tier, status, ts.caption);
+  if (tw > safe.w / 3) {
+    tw = (int16_t)(safe.w / 3);
+  }
+  const int16_t w = (int16_t)(group + tw + 5 * gap);
+  MpxRect pill = {(int16_t)(safe.x + safe.w - w), y, w, h};
+  MpxStatus st = draw_glass_capsule(list, pill, 3u);
+  if (st != MPX_OK) {
+    return st;
+  }
+  st = draw_seat_badges(list, room->badges, room->badge_count,
+                        (int16_t)(pill.x + gap), (int16_t)(y + gap), avatar,
+                        step, ts.caption);
+  if (st != MPX_OK) {
+    return st;
+  }
+  MpxRect dot = {(int16_t)(pill.x + gap + group), even_i16(y + (h - gap) / 2),
+                 gap, gap};
+  MpxColor color =
+      synced ? MPX_COLOR_SYNC_ACTIVE_RGBA8 : MPX_COLOR_WARNING_RGBA8;
+  st = mpx_draw_round_rect(list, dot, color, color, 0u, (uint16_t)(gap / 2), 2u,
+                           4u);
+  if (st != MPX_OK) {
+    return st;
+  }
+  MpxRect label = {(int16_t)(dot.x + 2 * gap), y, tw, h};
+  st = mpx_draw_glyph_run_ellipsized(list, label, status,
+                                     MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.caption,
+                                     MPX_ALIGN_LEFT, 4u);
+  if (st != MPX_OK) {
+    return st;
+  }
+
+  int16_t x = 0;
+  st = render_brand_mark(app, list, safe.x, y, h, 4u, &x);
+  if (st != MPX_OK) {
+    return st;
+  }
+  MpxRect divider = {x, y, ts.body, h};
+  st = mpx_draw_glyph_run(list, divider, "·", MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                          ts.body, MPX_ALIGN_CENTER, 4u);
+  if (st != MPX_OK) {
+    return st;
+  }
+  x = (int16_t)(x + divider.w + gap);
+  MpxRect text = {x, y, (int16_t)(pill.x - gap - x), h};
+  return mpx_draw_glyph_run_ellipsized(list, text, title,
+                                       MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.body,
+                                       MPX_ALIGN_LEFT, 4u);
+}
+
+static MpxStatus room_controls(const MpxApp *app, MpxDrawList *list, int16_t y,
+                               int16_t h) {
+  const MpxRect safe = list->layout.safe_rect;
+  const MpxTypeScale ts = type_scale_for_tier(app->tier);
+  const char *labels[] = {app->sync.paused ? "▶ Play" : "Pause", "Leave"};
+  const MpxRoomFocusZone zones[] = {MPX_ROOM_FOCUS_SYNC_PLAY,
+                                    MPX_ROOM_FOCUS_LEAVE};
+  const int16_t gap = (int16_t)(2 * FOCUS_RING_OUTSET + ts.body / 2);
+  const uint16_t radius = (uint16_t)(h / 2);
+  int16_t widths[2];
+  for (size_t i = 0; i < 2; ++i) {
+    widths[i] =
+        (int16_t)(mpx_measure_text_px(app->tier, labels[i], ts.body) + h);
+  }
+  int16_t x = (int16_t)(safe.x + (safe.w - widths[0] - widths[1] - gap) / 2);
+  for (size_t i = 0; i < 2; ++i) {
+    const bool focused = app->room_zone == zones[i];
+    MpxRect btn = {x, y, widths[i], h};
+    MpxStatus st =
+        focused
+            ? mpx_draw_round_rect(list, btn, MPX_COLOR_ACCENT_RGBA8,
+                                  MPX_FOCUS_OUTLINE_RGBA8, 0u, radius, 4u, 3u)
+            : draw_glass_capsule(list, btn, 3u);
     if (st != MPX_OK) {
       return st;
     }
-    if (two_line) {
-      MpxRect dev_r = {text_x, (int16_t)(who_r.y + name_h), text_w, dev_h};
-      st = mpx_draw_glyph_run_ellipsized(list, dev_r, device,
-                                         MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                                         ts.caption, MPX_ALIGN_LEFT, 4u);
+    if (focused) {
+      st = draw_focus_ring(list, btn, radius, 4u);
       if (st != MPX_OK) {
         return st;
       }
     }
+    st = mpx_draw_glyph_run(list, btn, labels[i],
+                            focused ? MPX_COLOR_ON_ACCENT_RGBA8
+                                    : MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                            ts.body, MPX_ALIGN_CENTER, 5u);
+    if (st != MPX_OK) {
+      return st;
+    }
+    x = (int16_t)(x + widths[i] + gap);
+  }
+  return MPX_OK;
+}
 
-    cy = even_i16(cy + row_h + row_gap);
+static MpxStatus room_transport(const MpxApp *app, MpxDrawList *list,
+                                const RoomPresence *room, uint32_t duration) {
+  const MpxRect safe = list->layout.safe_rect;
+  const MpxTypeScale ts = type_scale_for_tier(app->tier);
+  const int16_t button_h = even_i16(ts.body * 5 / 2);
+  const int16_t button_y =
+      even_i16(safe.y + safe.h - FOCUS_RING_OUTSET - button_h);
+  const int16_t row_h = even_i16(ts.caption * 2);
+  const int16_t row_y =
+      even_i16(button_y - FOCUS_RING_OUTSET - ts.caption / 2 - row_h);
+  const int16_t bar_h = MPX_TRANSPORT_SCRUBBER_HEIGHT_PX;
+  MpxRect track = {safe.x, (int16_t)(row_y - bar_h), safe.w, bar_h};
+  uint64_t pos =
+      app->player_in_room ? app->player_pos_ms : app->sync.position_ms;
+  if (duration > 0u) {
+    if (pos > duration) {
+      pos = duration;
+    }
+    MpxStatus st = mpx_draw_round_rect(list, track, MPX_COLOR_ACCENT_GLOW_RGBA8,
+                                       0u, 0u, (uint16_t)(bar_h / 2), 2u, 2u);
+    if (st != MPX_OK) {
+      return st;
+    }
+    track.w = (int16_t)(pos * (uint64_t)track.w / duration);
+    if (track.w >= bar_h) {
+      st = mpx_draw_round_rect(list, track, MPX_COLOR_TEXT_PRIMARY_RGBA8, 0u,
+                               0u, (uint16_t)(bar_h / 2), 2u, 3u);
+      if (st != MPX_OK) {
+        return st;
+      }
+    }
   }
 
-  return MPX_OK;
+  char elapsed[32], total[32];
+  format_clock(pos, elapsed, sizeof(elapsed));
+  MpxRect row = {safe.x, row_y, safe.w, row_h};
+  MpxStatus st =
+      mpx_draw_glyph_run(list, row, elapsed, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                         ts.caption, MPX_ALIGN_LEFT, 3u);
+  if (st != MPX_OK) {
+    return st;
+  }
+  if (duration > 0u) {
+    format_clock(duration, total, sizeof(total));
+    st = mpx_draw_glyph_run(list, row, total, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                            ts.caption, MPX_ALIGN_RIGHT, 3u);
+    if (st != MPX_OK) {
+      return st;
+    }
+  }
+  const char *state = app->sync.paused ? "Paused" : "Playing";
+  char summary[64];
+  if (room->waiting) {
+    snprintf(summary, sizeof(summary), "%s · Waiting for %u viewer%s…", state,
+             room->waiting, room->waiting == 1 ? "" : "s");
+  } else {
+    snprintf(summary, sizeof(summary), "%s · %s", state,
+             room->present ? "Everyone is ready" : "Waiting for viewers…");
+  }
+  st = mpx_draw_glyph_run(list, row, summary, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                          ts.caption, MPX_ALIGN_CENTER, 3u);
+  if (st != MPX_OK) {
+    return st;
+  }
+  return room_controls(app, list, button_y, button_h);
+}
+
+static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
+  const MpxRect vp = list->layout.viewport;
+  MpxStatus st = mpx_draw_video_plane_full_bleed(
+      list, 0u, MPX_HERO_BACKDROP_ASPECT_W, MPX_HERO_BACKDROP_ASPECT_H,
+      MPX_COLOR_CANVAS_RGBA8, 0u);
+  if (st != MPX_OK) {
+    return st;
+  }
+  const MpxColor clear = mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0u);
+  const MpxColor shade = mpx_with_alpha(
+      MPX_COLOR_CANVAS_RGBA8, (uint8_t)(MPX_HERO_SCRIM_OPACITY_Q16 >> 8));
+  const int16_t top = even_i16(vp.h * 22 / 100);
+  const int16_t bottom = even_i16(vp.h * 28 / 100);
+  const int16_t top_edge = even_i16(top / 2);
+  const int16_t fade = even_i16(bottom / 3);
+  st = room_scrim(list, 0, top_edge, MPX_COLOR_CANVAS_RGBA8, shade);
+  if (st != MPX_OK) {
+    return st;
+  }
+  st = room_scrim(list, top_edge, (int16_t)(top - top_edge), shade, clear);
+  if (st != MPX_OK) {
+    return st;
+  }
+  st = room_scrim(list, (int16_t)(vp.h - bottom), fade, clear, shade);
+  if (st != MPX_OK) {
+    return st;
+  }
+  st = room_scrim(list, (int16_t)(vp.h - bottom + fade),
+                  (int16_t)(bottom - fade), shade, MPX_COLOR_CANVAS_RGBA8);
+  if (st != MPX_OK) {
+    return st;
+  }
+  const MpxCatalogShelf *shelf = app->player_shelf < MPX_APP_SHELF_COUNT
+                                     ? &app->shelves[app->player_shelf]
+                                     : NULL;
+  const MpxCatalogItem *item = shelf && app->player_col < shelf->item_count
+                                   ? &shelf->items[app->player_col]
+                                   : NULL;
+  const RoomPresence room = room_presence(app);
+  st = room_header(app, list, &room, item ? item->title : "No Media Selected");
+  if (st != MPX_OK) {
+    return st;
+  }
+  return room_transport(app, list, &room, item ? item->duration_ms : 0u);
 }
 
 MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *out_list,

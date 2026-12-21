@@ -236,7 +236,7 @@ typedef enum MpxDrawCmdType {
 
 enum {
   MPX_DRAW_FLAG_NONE = 0u,
-  /* Non-interactive backdrop texture or gradient scrim allowed to bleed to viewport edges */
+  /* Non-interactive textures, video and scrims may reach viewport edges. */
   MPX_DRAW_FLAG_FULL_BLEED = 1u
 };
 
@@ -368,6 +368,12 @@ MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
                                uint16_t plane_id, uint16_t aspect_num,
                                uint16_t aspect_den, MpxColor letterbox_color,
                                uint8_t layer);
+
+MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
+                                          uint16_t aspect_num,
+                                          uint16_t aspect_den,
+                                          MpxColor letterbox_color,
+                                          uint8_t layer);
 
 MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
                                        uint16_t plane_id, uint16_t aspect_num,

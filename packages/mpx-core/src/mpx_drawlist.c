@@ -604,22 +604,25 @@ MpxStatus mpx_draw_glyph_run_ellipsized(MpxDrawList *list, MpxRect rect,
   return mpx_draw_glyph_run(list, rect, buf, color, font_size_px, align, layer);
 }
 
-MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
-                                       uint16_t plane_id, uint16_t aspect_num,
-                                       uint16_t aspect_den,
-                                       MpxColor letterbox_color,
-                                       uint16_t radius_px, uint8_t layer) {
+static MpxStatus emit_video_plane(MpxDrawList *list, MpxRect rect,
+                                  uint16_t plane_id, uint16_t aspect_num,
+                                  uint16_t aspect_den, MpxColor letterbox_color,
+                                  uint16_t radius_px, uint8_t flags,
+                                  uint8_t layer) {
   if (list == NULL || aspect_den == 0u) {
     return MPX_ERR_INVALID_ARG;
   }
   MpxRect clipped;
-  if (!clamp_rect_to_safe(rect, &list->layout, &clipped)) {
+  if (flags & MPX_DRAW_FLAG_FULL_BLEED) {
+    clipped = list->layout.viewport;
+  } else if (!clamp_rect_to_safe(rect, &list->layout, &clipped)) {
     return MPX_OK;
   }
   MpxDrawCmd cmd;
   memset(&cmd, 0, sizeof(cmd));
   cmd.type = (uint8_t)MPX_DRAW_VIDEO_PLANE;
   cmd.layer = layer;
+  cmd.flags = flags;
   cmd.rect = clipped;
   cmd.color = letterbox_color;
   cmd.data.video_plane.plane_id = plane_id;
@@ -628,6 +631,24 @@ MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
   cmd.data.video_plane.radius_px = radius_px;
   cmd.data.video_plane.letterbox_color = letterbox_color;
   return push_cmd(list, &cmd);
+}
+
+MpxStatus mpx_draw_video_plane_full_bleed(MpxDrawList *list, uint16_t plane_id,
+                                          uint16_t aspect_num,
+                                          uint16_t aspect_den,
+                                          MpxColor letterbox_color,
+                                          uint8_t layer) {
+  return emit_video_plane(list, (MpxRect){0}, plane_id, aspect_num, aspect_den,
+                          letterbox_color, 0u, MPX_DRAW_FLAG_FULL_BLEED, layer);
+}
+
+MpxStatus mpx_draw_video_plane_rounded(MpxDrawList *list, MpxRect rect,
+                                       uint16_t plane_id, uint16_t aspect_num,
+                                       uint16_t aspect_den,
+                                       MpxColor letterbox_color,
+                                       uint16_t radius_px, uint8_t layer) {
+  return emit_video_plane(list, rect, plane_id, aspect_num, aspect_den,
+                          letterbox_color, radius_px, MPX_DRAW_FLAG_NONE, layer);
 }
 
 MpxStatus mpx_draw_video_plane(MpxDrawList *list, MpxRect rect,
@@ -700,7 +721,8 @@ MpxStatus mpx_drawlist_validate_safe_area(const MpxDrawList *list) {
     const bool full_bleed = (c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
     if (full_bleed &&
         c->type != (uint8_t)MPX_DRAW_TEXTURE_QUAD &&
-        c->type != (uint8_t)MPX_DRAW_GRADIENT_QUAD) {
+        c->type != (uint8_t)MPX_DRAW_GRADIENT_QUAD &&
+        c->type != (uint8_t)MPX_DRAW_VIDEO_PLANE) {
       return MPX_ERR_OUT_OF_SAFE_AREA;
     }
 

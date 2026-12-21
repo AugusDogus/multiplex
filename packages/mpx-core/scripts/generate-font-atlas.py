@@ -4,7 +4,7 @@ Generate packages/mpx-core/include/mpx_font_atlas.h from system Inter fonts.
 
 Rasterizes Inter Display / Inter into compact 8-bit alpha (I8) tight-packed
 bitmaps with proportional glyph metrics, clean baselines, and descenders.
-Fits easily in GameCube's 24 MiB MEM1 (~140 KiB total in .rodata).
+Budget: 450 KiB of GameCube's 24 MiB MEM1, including glyph metrics.
 
 Usage:
   python3 packages/mpx-core/scripts/generate-font-atlas.py
@@ -20,22 +20,23 @@ from typing import List, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-FONT_TTC_PATH = "/usr/share/fonts/inter/Inter.ttc"
+FONT_PATH = "/usr/share/fonts/inter/InterVariable.ttf"
 
-# Face definitions: (c_name, ttc_index, px_size, deflicker_480i)
-# TTC indices verified on /usr/share/fonts/inter/Inter.ttc:
-#   10: Inter Medium
-#   12: Inter SemiBold
-#   30: Inter Display SemiBold
-#   32: Inter Display Bold
-FACES: List[Tuple[str, int, int, bool]] = [
-    ("inter_14_sb", 12, 14, True),   # Tier 4 Caption / Metadata / Badges (>= 14px on interlaced CRT)
-    ("inter_14_md", 10, 14, True),   # Tier 4 Body / Tabs / Buttons / Card Titles
-    ("inter_18_sb", 30, 18, True),   # Tier 4 Section Headings / Wordmark / Tier 3 Body
-    ("inter_20_sb", 12, 20, False),  # Tier 2 Caption / Metadata (couch-distance 1080p)
-    ("inter_24_md", 10, 24, False),  # Tier 2/3 Body / Tabs / Buttons / Card Titles
-    ("inter_28_bd", 32, 28, True),   # Tier 4 Hero Display / Tier 2 Section Headings
-    ("inter_40_bd", 32, 40, False),  # Tier 3 Hero Display / Tier 2 Hero Display (1.45x)
+# Pixel size, weight, interlaced. Only the first group receives CRT filtering.
+FACES = [
+    (14, 500, True),
+    (18, 600, True),
+    (28, 600, True),
+    (14, 500, False),
+    (18, 600, False),
+    (20, 500, False),
+    (22, 600, False),
+    (24, 600, False),
+    (28, 600, False),
+    (36, 600, False),
+    (40, 700, False),
+    (56, 700, False),
+    (58, 700, False),
 ]
 
 # Character set:
@@ -91,27 +92,21 @@ def deflicker_480i_column(
                 u = out[y - 1][x]
                 d = out[y + 1][x]
 
-                if c - u > max_peak_delta and c - d > max_peak_delta:
-                    target = c - max_peak_delta
-                    if u > d:
-                        out[y - 1][x] = target
-                    elif d > u:
-                        out[y + 1][x] = target
-                    else:
-                        if y < ph // 2:
-                            out[y - 1][x] = target
-                        else:
-                            out[y + 1][x] = target
-                    changed = True
-
-                c = out[y][x]
-                u = out[y - 1][x]
-                d = out[y + 1][x]
-                if u - c > max_peak_delta and d - c > max_peak_delta:
-                    target = min(u, d) - max_peak_delta
-                    if target > out[y][x]:
-                        out[y][x] = target
-                        changed = True
+                # Share excess contrast with the closer neighbour. Raising
+                # both strokes and valleys fills small counters (e, s, a).
+                peak = c - max(u, d) > max_peak_delta
+                valley = min(u, d) - c > max_peak_delta
+                if not (peak or valley):
+                    continue
+                above = abs(c - u) < abs(c - d) or (u == d and y < ph // 2)
+                other = y - 1 if above else y + 1
+                diff = c - out[other][x]
+                shift = (abs(diff) - max_peak_delta + 1) // 2
+                if valley:
+                    shift = -shift
+                out[y][x] -= shift
+                out[other][x] += shift
+                changed = True
         if not changed:
             break
 
@@ -299,7 +294,7 @@ def rasterize_glyph_480i_tittle(
     gap_h = 2
     dot = [profile[:] for _ in range(dot_h)]
     gap = [[0] * len(profile) for _ in range(gap_h)]
-    rows = dot + gap + rows
+    rows = deflicker_480i_column(dot + gap + rows)[2:-2]
     top = y0 - dot_h - gap_h
 
     w = len(profile)
@@ -307,7 +302,7 @@ def rasterize_glyph_480i_tittle(
     data = bytearray()
     for r in rows:
         data.extend(r)
-    bearing_x = x0 - base_x
+    bearing_x = max(0, x0 - base_x)
     bearing_y = top - base_y
     advance = max(advance, bearing_x + w)
     return (w, h, bearing_x, bearing_y, max(1, advance), bytes(data))
@@ -358,6 +353,13 @@ def rasterize_glyph(
     rows = [[img.getpixel((x, y)) for x in range(x0, x1)] for y in range(y0, y1)]
     y_pad = 0
     if deflicker:
+        # At an 8px x-height, three horizontal strokes leave two single-row
+        # counters. Give each counter a second scanline, sharing the extra
+        # height evenly above and below the ink (optical overshoot).
+        if ch in "aes" and bbox[3] - bbox[1] == 8:
+            rows.insert(7, rows[6][:])
+            rows.insert(4, rows[3][:])
+            y0 -= 1
         lift_dot = codepoint in (ord("i"), ord("j"))
         rows = deflicker_480i_column(rows, max_peak_delta=16, lift_dot=lift_dot)
         y_pad = 2
@@ -387,7 +389,9 @@ def rasterize_glyph(
             data.append(rows[y][x])
 
     if deflicker:
-        # Prevent cross-glyph horizontal overlap on 480i (e.g. 'r' arm colliding with 'i' dot)
+        # Overlapping independently filtered columns can reintroduce
+        # isolated peaks, e.g. the negative left bearing of t after f.
+        bearing_x = max(0, bearing_x)
         advance = max(advance, bearing_x + w)
     return (w, h, bearing_x, bearing_y, max(1, advance), bytes(data))
 
@@ -396,18 +400,23 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parents[3]
     out_path = repo_root / "packages" / "mpx-core" / "include" / "mpx_font_atlas.h"
 
-    if not os.path.exists(FONT_TTC_PATH):
-        print(f"ERROR: font not found at {FONT_TTC_PATH}", file=sys.stderr)
+    if not os.path.exists(FONT_PATH):
+        print(f"ERROR: font not found at {FONT_PATH}", file=sys.stderr)
         return 1
 
     codepoints = list(range(32, 127)) + SPECIAL_CODEPOINTS
     assert len(codepoints) == GLYPH_COUNT
 
+    assert {crt for _, _, crt in FACES} == {False, True}
+    assert len({(px, crt) for px, _, crt in FACES}) == len(FACES)
     alpha_blob = bytearray()
     face_records = []
 
-    for c_name, ttc_idx, px_size, deflicker in FACES:
-        font = ImageFont.truetype(FONT_TTC_PATH, px_size, index=ttc_idx)
+    for px_size, weight, deflicker in FACES:
+        c_name = f"inter_{px_size}_{weight}_{'sd' if deflicker else 'hd'}"
+        font = ImageFont.truetype(FONT_PATH, px_size)
+        # InterVariable axes in file order: opsz (14..32), wght (100..900).
+        font.set_variation_by_axes([min(px_size, 32), weight])
         ascent, descent = font.getmetrics()
         # Measure cap height on 'H' for optical vertical centering
         h_bbox = font.getbbox("H", anchor="ls")
@@ -442,7 +451,11 @@ def main() -> int:
             f"{face_bytes:6d} B ({face_bytes / 1024.0:5.1f} KiB)"
         )
 
+    # Include padded glyph structs and face pointers on a 64-bit host.
+    footprint = len(alpha_blob) + len(FACES) * (GLYPH_COUNT * 12 + 16)
+    assert footprint <= 450 * 1024, f"Atlas exceeds 450 KiB: {footprint} bytes"
     total_kb = len(alpha_blob) / 1024.0
+    print(f"  Atlas with metrics: {footprint} bytes ({footprint / 1024:.1f} KiB)")
     print(f"  TOTAL alpha atlas: {len(alpha_blob)} bytes ({total_kb:.1f} KiB)")
 
     lines: List[str] = []
@@ -587,47 +600,30 @@ uint32_t mpx_utf8_next(const char **p, const char *end) {
 const MpxFontFace *mpx_font_atlas_select(uint8_t requested_px,
                                          uint8_t is_tier4,
                                          uint16_t *out_scale_q8) {
-  size_t idx = 1u; /* default 14px */
-  uint16_t scale_q8 = 256u;
-
-  if (is_tier4) {
-    if (requested_px <= 13u) {
-      idx = 0u; /* 14px SemiBold caption */
-    } else if (requested_px <= 15u) {
-      idx = 1u; /* 14px Medium */
-    } else if (requested_px <= 22u) {
-      idx = 2u; /* 18px Display SemiBold */
-    } else {
-      idx = 5u; /* 28px Display Bold */
+  const MpxFontFace *best = NULL;
+  int nearest = 256;
+  for (size_t i = 0; i < MPX_FONT_FACE_COUNT; ++i) {
+    const MpxFontFace *face = &mpx_font_faces[i];
+    if (face->deflicker_480i != (is_tier4 != 0u)) {
+      continue;
     }
-  } else {
-    if (requested_px <= 13u) {
-      idx = 0u; /* 14px SemiBold */
-    } else if (requested_px <= 16u) {
-      idx = 1u; /* 14px */
-    } else if (requested_px <= 19u) {
-      idx = 2u; /* 18px */
-    } else if (requested_px <= 21u) {
-      idx = 3u; /* 20px SemiBold */
-    } else if (requested_px <= 26u) {
-      idx = 4u; /* 24px Medium */
-    } else if (requested_px <= 33u) {
-      idx = 5u; /* 28px Display Bold */
-      if (requested_px >= 31u) {
-        scale_q8 = (uint16_t)(((uint32_t)requested_px * 256u) / 28u);
-      }
-    } else {
-      idx = 6u; /* 40px Display Bold */
-      if (requested_px > 42u) {
-        scale_q8 = (uint16_t)(((uint32_t)requested_px * 256u) / 40u);
+    int delta = (int)requested_px - face->px_size;
+    int distance = delta < 0 ? -delta : delta;
+    if (distance < nearest) {
+      best = face;
+      nearest = distance;
+      if (distance == 0) {
+        break;
       }
     }
   }
-
   if (out_scale_q8 != NULL) {
-    *out_scale_q8 = scale_q8;
+    /* Never resample a filtered CRT face into isolated scanlines. */
+    *out_scale_q8 = is_tier4 || requested_px == 0u
+                        ? 256u
+                        : (uint16_t)(((uint32_t)requested_px * 256u) / best->px_size);
   }
-  return &mpx_font_faces[idx];
+  return best;
 }
 
 const uint8_t *mpx_font_atlas_pixels(void) {

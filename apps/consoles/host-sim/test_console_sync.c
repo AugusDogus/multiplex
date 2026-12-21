@@ -499,15 +499,18 @@ static bool ws_origin_is(const char *https_origin) {
          strcmp(g_a_ws_origin + 6, https_origin + 8) == 0;
 }
 
-static void frame(Client *c, uint32_t buttons) {
+static void frame(Client *c, uint32_t buttons, uint64_t now_us) {
   MpxInputState input = {0};
   input.buttons_pressed = buttons;
-  mpx_console_app_frame(c->s, &c->hal, &c->cfg, input, mpx_console_now_us());
+  mpx_console_app_frame(c->s, &c->hal, &c->cfg, input, now_us);
 }
 
 static void pump(uint32_t a_buttons, uint32_t b_buttons) {
-  frame(&g_a, a_buttons);
-  frame(&g_b, b_buttons);
+  /* Compare both playheads at the same instant. Rasterizing A's full HD
+   * frame under ASan otherwise advances only B's sample time. */
+  uint64_t now_us = mpx_console_now_us();
+  frame(&g_a, a_buttons, now_us);
+  frame(&g_b, b_buttons, now_us);
   struct timespec nap = {0, 4000000L};
   (void)nanosleep(&nap, NULL);
 }
@@ -742,6 +745,14 @@ static void check_room_joined(const Client *c) {
   CHECK(c->s->app.screen == MPX_SCREEN_ROOM && c->s->app.player_in_room,
         "%s in the Watch Together room (screen=%d)", c->name,
         (int)c->s->app.screen);
+  const MpxDrawList *list = &c->s->drawlist;
+  const MpxDrawCmd *video = &list->cmds[0];
+  CHECK(list->cmd_count > 0 && video->type == MPX_DRAW_VIDEO_PLANE &&
+            video->flags == MPX_DRAW_FLAG_FULL_BLEED &&
+            video->rect.x == 0 && video->rect.y == 0 &&
+            video->rect.w == list->layout.viewport.w &&
+            video->rect.h == list->layout.viewport.h,
+        "%s presents the joined room fullscreen", c->name);
   CHECK(c->s->plex.ws_connected &&
             strncmp(c->s->app.room_code, "room-", 5) == 0 &&
             strcmp(c->s->app.room_code, c->cfg.local_device_id) != 0,
@@ -1024,15 +1035,16 @@ int main(int argc, char **argv) {
   pump_for_ms(1500u); /* include at least one server State tick */
   CHECK(a_reconnected_confirmed() && b_synced_playing(),
         "A stayed synced with confirmed room state (cmd=%" PRIu64
-        " authority=%d)",
-        g_a.s->app.sync.command_id, (int)g_a.s->app.sync.authority);
+        " authority=%d a=%" PRIu64 " b=%" PRIu64 " gap=%" PRIu64 " ms)",
+        g_a.s->app.sync.command_id, (int)g_a.s->app.sync.authority, pos(&g_a),
+        pos(&g_b), gap(pos(&g_a), pos(&g_b)));
   printf("PASS: unacknowledged pause claim rolled back on disconnect without "
          "stale replay\n");
 
   /* 8. Leave over HTTPS. A's timeline and transcode stop are dropped (503),
    * so the stop stays pending and the periodic retry must release it. */
   (void)harness_request("POST", "/emulate/fault", NULL, "{\"dropNext\":2}");
-  frame(&g_a, MPX_BTN_BACK);
+  frame(&g_a, MPX_BTN_BACK, mpx_console_now_us());
   CHECK(g_a.s->playing_key[0] == '\0' && mpx_console_stop_pending(g_a.player) &&
             active_transcodes() == 2u,
         "A's dropped transcode stop is pending");
@@ -1111,12 +1123,12 @@ int main(int argc, char **argv) {
   g_a.player->state = MPX_PLAYER_OPEN;
   g_a.player->hls.count = 1u;
   g_a.player->hls.items[0].duration_ms = 2000u;
-  frame(&g_a, 0u);
+  frame(&g_a, 0u, mpx_console_now_us());
   CHECK(!g_a.s->ws_last_ready_sent && g_a_ready_true_sends == true_before_buf,
         "OPEN with 2000ms buffer stays unready (last=%d true_sends=%u)",
         (int)g_a.s->ws_last_ready_sent, g_a_ready_true_sends);
   g_a.player->hls.items[0].duration_ms = 4000u;
-  frame(&g_a, 0u);
+  frame(&g_a, 0u, mpx_console_now_us());
   CHECK(g_a.s->ws_last_ready_sent &&
             g_a_ready_true_sends == true_before_buf + 1u &&
             strstr(g_a_last_ready, "\"isReady\":true") != NULL,
@@ -1129,7 +1141,7 @@ int main(int argc, char **argv) {
   }
   (void)mpx_hls_ring_init(&g_a.player->hls);
   g_a.player->state = MPX_PLAYER_IDLE;
-  frame(&g_a, 0u);
+  frame(&g_a, 0u, mpx_console_now_us());
   CHECK(!g_a.s->ws_last_ready_sent &&
             g_a_ready_false_sends == false_before_buf + 1u &&
             strstr(g_a_last_ready, "\"isReady\":false") != NULL,

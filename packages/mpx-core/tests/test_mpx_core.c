@@ -1,6 +1,7 @@
 #include "mpx_app.h"
 #include "mpx_core.h"
 #include "mpx_fb_render.h"
+#include "mpx_font_atlas.h"
 #include "mpx_hal.h"
 #include "mpx_hls.h"
 #include "mpx_http.h"
@@ -735,8 +736,9 @@ static void run_drawlist_and_layout_tests(void) {
           }
           if ((c->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u) {
             EXPECT(c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD ||
-                       c->type == (uint8_t)MPX_DRAW_GRADIENT_QUAD,
-                   "Tier 4 full-bleed only allowed on backdrop texture/gradient");
+                       c->type == (uint8_t)MPX_DRAW_GRADIENT_QUAD ||
+                       c->type == (uint8_t)MPX_DRAW_VIDEO_PLANE,
+                   "Tier 4 full-bleed only allowed on video, backdrop or scrim");
             EXPECT(c->rect.x >= 0 && c->rect.y >= 0 &&
                        (c->rect.x + c->rect.w) <= (int16_t)MPX_TIER4_LOGICAL_W &&
                        (c->rect.y + c->rect.h) <= (int16_t)MPX_TIER4_LOGICAL_H,
@@ -1105,6 +1107,36 @@ static void run_hls_tests(void) {
   printf("  [PASS] mpx_hls (512B URIs + start.m3u8-only waitForSegments + 120-seg VOD + live)\n");
 }
 
+static void run_atlas_tests(void) {
+  const uint8_t hd[] = {14, 18, 20, 22, 24, 28, 36, 40, 56, 58};
+  for (unsigned px = 0; px <= UINT8_MAX; ++px) {
+    EXPECT(!mpx_font_atlas_select((uint8_t)px, 0u, NULL)->deflicker_480i,
+           "HD request %u selected a CRT face", px);
+  }
+  for (size_t i = 0; i < sizeof(hd); ++i) {
+    uint16_t scale = 0;
+    const MpxFontFace *face = mpx_font_atlas_select(hd[i], 0u, &scale);
+    EXPECT(face->px_size == hd[i] && scale == 256u, "native HD %u", hd[i]);
+  }
+  EXPECT(MPX_FONT_ATLAS_BYTES +
+                 MPX_FONT_FACE_COUNT *
+                     (sizeof(MpxFontFace) +
+                      MPX_FONT_GLYPH_COUNT * sizeof(MpxFontGlyph)) <=
+             450u * 1024u,
+         "atlas and metrics fit within 450 KiB");
+}
+
+static bool has_room_label(const MpxDrawList *list, const char *text) {
+  for (size_t i = 0; i < list->cmd_count; ++i) {
+    const MpxDrawCmd *c = &list->cmds[i];
+    if (c->type == MPX_DRAW_GLYPH_RUN &&
+        strcmp(list->text_arena + c->data.glyph_run.text_offset, text) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void run_app_controller_tests(void) {
   static MpxApp app;
   static MpxDrawList list;
@@ -1291,58 +1323,54 @@ static void run_app_controller_tests(void) {
   (void)mpx_app_tick(&app, &inp, 2340u);
   EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY, "left moves to Pause/Play");
 
-  /* Verify both Tier 4 (480i) and Tier 2 (1080p) Room renders emit ONLY
-   * Pause/Play + Leave buttons and read-only Ready / Buffering / Offline
-   * roster pills, with zero manual Ready button copy and zero text clipping. */
-  app.seats[0].participant.is_present = true;
-  app.seats[0].ready = true;
-  app.seats[1].participant.is_present = true;
-  app.seats[1].ready = false;
-  app.seats[3].participant.is_present = false;
-  app.seats[3].ready = false;
-  const MpxTier room_tiers[2] = {MPX_TIER_4, MPX_TIER_2};
-  for (size_t rti = 0u; rti < 2u; ++rti) {
+  /* The offline seat must neither appear nor hold up the room. */
+  app.player_shelf = 0u;
+  app.player_col = 0u;
+  app.player_kind = MPX_MEDIA_MOVIE;
+  app.player_dur_ms = app.shelves[0].items[0].duration_ms;
+  app.player_pos_ms = 1420000u;
+  app.sync_ok = true;
+  const MpxTier room_tiers[] = {MPX_TIER_4, MPX_TIER_3, MPX_TIER_2};
+  for (size_t rti = 0; rti < 3u; ++rti) {
     app.tier = room_tiers[rti];
-    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK,
-           "render room tier=%u", (unsigned)room_tiers[rti]);
-    bool saw_play_or_pause = false;
-    bool saw_leave = false;
-    bool saw_ready_pill = false;
-    bool saw_buffering_pill = false;
-    bool saw_offline_pill = false;
+    app.sync.paused = false;
+    app.seats[2].ready = true;
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render synced room");
+    const MpxDrawCmd *video = &list.cmds[0];
+    EXPECT(video->type == MPX_DRAW_VIDEO_PLANE &&
+               video->flags == MPX_DRAW_FLAG_FULL_BLEED && video->rect.x == 0 &&
+               video->rect.y == 0 && video->rect.w == list.layout.viewport.w &&
+               video->rect.h == list.layout.viewport.h &&
+               video->data.video_plane.radius_px == 0u,
+           "room video covers viewport, tier %u", (unsigned)app.tier);
+    EXPECT(has_room_label(&list, "Solaris Drift") &&
+               has_room_label(&list, "3 watching · In sync") &&
+               has_room_label(&list, "Playing · Everyone is ready") &&
+               has_room_label(&list, "23:40") &&
+               has_room_label(&list, "2:08:00") &&
+               has_room_label(&list, "Pause") && has_room_label(&list, "Leave"),
+           "synced room title, presence, transport and clocks");
+    app.sync.paused = true;
+    app.seats[2].ready = false;
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+               has_room_label(&list, "Buffering: Maya") &&
+               has_room_label(&list, "Paused · Waiting for 1 viewer…") &&
+               has_room_label(&list, "▶ Play") &&
+               !has_room_label(&list, "Offline") && !has_room_label(&list, "K"),
+           "room reports only the present buffering viewer");
     for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
       const MpxDrawCmd *c = &list.cmds[ci];
-      if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
+      if (c->type != MPX_DRAW_GLYPH_RUN) {
         continue;
       }
       const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
-      int32_t px_w = mpx_measure_text_px(room_tiers[rti], txt,
-                                         c->data.glyph_run.font_size_px);
-      EXPECT(px_w <= c->rect.w,
-             "room tier=%u glyph '%s' (%dpx) fits rect width %dpx",
-             (unsigned)room_tiers[rti], txt, px_w, (int)c->rect.w);
-      EXPECT(strcmp(txt, "Set Ready") != 0 && strcmp(txt, "Not Ready") != 0 &&
-                 strcmp(txt, "Wait") != 0,
-             "room tier=%u must not render manual Ready button or Wait: '%s'",
-             (unsigned)room_tiers[rti], txt);
-      if (strcmp(txt, "Play") == 0 || strcmp(txt, "Pause") == 0) {
-        saw_play_or_pause = true;
-      } else if (strcmp(txt, "Leave") == 0) {
-        saw_leave = true;
-      } else if (strcmp(txt, "Ready") == 0) {
-        saw_ready_pill = true;
-      } else if (strcmp(txt, "Buffering") == 0) {
-        saw_buffering_pill = true;
-      } else if (strcmp(txt, "Offline") == 0) {
-        saw_offline_pill = true;
+      int32_t width =
+          mpx_measure_text_px(app.tier, txt, c->data.glyph_run.font_size_px);
+      EXPECT(width <= c->rect.w, "room text '%s' fits", txt);
+      if (strcmp(txt, "▶ Play") == 0 || strcmp(txt, "Leave") == 0) {
+        EXPECT(c->rect.w <= width + 2 * c->rect.h, "compact control '%s'", txt);
       }
     }
-    EXPECT(saw_play_or_pause && saw_leave,
-           "room tier=%u emits Play/Pause and Leave buttons",
-           (unsigned)room_tiers[rti]);
-    EXPECT(saw_ready_pill && saw_buffering_pill && saw_offline_pill,
-           "room tier=%u emits read-only Ready, Buffering, and Offline pills",
-           (unsigned)room_tiers[rti]);
   }
   app.tier = MPX_TIER_4;
 
@@ -1621,6 +1649,18 @@ static void run_live_mode_parity_sweep_tests(void) {
         snprintf(label, sizeof(label), "live(t=%u,k=%zu,s=%zu)",
                  (unsigned)tiers[ti], ki, si);
         assert_drawlist_no_banned_live_copy(&list, label, true);
+        for (size_t ci = 0; ci < list.cmd_count; ++ci) {
+          const MpxDrawCmd *cmd = &list.cmds[ci];
+          if (cmd->type == MPX_DRAW_GLYPH_RUN) {
+            uint8_t px = cmd->data.glyph_run.font_size_px;
+            uint8_t crt = tiers[ti] == MPX_TIER_4;
+            uint16_t scale = 0;
+            const MpxFontFace *face = mpx_font_atlas_select(px, crt, &scale);
+            EXPECT(face->deflicker_480i == crt && face->px_size == px &&
+                       scale == 256u,
+                   "%s needs native %upx text", label, px);
+          }
+        }
         states_checked++;
       }
     }
@@ -1870,6 +1910,7 @@ int main(int argc, char **argv) {
   run_perf_json_test();
   run_http_and_extractors_tests();
   run_hls_tests();
+  run_atlas_tests();
   run_app_controller_tests();
   run_live_mode_parity_sweep_tests();
   run_fb_render_tests();

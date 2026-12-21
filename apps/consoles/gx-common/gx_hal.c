@@ -34,11 +34,7 @@ _Alignas(32) static uint8_t g_card_sector[8192];
 #include <wiiuse/wpad.h>
 #endif
 
-enum {
-  GX_FONT_TEX_W = 512,
-  GX_FONT_TEX_H = 512,
-  GX_FONT_TIERS = 4
-};
+enum { GX_FONT_TEX_W = 512, GX_FONT_TEX_H = 512, GX_CORNER_SIZE = 64 };
 
 typedef struct GxGlyphUv {
   float u0;
@@ -50,13 +46,15 @@ typedef struct GxGlyphUv {
 
 _Alignas(32) static uint8_t g_gx_fifo[MPX_GX_FIFO_SIZE_BYTES];
 _Alignas(32) static uint8_t g_font_i8_sheet[GX_FONT_TEX_W * GX_FONT_TEX_H];
-static GxGlyphUv g_font_uvs[GX_FONT_TIERS][MPX_FONT_GLYPH_COUNT];
+static const MpxFontFace *g_font_faces[MPX_FONT_FACE_COUNT];
+static GxGlyphUv g_font_uvs[MPX_FONT_FACE_COUNT][MPX_FONT_GLYPH_COUNT];
+_Alignas(32) static uint8_t g_corner_i8_tex[GX_CORNER_SIZE * GX_CORNER_SIZE];
+static GXTexObj g_corner_fill_tex;
 static GXTexObj g_font_tex;
 _Alignas(32) static uint8_t g_yuv_y[320 * 240];
 _Alignas(32) static uint8_t g_yuv_u[160 * 120];
 _Alignas(32) static uint8_t g_yuv_v[160 * 120];
 static GXTexObj g_yuv_tex[3];
-static bool g_font_ready = false;
 
 /* Two YUYV scanout buffers sized for PAL as well as NTSC. */
 _Alignas(32) static uint16_t g_scanout[2][640 * 576];
@@ -64,8 +62,8 @@ static void *g_xfb[2] = {NULL, NULL};
 static uint8_t g_xfb_idx = 0u;
 static GXRModeObj *g_rmode = NULL;
 
-static void gx_i8_set_pixel(uint8_t *tiled, uint32_t w, uint32_t x,
-                            uint32_t y, uint8_t val) {
+static void gx_i8_set_pixel(uint8_t *tiled, uint32_t w, uint32_t x, uint32_t y,
+                            uint8_t val) {
   uint32_t tile_x = x >> 3;
   uint32_t tile_y = y >> 2;
   uint32_t tiles_per_row = w >> 3;
@@ -74,26 +72,19 @@ static void gx_i8_set_pixel(uint8_t *tiled, uint32_t w, uint32_t x,
   tiled[(tile_idx << 5) + in_tile] = val;
 }
 
-static uint8_t gx_font_tier_slot(uint8_t requested_px) {
-  if (requested_px <= 13u) {
-    return 0u;
+static size_t gx_font_slot(const MpxFontFace *face) {
+  size_t slot = 0;
+  while (slot < MPX_FONT_FACE_COUNT && g_font_faces[slot] != NULL &&
+         g_font_faces[slot] != face) {
+    ++slot;
   }
-  if (requested_px <= 15u) {
-    return 1u;
-  }
-  if (requested_px <= 22u) {
-    return 2u;
-  }
-  return 3u;
+  return slot;
 }
 
-/*
- * Packs all 4 Tier-4 Inter Display / Inter faces (13px, 14px, 18px, 28px,
- * including the ⌘ Multiplex glyph) from .rodata into one 32-byte-aligned
- * 512x512 GX_TF_I8 tiled texture sheet for native Flipper/Hollywood GPU blits.
- */
-static void gx_init_font_atlas(void) {
-  static const uint8_t k_probe_px[GX_FONT_TIERS] = {12u, 14u, 18u, 28u};
+/* Probe the full request domain once. Several sizes can select the same face,
+ * and distinct weights can have the same nominal pixel size. */
+static MpxStatus gx_init_font_atlas(void) {
+  memset(g_font_faces, 0, sizeof(g_font_faces));
   const uint8_t *alpha_src = mpx_font_atlas_pixels();
   memset(g_font_i8_sheet, 0, sizeof(g_font_i8_sheet));
   memset(g_font_uvs, 0, sizeof(g_font_uvs));
@@ -102,23 +93,32 @@ static void gx_init_font_atlas(void) {
   uint32_t pen_y = 1u;
   uint32_t row_h = 0u;
 
-  for (uint8_t f = 0u; f < GX_FONT_TIERS; ++f) {
-    uint16_t scale_q8 = 256u;
-    const MpxFontFace *face =
-        mpx_font_atlas_select(k_probe_px[f], 1u, &scale_q8);
-    (void)scale_q8;
+  for (unsigned px = 0; px <= UINT8_MAX; ++px) {
+    const MpxFontFace *face = mpx_font_atlas_select((uint8_t)px, 1u, NULL);
+    if (face == NULL) {
+      return MPX_ERR_NOT_FOUND;
+    }
+    size_t f = gx_font_slot(face);
+    if (f == MPX_FONT_FACE_COUNT) {
+      return MPX_ERR_CAPACITY;
+    }
+    if (g_font_faces[f] != NULL) {
+      continue;
+    }
+    g_font_faces[f] = face;
     for (size_t gi = 0u; gi < MPX_FONT_GLYPH_COUNT; ++gi) {
       const MpxFontGlyph *g = &face->glyphs[gi];
       if (g->width == 0u || g->height == 0u) {
         continue;
       }
-      if (pen_x + (uint32_t)g->width + 1u >= GX_FONT_TEX_W) {
+      /* Each glyph owns a transparent texel on all four sides. */
+      if (pen_x + g->width + 1u > GX_FONT_TEX_W) {
         pen_x = 1u;
-        pen_y += row_h + 1u;
+        pen_y += row_h + 2u;
         row_h = 0u;
       }
-      if (pen_y + (uint32_t)g->height + 1u >= GX_FONT_TEX_H) {
-        continue;
+      if (pen_y + g->height + 1u > GX_FONT_TEX_H) {
+        return MPX_ERR_CAPACITY;
       }
       const uint8_t *src = alpha_src + g->offset;
       for (uint32_t gy = 0u; gy < g->height; ++gy) {
@@ -135,7 +135,7 @@ static void gx_init_font_atlas(void) {
           (float)(pen_y + (uint32_t)g->height) / (float)GX_FONT_TEX_H;
       g_font_uvs[f][gi].valid = true;
 
-      pen_x += (uint32_t)g->width + 1u;
+      pen_x += g->width + 2u;
       if ((uint32_t)g->height > row_h) {
         row_h = g->height;
       }
@@ -145,72 +145,33 @@ static void gx_init_font_atlas(void) {
   DCFlushRange(g_font_i8_sheet, sizeof(g_font_i8_sheet));
   GX_InitTexObj(&g_font_tex, g_font_i8_sheet, GX_FONT_TEX_W, GX_FONT_TEX_H,
                 GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE);
-  GX_InitTexObjFilterMode(&g_font_tex, GX_LINEAR, GX_LINEAR);
+  GX_InitTexObjFilterMode(&g_font_tex, GX_NEAR, GX_NEAR);
   GX_InvalidateTexAll();
-  g_font_ready = true;
+  return MPX_OK;
 }
 
-static void gx_emit_gradient_quad(MpxRect r, MpxColor tl, MpxColor tr,
-                                  MpxColor bl, MpxColor br) {
-  if (r.w <= 0 || r.h <= 0) {
-    return;
-  }
+static void gx_bind_alpha_mask(GXTexObj *tex) {
+  /* Configure 1-stage TEV: RGB = vertex color, Alpha = vertex alpha * I8 texel
+   */
+  GX_LoadTexObj(tex, GX_TEXMAP0);
   GX_SetNumChans(1);
-  GX_SetNumTexGens(0);
+  GX_SetNumTexGens(1);
+  GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
   GX_SetNumTevStages(1);
-  GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
-  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO,
+                   GX_CC_RASC);
+  GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+                   GX_TEVPREV);
+  GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_RASA, GX_CA_TEXA,
+                   GX_CA_ZERO);
+  GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
+                   GX_TEVPREV);
+
   GX_ClearVtxDesc();
   GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
   GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-
-  GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-  GX_Position2s16(r.x, r.y);
-  GX_Color4u8((uint8_t)((tl >> 24) & 0xFFu), (uint8_t)((tl >> 16) & 0xFFu),
-              (uint8_t)((tl >> 8) & 0xFFu), (uint8_t)(tl & 0xFFu));
-  GX_Position2s16((int16_t)(r.x + r.w), r.y);
-  GX_Color4u8((uint8_t)((tr >> 24) & 0xFFu), (uint8_t)((tr >> 16) & 0xFFu),
-              (uint8_t)((tr >> 8) & 0xFFu), (uint8_t)(tr & 0xFFu));
-  GX_Position2s16((int16_t)(r.x + r.w), (int16_t)(r.y + r.h));
-  GX_Color4u8((uint8_t)((br >> 24) & 0xFFu), (uint8_t)((br >> 16) & 0xFFu),
-              (uint8_t)((br >> 8) & 0xFFu), (uint8_t)(br & 0xFFu));
-  GX_Position2s16(r.x, (int16_t)(r.y + r.h));
-  GX_Color4u8((uint8_t)((bl >> 24) & 0xFFu), (uint8_t)((bl >> 16) & 0xFFu),
-              (uint8_t)((bl >> 8) & 0xFFu), (uint8_t)(bl & 0xFFu));
-  GX_End();
-}
-
-static void gx_emit_solid_quad(MpxRect r, MpxColor rgba) {
-  if ((rgba & 0xFFu) == 0u) {
-    return;
-  }
-  gx_emit_gradient_quad(r, rgba, rgba, rgba, rgba);
-}
-
-static void gx_emit_rect_with_border(MpxRect r, MpxColor fill, MpxColor border,
-                                     uint8_t stroke_px) {
-  if (stroke_px == 0u || (border & 0xFFu) == 0u) {
-    gx_emit_solid_quad(r, fill);
-    return;
-  }
-  int16_t s = (int16_t)stroke_px;
-  if (r.w <= s * 2 || r.h <= s * 2) {
-    gx_emit_solid_quad(r, border);
-    return;
-  }
-  MpxRect inner = {(int16_t)(r.x + s), (int16_t)(r.y + s),
-                   (int16_t)(r.w - s * 2), (int16_t)(r.h - s * 2)};
-  gx_emit_solid_quad(inner, fill);
-
-  MpxRect top = {r.x, r.y, r.w, s};
-  MpxRect bot = {r.x, (int16_t)(r.y + r.h - s), r.w, s};
-  MpxRect left = {r.x, (int16_t)(r.y + s), s, (int16_t)(r.h - s * 2)};
-  MpxRect right = {(int16_t)(r.x + r.w - s), (int16_t)(r.y + s), s,
-                   (int16_t)(r.h - s * 2)};
-  gx_emit_solid_quad(top, border);
-  gx_emit_solid_quad(bot, border);
-  gx_emit_solid_quad(left, border);
-  gx_emit_solid_quad(right, border);
+  GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
 }
 
 enum { GX_ART_COUNT = sizeof(gx_posters) / sizeof(gx_posters[0]) };
@@ -254,57 +215,232 @@ static GXTexObj *gx_find_texture(const MpxGxContext *ctx, uint32_t id) {
   return id >= 1000u ? &g_backdrops[index] : &g_posters[index];
 }
 
-static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
-                                         const MpxDrawCmd *cmd) {
-  GXTexObj *tex = gx_find_texture(ctx, cmd->data.texture_quad.texture_id);
-  if (tex == NULL) {
+/* The circle is centered at (0,0). Keep the last row and column transparent
+ * so GX_CLAMP returns zero outside the smaller circle when drawing a ring.
+ * Squared distances in half-texels give a two-texel coverage ramp. */
+enum { GX_RADIUS_2 = 2 * GX_CORNER_SIZE - 3 };
+static void gx_init_corner(void) {
+  const int inner = (GX_RADIUS_2 - 2) * (GX_RADIUS_2 - 2);
+  const int outer = (GX_RADIUS_2 + 2) * (GX_RADIUS_2 + 2);
+  for (int y = 0; y < GX_CORNER_SIZE; ++y) {
+    for (int x = 0; x < GX_CORNER_SIZE; ++x) {
+      int dx = 2 * x + 1, dy = 2 * y + 1;
+      int d = dx * dx + dy * dy;
+      int a = d <= inner   ? 255
+              : d >= outer ? 0
+                           : (outer - d) * 255 / (outer - inner);
+      gx_i8_set_pixel(g_corner_i8_tex, GX_CORNER_SIZE, x, y, (uint8_t)a);
+    }
+  }
+  DCFlushRange(g_corner_i8_tex, sizeof(g_corner_i8_tex));
+  gx_init_image(&g_corner_fill_tex, g_corner_i8_tex, GX_CORNER_SIZE,
+                GX_CORNER_SIZE, GX_TF_I8);
+  GX_InvalidateTexAll();
+}
+
+typedef struct GxPaint {
+  MpxColor tl, tr, bl, br;
+  GXTexObj *image;
+  float u0, v0, u1, v1;
+} GxPaint;
+
+static GxPaint gx_solid(MpxColor color) {
+  return (GxPaint){.tl = color, .tr = color, .bl = color, .br = color};
+}
+
+static MpxColor gx_lerp(MpxColor a, MpxColor b, int offset, int extent) {
+  if (a == b || offset == 0) {
+    return a;
+  }
+  if (offset == extent) {
+    return b;
+  }
+  MpxColor result = 0;
+  for (unsigned shift = 0; shift < 32; shift += 8) {
+    int av = (a >> shift) & 255, bv = (b >> shift) & 255;
+    int v = (av * (extent - offset) + bv * offset + extent / 2) / extent;
+    result |= (MpxColor)v << shift;
+  }
+  return result;
+}
+
+/* The second stage either samples artwork or subtracts the concentric
+ * inner mask. Only the ring contributes border color, even on clear fills. */
+static void gx_bind_surface(GXTexObj *image, bool ring) {
+  gx_bind_alpha_mask(&g_corner_fill_tex);
+  if (!image && !ring) {
     return;
   }
-  GX_LoadTexObj(tex, GX_TEXMAP0);
-  GX_SetNumChans(1);
-  GX_SetNumTexGens(1);
-  GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
-  GX_SetNumTevStages(1);
-  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
-  GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
-  GX_ClearVtxDesc();
-  GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-  GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-  GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+  GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
+  GX_SetNumTexGens(2);
+  GX_SetTexCoordGen(GX_TEXCOORD1, GX_TG_MTX2x4, GX_TG_TEX1, GX_IDENTITY);
+  GX_SetNumTevStages(2);
+  if (image) {
+    GX_LoadTexObj(image, GX_TEXMAP1);
+    GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD1, GX_TEXMAP1, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE1, GX_MODULATE);
+  } else {
+    GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD1, GX_TEXMAP0, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE1, GX_PASSCLR);
+    GX_SetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_RASA, GX_CA_TEXA,
+                     GX_CA_APREV);
+    GX_SetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_SUB, GX_TB_ZERO, GX_CS_SCALE_1,
+                     GX_TRUE, GX_TEVPREV);
+  }
+}
 
-  MpxRect r = cmd->rect;
-  float u0 = cmd->data.texture_quad.u0_q12 / 4096.0f;
-  float v0 = cmd->data.texture_quad.v0_q12 / 4096.0f;
-  float u1 = cmd->data.texture_quad.u1_q12 / 4096.0f;
-  float v1 = cmd->data.texture_quad.v1_q12 / 4096.0f;
+/* Coordinates are relative to the whole surface so gradient colors and
+ * clipped artwork UVs agree at every shared vertex. Straight strips sample
+ * the fully opaque center of the mask, and the clear edge of the hole. */
+static void gx_emit_patch(MpxRect r, const GxPaint *paint, MpxRect patch,
+                          uint8_t corner, float hole_scale) {
+  if (patch.w <= 0 || patch.h <= 0) {
+    return;
+  }
+  const float edge = GX_RADIUS_2 / (2.0f * GX_CORNER_SIZE);
+  bool left = (corner & (MPX_CORNER_TL | MPX_CORNER_BL)) != 0;
+  bool top = (corner & (MPX_CORNER_TL | MPX_CORNER_TR)) != 0;
   GX_Begin(GX_QUADS, GX_VTXFMT2, 4);
-  GX_Position2s16(r.x, r.y);
-  GX_Color1u32(cmd->color);
-  GX_TexCoord2f32(u0, v0);
-  GX_Position2s16((s16)(r.x + r.w), r.y);
-  GX_Color1u32(cmd->color);
-  GX_TexCoord2f32(u1, v0);
-  GX_Position2s16((s16)(r.x + r.w), (s16)(r.y + r.h));
-  GX_Color1u32(cmd->color);
-  GX_TexCoord2f32(u1, v1);
-  GX_Position2s16(r.x, (s16)(r.y + r.h));
-  GX_Color1u32(cmd->color);
-  GX_TexCoord2f32(u0, v1);
+  for (int i = 0; i < 4; ++i) {
+    bool right = i == 1 || i == 2;
+    bool bottom = i >= 2;
+    int x = patch.x + (right ? patch.w : 0);
+    int y = patch.y + (bottom ? patch.h : 0);
+    float u = corner && left != right ? edge : 0.0f;
+    float v = corner && top != bottom ? edge : 0.0f;
+    MpxColor upper = gx_lerp(paint->tl, paint->tr, x, r.w);
+    MpxColor lower = gx_lerp(paint->bl, paint->br, x, r.w);
+    GX_Position2s16(r.x + x, r.y + y);
+    GX_Color1u32(gx_lerp(upper, lower, y, r.h));
+    GX_TexCoord2f32(u, v);
+    if (paint->image) {
+      GX_TexCoord2f32(paint->u0 + (paint->u1 - paint->u0) * x / r.w,
+                      paint->v0 + (paint->v1 - paint->v0) * y / r.h);
+    } else if (hole_scale > 0.0f) {
+      GX_TexCoord2f32(corner ? u * hole_scale : 1.0f,
+                      corner ? v * hole_scale : 1.0f);
+    }
+  }
   GX_End();
 }
 
+static int gx_clamp_radius(MpxRect r, int radius) {
+  int limit = (r.w < r.h ? r.w : r.h) / 2;
+  return radius < limit ? radius : limit;
+}
+
+static MpxRect gx_inset(MpxRect r, int inset) {
+  return (MpxRect){r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset};
+}
+
+/* A zero stroke fills the surface. Otherwise only emit the perimeter. */
+static void gx_emit_surface(MpxRect r, GxPaint paint, int radius,
+                            uint8_t corner_mask, int stroke) {
+  if (r.w <= 0 || r.h <= 0 ||
+      ((paint.tl | paint.tr | paint.bl | paint.br) & 255u) == 0) {
+    return;
+  }
+  int rad = gx_clamp_radius(r, radius);
+  int w = r.w, h = r.h;
+  float hole = stroke > 0 && stroke < rad ? (float)rad / (rad - stroke) : 0.0f;
+  gx_bind_surface(paint.image, hole > 0.0f);
+  if (stroke == 0) {
+    gx_emit_patch(r, &paint, (MpxRect){rad, 0, w - 2 * rad, h}, 0, 0);
+    gx_emit_patch(r, &paint, (MpxRect){0, rad, rad, h - 2 * rad}, 0, 0);
+    gx_emit_patch(r, &paint, (MpxRect){w - rad, rad, rad, h - 2 * rad}, 0, 0);
+  } else {
+    int s = stroke;
+    int cut = rad > s ? rad : s;
+    gx_emit_patch(r, &paint, (MpxRect){rad, 0, w - 2 * rad, s}, 0, hole);
+    gx_emit_patch(r, &paint, (MpxRect){rad, h - s, w - 2 * rad, s}, 0, hole);
+    gx_emit_patch(r, &paint, (MpxRect){0, cut, s, h - 2 * cut}, 0, hole);
+    gx_emit_patch(r, &paint, (MpxRect){w - s, cut, s, h - 2 * cut}, 0, hole);
+  }
+  if (rad == 0) {
+    return;
+  }
+  for (int i = 0; i < 4; ++i) {
+    int x = i == 1 || i == 2 ? w - rad : 0;
+    int y = i >= 2 ? h - rad : 0;
+    gx_emit_patch(r, &paint, (MpxRect){x, y, rad, rad}, corner_mask & (1u << i),
+                  hole);
+    if (stroke > rad) {
+      int gap_y = i >= 2 ? h - stroke : rad;
+      gx_emit_patch(r, &paint, (MpxRect){x, gap_y, rad, stroke - rad}, 0, 0);
+    }
+  }
+}
+
+static void gx_emit_rect_with_border(MpxRect r, MpxColor fill, MpxColor border,
+                                     uint8_t stroke_px, uint16_t radius_px) {
+  int rad = gx_clamp_radius(r, radius_px);
+  int s = (border & 255u) ? stroke_px : 0;
+  if (2 * s >= r.w || 2 * s >= r.h) {
+    gx_emit_surface(r, gx_solid(border), rad, MPX_CORNER_ALL, 0);
+    return;
+  }
+  gx_emit_surface(gx_inset(r, s), gx_solid(fill), rad > s ? rad - s : 0,
+                  MPX_CORNER_ALL, 0);
+  if (s) {
+    gx_emit_surface(r, gx_solid(border), rad, MPX_CORNER_ALL, s);
+  }
+}
+
+static void gx_emit_shadow(const MpxDrawCmd *cmd) {
+  /* The draw list has already applied the offset and expanded by spread.
+   * Approximate smoothstep with nested layers, compensating for alpha that
+   * earlier layers have already contributed. */
+  int spread = gx_clamp_radius(cmd->rect, cmd->data.shadow_rect.spread_px);
+  int steps = spread < 6 ? spread : 6;
+  unsigned previous = 0;
+  for (int i = 0; i <= steps; ++i) {
+    int inset = steps ? i * spread / steps : 0;
+    int n = steps ? 2 * steps : 1;
+    int t = i == steps ? n : 2 * i + 1;
+    unsigned alpha =
+        (cmd->color & 255u) * t * t * (3 * n - 2 * t) / (n * n * n);
+    if (alpha <= previous) {
+      continue;
+    }
+    unsigned a =
+        ((alpha - previous) * 255 + (255 - previous) / 2) / (255 - previous);
+    MpxColor color = (cmd->color & UINT32_C(0xFFFFFF00)) | a;
+    gx_emit_surface(gx_inset(cmd->rect, inset), gx_solid(color),
+                    cmd->data.shadow_rect.radius_px + spread - inset,
+                    MPX_CORNER_ALL, 0);
+    previous = alpha;
+  }
+}
+
+static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
+                                        const MpxDrawCmd *cmd) {
+  GxPaint paint = gx_solid(cmd->color);
+  paint.image = gx_find_texture(ctx, cmd->data.texture_quad.texture_id);
+  if (!paint.image) {
+    return;
+  }
+  paint.u0 = cmd->data.texture_quad.u0_q12 / 4096.0f;
+  paint.v0 = cmd->data.texture_quad.v0_q12 / 4096.0f;
+  paint.u1 = cmd->data.texture_quad.u1_q12 / 4096.0f;
+  paint.v1 = cmd->data.texture_quad.v1_q12 / 4096.0f;
+  gx_emit_surface(cmd->rect, paint, cmd->data.texture_quad.radius_px,
+                  cmd->data.texture_quad.corner_mask, 0);
+}
+
+/* Keep advance in Q8 until positioning each quad, matching text measurement. */
 static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
-  if (!g_font_ready || cmd->data.glyph_run.text_len == 0u) {
+  size_t len = cmd->data.glyph_run.text_len;
+  if (!len) {
     return;
   }
   const char *text = &list->text_arena[cmd->data.glyph_run.text_offset];
-  size_t len = cmd->data.glyph_run.text_len;
   uint8_t font_px = cmd->data.glyph_run.font_size_px;
-  uint8_t tier_slot = gx_font_tier_slot(font_px);
-
-  uint16_t scale_q8 = 256u;
+  uint16_t scale_q8;
   const MpxFontFace *face = mpx_font_atlas_select(font_px, 1u, &scale_q8);
-  (void)scale_q8;
+  size_t f = gx_font_slot(face);
+  if (f == MPX_FONT_FACE_COUNT || g_font_faces[f] == NULL) {
+    return;
+  }
 
   int32_t total_w = mpx_font_measure_text_px(text, len, font_px, 1u);
   int32_t start_x = cmd->rect.x;
@@ -318,108 +454,76 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
   }
 
   int32_t baseline_y =
-      cmd->rect.y + ((int32_t)cmd->rect.h + (int32_t)face->cap_height) / 2;
-  int32_t max_x = (int32_t)cmd->rect.x + (int32_t)cmd->rect.w;
-  int32_t max_y = (int32_t)cmd->rect.y + (int32_t)cmd->rect.h;
+      cmd->rect.y +
+      (cmd->rect.h * 256 + face->cap_height * scale_q8 + 256) / 512;
+  int32_t max_x = cmd->rect.x + cmd->rect.w;
+  int32_t max_y = cmd->rect.y + cmd->rect.h;
+  uint8_t filter = scale_q8 == 256u ? GX_NEAR : GX_LINEAR;
+  GX_InitTexObjFilterMode(&g_font_tex, filter, filter);
+  gx_bind_alpha_mask(&g_font_tex);
 
-  /* First pass: count visible glyph quads for one batched GX_Begin(GX_QUADS) */
-  uint16_t quad_count = 0u;
-  {
-    const char *p = text;
-    const char *end = text + len;
-    int32_t pen_x = start_x;
-    while (p < end && pen_x < max_x) {
-      uint32_t cp = mpx_utf8_next(&p, end);
-      size_t slot = mpx_font_atlas_slot(cp);
-      const MpxFontGlyph *g = &face->glyphs[slot];
-      if (g->width > 0u && g->height > 0u && g_font_uvs[tier_slot][slot].valid) {
-        int32_t x0 = pen_x + (int32_t)g->bearing_x;
-        int32_t y0 = baseline_y + (int32_t)g->bearing_y;
-        int32_t x1 = x0 + (int32_t)g->width;
-        int32_t y1 = y0 + (int32_t)g->height;
-        if (x1 > cmd->rect.x && x0 < max_x && y1 > cmd->rect.y && y0 < max_y) {
-          quad_count++;
-        }
-      }
-      pen_x += (int32_t)g->advance_px;
-    }
-  }
-  if (quad_count == 0u) {
-    return;
-  }
-
-  /* Configure 1-stage TEV: RGB = vertex color, Alpha = vertex alpha * I8 texel */
-  GX_LoadTexObj(&g_font_tex, GX_TEXMAP0);
-  GX_SetNumChans(1);
-  GX_SetNumTexGens(1);
-  GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
-  GX_SetNumTevStages(1);
-  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
-  GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC);
-  GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
-                   GX_TEVPREV);
-  GX_SetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_RASA, GX_CA_TEXA, GX_CA_ZERO);
-  GX_SetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
-                   GX_TEVPREV);
-
-  GX_ClearVtxDesc();
-  GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-  GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-  GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
-
-  uint8_t cr = (uint8_t)((cmd->color >> 24) & 0xFFu);
-  uint8_t cg = (uint8_t)((cmd->color >> 16) & 0xFFu);
-  uint8_t cb = (uint8_t)((cmd->color >> 8) & 0xFFu);
-  uint8_t ca = (uint8_t)(cmd->color & 0xFFu);
-
-  GX_Begin(GX_QUADS, GX_VTXFMT2, (u16)(quad_count * 4u));
+  /* Batch clipped glyphs without a separate visibility/counting pass. */
+  enum { BATCH_SIZE = 32 };
+  struct {
+    MpxRect rect;
+    float u0, v0, u1, v1;
+  } batch[BATCH_SIZE];
   const char *p = text;
   const char *end = text + len;
-  int32_t pen_x = start_x;
-  while (p < end && pen_x < max_x) {
-    uint32_t cp = mpx_utf8_next(&p, end);
-    size_t slot = mpx_font_atlas_slot(cp);
-    const MpxFontGlyph *g = &face->glyphs[slot];
-    const GxGlyphUv *uv = &g_font_uvs[tier_slot][slot];
-    if (g->width > 0u && g->height > 0u && uv->valid) {
-      int32_t gx0 = pen_x + (int32_t)g->bearing_x;
-      int32_t gy0 = baseline_y + (int32_t)g->bearing_y;
-      int32_t gx1 = gx0 + (int32_t)g->width;
-      int32_t gy1 = gy0 + (int32_t)g->height;
-      int32_t cx0 = gx0 < cmd->rect.x ? cmd->rect.x : gx0;
-      int32_t cy0 = gy0 < cmd->rect.y ? cmd->rect.y : gy0;
-      int32_t cx1 = gx1 > max_x ? max_x : gx1;
-      int32_t cy1 = gy1 > max_y ? max_y : gy1;
-      if (cx1 > cx0 && cy1 > cy0) {
-        float inv_w = 1.0f / (float)g->width;
-        float inv_h = 1.0f / (float)g->height;
-        float du = uv->u1 - uv->u0;
-        float dv = uv->v1 - uv->v0;
-        float tu0 = uv->u0 + du * ((float)(cx0 - gx0) * inv_w);
-        float tv0 = uv->v0 + dv * ((float)(cy0 - gy0) * inv_h);
-        float tu1 = uv->u0 + du * ((float)(cx1 - gx0) * inv_w);
-        float tv1 = uv->v0 + dv * ((float)(cy1 - gy0) * inv_h);
-
-        GX_Position2s16((s16)cx0, (s16)cy0);
-        GX_Color4u8(cr, cg, cb, ca);
-        GX_TexCoord2f32(tu0, tv0);
-
-        GX_Position2s16((s16)cx1, (s16)cy0);
-        GX_Color4u8(cr, cg, cb, ca);
-        GX_TexCoord2f32(tu1, tv0);
-
-        GX_Position2s16((s16)cx1, (s16)cy1);
-        GX_Color4u8(cr, cg, cb, ca);
-        GX_TexCoord2f32(tu1, tv1);
-
-        GX_Position2s16((s16)cx0, (s16)cy1);
-        GX_Color4u8(cr, cg, cb, ca);
-        GX_TexCoord2f32(tu0, tv1);
+  int32_t pen_q8 = start_x * 256;
+  while (p < end && pen_q8 < max_x * 256) {
+    unsigned count = 0;
+    while (count < BATCH_SIZE && p < end && pen_q8 < max_x * 256) {
+      size_t slot = mpx_font_atlas_slot(mpx_utf8_next(&p, end));
+      const MpxFontGlyph *g = &face->glyphs[slot];
+      const GxGlyphUv *uv = &g_font_uvs[f][slot];
+      int32_t x = pen_q8 + g->bearing_x * scale_q8;
+      int32_t y = baseline_y * 256 + g->bearing_y * scale_q8;
+      pen_q8 += g->advance_px * scale_q8;
+      if (!uv->valid) {
+        continue;
       }
+      int32_t x0 = (x + 128) >> 8;
+      int32_t y0 = (y + 128) >> 8;
+      int32_t x1 = (x + g->width * scale_q8 + 128) >> 8;
+      int32_t y1 = (y + g->height * scale_q8 + 128) >> 8;
+      int32_t left = x0 < cmd->rect.x ? cmd->rect.x : x0;
+      int32_t top = y0 < cmd->rect.y ? cmd->rect.y : y0;
+      int32_t right = x1 > max_x ? max_x : x1;
+      int32_t bottom = y1 > max_y ? max_y : y1;
+      if (left >= right || top >= bottom) {
+        continue;
+      }
+      float du = (uv->u1 - uv->u0) / (float)(x1 - x0);
+      float dv = (uv->v1 - uv->v0) / (float)(y1 - y0);
+      batch[count].rect = (MpxRect){left, top, right - left, bottom - top};
+      batch[count].u0 = uv->u0 + (left - x0) * du;
+      batch[count].v0 = uv->v0 + (top - y0) * dv;
+      batch[count].u1 = uv->u1 - (x1 - right) * du;
+      batch[count].v1 = uv->v1 - (y1 - bottom) * dv;
+      ++count;
     }
-    pen_x += (int32_t)g->advance_px;
+    if (count == 0) {
+      break;
+    }
+    GX_Begin(GX_QUADS, GX_VTXFMT2, (u16)(count * 4u));
+    for (unsigned i = 0; i < count; ++i) {
+      MpxRect r = batch[i].rect;
+      GX_Position2s16(r.x, r.y);
+      GX_Color1u32(cmd->color);
+      GX_TexCoord2f32(batch[i].u0, batch[i].v0);
+      GX_Position2s16(r.x + r.w, r.y);
+      GX_Color1u32(cmd->color);
+      GX_TexCoord2f32(batch[i].u1, batch[i].v0);
+      GX_Position2s16(r.x + r.w, r.y + r.h);
+      GX_Color1u32(cmd->color);
+      GX_TexCoord2f32(batch[i].u1, batch[i].v1);
+      GX_Position2s16(r.x, r.y + r.h);
+      GX_Color1u32(cmd->color);
+      GX_TexCoord2f32(batch[i].u0, batch[i].v1);
+    }
+    GX_End();
   }
-  GX_End();
 }
 
 /*
@@ -516,8 +620,11 @@ static void gx_emit_video_quad(MpxGxContext *ctx, MpxRect r) {
       frame.width > 320 || frame.height < 8 || frame.height > 240 ||
       frame.y_stride < frame.width ||
       frame.uv_stride < (frame.width + 1u) / 2u) {
-    gx_emit_gradient_quad(r, UINT32_C(0x10141DFF), UINT32_C(0x283244FF),
-                          UINT32_C(0x0A0A0AFF), UINT32_C(0x141820FF));
+    GxPaint paint = {.tl = UINT32_C(0x10141DFF),
+                     .tr = UINT32_C(0x283244FF),
+                     .bl = UINT32_C(0x0A0A0AFF),
+                     .br = UINT32_C(0x141820FF)};
+    gx_emit_surface(r, paint, 0, 0, 0);
     return;
   }
   /* A second plane command in one drawlist reuses the same MEM1 storage. */
@@ -600,33 +707,34 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
       switch ((MpxDrawCmdType)c->type) {
       case MPX_DRAW_FILL_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_rect_with_border(c->rect, c->color,
-                                 c->data.fill_rect.border_color, c->stroke_px);
+        gx_emit_rect_with_border(
+            c->rect, c->color, c->data.fill_rect.border_color, c->stroke_px, 0);
 #endif
         ctx->submitted_quads += 1u;
         break;
       case MPX_DRAW_ROUND_RECT_9SLICE:
 #if defined(__GAMECUBE__) || defined(__WII__)
         gx_emit_rect_with_border(c->rect, c->color,
-                                 c->data.round_rect.border_color, c->stroke_px);
+                                 c->data.round_rect.border_color, c->stroke_px,
+                                 c->data.round_rect.radius_px);
 #endif
         ctx->submitted_quads += 1u;
         break;
       case MPX_DRAW_SHADOW_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        /* Subtle attenuated shadow quad under elevated cards on GX */
-        gx_emit_solid_quad(
-            c->rect,
-            (c->color & UINT32_C(0xFFFFFF00)) | ((c->color & 0xFFu) >> 2));
+        gx_emit_shadow(c);
 #endif
         ctx->submitted_quads += 1u;
         break;
       case MPX_DRAW_GRADIENT_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_gradient_quad(c->rect, c->data.gradient_quad.color_tl,
-                              c->data.gradient_quad.color_tr,
-                              c->data.gradient_quad.color_bl,
-                              c->data.gradient_quad.color_br);
+        gx_emit_surface(c->rect,
+                        (GxPaint){.tl = c->data.gradient_quad.color_tl,
+                                  .tr = c->data.gradient_quad.color_tr,
+                                  .bl = c->data.gradient_quad.color_bl,
+                                  .br = c->data.gradient_quad.color_br},
+                        c->data.gradient_quad.radius_px,
+                        c->data.gradient_quad.corner_mask, 0);
 #endif
         ctx->submitted_quads += 1u;
         break;
@@ -1077,11 +1185,13 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   GX_SetScissor(0u, 0u, g_rmode->fbWidth, g_rmode->efbHeight);
   GX_SetDispCopySrc(0u, 0u, g_rmode->fbWidth, g_rmode->efbHeight);
   GX_SetDispCopyDst(g_rmode->fbWidth, (u16)xfb_h);
-  GX_SetCopyFilter(g_rmode->aa, g_rmode->sample_pattern, GX_TRUE,
-                   g_rmode->vfilter);
-  GX_SetFieldMode(g_rmode->field_rendering,
-                  ((g_rmode->viHeight == 2 * g_rmode->xfbHeight) ? GX_ENABLE
-                                                                 : GX_DISABLE));
+  /* Tier 4 glyphs already include the CRT deflicker pass. Only filter
+   * vertically when scanout actually resamples the framebuffer. */
+  GX_SetCopyFilter(g_rmode->aa, g_rmode->sample_pattern,
+                   xfb_h != g_rmode->efbHeight, g_rmode->vfilter);
+  GX_SetFieldMode(
+      g_rmode->field_rendering,
+      ((g_rmode->viHeight == 2 * g_rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE));
   GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
   GX_SetCullMode(GX_CULL_NONE);
   GX_SetDispCopyGamma(GX_GM_1_0);
@@ -1092,15 +1202,13 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE,
                  GX_AF_NONE);
 
-  GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_S16, 0);
-  GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
-
   GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XY, GX_S16, 0);
   GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
 
   GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_POS, GX_POS_XY, GX_S16, 0);
   GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
   GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+  GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
 
   Mtx mv;
   guMtxIdentity(mv);
@@ -1112,7 +1220,11 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
           1.0f);
   GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
 
-  gx_init_font_atlas();
+  MpxStatus font_status = gx_init_font_atlas();
+  if (font_status != MPX_OK) {
+    return font_status;
+  }
+  gx_init_corner();
   gx_init_cinema();
   GX_CopyDisp(g_xfb[0], GX_TRUE);
   GX_Flush();

@@ -1721,7 +1721,7 @@ static MpxStatus sim_gfx_submit(void *ctx, const MpxDrawList *list) {
         draw_textured_quad_cmd(r, c->rect, c->data.video_plane.plane_id, true,
                                0u, 0u, 4096u, 4096u,
                                c->data.video_plane.radius_px, MPX_CORNER_ALL,
-                               true);
+                               (c->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u);
         break;
       case MPX_DRAW_GLYPH_RUN:
         draw_glyph_run_cmd(r, list, c);
@@ -1755,6 +1755,21 @@ typedef struct GateReport {
   bool passed;
 } GateReport;
 
+/* Only flagged video, artwork and scrims may reach past the safe area. */
+static uint32_t count_overscan_ui(const SimRaster *r, MpxRect safe) {
+  uint32_t count = 0;
+  for (uint32_t y = 0; y < r->h; ++y) {
+    for (uint32_t x = 0; x < r->w; ++x) {
+      bool outside = x < (uint32_t)safe.x || x >= (uint32_t)(safe.x + safe.w) ||
+                     y < (uint32_t)safe.y || y >= (uint32_t)(safe.y + safe.h);
+      if (outside && r->ui_mask[(size_t)y * r->w + x] != 0u) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
 static GateReport run_tier4_480i_gate(const SimRaster *r, const char *label) {
   GateReport rep;
   memset(&rep, 0, sizeof(rep));
@@ -1762,27 +1777,11 @@ static GateReport run_tier4_480i_gate(const SimRaster *r, const char *label) {
   rep.min_focus_contrast = r->min_focus_contrast;
   rep.contrast_failures = r->contrast_failures;
 
-  /*
-   * 1. CRT action-safe UI rect audit: x in [32, 608), y in [24, 456) ->
-   *    576x432 (5% per edge). Full-bleed blurred backdrop & scrims
-   *    intentionally bleed edge-to-edge, while 100% of interactive UI chrome,
-   *    text, buttons, shadows & cards MUST stay strictly inside 576x432
-   *    (overscan_ui_px == 0).
-   */
-  for (uint32_t y = 0u; y < r->h; ++y) {
-    for (uint32_t x = 0u; x < r->w; ++x) {
-      bool outside =
-          (x < (uint32_t)MPX_TIER4_ACTION_SAFE_X ||
-           x >= (uint32_t)(MPX_TIER4_ACTION_SAFE_X + MPX_TIER4_ACTION_SAFE_W) ||
-           y < (uint32_t)MPX_TIER4_ACTION_SAFE_Y ||
-           y >= (uint32_t)(MPX_TIER4_ACTION_SAFE_Y + MPX_TIER4_ACTION_SAFE_H));
-      if (outside && r->ui_mask[(size_t)y * r->w + x] != 0u) {
-        rep.overscan_ui_violations++;
-      }
-    }
-  }
+  const MpxRect safe = {MPX_TIER4_ACTION_SAFE_X, MPX_TIER4_ACTION_SAFE_Y,
+                        MPX_TIER4_ACTION_SAFE_W, MPX_TIER4_ACTION_SAFE_H};
+  rep.overscan_ui_violations = count_overscan_ui(r, safe);
 
-  /* 2. 480i Interlace flicker detector across entire 640x480 frame */
+  /* 480i Interlace flicker detector across entire 640x480 frame */
   for (uint32_t y = 1u; y + 1u < r->h; ++y) {
     for (uint32_t x = 0u; x < r->w; ++x) {
       double yc = perceptual_luma_255(r->fb[(size_t)y * r->w + x]);
@@ -1843,14 +1842,12 @@ static bool render_scene(MpxApp *app, MpxDrawList *list, SimRaster *raster,
       ok = false;
     }
   } else {
-    printf("  [HD CHECK : %-12s] %s | cmds=%zu | min_text_CR=%.2f:1 | "
-           "min_focus_CR=%.2f:1\n",
-           label, raster->contrast_failures == 0u ? "PASS" : "FAIL",
-           list->cmd_count, raster->min_text_contrast,
-           raster->min_focus_contrast);
-    if (raster->contrast_failures != 0u) {
-      ok = false;
-    }
+    uint32_t overscan = count_overscan_ui(raster, list->layout.safe_rect);
+    ok = overscan == 0u && raster->contrast_failures == 0u;
+    printf("  [HD CHECK : %-12s] %s | cmds=%zu | overscan_ui_px=%u | "
+           "min_text_CR=%.2f:1 | min_focus_CR=%.2f:1\n",
+           label, ok ? "PASS" : "FAIL", list->cmd_count, overscan,
+           raster->min_text_contrast, raster->min_focus_contrast);
   }
 
   if (png_path != NULL) {
@@ -2557,6 +2554,18 @@ int main(int argc, char **argv) {
     all_ok = false;
   }
 
+  if (app.is_demo_mode) {
+    app.seats[2].ready = false;
+    app.sync.paused = true;
+    app.room_zone = MPX_ROOM_FOCUS_LEAVE;
+    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-wait")) {
+      all_ok = false;
+    }
+    app.room_zone = MPX_ROOM_FOCUS_SYNC_PLAY;
+    app.sync.paused = false;
+    app.seats[2].ready = true;
+  }
+
   /* Verify remaining Tier 4 screens through the 480i gate */
   (void)mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH);
   if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-pin")) {
@@ -2594,6 +2603,10 @@ int main(int argc, char **argv) {
   if (!render_scene(&app, &list, &r_t3, NULL, false, "tier3-home")) {
     all_ok = false;
   }
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_ROOM);
+  if (!render_scene(&app, &list, &r_t3, NULL, false, "tier3-room")) {
+    all_ok = false;
+  }
   sim_free(&r_t3);
 
   /* 3. Tier 2 (1920x1080) - Switch Docked / PS4 / PS5 / Xbox One / One X */
@@ -2615,6 +2628,11 @@ int main(int argc, char **argv) {
   }
   snprintf(path_buf, sizeof(path_buf), "%s/tier2-home.png", out_dir);
   if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-home")) {
+    all_ok = false;
+  }
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_ROOM);
+  snprintf(path_buf, sizeof(path_buf), "%s/tier2-room.png", out_dir);
+  if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-room")) {
     all_ok = false;
   }
   sim_free(&r_t2);
