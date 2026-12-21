@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -36,6 +37,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.downloads.DownloadState
@@ -45,48 +47,80 @@ import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgAiring
+import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Section as PlexSection
 import gg.multiplex.tokens.MultiplexTokens
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** Sections of the Library tab, in the order Plex lists them. */
-enum class LibraryTab(val label: String) {
-    Movies(MediaKind.Movies.label),
-    Tv(MediaKind.Tv.label),
-    Music(MediaKind.Music.label),
-    LiveTv(MediaKind.LiveTv.label),
-    Photos(MediaKind.Photos.label),
-    Downloads("Downloads"),
-    ;
+/**
+ * One tab of the Library destination: every non-empty Plex library section on its own (Movies,
+ * Anime and TV Shows are three tabs), then Live TV and Downloads when the server can fill them.
+ */
+sealed interface LibraryTab {
+    /** Stable across recompositions and process death, for `rememberSaveable`. */
+    val id: String
+    val label: String
+
+    data class Section(val section: PlexSection, val kind: MediaKind) : LibraryTab {
+        override val id: String get() = "section:${section.key}"
+        override val label: String get() = section.title
+    }
+
+    data object LiveTv : LibraryTab {
+        override val id = "live-tv"
+        override val label = MediaKind.LiveTv.label
+    }
+
+    data object Downloads : LibraryTab {
+        override val id = "downloads"
+        override val label = "Downloads"
+    }
 
     companion object {
-        fun of(kind: MediaKind): LibraryTab = when (kind) {
-            MediaKind.Movies -> Movies
-            MediaKind.Tv -> Tv
-            MediaKind.Music -> Music
-            MediaKind.LiveTv -> LiveTv
-            MediaKind.Photos -> Photos
-        }
-
         /**
-         * The tabs a server can fill, from the [kinds] of its non-empty libraries; every library of a
-         * kind (Movies, Anime, ...) shares that kind's tab. Live TV needs a tuner with channels, not
-         * just a section, and Downloads needs a finished download.
+         * The tabs a server can fill: its non-empty library sections, those pinned in Plex's synced
+         * sidebar first in exact pin order, the rest in the order Plex lists them. Live TV needs a
+         * tuner with channels, not just a section, and Downloads needs a finished download.
          */
-        fun available(kinds: Set<MediaKind>, hasLiveTv: Boolean, hasDownloads: Boolean): List<LibraryTab> = entries.filter { tab ->
-            when (tab) {
-                LiveTv -> hasLiveTv
-                Downloads -> hasDownloads
-                Movies, Tv, Music, Photos -> kinds.any { of(it) == tab }
-            }
+        fun available(
+            libraries: List<Library>,
+            machineIdentifier: String,
+            pins: List<PinnedSource>,
+            hasLiveTv: Boolean,
+            hasDownloads: Boolean,
+        ): List<LibraryTab> {
+            val sections = libraries.filter { it.items.isNotEmpty() && it.kind != MediaKind.LiveTv }
+            val pinned = pinnedLibraries(sections, machineIdentifier, pins)
+            val ordered = pinned + sections.filterNot { it in pinned }
+            return ordered.map { Section(it.section, it.kind) } +
+                listOfNotNull(LiveTv.takeIf { hasLiveTv }, Downloads.takeIf { hasDownloads })
         }
 
-        fun available(home: Home, hasDownloads: Boolean): List<LibraryTab> =
-            available(home.libraries.filter { it.items.isNotEmpty() }.map { it.kind }.toSet(), home.liveTv?.channels?.isNotEmpty() == true, hasDownloads)
+        fun available(home: Home, pins: List<PinnedSource>, hasDownloads: Boolean): List<LibraryTab> =
+            available(home.libraries, home.server.machineIdentifier, pins, home.liveTv?.channels?.isNotEmpty() == true, hasDownloads)
+
+        /** The [libraries] of server [machineIdentifier] that are pinned, in pin order. */
+        fun pinnedLibraries(libraries: List<Library>, machineIdentifier: String, pins: List<PinnedSource>): List<Library> =
+            pins.mapNotNull { pin ->
+                val id = pin.identity
+                if (id.machineIdentifier != machineIdentifier || id.providerIdentifier != PinnedSource.LIBRARY_PROVIDER) return@mapNotNull null
+                libraries.firstOrNull { it.section.key == id.directoryID }
+            }.distinct()
+    }
+}
+
+/** The Pin or Unpin action for the open library section. */
+data class LibraryPin(val title: String, val pinned: Boolean, val saving: Boolean, val onToggle: () -> Unit) {
+    val label: String get() = label(pinned)
+
+    companion object {
+        fun label(pinned: Boolean): String = if (pinned) "Unpin" else "Pin"
     }
 }
 
@@ -94,7 +128,7 @@ enum class LibraryTab(val label: String) {
 @Composable
 fun hasDownloads(): Boolean = LocalDownloads.current.values.any { it is DownloadState.Done }
 
-/** Every Plex library on the server, one tab per kind; the tab strip lives in the top chrome. */
+/** One Plex library per tab; the tab strip lives in the top chrome. */
 @Composable
 fun LibrariesScreen(
     tab: LibraryTab?,
@@ -104,14 +138,19 @@ fun LibrariesScreen(
     onOpen: (MediaItem) -> Unit,
     onTune: (EpgAiring, Channel?) -> Unit,
 ) {
-    val library: @Composable (MediaKind) -> Unit = { kind ->
-        LibraryScreen(kind, home.libraries, home.continueWatching, viewModel, onPlay = onPlay, onOpen = onOpen)
-    }
+    val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     when (tab) {
-        LibraryTab.Movies -> library(MediaKind.Movies)
-        LibraryTab.Tv -> library(MediaKind.Tv)
-        LibraryTab.Music -> library(MediaKind.Music)
-        LibraryTab.Photos -> library(MediaKind.Photos)
+        is LibraryTab.Section -> key(tab.id) {
+            val library = home.libraries.firstOrNull { it.section.key == tab.section.key }
+            val source = PinnedSource.of(home.server, tab.section)
+            val pin = LibraryPin(
+                tab.section.title,
+                pinned = pins.isPinned(source.identity),
+                saving = pins.isSaving(source.identity),
+                onToggle = { viewModel.togglePinnedLibrary(tab.section) },
+            )
+            LibraryScreen(tab.kind, listOfNotNull(library), home.continueWatching, viewModel, onPlay = onPlay, onOpen = onOpen, pin = pin)
+        }
         LibraryTab.LiveTv -> LiveTvScreen(home.liveTv, onTune)
         LibraryTab.Downloads -> DownloadsGrid(viewModel, onPlay)
         null -> LoadinglessEmpty("No libraries on ${home.server.name} yet.")
@@ -139,11 +178,11 @@ fun LibraryTabs(tabs: List<LibraryTab>, selected: LibraryTab?, onSelect: (Librar
     val palette = Multiplex.palette
     val scroll = rememberScrollState()
     // Each label's x and width in px, in the padded strip's coordinates.
-    val bounds = remember { mutableStateMapOf<LibraryTab, Pair<Float, Float>>() }
+    val bounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
     val x = remember { Animatable(0f) }
     val width = remember { Animatable(0f) }
     val spec = Multiplex.liftSpec<Float>()
-    val target = selected?.let { bounds[it] }
+    val target = selected?.let { bounds[it.id] }
     val gutterPx = with(LocalDensity.current) { spacing.gutter.toPx() }
     LaunchedEffect(target) {
         val (tx, tw) = target ?: return@LaunchedEffect
@@ -170,12 +209,14 @@ fun LibraryTabs(tabs: List<LibraryTab>, selected: LibraryTab?, onSelect: (Librar
             ) {
                 Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(TabGap)) {
                     tabs.forEach { tab ->
-                        LibraryTabLabel(
-                            tab,
-                            tab == selected,
-                            onClick = { onSelect(tab) },
-                            modifier = Modifier.onPlaced { bounds[tab] = it.positionInParent().x to it.size.width.toFloat() },
-                        )
+                        key(tab.id) {
+                            LibraryTabLabel(
+                                tab,
+                                tab.id == selected?.id,
+                                onClick = { onSelect(tab) },
+                                modifier = Modifier.onPlaced { bounds[tab.id] = it.positionInParent().x to it.size.width.toFloat() },
+                            )
+                        }
                     }
                 }
             }

@@ -10,6 +10,8 @@ export type RequestOptions = {
   readonly timeoutMs?: number;
   /** Defaults to JSON; subtitle files and plex.tv XML ask for their own types. */
   readonly accept?: string;
+  /** Extra headers, applied over the client identity (for example `X-Plex-Product`). */
+  readonly headers?: Readonly<Record<string, string>>;
 };
 
 const defaultTimeoutMs = 10_000;
@@ -18,6 +20,7 @@ function send(operation: string, url: URL, options: RequestOptions) {
   const headers: Record<string, string> = {
     Accept: options.accept ?? "application/json",
     ...ClientIdentity.headers(options.identity),
+    ...options.headers,
   };
   if (options.token) headers["X-Plex-Token"] = options.token;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";

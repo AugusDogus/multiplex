@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -30,9 +31,14 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +78,7 @@ import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Section
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -138,9 +145,10 @@ fun resumeShelf(continueWatching: List<MediaItem>, featured: MediaItem?): List<M
     else continueWatching.filter { it.ratingKey != featured.ratingKey }
 
 /**
- * Home: a full-bleed featured hero behind the status bar and floating top chrome, unified Continue
- * Watching across Movies and TV, offline downloads, a shelf per Movies, TV and Music library, then
- * quick access to Live TV and Photos.
+ * Home: a full-bleed featured hero behind the status bar and floating top chrome, the libraries
+ * pinned in Plex's synced sidebar as quick-access chips, unified Continue Watching across Movies
+ * and TV, offline downloads, a shelf per Movies, TV and Music library, then quick access to Live
+ * TV and Photos.
  */
 @Composable
 fun HomeScreen(
@@ -150,7 +158,8 @@ fun HomeScreen(
     onOpen: (MediaItem) -> Unit,
     onLiveTv: () -> Unit,
     onPhotos: () -> Unit,
-    onOpenKind: (MediaKind) -> Unit = {},
+    onOpenLibrary: (Section) -> Unit = {},
+    pinned: List<Library> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
 ) {
     val downloads = LocalDownloads.current
@@ -175,6 +184,15 @@ fun HomeScreen(
         if (hero != null) {
             item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
         }
+        if (pinned.isNotEmpty()) {
+            item(key = "pinned") {
+                LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                    items(pinned, key = { it.section.key }) { library ->
+                        KindChip(library.section.title, iconFor(library.kind)) { onOpenLibrary(library.section) }
+                    }
+                }
+            }
+        }
         if (resume.isNotEmpty()) {
             item(key = "continue") { ContinueWatchingShelf(resume, posterOnly = !expanded, onResume = { viewModel.open(it); onPlay() }) }
         }
@@ -198,7 +216,7 @@ fun HomeScreen(
                 library,
                 serverName = home.server.name,
                 onOpen = onOpen,
-                onHeaderClick = { onOpenKind(library.kind) },
+                onHeaderClick = { onOpenLibrary(library.section) },
             )
         }
         if (hasLiveTv || hasPhotos) {
@@ -210,6 +228,14 @@ fun HomeScreen(
             }
         }
     }
+}
+
+private fun iconFor(kind: MediaKind): ImageVector = when (kind) {
+    MediaKind.Movies -> Icons.Default.Movie
+    MediaKind.Tv -> Icons.Default.Tv
+    MediaKind.Music -> Icons.Default.MusicNote
+    MediaKind.LiveTv -> Icons.Default.LiveTv
+    MediaKind.Photos -> Icons.Default.PhotoLibrary
 }
 
 @Composable
@@ -278,8 +304,9 @@ private fun LibraryShelf(
 }
 
 /**
- * Phones: a 3-across grid of the whole kind ([PhoneLibraryGrid]). Wide screens: a hero + shelves
- * for Movies, TV and Music, and an adaptive photo grid for Photos. Tapping a tile opens details.
+ * Phones: a 3-across grid of the given libraries ([PhoneLibraryGrid]). Wide screens: a hero +
+ * shelves for Movies, TV and Music, and an adaptive photo grid for Photos. Tapping a tile opens
+ * details. [pin] adds the Pin / Unpin action for Plex's synced sidebar.
  */
 @Composable
 fun LibraryScreen(
@@ -289,6 +316,7 @@ fun LibraryScreen(
     viewModel: AppViewModel,
     onPlay: () -> Unit,
     onOpen: (MediaItem) -> Unit,
+    pin: LibraryPin? = null,
 ) {
     val ofKind = libraries.filter { it.kind == kind }
     val aspect = aspectFor(kind)
@@ -303,7 +331,7 @@ fun LibraryScreen(
     }
 
     if (!Multiplex.viewport.isExpanded) {
-        PhoneLibraryGrid(kind, ofKind, resume, viewModel, onPlay, onOpen)
+        PhoneLibraryGrid(kind, ofKind, resume, viewModel, onPlay, onOpen, pin)
         return
     }
 
@@ -316,6 +344,11 @@ fun LibraryScreen(
             verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (pin != null) {
+                item(key = "pin", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { PinButton(pin) }
+                }
+            }
             items(photos, key = { it.ratingKey }) { item ->
                 MultiplexTile(item.title, item.thumb, aspect, tileWidth, onClick = {
                     if (item.isPlayable) viewModel.open(item, photos) else onOpen(item)
@@ -330,6 +363,11 @@ fun LibraryScreen(
                 item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
             } else {
                 item(key = "top") { Spacer(Modifier.height(chrome.calculateTopPadding())) }
+            }
+            if (pin != null) {
+                item(key = "pin") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Multiplex.spacing.gutter), horizontalArrangement = Arrangement.End) { PinButton(pin) }
+                }
             }
             if (resume.isNotEmpty()) {
                 item(key = "continue") {
@@ -357,9 +395,9 @@ private fun phoneGridTileWidth(): Dp =
     (Multiplex.viewport.width - Multiplex.spacing.gutter * 2 - PhoneGridGap * (PHONE_GRID_COLUMNS - 1)) / PHONE_GRID_COLUMNS
 
 /**
- * The whole kind on a phone as a 3-across vertical grid that fills the screen: Continue Watching
+ * Libraries on a phone as a 3-across vertical grid that fills the screen: Continue Watching
  * (Movies and TV) as a full-bleed shelf on top, then every library's items, headed by the
- * library's title when the kind spans several (Movies and Anime).
+ * library's title when there are several.
  */
 @Composable
 private fun PhoneLibraryGrid(
@@ -369,11 +407,12 @@ private fun PhoneLibraryGrid(
     viewModel: AppViewModel,
     onPlay: () -> Unit,
     onOpen: (MediaItem) -> Unit,
+    pin: LibraryPin?,
 ) {
     val spacing = Multiplex.spacing
     val aspect = aspectFor(kind)
     val width = phoneGridTileWidth()
-    var order by rememberSaveable(kind) { mutableStateOf(LibraryOrder.RecentlyAdded) }
+    var order by rememberSaveable(kind, ofKind.map { it.section.key }) { mutableStateOf(LibraryOrder.RecentlyAdded) }
     val sorted = remember(ofKind, order) { ofKind.map { it to order.sort(it.items) } }
     val photos = if (kind == MediaKind.Photos) sorted.flatMap { it.second } else emptyList()
     val headed = ofKind.size > 1
@@ -391,7 +430,7 @@ private fun PhoneLibraryGrid(
         modifier = Modifier.fillMaxSize(),
     ) {
         item(key = "utility", span = { GridItemSpan(maxLineSpan) }) {
-            LibraryUtilityRow(ofKind.sumOf { it.items.size }, order, onOrder = { order = it })
+            LibraryUtilityRow(ofKind.sumOf { it.items.size }, order, onOrder = { order = it }, pin = pin)
         }
         if (resume.isNotEmpty()) {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
@@ -429,11 +468,11 @@ private fun PhoneLibraryGrid(
 }
 
 /**
- * `869 items` and a `Recently Added ⌄` sort menu, as on Web and Desktop. The row is only
- * [UtilityRowHeight] tall; the sort button keeps its full touch target by overflowing it.
+ * `869 items`, then Pin / Unpin and a `Recently Added ⌄` sort menu, as on Web and Desktop. The row
+ * is only [UtilityRowHeight] tall; the buttons keep their full touch targets by overflowing it.
  */
 @Composable
-private fun LibraryUtilityRow(count: Int, order: LibraryOrder, onOrder: (LibraryOrder) -> Unit) {
+private fun LibraryUtilityRow(count: Int, order: LibraryOrder, onOrder: (LibraryOrder) -> Unit, pin: LibraryPin?) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     var open by remember { mutableStateOf(false) }
@@ -443,28 +482,56 @@ private fun LibraryUtilityRow(count: Int, order: LibraryOrder, onOrder: (Library
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(MediaFormat.itemCount(count), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1)
-        Box(Modifier.wrapContentHeight(unbounded = true)) {
-            TextButton(
-                onClick = { open = true },
-                contentPadding = PaddingValues(start = spacing.half, end = 0.dp),
-                modifier = Modifier.semantics { contentDescription = "Sort by ${order.label}" },
-            ) {
-                Text(order.label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1)
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(SortChevronSize))
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                LibraryOrder.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label) },
-                        onClick = {
-                            onOrder(option)
-                            open = false
-                        },
-                        trailingIcon = { if (option == order) Icon(Icons.Default.Check, contentDescription = "Selected") },
-                    )
+        Row(Modifier.wrapContentHeight(unbounded = true), verticalAlignment = Alignment.CenterVertically) {
+            if (pin != null) PinButton(pin)
+            Box {
+                TextButton(
+                    onClick = { open = true },
+                    contentPadding = PaddingValues(start = spacing.half, end = 0.dp),
+                    modifier = Modifier.semantics { contentDescription = "Sort by ${order.label}" },
+                ) {
+                    Text(order.label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1)
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(SortChevronSize))
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    LibraryOrder.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            onClick = {
+                                onOrder(option)
+                                open = false
+                            },
+                            trailingIcon = { if (option == order) Icon(Icons.Default.Check, contentDescription = "Selected") },
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/**
+ * Pins or unpins the open library in Plex's synced sidebar: a filled pin when pinned, an outlined
+ * one when not. It is disabled while the change is saving.
+ */
+@Composable
+private fun PinButton(pin: LibraryPin) {
+    val palette = Multiplex.palette
+    val content = if (pin.saving) palette.textSecondary else palette.textPrimary
+    TextButton(
+        onClick = pin.onToggle,
+        enabled = !pin.saving,
+        contentPadding = PaddingValues(horizontal = Multiplex.spacing.half),
+        modifier = Modifier.semantics { contentDescription = "${pin.label} ${pin.title}" },
+    ) {
+        Icon(
+            if (pin.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(SortChevronSize),
+        )
+        Spacer(Modifier.width(Multiplex.spacing.quarter))
+        Text(pin.label, style = MaterialTheme.typography.bodyMedium, color = content, maxLines = 1)
     }
 }
 

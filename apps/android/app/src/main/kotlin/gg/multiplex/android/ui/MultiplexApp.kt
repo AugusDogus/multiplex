@@ -132,6 +132,8 @@ import gg.multiplex.android.ui.screens.qualityLabel
 import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Section
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.Skip
@@ -211,7 +213,7 @@ private fun FailedConnection(viewModel: AppViewModel, failure: Phase.Failed) {
 @Composable
 private fun Shell(viewModel: AppViewModel, home: Home) {
     var destination by rememberSaveable { mutableStateOf(Destination.Home) }
-    var libraryTab by rememberSaveable { mutableStateOf<LibraryTab?>(null) }
+    var libraryTabId by rememberSaveable { mutableStateOf<String?>(null) }
     var playerOpen by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf<Page?>(null) }
     var details by remember { mutableStateOf<MediaItem?>(null) }
@@ -229,13 +231,19 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     val images = remember(viewModel) { ImageResolver(viewModel::imageUrl) }
     val openItem: (MediaItem) -> Unit = { item -> if (item.type == "show") page = Page.Show(item) else details = item }
     val openPlayer: () -> Unit = { playerOpen = true }
-    val libraryTabs = LibraryTab.available(home, hasDownloads())
+    val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
+    val pinSources = pins.sources
+    val libraryTabs = LibraryTab.available(home, pinSources, hasDownloads())
+    val pinnedOnServer = remember(home, pinSources) {
+        LibraryTab.pinnedLibraries(home.libraries.filter { it.items.isNotEmpty() }, home.server.machineIdentifier, pinSources)
+    }
     // A remembered tab the current server cannot fill falls back to its first library.
-    val currentTab = libraryTab?.takeIf { it in libraryTabs } ?: libraryTabs.firstOrNull()
+    val currentTab = libraryTabs.firstOrNull { it.id == libraryTabId } ?: libraryTabs.firstOrNull()
     val openLibrary: (LibraryTab) -> Unit = { tab ->
-        libraryTab = tab
+        libraryTabId = tab.id
         destination = Destination.Library
     }
+    val openSection: (Section) -> Unit = { section -> libraryTabs.firstOrNull { it is LibraryTab.Section && it.section.key == section.key }?.let(openLibrary) }
     val compact = !Multiplex.viewport.isExpanded
     val closeSearch = {
         viewModel.clearSearch()
@@ -280,8 +288,9 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         onPlay = openPlayer,
                         onOpen = openItem,
                         onLiveTv = { openLibrary(LibraryTab.LiveTv) },
-                        onPhotos = { openLibrary(LibraryTab.Photos) },
-                        onOpenKind = { kind -> openLibrary(LibraryTab.of(kind)) },
+                        onPhotos = { libraryTabs.firstOrNull { it is LibraryTab.Section && it.kind == MediaKind.Photos }?.let(openLibrary) },
+                        onOpenLibrary = openSection,
+                        pinned = pinnedOnServer,
                         listState = homeList,
                     )
                     Destination.Library -> LibrariesScreen(
@@ -298,7 +307,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
         }
         val libraryStrip: @Composable () -> Unit = {
             if (destination == Destination.Library && libraryTabs.size > 1) {
-                LibraryTabs(libraryTabs, currentTab, onSelect = { libraryTab = it })
+                LibraryTabs(libraryTabs, currentTab, onSelect = { libraryTabId = it.id })
             }
         }
 

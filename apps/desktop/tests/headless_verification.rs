@@ -144,6 +144,7 @@ fn header_nav_switches_between_home_library_and_rooms() {
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
     assert!(rt.find("library-tabs").is_some());
+    assert!(rt.find("library-pin").is_none());
     assert!(rt.find("library-grid-0").is_some());
     assert!(rt.find("multiplex-hero").is_none());
     rt.click("library-tab-1");

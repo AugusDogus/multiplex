@@ -1299,6 +1299,30 @@ int main(int argc, char **argv) {
          "playback\n",
          g_a.s->plex.pin_code);
 
+  /* Unpin the first library, then pin it again from its new position.
+   * Both actions must refresh the order from the emulator over HTTPS. */
+  MpxApp *app = &g_a.s->app;
+  CHECK(app->shelves[0].pinned && !strcmp(app->shelves[0].heading, "Movies") &&
+            app->shelves[1].pinned &&
+            !strcmp(app->shelves[1].heading, "TV Shows"),
+        "initial Plex sidebar order");
+  for (unsigned i = 0; i < 2; ++i) {
+    if (i)
+      press(&g_a, MPX_BTN_R1);
+    press(&g_a, MPX_BTN_ACCEPT);
+    press(&g_a, MPX_BTN_DOWN);
+    press(&g_a, MPX_BTN_DOWN);
+    press(&g_a, MPX_BTN_ACCEPT);
+    CHECK(app->screen == MPX_SCREEN_HOME && app->active_shelf == 0 &&
+              app->shelves[0].pinned &&
+              !strcmp(app->shelves[0].section_key, "2") &&
+              app->shelves[1].pinned == (i != 0) &&
+              !strcmp(app->shelves[1].section_key, "1"),
+          "sidebar after %s Movies (status=%d)", i ? "pinning" : "unpinning",
+          (int)app->library_pin_status);
+  }
+  printf("PASS: HTTPS sidebar unpin and re-pin from the detail menu\n");
+
   mpx_console_app_finish(g_a.s, &g_a.hal);
   mpx_console_app_finish(g_b.s, &g_b.hal);
   (void)mpx_ps4_hal_shutdown(&g_ps4);

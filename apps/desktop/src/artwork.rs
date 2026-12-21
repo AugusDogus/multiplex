@@ -705,14 +705,19 @@ const PREFETCH_TILES: usize = 16;
 
 pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
     let mut requests = Vec::new();
-    for (i, show) in catalog.shows.iter().take(PREFETCH_TILES).enumerate() {
-        if let Some(path) = &show.thumb {
-            requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Tile, path));
-        }
-        if i == 0
-            && let Some(path) = show.art.as_ref().or(show.thumb.as_ref())
-        {
-            requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Backdrop, path));
+    for shows in catalog
+        .shows
+        .chunk_by(|a, b| a.section_key == b.section_key)
+    {
+        for (i, show) in shows.iter().take(PREFETCH_TILES).enumerate() {
+            if let Some(path) = &show.thumb {
+                requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Tile, path));
+            }
+            if i == 0
+                && let Some(path) = show.art.as_ref().or(show.thumb.as_ref())
+            {
+                requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Backdrop, path));
+            }
         }
     }
     for shelf in &catalog.shelves {

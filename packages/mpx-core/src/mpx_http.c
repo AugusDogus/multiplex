@@ -599,6 +599,8 @@ static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
   size_t len = 0u;
   while (r->p < r->end && *r->p != '"') {
     char ch = *r->p++;
+    if ((unsigned char)ch < 32u)
+      return false;
     if (ch == '\\') {
       if (r->p >= r->end) {
         return false;
@@ -626,21 +628,39 @@ static bool jr_read_string(JsonReader *r, char *out, size_t out_cap) {
         ch = '\t';
         break;
       case 'u': {
-        /* Decode \u00XX ASCII escapes (e.g. \u0026 -> '&'); '?' for non-ASCII */
-        if ((size_t)(r->end - r->p) < 4u) {
+        uint16_t hi, lo;
+        if (r->end - r->p < 4 || !parse_hex4(r->p, &hi))
           return false;
-        }
-        uint16_t cp = 0u;
-        if (!parse_hex4(r->p, &cp)) {
-          return false;
-        }
         r->p += 4;
-        ch = (cp >= 0x0001u && cp <= 0x007Fu) ? (char)cp : '?';
-        break;
+        uint32_t cp = hi;
+        if (hi >= 0xd800 && hi <= 0xdfff) {
+          if (hi > 0xdbff || r->end - r->p < 6 || memcmp(r->p, "\\u", 2) ||
+              !parse_hex4(r->p + 2, &lo) || lo < 0xdc00 || lo > 0xdfff)
+            return false;
+          cp = 0x10000u + ((hi - 0xd800u) << 10) + lo - 0xdc00u;
+          r->p += 6;
+        }
+        if (!out)
+          continue;
+        if (!cp)
+          return false;
+        /* Preserve Unicode when decoding JSON embedded in another string. */
+        size_t bytes = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+        if (len + bytes < out_cap) {
+          static const unsigned char lead[] = {0, 0, 0xc0, 0xe0, 0xf0};
+          for (size_t i = bytes - 1; i; --i) {
+            out[len + i] = (char)(0x80u | (cp & 63u));
+            cp >>= 6;
+          }
+          out[len] = (char)(lead[bytes] | cp);
+          len += bytes;
+        } else {
+          out_cap = len + 1;
+        }
+        continue;
       }
       default:
-        ch = esc;
-        break;
+        return false;
       }
     }
     if (out != NULL && len + 1u < out_cap) {
@@ -760,6 +780,25 @@ static bool jr_skip_value(JsonReader *r) {
     }
   }
   return true;
+}
+
+MpxStatus mpx_json_decode_object(MpxStrSlice value, char *out, size_t cap,
+                                 MpxStrSlice *object) {
+  if (!value.ptr || !out || !object)
+    return MPX_ERR_INVALID_ARG;
+  if (value.len > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  JsonReader r = {value.ptr, value.ptr + value.len, 0};
+  if (!jr_read_string(&r, out, cap) || r.p != r.end)
+    return MPX_ERR_PARSE;
+  r = (JsonReader){out, out + strlen(out), 0};
+  jr_skip_ws(&r);
+  const char *start = r.p;
+  if (!jr_skip_container(&r, '{', '}'))
+    return MPX_ERR_PARSE;
+  *object = (MpxStrSlice){start, (size_t)(r.p - start)};
+  jr_skip_ws(&r);
+  return r.p == r.end ? MPX_OK : MPX_ERR_PARSE;
 }
 
 MpxStatus mpx_json_find_value(MpxStrSlice obj, const char *key,

@@ -1,12 +1,13 @@
 //! Keep show folders separate from playable leaves so loading a library never walks every season.
 use std::collections::{HashMap, HashSet};
 
-use crate::net::{Error, Result, Session, now_ms};
+use crate::net::{Error, PinnedSource, Result, Session, now_ms};
 use mpx_protocol::{
     ArtworkRef, AudioCodec, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind,
     MovieItem, MusicTrack, PhotoItem, TvEpisode,
 };
 use serde::Deserialize;
+use std::sync::Arc;
 use url::Url;
 
 #[derive(Deserialize)]
@@ -35,6 +36,7 @@ struct Hub {
 #[derive(Deserialize)]
 struct Section {
     key: String,
+    title: Option<String>,
     #[serde(rename = "type")]
     kind: String,
 }
@@ -328,6 +330,7 @@ pub const TABS: [(MediaKind, &str); 5] = [
 
 #[derive(Clone)]
 pub struct Show {
+    pub section_key: String,
     pub key: String,
     pub title: String,
     pub thumb: Option<String>,
@@ -345,12 +348,14 @@ pub struct Catalog {
     pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
     pub shows: Vec<Show>,
+    pub(crate) sections: HashMap<String, Arc<PinnedSource>>,
+    pub pinned_sources: Vec<PinnedSource>,
     pub synopses: Synopses,
     pub guide: Vec<EpgAiring>,
     pub watched: HashSet<String>,
-    /// Server-reported item count per `TABS` shelf (PMS `totalSize`), which can exceed the
+    /// Server-reported item count per library shelf (PMS `totalSize`), which can exceed the
     /// items loaded into the shelf.
-    pub totals: [usize; TABS.len()],
+    pub totals: Vec<usize>,
     channels: HashMap<String, String>,
     tuners: HashMap<String, String>,
 }
@@ -378,6 +383,16 @@ pub(crate) fn shelf_display_items(shelf: &LibraryShelf) -> Vec<(usize, &MediaIte
 
 impl Session {
     pub fn catalog(&self) -> Result<Catalog> {
+        std::thread::scope(|scope| {
+            let pins = scope.spawn(|| self.fetch_pinned_sources());
+            let mut catalog = self.server_catalog()?;
+            // Account settings are optional. An unavailable sidebar must not block PMS browsing.
+            catalog.pinned_sources = pins.join().ok().and_then(Result::ok).unwrap_or_default();
+            Ok(catalog)
+        })
+    }
+
+    fn server_catalog(&self) -> Result<Catalog> {
         let mut shelves: Vec<_> = TABS
             .iter()
             .map(|&(kind, title)| LibraryShelf {
@@ -387,14 +402,15 @@ impl Session {
                 items: vec![],
             })
             .collect();
-        let sections = self.pms::<Response>("/library/sections")?.data.directory;
+        let directories = self.pms::<Response>("/library/sections")?.data.directory;
+        let mut sections = HashMap::new();
         let machine = &self.endpoint.machine_identifier;
         let mut shows = Vec::new();
         let mut channels = HashMap::new();
         let mut tuners = HashMap::new();
         let mut watched = HashSet::new();
-        let mut totals = [0; TABS.len()];
-        for section in sections {
+        let mut totals = vec![0; TABS.len()];
+        for section in directories {
             let (slot, filter) = match section.kind.as_str() {
                 "movie" => (0, 1),
                 "show" => (1, 2),
@@ -407,6 +423,33 @@ impl Session {
                 .key
                 .parse::<u64>()
                 .map_err(|_| Error::Invalid("section key".into()))?;
+            if sections.contains_key(&section.key) {
+                continue;
+            }
+            // Preserve the standard first shelf per kind, then allocate one per additional section.
+            let (kind, fallback) = TABS[slot];
+            let title = section
+                .title
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| fallback.into());
+            let shelf = LibraryShelf {
+                shelf_id: section.key.clone(),
+                title: title.clone(),
+                kind,
+                items: vec![],
+            };
+            let slot = if sections.contains_key(&shelves[slot].shelf_id) {
+                shelves.push(shelf);
+                totals.push(0);
+                shelves.len() - 1
+            } else {
+                shelves[slot] = shelf;
+                slot
+            };
+            sections.insert(
+                section.key.clone(),
+                Arc::new(self.library_source(section.key.clone(), section.kind, title)),
+            );
             const SECTION_LIMIT: usize = 120;
             let mut start = 0;
             let mut seen = HashSet::new();
@@ -434,6 +477,7 @@ impl Session {
                     }
                     if item.kind == "show" && filter == 2 {
                         shows.push(Show {
+                            section_key: section.key.clone(),
                             key: item.rating_key,
                             title: item.title,
                             thumb: item.thumb,
@@ -568,6 +612,8 @@ impl Session {
         let (recent, synopses) = self.continue_watching()?;
         shelves.extend(recent);
         Ok(Catalog {
+            sections,
+            pinned_sources: vec![],
             watched,
             totals,
             shows,

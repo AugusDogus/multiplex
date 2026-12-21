@@ -23,7 +23,12 @@ typedef struct MpxPlexClient {
   size_t io_cap;
 } MpxPlexClient;
 
-enum { MPX_PLEX_MAX_ROOM_USERS = 8 };
+enum { MPX_PLEX_MAX_ROOM_USERS = 8, MPX_PLEX_MAX_PINNED_SOURCES = 16 };
+
+typedef struct MpxPlexPinnedSource {
+  char machine_id[64], provider_id[48], directory_id[16];
+  char title[32], source_type[16], key[64];
+} MpxPlexPinnedSource;
 
 typedef struct MpxPlexRoomUser {
   uint64_t plex_user_id;
@@ -66,6 +71,14 @@ MpxStatus mpx_plex_fetch_section_page(MpxPlexClient *client,
                                       size_t max_items, size_t *out_count,
                                       uint32_t *out_total);
 MpxStatus mpx_plex_fetch_catalog(MpxPlexClient *client, MpxApp *app);
+MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
+                                        MpxPlexPinnedSource *sources,
+                                        size_t capacity, size_t *out_count);
+MpxStatus mpx_plex_toggle_pinned_source(MpxPlexClient *client,
+                                        const MpxPlexPinnedSource *source,
+                                        bool pin);
+/* Consume a detail-menu request and update the shelf only on success. */
+MpxStatus mpx_plex_toggle_detail_pin(MpxPlexClient *client, MpxApp *app);
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *client, const char *path,
                                  uint32_t width, uint32_t height,
                                  uint8_t *out_buf, size_t cap, size_t *out_len);

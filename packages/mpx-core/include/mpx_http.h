@@ -91,6 +91,11 @@ MpxStatus mpx_json_find_value(MpxStrSlice obj, const char *key,
 MpxStatus mpx_json_find_str(MpxStrSlice obj, const char *key, char *out,
                             size_t out_cap);
 
+/* Decode a JSON string containing one complete object, without truncation.
+ * out may start at or before the string in the same buffer. */
+MpxStatus mpx_json_decode_object(MpxStrSlice value, char *out, size_t cap,
+                                 MpxStrSlice *object);
+
 MpxStatus mpx_json_find_i64(MpxStrSlice obj, const char *key, int64_t *out);
 
 MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out);

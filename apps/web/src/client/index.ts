@@ -17,6 +17,7 @@ import {
   planPlayback,
   type TranscodeSession,
 } from "./playback";
+import { type PinAction, type PinnedSource, SidebarPins } from "./pinnedSources";
 import { type SubtitlePlan, Subtitles } from "./subtitles";
 import { connectSyncPlay } from "./syncplay/session";
 import { type Room, type RoomInput, Together } from "./together";
@@ -60,6 +61,10 @@ export function createWebClient(ctx: PlexContext) {
         Home.switchUser(ctx, session.token, user, pin),
     },
     friends: (session: Session) => Friends.list(ctx, session.token),
+    /** The account's synced sidebar pins (clients.plex.tv `sidebarSettings.pinnedSources`). */
+    getPinnedSources: (session: Session) => SidebarPins.get(ctx, session.token),
+    togglePinnedSource: (session: Session, source: PinnedSource, action: PinAction) =>
+      SidebarPins.toggle(ctx, session.token, source, action),
     scrobble: (server: VerifiedServer, ratingKey: string) =>
       Library.scrobble(ctx, server, ratingKey),
     unscrobble: (server: VerifiedServer, ratingKey: string) =>

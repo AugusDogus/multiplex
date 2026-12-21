@@ -8,6 +8,7 @@ import { MediaKind } from "../client/library";
  * - `/` Home
  * - `/library` the Library, on the first kind the server has
  * - `/library/:kind` the Library on one kind (`movies`, `tv`, `music`, `live-tv`, `photos`)
+ * - `/library?section=:key` the Library on one library section, by its Plex section key
  * - `/rooms` Watch Together rooms
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
@@ -20,6 +21,8 @@ export type Route =
   | { readonly kind: "Home" }
   /** `media` is `null` at bare `/library`: the app shows the first kind the server has. */
   | { readonly kind: "Library"; readonly media: MediaKind | null }
+  /** One library section by its Plex key (a pinned library, or any section's tab). */
+  | { readonly kind: "Section"; readonly sectionKey: string }
   | { readonly kind: "Rooms" }
   | { readonly kind: "Item"; readonly ratingKey: string }
   | { readonly kind: "Watch"; readonly ratingKey: string }
@@ -42,8 +45,11 @@ const kindSlugs = {
 const kindOfSlug = (slug: string): MediaKind | undefined =>
   MediaKind.all.find((kind) => kindSlugs[kind] === slug);
 
-function library(slug: string | undefined): Route | undefined {
-  if (slug === undefined) return { kind: "Library", media: null };
+function library(slug: string | undefined, section: string | null): Route | undefined {
+  if (slug === undefined)
+    return section !== null && isKey(section)
+      ? { kind: "Section", sectionKey: section }
+      : { kind: "Library", media: null };
   const media = kindOfSlug(slug);
   return media === undefined ? undefined : { kind: "Library", media };
 }
@@ -90,7 +96,7 @@ export const Route = {
     if (url.pathname === "/" || url.pathname === "") return Route.home;
     if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
     const shelf = libraryPath.exec(url.pathname);
-    if (shelf) return library(shelf[1]);
+    if (shelf) return library(shelf[1], url.searchParams.get("section"));
     const match = keyedPath.exec(url.pathname);
     const prefix = match?.[1];
     const key = match?.[2] === undefined ? undefined : decodeSegment(match[2]);
@@ -104,6 +110,8 @@ export const Route = {
         return "/";
       case "Library":
         return route.media === null ? "/library" : `/library/${kindSlugs[route.media]}`;
+      case "Section":
+        return `/library?${new URLSearchParams({ section: route.sectionKey })}`;
       case "Rooms":
         return "/rooms";
       case "Item":

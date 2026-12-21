@@ -4,15 +4,16 @@ import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import { createWebClient, type WebClient } from "../client/index";
-import { type Channel, MediaKind, type MediaItem } from "../client/library";
+import { type Channel, type Library, MediaKind, type MediaItem } from "../client/library";
+import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
 import { MultiplexLogo, Sheet } from "../components/ui";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
-import { connectionLabel, type Destination, Header } from "./Header";
+import { connectionLabel, type Destination, Header, type NavCurrent } from "./Header";
 import { type Catalog, Feature, Home, HomeSkeleton } from "./Home";
-import { LibraryTabs, LibraryView } from "./LibraryView";
+import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import type { PaletteAction } from "./palette";
 import { Invite, Profiles } from "./People";
@@ -47,6 +48,8 @@ type View =
   | { readonly kind: "Home" }
   /** `media` is `null` until a tab is picked: the Library then shows the server's first kind. */
   | { readonly kind: "Library"; readonly media: MediaKind | null }
+  /** One library section by key, such as a pinned library from the header. */
+  | { readonly kind: "Section"; readonly sectionKey: string }
   | { readonly kind: "Rooms" };
 
 /** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
@@ -79,22 +82,27 @@ function makeClient(endpoints: Endpoints) {
 const endpointsOf = (saved: SavedSession) =>
   saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
 
-/** Libraries are required; Live TV and Continue Watching are optional on a server. */
-function loadCatalog(client: WebClient, server: VerifiedServer) {
+/**
+ * Libraries are required; Live TV, Continue Watching and the account's synced pins are
+ * optional, so a server or plex.tv hiccup there never blocks browsing.
+ */
+function loadCatalog(client: WebClient, session: Session, server: VerifiedServer) {
   return Effect.all(
     [
       client.libraries(server),
       Effect.result(client.channels(server)),
       Effect.result(client.continueWatching(server)),
+      Effect.result(client.getPinnedSources(session)),
     ],
-    { concurrency: 3 },
+    { concurrency: 4 },
   ).pipe(
-    Effect.map(([libraries, channels, resume]) => {
+    Effect.map(([libraries, channels, resume, pins]) => {
       const catalog: Catalog = {
         server,
         libraries,
         channels: Result.getOrElse(channels, () => []),
         continueWatching: Result.getOrElse(resume, () => []),
+        pinned: Result.getOrElse(pins, (): readonly PinnedSource[] => []),
       };
       // Say what is missing instead of failing the whole sign-in.
       const notices = [
@@ -103,6 +111,11 @@ function loadCatalog(client: WebClient, server: VerifiedServer) {
           : []),
         ...(Result.isFailure(resume)
           ? [`Continue Watching unavailable: ${describe(resume.failure)}`]
+          : []),
+        ...(Result.isFailure(pins)
+          ? [
+              `Pinned libraries unavailable: ${describe(pins.failure)} Every library is still in Library.`,
+            ]
           : []),
       ];
       return { catalog, notice: notices.length > 0 ? notices.join(" ") : null };
@@ -133,7 +146,7 @@ function load(client: WebClient, token: string) {
         const servers = yield* client.servers(session);
         const saved = Storage.server();
         const server = servers.find((s) => s.machineIdentifier === saved) ?? servers[0];
-        const { catalog, notice } = yield* loadCatalog(client, server);
+        const { catalog, notice } = yield* loadCatalog(client, session, server);
         const ready: Ready = { client, session, servers, catalog };
         return { ready, notice };
       }).pipe(Effect.mapError(unavailable)),
@@ -173,6 +186,8 @@ function viewOf(route: Route | undefined): View {
   switch (route?.kind) {
     case "Library":
       return { kind: "Library", media: route.media };
+    case "Section":
+      return { kind: "Section", sectionKey: route.sectionKey };
     case "Rooms":
       return { kind: "Rooms" };
     default:
@@ -216,6 +231,7 @@ export function App() {
   const [stage, setStage] = useState<Stage>(idle);
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
+  const [pinSaving, setPinSaving] = useState<PinSaving>({ kind: "Idle" });
   const [notice, setNotice] = useState<string | null>(() =>
     currentRoute() === undefined
       ? `Nothing lives at ${window.location.pathname}, so you are on Home instead.`
@@ -336,6 +352,24 @@ export function App() {
     setView(fallback);
     if (stageRef.current.kind === "None") write(fallback, "replace");
   }, [missingKind]);
+
+  // Likewise a section key the live server has no drawable library for.
+  const missingSection =
+    screen.kind === "Ready" &&
+    screen.freshness === "Live" &&
+    view.kind === "Section" &&
+    !LibraryTabs.has(screen.ready.catalog, view.sectionKey)
+      ? view.sectionKey
+      : null;
+  useEffect(() => {
+    if (missingSection === null) return;
+    setNotice(
+      `This server has no library ${missingSection} with anything to show, so you are on its first one.`,
+    );
+    const fallback: View = { kind: "Library", media: null };
+    setView(fallback);
+    if (stageRef.current.kind === "None") write(fallback, "replace");
+  }, [missingSection]);
 
   // ⌘K / Ctrl K toggles the palette anywhere; `/` opens it and `?` lists shortcuts when not typing.
   const ready = screen.kind === "Ready";
@@ -671,6 +705,7 @@ export function App() {
       route === undefined ||
       route.kind === "Home" ||
       route.kind === "Library" ||
+      route.kind === "Section" ||
       route.kind === "Rooms"
         ? viewOf(route)
         : view;
@@ -685,6 +720,7 @@ export function App() {
     switch (route.kind) {
       case "Home":
       case "Library":
+      case "Section":
       case "Rooms":
         return settle(backdrop, idle);
       case "Item":
@@ -742,7 +778,7 @@ export function App() {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     setStatus(`Opening ${server.name}…`);
-    const result = await runResult(loadCatalog(client, server));
+    const result = await runResult(loadCatalog(client, session, server));
     setStatus(null);
     if (Result.isFailure(result))
       return setNotice(
@@ -757,6 +793,39 @@ export function App() {
       ready: { ...current, catalog: result.success.catalog },
       freshness: "Live",
     });
+  }
+
+  /** Swap in a pin list; pins are account-wide, so they apply whichever server is shown. */
+  function setPinned(pinned: readonly PinnedSource[]) {
+    setScreen((now) =>
+      now.kind === "Ready"
+        ? { ...now, ready: { ...now.ready, catalog: { ...now.ready.catalog, pinned } } }
+        : now,
+    );
+  }
+
+  /**
+   * Pin or unpin a section in the account's synced Plex sidebar. The header and tabs change at
+   * once; a failed sync puts the pins back and says so.
+   */
+  async function togglePin(library: Library, action: PinAction) {
+    if (pinSaving.kind === "Saving") return;
+    const { server } = catalog;
+    const source = SidebarPins.forSection(
+      server,
+      library.section,
+      server.accessToken === session.token,
+    );
+    const before = catalog.pinned;
+    setPinned(SidebarPins.apply(before, source, action));
+    setPinSaving({ kind: "Saving", sectionKey: library.section.key });
+    const result = await runResult(client.togglePinnedSource(session, source, action));
+    setPinSaving({ kind: "Idle" });
+    if (Result.isSuccess(result)) return setPinned(result.success);
+    setPinned(before);
+    setNotice(
+      `${describe(result.failure)} ${LibraryTabs.title(library)} is shown ${action === "pin" ? "unpinned" : "pinned"} again here; reload to see what Plex has saved.`,
+    );
   }
 
   async function startRoom(item: MediaItem, users: readonly number[]) {
@@ -832,18 +901,28 @@ export function App() {
   const closeModal = () => setModal(closed);
 
   const overHero = view.kind === "Home" && Feature.of(catalog) !== undefined;
+  const navCurrent: NavCurrent =
+    view.kind === "Section"
+      ? { kind: "Section", sectionKey: view.sectionKey }
+      : { kind: "Destination", destination: view.kind };
+  const pinnedTabs = LibraryTabs.pinned(catalog).map((library) => ({
+    sectionKey: library.section.key,
+    title: LibraryTabs.title(library),
+  }));
 
   return (
     <ServerImages client={client} server={catalog.server}>
       <div className="web-shell" data-bleed={overHero}>
         <Header
-          destination={view.kind}
+          current={navCurrent}
+          pinned={pinnedTabs}
           overHero={overHero}
           status={status}
           session={session}
           servers={servers}
           server={catalog.server}
           onNavigate={navigate}
+          onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
           onSearch={() => setModal({ kind: "Palette" })}
           onSwitchServer={(id) => void switchServer(id)}
           onSettings={() => setModal({ kind: "Settings" })}
@@ -862,13 +941,15 @@ export function App() {
             </button>
           </p>
         ) : null}
-        {view.kind === "Library" ? (
+        {view.kind === "Library" || view.kind === "Section" ? (
           <LibraryView
             key={catalog.server.machineIdentifier}
             client={client}
             catalog={catalog}
-            media={view.media}
-            onKind={(media) => go({ kind: "Library", media }, idle, "replace")}
+            route={view}
+            pinSaving={pinSaving}
+            onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
+            onTogglePin={(library, action) => void togglePin(library, action)}
             onSelect={openDetails}
             onTune={tune}
           />

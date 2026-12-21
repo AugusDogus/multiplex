@@ -114,6 +114,37 @@ pub fn serve_catalog(
     let mut current = 0;
     let mut approved = false;
     let mut movie_pages = 0;
+    let source = |key: &str, kind: &str, title: &str| {
+        json!({
+            "key":format!("/library/sections/{key}/all"), "sourceType":kind,
+            "machineIdentifier":"multiplex-local-pms", "providerIdentifier":"com.plexapp.plugins.library",
+            "directoryID":key, "title":title, "serverFriendlyName":"Local", "isFullOwnedServer":true,
+            "unknownSourceField": [42]
+        })
+    };
+    let pins = if extended_library {
+        let mut other = source("10", "movie", "Other server");
+        other["machineIdentifier"] = json!("remote");
+        let mut provider = source("10", "movie", "Other provider");
+        provider["providerIdentifier"] = json!("other");
+        vec![
+            source("4", "show", "Anime"),
+            other,
+            provider,
+            source("2", "show", "TV Shows"),
+            source("88", "movie", "Deleted"),
+        ]
+    } else {
+        vec![
+            source("1", "movie", "Movies"),
+            source("2", "show", "TV Shows"),
+        ]
+    };
+    let mut experience = json!({
+        "recentSearches":["Orbit"], "homeSettings":{"nested":[1,2]},
+        "sidebarSettings":{"hasCompletedSetup":false, "extra":"preserve", "pinnedSources":pins}
+    });
+    let mut sessions = std::collections::HashSet::new();
 
     let mut offset = 0_u64;
     let mut grids = 0;
@@ -165,12 +196,62 @@ pub fn serve_catalog(
         {
             assert!(header("x-plex-token:") == Some("pms"));
         } else if path.starts_with("/rooms")
-            || path == "/api/v2/user"
+            || path.starts_with("/api/v2/user")
             || path == "/api/v2/resources"
         {
             assert!(header("x-plex-token:") == Some("account"));
         }
+        if path.starts_with("/api/v2/user") && !query.is_empty() {
+            assert_eq!(header("x-plex-product:"), Some("plex web"));
+            assert_eq!(header("accept:"), Some("application/json"));
+        }
         let value = match (method, path) {
+            ("GET", "/api/v2/user") if !query.is_empty() => {
+                assert_eq!(
+                    query,
+                    "includeSubscriptions=1&includeProviders=1&includeSettings=1&includeSharedSettings=1"
+                );
+                json!({"settings":[{"id":"other","type":"json","value":"{}"},
+                    {"id":"experience","type":"json","value":experience.to_string()}]})
+            }
+            ("POST", "/api/v2/user/settings") => {
+                assert_eq!(query, "sharedSettings=1");
+                assert_eq!(header("content-type:"), Some("application/json"));
+                let session = header("x-plex-session-identifier:").ok_or("missing session")?;
+                assert!(sessions.insert(uuid::Uuid::parse_str(session)?));
+                let envelope: Value = serde_json::from_slice(&body)?;
+                let settings: Value =
+                    serde_json::from_str(envelope["value"].as_str().ok_or("settings")?)?;
+                let next: Value =
+                    serde_json::from_str(settings[0]["value"].as_str().ok_or("experience")?)?;
+                assert_eq!(
+                    envelope,
+                    json!({"value":json!([{"id":"experience","type":"json","value":next.to_string(),"hidden":true}]).to_string()})
+                );
+                let mut expected = experience.clone();
+                expected["sidebarSettings"]["pinnedSources"] =
+                    next["sidebarSettings"]["pinnedSources"].clone();
+                assert_eq!(next, expected);
+                let next_pins = &next["sidebarSettings"]["pinnedSources"];
+                if next_pins[5]["directoryID"] == "12" {
+                    write!(
+                        stream,
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )?;
+                    continue;
+                }
+                assert_eq!(&next_pins.as_array().ok_or("pins")?[..pins.len()], pins);
+                if let Some(pin) = next_pins.get(pins.len()) {
+                    assert_eq!(
+                        pin,
+                        &json!({"key":"/library/sections/10/all","sourceType":"movie",
+                        "machineIdentifier":"multiplex-local-pms","providerIdentifier":"com.plexapp.plugins.library",
+                        "directoryID":"10","title":"Cinema","serverFriendlyName":"Local","isFullOwnedServer":true})
+                    );
+                }
+                experience = next;
+                json!({})
+            }
             ("POST", "/api/v2/pins") => {
                 current += 1;
                 approved = false;
@@ -342,7 +423,7 @@ pub fn serve_catalog(
                 page
             }
             ("GET", "/library/sections") if extended_library => {
-                json!({"MediaContainer":{"Directory":[{"key":"10","type":"movie"},{"key":"11","type":"artist"},{"key":"12","type":"photo"}]}})
+                json!({"MediaContainer":{"Directory":[{"key":"10","type":"movie","title":"Cinema"},{"key":"11","type":"artist"},{"key":"12","type":"photo"},{"key":"2","type":"show","title":"TV Shows"},{"key":"4","type":"show","title":"Anime"},{"key":"6","type":"movie","title":"Empty"}]}})
             }
             (
                 "GET",
@@ -414,6 +495,10 @@ pub fn serve_catalog(
                 }).collect();
                 json!({"MediaContainer":{"Metadata":items,"offset":start,"totalSize":241}})
             }
+            ("GET", "/library/sections/4/all") if extended_library => {
+                json!({"MediaContainer":{"Metadata":[{"ratingKey":"anime","type":"show","title":"Anime series"}],"totalSize":1}})
+            }
+            ("GET", "/library/sections/6/all") => json!({"MediaContainer":{"Metadata":[]}}),
             ("GET", "/library/sections/4/all") => playable("403", "track", "Track", "/tone.mp3"),
             ("GET", "/library/sections/5/all") => playable("502", "photo", "Photo", "/still.png"),
             ("GET", "/photo/:/transcode") => {

@@ -17,6 +17,7 @@ import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
+import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.auth.PinStatus
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
@@ -30,6 +31,7 @@ import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.Section
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
@@ -58,6 +60,8 @@ import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -212,6 +216,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _friends = MutableStateFlow<Remote<List<Friend>>>(Remote.Idle)
     val friends: StateFlow<Remote<List<Friend>>> = _friends.asStateFlow()
 
+    /** Plex's synced sidebar pins for the signed-in account, shared with every Plex app. */
+    private val _pinnedLibraries = MutableStateFlow(PinnedLibraries.None)
+    val pinnedLibraries: StateFlow<PinnedLibraries> = _pinnedLibraries.asStateFlow()
+    private val pinWrites = Mutex()
+
     /** Friends invited to the next room this device starts; cleared once that room is created. */
     private val _invitees = MutableStateFlow<Set<Long>>(emptySet())
     val invitees: StateFlow<Set<Long>> = _invitees.asStateFlow()
@@ -336,6 +345,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _profilePinError.value = null
         _friends.value = Remote.Idle
         _invitees.value = emptySet()
+        _pinnedLibraries.value = PinnedLibraries.None
     }
 
     private fun fail(error: PlexError, retry: Retry) {
@@ -364,9 +374,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadServer(session: Session, servers: List<VerifiedServer>, server: VerifiedServer) {
         _phase.value = Phase.Connecting("Loading ${server.name}")
-        val libraries = when (val loaded = graph.library.all(server)) {
-            is PlexResult.Err -> return fail(loaded.error, Retry.Connect)
-            is PlexResult.Ok -> loaded.value
+        // Pins belong to the account, not the server; they load next to the libraries they order.
+        val (loadedLibraries, loadedPins) = coroutineScope {
+            val pins = async { graph.sidebarPins.read(session) }
+            graph.library.all(server) to pins.await()
+        }
+        val libraries = when (loadedLibraries) {
+            is PlexResult.Err -> return fail(loadedLibraries.error, Retry.Connect)
+            is PlexResult.Ok -> loadedLibraries.value
+        }
+        _pinnedLibraries.value = when (val loaded = loadedPins) {
+            is PlexResult.Ok -> PinnedLibraries(loaded.value)
+            is PlexResult.Err -> {
+                _notice.value = "Pinned libraries are unavailable: ${loaded.error.message}"
+                PinnedLibraries.None
+            }
         }
         val resume = when (val loaded = graph.library.continueWatching(server)) {
             is PlexResult.Ok -> loaded.value
@@ -496,6 +518,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         graph.credentials.preferredServer = server.machineIdentifier
         connectJob?.cancel()
         connectJob = viewModelScope.launch { loadServer(h.session, h.servers, server) }
+    }
+
+    /**
+     * Pins or unpins [section] of the current server in Plex's synced sidebar. The tab moves at
+     * once; if Plex refuses the save, it moves back and the reason is shown. Saves run one at a
+     * time on top of the latest stored settings, so pins made in other Plex apps are kept.
+     */
+    fun togglePinnedLibrary(section: Section) {
+        val h = home ?: return
+        val change = _pinnedLibraries.value.toggle(PinnedSource.of(h.server, section)) ?: return
+        _pinnedLibraries.value = _pinnedLibraries.value.request(change)
+        viewModelScope.launch {
+            val saved = pinWrites.withLock { graph.sidebarPins.setPinned(h.session, change.source, change.pinned) }
+            // A profile switch or sign-out since the tap owns the pins now.
+            if (home?.session?.user?.uuid != h.session.user.uuid) return@launch
+            _pinnedLibraries.value = when (saved) {
+                is PlexResult.Ok -> _pinnedLibraries.value.confirm(change, saved.value)
+                is PlexResult.Err -> {
+                    val verb = if (change.pinned) "pinned" else "unpinned"
+                    notify("${section.title} was not $verb: ${saved.error.message} Your Plex pins are unchanged.")
+                    _pinnedLibraries.value.fail(change)
+                }
+            }
+        }
     }
 
     private fun refreshContinueWatching() {

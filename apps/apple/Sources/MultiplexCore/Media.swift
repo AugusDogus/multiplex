@@ -30,7 +30,7 @@ public enum MediaKind: String, Sendable, Hashable, CaseIterable, Codable {
     }
 }
 
-public struct LibrarySection: Codable, Sendable, Equatable, Identifiable {
+public struct LibrarySection: Codable, Sendable, Hashable, Identifiable {
     public let key: String
     public let type: String
     public let title: String

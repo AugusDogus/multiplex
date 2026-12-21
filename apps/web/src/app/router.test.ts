@@ -60,6 +60,15 @@ describe("Library addresses", () => {
     expect(Route.format({ kind: "Library", media: "liveTv" })).toBe("/library/live-tv");
   });
 
+  test("one library section by its Plex key lives at /library?section=<key>", () => {
+    expect(at("/library?section=4")).toEqual({ kind: "Section", sectionKey: "4" });
+    expect(at("/library/?section=4")).toEqual({ kind: "Section", sectionKey: "4" });
+    expect(Route.format({ kind: "Section", sectionKey: "4" })).toBe("/library?section=4");
+    // A key outside the pattern is not acted on; the Library opens on its first tab.
+    expect(at("/library?section=%3Cx%3E")).toEqual({ kind: "Library", media: null });
+    expect(at("/library?section=")).toEqual({ kind: "Library", media: null });
+  });
+
   test("section keys, internal kind names and unknown kinds have no page", () => {
     expect(at("/library/1")).toBeUndefined();
     expect(at("/library/liveTv")).toBeUndefined();
@@ -73,6 +82,7 @@ describe("Route.format", () => {
     { kind: "Home" },
     { kind: "Library", media: null },
     { kind: "Library", media: "movies" },
+    { kind: "Section", sectionKey: "4" },
     { kind: "Rooms" },
     { kind: "Item", ratingKey: "9001" },
     { kind: "Watch", ratingKey: "9001" },
@@ -84,6 +94,7 @@ describe("Route.format", () => {
       "/",
       "/library",
       "/library/movies",
+      "/library?section=4",
       "/rooms",
       "/item/9001",
       "/watch/9001",

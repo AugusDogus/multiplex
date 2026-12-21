@@ -5,7 +5,10 @@ use crate::{
     catalog::{Catalog, Entry, PlaybackDetails, resume_ms},
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
-    net::{Client, Error, PlexTracks, Result, Room, Session, TrackPlayback, room_rating_key},
+    net::{
+        Client, Error, PinnedSource, PlexTracks, Result, Room, Session, TrackPlayback,
+        room_rating_key,
+    },
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     quality::{Quality, Subtitles},
     state::{WatchTogetherState, media_item_duration_ms, media_item_title},
@@ -39,6 +42,7 @@ pub(crate) enum Command {
     Search(String),
     Children(String, String),
     Switch(usize),
+    SetPinned(Arc<PinnedSource>, bool),
     SignOut,
     Close,
     Watched(String, bool),
@@ -65,6 +69,7 @@ pub(crate) enum Update {
     Friends(Vec<crate::net::User>),
     Dismissed,
     Library(Box<Catalog>, ArtworkCache, Vec<String>),
+    PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
     Entries(String, Arc<Vec<Entry>>),
     Thumbnails(Weak<Vec<Entry>>, ArtworkCache),
@@ -1018,7 +1023,7 @@ impl Worker {
     }
     fn refresh_recent(&mut self) -> Result<()> {
         let (shelf, synopses) = self.session.continue_watching()?;
-        let tabs = crate::catalog::TABS.len();
+        let tabs = self.catalog.totals.len();
         if let Some(recent) = &shelf {
             crate::artwork::refresh_recent(&self.session, recent, self.catalog.shelves.get(tabs));
         }
@@ -1177,6 +1182,22 @@ impl Worker {
             (self.send)(Update::Status(String::new()));
         }
         match cmd {
+            Command::SetPinned(source, pinned) => {
+                // An intent queued before a profile/server switch belongs to the old catalog.
+                if self
+                    .catalog
+                    .sections
+                    .get(&source.directory_id)
+                    .is_some_and(|s| Arc::ptr_eq(s, &source))
+                {
+                    let session = self.session.clone();
+                    let send = self.send.clone();
+                    thread::spawn(move || {
+                        let result = session.toggle_pinned_source(&source, pinned);
+                        send(Update::PinnedSources(source, result));
+                    });
+                }
+            }
             Command::Next => self.play_next()?,
             Command::Dismiss => {
                 self.details.next = None;

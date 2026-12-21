@@ -116,14 +116,17 @@ public struct LiveTVView: View {
 /// Photo grid with drill-in albums and a full-screen lightbox.
 public struct PhotosView: View {
     let embedded: Bool
+    /// Only this photo library when set; every photo library otherwise.
+    let sectionKey: String?
     let onOpenAlbum: ((MediaItem) -> Void)?
     @State private var path: [MediaItem] = []
     @State private var lightbox: MediaItem?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init(embedded: Bool = false, onOpenAlbum: ((MediaItem) -> Void)? = nil) {
+    public init(embedded: Bool = false, sectionKey: String? = nil, onOpenAlbum: ((MediaItem) -> Void)? = nil) {
         self.embedded = embedded
+        self.sectionKey = sectionKey
         self.onOpenAlbum = onOpenAlbum
     }
 
@@ -145,8 +148,9 @@ public struct PhotosView: View {
     }
 
     private var photoContent: some View {
-        PhotoGrid(items: app.libraries(of: .photos).flatMap(\.items), reveal: { reveal($0) })
-            .navigationTitle(MediaKind.photos.label)
+        let libraries = app.libraries(of: .photos).filter { sectionKey == nil || $0.section.key == sectionKey }
+        return PhotoGrid(items: libraries.flatMap(\.items), reveal: { reveal($0) })
+            .navigationTitle(sectionKey == nil ? MediaKind.photos.label : (libraries.first?.section.title ?? MediaKind.photos.label))
             .navigationDestination(for: MediaItem.self) { album in
                 AlbumGrid(album: album, reveal: { reveal($0) })
             }

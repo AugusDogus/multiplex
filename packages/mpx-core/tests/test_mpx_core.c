@@ -1963,6 +1963,240 @@ static void run_jpeg_tests(void) {
   printf("  [PASS] JPEG baseline artwork (%zu bytes workspace)\n", sizeof(ws));
 }
 
+#define PIN_SOURCE(machine, provider, id, title)                               \
+  "{\\\"machineIdentifier\\\":\\\"" machine "\\\",\\\"providerIdentifier"      \
+  "\\\":\\\"" provider "\\\",\\\"directoryID\\\":\\\"" id                      \
+  "\\\",\\\"title\\\":\\\"" title "\\\"}"
+#define LIB_PIN(id, title)                                                     \
+  PIN_SOURCE("haus", "com.plexapp.plugins.library", id, title)
+
+static const char pinned_user[] =
+    "{\"settings\":[{\"id\":\"other\",\"value\":\"{}\"},"
+    "{\"id\":\"experience\",\"value\":\"{\\\"sidebarSettings\\\":{"
+    "\\\"pinnedSources\\\":[" LIB_PIN("4", "Anime") "," LIB_PIN("1", "Movies") "," LIB_PIN(
+        "2",
+        "TV Shows") "," PIN_SOURCE("elsewhere", "com.plexapp.plugins.library",
+                                   "3",
+                                   "Remote") "," PIN_SOURCE("haus",
+                                                            "other.provider",
+                                                            "3",
+                                                            "Other") "," LIB_PIN("4",
+                                                                                 "Duplicate") "]}}\"}]}";
+#undef LIB_PIN
+#undef PIN_SOURCE
+
+typedef struct {
+  const char *user;
+  unsigned posts;
+  unsigned pages;
+} SidebarHttp;
+
+static MpxStatus sidebar_http(void *ctx, const char *method, const char *url,
+                              const char *headers, const uint8_t *body,
+                              size_t body_len, uint8_t *out, size_t cap,
+                              MpxHttpResponse *resp) {
+  SidebarHttp *http = ctx;
+  const char *payload;
+  if (strstr(url, "/api/v2/user")) {
+    EXPECT(strstr(headers, "X-Plex-Product: Plex Web\r\n") &&
+               strstr(headers, "X-Plex-Token: account\r\n") &&
+               !strstr(headers, "X-Plex-Token: server\r\n"),
+           "sidebar requests use account token and Plex Web identity");
+    if (!strcmp(method, "POST")) {
+      ++http->posts;
+      EXPECT(body && body_len &&
+                 !strcmp(url, "https://clients.plex.tv/api/v2/user/settings?"
+                              "sharedSettings=1"),
+             "POST to real shared settings endpoint");
+      char entries[2048] = {0}, experience[1024] = {0};
+      MpxStrSlice entry, sidebar, pins, source;
+      bool first = true;
+      EXPECT(mpx_json_find_str((MpxStrSlice){(const char *)body, body_len},
+                               "value", entries, sizeof(entries)) == MPX_OK,
+             "POST has a settings array string");
+      MpxStrSlice cursor = mpx_slice_from_cstr(entries);
+      EXPECT(mpx_json_array_next(&cursor, &first, &entry) == MPX_OK &&
+                 mpx_json_find_str(entry, "value", experience,
+                                   sizeof(experience)) == MPX_OK &&
+                 mpx_json_find_value(mpx_slice_from_cstr(experience),
+                                     "sidebarSettings", &sidebar) == MPX_OK &&
+                 mpx_json_find_value(sidebar, "pinnedSources", &pins) ==
+                     MPX_OK &&
+                 mpx_json_array_next(&pins, &(bool){true}, &source) == MPX_OK,
+             "missing sidebar and pins are created");
+      if (strstr(http->user, "keep"))
+        EXPECT(strstr(experience, "\"keep\":true"),
+               "preserve existing settings");
+      *resp = (MpxHttpResponse){403, 0};
+      return MPX_OK;
+    }
+    EXPECT(!strcmp(url, "https://clients.plex.tv/api/v2/user?"
+                        "includeSubscriptions=1&includeProviders=1&"
+                        "includeSettings=1&includeSharedSettings=1"),
+           "read shared settings from clients.plex.tv");
+    if (!http->user)
+      return MPX_ERR_TIMEOUT;
+    payload = http->user;
+  } else if (strstr(url, "/library/sections/")) {
+    ++http->pages;
+    EXPECT(strstr(headers, "X-Plex-Token: server\r\n"),
+           "PMS uses server token");
+    payload = strstr(url, "/3/all?")
+                  ? "{\"MediaContainer\":{\"size\":0,\"totalSize\":0}}"
+                  : "{\"MediaContainer\":{\"totalSize\":1,\"Metadata\":["
+                    "{\"ratingKey\":\"11\",\"title\":\"Test\"}]}}";
+  } else if (strstr(url, "/library/sections")) {
+    payload = "{\"MediaContainer\":{\"Directory\":["
+              "{\"key\":\"3\",\"title\":\"Empty\",\"type\":\"movie\"},"
+              "{\"key\":\"1\",\"title\":\"Movies\",\"type\":\"movie\"},"
+              "{\"key\":\"2\",\"title\":\"TV Shows\",\"type\":\"show\"},"
+              "{\"key\":\"5\",\"title\":\"Docs\",\"type\":\"movie\"},"
+              "{\"key\":\"6\",\"title\":\"More\",\"type\":\"show\"},"
+              "{\"key\":\"4\",\"title\":\"Anime\",\"type\":\"show\"}]}}";
+  } else {
+    *resp = (MpxHttpResponse){404, 0};
+    return MPX_OK;
+  }
+  size_t n = strlen(payload);
+  if (n > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  memcpy(out, payload, n);
+  *resp = (MpxHttpResponse){200, n};
+  return MPX_OK;
+}
+
+static void check_tabs(MpxApp *app, const char *const *names, size_t count) {
+  static MpxDrawList list;
+  EXPECT(mpx_app_render(app, &list, 16667) == MPX_OK, "render library tabs");
+  int right = 0;
+  size_t tabs = 0;
+  for (size_t i = 0; i < list.cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list.cmds[i];
+    if (cmd->type != MPX_DRAW_GLYPH_RUN)
+      continue;
+    const char *label = list.text_arena + cmd->data.glyph_run.text_offset;
+    if (strstr(label, "Multiplex"))
+      right = cmd->rect.x + cmd->rect.w;
+    if (cmd->layer == 6 && cmd->rect.y == list.layout.safe_rect.y + 6) {
+      EXPECT(cmd->rect.x >= right &&
+                 mpx_measure_text_px(app->tier, label,
+                                     cmd->data.glyph_run.font_size_px) <=
+                     cmd->rect.w,
+             "tab '%s' fits without overlap", label);
+      EXPECT(tabs < count && (names ? !strcmp(label, names[tabs])
+                                    : strstr(label, "…") != NULL),
+             "unexpected library tab %s", label);
+      right = cmd->rect.x + cmd->rect.w;
+      ++tabs;
+    }
+    if (!strcmp(label, "Room"))
+      EXPECT(cmd->rect.x > right, "library tabs stay clear of Room");
+  }
+  EXPECT(tabs == count, "expected %zu tabs, got %zu", count, tabs);
+}
+
+static void run_sidebar_tests(void) {
+  static MpxApp app;
+  static uint8_t io[65536];
+  SidebarHttp http = {.user = pinned_user};
+  MpxNetHal net = {.ctx = &http, .http_request = sidebar_http};
+  MpxPlexClient client;
+  EXPECT(mpx_app_init(&app, NULL, 0) == MPX_OK &&
+             mpx_plex_init(&client, net, (MpxStorageHal){0}, "https://plex.tv/",
+                           "console", io, sizeof(io)) == MPX_OK &&
+             mpx_plex_set_endpoints(&client, "https://plex.tv/",
+                                    "https://pms.test",
+                                    "https://sync.test") == MPX_OK,
+         "sidebar client setup");
+  strcpy(client.token, "server");
+  strcpy(client.account_token, "account");
+  strcpy(client.machine_id, "haus");
+  MpxPlexPinnedSource pins[3];
+  size_t count;
+  EXPECT(mpx_plex_fetch_pinned_sources(&client, pins, 3, &count) == MPX_OK &&
+             count == 3 && !strcmp(pins[0].directory_id, "4") &&
+             !strcmp(pins[1].directory_id, "1") &&
+             !strcmp(pins[2].directory_id, "2") &&
+             !strcmp(pins[0].title, "Anime"),
+         "escaped experience preserves exact pin order");
+  EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK && http.pages == 5 &&
+             app.active_shelf == 0 && app.shelves[0].kind == MPX_MEDIA_TV &&
+             app.shelves[2].kind == MPX_MEDIA_TV &&
+             !strcmp(app.shelves[3].section_key, "3") &&
+             !app.shelves[3].pinned &&
+             !strcmp(app.shelves[4].heading, "Docs") && !app.shelves[4].pinned,
+         "pins precede server order, including sections beyond the first five");
+  const char *tabs[] = {"Anime", "Movies", "TV Shows", "Docs"};
+  check_tabs(&app, tabs, 3);
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT(app.shelves[i].pinned &&
+               !strcmp(app.shelves[i].section_key, pins[i].directory_id),
+           "shelf matches pin %zu", i);
+    app.shelves[i].pinned = false;
+  }
+  check_tabs(&app, tabs, 4);
+  app.shelves[2].item_count = 0;
+  const uint32_t steps[] = {MPX_BTN_L1, MPX_BTN_R1, MPX_BTN_DOWN, MPX_BTN_DOWN,
+                            MPX_BTN_UP, MPX_BTN_R1, MPX_BTN_L1};
+  const uint8_t targets[] = {4, 0, 1, 4, 1, 4, 1};
+  for (size_t i = 0; i < sizeof(targets); ++i) {
+    MpxInputState input = {.buttons_pressed = steps[i]};
+    EXPECT(mpx_app_tick(&app, &input, i + 1) == MPX_OK &&
+               app.active_shelf == targets[i],
+           "skip empty shelves at step %zu", i);
+  }
+  for (size_t i = 0; i < MPX_APP_SHELF_COUNT; ++i) {
+    app.shelves[i].item_count = 1;
+    strcpy(app.shelves[i].heading, "A very long library collection");
+  }
+  app.seat_count = 3;
+  check_tabs(&app, NULL, 5);
+  http.user = NULL;
+  EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK &&
+             app.active_shelf == 1 && !app.shelves[1].pinned &&
+             !strcmp(app.shelves[1].heading, "Movies"),
+         "settings timeout falls back to first populated PMS section");
+  http.user = "{\"settings\":[{\"id\":\"experience\",\"value\":\"{bad\"}]}";
+  EXPECT(mpx_plex_toggle_pinned_source(&client, pins, false) == MPX_ERR_PARSE &&
+             !http.posts,
+         "never overwrite malformed experience");
+  http.user = "{\"settings\":[]}";
+  EXPECT(mpx_plex_fetch_pinned_sources(&client, pins, 3, &count) == MPX_OK &&
+             count == 0,
+         "no experience is an empty sidebar");
+  app.screen = MPX_SCREEN_DETAIL;
+  app.detail_shelf = 1;
+  app.detail_option_idx = 2;
+  MpxInputState accept = {.buttons_pressed = MPX_BTN_ACCEPT};
+  EXPECT(mpx_app_tick(&app, &accept, 12) == MPX_OK &&
+             app.library_pin_requested &&
+             mpx_plex_toggle_detail_pin(&client, &app) == MPX_ERR_PROTOCOL &&
+             http.posts == 1 && !app.shelves[1].pinned &&
+             !app.library_pin_requested && app.screen == MPX_SCREEN_DETAIL,
+         "failed pin write leaves existing shelf and detail menu intact");
+  strcpy(pins[0].source_type, "show");
+  strcpy(pins[0].key, "/library/sections/4/all");
+  http.user = "{\"settings\":[{\"id\":\"experience\",\"value\":"
+              "\"{\\\"keep\\\":true}\"}]}";
+  EXPECT(mpx_plex_toggle_pinned_source(&client, pins, true) ==
+                 MPX_ERR_PROTOCOL &&
+             http.posts == 2,
+         "insert missing sidebar in existing experience");
+  http.user = "{\"settings\":[{\"id\":\"experience\",\"value\":"
+              "\"{\\\"sidebarSettings\\\":{\\\"keep\\\":true}}\"}]}";
+  EXPECT(mpx_plex_toggle_pinned_source(&client, pins, true) ==
+                 MPX_ERR_PROTOCOL &&
+             http.posts == 3,
+         "insert pins in existing sidebar");
+  client.io_cap = 300;
+  EXPECT(mpx_plex_toggle_pinned_source(&client, pins, true) ==
+                 MPX_ERR_BUFFER_TOO_SMALL &&
+             http.posts == 3,
+         "do not POST a truncated envelope");
+  printf(
+      "  [PASS] Plex sidebar order, fallback, navigation and bounded tabs\n");
+}
+
 static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
                               const char *headers, const uint8_t *body,
                               size_t body_len, uint8_t *out, size_t cap,
@@ -2032,6 +2266,9 @@ static void run_artwork_tests(void) {
     EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK, "%s catalog",
            xml ? "XML" : "JSON");
     MpxCatalogItem *items = app.shelves[0].items;
+    EXPECT(!app.shelves[1].item_count && !app.shelves[1].heading[0] &&
+               !app.shelves[1].section_key[0] && !app.shelves[1].pinned,
+           "unused shelf has no title, key or pin");
     EXPECT(app.shelves[0].item_count == 2 &&
                !strcmp(items[0].thumb, "/thumb/42") &&
                !strcmp(items[0].art, "/art/42?a=1&b=2") && !items[1].thumb[0] &&
@@ -2260,6 +2497,7 @@ int main(int argc, char **argv) {
   run_app_controller_tests();
   run_live_mode_parity_sweep_tests();
   run_jpeg_tests();
+  run_sidebar_tests();
   run_artwork_tests();
   run_artwork_pool_tests();
   run_fb_render_tests();

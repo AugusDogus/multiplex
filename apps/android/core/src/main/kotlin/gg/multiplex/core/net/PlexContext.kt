@@ -8,6 +8,8 @@ sealed interface Endpoints {
     val plexTv: String
     val together: String
     val syncplay: String
+    /** `clients.plex.tv`: account settings such as the synced sidebar pins. */
+    val clients: String
     /** Where the user enters the sign-in PIN. */
     val linkUrl: String
 
@@ -15,6 +17,7 @@ sealed interface Endpoints {
         override val plexTv = "https://plex.tv"
         override val together = "https://together.plex.tv"
         override val syncplay = "wss://syncplay.plex.tv/ws"
+        override val clients = "https://clients.plex.tv"
         override val linkUrl = "https://plex.tv/link"
     }
 
@@ -24,6 +27,7 @@ sealed interface Endpoints {
         override val plexTv = base
         override val together = base
         override val syncplay = base.replaceFirst(Regex("^http"), "ws") + "/ws"
+        override val clients = base
         override val linkUrl = "$base/link"
     }
 

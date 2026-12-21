@@ -1,7 +1,7 @@
 import Foundation
 
 /// Arbitrary JSON, for frame payloads the client carries but does not interpret.
-public enum JSONValue: Codable, Sendable, Equatable {
+public enum JSONValue: Codable, Sendable, Hashable {
     case null
     case bool(Bool)
     case integer(Int64)

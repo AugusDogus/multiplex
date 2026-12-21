@@ -853,6 +853,11 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
                                     MpxInputState input) {
   if (s->link != MPX_CONSOLE_LINK_PIN) {
     (void)mpx_app_tick(&s->app, &input, s->now_ms);
+    if (s->link == MPX_CONSOLE_LINK_ONLINE && s->app.library_pin_requested) {
+      s->app.library_pin_status = mpx_plex_toggle_detail_pin(&s->plex, &s->app);
+      if (s->app.library_pin_status == MPX_OK)
+        (void)mpx_console_load_catalog(s);
+    }
     return;
   }
   /* Never let the PIN screen's Continue action approve a live PIN locally. */

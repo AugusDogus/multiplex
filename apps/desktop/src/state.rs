@@ -5,7 +5,7 @@ use crate::{
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
     live::{Command, Controller, Update},
-    net::Client,
+    net::{Client, PinnedSource},
     playback::PlaybackTelemetry,
 };
 use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
@@ -15,6 +15,7 @@ use mpx_protocol::{
     TierProfile, TvEpisode,
 };
 use rune::Key;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::playback::{
     MockVideoSurface, PlaybackBackend, PlaybackError, SeekTarget, TransportState,
@@ -422,7 +423,10 @@ pub struct DesktopState {
     pub(crate) panel: Panel,
     pub(crate) overlays: crate::overlays::Overlays,
     pub(crate) cinema: Cinema,
-    pub(crate) shows: Vec<crate::catalog::Show>,
+    shows: HashMap<String, Vec<crate::catalog::Show>>,
+    sections: HashMap<String, Arc<PinnedSource>>,
+    pinned_sources: Vec<PinnedSource>,
+    pub(crate) pending_pin: Option<Arc<PinnedSource>>,
     pub(crate) synopses: crate::catalog::Synopses,
     picked: Option<Box<MediaItem>>,
     pending_room: Option<String>,
@@ -447,8 +451,8 @@ pub struct DesktopState {
     /// Whether the focus ring is drawn. Off at launch; the first arrow or Tab key turns it on,
     /// so pointer users never see a ring the keyboard did not put there.
     pub focus_visible: bool,
-    /// Server-reported item counts per `catalog::TABS` shelf; zero means unknown.
-    pub(crate) library_totals: [usize; crate::catalog::TABS.len()],
+    /// Server-reported item counts per library shelf; zero means unknown.
+    library_totals: Vec<usize>,
     pub library_sort: LibrarySort,
     pub screen: Screen,
     pub show_room_panel: bool,
@@ -477,7 +481,10 @@ impl DesktopState {
             panel: Panel::Closed,
             overlays: Default::default(),
             cinema: Cinema::default(),
-            shows: vec![],
+            shows: HashMap::new(),
+            sections: HashMap::new(),
+            pinned_sources: vec![],
+            pending_pin: None,
             synopses: Default::default(),
             picked: None,
             pending_room: None,
@@ -500,7 +507,7 @@ impl DesktopState {
             video,
             focus: FocusTarget::HeroCta,
             focus_visible: false,
-            library_totals: [0; crate::catalog::TABS.len()],
+            library_totals: vec![],
             library_sort: LibrarySort::RecentlyAdded,
             screen: Screen::Home,
             show_room_panel: true,
@@ -887,6 +894,22 @@ impl DesktopState {
                         self.send(Command::Join(id));
                     }
                 }
+                Update::PinnedSources(source, result) => {
+                    if self
+                        .pending_pin
+                        .as_ref()
+                        .is_some_and(|pending| Arc::ptr_eq(pending, &source))
+                    {
+                        self.pending_pin = None;
+                        match result {
+                            Ok(pins) => self.pinned_sources = pins,
+                            Err(error) => {
+                                self.status =
+                                    format!("Could not save library pins. {error}. Try again.")
+                            }
+                        }
+                    }
+                }
                 Update::SignedOut(client) => {
                     self.downloads = Downloads::default();
                     self.mode = Mode::SignedOut(client);
@@ -895,6 +918,10 @@ impl DesktopState {
                     self.user_name = None;
                     self.servers.clear();
                     self.shows.clear();
+                    self.sections.clear();
+                    self.pinned_sources.clear();
+                    self.pending_pin = None;
+                    self.library_totals.clear();
                     self.synopses.clear();
                     self.picked = None;
                     self.shelves.clear();
@@ -942,17 +969,17 @@ impl DesktopState {
                 Update::Recent(shelf, synopses, art) => {
                     self.art.extend(art);
                     self.synopses = synopses;
-                    self.shelves.truncate(crate::catalog::TABS.len());
+                    self.shelves.truncate(self.library_totals.len());
                     if let Some(shelf) = shelf {
                         for item in &shelf.items {
                             self.set_offset(item.key(), crate::catalog::resume_ms(item));
                         }
                         self.shelves.push(shelf);
                     }
-                    if self.selection.0 >= crate::catalog::TABS.len() {
+                    if self.selection.0 >= self.library_totals.len() {
                         self.browse(
-                            if self.shelves.len() > crate::catalog::TABS.len() {
-                                crate::catalog::TABS.len()
+                            if self.shelves.len() > self.library_totals.len() {
+                                self.library_totals.len()
                             } else {
                                 0
                             },
@@ -1036,7 +1063,16 @@ impl DesktopState {
         self.panel = Panel::Closed;
         self.input = Input::Browse;
         self.invitations = None;
-        self.shows = catalog.shows;
+        self.shows.clear();
+        for show in catalog.shows {
+            self.shows
+                .entry(show.section_key.clone())
+                .or_default()
+                .push(show);
+        }
+        self.sections = catalog.sections;
+        self.pinned_sources = catalog.pinned_sources;
+        self.pending_pin = None;
         self.synopses = catalog.synopses;
         self.picked = None;
         self.watched = catalog.watched;
@@ -1051,9 +1087,7 @@ impl DesktopState {
         let first = self
             .shelves
             .iter()
-            .position(|s| {
-                !s.items.is_empty() || (s.kind == MediaKind::Tv && !self.shows.is_empty())
-            })
+            .position(|s| !s.items.is_empty() || self.shows.contains_key(&s.shelf_id))
             .unwrap_or(0);
         let first = self
             .shelves
@@ -1066,7 +1100,7 @@ impl DesktopState {
     /// Catalog item driving the hero: the live selection, or the demo title matching the hero.
     #[must_use]
     pub fn featured_item(&self) -> Option<&MediaItem> {
-        if self.selection.0 == 1 && !self.shows.is_empty() {
+        if !self.shelf_shows(self.selection.0).is_empty() {
             return self.picked.as_deref();
         }
         if self.is_live() {
@@ -1081,8 +1115,8 @@ impl DesktopState {
     }
 
     pub(crate) fn featured_show(&self) -> Option<&crate::catalog::Show> {
-        if self.selection.0 == 1 && self.picked.is_none() {
-            self.shows.get(self.selection.1)
+        if self.picked.is_none() {
+            self.shelf_shows(self.selection.0).get(self.selection.1)
         } else {
             None
         }
@@ -1137,6 +1171,31 @@ impl DesktopState {
             None
         }
     }
+    fn entry_position(&self, item: &MediaItem) -> Option<(usize, usize)> {
+        if let MediaItem::Tv(ep) = item
+            && let Some(position) = self.show_position(&ep.series_rating_key)
+        {
+            return Some(position);
+        }
+        let kind = item.media_kind();
+        let mut candidates = self
+            .shelves
+            .iter()
+            .enumerate()
+            .filter(|(_, shelf)| shelf.shelf_id != "recent" && shelf.kind == kind);
+        if let Some((tab, _)) = candidates
+            .clone()
+            .find(|(_, s)| s.items.iter().any(|i| i.key() == item.key()))
+        {
+            return Some((tab, 0));
+        }
+        // A child response may omit the series ID. Keep its episode on the selected poster.
+        if candidates.clone().any(|(tab, _)| tab == self.selection.0) {
+            return Some(self.selection);
+        }
+        candidates.next().map(|(tab, _)| (tab, 0))
+    }
+
     pub(crate) fn choose_entry(&mut self, index: usize) {
         let Panel::List { entries, .. } = &self.panel else {
             return;
@@ -1151,27 +1210,17 @@ impl DesktopState {
                 if info.watched {
                     self.watched.insert(item.key().to_owned());
                 }
-                if let MediaItem::Tv(ep) = item.as_ref()
-                    && !self.shows.is_empty()
-                {
-                    let index = self
-                        .shows
-                        .iter()
-                        .position(|s| s.key == ep.series_rating_key)
-                        .unwrap_or(0);
-                    self.browse(1, index);
+                let Some((tab, index)) = self.entry_position(&item) else {
+                    return;
+                };
+                if !self.shelf_shows(tab).is_empty() {
+                    self.browse(tab, index);
                     self.active_title = media_item_title(&item);
                     self.active_subtitle = media_item_subtitle(&item);
                     self.picked = Some(item);
                     self.details = true;
                     return;
                 }
-                let Some(tab) = crate::catalog::TABS
-                    .iter()
-                    .position(|(k, _)| *k == item.media_kind())
-                else {
-                    return;
-                };
                 let Some(shelf) = self.shelves.get_mut(tab) else {
                     return;
                 };
@@ -1372,8 +1421,9 @@ impl DesktopState {
     /// Item count for a Library shelf: the server total when known, else what is loaded.
     #[must_use]
     pub fn library_count(&self, shelf_idx: usize) -> usize {
-        let loaded = if shelf_idx == 1 && !self.shows.is_empty() {
-            self.shows.len()
+        let shows = self.shelf_shows(shelf_idx);
+        let loaded = if !shows.is_empty() {
+            shows.len()
         } else {
             self.shelves.get(shelf_idx).map_or(0, |s| s.items.len())
         };
@@ -1389,10 +1439,11 @@ impl DesktopState {
     #[must_use]
     pub fn tile_order(&self, shelf_idx: usize) -> Vec<usize> {
         let sorted = self.screen == Screen::Library(LibraryTab::Catalog);
-        if shelf_idx == 1 && !self.shows.is_empty() {
-            let mut order: Vec<usize> = (0..self.shows.len()).collect();
+        let shows = self.shelf_shows(shelf_idx);
+        if !shows.is_empty() {
+            let mut order: Vec<usize> = (0..shows.len()).collect();
             if sorted && self.library_sort == LibrarySort::TitleAz {
-                order.sort_by_cached_key(|&i| self.shows[i].title.to_lowercase());
+                order.sort_by_cached_key(|&i| shows[i].title.to_lowercase());
             }
             return order;
         }
@@ -1428,22 +1479,91 @@ impl DesktopState {
         }
     }
 
-    /// Shelf indices shown as Library tabs: kinds this server actually has, in mobile/Web order.
+    pub(crate) fn shelf_shows(&self, index: usize) -> &[crate::catalog::Show] {
+        self.shelves
+            .get(index)
+            .and_then(|s| self.shows.get(&s.shelf_id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn show_position(&self, key: &str) -> Option<(usize, usize)> {
+        (0..self.shelves.len()).find_map(|i| {
+            self.shelf_shows(i)
+                .iter()
+                .position(|show| show.key == key)
+                .map(|j| (i, j))
+        })
+    }
+
+    fn section(&self, index: usize) -> Option<&Arc<PinnedSource>> {
+        self.sections.get(&self.shelves.get(index)?.shelf_id)
+    }
+
+    /// Resolve only the active server's library pins, in Plex order.
+    pub fn pinned_shelves(&self) -> Vec<usize> {
+        let mut tabs = vec![];
+        for pin in &self.pinned_sources {
+            if self
+                .sections
+                .get(&pin.directory_id)
+                .is_some_and(|source| source.same_source(pin))
+                && let Some(index) = self
+                    .shelves
+                    .iter()
+                    .position(|s| s.shelf_id == pin.directory_id)
+                && !tabs.contains(&index)
+            {
+                tabs.push(index);
+            }
+        }
+        tabs
+    }
+
+    pub(crate) fn active_pin(&self) -> Option<bool> {
+        let source = self.section(self.selection.0)?;
+        Some(self.pinned_sources.iter().any(|p| source.same_source(p)))
+    }
+
+    pub(crate) fn toggle_library_pin(&mut self) {
+        if self.pending_pin.is_some() || self.screen != Screen::Library(LibraryTab::Catalog) {
+            return;
+        }
+        let (Some(source), Some(pinned), Mode::Online(controller)) = (
+            self.section(self.selection.0),
+            self.active_pin(),
+            &self.mode,
+        ) else {
+            return;
+        };
+        if controller
+            .commands
+            .send(Command::SetPinned(source.clone(), !pinned))
+            .is_ok()
+        {
+            self.pending_pin = Some(source.clone());
+        } else {
+            self.status = "Plex disconnected. Restart to sign in again.".into();
+        }
+    }
+
+    /// Pinned sections first, then the remaining sections in mobile/Web order.
     #[must_use]
     pub fn library_shelves(&self) -> Vec<usize> {
-        let mut tabs: Vec<usize> = (0..self.shelves.len())
+        let mut tabs = self.pinned_shelves();
+        let mut remaining: Vec<_> = (0..self.shelves.len())
             .filter(|&i| {
                 let shelf = &self.shelves[i];
                 shelf.shelf_id != "recent"
-                    && (!shelf.items.is_empty()
-                        || (i == 1 && shelf.kind == MediaKind::Tv && !self.shows.is_empty()))
+                    && !tabs.contains(&i)
+                    && (!shelf.items.is_empty() || self.section(i).is_some())
             })
             .collect();
-        tabs.sort_by_key(|&i| {
+        remaining.sort_by_key(|&i| {
             LIBRARY_ORDER
                 .iter()
                 .position(|kind| *kind == self.shelves[i].kind)
         });
+        tabs.extend(remaining);
         tabs
     }
 
@@ -1798,7 +1918,7 @@ impl DesktopState {
 
     /// Loads the selected media item into the playback surface and broadcasts a SyncPlay seek.
     pub fn select_tile(&mut self, shelf_idx: usize, tile_idx: usize) {
-        if shelf_idx == 1 && !self.shows.is_empty() {
+        if !self.shelf_shows(shelf_idx).is_empty() {
             self.browse(shelf_idx, tile_idx);
             self.details = true;
             self.play_selected();
@@ -2496,6 +2616,51 @@ mod tests {
                 assert_eq!(state.status, "Choose a movie or episode first.");
             }
         }
+    }
+
+    #[test]
+    fn episodes_without_series_ids_keep_the_selected_show_section() {
+        let mut state = DesktopState::demo();
+        state.mode = Mode::Snapshot;
+        let mut episode = state.shelves[1].items.remove(0);
+        let MediaItem::Tv(ep) = &mut episode else {
+            panic!("expected a demo episode")
+        };
+        ep.series_rating_key.clear();
+        let anime = state.shelves.len();
+        state.shelves.push(LibraryShelf {
+            shelf_id: "4".into(),
+            title: "Anime".into(),
+            kind: MediaKind::Tv,
+            items: vec![],
+        });
+        state.shows.insert(
+            "4".into(),
+            vec![crate::catalog::Show {
+                section_key: "4".into(),
+                key: "series".into(),
+                title: "Anime series".into(),
+                thumb: None,
+                art: None,
+                summary: None,
+            }],
+        );
+        state.browse(anime, 0);
+        state.panel = Panel::List {
+            entries: Arc::new(vec![Entry::Playable(
+                Box::new(episode.clone()),
+                crate::catalog::EpisodeInfo {
+                    watched: false,
+                    thumb: None,
+                },
+            )]),
+            title: "Episodes".into(),
+            thumbnails: Default::default(),
+            cursor: 0,
+        };
+        state.choose_entry(0);
+        assert_eq!(state.selection, (anime, 0));
+        assert_eq!(state.featured_item(), Some(&episode));
     }
 
     #[test]

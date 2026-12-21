@@ -423,6 +423,7 @@ function catalog(extra: Partial<Catalog> = {}): Catalog {
     ],
     channels: [channel],
     continueWatching: [episode],
+    pinned: [],
     ...extra,
   };
 }
@@ -511,8 +512,10 @@ const screens: readonly Screen[] = [
       <LibraryView
         client={client}
         catalog={catalog()}
-        media="tv"
-        onKind={noop}
+        route={{ kind: "Library", media: "tv" }}
+        pinSaving={{ kind: "Idle" }}
+        onTab={noop}
+        onTogglePin={noop}
         onSelect={noop}
         onTune={noop}
       />

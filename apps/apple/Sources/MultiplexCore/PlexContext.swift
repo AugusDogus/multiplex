@@ -121,12 +121,14 @@ public struct PlexContext: Sendable {
         token: String? = nil,
         body: Data? = nil,
         accept: String = "application/json",
-        timeout: Duration = .seconds(15)
+        timeout: Duration = .seconds(15),
+        headers overrides: [String: String] = [:]
     ) async throws(PlexError) -> HTTPResponse {
         var headers = identity.headers
         headers["Accept"] = accept
         if let token { headers["X-Plex-Token"] = token }
         if body != nil { headers["Content-Type"] = "application/json" }
+        headers.merge(overrides) { _, override in override }
         let response = try await transport.send(
             HTTPRequest(method: method, url: url, headers: headers, body: body, timeout: timeout),
             operation: operation

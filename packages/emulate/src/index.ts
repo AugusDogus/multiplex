@@ -87,7 +87,7 @@ export function startEmulator(port = defaultPort) {
     if (read && path === "/api/v2/resources")
       return Response.json(resources(url, token, fault.staleResources ?? false));
     return (
-      session.account(req, url, id, token) ??
+      (await session.account(req, url, id, token)) ??
       catalog(req, url) ??
       (await watch.route(req, url, id)) ??
       Response.json({ error: "Unknown path" }, { status: 404 })

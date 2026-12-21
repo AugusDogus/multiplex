@@ -7,6 +7,7 @@ import { Discovery } from "./discovery";
 import { PinExpired, ServerUnreachable } from "./errors";
 import { createWebClient, type WebClient } from "./index";
 import type { MediaItem } from "./library";
+import { SidebarPins } from "./pinnedSources";
 import type { MediaEnvironment } from "./playback";
 
 let emulator: ReturnType<typeof startEmulator>;
@@ -197,4 +198,33 @@ test("PIN polling reports expiry instead of hanging", async () => {
     Effect.result(client.waitForToken(pin.id, { intervalMs: 10, timeoutMs: 50 })),
   );
   expect(Result.isFailure(result) && result.failure).toBeInstanceOf(PinExpired);
+});
+
+const titles = (pins: readonly { readonly title?: string }[]) => pins.map((p) => p.title);
+
+test("sidebar pins sync through the emulator's clients API: read, pin, unpin", async () => {
+  const client = createWebClient({ endpoints, identity: ClientIdentity.make("pins-browser") });
+  const session = await signIn(client);
+  const server = await run(client.discover(session));
+
+  const pinned = await run(client.getPinnedSources(session));
+  expect(titles(pinned)).toEqual(["Movies", "TV Shows"]);
+  const tv = pinned[1];
+  if (!tv) throw new Error("fixture pins TV Shows");
+
+  await run(client.togglePinnedSource(session, tv, "unpin"));
+  expect(titles(await run(client.getPinnedSources(session)))).toEqual(["Movies"]);
+
+  const sections = await run(client.libraries(server));
+  const music = sections.find((l) => l.kind === "music");
+  if (!music) throw new Error("fixture has music");
+  const source = SidebarPins.forSection(server, music.section, true);
+  expect(titles(await run(client.togglePinnedSource(session, source, "pin")))).toEqual([
+    "Movies",
+    music.section.title,
+  ]);
+  expect(titles(await run(client.getPinnedSources(session)))).toEqual([
+    "Movies",
+    music.section.title,
+  ]);
 });

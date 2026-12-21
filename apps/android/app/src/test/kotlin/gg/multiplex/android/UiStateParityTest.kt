@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import gg.multiplex.android.ui.screens.HeroCopy
+import gg.multiplex.android.ui.screens.LibraryPin
 import gg.multiplex.android.ui.screens.LibraryTab
 import gg.multiplex.android.ui.screens.detailsMeta
 import gg.multiplex.android.ui.screens.episodeNumber
@@ -115,8 +116,9 @@ class UiStateParityTest {
         ),
         "home" to home.continueWatching.flatMap { listOfNotNull(HeroCopy.of(it).title, HeroCopy.of(it).meta) } +
             listOfNotNull(HeroCopy.of(movie).meta),
-        "libraries" to LibraryTab.available(home, hasDownloads = false).map { it.label } +
-            home.libraries.map { MediaFormat.itemCount(it.items.size) },
+        "libraries" to LibraryTab.available(home, pins = emptyList(), hasDownloads = false).map { it.label } +
+            home.libraries.map { MediaFormat.itemCount(it.items.size) } +
+            listOf(true, false).map(LibraryPin::label),
         "rooms-empty" to listOf(WatchTogether.linkLabel(LinkState.Idle)),
         "rooms-active" to LinkState.entries.map(WatchTogether::linkLabel) +
             listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost).map(WatchTogether::startHint) +
@@ -201,10 +203,11 @@ class UiStateParityTest {
 
     @Test
     fun `empty libraries get no tab`() {
-        assertEquals(listOf(LibraryTab.Movies, LibraryTab.Tv), LibraryTab.available(home, hasDownloads = false))
-        assertEquals(listOf(LibraryTab.Movies, LibraryTab.Tv, LibraryTab.Downloads), LibraryTab.available(home, hasDownloads = true))
+        val tabs = { h: Home, downloads: Boolean -> LibraryTab.available(h, pins = emptyList(), hasDownloads = downloads).map { it.id } }
+        assertEquals(listOf("section:1", "section:2"), tabs(home, false))
+        assertEquals(listOf("section:1", "section:2", "downloads"), tabs(home, true))
         val emptyOnly = home.copy(libraries = listOf(library(MediaKind.Movies, "1", emptyList())))
-        assertEquals(emptyList<LibraryTab>(), LibraryTab.available(emptyOnly, hasDownloads = false))
+        assertEquals(emptyList<String>(), tabs(emptyOnly, false))
     }
 
     // rooms-empty -> rooms-active

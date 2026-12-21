@@ -1,5 +1,6 @@
 import { Result, Schema as S } from "effect";
 import { MediaItem, MediaKind } from "../client/library";
+import { PinnedSource } from "../client/pinnedSources";
 import { Theme } from "./theme";
 
 /**
@@ -50,6 +51,8 @@ const CachedCatalog = S.Struct({
     }),
   ),
   continueWatching: S.Array(MediaItem),
+  /** Absent in snapshots saved before pins were synced. */
+  pinned: S.optionalKey(S.Array(PinnedSource)),
 });
 type CachedCatalog = typeof CachedCatalog.Type;
 export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope">;
@@ -129,8 +132,10 @@ export const Storage = {
       write(keys.catalog, null);
       return undefined;
     }
-    const { scope: saved, user, server, libraries, continueWatching } = decoded.success;
-    return sameScope(saved, scope) ? { user, server, libraries, continueWatching } : undefined;
+    const { scope: saved, user, server, libraries, continueWatching, pinned } = decoded.success;
+    return sameScope(saved, scope)
+      ? { user, server, libraries, continueWatching, ...(pinned === undefined ? {} : { pinned }) }
+      : undefined;
   },
   /**
    * Saves a snapshot unless it would persist a secret: any of `secrets` (the session and server

@@ -297,6 +297,66 @@ test("real segment bytes, precise offsets, tuner, live window, music and photos"
     /width="99" height="55".*stdDeviation="4"/,
   );
 });
+test("user experience sidebarSettings.pinnedSources reads and updates via /api/v2/user/settings", async () => {
+  const token = await approve();
+  const UserSettings = S.Struct({
+    settings: S.Array(
+      S.Struct({ id: S.String, type: S.String, value: S.String, hidden: S.Boolean }),
+    ),
+  });
+  const ExperienceJson = S.fromJsonString(
+    S.Struct({
+      sidebarSettings: S.Struct({
+        pinnedSources: S.Array(S.Struct({ directoryID: S.String, title: S.String })),
+      }),
+      recentSearches: S.optionalKey(S.Array(S.Struct({ query: S.String }))),
+    }),
+  );
+  const initial = S.decodeUnknownSync(UserSettings)(
+    await (await request("/api/v2/user?includeSettings=1&includeSharedSettings=1", token)).json(),
+  );
+  const exp = initial.settings.find((s) => s.id === "experience");
+  expect(exp).toBeDefined();
+  const parsed = S.decodeUnknownSync(ExperienceJson)(exp?.value ?? "{}");
+  expect(parsed.sidebarSettings.pinnedSources.map((p) => p.directoryID)).toEqual(["1", "2"]);
+
+  const nextExperience = JSON.stringify({
+    sidebarSettings: {
+      hasCompletedSetup: true,
+      pinnedSources: [
+        {
+          key: "/library/sections/2/all",
+          sourceType: "show",
+          machineIdentifier: "multiplex-local-pms",
+          providerIdentifier: "com.plexapp.plugins.library",
+          directoryID: "2",
+          title: "TV Shows",
+          serverFriendlyName: "Multiplex Local",
+          isFullOwnedServer: true,
+        },
+      ],
+    },
+    recentSearches: [{ query: "orbital", pivot: "all" }],
+  });
+  const bad = await request("/api/v2/user/settings?sharedSettings=1", token, "POST", {
+    value: "{",
+  });
+  expect(bad.status).toBe(400);
+  const save = await request("/api/v2/user/settings?sharedSettings=1", token, "POST", {
+    value: JSON.stringify([
+      { id: "experience", type: "json", value: nextExperience, hidden: true },
+    ]),
+  });
+  expect(save.ok).toBe(true);
+  const after = S.decodeUnknownSync(UserSettings)(
+    await (await request("/api/v2/user?includeSettings=1&includeSharedSettings=1", token)).json(),
+  );
+  const updatedExp = S.decodeUnknownSync(ExperienceJson)(
+    after.settings.find((s) => s.id === "experience")?.value ?? "{}",
+  );
+  expect(updatedExp.sidebarSettings.pinnedSources.map((p) => p.directoryID)).toEqual(["2"]);
+  expect(updatedExp.recentSearches?.[0]?.query).toBe("orbital");
+});
 test("video and music transcodes close independently without leaking sessions", async () => {
   const video = "/video/:/transcode/universal";
   const music = "/music/:/transcode/universal";

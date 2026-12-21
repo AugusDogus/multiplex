@@ -6,8 +6,8 @@ use mpx_core_rs::{rank_connections, verify_endpoint};
 use mpx_protocol::{
     ConnectionSchemePolicy, PlexServerResource, ServerConnection, VerifiedEndpoint,
 };
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
 use thiserror::Error;
 use ureq::{Agent, RequestExt, http::Request};
 use url::Url;
@@ -187,7 +187,80 @@ pub struct Room {
     pub syncplay_port: Option<u16>,
 }
 
-const LIBRARY_PROVIDER: &str = "com.plexapp.plugins.library/";
+const LIBRARY_PROVIDER: &str = "com.plexapp.plugins.library";
+const USER_SETTINGS: &str = "/api/v2/user?includeSubscriptions=1&includeProviders=1&includeSettings=1&includeSharedSettings=1";
+const SHARED_SETTINGS: &str = "/api/v2/user/settings?sharedSettings=1";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedSource {
+    pub machine_identifier: String,
+    pub provider_identifier: String,
+    #[serde(rename = "directoryID")]
+    pub directory_id: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub source_type: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub server_friendly_name: String,
+    #[serde(default)]
+    pub is_full_owned_server: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl PinnedSource {
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.machine_identifier == other.machine_identifier
+            && self.provider_identifier == other.provider_identifier
+            && self.directory_id == other.directory_id
+    }
+}
+
+fn invalid_settings() -> Error {
+    Error::Invalid("Plex sidebar settings".into())
+}
+
+// Keep the original document, including sources from providers with a different schema.
+// Only missing settings may be initialized. Never replace an unreadable value on save.
+fn experience(user: &Value) -> Result<Map<String, Value>> {
+    let settings = user["settings"].as_array().ok_or_else(invalid_settings)?;
+    let mut data = match settings
+        .iter()
+        .find(|s| s["id"] == "experience" && s["type"] == "json")
+    {
+        Some(entry) => serde_json::from_str(entry["value"].as_str().ok_or_else(invalid_settings)?)
+            .map_err(|_| invalid_settings())?,
+        None if settings.iter().any(|s| s["id"] == "experience") => return Err(invalid_settings()),
+        None => Map::new(),
+    };
+    let sidebar = data
+        .entry("sidebarSettings")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(invalid_settings)?;
+    sidebar
+        .entry("hasCompletedSetup")
+        .or_insert(Value::Bool(true));
+    sidebar
+        .entry("pinnedSources")
+        .or_insert_with(|| json!([]))
+        .as_array()
+        .ok_or_else(invalid_settings)?;
+    Ok(data)
+}
+
+fn pinned_sources(data: &Map<String, Value>) -> Vec<PinnedSource> {
+    data["sidebarSettings"]["pinnedSources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| PinnedSource::deserialize(source).ok())
+        .collect()
+}
 
 pub(crate) fn room_rating_key<'a>(uri: &'a str, machine_id: &str) -> Result<&'a str> {
     let (server, path) = uri
@@ -198,6 +271,7 @@ pub(crate) fn room_rating_key<'a>(uri: &'a str, machine_id: &str) -> Result<&'a 
         return Err(Error::Media);
     }
     path.strip_prefix(LIBRARY_PROVIDER)
+        .and_then(|rest| rest.strip_prefix('/'))
         .unwrap_or(path)
         .strip_prefix("library/metadata/")
         .filter(|key| !key.is_empty() && !key.contains(['/', '\\', '?', '#']))
@@ -231,6 +305,7 @@ pub struct Client {
 #[derive(Clone)]
 pub struct VerifiedServerCandidate {
     pub endpoint: VerifiedEndpoint,
+    owned: bool,
     token: String,
 }
 
@@ -306,12 +381,22 @@ impl Client {
                 },
             )
             .header("Content-Type", "application/json")
-            .header("X-Plex-Product", "Multiplex")
+            .header(
+                "X-Plex-Product",
+                if matches!(path, USER_SETTINGS | SHARED_SETTINGS) {
+                    "Plex Web"
+                } else {
+                    "Multiplex"
+                },
+            )
             .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
             .header("X-Plex-Platform", std::env::consts::OS)
             .header("X-Plex-Device", "Desktop")
             .header("X-Plex-Device-Name", "Multiplex Desktop")
             .header("X-Plex-Client-Identifier", &self.device);
+        if path == SHARED_SETTINGS {
+            request = request.header("X-Plex-Session-Identifier", Uuid::new_v4().to_string());
+        }
         if let Some(token) = token {
             request = request.header("X-Plex-Token", token);
         }
@@ -481,6 +566,7 @@ impl Client {
                                 .find_map(|h| h.join().ok().flatten())
                                 .map(|endpoint| VerifiedServerCandidate {
                                     endpoint,
+                                    owned: server.owned,
                                     token: server
                                         .access_token
                                         .clone()
@@ -558,6 +644,75 @@ impl Session {
         }
         Ok(())
     }
+    pub(crate) fn library_source(&self, key: String, kind: String, title: String) -> PinnedSource {
+        PinnedSource {
+            key: format!("/library/sections/{key}/all"),
+            source_type: kind,
+            machine_identifier: self.endpoint.machine_identifier.clone(),
+            provider_identifier: LIBRARY_PROVIDER.into(),
+            directory_id: key,
+            title,
+            server_friendly_name: self.endpoint.server_name.clone(),
+            is_full_owned_server: self.servers.iter().any(|s| {
+                s.owned && s.endpoint.machine_identifier == self.endpoint.machine_identifier
+            }),
+            extra: Map::new(),
+        }
+    }
+
+    fn fetch_experience(&self) -> Result<Map<String, Value>> {
+        let user = self.client.get(
+            self.client.base("https://clients.plex.tv"),
+            USER_SETTINGS,
+            Some(&self.account_token),
+        )?;
+        experience(&user)
+    }
+
+    pub fn fetch_pinned_sources(&self) -> Result<Vec<PinnedSource>> {
+        Ok(pinned_sources(&self.fetch_experience()?))
+    }
+
+    /// Apply the requested state to a fresh read, even if another client changed the pins.
+    pub fn toggle_pinned_source(
+        &self,
+        source: &PinnedSource,
+        pinned: bool,
+    ) -> Result<Vec<PinnedSource>> {
+        let mut data = self.fetch_experience()?;
+        let sidebar = data
+            .get_mut("sidebarSettings")
+            .ok_or_else(invalid_settings)?;
+        let pins = sidebar["pinnedSources"]
+            .as_array_mut()
+            .ok_or_else(invalid_settings)?;
+        let matches = |p: &Value| {
+            p["machineIdentifier"] == source.machine_identifier
+                && p["providerIdentifier"] == source.provider_identifier
+                && p["directoryID"] == source.directory_id
+        };
+        if pins.iter().any(matches) == pinned {
+            return Ok(pinned_sources(&data));
+        }
+        if pinned {
+            pins.push(json!(source));
+        } else {
+            pins.retain(|p| !matches(p));
+        }
+        let updated = pinned_sources(&data);
+        let settings = json!([{
+            "id":"experience", "type":"json", "value":Value::Object(data).to_string(), "hidden":true
+        }]);
+        self.client.request(
+            "POST",
+            self.client.base("https://clients.plex.tv"),
+            SHARED_SETTINGS,
+            Some(&self.account_token),
+            Some(json!({"value":settings.to_string()})),
+        )?;
+        Ok(updated)
+    }
+
     pub fn profiles(&self) -> Result<Vec<Profile>> {
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -921,7 +1076,7 @@ impl Session {
     }
     fn source(&self, key: &str) -> String {
         format!(
-            "server://{}/{LIBRARY_PROVIDER}library/metadata/{key}",
+            "server://{}/{LIBRARY_PROVIDER}/library/metadata/{key}",
             self.endpoint.machine_identifier
         )
     }
@@ -996,6 +1151,38 @@ fn room_path(id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experience_preserves_opaque_sources_and_initializes_only_missing_settings() -> Result<()> {
+        let user = |value: Value| json!({"settings":[{"id":"experience","type":"json","value":value.to_string()}]});
+        let first = experience(&json!({"settings":[]}))?;
+        assert_eq!(
+            first["sidebarSettings"],
+            json!({"hasCompletedSetup":true,"pinnedSources":[]})
+        );
+        let data = json!({"sidebarSettings":{"hasCompletedSetup":false,"pinnedSources":[
+            {"machineIdentifier":"pms","providerIdentifier":LIBRARY_PROVIDER,"directoryID":"4","sourceType":"show","title":"Anime","extra":[1]},
+            {"sourceType":"discovery","unknown":true},
+            {"machineIdentifier":"pms","providerIdentifier":LIBRARY_PROVIDER,"directoryID":"2","sourceType":"show","title":"TV Shows"}
+        ]}});
+        let parsed = experience(&user(data.clone()))?;
+        let sources = pinned_sources(&parsed);
+        assert_eq!(
+            sources.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+            ["Anime", "TV Shows"]
+        );
+        assert_eq!(sources[0].extra["extra"], json!([1]));
+        assert_eq!(Value::Object(parsed), data);
+        for invalid in [
+            json!({}),
+            json!({"settings":[{"id":"experience","type":"json","value":"{"}]}),
+            user(json!({"sidebarSettings":null})),
+            user(json!({"sidebarSettings":{"pinnedSources":{}}})),
+        ] {
+            assert!(experience(&invalid).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn invite_links_and_friends_are_validated() -> Result<()> {

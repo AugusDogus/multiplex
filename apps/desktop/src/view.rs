@@ -233,7 +233,7 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .pt(space::MD)
         .pb(if prompt || transport { space::LG } else { 0.0 })
         .gap(space::MD)
-        .child(header_bar(s))
+        .child(header_bar(s, cx.window_size().0))
         .child(body);
 
     if s.pin_expired {
@@ -350,7 +350,40 @@ fn hero_backdrop(s: &DesktopState, window_w: f32) -> El {
         )
 }
 
-fn header_bar(s: &DesktopState) -> El {
+fn nav_tab(
+    key: impl Into<String>,
+    label: &str,
+    active: bool,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let mut pill = el()
+        .key(key.into())
+        .role("tab")
+        .label(label.to_owned())
+        .focusable(true)
+        .on_press(press)
+        .px(space::LG)
+        .py(space::XS + space::XS / 2.0)
+        .radius(PILL)
+        .hover(a(P.text_primary, veil::SOFT))
+        .child(
+            text(label.to_owned())
+                .font(font(TypeRole::Caption, if active { 300.0 } else { 100.0 }))
+                .color(if active {
+                    c(P.text_primary)
+                } else {
+                    c(P.text_secondary)
+                }),
+        );
+    if active {
+        pill = pill
+            .fill(a(P.text_primary, veil::RAISED))
+            .border(space::LINE, a(P.text_primary, veil::SOFT));
+    }
+    pill
+}
+
+fn header_bar(s: &DesktopState, width: f32) -> El {
     let brand = row()
         .key("multiplex-brand")
         .grow(1.0)
@@ -370,11 +403,9 @@ fn header_bar(s: &DesktopState) -> El {
                 .color(c(P.text_primary)),
         );
 
-    let destinations = [
-        ("Home", "home", Screen::Home),
-        ("Library", "library", Screen::Library(LibraryTab::Catalog)),
-        ("Rooms", "rooms", Screen::Rooms),
-    ];
+    let pins = s.pinned_shelves();
+    let active_pin =
+        s.screen == Screen::Library(LibraryTab::Catalog) && pins.contains(&s.selection.0);
     let nav = row()
         .key("multiplex-nav")
         .role("tablist")
@@ -386,41 +417,36 @@ fn header_bar(s: &DesktopState) -> El {
         .fill(a(P.canvas, veil::GLASS))
         .backdrop_blur(space::XL)
         .border(space::LINE, a(P.text_primary, veil::RAISED))
-        .children(destinations.into_iter().map(|(label, id, screen)| {
-            let active = match (screen, s.screen) {
-                (Screen::Library(_), Screen::Library(_)) => true,
-                (target, current) => target == current,
-            };
-            let mut pill = el()
-                .key(format!("nav-{id}"))
-                .role("tab")
-                .label(label)
-                .focusable(true)
-                .on_press(move |state: &mut DesktopState| match screen {
-                    Screen::Home => state.open_home(),
-                    Screen::Library(_) => state.open_library(None),
-                    Screen::Rooms => state.open_rooms(),
-                })
-                .px(space::XL)
-                .py(space::XS + space::XS / 2.0)
-                .radius(PILL)
-                .hover(a(P.text_primary, veil::SOFT))
-                .child(
-                    text(label)
-                        .font(font(TypeRole::Caption, if active { 300.0 } else { 100.0 }))
-                        .color(if active {
-                            c(P.text_primary)
-                        } else {
-                            c(P.text_secondary)
-                        }),
-                );
-            if active {
-                pill = pill
-                    .fill(a(P.text_primary, veil::RAISED))
-                    .border(space::LINE, a(P.text_primary, veil::SOFT));
-            }
-            pill
-        }));
+        .max_w(width / 2.)
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .child(nav_tab(
+            "nav-home",
+            "Home",
+            s.screen == Screen::Home,
+            DesktopState::open_home,
+        ))
+        .children(pins.into_iter().map(|index| {
+            let shelf = &s.shelves[index];
+            nav_tab(
+                format!("nav-pin-{}", shelf.shelf_id),
+                &shelf.title,
+                active_pin && index == s.selection.0,
+                move |state| state.open_library(Some(index)),
+            )
+        }))
+        .child(nav_tab(
+            "nav-library",
+            "Library",
+            matches!(s.screen, Screen::Library(_)) && !active_pin,
+            |state| state.open_library(None),
+        ))
+        .child(nav_tab(
+            "nav-rooms",
+            "Rooms",
+            s.screen == Screen::Rooms,
+            DesktopState::open_rooms,
+        ));
 
     let sync_snap = s.room.syncplay.snapshot();
     let in_room = !s.room.room_id.is_empty();
@@ -790,9 +816,8 @@ fn hero_section(s: &DesktopState) -> El {
         Some(MediaItem::Movie(m)) => m.summary.clone(),
         // The episode's own Continue Watching summary; the series synopsis only when it has none.
         Some(MediaItem::Tv(ep)) => s.synopses.get(&ep.rating_key).cloned().or_else(|| {
-            s.shows
-                .iter()
-                .find(|show| show.key == ep.series_rating_key)
+            s.show_position(&ep.series_rating_key)
+                .and_then(|(tab, index)| s.shelf_shows(tab).get(index))
                 .and_then(|show| show.summary.clone())
         }),
         _ => s.featured_show().and_then(|show| show.summary.clone()),
@@ -917,12 +942,12 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
     let visible: Vec<(usize, &mpx_protocol::LibraryShelf)> = if s.is_live() {
         let mut out = Vec::new();
         if let Some(active) = s.shelves.get(s.selection.0)
-            && (!active.items.is_empty() || (s.selection.0 == 1 && !s.shows.is_empty()))
+            && (!active.items.is_empty() || !s.shelf_shows(s.selection.0).is_empty())
         {
             out.push((s.selection.0, active));
         }
         for (i, shelf) in s.shelves.iter().enumerate() {
-            if i != s.selection.0 && (!shelf.items.is_empty() || (i == 1 && !s.shows.is_empty())) {
+            if i != s.selection.0 && (!shelf.items.is_empty() || !s.shelf_shows(i).is_empty()) {
                 out.push((i, shelf));
             }
         }
@@ -1033,12 +1058,12 @@ fn shelf_tiles<'a>(
     shelf_idx: usize,
     shelf: &'a mpx_protocol::LibraryShelf,
 ) -> Vec<(usize, Tile<'a>)> {
-    let shows = shelf_idx == 1 && !s.shows.is_empty();
+    let shows = s.shelf_shows(shelf_idx);
     s.tile_order(shelf_idx)
         .into_iter()
         .filter_map(|i| {
-            let tile = if shows {
-                s.shows.get(i).map(Tile::Show)
+            let tile = if !shows.is_empty() {
+                shows.get(i).map(Tile::Show)
             } else {
                 shelf.items.get(i).map(Tile::Item)
             };
@@ -1123,7 +1148,7 @@ fn underline_tab(
         )
 }
 
-/// Library screen: underline switcher over server kinds (+ Downloads), then a wrapping grid.
+/// Library screen: underline switcher over server sections (+ Downloads), then a wrapping grid.
 fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
     let shelves = s.library_shelves();
     let mut switcher = row()
@@ -1214,10 +1239,30 @@ fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
         && s.shelves
             .get(s.selection.0)
             .is_some_and(|shelf| shelf.kind != MediaKind::LiveTv);
-    let mut bar = row()
-        .w_full()
-        .items_center()
-        .child(row().grow(1.0).min_w(0.0).child(switcher));
+    let mut bar = row().w_full().items_center().gap(space::SM).child(
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_x_wheel(true)
+            .child(switcher),
+    );
+    if tab == LibraryTab::Catalog
+        && let Some(pinned) = s.active_pin()
+    {
+        let label = if s.pending_pin.is_some() {
+            "Saving…"
+        } else if pinned {
+            "Unpin"
+        } else {
+            "Pin"
+        };
+        bar = bar.child(action(
+            "library-pin",
+            label,
+            DesktopState::toggle_library_pin,
+        ));
+    }
     if sortable {
         let label = s.library_sort.label();
         bar = bar.child(

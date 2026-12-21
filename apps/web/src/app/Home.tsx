@@ -1,6 +1,7 @@
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
+import type { PinnedSource } from "../client/pinnedSources";
 import { Hero, Shelf, type ShelfTileNav, Tile, type TileShape } from "../components/ui";
 
 export type Catalog = {
@@ -8,6 +9,8 @@ export type Catalog = {
   readonly libraries: readonly Library[];
   readonly channels: readonly Channel[];
   readonly continueWatching: readonly MediaItem[];
+  /** The account's synced sidebar pins, across every server, in the account's order. */
+  readonly pinned: readonly PinnedSource[];
 };
 
 /** Which item types a kind's shelf shows; containers (seasons, albums) open from their parent. */

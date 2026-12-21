@@ -26,6 +26,21 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     let guest = sign_in(origin)?;
     assert_eq!(host.endpoint.machine_identifier, "multiplex-local-pms");
     let catalog = host.catalog()?;
+    assert_eq!(
+        catalog
+            .pinned_sources
+            .iter()
+            .map(|s| s.directory_id.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2"]
+    );
+    if !scripted {
+        let tv = &catalog.pinned_sources[1];
+        host.toggle_pinned_source(tv, false)?;
+        assert_eq!(host.fetch_pinned_sources()?.len(), 1);
+        host.toggle_pinned_source(tv, true)?;
+        assert_eq!(host.fetch_pinned_sources()?[1].directory_id, "2");
+    }
     if scripted {
         assert_eq!(host.endpoint.server_name, "Local");
         assert_eq!(catalog.shelves[1].items.len(), 120);
@@ -740,6 +755,107 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     server
         .join()
         .map_err(|_| "fixture thread")?
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server =
+        std::thread::spawn(move || support::serve_catalog(listener, None, None, None, true));
+    let client = Client::new(Some(&origin))?;
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state = DesktopState::interactive_with_token(client.clone(), Some("account".into()));
+    build_app_spec().setup.ok_or("setup")?(&mut rt.state, std::sync::Arc::new(|| {}));
+    let wait =
+        |rt: &mut rune::Runtime<DesktopState>, ready: fn(&DesktopState) -> bool| -> TestResult {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !ready(&rt.state) {
+                rt.state.poll_live();
+                assert!(
+                    Instant::now() < deadline,
+                    "sidebar timed out: {}",
+                    rt.state.status
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            rt.update(|_, _| {});
+            rt.frame(0.);
+            Ok(())
+        };
+    wait(&mut rt, |s| !s.shelves.is_empty())?;
+    let titles: Vec<_> = rt
+        .state
+        .library_shelves()
+        .iter()
+        .map(|&i| rt.state.shelves[i].title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Anime", "TV Shows", "Cinema", "Empty", "Music", "Live TV", "Photos"
+        ]
+    );
+    let nav: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .filter(|key| key.starts_with("nav-"))
+        .collect();
+    assert_eq!(
+        nav,
+        [
+            "nav-home",
+            "nav-pin-4",
+            "nav-pin-2",
+            "nav-library",
+            "nav-rooms"
+        ]
+    );
+    rt.click("nav-pin-4");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
+    assert_eq!(rt.state.active_title, "Anime series");
+    assert_eq!(rt.state.library_count(rt.state.selection.0), 1);
+    assert!(rt.find_by_role("button", "Unpin").is_ok());
+    rt.click("nav-pin-2");
+    rt.frame(0.);
+    assert_eq!(rt.state.active_title, "Series 120");
+    assert_eq!(rt.state.library_count(rt.state.selection.0), 241);
+    rt.click("library-tab-0");
+    rt.frame(0.);
+    assert!(rt.find_by_role("button", "Pin").is_ok());
+    rt.click("library-pin");
+    wait(&mut rt, |s| s.pinned_shelves().contains(&0))?;
+    assert!(rt.find("nav-pin-10").is_some());
+    assert_eq!(rt.state.selection.0, 0);
+    let session = client.connect_with_token("account")?;
+    let keys = || -> TestResult<Vec<String>> {
+        Ok(session
+            .fetch_pinned_sources()?
+            .into_iter()
+            .map(|p| p.directory_id)
+            .collect())
+    };
+    assert_eq!(keys()?, ["4", "10", "10", "2", "88", "10"]);
+    rt.click("library-pin");
+    wait(&mut rt, |s| !s.pinned_shelves().contains(&0))?;
+    assert_eq!(keys()?, ["4", "10", "10", "2", "88"]);
+    assert!(rt.find("nav-pin-10").is_none());
+    rt.click("library-tab-4");
+    rt.frame(0.);
+    rt.click("library-pin");
+    wait(&mut rt, |s| s.status.contains("503"))?;
+    assert!(rt.find("nav-pin-12").is_none());
+    assert!(rt.find_by_role("button", "Pin").is_ok());
+    drop(rt);
+    session.delete("room-1")?;
+    server
+        .join()
+        .map_err(|_| "fixture thread panicked")?
         .map_err(|e| e.to_string())?;
     Ok(())
 }

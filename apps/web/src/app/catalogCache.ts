@@ -40,6 +40,7 @@ export const CatalogCache = {
       },
       libraries: catalog.libraries,
       continueWatching: catalog.continueWatching,
+      pinned: catalog.pinned,
     };
   },
 
@@ -65,6 +66,7 @@ export const CatalogCache = {
         libraries: snapshot.libraries,
         channels: [],
         continueWatching: snapshot.continueWatching,
+        pinned: snapshot.pinned ?? [],
       },
     };
   },

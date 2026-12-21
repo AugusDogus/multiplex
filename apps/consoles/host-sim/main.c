@@ -2227,18 +2227,18 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
   memcpy(ls->shelves, app->shelves, sizeof(ls->shelves));
   ls->active_shelf = app->active_shelf;
 
-  size_t total_items = 0u;
+  size_t total_items = 0u, by_kind[MPX_MEDIA_PHOTO + 1] = {0};
+  const MpxCatalogItem *play_item = mpx_app_focused_item(app);
   for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
-    total_items += app->shelves[s].item_count;
+    const MpxCatalogShelf *shelf = &app->shelves[s];
+    if (shelf->kind == MPX_MEDIA_MOVIE && shelf->item_count &&
+        !by_kind[MPX_MEDIA_MOVIE])
+      play_item = &shelf->items[0];
+    by_kind[shelf->kind] += shelf->item_count;
+    total_items += shelf->item_count;
   }
 
   /* 4. Open live HLS, decode real H.264 + AAC across >= 2 segments. */
-  const MpxCatalogItem *play_item = NULL;
-  if (app->shelves[MPX_MEDIA_MOVIE].item_count > 0u) {
-    play_item = &app->shelves[MPX_MEDIA_MOVIE].items[0];
-  } else {
-    play_item = mpx_app_focused_item(app);
-  }
   if (play_item == NULL || play_item->rating_key[0] == '\0') {
     fprintf(stderr, "ERROR: no playable catalog item found for HLS playback\n");
     return live_server_fail(ls);
@@ -2360,9 +2360,9 @@ static bool live_server_run(LiveServerSession *ls, MpxApp *app,
          ls->plex.server_version);
   printf("  [LIVE CATALOG] total=%zu | movies=%zu | shows=%zu | livetv=%zu | "
          "music=%zu | photos=%zu\n",
-         total_items, ls->shelves[0].item_count, ls->shelves[1].item_count,
-         ls->shelves[2].item_count, ls->shelves[3].item_count,
-         ls->shelves[4].item_count);
+         total_items, by_kind[MPX_MEDIA_MOVIE], by_kind[MPX_MEDIA_TV],
+         by_kind[MPX_MEDIA_LIVE_TV], by_kind[MPX_MEDIA_MUSIC],
+         by_kind[MPX_MEDIA_PHOTO]);
   printf("  [LIVE PLAYBACK] rating_key=%s | title=\"%s\" | segments=%" PRIu64
          " | bytes=%" PRIu64 " | ts_packets=%" PRIu64 " | video_pes=%" PRIu64
          " | audio_pes=%" PRIu64 " | pcm_frames=%" PRIu64

@@ -5,7 +5,9 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// One browsable section of the Library tab, also the target of Home shelf header chevrons.
-enum LibraryDestination: Hashable, CaseIterable, Sendable {
+/// The Library tab lists each server library on its own (`section`); Home drills into a kind.
+enum LibraryDestination: Hashable, Sendable {
+    case section(LibrarySection)
     case movies
     case tv
     case music
@@ -25,6 +27,7 @@ enum LibraryDestination: Hashable, CaseIterable, Sendable {
 
     var mediaKind: MediaKind? {
         switch self {
+        case let .section(section): MediaKind(sectionType: section.type)
         case .movies: .movies
         case .tv: .tv
         case .music: .music
@@ -35,12 +38,22 @@ enum LibraryDestination: Hashable, CaseIterable, Sendable {
     }
 
     var title: String {
-        mediaKind?.label ?? "Downloads"
+        if case let .section(section) = self { return section.title }
+        return mediaKind?.label ?? "Downloads"
+    }
+
+    /// Library sections match by key, so a renamed library keeps its selection across reloads.
+    func matches(_ other: LibraryDestination) -> Bool {
+        switch (self, other) {
+        case let (.section(lhs), .section(rhs)): lhs.key == rhs.key
+        default: self == other
+        }
     }
 }
 
-/// Library tab: a quiet text section switcher (Movies, TV Shows, Music, Live TV, Photos,
-/// Downloads) over a crisp poster grid, in the spirit of Infuse and the Apple TV app.
+/// Library tab: a quiet text switcher over every server library by name (pinned libraries first,
+/// in Plex pin order), then Live TV and Downloads, over a crisp poster grid, in the spirit of
+/// Infuse and the Apple TV app. The active library can be pinned or unpinned in Plex.
 public struct LibraryView: View {
     @State private var path = NavigationPath()
     @State private var selection: LibraryDestination?
@@ -81,23 +94,27 @@ public struct LibraryView: View {
         }
     }
 
-    /// Only sections with something in them: a kind with no items (or no libraries), Live TV
-    /// without channels, and Downloads with nothing downloaded are all hidden alike.
+    /// Only sections with something in them: an empty library, Live TV without channels, and
+    /// Downloads with nothing downloaded are all hidden alike.
     private var availableDestinations: [LibraryDestination] {
-        LibraryDestination.allCases.filter { destination in
-            switch destination.mediaKind {
-            case .liveTV?: !app.channels.isEmpty
-            case let kind?: app.libraries(of: kind).contains { !$0.items.isEmpty }
-            case nil: !app.downloads.entries.isEmpty
-            }
-        }
+        var destinations = app.orderedLibraries
+            .filter { !$0.items.isEmpty }
+            .map { LibraryDestination.section($0.section) }
+        if !app.channels.isEmpty { destinations.append(.liveTV) }
+        if !app.downloads.entries.isEmpty { destinations.append(.downloads) }
+        return destinations
     }
 
     private func resolvedDestination(in available: [LibraryDestination]) -> LibraryDestination {
-        if let selection, available.contains(selection) {
-            return selection
+        if let selection, let match = available.first(where: { $0.matches(selection) }) {
+            return match
         }
         return available.first ?? .downloads
+    }
+
+    private func library(for destination: LibraryDestination) -> Library? {
+        guard case let .section(section) = destination else { return nil }
+        return app.libraries.first { $0.section.key == section.key }
     }
 
     private func header(available: [LibraryDestination], current: LibraryDestination) -> some View {
@@ -108,6 +125,9 @@ public struct LibraryView: View {
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                if let library = library(for: current) {
+                    pinButton(for: library)
+                }
                 ServerSwitcherMenu(floatingPill: true)
             }
             .padding(.horizontal, theme.edgeInset)
@@ -142,6 +162,37 @@ public struct LibraryView: View {
                 .fill(theme.hairlineColor)
                 .frame(height: theme.hairline)
         }
+    }
+
+    /// Pins or unpins the active library in Plex, synced to every Plex client's sidebar.
+    private func pinButton(for library: Library) -> some View {
+        let isPinned = app.isLibraryPinned(library)
+        let isSaving = app.pinChangeInFlight.map { $0 == app.pinIdentity(for: library) } ?? false
+        let title = library.section.title
+        let label: String = isPinned ? "Unpin \(title) in Plex" : "Pin \(title) in Plex"
+        let state: String = isSaving ? "Saving" : (isPinned ? "Pinned" : "Not pinned")
+        return Button {
+            Task { await app.togglePinnedLibrary(library) }
+        } label: {
+            HStack(spacing: theme.gap / 4) {
+                Image(systemName: isPinned ? "pin.slash" : "pin")
+                    .font(theme.font(.overline).weight(.semibold))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                Text(isPinned ? "Unpin" : "Pin")
+                    .lineLimit(1)
+            }
+            .font(theme.font(.overline).weight(.semibold))
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .padding(.horizontal, theme.gap * 0.6)
+            .padding(.vertical, theme.gap * 0.35)
+            .multiplexGlass(in: Capsule(), interactive: true)
+            .opacity(isSaving ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
+            .contentShape(Capsule())
+        }
+        .multiplexPressStyle()
+        .disabled(app.pinChangeInFlight != nil)
+        .accessibilityLabel(label)
+        .accessibilityValue(state)
     }
 
     private func segment(_ destination: LibraryDestination, isSelected: Bool) -> some View {
@@ -189,6 +240,14 @@ struct LibraryDestinationContent: View {
 
     var body: some View {
         switch destination {
+        case let .section(section):
+            if let kind = MediaKind(sectionType: section.type) {
+                if kind == .photos {
+                    PhotosView(embedded: true, sectionKey: section.key, onOpenAlbum: reveal)
+                } else {
+                    LibraryGrid(kind: kind, section: section, reveal: reveal)
+                }
+            }
         case .movies:
             LibraryGrid(kind: .movies, reveal: reveal)
         case .tv:
@@ -208,8 +267,10 @@ struct LibraryDestinationContent: View {
 /// Poster grid for every library of one kind: three crisp posters across on compact iPhones,
 /// adaptive poster columns on iPad and Apple TV. Multiple libraries get quiet section headers.
 /// A compact item count and sort menu (Recently Added by default, like Web and Desktop) lead.
+/// With `section`, only that one library is shown.
 struct LibraryGrid: View {
     let kind: MediaKind
+    var section: LibrarySection?
     let reveal: (MediaItem) -> Void
     @State private var sort = LibrarySort.recentlyAdded
     @Environment(AppModel.self) private var app
@@ -226,7 +287,7 @@ struct LibraryGrid: View {
             return false
             #endif
         }()
-        let libraries = app.libraries(of: kind)
+        let libraries = app.libraries(of: kind).filter { section == nil || $0.section.key == section?.key }
         let shape = ItemTile.shape(for: kind)
         let tileWidth = isCompact ? theme.compactGridPosterWidth : theme.posterWidth
         let spacing = isCompact ? theme.compactGap : theme.gap
@@ -260,7 +321,7 @@ struct LibraryGrid: View {
                     }
                 }
                 if libraries.isEmpty {
-                    Text("No \(kind.label) libraries on \(app.server?.name ?? "this server").")
+                    Text(emptyMessage)
                         .font(theme.font(.body))
                         .foregroundStyle(theme.palette.textSecondary.color)
                 }
@@ -269,7 +330,13 @@ struct LibraryGrid: View {
             .padding(.vertical, theme.gap / 2)
         }
         .refreshable { await app.refresh() }
-        .navigationTitle(kind.label)
+        .navigationTitle(section?.title ?? kind.label)
+    }
+
+    private var emptyMessage: String {
+        let server = app.server?.name ?? "this server"
+        if let section { return "\(section.title) is not on \(server) anymore." }
+        return "No \(kind.label) libraries on \(server)."
     }
 
     private func sortBar(itemCount: Int) -> some View {

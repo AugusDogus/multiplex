@@ -11,6 +11,7 @@
 #include "mpx_app.h"
 #include "mpx_core.h"
 #include "mpx_hal.h"
+#include "mpx_http.h"
 #include "mpx_ws.h"
 
 #include "../../../apps/consoles/console_artwork.h"
@@ -185,9 +186,84 @@ static void server_websocket(int fd, const char *req) {
                "ws close frame received from HAL client");
 }
 
+static unsigned g_settings_posts;
+
+static void server_sidebar(int fd, char *req, size_t used, size_t cap) {
+  static char settings[4096] =
+      "[{\"id\":\"experience\",\"value\":\"{\\\"recentSearches\\\":["
+      "\\\"caf\\u00e9\\\"],\\\"sidebarSettings\\\":{\\\"pinnedSources\\\":["
+      "{\\\"machineIdentifier\\\":\\\"other\\\","
+      "\\\"providerIdentifier\\\":\\\"com.plexapp.plugins.library\\\","
+      "\\\"directoryID\\\":\\\"4\\\",\\\"custom\\\":42}],"
+      "\\\"hasCompletedSetup\\\":true},\\\"homeSettings\\\":{\\\"x\\\":1}}\"}]";
+  SERVER_CHECK(strstr(req, "Accept: application/json\r\n") &&
+                   strstr(req, "X-Plex-Product: Plex Web\r\n") &&
+                   strstr(req, "X-Plex-Version: ") &&
+                   strstr(req, "X-Plex-Platform: ") &&
+                   strstr(req, "X-Plex-Client-Identifier: hal\r\n") &&
+                   strstr(req, "X-Plex-Token: fallback\r\n"),
+               "Plex Web settings headers with fallback token");
+  if (!strncmp(req, "GET ", 4)) {
+    SERVER_CHECK(strstr(req, "/api/v2/user?includeSubscriptions=1&"
+                             "includeProviders=1&includeSettings=1&"
+                             "includeSharedSettings=1 HTTP/1.1"),
+                 "shared settings query");
+    char body[4200];
+    int n = snprintf(body, sizeof(body), "{\"settings\":%s}", settings);
+    server_respond(fd, "200 OK", "application/json", body, (size_t)n);
+    return;
+  }
+
+  SERVER_CHECK(
+      strstr(req, "POST /api/v2/user/settings?sharedSettings=1 HTTP/1.1") &&
+          strstr(req, "Content-Type: application/json\r\n") &&
+          strstr(req, "X-Plex-Session-Identifier: hal-pin\r\n"),
+      "shared settings POST and session");
+  char *body = strstr(req, "\r\n\r\n") + 4;
+  const char *header = strstr(req, "Content-Length: ");
+  size_t length;
+  if (!header || sscanf(header, "Content-Length: %zu", &length) != 1 ||
+      length >= cap - (size_t)(body - req)) {
+    SERVER_CHECK(false, "bounded settings POST");
+    return;
+  }
+  while (used < (size_t)(body - req) + length) {
+    ssize_t got = recv(fd, req + used, cap - used - 1, 0);
+    if (got <= 0) {
+      SERVER_CHECK(false, "complete settings POST");
+      return;
+    }
+    used += (size_t)got;
+  }
+  MpxStrSlice entries, entry;
+  bool first = true, hidden;
+  char experience[4096], id[32], type[16];
+  SERVER_CHECK(mpx_json_find_str((MpxStrSlice){body, length}, "value", settings,
+                                 sizeof(settings)) == MPX_OK,
+               "POST envelope encodes settings as a string");
+  entries = mpx_slice_from_cstr(settings);
+  SERVER_CHECK(
+      mpx_json_array_next(&entries, &first, &entry) == MPX_OK &&
+          mpx_json_find_str(entry, "id", id, sizeof(id)) == MPX_OK &&
+          !strcmp(id, "experience") &&
+          mpx_json_find_str(entry, "type", type, sizeof(type)) == MPX_OK &&
+          !strcmp(type, "json") &&
+          mpx_json_find_bool(entry, "hidden", &hidden) == MPX_OK && hidden &&
+          mpx_json_find_str(entry, "value", experience, sizeof(experience)) ==
+              MPX_OK &&
+          strstr(experience, "\"recentSearches\":[\"café\"]") &&
+          strstr(experience, "\"homeSettings\":{\"x\":1}") &&
+          strstr(experience, "\"hasCompletedSetup\":true") &&
+          strstr(experience, "\"custom\":42") &&
+          mpx_json_array_next(&entries, &first, &entry) == MPX_ERR_NOT_FOUND,
+      "only experience changes, preserving siblings and foreign pins");
+  ++g_settings_posts;
+  server_respond(fd, "200 OK", "application/json", "{}", 2);
+}
+
 /* Returns false when the main thread asked the server to stop. */
 static bool server_handle(int fd) {
-  char req[2048];
+  char req[8192];
   size_t used = 0u;
   req[0] = '\0';
   while (strstr(req, "\r\n\r\n") == NULL) {
@@ -210,7 +286,9 @@ static bool server_handle(int fd) {
   SERVER_CHECK(strstr(req, " HTTP/1.1\r\n") != NULL &&
                    strstr(req, "Host: 127.0.0.1:") != NULL,
                "HTTP/1.1 request with loopback Host header");
-  if (strncmp(req, "GET /identity ", 14) == 0) {
+  if (strstr(req, " /api/v2/user")) {
+    server_sidebar(fd, req, used, sizeof(req));
+  } else if (strncmp(req, "GET /identity ", 14) == 0) {
     static const char body[] = "{\"MediaContainer\":{\"machineIdentifier\":"
                                "\"hal-test-pms\",\"version\":\"1.40.0\"}}";
     server_respond(fd, "200 OK", "application/json", body, sizeof(body) - 1u);
@@ -363,6 +441,49 @@ static void verify_real_net(const char *name, MpxPlatformHal *hal,
     resp_buf[http_resp.body_len] = 0u;
     CHECK(strstr((const char *)resp_buf, "\"hal-test-pms\"") != NULL, name);
   }
+
+  /* Round trip a real escaped settings body over each HAL's HTTP stack. */
+  static uint8_t io[65536];
+  MpxPlexClient plex;
+  snprintf(url, sizeof(url), "http://127.0.0.1:%u", (unsigned)port);
+  CHECK(mpx_plex_init(&plex, hal->net, hal->storage, url, "hal", io,
+                      sizeof(io)) == MPX_OK,
+        name);
+  strcpy(plex.token, "fallback");
+  strcpy(plex.machine_id, "hal-test-pms");
+  static MpxApp app;
+  CHECK(mpx_app_init(&app, NULL, 0) == MPX_OK, name);
+  app.screen = MPX_SCREEN_DETAIL;
+  app.detail_option_idx = 2;
+  MpxCatalogShelf *shelf = &app.shelves[0];
+  shelf->kind = MPX_MEDIA_TV;
+  strcpy(shelf->section_key, "4");
+  strcpy(shelf->heading, "Anime \"HD\" \\ 日本");
+  MpxInputState accept = {.buttons_pressed = MPX_BTN_ACCEPT};
+  CHECK(mpx_app_tick(&app, &accept, 1) == MPX_OK &&
+            mpx_plex_toggle_detail_pin(&plex, &app) == MPX_OK &&
+            shelf->pinned && app.screen == MPX_SCREEN_HOME,
+        name);
+  MpxPlexPinnedSource pins[2] = {0};
+  size_t count = 0;
+  CHECK(mpx_plex_fetch_pinned_sources(&plex, pins, 2, &count) == MPX_OK &&
+            count == 2 && !strcmp(pins[0].machine_id, "other") &&
+            !strcmp(pins[1].machine_id, plex.machine_id) &&
+            !strcmp(pins[1].title, shelf->heading) &&
+            !strcmp(pins[1].source_type, "show") &&
+            !strcmp(pins[1].provider_id, "com.plexapp.plugins.library") &&
+            !strcmp(pins[1].key, "/library/sections/4/all") &&
+            !strcmp(pins[1].directory_id, "4"),
+        name);
+  CHECK(mpx_plex_toggle_pinned_source(&plex, &pins[1], true) == MPX_OK, name);
+  app.screen = MPX_SCREEN_DETAIL;
+  CHECK(mpx_app_tick(&app, &accept, 2) == MPX_OK &&
+            mpx_plex_toggle_detail_pin(&plex, &app) == MPX_OK && !shelf->pinned,
+        name);
+  CHECK(mpx_plex_toggle_pinned_source(&plex, &pins[1], false) == MPX_OK, name);
+  CHECK(mpx_plex_fetch_pinned_sources(&plex, pins, 2, &count) == MPX_OK &&
+            count == 1 && !strcmp(pins[0].machine_id, "other"),
+        name);
 
   /* Real loopback RFC 6455 WebSocket round trip. */
   snprintf(url, sizeof(url), "ws://127.0.0.1:%u/ws", (unsigned)port);
@@ -837,6 +958,7 @@ int main(void) {
 
   CHECK(server_stop(&server), "loopback server stopped and joined");
   CHECK(g_server_fail == 0, "loopback server observed only valid requests");
+  CHECK(g_settings_posts == 22u, "every HAL pins and unpins exactly once");
   CHECK(g_server_stops == 11u, "every HAL stopped its Plex transcode");
   CHECK(g_server_segments == 22u, "every HAL fetched segment 0 on open and seek");
   CHECK(g_server_ws_echoes == 11u, "every HAL completed one WebSocket echo");

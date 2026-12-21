@@ -425,6 +425,9 @@ static bool handle_request(int fd) {
     respond(fd, pending ? "{\"authToken\":null}"
                         : "{\"authToken\":\"test-token\"}");
     pending = false;
+  } else if (strstr(req, "GET /api/v2/user?")) {
+    assert(strstr(host, "Host: auth.test:"));
+    send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
   } else if (strstr(req, "GET /library/sections ")) {
     assert(strstr(host, "Host: 127.0.0.1:"));
     if (strstr(req, "X-Plex-Token: stale\r\n")) {
@@ -1607,8 +1610,10 @@ static void test_loopback(void) {
   assert(app.authenticated && app.screen == MPX_SCREEN_HOME && item);
   assert(!strcmp(item->rating_key, "101") && !strcmp(item->title, "Movie") &&
          item->progress_pct == 25 && item->duration_ms == 120000);
-  assert(app.shelves[MPX_MEDIA_LIVE_TV].item_count == 1 &&
-         !strcmp(app.shelves[MPX_MEDIA_LIVE_TV].items[0].title, "On Air"));
+  assert(!app.shelves[0].pinned && !strcmp(client.token, "pms-token"));
+  assert(app.shelves[1].kind == MPX_MEDIA_LIVE_TV &&
+         app.shelves[1].item_count == 1 &&
+         !strcmp(app.shelves[1].items[0].title, "On Air"));
   assert(app.shelves[MPX_MEDIA_MOVIE].item_count == 6 &&
          !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[5].rating_key, "106"));
   test_sync(&client);

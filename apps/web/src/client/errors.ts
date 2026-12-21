@@ -93,4 +93,13 @@ export class XmlMalformed extends S.TaggedError<XmlMalformed>()("XmlMalformed", 
   message: S.String,
 }) {}
 
+/**
+ * The account's `experience` setting on plex.tv is not the JSON object Plex Web writes, so
+ * changing a pin would overwrite settings this client cannot read.
+ */
+export class SidebarSettingsUnreadable extends S.TaggedError<SidebarSettingsUnreadable>()(
+  "SidebarSettingsUnreadable",
+  { message: S.String },
+) {}
+
 export type RequestError = NetworkError | HttpStatusError | DecodeError;

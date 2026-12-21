@@ -10,7 +10,38 @@ import { Route } from "./router";
 /** The three top-level destinations, the same on iOS, Android and Desktop. */
 export type Destination = "Home" | "Library" | "Rooms";
 
-const destinations: readonly Destination[] = ["Home", "Library", "Rooms"];
+/** A library section the account pinned in Plex, on the server being browsed. */
+export type PinnedTab = { readonly sectionKey: string; readonly title: string };
+
+/** The page the header marks current: a destination, or one library section. */
+export type NavCurrent =
+  | { readonly kind: "Destination"; readonly destination: Destination }
+  | { readonly kind: "Section"; readonly sectionKey: string };
+
+/** One link in the nav pill. */
+type NavItem =
+  | { readonly kind: "Destination"; readonly destination: Destination }
+  | { readonly kind: "Pinned"; readonly tab: PinnedTab };
+
+export const NavItems = {
+  /** `Home`, the pinned libraries in the account's order, then `Library` and `Rooms`. */
+  of: (pinned: readonly PinnedTab[]): readonly NavItem[] => [
+    { kind: "Destination", destination: "Home" },
+    ...pinned.map((tab): NavItem => ({ kind: "Pinned", tab })),
+    { kind: "Destination", destination: "Library" },
+    { kind: "Destination", destination: "Rooms" },
+  ],
+
+  /** A pinned tab is current on its own section; Library on any other library page. */
+  isCurrent: (item: NavItem, current: NavCurrent, pinned: readonly PinnedTab[]) => {
+    if (item.kind === "Pinned")
+      return current.kind === "Section" && current.sectionKey === item.tab.sectionKey;
+    if (current.kind === "Destination") return current.destination === item.destination;
+    return (
+      item.destination === "Library" && !pinned.some((p) => p.sectionKey === current.sectionKey)
+    );
+  },
+} as const;
 
 const destinationRoute = (destination: Destination): Route => {
   switch (destination) {
@@ -52,7 +83,9 @@ export const connectionLabel = (server: VerifiedServer) =>
   server.local ? "local" : server.relay ? "relay" : "remote";
 
 export type HeaderProps = {
-  readonly destination: Destination;
+  readonly current: NavCurrent;
+  /** Pinned libraries that exist on `server`, in the account's pin order. */
+  readonly pinned: readonly PinnedTab[];
   /** The page starts with a full-bleed hero the header floats over. */
   readonly overHero: boolean;
   /** Short progress text such as "Opening…", announced politely. */
@@ -61,6 +94,7 @@ export type HeaderProps = {
   readonly servers: readonly VerifiedServer[];
   readonly server: VerifiedServer;
   readonly onNavigate: (destination: Destination) => void;
+  readonly onOpenSection: (sectionKey: string) => void;
   readonly onSearch: () => void;
   readonly onSwitchServer: (machineIdentifier: string) => void;
   readonly onSettings: () => void;
@@ -68,8 +102,8 @@ export type HeaderProps = {
 };
 
 /**
- * Floating app header: wordmark left, a glass pill of the three destinations centred, and
- * Search plus one account/server pill on the right.
+ * Floating app header: wordmark left, a glass pill of the destinations (with the account's
+ * pinned libraries after Home) centred, and Search plus one account/server pill on the right.
  */
 export function Header(props: HeaderProps) {
   const scrolled = useScrolled();
@@ -92,15 +126,27 @@ export function Header(props: HeaderProps) {
         ) : null}
       </div>
       <nav className="web-nav" aria-label="Primary">
-        {destinations.map((destination) => (
+        {NavItems.of(props.pinned).map((item) => (
           <a
-            key={destination}
+            key={item.kind === "Pinned" ? `section-${item.tab.sectionKey}` : item.destination}
             className="web-nav__item"
-            href={Route.format(destinationRoute(destination))}
-            aria-current={destination === props.destination ? "page" : undefined}
-            onClick={(event) => InAppLink.follow(event, () => props.onNavigate(destination))}
+            href={Route.format(
+              item.kind === "Pinned"
+                ? { kind: "Section", sectionKey: item.tab.sectionKey }
+                : destinationRoute(item.destination),
+            )}
+            aria-current={
+              NavItems.isCurrent(item, props.current, props.pinned) ? "page" : undefined
+            }
+            onClick={(event) =>
+              InAppLink.follow(event, () =>
+                item.kind === "Pinned"
+                  ? props.onOpenSection(item.tab.sectionKey)
+                  : props.onNavigate(item.destination),
+              )
+            }
           >
-            {destination}
+            {item.kind === "Pinned" ? item.tab.title : item.destination}
           </a>
         ))}
       </nav>

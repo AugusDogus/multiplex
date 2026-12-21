@@ -39,7 +39,8 @@ class PlexHttp(
         method: HttpMethod = HttpMethod.GET,
         body: String? = null,
         timeoutMs: Long? = null,
-    ): PlexResult<T> = when (val raw = execute(operation, url, token, method, body, timeoutMs)) {
+        headers: Map<String, String> = emptyMap(),
+    ): PlexResult<T> = when (val raw = execute(operation, url, token, method, body, timeoutMs, headers = headers)) {
         is PlexResult.Err -> raw
         is PlexResult.Ok -> try {
             PlexResult.ok(PlexJson.decodeFromString(decoder, raw.value))
@@ -63,7 +64,8 @@ class PlexHttp(
         token: String? = null,
         method: HttpMethod = HttpMethod.POST,
         body: String? = null,
-    ): PlexResult<Unit> = execute(operation, url, token, method, body, null).map { }
+        headers: Map<String, String> = emptyMap(),
+    ): PlexResult<Unit> = execute(operation, url, token, method, body, null, headers = headers).map { }
 
     /** Raw body for the few plex.tv endpoints that only answer in XML (for example `/api/users`). */
     suspend fun xml(
@@ -80,9 +82,11 @@ class PlexHttp(
         body: String?,
         timeoutMs: Long?,
         accept: String = "application/json",
+        headers: Map<String, String> = emptyMap(),
     ): PlexResult<String> {
         val builder = Request.Builder().url(url).header("Accept", accept)
-        identity.headers.forEach { (name, value) -> builder.header(name, value) }
+        // Per-call headers win over the identity, for endpoints that only answer some products.
+        (identity.headers + headers).forEach { (name, value) -> builder.header(name, value) }
         if (token != null) builder.header("X-Plex-Token", token)
         val requestBody = (body ?: "").toRequestBody("application/json".toMediaType())
         when (method) {

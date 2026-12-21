@@ -35,6 +35,12 @@ public final class AppModel {
     public private(set) var server: VerifiedServer?
     public private(set) var continueWatching: [MediaItem] = []
     public private(set) var libraries: [Library] = []
+    /// The account's Plex-synced sidebar pins (`clients.plex.tv`), shared with every Plex client.
+    /// `nil` until loaded, or when they could not be read.
+    public private(set) var sidebarPins: SidebarPins?
+    /// The library whose pin is being saved; pin changes run one at a time so a failure rolls
+    /// back exactly.
+    public private(set) var pinChangeInFlight: PinnedSource.Identity?
     public private(set) var dvr: DVR?
     public private(set) var channels: [LiveChannel] = []
     public private(set) var guide: [EpgAiring] = []
@@ -207,6 +213,7 @@ public final class AppModel {
         server = nil
         continueWatching = []
         libraries = []
+        sidebarPins = nil
         dvr = nil
         channels = []
         guide = []
@@ -267,6 +274,7 @@ public final class AppModel {
             guard let selected = discovered.first(where: { $0.machineIdentifier == preferredID }) ?? discovered.first else {
                 throw .noServerFound
             }
+            if self.session?.token != session.token { sidebarPins = nil }
             self.session = session
             self.servers = discovered
             self.server = selected
@@ -345,7 +353,10 @@ public final class AppModel {
 
     public func reload() async throws(PlexError) {
         guard let server else { return }
+        let token = session?.token
+        async let pins = Self.loadSidebarPins(context, token: token)
         libraries = try await LibraryClient.all(context, server)
+        applyLoadedSidebarPins(await pins, token: token)
         await refreshContinueWatching()
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
         dvr = nil
@@ -406,6 +417,75 @@ public final class AppModel {
 
     public func libraries(of kind: MediaKind) -> [Library] {
         libraries.filter { $0.kind == kind }
+    }
+
+    // MARK: Pinned libraries (Plex-synced sidebar pins)
+
+    /// Pins in exact Plex order, across every server on the account.
+    public var pinnedSources: [PinnedSource] {
+        sidebarPins?.pinnedSources ?? []
+    }
+
+    /// Every library on the current server, pinned ones first in Plex pin order.
+    public var orderedLibraries: [Library] {
+        guard let server, let sidebarPins else { return libraries }
+        return sidebarPins.ordered(libraries, machineIdentifier: server.machineIdentifier)
+    }
+
+    public func pinIdentity(for library: Library) -> PinnedSource.Identity? {
+        guard let server else { return nil }
+        return PinnedSource.Identity.library(machineIdentifier: server.machineIdentifier, sectionKey: library.section.key)
+    }
+
+    public func isLibraryPinned(_ library: Library) -> Bool {
+        guard let identity = pinIdentity(for: library) else { return false }
+        return sidebarPins?.isPinned(identity) ?? false
+    }
+
+    /// Pins or unpins `library` in Plex. The change shows at once and is rolled back, with a
+    /// notice, if Plex does not save it.
+    public func togglePinnedLibrary(_ library: Library) async {
+        guard let session, let server, pinChangeInFlight == nil else { return }
+        let source = PinnedSource(section: library.section, server: server)
+        let pin = !isLibraryPinned(library)
+        let before = sidebarPins
+        pinChangeInFlight = source.identity
+        defer { pinChangeInFlight = nil }
+        let current = before ?? SidebarPins()
+        sidebarPins = pin ? current.pinning(source) : current.unpinning(source.identity)
+        do throws(PlexError) {
+            let saved = try await PlexSidebarPins.setPinned(pin, source, context, token: session.token)
+            guard self.session?.token == session.token else { return }
+            sidebarPins = saved
+        } catch {
+            guard self.session?.token == session.token else { return }
+            sidebarPins = before
+            let title = library.section.title
+            let outcome = pin
+                ? "Could not pin \"\(title)\" in Plex, so it is still unpinned."
+                : "Could not unpin \"\(title)\" in Plex, so it is still pinned."
+            presentNotice("\(outcome) \(error.userFacingMessage)")
+        }
+    }
+
+    nonisolated private static func loadSidebarPins(_ context: PlexContext, token: String?) async -> Result<SidebarPins, PlexError>? {
+        guard let token else { return nil }
+        do throws(PlexError) {
+            return .success(try await PlexSidebarPins.fetch(context, token: token))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Pins are optional: libraries still load when they cannot be read, just in server order.
+    private func applyLoadedSidebarPins(_ result: Result<SidebarPins, PlexError>?, token: String?) {
+        guard let result, session?.token == token, pinChangeInFlight == nil else { return }
+        switch result {
+        case let .success(pins):
+            sidebarPins = pins
+        case let .failure(error):
+            Self.log.error("Pinned libraries unavailable: \(error.description, privacy: .public)")
+        }
     }
 
     public func search(_ query: String) async -> [SearchHub] {

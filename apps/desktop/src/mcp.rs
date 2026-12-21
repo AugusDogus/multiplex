@@ -230,8 +230,8 @@ impl Call {
                     && let Some(i) = entries.iter().position(|e| e.key() == key)
                 {
                     s.choose_entry(i);
-                } else if let Some(index) = s.shows.iter().position(|show| show.key == key) {
-                    s.select_tile(1, index);
+                } else if let Some((tab, index)) = s.show_position(key) {
+                    s.select_tile(tab, index);
                 } else {
                     let (tab, index) = s
                         .shelves

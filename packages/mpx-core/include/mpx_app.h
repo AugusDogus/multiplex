@@ -24,7 +24,7 @@ enum {
   MPX_APP_META_MAX = 72,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_DETAIL_OPTIONS = 3
+  MPX_APP_DETAIL_OPTIONS = 4
 };
 
 typedef enum MpxScreen {
@@ -67,6 +67,8 @@ typedef struct MpxCatalogItem {
 typedef struct MpxCatalogShelf {
   MpxMediaKind kind;
   char heading[32];
+  char section_key[16];
+  bool pinned;
   MpxCatalogItem items[MPX_APP_MAX_ITEMS_PER_SHELF];
   size_t item_count;
 } MpxCatalogShelf;
@@ -98,7 +100,7 @@ typedef struct MpxApp {
   uint8_t pin_focus_idx;
   bool authenticated;
 
-  /* Catalog across all 5 media kinds */
+  /* One shelf per library, in sidebar order. */
   MpxCatalogShelf shelves[MPX_APP_SHELF_COUNT];
 
   /* Home D-pad focus graph + per-shelf focus memory */
@@ -113,6 +115,8 @@ typedef struct MpxApp {
   uint8_t detail_shelf;
   uint8_t detail_col;
   uint8_t detail_option_idx;
+  bool library_pin_requested;
+  MpxStatus library_pin_status;
 
   /* True ONLY when populated via mpx_app_seed_demo (offline fallback / visual oracle). */
   bool is_demo_mode;

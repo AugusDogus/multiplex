@@ -1,4 +1,62 @@
+import { Result, Schema as S } from "effect";
 import { machineIdentifier } from "./media";
+
+const SettingEntry = S.Struct({
+  id: S.String,
+  type: S.String,
+  value: S.String,
+  hidden: S.Boolean,
+  updatedAt: S.optionalKey(S.Number),
+});
+const SettingsEnvelope = S.Struct({ value: S.String });
+const parseEnvelope = S.decodeUnknownResult(S.fromJsonString(SettingsEnvelope));
+const parseEntries = S.decodeUnknownResult(S.fromJsonString(S.Array(SettingEntry)));
+
+interface StoredSetting {
+  id: string;
+  type: string;
+  value: string;
+  hidden: boolean;
+  updatedAt: number;
+}
+
+function defaultSettings(): StoredSetting[] {
+  return [
+    {
+      id: "experience",
+      type: "json",
+      value: JSON.stringify({
+        sidebarSettings: {
+          hasCompletedSetup: true,
+          pinnedSources: [
+            {
+              key: "/library/sections/1/all",
+              sourceType: "movie",
+              machineIdentifier,
+              providerIdentifier: "com.plexapp.plugins.library",
+              directoryID: "1",
+              title: "Movies",
+              serverFriendlyName: "Multiplex Local",
+              isFullOwnedServer: true,
+            },
+            {
+              key: "/library/sections/2/all",
+              sourceType: "show",
+              machineIdentifier,
+              providerIdentifier: "com.plexapp.plugins.library",
+              directoryID: "2",
+              title: "TV Shows",
+              serverFriendlyName: "Multiplex Local",
+              isFullOwnedServer: true,
+            },
+          ],
+        },
+      }),
+      hidden: true,
+      updatedAt: 1700000000,
+    },
+  ];
+}
 
 function profile(id: number, admin: boolean) {
   return {
@@ -14,7 +72,7 @@ function profile(id: number, admin: boolean) {
   };
 }
 
-function user(id: number, authToken: string, admin: boolean) {
+function user(id: number, authToken: string, admin: boolean, settings: readonly StoredSetting[]) {
   return {
     ...profile(id, admin),
     authToken,
@@ -35,6 +93,7 @@ function user(id: number, authToken: string, admin: boolean) {
     adsConsentSetAt: null,
     adsConsentReminderAt: null,
     attributionPartner: null,
+    settings,
     subscription: {
       active: true,
       status: "Active",
@@ -128,16 +187,48 @@ export function auth() {
   const tokens = new Map<string, number>();
   // Keep each approved account's managed profile separate from other PIN sign-ins.
   const homes = new Map<number, number>();
-  function account(req: Request, url: URL, id: number, token: string) {
+  const userSettings = new Map<number, StoredSetting[]>();
+  function settingsFor(id: number): StoredSetting[] {
+    let existing = userSettings.get(id);
+    if (!existing) {
+      existing = defaultSettings();
+      userSettings.set(id, existing);
+    }
+    return existing;
+  }
+  async function account(req: Request, url: URL, id: number, token: string) {
     const homeId = homes.get(id) ?? id;
     const path = url.pathname;
     if (req.method === "GET" || req.method === "HEAD") {
-      if (path === "/api/v2/user") return Response.json(user(id, token, homeId === id));
+      if (path === "/api/v2/user")
+        return Response.json(user(id, token, homeId === id, settingsFor(id)));
       if (path === "/api/users")
         return new Response(
           '<MediaContainer size="2"><User id="81" title="Sam &amp; Jo" username="samjo" thumb="/fixtures/still.png" /><User id="82" title="Alex" username="alex" thumb="/fixtures/still.png" /></MediaContainer>',
           { headers: { "Content-Type": "application/xml; charset=utf-8" } },
         );
+    }
+    if (req.method === "POST" && path === "/api/v2/user/settings") {
+      const envelope = parseEnvelope(await req.text());
+      if (Result.isFailure(envelope))
+        return Response.json({ error: "Invalid settings envelope" }, { status: 400 });
+      const entries = parseEntries(envelope.success.value);
+      if (Result.isFailure(entries))
+        return Response.json({ error: "Invalid settings array" }, { status: 400 });
+      const next = new Map(settingsFor(id).map((entry) => [entry.id, entry]));
+      const now = Math.floor(Date.now() / 1000);
+      for (const entry of entries.success) {
+        next.set(entry.id, {
+          id: entry.id,
+          type: entry.type,
+          value: entry.value,
+          hidden: entry.hidden,
+          updatedAt: entry.updatedAt ?? now,
+        });
+      }
+      const updated = Array.from(next.values());
+      userSettings.set(id, updated);
+      return Response.json({ settings: updated });
     }
     if (!path.startsWith("/api/v2/home/users")) return;
     const users = [profile(homeId, true), profile(2_000_000_000 - homeId, false)];

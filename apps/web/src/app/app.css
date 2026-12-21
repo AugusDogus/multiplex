@@ -61,7 +61,8 @@ code {
   inset-inline: 0;
   z-index: 5;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* The nav may shrink and scroll when many libraries are pinned. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
   gap: var(--web-space-3);
   block-size: var(--web-header-block);
@@ -133,14 +134,19 @@ code {
   border-radius: var(--web-radius-pill);
 }
 
-/* The three destinations; the current one is a filled inner pill. */
+/* The destinations and pinned libraries; the current one is a filled inner pill. */
 .web-nav {
   display: inline-flex;
   align-items: center;
   gap: calc(var(--web-space-1) / 2);
+  max-inline-size: 100%;
   padding: var(--web-space-1);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 .web-nav__item {
+  flex: none;
+  white-space: nowrap;
   padding: var(--web-space-1) var(--web-space-3);
   border-radius: var(--web-radius-pill);
   font-size: var(--mpx-font-size-caption);
@@ -848,6 +854,19 @@ a.mpx-button {
   border-block-end: var(--mpx-min-stroke) solid var(--web-glass-edge);
 }
 
+/* The shown section's own controls: pin to the top bar, then sort. */
+.web-library__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--web-space-2);
+}
+.web-library__pin {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-1);
+  margin-block-end: var(--web-space-2);
+}
+
 /* Text tabs with one underline that slides between them. */
 .web-tabbar {
   position: relative;
@@ -931,12 +950,6 @@ a.mpx-button {
 }
 .web-library__section-header:empty {
   display: none;
-}
-.web-library__section-title {
-  margin: 0;
-  font-family: var(--mpx-font-display);
-  font-size: var(--mpx-font-size-body);
-  font-weight: 700;
 }
 .web-library__count {
   font-size: var(--mpx-font-size-overline);

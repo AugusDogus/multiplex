@@ -270,6 +270,7 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
             "library" => {
                 let tabs = state.library_shelves();
                 assert_eq!(tabs.len(), 5);
+                assert_eq!(state.pinned_shelves(), tabs[..2]);
                 for (index, item) in
                     tabs.into_iter()
                         .zip(["First Light", "Series 120", "Track", "301 TV", "Photo"])
@@ -277,10 +278,16 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     let mut library = live(&catalog)?;
                     library.open_library(Some(index));
                     let count = item_count(library.library_count(index));
-                    check(
-                        library,
-                        &["Library", &catalog.shelves[index].title, item, &count],
-                    )?;
+                    let mut labels = vec!["Library", &catalog.shelves[index].title, item, &count];
+                    if index != 2 {
+                        // The fixture supplies Live TV through its DVR only.
+                        labels.push(if library.pinned_shelves().contains(&index) {
+                            "Unpin"
+                        } else {
+                            "Pin"
+                        });
+                    }
+                    check(library, &labels)?;
                 }
                 state.open_downloads();
                 &["Downloads", "No saved videos"]

@@ -7,6 +7,7 @@ import gg.multiplex.android.downloads.ProgressQueueStore
 import gg.multiplex.android.playback.TranscodeSessions
 import gg.multiplex.core.account.FriendsClient
 import gg.multiplex.core.account.PlexHomeClient
+import gg.multiplex.core.account.PlexSidebarPinsClient
 import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discovery.Discovery
 import gg.multiplex.core.media.LibraryClient
@@ -90,6 +91,7 @@ class AppGraph(context: Context) {
     val together = TogetherClient(plex, http)
     val plexHome = PlexHomeClient(plex, http)
     val friends = FriendsClient(plex, http)
+    val sidebarPins = PlexSidebarPinsClient(plex, http)
     val syncPlayTransport = OkHttpSyncPlayTransport(okHttp)
 
     /** Application-lifetime scope, so downloads keep going when the activity is recreated. */

@@ -59,6 +59,17 @@ const snapshot: CatalogSnapshot = {
     { kind: "movies", section: { key: "1", type: "movie", title: "Movies" }, items: [movie] },
   ],
   continueWatching: [{ ...movie, viewOffset: 60_000 }],
+  pinned: [
+    {
+      key: "source--movies--pms-1--com.plexapp.plugins.library--1",
+      sourceType: "movies",
+      machineIdentifier: "pms-1",
+      providerIdentifier: "com.plexapp.plugins.library",
+      directoryID: "1",
+      title: "Movies",
+      directoryIcon: "/:/resources/movie.png",
+    },
+  ],
 };
 const live = { mode: "Live" } as const;
 const token = "secret-token";
@@ -142,6 +153,12 @@ describe("catalog snapshot", () => {
   });
 });
 
+test("a snapshot saved before pins were synced still restores, with no pins", () => {
+  const { pinned: _, ...older } = snapshot;
+  expect(Storage.saveCachedCatalog(live, older, [token])).toBe("Saved");
+  expect(Storage.cachedCatalog(live)).toEqual(older);
+});
+
 describe("CatalogCache", () => {
   const server = { ...snapshot.server, accessToken: token };
   const ready = (accessToken: string): Ready => ({
@@ -153,6 +170,7 @@ describe("CatalogCache", () => {
       libraries: snapshot.libraries,
       channels: [],
       continueWatching: snapshot.continueWatching,
+      pinned: snapshot.pinned ?? [],
     },
   });
 

@@ -87,9 +87,10 @@ static MpxStatus request_pin(void) {
 static MpxStatus fetch_catalog(void) {
   MpxStatus st = mpx_plex_fetch_catalog(&g_plex, &g_app);
   printf("MPX_PLEX catalog=%d\n", st);
-  g_live = st == MPX_OK;
-  if (g_live)
+  if (st == MPX_OK) {
+    g_live = true;
     mpx_artwork_begin(&g_artwork, &g_app);
+  }
   return st;
 }
 
@@ -602,6 +603,12 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
     }
   } else {
     mpx_app_tick(&g_app, &input, frame_ms);
+    if (g_live && g_app.library_pin_requested) {
+      g_app.library_pin_status = mpx_plex_toggle_detail_pin(&g_plex, &g_app);
+      if (g_app.library_pin_status == MPX_OK &&
+          fetch_catalog() == MPX_ERR_UNAUTHORIZED)
+        renew_pin();
+    }
   }
   if (g_app.screen != MPX_SCREEN_ROOM)
     g_app.player_in_room = false;

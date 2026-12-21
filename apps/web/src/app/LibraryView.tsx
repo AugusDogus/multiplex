@@ -9,6 +9,7 @@ import {
   MediaKind,
   type MediaItem,
 } from "../client/library";
+import { type PinAction, SidebarPins } from "../client/pinnedSources";
 import { PlayerIcon } from "../components/ui";
 import { type Catalog, ChannelTile, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
@@ -33,6 +34,18 @@ const gridShape: Record<MediaKind, "poster" | "square" | "channel" | "photo"> = 
 const shownIn = (library: Library, items: readonly MediaItem[]) =>
   items.filter((i) => shelfTypes[library.kind].includes(i.type));
 
+const drawable = (library: Library) => shownIn(library, library.items).length > 0;
+
+/** The Library page an address names: a kind (or the first tab), or one section by key. */
+export type LibraryRoute = Extract<Route, { readonly kind: "Library" | "Section" }>;
+
+/** One Library tab: a real library section by its own title, or the Live TV guide. */
+export type LibraryTab =
+  | { readonly kind: "Section"; readonly library: Library; readonly pinned: boolean }
+  | { readonly kind: "LiveTv" };
+
+const sectionTitle = (library: Library) => library.section.title || MediaKind.label(library.kind);
+
 export const LibraryTabs = {
   /**
    * The kinds this server has something to show for, in tab order: a section with items it can
@@ -41,9 +54,74 @@ export const LibraryTabs = {
   available: (catalog: Catalog): readonly MediaKind[] =>
     tabOrder.filter(
       (kind) =>
-        catalog.libraries.some((l) => l.kind === kind && shownIn(l, l.items).length > 0) ||
+        catalog.libraries.some((l) => l.kind === kind && drawable(l)) ||
         (kind === "liveTv" && catalog.channels.length > 0),
     ),
+
+  /** Sections of this server the account has pinned, in the account's pin order. */
+  pinned: (catalog: Catalog): readonly Library[] =>
+    catalog.pinned.flatMap((pin) => {
+      const library = catalog.libraries.find(
+        (l) =>
+          drawable(l) &&
+          SidebarPins.isSection(pin, catalog.server.machineIdentifier, l.section.key),
+      );
+      return library === undefined ? [] : [library];
+    }),
+
+  /**
+   * Every section with something to draw, each its own tab under its own title: pinned ones
+   * first in pin order, then the rest in shared kind order (Live TV in its place).
+   */
+  of: (catalog: Catalog): readonly LibraryTab[] => {
+    const pinned = LibraryTabs.pinned(catalog);
+    const rest = tabOrder.flatMap((kind): readonly LibraryTab[] =>
+      kind === "liveTv"
+        ? catalog.channels.length > 0
+          ? [{ kind: "LiveTv" }]
+          : []
+        : catalog.libraries
+            .filter((l) => l.kind === kind && drawable(l) && !pinned.includes(l))
+            .map((library) => ({ kind: "Section", library, pinned: false })),
+    );
+    return [
+      ...pinned.map((library): LibraryTab => ({ kind: "Section", library, pinned: true })),
+      ...rest,
+    ];
+  },
+
+  /**
+   * The tab to show: the section asked for, else the first of the kind asked for, else the
+   * first tab the server has.
+   */
+  select: (tabs: readonly LibraryTab[], route: LibraryRoute): LibraryTab | undefined => {
+    const wanted =
+      route.kind === "Section"
+        ? tabs.find((t) => t.kind === "Section" && t.library.section.key === route.sectionKey)
+        : route.media === null
+          ? undefined
+          : tabs.find((t) =>
+              t.kind === "LiveTv" ? route.media === "liveTv" : t.library.kind === route.media,
+            );
+    return wanted ?? tabs[0];
+  },
+
+  /** Whether the server has a tab for section `sectionKey`. */
+  has: (catalog: Catalog, sectionKey: string) =>
+    LibraryTabs.of(catalog).some(
+      (t) => t.kind === "Section" && t.library.section.key === sectionKey,
+    ),
+
+  route: (tab: LibraryTab): LibraryRoute =>
+    tab.kind === "LiveTv"
+      ? { kind: "Library", media: "liveTv" }
+      : { kind: "Section", sectionKey: tab.library.section.key },
+
+  /** A section's own Plex title, else its kind. */
+  title: sectionTitle,
+
+  label: (tab: LibraryTab) =>
+    tab.kind === "LiveTv" ? MediaKind.label("liveTv") : sectionTitle(tab.library),
 
   /**
    * How many items a section grid holds: those it shows, plus pages not loaded yet. Loaded items
@@ -51,32 +129,34 @@ export const LibraryTabs = {
    */
   count: (loaded: number, shown: number, totalSize: number) =>
     Math.max(shown, totalSize - (loaded - shown)),
-
-  /** The tab to show: the one asked for when the server has it, else the first it has. */
-  resolve: (available: readonly MediaKind[], wanted: MediaKind | null): MediaKind | undefined =>
-    wanted !== null && available.includes(wanted) ? wanted : available[0],
 } as const;
 
+const tabId = (tab: LibraryTab) =>
+  tab.kind === "LiveTv" ? "live-tv" : `section-${tab.library.section.key}`;
+
+/** A pin change syncing to plex.tv; only one runs at a time. */
+export type PinSaving =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Saving"; readonly sectionKey: string };
+
 /**
- * The Library destination: a sliding-underline tab per media kind the server has, over a
- * responsive grid of every section of that kind. Matches the iOS and Android Library tab.
+ * The Library destination: a sliding-underline tab per library section the server has (pinned
+ * ones first, under their own titles) plus Live TV, over a responsive grid of that section.
  */
 export function LibraryView(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
-  readonly media: MediaKind | null;
-  readonly onKind: (kind: MediaKind) => void;
+  readonly route: LibraryRoute;
+  readonly pinSaving: PinSaving;
+  readonly onTab: (tab: LibraryTab) => void;
+  readonly onTogglePin: (library: Library, action: PinAction) => void;
   readonly onSelect: (item: MediaItem) => void;
   readonly onTune: (channel: Channel) => void;
 }) {
   const { catalog } = props;
-  const available = useMemo(() => LibraryTabs.available(catalog), [catalog]);
-  const current = LibraryTabs.resolve(available, props.media);
+  const tabs = useMemo(() => LibraryTabs.of(catalog), [catalog]);
+  const current = LibraryTabs.select(tabs, props.route);
   const [sort, setSort] = useState<LibrarySort>("addedAt:desc");
-  const sections = catalog.libraries.filter(
-    (l) => l.kind === current && shownIn(l, l.items).length > 0,
-  );
-  const guide = current === "liveTv" && catalog.channels.length > 0;
 
   return (
     <main className="web-library">
@@ -84,28 +164,31 @@ export function LibraryView(props: {
         <h1 className="web-library__title">Library</h1>
       </header>
       <div className="web-library__bar">
-        <TabBar kinds={available} current={current} onKind={props.onKind} />
-        {current !== undefined && !guide ? (
-          <label className="web-sort">
-            <span className="mpx-visually-hidden">Sort by</span>
-            <select
-              className="mpx-input"
-              value={sort}
-              onChange={(e) => {
-                const next = LibrarySort.all.find((s) => s === e.target.value);
-                if (next) setSort(next);
-              }}
-            >
-              {LibrarySort.all.map((option) => (
-                <option key={option} value={option}>
-                  {LibrarySort.label(option)}
-                </option>
-              ))}
-            </select>
-            <span className="web-sort__chevron" aria-hidden="true">
-              <PlayerIcon name="chevronDown" small />
-            </span>
-          </label>
+        <TabBar tabs={tabs} current={current} onTab={props.onTab} />
+        {current?.kind === "Section" ? (
+          <div className="web-library__actions">
+            <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
+            <label className="web-sort">
+              <span className="mpx-visually-hidden">Sort by</span>
+              <select
+                className="mpx-input"
+                value={sort}
+                onChange={(e) => {
+                  const next = LibrarySort.all.find((s) => s === e.target.value);
+                  if (next) setSort(next);
+                }}
+              >
+                {LibrarySort.all.map((option) => (
+                  <option key={option} value={option}>
+                    {LibrarySort.label(option)}
+                  </option>
+                ))}
+              </select>
+              <span className="web-sort__chevron" aria-hidden="true">
+                <PlayerIcon name="chevronDown" small />
+              </span>
+            </label>
+          </div>
         ) : null}
       </div>
       {current === undefined ? (
@@ -113,7 +196,7 @@ export function LibraryView(props: {
           {catalog.server.name} has no movie, TV, music, Live TV or photo libraries yet. Add one in
           Plex and it shows up here.
         </p>
-      ) : guide ? (
+      ) : current.kind === "LiveTv" ? (
         <ul className="web-grid" data-shape="channel" aria-label="Live TV channels">
           {catalog.channels.map((channel) => (
             <li key={channel.id}>
@@ -122,19 +205,41 @@ export function LibraryView(props: {
           ))}
         </ul>
       ) : (
-        sections.map((library) => (
-          <SectionGrid
-            key={`${catalog.server.machineIdentifier}-${library.section.key}-${sort}`}
-            client={props.client}
-            catalog={catalog}
-            library={library}
-            sort={sort}
-            titled={sections.length > 1}
-            onSelect={props.onSelect}
-          />
-        ))
+        <SectionGrid
+          key={`${catalog.server.machineIdentifier}-${current.library.section.key}-${sort}`}
+          client={props.client}
+          catalog={catalog}
+          library={current.library}
+          sort={sort}
+          onSelect={props.onSelect}
+        />
       )}
     </main>
+  );
+}
+
+/** Pins or unpins the shown section in the account's synced Plex sidebar and the top bar. */
+function PinButton(props: {
+  readonly tab: Extract<LibraryTab, { readonly kind: "Section" }>;
+  readonly saving: PinSaving;
+  readonly onToggle: (library: Library, action: PinAction) => void;
+}) {
+  const { library, pinned } = props.tab;
+  const title = sectionTitle(library);
+  const busy = props.saving.kind === "Saving" && props.saving.sectionKey === library.section.key;
+  return (
+    <button
+      type="button"
+      className="mpx-button web-library__pin"
+      data-variant="ghost"
+      aria-label={pinned ? `Unpin ${title} from the top bar` : `Pin ${title} to the top bar`}
+      aria-busy={busy}
+      disabled={props.saving.kind === "Saving"}
+      onClick={() => props.onToggle(library, pinned ? "unpin" : "pin")}
+    >
+      <PlayerIcon name="pin" small />
+      {pinned ? "Unpin" : "Pin"}
+    </button>
   );
 }
 
@@ -142,9 +247,9 @@ type Indicator = { readonly left: number; readonly width: number };
 
 /** Text tabs with one underline that slides to the current tab; each tab is a real link. */
 function TabBar(props: {
-  readonly kinds: readonly MediaKind[];
-  readonly current: MediaKind | undefined;
-  readonly onKind: (kind: MediaKind) => void;
+  readonly tabs: readonly LibraryTab[];
+  readonly current: LibraryTab | undefined;
+  readonly onTab: (tab: LibraryTab) => void;
 }) {
   const nav = useRef<HTMLElement>(null);
   const [indicator, setIndicator] = useState<Indicator | null>(null);
@@ -164,19 +269,20 @@ function TabBar(props: {
     const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
-  }, [props.current, props.kinds]);
+  }, [props.current, props.tabs]);
 
+  const currentId = props.current === undefined ? undefined : tabId(props.current);
   return (
     <nav className="web-tabbar" aria-label="Library sections" ref={nav}>
-      {props.kinds.map((kind) => (
+      {props.tabs.map((tab) => (
         <a
-          key={kind}
+          key={tabId(tab)}
           className="web-tabbar__tab"
-          href={Route.format({ kind: "Library", media: kind })}
-          aria-current={kind === props.current ? "page" : undefined}
-          onClick={(event) => InAppLink.follow(event, () => props.onKind(kind))}
+          href={Route.format(LibraryTabs.route(tab))}
+          aria-current={tabId(tab) === currentId ? "page" : undefined}
+          onClick={(event) => InAppLink.follow(event, () => props.onTab(tab))}
         >
-          {MediaKind.label(kind)}
+          {LibraryTabs.label(tab)}
         </a>
       ))}
       {indicator ? (
@@ -198,13 +304,12 @@ type Browse =
   | { readonly kind: "Failed"; readonly items: readonly MediaItem[]; readonly message: string }
   | { readonly kind: "Loaded"; readonly items: readonly MediaItem[]; readonly totalSize: number };
 
-/** Every item in one section, paged with "Load more"; titled when a kind has several. */
+/** Every item in one section, paged with "Load more". */
 function SectionGrid(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
   readonly library: Library;
   readonly sort: LibrarySort;
-  readonly titled: boolean;
   readonly onSelect: (item: MediaItem) => void;
 }) {
   const { client, catalog, library, sort } = props;
@@ -234,13 +339,12 @@ function SectionGrid(props: {
   }, [client, catalog.server, library.section.key, sort, start, attempt]);
 
   const shown = shownIn(library, browse.items);
-  const title = library.section.title || MediaKind.label(library.kind);
+  const title = sectionTitle(library);
   const more = browse.kind === "Loaded" && browse.items.length < browse.totalSize;
 
   return (
     <section className="web-library__section" aria-label={title}>
       <div className="web-library__section-header">
-        {props.titled ? <h2 className="web-library__section-title">{title}</h2> : null}
         {browse.kind === "Loaded" ? (
           <span className="web-library__count">
             {Format.itemCount(

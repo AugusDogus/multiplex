@@ -21,10 +21,12 @@ import gg.multiplex.android.ui.screens.resumeFor
 import gg.multiplex.android.ui.screens.resumeShelf
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.account.HomeUser
+import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.Section
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.PlexResult
@@ -124,18 +126,24 @@ class FeatureUnitTest {
     }
 
     @Test
-    fun `libraries tab lists only what the server can fill, in plex order`() {
+    fun `libraries tab gives every non-empty section its own tab, in plex order`() {
+        fun library(kind: MediaKind, key: String, title: String, empty: Boolean = false) =
+            Library(kind, Section(key, kind.name.lowercase(), title), if (empty) emptyList() else listOf(MediaItem(ratingKey = key, key = "/library/metadata/$key", type = "movie", title = key)))
+        val libraries = listOf(
+            library(MediaKind.Movies, "1", "Movies"),
+            library(MediaKind.Tv, "2", "TV Shows"),
+            library(MediaKind.Tv, "7", "Anime"),
+            library(MediaKind.Music, "3", "Music", empty = true),
+        )
         assertEquals(
-            listOf(LibraryTab.Movies, LibraryTab.Tv, LibraryTab.LiveTv, LibraryTab.Downloads),
-            LibraryTab.available(setOf(MediaKind.Tv, MediaKind.Movies), hasLiveTv = true, hasDownloads = true),
+            listOf("Movies", "TV Shows", "Anime", "Live TV", "Downloads"),
+            LibraryTab.available(libraries, "machine-den", pins = emptyList(), hasLiveTv = true, hasDownloads = true).map { it.label },
         )
         // A DVR section without channels is not a Live TV tab.
         assertEquals(
-            listOf(LibraryTab.Music, LibraryTab.Photos),
-            LibraryTab.available(setOf(MediaKind.Photos, MediaKind.Music, MediaKind.LiveTv), hasLiveTv = false, hasDownloads = false),
+            listOf("Movies", "TV Shows", "Anime"),
+            LibraryTab.available(libraries, "machine-den", pins = emptyList(), hasLiveTv = false, hasDownloads = false).map { it.label },
         )
-        // Every media kind has its own tab, so a Home shelf chevron always lands on its library.
-        assertEquals(MediaKind.entries.size, MediaKind.entries.map(LibraryTab::of).toSet().size)
     }
 
     // Track labels

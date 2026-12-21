@@ -27,6 +27,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
     case transport(operation: String, url: String, reason: String)
     case httpStatus(operation: String, url: String, status: Int)
     case decoding(operation: String, url: String, reason: String)
+    /// A request body could not be serialized, so nothing was sent.
+    case encoding(operation: String, reason: String)
     case cancelled(operation: String)
     case pinExpired(pinID: Int, code: String)
     case noServerFound
@@ -60,6 +62,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             "\(operation) failed at \(redacted(url)) with HTTP \(status). Nothing was changed locally; retry, and check the server is online if it persists."
         case let .decoding(operation, url, reason):
             "\(operation) got a response from \(redacted(url)) that Multiplex could not read (\(reason)). The server may be running an incompatible version."
+        case let .encoding(operation, reason):
+            "\(operation) could not build its request (\(reason)). Nothing was sent and your Plex settings are unchanged; retry, and report this if it persists."
         case let .cancelled(operation):
             "\(operation) was cancelled before it finished. Nothing was saved."
         case let .pinExpired(_, code):
