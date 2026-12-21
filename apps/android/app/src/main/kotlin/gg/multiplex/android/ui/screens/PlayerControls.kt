@@ -30,6 +30,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -203,16 +206,27 @@ private fun SheetHeading(title: String) {
     Text(title, style = MaterialTheme.typography.titleMedium, color = Multiplex.palette.textPrimary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter, vertical = Multiplex.spacing.quarter))
 }
 
+/**
+ * One picker row. The active row carries an accent check and a heavier label, so the current
+ * choice reads at a glance without relying on color alone.
+ */
 @Composable
 private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
     val palette = Multiplex.palette
     ListItem(
         onClick = onClick,
+        modifier = Modifier.semantics { this.selected = selected },
         trailingContent = if (selected) {
             { Icon(Icons.Default.Check, "Selected") }
         } else {
             null
         },
-        colors = ListItemDefaults.colors(containerColor = palette.surface2, contentColor = palette.textPrimary, trailingContentColor = palette.textPrimary),
-    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        colors = ListItemDefaults.colors(
+            containerColor = palette.surface2,
+            contentColor = if (selected) palette.textPrimary else palette.textSecondary,
+            trailingContentColor = palette.accent,
+        ),
+    ) {
+        Text(label, fontWeight = if (selected) FontWeight.SemiBold else null, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }

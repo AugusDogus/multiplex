@@ -41,7 +41,22 @@ object TrackLabels {
 
     /** Labels for an item's Plex subtitle streams; an embedded and an external file of one language read apart. */
     fun subtitles(streams: List<Stream>): List<String> =
-        unique(streams.map { subtitle(null, it) }, streams.map { listOfNotNull("External".takeIf { _ -> it.isExternal }) })
+        unique(streams.map { subtitle(null, it) }, streams.map { listOfNotNull(it.title, "External".takeIf { _ -> it.isExternal }) })
+
+    /** Viewer-facing channel layout (`Stereo`, `5.1`); null when the count is unknown. */
+    fun channelLayout(channels: Int?): String? = when (channels) {
+        null -> null
+        1 -> "Mono"
+        2 -> "Stereo"
+        3 -> "2.1"
+        6 -> "5.1"
+        7 -> "6.1"
+        8 -> "7.1"
+        else -> "${channels}ch".takeIf { channels > 0 }
+    }
+
+    private val accessibilityCue = Regex("""(?i)\b(?:SDH|CC)\b""")
+    private val forcedCue = Regex("""(?i)\bforced\b""")
 
     /** Keep language and accessibility cues. Container names are useless to a viewer. */
     private fun subtitle(option: TrackOption?, stream: Stream?): String {
@@ -58,7 +73,10 @@ object TrackLabels {
             title != null && title in setOf("SDH", "CC") && !base.contains(title, ignoreCase = true) -> "$base $title"
             else -> base
         }
-        return if (stream?.forced == true && !label.contains("forced", ignoreCase = true)) "$label Forced" else label
+        val sdh = stream?.hearingImpaired == true || option?.hearingImpaired == true
+        val forced = stream?.forced == true || option?.forced == true
+        val accessible = if (sdh && !accessibilityCue.containsMatchIn(label)) "$label SDH" else label
+        return if (forced && !forcedCue.containsMatchIn(accessible)) "$accessible Forced" else accessible
     }
 
     /**
@@ -89,12 +107,14 @@ object TrackLabels {
         }
     }
 
-    /** Plex's own titles first, then language and codec, then how the stream is delivered. */
+    /** Plex's own titles first, then language, codec and channels, then how the stream is delivered. */
     private fun streamDetails(stream: Stream): List<String> = listOfNotNull(
         stream.displayTitle,
         stream.title,
         stream.language ?: stream.languageCode,
         stream.codec?.uppercase(Locale.ROOT),
+        channelLayout(stream.channels),
+        "SDH".takeIf { stream.hearingImpaired },
         "Forced".takeIf { stream.forced },
         "External".takeIf { stream.isExternal },
     ).distinct()
@@ -102,5 +122,6 @@ object TrackLabels {
     private fun playerDetails(option: TrackOption): List<String> = listOfNotNull(
         option.language?.let { Locale.forLanguageTag(it).displayLanguage.ifBlank { it } },
         option.codec?.uppercase(Locale.ROOT),
+        channelLayout(option.channels),
     ).distinct()
 }

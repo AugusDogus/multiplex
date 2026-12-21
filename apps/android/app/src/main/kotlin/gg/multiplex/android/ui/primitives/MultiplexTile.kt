@@ -7,7 +7,6 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +42,8 @@ import gg.multiplex.tokens.MultiplexTokens
 
 /**
  * Poster / still / album / photo tile with the Multiplex Lift: scale and accent outline + glow on
- * focus (D-pad, keyboard), a softer lift on hover and press. Motion snaps under reduced motion.
+ * focus (D-pad, keyboard), a softer lift on hover, and a quick press-in on touch. Motion snaps
+ * under reduced motion.
  */
 @Composable
 fun MultiplexTile(
@@ -60,10 +60,9 @@ fun MultiplexTile(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
-    val pressed by interaction.collectIsPressedAsState()
     val target = when {
         focused -> MultiplexTokens.Focus.Scale
-        hovered || pressed -> MultiplexTokens.Focus.HoverScale
+        hovered -> MultiplexTokens.Focus.HoverScale
         else -> 1f
     }
     val scale by animateFloatAsState(target, Multiplex.liftSpec(), label = "lift")
@@ -82,6 +81,7 @@ fun MultiplexTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(aspect.ratio)
+                .pressScale(interaction)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale

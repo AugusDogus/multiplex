@@ -12,6 +12,9 @@ object RoomDeepLink {
     private val ROOM_ID = Regex("^[A-Za-z0-9_-]{1,128}$")
     private const val WEB_HOST = "multiplex.gg"
 
+    /** The shareable App Link for a room (`https://multiplex.gg/r/<id>`), or null when [roomId] could not round-trip through [parse]. */
+    fun invite(roomId: String): String? = roomId.takeIf(ROOM_ID::matches)?.let { "https://$WEB_HOST/r/$it" }
+
     fun parse(uri: String?): String? {
         if (uri == null) return null
         val parsed = try {

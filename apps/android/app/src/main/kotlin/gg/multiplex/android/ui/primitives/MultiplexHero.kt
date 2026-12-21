@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +28,17 @@ import coil3.size.Precision
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.tokens.MultiplexTokens
 
-/** Full-bleed backdrop hero with a canvas scrim and title, summary and actions. */
+/**
+ * Share of the hero, from the top, covered by the top scrim: enough for the status bar and the
+ * floating server, search and profile controls on every phone and tablet layout.
+ */
+private const val TOP_SCRIM_FRACTION = 0.32f
+
+/**
+ * Full-bleed backdrop hero with a canvas scrim and title, summary and actions. The backdrop is
+ * cropped from the top, where faces and subjects usually sit, and a top-down scrim keeps the
+ * status bar and floating top controls legible over any artwork.
+ */
 @Composable
 fun MultiplexHero(
     title: String,
@@ -59,9 +70,18 @@ fun MultiplexHero(
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        Box(
+            Modifier.fillMaxWidth().fillMaxHeight(TOP_SCRIM_FRACTION).background(
+                Brush.verticalGradient(
+                    0f to palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity),
+                    1f to palette.canvas.copy(alpha = 0f),
+                ),
+            ),
+        )
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(

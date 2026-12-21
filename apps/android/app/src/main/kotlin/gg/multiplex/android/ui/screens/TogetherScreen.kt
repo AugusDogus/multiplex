@@ -1,6 +1,11 @@
 package gg.multiplex.android.ui.screens
 
+import android.content.ClipData
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -22,29 +29,47 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
+import gg.multiplex.android.RoomDeepLink
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.ui.primitives.CopyFeedback
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexRoom
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.primitives.RoomChat
+import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Watch Together lobby (rooms on together.plex.tv, friends to invite) and the live room with seats, chat and reactions. */
 @Composable
@@ -56,18 +81,39 @@ fun TogetherScreen(viewModel: AppViewModel, home: Home, onWatch: () -> Unit) {
     when (val s = state) {
         is TogetherState.InRoom -> {
             val snapshot by s.session.state.collectAsStateWithLifecycle()
-            Column(Modifier.fillMaxSize().padding(chrome)) {
-                FilledTonalButton(onClick = onWatch, modifier = Modifier.padding(horizontal = spacing.gutter)) { Text("Start watching") }
-                MultiplexRoom(
-                    title = s.room.title,
-                    snapshot = snapshot,
-                    localUsername = home.session.user.username,
-                    onReady = { report(viewModel, s.session.setReady(it)) },
-                    onSend = { report(viewModel, s.session.sendChat(it)) },
-                    onReact = { report(viewModel, s.session.react(it.wire)) },
-                    onLeave = viewModel::leaveRoom,
-                    modifier = Modifier.weight(1f).fillMaxSize(),
-                )
+            val invite = remember(s.room.id) { RoomDeepLink.invite(s.room.id) }
+            val snackbar = remember { SnackbarHostState() }
+            val scope = rememberCoroutineScope()
+            Box(Modifier.fillMaxSize().padding(chrome)) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.padding(horizontal = spacing.gutter),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.half),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(onClick = onWatch) { Text("Start watching") }
+                        invite?.let { link ->
+                            CopyInviteButton(link, onCopied = {
+                                scope.launch {
+                                    // A repeat copy replaces the toast instead of queueing another.
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    snackbar.showSnackbar("Invite link copied")
+                                }
+                            })
+                        }
+                    }
+                    MultiplexRoom(
+                        title = s.room.title,
+                        snapshot = snapshot,
+                        localUsername = home.session.user.username,
+                        onReady = { report(viewModel, s.session.setReady(it)) },
+                        onSend = { report(viewModel, s.session.sendChat(it)) },
+                        onReact = { report(viewModel, s.session.react(it.wire)) },
+                        onLeave = viewModel::leaveRoom,
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                    )
+                }
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
         }
         is TogetherState.Lobby -> {
@@ -95,6 +141,55 @@ fun TogetherScreen(viewModel: AppViewModel, home: Home, onWatch: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/**
+ * Copies the room's invite link. The button confirms inline ("Copied" with a check) for
+ * [CopyFeedback.HOLD_MS]; both labels share one slot so the button never changes width, and the
+ * swap is an opacity crossfade, which reduced motion keeps.
+ */
+@Composable
+private fun CopyInviteButton(link: String, onCopied: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var feedback by remember(link) { mutableStateOf<CopyFeedback>(CopyFeedback.Idle) }
+    val copiedSerial = (feedback as? CopyFeedback.Copied)?.serial
+    LaunchedEffect(copiedSerial) {
+        if (copiedSerial == null) return@LaunchedEffect
+        delay(CopyFeedback.HOLD_MS)
+        feedback = feedback.expired(copiedSerial)
+    }
+    val fade = tween<Float>(MultiplexTokens.Motion.LiftMs, easing = MultiplexTokens.Motion.Easing)
+    val copiedAlpha by animateFloatAsState(if (copiedSerial != null) 1f else 0f, fade, label = "copied")
+    val interaction = remember { MutableInteractionSource() }
+    OutlinedButton(
+        onClick = {
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Watch Together invite", link)))
+                feedback = feedback.copied()
+                onCopied()
+            }
+        },
+        interactionSource = interaction,
+        modifier = Modifier.pressScale(interaction),
+    ) {
+        // Both labels keep the slot's width; only the visible one is announced.
+        Box(
+            Modifier.clearAndSetSemantics { contentDescription = if (copiedSerial != null) "Copied" else "Copy invite link" },
+            contentAlignment = Alignment.Center,
+        ) {
+            ButtonLabel(Icons.Default.ContentCopy, "Copy invite", Modifier.graphicsLayer { alpha = 1f - copiedAlpha })
+            ButtonLabel(Icons.Default.Check, "Copied", Modifier.graphicsLayer { alpha = copiedAlpha })
+        }
+    }
+}
+
+@Composable
+private fun ButtonLabel(icon: ImageVector, label: String, modifier: Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(ButtonDefaults.IconSize))
+        Text(label, maxLines = 1)
     }
 }
 

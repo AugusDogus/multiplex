@@ -55,6 +55,10 @@ data class Stream(
     val selected: Boolean = false,
     val default: Boolean = false,
     val forced: Boolean = false,
+    /** Audio channel count (`2`, `6`, `8`); null when PMS does not report it. */
+    val channels: Int? = null,
+    /** Subtitles for the deaf and hard of hearing (SDH), as newer PMS versions flag them. */
+    val hearingImpaired: Boolean = false,
     /** Server-relative path of a sidecar subtitle file (`/library/streams/{id}`); null for embedded streams. */
     val key: String? = null,
     /** Sidecar subtitle format as PMS reports it (`srt`, `ass`, `vtt`, ...). */

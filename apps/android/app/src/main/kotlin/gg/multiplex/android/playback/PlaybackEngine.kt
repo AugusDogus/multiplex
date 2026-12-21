@@ -68,6 +68,12 @@ data class TrackOption(
     val sidecarStreamId: Long? = null,
     /** Order among this type's tracks inside the media (supported or not); null for side-loaded files. */
     val embeddedIndex: Int? = null,
+    /** Audio channel count; null when unknown or not audio. */
+    val channels: Int? = null,
+    /** Flagged forced in the container (signs and foreign dialogue only). */
+    val forced: Boolean = false,
+    /** Flagged as describing music and sound (SDH / CC). */
+    val hearingImpaired: Boolean = false,
 )
 
 /** Audio and subtitle tracks of the current item, including ones this device cannot decode. */

@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -277,6 +278,9 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
                             supported = group.isTrackSupported(trackIndex),
                             sidecarStreamId = sidecar,
                             embeddedIndex = if (sidecar == null) embedded++ else null,
+                            channels = format.channelCount.takeIf { it != Format.NO_VALUE },
+                            forced = (format.selectionFlags and C.SELECTION_FLAG_FORCED) != 0,
+                            hearingImpaired = (format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0,
                         )
                     }
                 }

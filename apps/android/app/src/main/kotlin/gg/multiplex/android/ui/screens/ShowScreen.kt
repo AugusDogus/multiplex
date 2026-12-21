@@ -3,6 +3,7 @@ package gg.multiplex.android.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.formatClock
@@ -122,7 +124,8 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
             item(key = "hero") {
                 MultiplexHero(show.title, show.art ?: show.thumb, overline = heroMetadata(show), summary = show.summary) {
                     upNext?.let { episode ->
-                        Button(onClick = { play(episode) }) {
+                        val press = remember { MutableInteractionSource() }
+                        Button(onClick = { play(episode) }, interactionSource = press, modifier = Modifier.pressScale(press)) {
                             Icon(Icons.Default.PlayArrow, null)
                             Text(listOfNotNull(if (episode.progress != null) "Resume" else "Play", episodeNumber(episode)).joinToString(" "))
                         }

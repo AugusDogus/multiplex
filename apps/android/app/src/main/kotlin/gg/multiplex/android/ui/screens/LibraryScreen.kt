@@ -1,11 +1,15 @@
 package gg.multiplex.android.ui.screens
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,8 +29,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.downloads.DownloadState
@@ -36,6 +42,7 @@ import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.MediaItem
@@ -58,13 +65,20 @@ fun resumeFor(kind: MediaKind?, continueWatching: List<MediaItem>): List<MediaIt
     MediaKind.LiveTv, MediaKind.Music, MediaKind.Photos -> emptyList()
 }
 
-/** Bottom content padding that clears the floating navigation bar and mini-player. */
+/**
+ * Bottom content padding that clears the floating navigation bar, mini-player and the system
+ * navigation bar, so the last shelf always scrolls fully above the chrome.
+ */
 @Composable
-private fun bottomClearance() = LocalChromePadding.current.calculateBottomPadding() + Multiplex.spacing.gutter
+private fun bottomClearance(): Dp {
+    val chrome = LocalChromePadding.current.calculateBottomPadding()
+    val system = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return maxOf(chrome, system) + Multiplex.spacing.gutter
+}
 
 /**
- * Home: a hero, quick access to Live TV and Photos, unified Continue Watching across Movies and
- * TV, offline downloads, then a shelf per Movies, TV and Music library.
+ * Home: a hero, quick access to Live TV and Photos right under it, unified Continue Watching
+ * across Movies and TV, offline downloads, then a shelf per Movies, TV and Music library.
  */
 @Composable
 fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit, onLiveTv: () -> Unit, onPhotos: () -> Unit) {
@@ -82,14 +96,15 @@ fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: 
         } else {
             item(key = "top") { Spacer(Modifier.height(LocalChromePadding.current.calculateTopPadding())) }
         }
-        if (resume.isNotEmpty()) {
-            item(key = "continue") { ContinueWatchingShelf(resume, onResume = { viewModel.open(it); onPlay() }) }
-        }
+        // Secondary libraries sit with the hero, matching iOS and Web, never stranded by the nav bar.
         item(key = "kinds") {
             LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
                 item(key = "live") { KindChip(MediaKind.LiveTv.label, Icons.Default.LiveTv, onLiveTv) }
                 item(key = "photos") { KindChip(MediaKind.Photos.label, Icons.Default.PhotoLibrary, onPhotos) }
             }
+        }
+        if (resume.isNotEmpty()) {
+            item(key = "continue") { ContinueWatchingShelf(resume, onResume = { viewModel.open(it); onPlay() }) }
         }
         if (offline.isNotEmpty()) {
             item(key = "downloads") {
@@ -113,22 +128,31 @@ fun HomeScreen(home: Home, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: 
 @Composable
 private fun KindChip(label: String, icon: ImageVector, onClick: () -> Unit) {
     val palette = Multiplex.palette
+    val interaction = remember { MutableInteractionSource() }
     AssistChip(
         onClick = onClick,
         label = { Text(label) },
         leadingIcon = { Icon(icon, null) },
         colors = AssistChipDefaults.assistChipColors(containerColor = palette.surface2, labelColor = palette.textPrimary, leadingIconContentColor = palette.textPrimary),
+        interactionSource = interaction,
+        modifier = Modifier.pressScale(interaction),
     )
 }
 
 @Composable
 private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit) {
+    val play = remember { MutableInteractionSource() }
+    val details = remember { MutableInteractionSource() }
     MultiplexHero(item.title, item.art ?: item.thumb, overline = heroMetadata(item), summary = item.summary) {
-        Button(onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else onOpen(item) }) {
+        Button(
+            onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else onOpen(item) },
+            interactionSource = play,
+            modifier = Modifier.pressScale(play),
+        ) {
             Icon(Icons.Default.PlayArrow, null)
             Text(if (item.isPlayable) "Play" else "Open")
         }
-        FilledTonalButton(onClick = { onOpen(item) }) { Text("Details") }
+        FilledTonalButton(onClick = { onOpen(item) }, interactionSource = details, modifier = Modifier.pressScale(details)) { Text("Details") }
     }
 }
 
