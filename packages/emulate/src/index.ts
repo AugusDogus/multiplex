@@ -3,6 +3,15 @@ import { auth, resources } from "./auth";
 import { library, machineIdentifier, streams } from "./media";
 import { rooms } from "./rooms";
 
+export {
+  FaultProfile,
+  type FaultProxy,
+  type FaultProxyOptions,
+  type FaultProxyStats,
+  InvalidFaultProfile,
+  startFaultProxy,
+} from "./faultProxy";
+
 export const defaultPort = 32401;
 const cors = {
   "Access-Control-Allow-Origin": "*",
