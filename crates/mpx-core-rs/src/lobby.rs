@@ -45,6 +45,14 @@ impl LobbyMachine {
         }
     }
 
+    /// A new invitation changes the quorum. Reconnecting an existing seat does not.
+    pub fn invite(&mut self, user_id: u64) {
+        if self.invited_user_ids.insert(user_id) && !self.present_user_ids.contains(&user_id) {
+            self.everyone_present_sticky = false;
+            self.everyone_present_since_ms = None;
+        }
+    }
+
     /// Updates a participant's live presence and latches `everyone_present` once satisfied.
     pub fn set_presence(&mut self, user_id: u64, present: bool, now_ms: u64) {
         if present {

@@ -114,7 +114,7 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
         "Transport Player",
         "Active Video Surface",
         "MOVIE: Blade Runner 2049",
-        "TV: Severance S02E01",
+        "TV: Severance S2 · E1",
         "LIVE: 4.1 KRON-HD",
         "MUSIC: Time (FLAC 24-bit)",
         "PHOTO: Kyoto Dusk",
@@ -190,23 +190,17 @@ fn room_ready_toggle_flips_the_local_seat() {
 }
 
 #[test]
-fn copying_a_room_invite_shows_temporary_feedback() {
+fn only_the_host_can_invite_friends_and_no_link_is_copied() {
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
     let board = rune::clipboard::memory();
     rt.use_clipboard(&board);
     rt.frame(0.);
-    rt.click("copy-invite");
+    assert!(rt.find_by_role("button", "Invite friends").is_ok());
+    rt.click("invite-friends");
+    assert!(board.content().is_none());
+    rt.update(|s, _| s.room.local_user_id = 1002);
     rt.frame(0.);
-    assert_eq!(
-        board.content(),
-        Some(rune::ClipboardContent::new(format!(
-            "https://multiplex.gg/r/{}",
-            rt.state.room.room_id
-        )))
-    );
-    assert!(rt.find_by_role("status", "Invite link copied").is_ok());
-    rt.frame(3.);
-    assert!(rt.find_by_role("status", "Invite link copied").is_err());
+    assert!(rt.find("invite-friends").is_none());
 }
 
 #[test]

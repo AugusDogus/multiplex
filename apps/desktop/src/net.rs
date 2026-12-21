@@ -41,6 +41,12 @@ pub enum Error {
     Socket,
     #[error("Invalid SyncPlay 1.6.4 frame")]
     Frame,
+    #[error("This Plex PIN expired. Request a new code to sign in.")]
+    PinExpired,
+    #[error("Only the host can start playback once everyone is ready.")]
+    Lobby,
+    #[error("Only the room host can invite friends.")]
+    NotHost,
     #[error("Use a four-digit Plex Home PIN")]
     ProfilePin,
     #[error("Solo playback speed is unavailable in a Watch Together room")]
@@ -107,6 +113,13 @@ pub struct Pin {
     pub id: u64,
     pub code: String,
     auth_token: Option<String>,
+    pub expires_in: Option<u64>,
+}
+
+impl Pin {
+    pub fn prompt(&self) -> String {
+        format!("Enter {} at plex.tv/link", self.code)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -166,6 +179,7 @@ impl User {
 pub struct Room {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub source_uri: String,
     #[serde(default)]
     pub users: Vec<User>,
@@ -358,11 +372,17 @@ impl Client {
 
     pub fn poll(&self, pin: &Pin) -> Result<Option<Session>> {
         let plex = self.base("https://plex.tv");
-        let response: Pin = self.get(plex, &format!("/api/v2/pins/{}", pin.id), None)?;
+        let response: Pin = match self.get(plex, &format!("/api/v2/pins/{}", pin.id), None) {
+            Err(Error::Status(_, 404 | 410)) => return Err(Error::PinExpired),
+            response => response?,
+        };
         if response.id != pin.id || response.code != pin.code {
             return Err(Error::Invalid("PIN".into()));
         }
         let Some(token) = response.auth_token.filter(|s| !s.is_empty()) else {
+            if response.expires_in == Some(0) {
+                return Err(Error::PinExpired);
+            }
             return Ok(None);
         };
         self.connect_with_token(&token).map(Some)
@@ -507,6 +527,19 @@ fn syncplay_host_allowed(host: &str) -> bool {
 }
 
 impl Session {
+    /// Resolve media exclusively against previously verified servers and their own tokens.
+    pub(crate) fn room_source<'a>(&self, uri: &'a str) -> Result<(usize, &'a str)> {
+        self.servers
+            .iter()
+            .enumerate()
+            .find_map(|(index, server)| {
+                room_rating_key(uri, &server.endpoint.machine_identifier)
+                    .ok()
+                    .map(|key| (index, key))
+            })
+            .ok_or(Error::Media)
+    }
+
     pub(crate) fn remember_downloads(&self) -> Result<()> {
         if self.client.credentials.is_some() {
             crate::downloads::Scope::new(self).remember(&self.account_token)?;
@@ -747,6 +780,36 @@ impl Session {
             Some(&self.server_token),
         )
     }
+    pub(crate) fn tune(&self, dvr: &str, channel: &str) -> Result<Url> {
+        let segment = |value: &str| {
+            if matches!(value, "" | "." | "..") {
+                return Err(Error::Media);
+            }
+            Ok(url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>())
+        };
+        let path = format!(
+            "/livetv/dvrs/{}/channels/{}/tune",
+            segment(dvr)?,
+            segment(channel)?
+        );
+        let response: Value = self
+            .client
+            .request(
+                "POST",
+                &self.endpoint.connection.uri,
+                &path,
+                Some(&self.server_token),
+                None,
+            )?
+            .read_json()
+            .map_err(|_| Error::Invalid(path.clone()))?;
+        let part = response
+            .pointer("/MediaContainer/Metadata/0/Media/0/Part/0/key")
+            .or_else(|| response.pointer("/MediaContainer/Media/0/Part/0/key"))
+            .and_then(Value::as_str)
+            .ok_or(Error::Invalid(path))?;
+        self.stream(part)
+    }
     pub(crate) fn emulator_origin(&self) -> Option<&str> {
         self.client.emulator.as_deref()
     }
@@ -876,6 +939,14 @@ impl Session {
             .read_json()
             .map_err(|_| Error::Invalid("room".into()))
     }
+    pub fn invite_users(&self, room_id: &str, users: &[u64]) -> Result<()> {
+        self.room_request(
+            "POST",
+            &format!("{}/invite", room_path(room_id)?),
+            Some(json!({"users": users})),
+        )?;
+        Ok(())
+    }
     pub fn leave(&self, id: &str) -> Result<()> {
         if self.client.is_emulator() {
             self.room_request("POST", &format!("{}/leave", room_path(id)?), None)?;
@@ -888,10 +959,25 @@ impl Session {
     }
 }
 pub fn room_url_id(url: &str) -> Result<String> {
-    let id = url
-        .strip_prefix("multiplex://room/")
-        .or_else(|| url.strip_prefix("https://multiplex.gg/r/"))
-        .ok_or(Error::RoomId)?;
+    let parsed = Url::parse(url).map_err(|_| Error::RoomId)?;
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || url.contains(['\\', '%'])
+    {
+        return Err(Error::RoomId);
+    }
+    let prefix = match (parsed.scheme(), parsed.host_str()) {
+        ("multiplex", Some("room")) => "/",
+        ("https", Some("multiplex.gg")) => "/r/",
+        _ => return Err(Error::RoomId),
+    };
+    let id = parsed.path().strip_prefix(prefix).ok_or(Error::RoomId)?;
+    if !url.ends_with(parsed.path()) || url.contains("/../") || url.contains("/./") {
+        return Err(Error::RoomId);
+    }
     room_path(id)?;
     Ok(id.to_owned())
 }
@@ -913,7 +999,7 @@ mod tests {
 
     #[test]
     fn invite_links_and_friends_are_validated() -> Result<()> {
-        for url in ["multiplex://room/r_1", "https://multiplex.gg/r/r_1"] {
+        for url in ["multiplex://room/r_1", "https://MULTIPLEX.GG/r/r_1"] {
             assert_eq!(room_url_id(url)?, "r_1");
         }
         for url in [
@@ -981,6 +1067,7 @@ mod tests {
             id: 1,
             code: "TEST".to_owned(),
             auth_token: None,
+            expires_in: None,
         };
         assert!(matches!(live.approve_local(&pin), Err(Error::Origin)));
         assert!(matches!(room_path("../pins"), Err(Error::RoomId)));

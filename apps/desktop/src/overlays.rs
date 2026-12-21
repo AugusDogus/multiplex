@@ -1,6 +1,6 @@
 //! Transient UI shared by the library and the in-window player.
 use mpx_tokens::TypeRole;
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 use crate::{
     state::DesktopState,
@@ -8,58 +8,15 @@ use crate::{
     view::{P, a, c, font},
 };
 
-/// How long the "Invite link copied" toast stays up, matching Web's `copiedMs`.
-const INVITE_TOAST_SECS: f64 = 2.0;
-
 #[derive(Default)]
 pub(crate) struct Overlays {
     pub shortcuts: bool,
-    invite_until: Option<f64>,
 }
 
 impl Overlays {
-    pub fn copy_invite(state: &mut DesktopState, tx: &mut Tx) {
-        let link = format!("https://multiplex.gg/r/{}", state.room.room_id);
-        if let Err(error) = crate::net::room_url_id(&link) {
-            state.status = error.to_string();
-            return;
-        }
-        tx.copy(link);
-        let deadline = tx.clock() + INVITE_TOAST_SECS;
-        state.overlays.invite_until = Some(deadline);
-        tx.wake_at(deadline);
-    }
-
-    pub fn poll(&mut self, now: f64) -> bool {
-        self.invite_until.take_if(|until| now >= *until).is_some()
-    }
-
     pub fn draw(&self, mut root: El) -> El {
         if self.shortcuts {
             root = root.child(shortcuts());
-        }
-        if self.invite_until.is_some() {
-            const LABEL: &str = "Invite link copied";
-            root = root.child(
-                row()
-                    .pin(Some(0.), None, Some(0.), Some(space::GUTTER))
-                    .justify_center()
-                    .child(
-                        el().role("status")
-                            .label(LABEL)
-                            .px(space::LG)
-                            .py(space::MD)
-                            .radius(tokens::sheet_radius())
-                            .fill(c(P.surface2))
-                            .border(space::LINE, a(P.text_primary, veil::TRACK))
-                            .shadow(space::SM, space::LG, a(P.canvas, veil::GLASS))
-                            .child(
-                                text(LABEL)
-                                    .font(font(TypeRole::Caption, 200.))
-                                    .color(c(P.text_primary)),
-                            ),
-                    ),
-            );
         }
         root
     }
@@ -84,6 +41,7 @@ fn shortcuts() -> El {
             col()
                 .key("keyboard-shortcuts")
                 .role("dialog")
+                .modal(true, |s: &mut DesktopState| s.overlays.shortcuts = false)
                 .label("Keyboard shortcuts")
                 .padding(space::XL)
                 .gap(space::MD)

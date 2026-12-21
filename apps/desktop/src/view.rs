@@ -236,6 +236,13 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .child(header_bar(s))
         .child(body);
 
+    if s.pin_expired {
+        content = content.child(action(
+            "retry-pin",
+            "Request new PIN  ·  Enter",
+            DesktopState::retry_pin,
+        ));
+    }
     if prompt {
         let prompt = s.prompt();
         content = content.child(
@@ -438,10 +445,7 @@ fn header_bar(s: &DesktopState) -> El {
                     }),
             );
     let (headline, detail) = if in_room {
-        (
-            s.room.room_title.clone(),
-            format!("In sync  ·  {} ms", s.room.last_drift_ms.abs()),
-        )
+        (s.room.room_title.clone(), s.room.sync_status().into())
     } else if let Some(server) = &s.server_name {
         (
             server.clone(),
@@ -450,6 +454,7 @@ fn header_bar(s: &DesktopState) -> El {
     } else {
         (String::from("Watch Together"), String::from("Press R"))
     };
+    let sync_tint = sync_color(s.room.sync_status());
     let status_dot = |tint: Rgba8| {
         el().size(space::XS + space::LINE * 2.0, space::XS + space::LINE * 2.0)
             .radius(PILL)
@@ -511,14 +516,12 @@ fn header_bar(s: &DesktopState) -> El {
                         row()
                             .items_center()
                             .gap(space::XS + space::LINE)
-                            .child(status_dot(if in_room { P.sync_active } else { P.offline }))
-                            .child(text(detail).font(font(TypeRole::Overline, 0.0)).color(c(
-                                if in_room {
-                                    P.sync_active
-                                } else {
-                                    P.text_secondary
-                                },
-                            ))),
+                            .child(status_dot(sync_tint))
+                            .child(
+                                text(detail)
+                                    .font(font(TypeRole::Overline, 0.0))
+                                    .color(c(sync_tint)),
+                            ),
                     ),
             )
     };
@@ -594,18 +597,33 @@ fn header_bar(s: &DesktopState) -> El {
 }
 
 /// Episode code with middot spacing (`S1 · E1`, `S10 · E10`), matching the mobile and Web clients.
-fn episode_code(season: u32, episode: u32) -> String {
+pub fn episode_code(season: u32, episode: u32) -> String {
     format!("S{season} · E{episode}")
 }
 
 /// Compact duration rounded up to whole minutes: `45m`, `2h`, `1h 5m`.
-fn format_minutes(ms: u64) -> String {
+pub fn format_minutes(ms: u64) -> String {
     let minutes = ms.div_ceil(60_000);
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m}m"),
         (h, 0) => format!("{h}h"),
         (h, m) => format!("{h}h {m}m"),
     }
+}
+
+pub fn item_count(count: usize) -> String {
+    if count == 1 {
+        "1 item".into()
+    } else {
+        format!("{count} items")
+    }
+}
+
+pub fn remaining_time(duration_ms: u64, offset_ms: u64) -> String {
+    format!(
+        "{} left",
+        format_minutes(duration_ms.saturating_sub(offset_ms))
+    )
 }
 
 /// Remaining playback time of a partly watched movie or episode (`4m left`).
@@ -615,7 +633,7 @@ fn time_left(item: &MediaItem) -> Option<String> {
         MediaItem::Tv(ep) => (ep.view_offset_ms, ep.duration_ms),
         _ => return None,
     };
-    (offset > 0 && offset < duration).then(|| format!("{} left", format_minutes(duration - offset)))
+    (offset > 0 && offset < duration).then(|| remaining_time(duration, offset))
 }
 
 fn media_headings(item: &MediaItem) -> (String, String) {
@@ -1155,14 +1173,10 @@ fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
                     .w_full()
                     .gap(space::MD)
                     .child(
-                        text(if count == 1 {
-                            "1 item".to_owned()
-                        } else {
-                            format!("{count} items")
-                        })
-                        .key("library-count")
-                        .font(font(TypeRole::Caption, 0.0))
-                        .color(c(P.text_tertiary)),
+                        text(item_count(count))
+                            .key("library-count")
+                            .font(font(TypeRole::Caption, 0.0))
+                            .color(c(P.text_tertiary)),
                     )
                     .child(grid)
             }
@@ -1490,18 +1504,28 @@ fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
     seat
 }
 
+fn sync_color(status: &str) -> Rgba8 {
+    match status {
+        "In sync" => P.sync_active,
+        "Offline" => P.offline,
+        "Paused" => P.text_secondary,
+        _ => P.warning,
+    }
+}
+
 /// Watch Together room: a side drawer on Home/Library, or the centered Rooms screen.
 fn room_panel(s: &DesktopState, width: f32) -> El {
     let snap = s.room.syncplay.snapshot();
     let in_room = !s.room.room_id.is_empty();
-    let (sync_status, sync_tint) = if !in_room {
-        ("N  CREATE    J  JOIN", P.text_tertiary)
-    } else if !snap.paused {
-        ("IN SYNC", P.sync_active)
-    } else if s.room_can_start() {
-        ("LOBBY READY", P.sync_active)
+    let sync_status = if in_room || s.server_name.is_none() {
+        s.room.sync_status()
     } else {
-        ("WAITING FOR SEATS", P.warning)
+        "N  CREATE    J  JOIN"
+    };
+    let sync_tint = if in_room {
+        sync_color(sync_status)
+    } else {
+        P.text_tertiary
     };
 
     let mut title = row().w_full().items_center().gap(space::SM).child(
@@ -1512,24 +1536,10 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
             .font(font(TypeRole::Title, 300.0))
             .color(c(P.text_primary)),
     );
-    if in_room {
-        title = title.child(
-            el().key("copy-invite")
-                .role("button")
-                .label("Copy invite link")
-                .focusable(true)
-                .on_press(crate::overlays::Overlays::copy_invite)
-                .px(space::MD)
-                .py(space::SM)
-                .radius(PILL)
-                .fill(a(P.text_primary, veil::SOFT))
-                .hover(a(P.text_primary, veil::RAISED))
-                .child(
-                    text("Copy Invite")
-                        .font(font(TypeRole::Overline, 200.))
-                        .color(c(P.text_primary)),
-                ),
-        );
+    if in_room && s.room.is_host() {
+        title = title.child(action("invite-friends", "Invite friends", |s| {
+            s.send(Command::Friends)
+        }));
     }
     let header = col()
         .w_full()
@@ -1548,14 +1558,24 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
         )
         .child(title);
 
-    let header = if s.is_live() && !in_room && !s.is_offline() {
-        header.child(action("invite-friends", "Invite a friend", |s| {
-            s.send(Command::Friends)
-        }))
+    let header = if s.server_name.is_some() && !in_room && !s.is_offline() {
+        header.child(
+            row()
+                .gap(space::SM)
+                .flex_wrap()
+                .child(action("invite-friends", "Invite friends", |s| {
+                    s.send(Command::Friends)
+                }))
+                .child(action(
+                    "refresh-rooms",
+                    "Refresh",
+                    DesktopState::refresh_rooms,
+                )),
+        )
     } else {
         header
     };
-    let seats = col()
+    let mut seats = col()
         .key("room-seats")
         .role("list")
         .label("Watch Together Seats")
@@ -1571,6 +1591,29 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
                 .enumerate()
                 .map(|(idx, pt)| seat_row(s, idx, pt)),
         );
+
+    if !in_room && let Some(rooms) = &s.invitations {
+        if rooms.is_empty() {
+            seats = seats.child(
+                text("No active invitations")
+                    .font(font(TypeRole::Body, 100.))
+                    .color(c(P.text_secondary)),
+            );
+        }
+        for (i, room) in rooms.iter().enumerate() {
+            let button = action(
+                format!("join-room-{i}"),
+                format!("Join  ·  {}", room.title),
+                move |s| s.join_invitation(i),
+            )
+            .w_full();
+            seats = seats.child(if s.screen == Screen::Rooms && i == s.invitation_cursor {
+                button.fill(c(P.surface3))
+            } else {
+                button
+            });
+        }
+    }
 
     let footnote = text(if in_room {
         format!(
@@ -1604,14 +1647,14 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
             .fill(a(P.text_primary, veil::FAINT)),
     );
     if in_room {
-        panel = panel.child(room_controls(s, snap.paused));
+        panel = panel.child(room_controls(s));
     }
     panel.child(footnote)
 }
 
 /// Lobby controls: the local Ready toggle, the host's Start once every present seat is ready,
 /// and Leave Room.
-fn room_controls(s: &DesktopState, paused: bool) -> El {
+fn room_controls(s: &DesktopState) -> El {
     let me = s.local_seat();
     let ready = me.is_some_and(|p| p.is_ready);
     let mut controls = row()
@@ -1630,7 +1673,7 @@ fn room_controls(s: &DesktopState, paused: bool) -> El {
             )
             .checked(ready),
         );
-    if paused {
+    if s.room.phase == crate::state::RoomPhase::Lobby {
         controls = if me.is_some_and(|p| p.is_host) {
             controls.child(
                 action("room-start", "Start", DesktopState::start_room)
@@ -1851,16 +1894,15 @@ fn transport_overlay(s: &DesktopState) -> El {
     .border(space::LINE, a(P.text_primary, veil::FAINT))
     .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS));
 
-    let detail = s.server_name.as_ref().map_or_else(
-        || {
-            if s.is_offline() {
-                "Offline".into()
-            } else {
-                String::from("4K HDR10  ·  Direct Play")
-            }
-        },
-        |server| format!("On {server}"),
-    );
+    let detail = if s.is_offline() {
+        "Offline".to_owned()
+    } else if let Some(server) = &s.server_name {
+        format!("On {server}")
+    } else if s.is_live() {
+        "Connecting".to_owned()
+    } else {
+        "4K HDR10  ·  Direct Play".to_owned()
+    };
     let info = row()
         .grow(1.0)
         .flex_basis(0.0)
@@ -2028,15 +2070,19 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscree
             } else {
                 el()
             })
-            .child(action(
-                "player-settings",
-                if s.is_offline() {
-                    "Audio   ·   Subtitles"
-                } else {
-                    "Audio   ·   Subtitles   ·   Quality"
-                },
-                |s| s.panel = Panel::Settings,
-            )),
+            .child(if s.video_settings_available() {
+                action(
+                    "player-settings",
+                    if s.is_offline() {
+                        "Audio   ·   Subtitles"
+                    } else {
+                        "Audio   ·   Subtitles   ·   Quality"
+                    },
+                    |s| s.panel = Panel::Settings,
+                )
+            } else {
+                el()
+            }),
         );
     }
     let mut body = row()
@@ -2214,11 +2260,7 @@ fn settings(s: &DesktopState, mut list: El) -> El {
             );
         }
     }
-    if !s.is_offline()
-        && s.player
-            .as_ref()
-            .is_some_and(|(_, t)| matches!(t.media_kind, MediaKind::Movie | MediaKind::Tv))
-    {
+    if !s.is_offline() && s.video_settings_available() {
         list = list.child(heading("Streaming quality"));
         for q in crate::quality::Quality::ALL {
             list = list.child(option(
@@ -2350,24 +2392,40 @@ fn panel(s: &DesktopState, root: El) -> El {
             }
             "Plex Home"
         }
-        Panel::Friends(users) => {
+        Panel::Friends { users, selected } => {
             if users.is_empty() {
                 list = list.child(
-                    text("No Plex friends found")
+                    text("Add Plex friends at plex.tv to invite them to Watch Together.")
+                        .wrap()
                         .font(font(TypeRole::Caption, 100.))
                         .color(c(P.text_secondary)),
+                );
+            } else {
+                list = list.child(
+                    action(
+                        "send-invites",
+                        format!("Send invites ({})", selected.len()),
+                        DesktopState::invite_selected,
+                    )
+                    .disabled(selected.is_empty())
+                    .w_full(),
                 );
             }
             for user in users {
                 let id = user.id;
+                let checked = selected.contains(&id);
+                let label = if checked {
+                    format!("✓   {}", user.name())
+                } else {
+                    user.name().to_owned()
+                };
                 list = list.child(
-                    action(format!("friend-{id}"), user.name(), move |s| {
-                        s.create_room(vec![id])
-                    })
-                    .w_full(),
+                    action(format!("friend-{id}"), label, move |s| s.toggle_friend(id))
+                        .checked(checked)
+                        .w_full(),
                 );
             }
-            "Invite a friend"
+            "Invite friends"
         }
         Panel::Servers => {
             list = list
@@ -2415,7 +2473,11 @@ fn panel(s: &DesktopState, root: El) -> El {
                     && let MediaItem::Tv(ep) = item.as_ref()
                 {
                     let watched = info.watched || s.watched.contains(&ep.rating_key);
-                    let title = format!("E{:02} · {}", ep.episode_index, ep.title);
+                    let title = format!(
+                        "{} · {}",
+                        episode_code(ep.season_index, ep.episode_index),
+                        ep.title
+                    );
                     let h = DOCK_THUMB_H;
                     let thumbnail = el()
                         .size(
@@ -2442,8 +2504,8 @@ fn panel(s: &DesktopState, root: El) -> El {
                         )
                         .child(
                             text(format!(
-                                "{} min  {}",
-                                ep.duration_ms.div_ceil(60_000),
+                                "{}  {}",
+                                format_minutes(ep.duration_ms),
                                 if watched { "✓ Watched" } else { "" }
                             ))
                             .font(font(TypeRole::Overline, 100.))
@@ -2494,6 +2556,7 @@ fn panel(s: &DesktopState, root: El) -> El {
             }
             title.as_str()
         }
+        Panel::Settings if !s.video_settings_available() => return root,
         Panel::Settings => {
             list = settings(s, list);
             "Playback"
@@ -2501,6 +2564,7 @@ fn panel(s: &DesktopState, root: El) -> El {
     };
     let sheet = col()
         .key("picker")
+        .modal(true, |s: &mut DesktopState| s.panel = Panel::Closed)
         .role("dialog")
         .label(title.to_owned())
         .pin(None, Some(space::XL), Some(space::XL), Some(space::XL))

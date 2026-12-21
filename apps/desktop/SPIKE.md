@@ -1,6 +1,6 @@
 # Multiplex desktop
 
-Run `cargo run -p mpx-desktop` and enter the displayed PIN at `https://plex.tv/link`. The desktop saves verified PIN logins in `$XDG_CONFIG_HOME/multiplex/session.json` or `$HOME/.config/multiplex/session.json` with Unix mode `0600`. Live and individual emulator origins have separate entries. `MPX_PLEX_TOKEN` overrides the live login for one process. The server pill lists identity-verified servers and offers Plex Home profile switching, including PIN-protected accounts, and Sign Out for the current environment.
+Run `cargo run -p mpx-desktop` and enter the displayed PIN at `https://plex.tv/link`. If the code expires, press Enter or choose Request new PIN. The desktop saves verified PIN logins in `$XDG_CONFIG_HOME/multiplex/session.json` or `$HOME/.config/multiplex/session.json` with Unix mode `0600`. Live and individual emulator origins have separate entries. `MPX_PLEX_TOKEN` overrides the live login for one process. The server pill lists identity-verified servers and offers Plex Home profile switching, including PIN-protected accounts, and Sign Out for the current environment.
 
 For a local session, start `bun run emulate` and run the following command in another terminal.
 
@@ -15,9 +15,10 @@ The emulator approves its own PIN. Only an explicit loopback emulator origin all
 - Click a tab or use 1 through 5. Up and Down change libraries. Left and Right browse items.
 - Press / to search. Enter submits a query or selects an item. Choose a show, season and episode in the picker. Escape closes an overlay or stops playback.
 - Select Play or Resume to start a title. The desktop reports progress to Plex and shows Continue Watching when available.
-- Space pauses or resumes. Left and Right seek by 15 seconds during playback. A or S opens audio, subtitle and quality settings. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
-- R toggles Watch Together. N creates a room for the selection. Press I to invite a Plex friend by name. J accepts a room ID. Press Enter to join. Live Plex requires an invited seat. L leaves. Launch with `--room-url multiplex://room/ROOM_ID` or `--room-url https://multiplex.gg/r/ROOM_ID` to join after sign-in.
-- Y or I'm ready toggles your SyncPlay ready flag. The host's Start resumes playback once every present seat is ready. Copy Invite copies the room link.
+- Space pauses or resumes. Left and Right seek by 15 seconds during playback. For movies and episodes, A or S opens audio and subtitle settings. Streaming also offers quality controls. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
+- R toggles Watch Together. Open Rooms to browse invitations. Click a room or use Up, Down and Enter to join. J accepts a room ID. Live Plex requires an invited seat. Launch with `--room-url multiplex://room/ROOM_ID` to join after sign-in.
+- N creates a room for a movie or episode. Press I or choose Invite friends, select one or more Plex friends and choose Send invites. The host can also invite friends from an active room.
+- Y or I'm ready toggles your SyncPlay ready flag. The host can start playback once all invited seats are present and ready. L leaves the room. When the host leaves on live Plex, the room closes for everyone.
 
 A worker handles Plex REST, SyncPlay 1.6.4 and player commands. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, and track lobby presence. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
 

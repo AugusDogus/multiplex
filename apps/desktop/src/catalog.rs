@@ -41,7 +41,8 @@ struct Section {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Dvr {
-    epg_identifier: String,
+    key: Option<String>,
+    epg_identifier: Option<String>,
     lineup: String,
 }
 #[derive(Deserialize)]
@@ -50,7 +51,7 @@ struct Channel {
     id: Option<String>,
     key: Option<String>,
     identifier: Option<String>,
-    title: String,
+    title: Option<String>,
     grid_key: Option<String>,
     vcn: Option<String>,
     channel_vcn: Option<String>,
@@ -282,8 +283,10 @@ impl Entry {
             Self::Folder { title, .. } => title.clone(),
             Self::Playable(item, _) => match item.as_ref() {
                 MediaItem::Tv(e) => format!(
-                    "{} · S{:02}E{:02} · {}",
-                    e.series_title, e.season_index, e.episode_index, e.title
+                    "{} · {} · {}",
+                    e.series_title,
+                    crate::view::episode_code(e.season_index, e.episode_index),
+                    e.title
                 ),
                 _ => crate::state::media_item_title(item),
             },
@@ -349,6 +352,7 @@ pub struct Catalog {
     /// items loaded into the shelf.
     pub totals: [usize; TABS.len()],
     channels: HashMap<String, String>,
+    tuners: HashMap<String, String>,
 }
 
 /// Items displayed on a shelf row, deduplicating TV episodes to one poster per series.
@@ -387,6 +391,7 @@ impl Session {
         let machine = &self.endpoint.machine_identifier;
         let mut shows = Vec::new();
         let mut channels = HashMap::new();
+        let mut tuners = HashMap::new();
         let mut watched = HashSet::new();
         let mut totals = [0; TABS.len()];
         for section in sections {
@@ -405,14 +410,9 @@ impl Session {
             const SECTION_LIMIT: usize = 120;
             let mut start = 0;
             let mut seen = HashSet::new();
-            while filter == 2 || start < SECTION_LIMIT {
-                let remaining = if filter == 2 {
-                    SECTION_LIMIT
-                } else {
-                    SECTION_LIMIT - start
-                };
+            loop {
                 let path = format!(
-                    "/library/sections/{key}/all?type={filter}&sort=addedAt:desc&X-Plex-Container-Start={start}&X-Plex-Container-Size={remaining}"
+                    "/library/sections/{key}/all?type={filter}&sort=addedAt:desc&X-Plex-Container-Start={start}&X-Plex-Container-Size={SECTION_LIMIT}"
                 );
                 let page = self.pms::<Response>(&path)?.data;
                 let count = page.metadata.len();
@@ -428,11 +428,7 @@ impl Session {
                 if start == 0 {
                     totals[slot] += page.total_size.unwrap_or(count);
                 }
-                for item in
-                    page.metadata
-                        .into_iter()
-                        .take(if filter == 2 { count } else { remaining })
-                {
+                for item in page.metadata {
                     if item.view_count.unwrap_or_default() > 0 {
                         watched.insert(item.rating_key.clone());
                     }
@@ -467,21 +463,18 @@ impl Session {
             Err(error) => return Err(error),
         };
         for dvr in dvrs {
-            let epg = dvr.epg_identifier;
-            if epg.is_empty()
-                || epg == "."
-                || epg == ".."
-                || !epg
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b".:_-".contains(&c))
-            {
-                continue;
-            }
+            let epg = dvr.epg_identifier.filter(|id| {
+                !matches!(id.as_str(), "" | "." | "..")
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".:_-".contains(&c))
+            });
             let lineup =
                 url::form_urlencoded::byte_serialize(dvr.lineup.as_bytes()).collect::<String>();
             let lineup_channels =
                 match self.pms::<Response>(&format!("/livetv/epg/channels?lineup={lineup}")) {
                     Err(Error::Status(_, 403 | 404)) => {
+                        let Some(epg) = &epg else { continue };
                         match self.pms(&format!("/{epg}/lineups/{lineup}/channels")) {
                             Err(Error::Status(_, 403 | 404)) => continue,
                             response => response?,
@@ -502,11 +495,18 @@ impl Session {
                     channel_ids.insert(grid_key, channel.clone());
                 }
                 channel_ids.insert(channel.clone(), channel.clone());
+                if let Some(key) = &dvr.key {
+                    tuners.insert(channel.clone(), key.clone());
+                }
+                let title = ch
+                    .title
+                    .or_else(|| ch.call_sign.clone())
+                    .unwrap_or_else(|| channel.clone());
                 shelves[2].items.push(MediaItem::LiveTv(LiveTvChannel {
                     number: ch.vcn.or(ch.channel_vcn).unwrap_or_else(|| channel.clone()),
                     channel_key: channel,
-                    call_sign: ch.call_sign.unwrap_or_else(|| ch.title.clone()),
-                    title: ch.title,
+                    call_sign: ch.call_sign.unwrap_or_else(|| title.clone()),
+                    title,
                     is_hd: false,
                     artwork: ArtworkRef {
                         thumb: ch.thumb,
@@ -515,6 +515,7 @@ impl Session {
                     server_machine_id: machine.clone(),
                 }));
             }
+            let Some(epg) = epg else { continue };
             if channel_ids.is_empty() {
                 continue;
             }
@@ -576,6 +577,7 @@ impl Session {
             shelves,
             guide,
             channels,
+            tuners,
         })
     }
 
@@ -789,7 +791,15 @@ impl Session {
             MediaItem::Tv(t) => &t.part_key,
             MediaItem::Music(m) => &m.part_key,
             MediaItem::Photo(p) => &p.part_key,
-            MediaItem::LiveTv(c) => catalog.channels.get(&c.channel_key).ok_or(Error::Media)?,
+            MediaItem::LiveTv(c) => {
+                let part = catalog.channels.get(&c.channel_key);
+                if let Some(dvr) = catalog.tuners.get(&c.channel_key)
+                    && (self.emulator_origin().is_none() || part.is_none())
+                {
+                    return self.tune(dvr, &c.channel_key);
+                }
+                part.ok_or(Error::Media)?
+            }
         };
         self.stream(key)
     }

@@ -43,6 +43,9 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
         assert_eq!(channel.channel_key, "303");
         assert_eq!(channel.number, "5.2");
         assert_eq!(catalog.shelves[2].items[3].key(), "304");
+        let live = &catalog.shelves[2].items[4];
+        assert_eq!(mpx_desktop::state::media_item_title(live), "9.1 KXYZ");
+        assert_eq!(host.playback_url(&catalog, live)?.path(), "/tuned.m3u8");
         for path in [
             "https://example.org/image",
             "//example.org/image",
@@ -79,6 +82,9 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     let id = room.id.clone();
     assert!(host.rooms()?.iter().any(|r| r.id == id));
     assert_eq!(host.room(&id)?.title, "Desktop test");
+    if scripted {
+        host.invite_users(&id, &[3, 4])?;
+    }
     let mut a = Syncplay::connect(&host, room)?;
     let mut b = Syncplay::connect(&guest, guest.join(&id)?)?;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -140,7 +146,10 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
             mods: rune::Mods::default(),
         });
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.active_kind, rt.state.shelves[tab - 1].kind);
+        assert_eq!(
+            rt.state.active_kind,
+            rt.state.shelves[rt.state.library_shelves()[tab - 1]].kind
+        );
         rt.key(rune::KeyEvent {
             key: rune::Key::Enter,
             mods: rune::Mods::default(),
@@ -158,6 +167,27 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     guest.leave(&id)?;
     drop(a);
     host.delete(&id)?;
+    Ok(())
+}
+
+#[test]
+fn movies_tracks_and_photos_continue_past_the_first_120_items() -> TestResult {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server =
+        std::thread::spawn(move || support::serve_catalog(listener, None, None, None, true));
+    let session = sign_in(&origin)?;
+    let catalog = session.catalog()?;
+    session.delete("room-1")?;
+    server
+        .join()
+        .map_err(|_| "scripted server panicked")?
+        .map_err(|e| e.to_string())?;
+    for (index, kind) in [(0, "movie"), (3, "track"), (4, "photo")] {
+        let items = &catalog.shelves[index].items;
+        assert_eq!(items.len(), 125);
+        assert_eq!(items[124].key(), format!("{kind}-124"));
+    }
     Ok(())
 }
 

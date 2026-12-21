@@ -18,7 +18,7 @@ use url::Url;
 
 use crate::{
     net::{Error, Result, Room, Session, User, now_ms},
-    state::WatchTogetherState,
+    state::{RoomPhase, WatchTogetherState},
 };
 
 #[derive(Deserialize)]
@@ -159,10 +159,85 @@ impl LivenessWatchdog {
     }
 }
 
+/// The socket endpoint, already validated by Session, selects the wire dialect.
+pub struct Frames {
+    emulator: bool,
+}
+
+impl Frames {
+    pub fn for_host(host: &str) -> Self {
+        Self {
+            emulator: matches!(host, "localhost" | "127.0.0.1" | "[::1]"),
+        }
+    }
+
+    pub fn hello(&self, room: &str, user: u64, device: &str) -> Value {
+        let username = json!({"userID":user.to_string(),"deviceIdentifier":device,"deviceName":"Multiplex Desktop"}).to_string();
+        json!({"Hello":{"version":"1.6.4","room":{"name":room},"username":username}})
+    }
+
+    pub fn ready(&self, value: bool) -> Value {
+        json!({"Set":{"ready":{"isReady":value}}})
+    }
+
+    pub fn after_hello(&self, source: &str, now: u64) -> Vec<Value> {
+        let mut frames = vec![json!({"List":{}})];
+        if !source.is_empty() {
+            let name = json!({"ads":{"playing":false},"uri":source}).to_string();
+            frames.push(json!({"Set":{"file":{"name":name}}}));
+        }
+        frames.push(self.ready(true));
+        if self.emulator {
+            frames.push(json!({"Ping":now}));
+        }
+        frames
+    }
+
+    pub fn pong(&self, value: Value) -> Option<Value> {
+        self.emulator.then(|| json!({"Pong":value}))
+    }
+
+    pub fn control(
+        &self,
+        command: u64,
+        position_ms: u64,
+        paused: bool,
+        seek: bool,
+        now: u64,
+    ) -> Value {
+        let mut frame = json!({"State":{
+            "playstate":{"paused":paused,"position":position_ms as f64/1000.0,"doSeek":seek,"setBy":null},
+            "ignoringOnTheFly":{"client":command,"server":0},"ping":{"clientLatencyCalculation":now as f64/1000.0}}});
+        if self.emulator {
+            frame["State"]["commandId"] = json!(command);
+        }
+        frame
+    }
+
+    pub fn acknowledge(
+        &self,
+        position: f64,
+        paused: bool,
+        server: u64,
+        mut ping: Value,
+        now: u64,
+    ) -> Result<Value> {
+        if !ping.is_object() {
+            return Err(Error::Frame);
+        }
+        ping["clientLatencyCalculation"] = json!(now as f64 / 1000.0);
+        Ok(
+            json!({"State":{"playstate":{"position":position,"paused":paused,"doSeek":false},
+            "ignoringOnTheFly":{"client":0,"server":server},"ping":ping}}),
+        )
+    }
+}
+
 pub struct Syncplay {
     ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
     pub state: WatchTogetherState,
-    is_emulator: bool,
+    frames: Frames,
+    source_uri: String,
     watchdog: LivenessWatchdog,
     before_claim: Option<SyncplayMachine>,
     pub last_pong: Option<u64>,
@@ -173,6 +248,7 @@ impl WatchTogetherState {
         let host = users.first().map_or(0, |u| u.id);
         let now = now_ms();
         Self {
+            phase: RoomPhase::Offline,
             room_id: String::new(),
             room_title: "Watch Together".into(),
             participants: users
@@ -188,6 +264,15 @@ impl WatchTogetherState {
             local_user_id: 0,
             last_drift_ms: 0,
             clock_ms: now,
+        }
+    }
+    pub(crate) fn invited(&mut self, users: &[User]) {
+        for user in users {
+            if !self.participants.iter().any(|p| p.plex_user_id == user.id) {
+                self.lobby.invite(user.id);
+                self.participants
+                    .push(participant(user.id, user.name(), false));
+            }
         }
     }
     fn presence(&mut self, name: &str, present: bool, ready: Option<bool>) {
@@ -276,16 +361,19 @@ impl Syncplay {
         state.room_id = room.id;
         state.room_title = room.title;
         state.local_user_id = session.user.id;
-        let username=json!({"userID":session.user.id.to_string(),"deviceIdentifier":device,"deviceName":"Multiplex Desktop"}).to_string();
+        state.phase = RoomPhase::Connecting;
+        let frames = Frames::for_host(url.host_str().ok_or(Error::Socket)?);
+        let hello = frames.hello(&state.room_id, session.user.id, &device);
         let mut this = Self {
             ws: Some(ws),
             state,
-            is_emulator: session.emulator_origin().is_some(),
+            frames,
+            source_uri: room.source_uri,
             watchdog: LivenessWatchdog::new(15_000, 5_000),
             before_claim: None,
             last_pong: None,
         };
-        this.send(json!({"Hello":{"version":"1.6.4","room":{"name":this.state.room_id},"username":username}}))?;
+        this.send(hello)?;
         Ok(this)
     }
 
@@ -316,7 +404,7 @@ impl Syncplay {
         self.send_message(Message::text(frame.to_string()))
     }
     pub fn ready(&mut self, value: bool) -> Result<()> {
-        self.send(json!({"Set":{"ready":{"isReady":value}}}))
+        self.send(self.frames.ready(value))
     }
     pub fn control(&mut self, position_ms: u64, paused: Option<bool>) -> Result<SyncplayOutcome> {
         if self.ws.is_none() {
@@ -339,9 +427,16 @@ impl Syncplay {
                 now_ms,
             },
         });
-        self.send(json!({"State":{"commandId":outcome.command_id,
-            "playstate":{"paused":outcome.paused,"position":position_ms as f64/1000.0,"doSeek":paused.is_none(),"setBy":null},
-            "ignoringOnTheFly":{"client":outcome.command_id,"server":0},"ping":{"clientLatencyCalculation":now_ms as f64/1000.0}}}))?;
+        self.send(self.frames.control(
+            outcome.command_id,
+            position_ms,
+            outcome.paused,
+            paused.is_none(),
+            now_ms,
+        ))?;
+        if !outcome.paused {
+            self.state.phase = RoomPhase::Started;
+        }
         Ok(outcome)
     }
 
@@ -387,15 +482,20 @@ impl Syncplay {
                 if version.is_some_and(|v| v != "1.6.4") {
                     return Err(Error::Frame);
                 }
-                self.send(json!({"List":{}}))?;
-                self.ready(true)?;
-                // Live syncplay.plex.services rejects top-level {"Ping": ...} with
-                // "Unknown command"; only emulator peers expect that handshake ping.
-                if self.is_emulator {
-                    self.send(json!({"Ping":now}))?;
+                for frame in self.frames.after_hello(&self.source_uri, now) {
+                    self.send(frame)?;
+                }
+                self.state.phase = match self.state.phase {
+                    RoomPhase::Connecting => RoomPhase::Lobby,
+                    RoomPhase::Reconnecting => RoomPhase::Started,
+                    phase => phase,
+                };
+            }
+            Frame::Ping(value) => {
+                if let Some(frame) = self.frames.pong(value) {
+                    self.send(frame)?;
                 }
             }
-            Frame::Ping(value) => self.send(json!({"Pong":value}))?,
             Frame::Pong(value) => self.last_pong = value.as_u64(),
             Frame::Error(_) => return Err(Error::Frame),
             Frame::List(mut list) => {
@@ -442,13 +542,13 @@ impl Syncplay {
                 let server = counters.server.unwrap_or_default();
                 // Acknowledge ticks even if a newer local command is pending.
                 if command.is_none() || server > 0 {
-                    let mut ping = ping.unwrap_or_else(|| json!({}));
-                    if !ping.is_object() {
-                        return Err(Error::Frame);
-                    }
-                    ping["clientLatencyCalculation"] = json!(now as f64 / 1000.0);
-                    self.send(json!({"State":{"playstate":{"position":playstate.position,"paused":playstate.paused,"doSeek":false},
-                        "ignoringOnTheFly":{"client":0,"server":server},"ping":ping}}))?;
+                    self.send(self.frames.acknowledge(
+                        playstate.position,
+                        playstate.paused,
+                        server,
+                        ping.unwrap_or_else(|| json!({})),
+                        now,
+                    )?)?;
                 }
                 let Some((command_id, sender)) =
                     resolve_revision(&self.state.syncplay, command, playstate.author, &counters)
@@ -471,6 +571,9 @@ impl Syncplay {
                     self.before_claim = None;
                 }
                 if outcome.accepted {
+                    if !outcome.paused {
+                        self.state.phase = RoomPhase::Started;
+                    }
                     self.state.last_drift_ms =
                         (position_ms as i64).saturating_sub(projected as i64);
                     return Ok(Some(outcome));

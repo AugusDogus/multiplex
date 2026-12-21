@@ -46,6 +46,8 @@ fn on_key(state: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = state.handle_key(&ev.key);
     if handled && let state::Panel::List { cursor, .. } = &state.panel {
         tx.scroll_into_view(format!("result-{cursor}"));
+    } else if handled && state.screen == state::Screen::Rooms && state.room.room_id.is_empty() {
+        tx.scroll_into_view(format!("join-room-{}", state.invitation_cursor));
     }
     handled
 }
@@ -56,7 +58,7 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
     AppSpec {
         on_key: Some(on_key),
         setup: Some(DesktopState::setup),
-        poll: Some(|state, now, _| state.poll_live() | state.overlays.poll(now)),
+        poll: Some(|state, _, _| state.poll_live()),
         scenes: &[
             ("home", |s: &mut DesktopState| {
                 s.show_room_panel = false;

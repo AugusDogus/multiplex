@@ -31,6 +31,13 @@ fn relay(a: &mut Peer, b: &mut Peer) -> Result {
     }
     for peer in [&mut *a, &mut *b] {
         assert!(read(peer)?["List"].is_object());
+        let file = read(peer)?;
+        let name: Value =
+            serde_json::from_str(file["Set"]["file"]["name"].as_str().ok_or("file")?)?;
+        assert_eq!(
+            name["uri"],
+            "server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/101"
+        );
         assert_eq!(read(peer)?["Set"]["ready"]["isReady"], true);
         let ping = read(peer)?;
         send(peer, json!({"List":{"room-1":seats}}))?;
@@ -91,11 +98,22 @@ pub fn serve_with_requests(
     requests: Option<std::sync::mpsc::Sender<String>>,
     puts: Option<std::sync::mpsc::Receiver<PutReply>>,
 ) -> Result {
+    serve_catalog(listener, clip, requests, puts, false)
+}
+
+pub fn serve_catalog(
+    listener: TcpListener,
+    clip: Option<(Vec<u8>, std::sync::mpsc::Sender<String>)>,
+    requests: Option<std::sync::mpsc::Sender<String>>,
+    puts: Option<std::sync::mpsc::Receiver<PutReply>>,
+    extended_library: bool,
+) -> Result {
     let mut logins = 0;
     let addr = listener.local_addr()?;
     let mut current = 0;
     let mut approved = false;
     let mut movie_pages = 0;
+
     let mut offset = 0_u64;
     let mut grids = 0;
     let mut selections = Vec::new();
@@ -322,6 +340,32 @@ pub fn serve_with_requests(
                 item["Media"][0]["Part"][0]["Stream"] = json!([{"id":1,"streamType":1,"codec":"h264"},{"id":2,"streamType":2,"language":"English"},{"id":3,"streamType":3,"displayTitle":"German SDH"}]);
                 page
             }
+            ("GET", "/library/sections") if extended_library => {
+                json!({"MediaContainer":{"Directory":[{"key":"10","type":"movie"},{"key":"11","type":"artist"},{"key":"12","type":"photo"}]}})
+            }
+            (
+                "GET",
+                "/library/sections/10/all"
+                | "/library/sections/11/all"
+                | "/library/sections/12/all",
+            ) => {
+                let (kind, part) = match path {
+                    "/library/sections/10/all" => ("movie", "/movie.mp4"),
+                    "/library/sections/11/all" => ("track", "/tone.mp3"),
+                    _ => ("photo", "/still.png"),
+                };
+                let params: std::collections::HashMap<_, _> =
+                    url::form_urlencoded::parse(query.as_bytes()).collect();
+                let start = params["X-Plex-Container-Start"].parse::<usize>()?;
+                let items: Vec<_> = (start..125)
+                    .take(60)
+                    .map(|i| {
+                        let key = format!("{kind}-{i}");
+                        playable(&key, kind, &key, part)["MediaContainer"]["Metadata"][0].take()
+                    })
+                    .collect();
+                json!({"MediaContainer":{"Metadata":items,"offset":start,"totalSize":125}})
+            }
             ("GET", "/library/sections") => {
                 json!({"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"show"},{"key":"4","type":"artist"},{"key":"5","type":"photo"}]}})
             }
@@ -329,8 +373,7 @@ pub fn serve_with_requests(
                 assert_eq!(
                     query,
                     format!(
-                        "type=1&sort=addedAt:desc&X-Plex-Container-Start={movie_pages}&X-Plex-Container-Size={}",
-                        120 - movie_pages
+                        "type=1&sort=addedAt:desc&X-Plex-Container-Start={movie_pages}&X-Plex-Container-Size=120"
                     )
                 );
                 // Simulate a server-side page cap below the requested size.
@@ -399,7 +442,7 @@ pub fn serve_with_requests(
                 continue;
             }
             ("GET", "/livetv/dvrs") => {
-                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"},{"lineup":"other","epgIdentifier":"tv.plex.providers.epg.xmltv:73"}]}})
+                json!({"MediaContainer":{"Dvr":[{"lineup":"dvr","epgIdentifier":"guide"},{"lineup":"other","epgIdentifier":"tv.plex.providers.epg.xmltv:73"},{"key":"77","lineup":"antenna"}]}})
             }
             ("GET", "/livetv/epg/channels") if query == "lineup=dvr" => {
                 write!(
@@ -410,6 +453,12 @@ pub fn serve_with_requests(
             }
             ("GET", "/livetv/epg/channels") if query == "lineup=other" => {
                 json!({"MediaContainer":{"Channel":[{"key":"303","identifier":"station","title":"Weather","channelVcn":"5.2"},{"identifier":"304","title":"Sports","vcn":"7"}]}})
+            }
+            ("GET", "/livetv/epg/channels") if query == "lineup=antenna" => {
+                json!({"MediaContainer":{"Channel":[{"id":"305","callSign":"KXYZ","vcn":"9.1"}]}})
+            }
+            ("POST", "/livetv/dvrs/77/channels/305/tune") => {
+                json!({"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/tuned.m3u8"}]}]}]}})
             }
             ("GET", "/guide/lineups/dvr/channels") => {
                 json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"},{"id":"302","title":"News"}]}})
@@ -438,6 +487,13 @@ pub fn serve_with_requests(
                 assert_eq!(request["sourceUri"], room["sourceUri"]);
                 assert_eq!(request["users"], json!([2]));
                 room.clone()
+            }
+            ("POST", "/rooms/room-1/invite") => {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body)?,
+                    json!({"users":[3,4]})
+                );
+                json!({})
             }
             ("GET", "/rooms") => json!({"rooms":[room]}),
             ("GET", "/rooms/room-1") | ("POST", "/rooms/room-1/join") => room.clone(),

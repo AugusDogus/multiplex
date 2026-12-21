@@ -29,7 +29,10 @@ pub(crate) enum Command {
     Dismiss,
     Profiles,
     Profile(String, Option<String>),
+    RetryPin,
+    Rooms,
     Friends,
+    Invite(String, Vec<crate::net::User>),
     Download(Box<MediaItem>),
     Sync(Vec<Saved>),
     Create(Box<MediaItem>, Vec<u64>),
@@ -56,6 +59,8 @@ pub(crate) enum Update {
     Downloaded(Scope, Result<Saved>),
     Synced(Saved),
     RetrySync,
+    PinExpired,
+    Rooms(Result<Vec<Room>>),
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
     Dismissed,
@@ -78,6 +83,21 @@ pub(crate) struct Controller {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Controller {
+    #[cfg(test)]
+    pub(crate) fn test_channels() -> (Self, Receiver<Command>, Sender<Update>) {
+        let (commands, rx) = mpsc::channel();
+        let (tx, updates) = mpsc::channel();
+        (
+            Self {
+                commands,
+                updates,
+                worker: None,
+            },
+            rx,
+            tx,
+        )
+    }
+
     pub fn start(client: Client, token: Option<String>, wake: Waker) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, updates) = mpsc::channel();
@@ -113,15 +133,19 @@ fn link_pin(
     send: &dyn Fn(Update),
 ) -> Result<Option<Session>> {
     let pin = client.pin()?;
+    let issued = Instant::now();
     if client.is_emulator() {
         client.approve_local(&pin)?;
     } else {
-        send(Update::Status(format!(
-            "Enter {} at plex.tv/link",
-            pin.code
-        )));
+        send(Update::Status(pin.prompt()));
     }
     loop {
+        if pin
+            .expires_in
+            .is_some_and(|seconds| issued.elapsed().as_secs() >= seconds)
+        {
+            return Err(Error::PinExpired);
+        }
         if let Some(session) = client.poll(&pin)? {
             return Ok(Some(session));
         }
@@ -214,6 +238,16 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         match connect() {
             Ok(Some(pair)) => break pair,
             Ok(None) => return Ok(()),
+            Err(Error::PinExpired) => {
+                send(Update::PinExpired);
+                loop {
+                    match rx.recv() {
+                        Ok(Command::RetryPin) => break,
+                        Ok(Command::Stop) | Err(_) => return Ok(()),
+                        _ => {}
+                    }
+                }
+            }
             Err(e @ (Error::Transport(_) | Error::Discovery | Error::Status(_, 500..=599))) => {
                 send(Update::Status(format!(
                     "Offline. {e} Retrying automatically."
@@ -299,8 +333,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                     } else {
                         e
                     };
-                    worker.room = None;
-                    send(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
+                    // Losing the transport is not a host request to delete the room.
+                    worker.detach_room();
+                    worker.stop();
                     send(Update::Status(e.to_string()));
                 }
             }
@@ -875,7 +910,6 @@ impl Worker {
     }
     fn install(&mut self, session: Session, profile: bool) -> Result<()> {
         let catalog = session.catalog()?;
-        self.leave()?;
         self.stop();
         if profile && self.persist_profile {
             session.persist()?;
@@ -923,6 +957,9 @@ impl Worker {
         }
     }
     fn stop(&mut self) {
+        if let Err(error) = self.leave() {
+            (self.send)(Update::Status(error.to_string()));
+        }
         self.pending_switch = None;
         self.stop_transcode();
         if self.player.is_some() {
@@ -1003,7 +1040,12 @@ impl Worker {
         Ok(())
     }
     fn enter(&mut self, room: Room) -> Result<()> {
-        let key = room_rating_key(&room.source_uri, &self.session.endpoint.machine_identifier)?;
+        let (index, key) = self.session.room_source(&room.source_uri)?;
+        if self.session.servers[index].endpoint.machine_identifier
+            != self.session.endpoint.machine_identifier
+        {
+            self.install(self.session.switched(index)?, false)?;
+        }
         let item = self
             .catalog
             .shelves
@@ -1012,6 +1054,9 @@ impl Worker {
             .find(|item| item.key() == key)
             .cloned()
             .map_or_else(|| self.session.library_item(key), Ok)?;
+        if !matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_)) {
+            return Err(Error::Media);
+        }
         let room = Syncplay::connect(&self.session, room)?;
         self.load(&item, true)?;
         self.room = Some(room);
@@ -1019,13 +1064,19 @@ impl Worker {
     }
     fn reconnect_room(&mut self) -> Result<()> {
         let previous = self.room.as_ref().ok_or(Error::Socket)?;
+        let mut connecting = previous.state.clone();
+        connecting.phase = crate::state::RoomPhase::Connecting;
+        (self.send)(Update::Room(Box::new(connecting)));
         let room = self.session.join(&previous.state.room_id)?;
         if room_rating_key(&room.source_uri, &self.session.endpoint.machine_identifier)?
             != self.playing_key
         {
             return Err(Error::Media);
         }
-        let fresh = Syncplay::connect(&self.session, room)?;
+        let mut fresh = Syncplay::connect(&self.session, room)?;
+        if previous.state.phase == crate::state::RoomPhase::Started {
+            fresh.state.phase = crate::state::RoomPhase::Reconnecting;
+        }
         // Match the fresh machine's paused state until the first room replay.
         if let Some(player) = &mut self.player {
             player.pause()?;
@@ -1073,7 +1124,7 @@ impl Worker {
         }
     }
     fn handle(&mut self, cmd: Command) -> Result<()> {
-        if !matches!(cmd, Command::Sync(_)) {
+        if !matches!(cmd, Command::Sync(_) | Command::Rooms) {
             (self.send)(Update::Status(String::new()));
         }
         match cmd {
@@ -1086,7 +1137,18 @@ impl Worker {
             Command::Profile(id, pin) => {
                 self.install(self.session.switch_profile(&id, pin.as_deref())?, true)?
             }
+            Command::Rooms => (self.send)(Update::Rooms(self.session.rooms())),
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
+            Command::Invite(id, users) => {
+                let room = self.room.as_ref().ok_or(Error::Socket)?;
+                if room.state.room_id != id || !room.state.is_host() {
+                    return Err(Error::NotHost);
+                }
+                let ids: Vec<_> = users.iter().map(|u| u.id).collect();
+                self.session.invite_users(&id, &ids)?;
+                self.room_mut()?.state.invited(&users);
+                (self.send)(Update::Status("Invitations sent.".into()));
+            }
             Command::Sync(rows) => {
                 if self.syncing.as_ref().is_some_and(|t| !t.is_finished()) {
                     return Ok(());
@@ -1158,9 +1220,8 @@ impl Worker {
                 self.refresh_recent()?;
             }
             Command::Switch(index) => self.install(self.session.switched(index)?, false)?,
-            Command::Close => {
+            Command::Close | Command::Leave => {
                 self.stop();
-                self.leave()?;
                 self.refresh_recent()?;
             }
             Command::Play(item) => {
@@ -1168,27 +1229,37 @@ impl Worker {
                     if self.playing_key != item.key() {
                         return Err(Error::Media);
                     }
-                    if let Some(player) = &mut self.player {
-                        player.play()?;
-                        let position = player.telemetry().position_ms;
-                        self.room_mut()?.control(position, Some(false))?;
-                    } else {
-                        self.load(&item, false)?;
-                        self.room_mut()?.control(0, Some(false))?;
-                    }
-                } else {
-                    self.load(&item, false)?
+                    return self.handle(Command::Pause(false));
                 }
+                self.load(&item, false)?
             }
             Command::Create(item, users) => {
+                if self.room.is_some() || !matches!(*item, MediaItem::Movie(_) | MediaItem::Tv(_)) {
+                    return Err(Error::Media);
+                }
                 self.session.playback_url(&self.catalog, &item)?;
                 let room = self
                     .session
                     .create(&media_item_title(&item), item.key(), &users)?;
-                self.enter(room)?;
+                let id = room.id.clone();
+                if let Err(error) = self.enter(room) {
+                    if let Err(cleanup) = self.session.delete(&id) {
+                        (self.send)(Update::Status(format!(
+                            "Could not close the new room. {cleanup}"
+                        )));
+                    }
+                    return Err(error);
+                }
             }
-            Command::Join(id) => self.enter(self.session.join(&id)?)?,
-            Command::Leave => self.leave()?,
+            Command::Join(id) => {
+                if self.room.is_none() {
+                    let room = self.session.join(&id)?;
+                    if let Err(error) = self.enter(room) {
+                        self.session.leave(&id)?;
+                        return Err(error);
+                    }
+                }
+            }
             Command::Ready(value) => self.room_mut()?.ready(value)?,
             Command::Audio { volume, muted } => self
                 .player
@@ -1211,6 +1282,13 @@ impl Worker {
                 (self.send)(Update::Setting(setting));
             }
             Command::Toggle | Command::Pause(_) | Command::Seek(_) => {
+                if let Some(room) = &self.room
+                    && room.state.phase != crate::state::RoomPhase::Started
+                    && !matches!(cmd, Command::Pause(true))
+                    && (!matches!(cmd, Command::Pause(false)) || !room.state.can_start())
+                {
+                    return Err(Error::Lobby);
+                }
                 let tel = self.sample_player()?;
                 let player = self.player.as_mut().ok_or(Error::Media)?;
                 if self.room.is_some() {
@@ -1238,17 +1316,25 @@ impl Worker {
                     room.control(position, pause)?;
                 }
             }
-            Command::Stop | Command::SignOut => {}
+            Command::Stop | Command::SignOut | Command::RetryPin => {}
         }
         Ok(())
     }
+    fn detach_room(&mut self) -> Option<WatchTogetherState> {
+        let room = self.room.take()?;
+        (self.send)(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
+        Some(room.state.clone())
+    }
+
     fn leave(&mut self) -> Result<()> {
-        if let Some(room) = &self.room {
-            self.session.leave(&room.state.room_id)?;
-            self.room = None;
-            (self.send)(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
+        let Some(room) = self.detach_room() else {
+            return Ok(());
+        };
+        if room.is_host() && self.session.emulator_origin().is_none() {
+            self.session.delete(&room.room_id)
+        } else {
+            self.session.leave(&room.room_id)
         }
-        Ok(())
     }
     fn room_mut(&mut self) -> Result<&mut Syncplay> {
         self.room.as_mut().ok_or(Error::Socket)
@@ -1338,6 +1424,30 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn invitation_selects_the_verified_source_server() -> TestResult {
+        with_direct_play(|worker, _| {
+            let mut other = worker.session.servers[0].clone();
+            other.endpoint.machine_identifier = "other".into();
+            worker.session.servers.push(other);
+            let (index, key) = worker
+                .session
+                .room_source("server://other/library/metadata/101")?;
+            assert_eq!(
+                worker.session.switched(index)?.endpoint.machine_identifier,
+                "other"
+            );
+            assert_eq!(key, "101");
+            assert!(matches!(
+                worker
+                    .session
+                    .room_source("server://unknown/library/metadata/101"),
+                Err(Error::Media)
+            ));
+            Ok(())
+        })
     }
 
     #[test]
