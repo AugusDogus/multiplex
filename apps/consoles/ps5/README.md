@@ -4,7 +4,7 @@
 
 - Targets FreeBSD POSIX + `libSceVideodec2` (hardware HEVC / VP9 / AV1 decode up to 4K60 HDR10).
 - Renders Multiplex Tier 2 (`1920x1080` logical UI composited over 4K60 HDR10 video planes) using `packages/mpx-core`.
-- Deploy over LAN to a PS5 running `elfldr` via `nc <PS5_IP> 9021 < build/multiplex-ps5.elf`.
+- Deploy over LAN to a PS5 running `elfldr` via `nc <PS5_IP> 9021 < build/multiplex.elf`.
 
 ## PS4 Backward Compatibility Alternative
 

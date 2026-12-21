@@ -6,7 +6,7 @@ export default bench({
   fixture: fixture("bun fixture.ts {port}", { ready: "http://127.0.0.1:{port}/emulate/status" }),
   targets: {
     desktop: cli(
-      './target/release/mpx-desktop --emulator {fixture.url} --rating-key 101 --snap-player "{fixture.home}/player.png"',
+      './target/release/multiplex --emulator {fixture.url} --rating-key 101 --snap-player "{fixture.home}/player.png"',
       { build: "cargo build --release -p mpx-desktop", env: { MPX_PLEX_TOKEN: "" } },
     ),
   },

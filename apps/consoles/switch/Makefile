@@ -47,13 +47,13 @@ endif
 
 .PHONY: all clean podman-build
 
-all: $(BUILD_DIR)/multiplex-switch.nro
+all: $(BUILD_DIR)/multiplex.nro
 
-$(BUILD_DIR)/multiplex-switch.elf: $(SRCS)
+$(BUILD_DIR)/multiplex.elf: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 
-$(BUILD_DIR)/multiplex-switch.nro: $(BUILD_DIR)/multiplex-switch.elf
+$(BUILD_DIR)/multiplex.nro: $(BUILD_DIR)/multiplex.elf
 	$(ELF2NRO) $< $@
 
 podman-build:

@@ -45,9 +45,9 @@ endif
 
 .PHONY: all clean podman-build
 
-all: $(BUILD_DIR)/multiplex-ps2.elf
+all: $(BUILD_DIR)/multiplex.elf
 
-$(BUILD_DIR)/multiplex-ps2.elf: $(SRCS)
+$(BUILD_DIR)/multiplex.elf: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(EE_CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 

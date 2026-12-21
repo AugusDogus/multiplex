@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-DOL="$APP_DIR/build/multiplex-gc.dol"
+DOL="$APP_DIR/build/multiplex.dol"
 BBA_MODE=${GAMECUBE_BBA_MODE:-auto}
 case ${1:-} in
   --builtin) BBA_MODE=builtin; shift ;;

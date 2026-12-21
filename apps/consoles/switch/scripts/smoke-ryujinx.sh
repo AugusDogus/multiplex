@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-NRO=${1:-"$APP_DIR/build/multiplex-switch.nro"}
+NRO=${1:-"$APP_DIR/build/multiplex.nro"}
 RYUJINX_BIN=${RYUJINX_BIN:-Ryujinx}
 TIMEOUT_SEC=${MULTIPLEX_SWITCH_EMULATOR_TIMEOUT:-30}
 

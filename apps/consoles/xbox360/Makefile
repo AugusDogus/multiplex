@@ -44,9 +44,9 @@ endif
 
 .PHONY: all clean podman-build
 
-all: $(BUILD_DIR)/multiplex-xbox360.elf32
+all: $(BUILD_DIR)/multiplex.elf32
 
-$(BUILD_DIR)/multiplex-xbox360.elf32: $(SRCS)
+$(BUILD_DIR)/multiplex.elf32: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 

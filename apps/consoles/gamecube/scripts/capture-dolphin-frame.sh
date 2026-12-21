@@ -2,7 +2,7 @@
 # Requires Dolphin (Qt), Xvfb, xauth and ImageMagick. No user config is changed.
 set -eu
 app=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-dol="$app/build/multiplex-gc.dol"
+dol="$app/build/multiplex.dol"
 out=${1:-/tmp/dolphin-gc-live.png}
 if [ ! -s "$dol" ]; then
   echo "Build the GameCube DOL first with make -C apps/consoles/gamecube podman-build" >&2

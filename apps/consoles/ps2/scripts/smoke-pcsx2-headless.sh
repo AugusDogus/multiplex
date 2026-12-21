@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-ELF=${1:-"$APP_DIR/build/multiplex-ps2.elf"}
+ELF=${1:-"$APP_DIR/build/multiplex.elf"}
 LOG=${2:-"$APP_DIR/build/pcsx2-smoke.log"}
 PCSX2_BIN=${PCSX2_BIN:-pcsx2-qt}
 TIMEOUT_SEC=${MULTIPLEX_PS2_EMULATOR_TIMEOUT:-30}

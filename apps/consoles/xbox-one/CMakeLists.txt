@@ -9,7 +9,7 @@ set(MPX_CORE "${MPX_ROOT}/packages/mpx-core")
 
 option(MPX_XBOX_ONE_X "Target Xbox One X 4K60 HDR10 profile" OFF)
 
-add_executable(multiplex-xbox-one
+add_executable(multiplex
   main.c
   xbox_one_hal.c
   "${MPX_CORE}/src/mpx_syncplay.c"
@@ -26,7 +26,7 @@ add_executable(multiplex-xbox-one
   "${MPX_CORE}/src/mpx_app.c"
 )
 
-target_include_directories(multiplex-xbox-one PRIVATE
+target_include_directories(multiplex PRIVATE
   "${MPX_CORE}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}"
 )
@@ -34,7 +34,7 @@ target_include_directories(multiplex-xbox-one PRIVATE
 # Optional live endpoints: -DPLEX_SERVER_URL=http://192.168.1.10:32400
 foreach(var PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL)
   if(DEFINED ${var})
-    target_compile_definitions(multiplex-xbox-one PRIVATE MPX_${var}="${${var}}")
+    target_compile_definitions(multiplex PRIVATE MPX_${var}="${${var}}")
   endif()
 endforeach()
 
@@ -43,18 +43,18 @@ endforeach()
 option(MPX_ENABLE_TLS "Link Mbed TLS for https:// and wss://" OFF)
 if(MPX_ENABLE_TLS)
   find_package(MbedTLS REQUIRED)
-  target_sources(multiplex-xbox-one PRIVATE "${MPX_CORE}/src/mpx_tls_mbedtls.c")
-  target_compile_definitions(multiplex-xbox-one PRIVATE MPX_ENABLE_TLS=1)
-  target_link_libraries(multiplex-xbox-one PRIVATE MbedTLS::mbedtls)
+  target_sources(multiplex PRIVATE "${MPX_CORE}/src/mpx_tls_mbedtls.c")
+  target_compile_definitions(multiplex PRIVATE MPX_ENABLE_TLS=1)
+  target_link_libraries(multiplex PRIVATE MbedTLS::mbedtls)
 endif()
 
 if(MPX_XBOX_ONE_X)
-  target_compile_definitions(multiplex-xbox-one PRIVATE _XBOX_ONE_X=1)
+  target_compile_definitions(multiplex PRIVATE _XBOX_ONE_X=1)
 endif()
 
 if(MSVC)
-  target_compile_options(multiplex-xbox-one PRIVATE /W4 /WX)
-  target_link_libraries(multiplex-xbox-one PRIVATE d3d12 dxgi mfplat mfuuid ws2_32 bcrypt)
+  target_compile_options(multiplex PRIVATE /W4 /WX)
+  target_link_libraries(multiplex PRIVATE d3d12 dxgi mfplat mfuuid ws2_32 bcrypt)
 else()
-  target_compile_options(multiplex-xbox-one PRIVATE -Wall -Wextra -Werror -pedantic)
+  target_compile_options(multiplex PRIVATE -Wall -Wextra -Werror -pedantic)
 endif()

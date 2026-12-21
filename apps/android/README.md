@@ -33,7 +33,7 @@ cd apps/android
 
 - `:core:test` loads `spec/conformance/syncplay.vectors.json` (path passed by Gradle as the `multiplex.vectors` system property) and requires every SyncPlay, leader-election and social vector to pass. It also covers PIN status, HTTPS-only ranking, machine-ID mismatch rejection (MockWebServer), the playback planner, EPG layout and audio queue repeat modes.
 - `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting, room deep links, track label disambiguation, the five tabs and their Continue Watching filters, and the download manager (MockWebServer).
-- The APK lands in `app/build/outputs/apk/debug/app-debug.apk`.
+- The APK lands in `app/build/outputs/apk/debug/multiplex-debug.apk`.
 
 ## Run on the Android Emulator
 

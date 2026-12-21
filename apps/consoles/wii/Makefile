@@ -60,10 +60,10 @@ $(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cin
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Recompile the entry point when changing endpoints or trust roots.
-$(BUILD_DIR)/multiplex-wii.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
+$(BUILD_DIR)/multiplex.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
 	$(CC) $(CFLAGS) $(SRCS) $(BUILD_DIR)/gx_hal.o $(LDFLAGS) $(LIBS) -o $@
 
-$(BUILD_DIR)/boot.dol: $(BUILD_DIR)/multiplex-wii.elf
+$(BUILD_DIR)/boot.dol: $(BUILD_DIR)/multiplex.elf
 	$(ELF2DOL) $< $@
 	# Dolphin and IOS read DOL sections in complete 32-byte blocks.
 	truncate -s %32 $@

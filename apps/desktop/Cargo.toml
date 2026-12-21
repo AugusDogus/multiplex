@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Client-direct Plex and Watch Together desktop client."
 
+[[bin]]
+name = "multiplex"
+path = "src/main.rs"
+
 [features]
 default = []
 # Compatibility flag for existing builds. Set MPX_EXTERNAL_MPV=1 for external playback.

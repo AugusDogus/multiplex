@@ -3,7 +3,7 @@
 ## Clean-Room Build (`libxenon` / XeLL)
 
 - Uses the open-source Free60 `libxenon` toolchain (`xenon-gcc`, Xenos `xe` GPU, lwIP, Mbed TLS 3.6.7).
-- Outputs a bare-metal `multiplex-xbox360.elf32` executable launched via XeLL Reloaded on RGH/JTAG consoles.
+- Outputs a bare-metal `multiplex.elf32` executable launched via XeLL Reloaded on RGH/JTAG consoles.
 - Zero proprietary Microsoft XDK code or headers are used anywhere in this repository.
 
 ## Why Xenia Cannot Directly Boot `libxenon` ELFs

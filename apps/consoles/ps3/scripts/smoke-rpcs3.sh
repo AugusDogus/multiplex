@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 APP_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
-ELF=${1:-"$APP_DIR/build/multiplex-ps3.elf"}
+ELF=${1:-"$APP_DIR/build/multiplex.elf"}
 RPCS3_BIN=${RPCS3_BIN:-rpcs3}
 TIMEOUT_SEC=${MULTIPLEX_PS3_EMULATOR_TIMEOUT:-30}
 

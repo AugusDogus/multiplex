@@ -52,7 +52,7 @@ SRCS := \
 
 .PHONY: all clean podman-build FORCE
 
-all: $(BUILD_DIR)/multiplex-gc.dol
+all: $(BUILD_DIR)/multiplex.dol
 
 include $(GX_DIR)/cinema.mk
 
@@ -60,10 +60,10 @@ $(BUILD_DIR)/gx_hal.o: $(GX_DIR)/gx_hal.c $(GX_DIR)/gx_hal.h $(BUILD_DIR)/gx_cin
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Recompile the entry point when changing endpoints or trust roots.
-$(BUILD_DIR)/multiplex-gc.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
+$(BUILD_DIR)/multiplex.elf: $(SRCS) $(BUILD_DIR)/gx_hal.o FORCE
 	$(CC) $(CFLAGS) $(SRCS) $(BUILD_DIR)/gx_hal.o $(LDFLAGS) $(LIBS) -o $@
 
-$(BUILD_DIR)/multiplex-gc.dol: $(BUILD_DIR)/multiplex-gc.elf
+$(BUILD_DIR)/multiplex.dol: $(BUILD_DIR)/multiplex.elf
 	$(ELF2DOL) $< $@
 	# Dolphin and IOS read DOL sections in complete 32-byte blocks.
 	truncate -s %32 $@

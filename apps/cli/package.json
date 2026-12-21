@@ -1,6 +1,9 @@
 {
   "name": "@multiplex/cli",
   "private": true,
+  "bin": {
+    "multiplex": "./src/main.ts"
+  },
   "type": "module",
   "exports": "./src/index.ts",
   "scripts": {

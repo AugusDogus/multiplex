@@ -46,11 +46,11 @@ endif
 
 all: $(BUILD_DIR)/eboot.bin
 
-$(BUILD_DIR)/multiplex-ps4.elf: $(SRCS)
+$(BUILD_DIR)/multiplex.elf: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -fuse-ld=lld $(SRCS) $(LDFLAGS) -o $@
 
-$(BUILD_DIR)/eboot.bin: $(BUILD_DIR)/multiplex-ps4.elf
+$(BUILD_DIR)/eboot.bin: $(BUILD_DIR)/multiplex.elf
 	$(OO_PS4_TOOLCHAIN)/bin/linux/create-fself -in=$< -out=$(BUILD_DIR)/eboot.oelf --eboot=$@ --paid 0x3800000000000011
 
 podman-build:

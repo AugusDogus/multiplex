@@ -42,9 +42,9 @@ endif
 
 .PHONY: all clean podman-build
 
-all: $(BUILD_DIR)/multiplex-ps5.elf
+all: $(BUILD_DIR)/multiplex.elf
 
-$(BUILD_DIR)/multiplex-ps5.elf: $(SRCS)
+$(BUILD_DIR)/multiplex.elf: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LIBS) -o $@
 

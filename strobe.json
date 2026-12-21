@@ -14,9 +14,9 @@
     "desktop": {
       "kind": "native",
       "exe": {
-        "linux": "target/release/mpx-desktop",
-        "macos": "target/release/mpx-desktop",
-        "windows": "target/release/mpx-desktop.exe"
+        "linux": "target/release/multiplex",
+        "macos": "target/release/multiplex",
+        "windows": "target/release/multiplex.exe"
       },
       "env": {
         "HOME": "{home}",

@@ -28,6 +28,10 @@ val syncMultiplexTokens = tasks.register<SyncMultiplexTokens>("syncMultiplexToke
     tokens.set(rootProject.layout.projectDirectory.file("../../packages/tokens/generated/MultiplexTokens.kt"))
 }
 
+base {
+    archivesName.set("multiplex")
+}
+
 android {
     namespace = "gg.multiplex.android"
     // Current AndroidX, Compose 1.13, Coil 3.7 and Haze 2.3 AARs require compileSdk 37.1.
