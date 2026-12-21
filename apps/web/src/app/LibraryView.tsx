@@ -1,3 +1,4 @@
+import { SkeletonGrid } from "./Loading";
 import { Effect, Result } from "effect";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Format } from "../client/format";
@@ -558,9 +559,7 @@ export function ListBody(props: {
         </p>
       ) : null}
       {items.kind === "Loading" ? (
-        <p className="web-muted" role="status">
-          Loading {title}…
-        </p>
+        <SkeletonGrid count={8} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           Could not load {title}: {items.message}{" "}
@@ -748,11 +747,7 @@ function SectionGrid(props: {
           </button>
         </p>
       ) : null}
-      {browse.kind === "Loading" ? (
-        <p className="web-muted" role="status">
-          Loading {title}…
-        </p>
-      ) : null}
+      {browse.kind === "Loading" ? <SkeletonGrid count={8} label={`Loading ${title}`} /> : null}
       {more ? (
         <div className="web-library__more">
           <button

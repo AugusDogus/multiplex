@@ -8,6 +8,7 @@ import { type Playlist, Playlists } from "../client/playlists";
 import { Watchlist } from "../client/watchlist";
 import { Img, PlayerIcon, Shelf } from "../components/ui";
 import { type Catalog, canWatchTogether, ItemTile, type WatchlistState } from "./Home";
+import { SkeletonRows, Spinner } from "./Loading";
 import { describe, runResult } from "./run";
 
 type Load<A> =
@@ -178,7 +179,8 @@ function DownloadButton(props: {
         disabled={state.kind === "Downloading"}
         onClick={save}
       >
-        {state.kind === "Downloading" ? "Downloading…" : "Download"}
+        {state.kind === "Downloading" ? <Spinner /> : null}
+        <span>Download</span>
       </button>
       {state.kind === "Failed" ? (
         <p className="web-notice" role="alert">
@@ -466,7 +468,7 @@ function Children(props: {
 }) {
   const { catalog } = props;
   const children = useChildren(props.client, catalog.server, props.item.ratingKey);
-  if (children.kind === "Loading") return <p className="web-muted">Loading…</p>;
+  if (children.kind === "Loading") return <SkeletonRows count={3} label="Loading items" />;
   if (children.kind === "Failed")
     return (
       <p className="web-notice" role="alert">
@@ -507,7 +509,7 @@ function Seasons(
   const { client, catalog } = props;
   const children = useChildren(client, catalog.server, props.show.ratingKey);
   const [chosen, setChosen] = useState<string | undefined>(undefined);
-  if (children.kind === "Loading") return <p className="web-muted">Loading seasons…</p>;
+  if (children.kind === "Loading") return <SkeletonRows count={3} label="Loading seasons" />;
   if (children.kind === "Failed")
     return (
       <p className="web-notice" role="alert">
@@ -571,7 +573,7 @@ function Episodes(
 ) {
   const { server } = props;
   const children = useChildren(props.client, server, props.season.ratingKey);
-  if (children.kind === "Loading") return <p className="web-muted">Loading episodes…</p>;
+  if (children.kind === "Loading") return <SkeletonRows count={4} label="Loading episodes" />;
   if (children.kind === "Failed")
     return (
       <p className="web-notice" role="alert">

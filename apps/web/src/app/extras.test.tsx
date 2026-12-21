@@ -246,7 +246,10 @@ describe("Library section extras", () => {
   });
 
   test("loading, failed and empty lists say so", () => {
-    expect(body(friday, { items: { kind: "Loading" } })).toContain("Loading Friday…");
+    const loading = body(friday, { items: { kind: "Loading" } });
+    expect(loading).toContain('aria-busy="true"');
+    expect(loading).toContain("Loading Friday");
+    expect(loading).not.toContain("Loading Friday…");
     expect(body(friday, { items: { kind: "Failed", message: "Gone." } })).toMatch(
       /Could not load Friday: Gone\..*Retry/,
     );

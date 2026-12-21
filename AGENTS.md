@@ -39,6 +39,7 @@ Run from the workspace root:
 
 - **No `any`, no `!`, no unsafe casts**: Parse at boundaries with Effect Schema or explicit typed decoders. Use `@total-typescript/shoehorn` for partial test fixtures.
 - **Errors as typed values**: Use Effect v4 typed failures or `better-result` in TS, `Result<T, E>` in Rust, and explicit status enums in C11.
+- **No bare static ellipsis loading text**: Prefetch predictable next steps (like the Plex PIN on sign-in) so clicks resolve immediately; when waiting is unavoidable, render an animated spinner or shape-matched skeleton, never floating `Loading...` / `Requesting...` text.
 - **No raw visual tokens**: Never hardcode hex colors, spacing, radii, type sizes, or motion timings outside compiled Multiplex tokens.
 - **No shared arbitration between emulator and clients**: `packages/emulate` must remain an independent server implementation validated against live Plex traces.
 - **Linear git history**: Conventional Commits (`type(scope): summary`), rebase only, never merge commits.

@@ -14,6 +14,7 @@ import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
 import { connectionLabel, type Destination, Header, type NavCurrent } from "./Header";
 import { type Catalog, Feature, Home, HomeSkeleton, type WatchlistState } from "./Home";
+import { Spinner } from "./Loading";
 import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import type { PaletteAction } from "./palette";
@@ -28,8 +29,6 @@ import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession 
 type Screen =
   | { readonly kind: "Connect"; readonly error: string | null }
   | { readonly kind: "Linking"; readonly client: WebClient; readonly pin: Pin }
-  /** Signed out and waiting on plex.tv (a PIN request): a plain status, no app shell. */
-  | { readonly kind: "Pending"; readonly label: string }
   /** A verified sign-in with no catalog snapshot yet: the neutral Home skeleton. */
   | { readonly kind: "Loading"; readonly label: string }
   /** `Cached` paints the last snapshot while the live catalog loads; `Live` is what Plex said. */
@@ -178,11 +177,17 @@ function boot(): Screen {
     CatalogScope.of(saved),
     SessionFingerprint.of(saved.token),
   );
-  if (snapshot === undefined)
-    return { kind: "Loading", label: "Signing in and finding your server…" };
+  if (snapshot === undefined) return { kind: "Loading", label: "Loading your Plex library" };
   const ready = CatalogCache.restore(makeClient(endpointsOf(saved)), saved, snapshot);
   return { kind: "Ready", ready, freshness: "Cached" };
 }
+
+const freshEnough = (pin: Pin, requestedAt: number) => {
+  const now = Date.now();
+  if (now - requestedAt >= 5 * 60 * 1000) return false;
+  if (pin.expiresAt !== undefined && Date.parse(pin.expiresAt) - now <= 60_000) return false;
+  return true;
+};
 
 const currentRoute = () => Route.parse(window.location.href);
 
@@ -266,6 +271,13 @@ export function App() {
       : null,
   );
   const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const prefetchedPin = useRef<{
+    readonly client: WebClient;
+    readonly promise: Promise<Result.Result<Pin, Effect.Error<ReturnType<WebClient["createPin"]>>>>;
+    pin: Pin | undefined;
+    readonly requestedAt: number;
+  } | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistState>(unknownWatchlist);
   /** Latest stage for teardown during navigation, and a counter that drops stale resolutions. */
   const stageRef = useRef(stage);
@@ -330,8 +342,35 @@ export function App() {
     if (screen.kind === "Ready" && screen.freshness === "Live") CatalogCache.save(screen.ready);
   }, [screen]);
 
+  // Eagerly prefetch a live Plex PIN while signed out so clicking "Sign in with Plex"
+  // shows the code immediately without a loading screen.
+  const isConnect = screen.kind === "Connect";
+  useEffect(() => {
+    if (!isConnect) {
+      prefetchedPin.current = null;
+      return;
+    }
+    if (new URLSearchParams(window.location.search).get("emulator") !== null) return;
+    const existing = prefetchedPin.current;
+    if (existing && Date.now() - existing.requestedAt < 5 * 60 * 1000) return;
+    const client = makeClient(Endpoints.live());
+    const promise = runResult(client.createPin());
+    const entry: {
+      readonly client: WebClient;
+      readonly promise: Promise<
+        Result.Result<Pin, Effect.Error<ReturnType<WebClient["createPin"]>>>
+      >;
+      pin: Pin | undefined;
+      readonly requestedAt: number;
+    } = { client, promise, pin: undefined, requestedAt: Date.now() };
+    prefetchedPin.current = entry;
+    void promise.then((result) => {
+      if (prefetchedPin.current === entry && Result.isSuccess(result)) entry.pin = result.success;
+    });
+  }, [isConnect]);
+
   const finish = useCallback(async (client: WebClient, token: string) => {
-    setScreen({ kind: "Loading", label: "Signing in and finding your server…" });
+    setScreen({ kind: "Loading", label: "Loading your Plex library" });
     const result = await runResult(load(client, token));
     if (Result.isFailure(result)) {
       if (result.failure.kind === "Rejected") Storage.forget();
@@ -449,17 +488,42 @@ export function App() {
   }, [ready]);
 
   async function link(endpoints: Endpoints) {
-    const client = makeClient(endpoints);
-    setScreen({ kind: "Pending", label: "Requesting a PIN from Plex…" });
-    const pin = await runResult(client.createPin());
-    if (Result.isFailure(pin)) {
-      setScreen({ kind: "Connect", error: describe(pin.failure) });
-      return;
+    if (signingIn) return;
+    let client = makeClient(endpoints);
+    let readyPin: Pin | undefined;
+
+    if (endpoints.kind === "Live" && prefetchedPin.current !== null) {
+      const cached = prefetchedPin.current;
+      prefetchedPin.current = null;
+      if (cached.pin !== undefined && freshEnough(cached.pin, cached.requestedAt)) {
+        client = cached.client;
+        readyPin = cached.pin;
+      } else if (Date.now() - cached.requestedAt < 5 * 60 * 1000) {
+        setSigningIn(true);
+        const awaited = await cached.promise;
+        setSigningIn(false);
+        if (Result.isSuccess(awaited) && freshEnough(awaited.success, cached.requestedAt)) {
+          client = cached.client;
+          readyPin = awaited.success;
+        }
+      }
     }
+
+    if (readyPin === undefined) {
+      setSigningIn(true);
+      const pin = await runResult(client.createPin());
+      setSigningIn(false);
+      if (Result.isFailure(pin)) {
+        setScreen({ kind: "Connect", error: describe(pin.failure) });
+        return;
+      }
+      readyPin = pin.success;
+    }
+
     const abort = new AbortController();
     setLinkAbort(abort);
-    setScreen({ kind: "Linking", client, pin: pin.success });
-    const token = await runCancellable(client.waitForToken(pin.success.id), abort.signal);
+    setScreen({ kind: "Linking", client, pin: readyPin });
+    const token = await runCancellable(client.waitForToken(readyPin.id), abort.signal);
     setLinkAbort(null);
     if (token === undefined) return;
     if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
@@ -517,6 +581,7 @@ export function App() {
     return (
       <Connect
         error={screen.error}
+        busy={signingIn}
         pendingRoom={wanted?.kind === "Room" ? wanted.roomId : undefined}
         emulatorOrigin={emulatorParam !== null ? emulatorParam || defaultEmulator : undefined}
         onLive={() => link(Endpoints.live())}
@@ -524,15 +589,6 @@ export function App() {
       />
     );
   }
-
-  if (screen.kind === "Pending")
-    return (
-      <main className="web-center">
-        <p className="web-muted" role="status">
-          {screen.label}
-        </p>
-      </main>
-    );
 
   if (screen.kind === "Loading")
     return (
@@ -648,7 +704,7 @@ export function App() {
   async function resolveItem(ratingKey: string) {
     const seen = lookup(ratingKey);
     if (seen) return Result.succeed(seen);
-    setStatus("Opening…");
+    setStatus("Opening");
     const result = await runResult(client.details(catalog.server, ratingKey));
     if (Result.isSuccess(result)) remember(result.success);
     return result;
@@ -822,7 +878,7 @@ export function App() {
 
   /** Open a room this account is in; any failure says why and leaves the page as it was. */
   async function openRoom(id: string, mode: "push" | "replace", seq = ++navSeq.current) {
-    setStatus("Opening the Watch Together room…");
+    setStatus("Opening Watch Together room");
     const fail = (message: string) => {
       if (seq !== navSeq.current) return false;
       setStatus(null);
@@ -1227,6 +1283,7 @@ export function App() {
 
 export function Connect(props: {
   readonly error: string | null;
+  readonly busy?: boolean | undefined;
   readonly pendingRoom: string | undefined;
   readonly emulatorOrigin?: string | undefined;
   readonly onLive: () => void;
@@ -1263,9 +1320,12 @@ export function Connect(props: {
           type="button"
           className="mpx-button web-signin__cta"
           data-variant="primary"
+          disabled={props.busy}
+          aria-busy={props.busy || undefined}
           onClick={props.onLive}
         >
-          Sign in with Plex
+          {props.busy ? <Spinner /> : null}
+          <span>Sign in with Plex</span>
         </button>
       </section>
       {props.emulatorOrigin !== undefined ? (

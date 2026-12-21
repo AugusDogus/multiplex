@@ -5,6 +5,7 @@ import { HomePinRejected } from "../client/errors";
 import { Avatar, type Friend, Friends, Home, type HomeUser, type PlexHome } from "../client/home";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
+import { SkeletonRows, Spinner } from "./Loading";
 import { describe, runResult } from "./run";
 
 export type Load<A> =
@@ -131,9 +132,7 @@ export function InviteForm(props: {
         Invite friends to watch <strong>{props.item.title}</strong> with you.
       </p>
       {friends.kind === "Loading" ? (
-        <p className="web-muted" role="status">
-          Loading your Plex friends…
-        </p>
+        <SkeletonRows count={3} label="Loading Plex friends" />
       ) : friends.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           {friends.message} The room can still start with just you.
@@ -155,11 +154,10 @@ export function InviteForm(props: {
             setStarting(false);
           }}
         >
-          {starting
-            ? "Starting…"
-            : picked.size === 0
-              ? "Start room"
-              : `Start room with ${friendsLabel(picked.size)}`}
+          {starting ? <Spinner /> : null}
+          <span>
+            {picked.size === 0 ? "Start room" : `Start room with ${friendsLabel(picked.size)}`}
+          </span>
         </button>
       </div>
     </>
@@ -222,9 +220,7 @@ export function InviteFriendsForm(props: {
   return (
     <section className="web-field" aria-label="Invite friends">
       {friends.kind === "Loading" ? (
-        <p className="web-muted" role="status">
-          Loading your Plex friends…
-        </p>
+        <SkeletonRows count={3} label="Loading Plex friends" />
       ) : friends.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           {friends.message} Nobody new was invited.
@@ -254,11 +250,8 @@ export function InviteFriendsForm(props: {
           disabled={picked.size === 0 || inviting.kind === "Sending"}
           onClick={invite}
         >
-          {inviting.kind === "Sending"
-            ? "Inviting…"
-            : picked.size === 0
-              ? "Invite"
-              : `Invite ${friendsLabel(picked.size)}`}
+          {inviting.kind === "Sending" ? <Spinner /> : null}
+          <span>{picked.size === 0 ? "Invite" : `Invite ${friendsLabel(picked.size)}`}</span>
         </button>
         <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onDone}>
           Done
@@ -325,12 +318,7 @@ export function Profiles(props: {
     if (pin.trim() !== "") void switchTo(user, pin.trim());
   }
 
-  if (home.kind === "Loading")
-    return (
-      <p className="web-muted" role="status">
-        Loading Plex Home profiles…
-      </p>
-    );
+  if (home.kind === "Loading") return <SkeletonRows count={3} label="Loading Plex Home profiles" />;
   if (home.kind === "Failed")
     return (
       <p className="web-notice" role="alert">

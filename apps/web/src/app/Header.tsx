@@ -5,6 +5,7 @@ import { Avatar } from "../client/home";
 import { MultiplexLogo, PlayerIcon } from "../components/ui";
 import { Keys, paletteKeys } from "./CommandPalette";
 import { InAppLink } from "./inAppLink";
+import { Spinner } from "./Loading";
 import { Route } from "./router";
 
 /** The three top-level destinations, the same on iOS, Android and Desktop. */
@@ -88,7 +89,7 @@ export type HeaderProps = {
   readonly pinned: readonly PinnedTab[];
   /** The page starts with a full-bleed hero the header floats over. */
   readonly overHero: boolean;
-  /** Short progress text such as "Opening…", announced politely. */
+  /** Short progress label for the header spinner, announced politely to screen readers. */
   readonly status: string | null;
   readonly session: Session;
   readonly servers: readonly VerifiedServer[];
@@ -120,8 +121,8 @@ export function Header(props: HeaderProps) {
           <span className="web-brand__word">Multiplex</span>
         </a>
         {props.status ? (
-          <span className="web-header__status" role="status">
-            {props.status}
+          <span className="web-header__status">
+            <Spinner label={props.status} />
           </span>
         ) : null}
       </div>
