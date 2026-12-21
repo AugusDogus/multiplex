@@ -22,13 +22,32 @@ const Scope = S.Union([
 export type CatalogScope = typeof Scope.Type;
 
 /**
+ * Which account a catalog snapshot belongs to, without the token: a 64-bit FNV-1a digest of
+ * it, so a snapshot is only ever restored under the sign-in that saved it.
+ */
+export type SessionFingerprint = string;
+
+export const SessionFingerprint = {
+  of: (token: string): SessionFingerprint => {
+    const prime = 0x100000001b3n;
+    const mask = 0xffffffffffffffffn;
+    let hash = 0xcbf29ce484222325n;
+    for (const byte of new TextEncoder().encode(token))
+      hash = ((hash ^ BigInt(byte)) * prime) & mask;
+    return hash.toString(16).padStart(16, "0");
+  },
+} as const;
+
+/**
  * What the Home screen needs to paint before Plex answers: who is signed in, which server was
  * verified and what was on its shelves. Display data only: no token appears in it, and the
- * server's access token is restored from the saved session (see `cachedCatalog`).
+ * server's access token is restored from the saved session (see `cachedCatalog`). Version 1
+ * snapshots carried no session fingerprint and are never restored.
  */
 const CachedCatalog = S.Struct({
-  version: S.Literal(1),
+  version: S.Literal(2),
   scope: Scope,
+  session: S.String,
   user: S.Struct({
     id: S.Int,
     uuid: S.String,
@@ -55,7 +74,7 @@ const CachedCatalog = S.Struct({
   pinned: S.optionalKey(S.Array(PinnedSource)),
 });
 type CachedCatalog = typeof CachedCatalog.Type;
-export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope">;
+export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session">;
 
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
 const decodeTheme = S.decodeUnknownResult(S.Literals(Theme.all));
@@ -121,10 +140,13 @@ export const Storage = {
 
   /**
    * The last verified catalog for this sign-in, as a hint to paint Home on the first frame.
-   * Anything malformed, from an older version or from another sign-in reads as absent; the live
-   * probe always wins once it lands.
+   * Anything malformed, from an older version, another endpoint or another account (a
+   * different `session` fingerprint) reads as absent; the live probe always wins once it lands.
    */
-  cachedCatalog: (scope: CatalogScope): CatalogSnapshot | undefined => {
+  cachedCatalog: (
+    scope: CatalogScope,
+    session: SessionFingerprint,
+  ): CatalogSnapshot | undefined => {
     const raw = read(keys.catalog);
     if (raw === null) return undefined;
     const decoded = decodeCatalog(raw);
@@ -133,7 +155,7 @@ export const Storage = {
       return undefined;
     }
     const { scope: saved, user, server, libraries, continueWatching, pinned } = decoded.success;
-    return sameScope(saved, scope)
+    return sameScope(saved, scope) && decoded.success.session === session
       ? { user, server, libraries, continueWatching, ...(pinned === undefined ? {} : { pinned }) }
       : undefined;
   },
@@ -143,10 +165,11 @@ export const Storage = {
    */
   saveCachedCatalog: (
     scope: CatalogScope,
+    session: SessionFingerprint,
     snapshot: CatalogSnapshot,
     secrets: readonly string[],
   ): "Saved" | "Refused" => {
-    const entry: CachedCatalog = { version: 1, scope, ...snapshot };
+    const entry: CachedCatalog = { version: 2, scope, session, ...snapshot };
     const json = JSON.stringify(entry);
     const leaks =
       json.includes("X-Plex-Token") || secrets.some((s) => s.length > 0 && json.includes(s));

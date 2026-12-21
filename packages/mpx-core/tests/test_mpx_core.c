@@ -1972,7 +1972,8 @@ static void run_jpeg_tests(void) {
 
 static const char pinned_user[] =
     "{\"settings\":[{\"id\":\"other\",\"value\":\"{}\"},"
-    "{\"id\":\"experience\",\"value\":\"{\\\"sidebarSettings\\\":{"
+    "{\"id\":\"experience\",\"type\":\"json\",\"value\":\"{"
+    "\\\"sidebarSettings\\\":{"
     "\\\"pinnedSources\\\":[" LIB_PIN("4", "Anime") "," LIB_PIN("1", "Movies") "," LIB_PIN(
         "2",
         "TV Shows") "," PIN_SOURCE("elsewhere", "com.plexapp.plugins.library",
@@ -2024,6 +2025,18 @@ static MpxStatus sidebar_http(void *ctx, const char *method, const char *url,
                      MPX_OK &&
                  mpx_json_array_next(&pins, &(bool){true}, &source) == MPX_OK,
              "missing sidebar and pins are created");
+      if (!strstr(http->user, "sidebarSettings")) {
+        bool completed = false;
+        EXPECT(mpx_json_find_bool(sidebar, "hasCompletedSetup", &completed) ==
+                       MPX_OK &&
+                   completed,
+               "new sidebar has completed setup");
+      }
+      if (http->posts == 1)
+        EXPECT(strstr(experience, "\"sourceType\":\"movies\"") &&
+                   strstr(experience, "\"key\":\"source--movies--haus--"
+                                      "com.plexapp.plugins.library--1\""),
+               "movie pin uses the Plex Web key");
       if (strstr(http->user, "keep"))
         EXPECT(strstr(experience, "\"keep\":true"),
                "preserve existing settings");
@@ -2156,10 +2169,25 @@ static void run_sidebar_tests(void) {
              app.active_shelf == 1 && !app.shelves[1].pinned &&
              !strcmp(app.shelves[1].heading, "Movies"),
          "settings timeout falls back to first populated PMS section");
-  http.user = "{\"settings\":[{\"id\":\"experience\",\"value\":\"{bad\"}]}";
-  EXPECT(mpx_plex_toggle_pinned_source(&client, pins, false) == MPX_ERR_PARSE &&
-             !http.posts,
-         "never overwrite malformed experience");
+  strcpy(pins[0].source_type, "show");
+  const char *invalid[] = {
+      "{}",
+      "{\"settings\":{}}",
+      "{\"settings\":[{\"id\":\"experience\",\"value\":\"{}\"}]}",
+      "{\"settings\":[{\"id\":\"experience\",\"type\":\"json\",\"value\":\"{}"
+      "\"},"
+      "{\"id\":\"experience\",\"type\":\"text\",\"value\":\"{}\"}]}",
+      "{\"settings\":[{\"id\":\"experience\",\"type\":\"text\",\"value\":\"{}"
+      "\"}]}",
+      "{\"settings\":[{\"id\":\"experience\",\"type\":\"json\",\"value\":\"{"
+      "bad\"}]}"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    http.user = invalid[i];
+    EXPECT(mpx_plex_toggle_pinned_source(&client, pins, true) ==
+                   MPX_ERR_PARSE &&
+               !http.posts,
+           "never overwrite malformed settings or experience");
+  }
   http.user = "{\"settings\":[]}";
   EXPECT(mpx_plex_fetch_pinned_sources(&client, pins, 3, &count) == MPX_OK &&
              count == 0,
@@ -2174,16 +2202,16 @@ static void run_sidebar_tests(void) {
              http.posts == 1 && !app.shelves[1].pinned &&
              !app.library_pin_requested && app.screen == MPX_SCREEN_DETAIL,
          "failed pin write leaves existing shelf and detail menu intact");
-  strcpy(pins[0].source_type, "show");
-  strcpy(pins[0].key, "/library/sections/4/all");
-  http.user = "{\"settings\":[{\"id\":\"experience\",\"value\":"
-              "\"{\\\"keep\\\":true}\"}]}";
+  http.user =
+      "{\"settings\":[{\"id\":\"experience\",\"type\":\"json\",\"value\":"
+      "\"{\\\"keep\\\":true}\"}]}";
   EXPECT(mpx_plex_toggle_pinned_source(&client, pins, true) ==
                  MPX_ERR_PROTOCOL &&
              http.posts == 2,
          "insert missing sidebar in existing experience");
-  http.user = "{\"settings\":[{\"id\":\"experience\",\"value\":"
-              "\"{\\\"sidebarSettings\\\":{\\\"keep\\\":true}}\"}]}";
+  http.user =
+      "{\"settings\":[{\"id\":\"experience\",\"type\":\"json\",\"value\":"
+      "\"{\\\"sidebarSettings\\\":{\\\"keep\\\":true}}\"}]}";
   EXPECT(mpx_plex_toggle_pinned_source(&client, pins, true) ==
                  MPX_ERR_PROTOCOL &&
              http.posts == 3,

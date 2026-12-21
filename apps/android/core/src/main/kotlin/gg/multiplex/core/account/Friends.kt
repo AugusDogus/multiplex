@@ -2,6 +2,7 @@ package gg.multiplex.core.account
 
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.net.HttpMethod
+import gg.multiplex.core.net.LenientLong
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
@@ -99,7 +100,7 @@ private data class GraphqlRequest(val query: String, val operationName: String)
 
 @Serializable
 private data class CommunityUser(
-    val idRaw: Long? = null,
+    @Serializable(with = LenientLong::class) val idRaw: Long? = null,
     val username: String? = null,
     val displayName: String? = null,
     val avatar: String? = null,

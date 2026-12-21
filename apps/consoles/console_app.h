@@ -201,7 +201,7 @@ static inline MpxStatus mpx_console_load_ca(MpxConsoleAppState *s,
   return MPX_ERR_NOT_FOUND;
 }
 
-/* Must run before mpx_plex_init so every request can use https/wss. */
+/* Attach before the first request so every request can use https/wss. */
 static inline MpxStatus mpx_console_attach_tls(MpxConsoleAppState *s,
                                                MpxSockNetContext *net_ctx) {
   size_t len = 0u;
@@ -286,10 +286,10 @@ static inline MpxStatus mpx_console_set_origin(char out[256], const char *env,
   return n >= 0 && n < 256 ? MPX_OK : MPX_ERR_BUFFER_TOO_SMALL;
 }
 
-static inline MpxStatus mpx_console_connect(MpxConsoleAppState *s,
-                                            const MpxPlatformHal *hal,
-                                            const MpxAppConfig *cfg,
-                                            const char *server_url_opt) {
+static inline MpxStatus mpx_console_configure(MpxConsoleAppState *s,
+                                              const MpxPlatformHal *hal,
+                                              const MpxAppConfig *cfg,
+                                              const char *server_url_opt) {
   const char *server = server_url_opt;
 #ifdef MPX_PLEX_SERVER_URL
   if (server == NULL || server[0] == '\0') {
@@ -307,24 +307,25 @@ static inline MpxStatus mpx_console_connect(MpxConsoleAppState *s,
                                 MPX_PLEX_SYNCPLAY_URL);
   }
   if (st == MPX_OK) {
-    st = mpx_plex_init(&s->plex, hal->net, hal->storage, base,
+    st = mpx_plex_init(&s->plex, hal->net, hal->storage, MPX_PLEX_AUTH_URL,
                        cfg->local_device_id, s->plex_io, sizeof(s->plex_io));
   }
   if (st == MPX_OK) {
     st = mpx_plex_set_endpoints(&s->plex, MPX_PLEX_AUTH_URL, base,
                                 s->syncplay_url);
   }
-  if (st != MPX_OK) {
-    return st;
-  }
-  if (server == NULL) {
+  s->uses_discovery = server == NULL;
+  return st;
+}
+
+static inline MpxStatus mpx_console_connect(MpxConsoleAppState *s) {
+  if (s->uses_discovery) {
     /* Tokens are bound to a machineIdentifier, so none can be loaded yet. */
-    s->uses_discovery = true;
     s->discover_after_pin = true;
     return mpx_console_request_pin(s);
   }
   /* Identity is unauthenticated and must precede any token access. */
-  st = mpx_plex_check_identity(&s->plex);
+  MpxStatus st = mpx_plex_check_identity(&s->plex);
   printf("MPX_PLEX identity=%d machine=%s\n", (int)st,
          st == MPX_OK ? s->plex.machine_id : "-");
   if (st != MPX_OK) {
@@ -905,7 +906,7 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
 }
 
 /* Initializes the app, attaches TLS (MPX_ENABLE_TLS) and connects. Network
- * failures fall back to the offline demo; only invalid wiring fails. */
+ * failures fall back to the offline demo. Invalid configuration fails early. */
 static inline MpxStatus
 mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
                       MpxMediaPlayer *player, MpxSockNetContext *net_ctx,
@@ -917,6 +918,9 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   memset(s, 0, sizeof(*s));
   s->player = player;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
+  if (st == MPX_OK) {
+    st = mpx_console_configure(s, hal, cfg, server_url_opt);
+  }
   if (st != MPX_OK) {
     return st;
   }
@@ -924,7 +928,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   (void)mpx_console_attach_tls(s, net_ctx);
 #endif
   s->clock_origin_us = s->last_frame_us = mpx_console_now_us();
-  st = mpx_console_connect(s, hal, cfg, server_url_opt);
+  st = mpx_console_connect(s);
   if (st != MPX_OK) {
     mpx_console_go_offline(s, st);
   }

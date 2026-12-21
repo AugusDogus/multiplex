@@ -100,6 +100,9 @@ MpxStatus mpx_json_find_i64(MpxStrSlice obj, const char *key, int64_t *out);
 
 MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out);
 
+MpxStatus mpx_json_find_u64_or_string(MpxStrSlice obj, const char *key,
+                                      uint64_t *out);
+
 MpxStatus mpx_json_find_bool(MpxStrSlice obj, const char *key, bool *out);
 
 MpxStatus mpx_json_array_next(MpxStrSlice *arr_cursor, bool *is_first,

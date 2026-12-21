@@ -927,10 +927,7 @@ impl DesktopState {
                         continue;
                     }
                     match result {
-                        Ok(SectionContent::Hubs(mut hubs)) => {
-                            hubs.retain(|hub| !hub.entries.is_empty());
-                            self.section_browse.hubs = hubs;
-                        }
+                        Ok(SectionContent::Hubs(hubs)) => self.section_browse.hubs = hubs,
                         Ok(SectionContent::Collections(lists)) => {
                             self.section_browse.collections = lists
                         }
@@ -1636,6 +1633,7 @@ impl DesktopState {
             self.section_browse.index = Some(self.selection.0);
             self.send_online(Command::Section(
                 source,
+                self.shelves[self.selection.0].kind,
                 Arc::downgrade(&self.section_browse.request),
             ));
         }

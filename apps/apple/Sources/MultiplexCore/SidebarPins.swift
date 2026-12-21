@@ -50,13 +50,15 @@ public struct PinnedSource: Sendable, Equatable, Hashable {
         self.fields = fields
     }
 
-    /// A new pin for a library section on `server`, shaped like the pins Plex Web writes.
+    /// A new pin for a library section on `server`, shaped like the pins Plex Web writes
+    /// (`key: "source--movies--<machine>--com.plexapp.plugins.library--1"`).
     public init(section: LibrarySection, server: VerifiedServer) {
         let identity = Identity.library(machineIdentifier: server.machineIdentifier, sectionKey: section.key)
+        let sourceType = Self.sourceType(forSectionType: section.type)
         self.identity = identity
         self.fields = [
-            "key": .string("/library/sections/\(section.key)/all"),
-            "sourceType": .string(section.type),
+            "key": .string("source--\(sourceType)--\(identity.machineIdentifier)--\(identity.providerIdentifier)--\(identity.directoryID)"),
+            "sourceType": .string(sourceType),
             "machineIdentifier": .string(identity.machineIdentifier),
             "providerIdentifier": .string(identity.providerIdentifier),
             "directoryID": .string(identity.directoryID),
@@ -64,6 +66,17 @@ public struct PinnedSource: Sendable, Equatable, Hashable {
             "serverFriendlyName": .string(server.name),
             "isFullOwnedServer": .bool(server.owned),
         ]
+    }
+
+    /// Plex Web's `sourceType` for a library section type: `movie` is `movies`, `show` is `tv`,
+    /// `artist` is `music`; `photo` and anything else keep the section type.
+    static func sourceType(forSectionType type: String) -> String {
+        switch type {
+        case "movie": "movies"
+        case "show": "tv"
+        case "artist": "music"
+        default: type
+        }
     }
 }
 
@@ -217,9 +230,10 @@ public enum PlexSidebarPins {
         let value: String
     }
 
-    /// Finds the `experience` JSON setting. No `experience` yet means no pins; a response
-    /// without `settings`, or an `experience` that is not a JSON object, is refused so a later
-    /// write can never clobber settings Multiplex could not read.
+    /// Finds the `experience` setting. No `experience` entry yet means no pins; a response
+    /// without a `settings` array, or an `experience` entry that is not a `json` setting holding
+    /// a JSON object, is refused so a later write can never clobber settings Multiplex could not
+    /// read.
     static func parse(_ body: Data, operation op: String, url: URL) throws(PlexError) -> SidebarPins {
         func fail(_ reason: String) -> PlexError {
             .decoding(operation: op, url: url.absoluteString, reason: reason)
@@ -232,9 +246,10 @@ public enum PlexSidebarPins {
         }
         guard let settings = user.settings else { throw fail("the account response had no settings") }
         let experience = settings.lazy.compactMap(\.objectValue).first { entry in
-            entry["id"]?.stringValue == experienceID && entry["type"]?.stringValue == "json"
+            entry["id"]?.stringValue == experienceID
         }
         guard let experience else { return SidebarPins() }
+        guard experience["type"]?.stringValue == "json" else { throw fail("the experience setting was not a json setting") }
         guard let raw = experience["value"]?.stringValue else { throw fail("the experience setting had no JSON value") }
         let decoded: JSONValue
         do {

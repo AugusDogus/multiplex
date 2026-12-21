@@ -96,18 +96,25 @@ function pinnedOf(experience: Experience): readonly PinnedSource[] {
   return pinned;
 }
 
+const ExperienceId = S.Struct({ id: S.Literal("experience") });
+const isExperienceEntry = S.is(ExperienceId);
+
+/**
+ * Fails closed: a body without `settings`, or an `experience` entry this client cannot read,
+ * is Unreadable rather than Unset, so a pin write never replaces settings it could not see.
+ */
 function settingOf(body: typeof UserSettings.Type): ExperienceSetting {
-  for (const raw of body.settings ?? []) {
-    const entry = decodeEntry(raw);
-    if (Result.isFailure(entry) || entry.success.id !== "experience") continue;
-    if (entry.success.type !== "json")
-      return { kind: "Unreadable", reason: `its type is ${entry.success.type ?? "missing"}` };
-    const experience = decodeExperience(entry.success.value);
-    return Result.isSuccess(experience)
-      ? { kind: "Set", experience: experience.success }
-      : { kind: "Unreadable", reason: experience.failure.message };
-  }
-  return { kind: "Unset" };
+  if (body.settings === undefined) return { kind: "Unreadable", reason: "missing settings array" };
+  const raw = body.settings.find(isExperienceEntry);
+  if (raw === undefined) return { kind: "Unset" };
+  const entry = decodeEntry(raw);
+  if (Result.isFailure(entry)) return { kind: "Unreadable", reason: entry.failure.message };
+  if (entry.success.type !== "json")
+    return { kind: "Unreadable", reason: `its type is ${entry.success.type ?? "missing"}` };
+  const experience = decodeExperience(entry.success.value);
+  return Result.isSuccess(experience)
+    ? { kind: "Set", experience: experience.success }
+    : { kind: "Unreadable", reason: experience.failure.message };
 }
 
 const plexWeb = { "X-Plex-Product": "Plex Web" } as const;
@@ -149,7 +156,10 @@ export const SidebarPins = {
     };
   },
 
-  /** The sidebar state a `GET /api/v2/user` body describes. A missing setting has no pins. */
+  /**
+   * The sidebar state a `GET /api/v2/user` body describes. An account without the setting has
+   * no pins; a body without `settings` or with a malformed setting is Unreadable.
+   */
   parse: (body: typeof UserSettings.Type): SidebarState => {
     const setting = settingOf(body);
     return { setting, pinned: setting.kind === "Set" ? pinnedOf(setting.experience) : [] };

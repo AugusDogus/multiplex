@@ -60,7 +60,7 @@ pub(crate) enum Command {
     Sync(Vec<Saved>),
     Create(Box<MediaItem>, Vec<u64>),
     Search(String),
-    Section(Arc<PinnedSource>, Weak<()>),
+    Section(Arc<PinnedSource>, MediaKind, Weak<()>),
     Library(uuid::Uuid, LibraryCommand),
     Watchlist(Weak<()>),
     Children(String, String),
@@ -1215,8 +1215,8 @@ impl Worker {
                 self.entries(list.title, self.session.playlist_items(&list.rating_key)?)
             }
             LibraryCommand::ChoosePlaylist(key, kind) => {
-                let mut lists = self.session.playlists(None)?;
-                lists.retain(|list| !list.smart && list.playlist_type == kind);
+                let mut lists = self.session.playlists(kind)?;
+                lists.retain(|list| !list.smart);
                 (self.send)(Update::ChoosePlaylist(key, kind, lists));
             }
             LibraryCommand::CreatePlaylist(key, kind, title) => {
@@ -1350,7 +1350,7 @@ impl Worker {
                     });
                 }
             }
-            Command::Section(source, request) => {
+            Command::Section(source, kind, request) => {
                 if !self
                     .catalog
                     .sections
@@ -1370,8 +1370,10 @@ impl Worker {
                     if request.strong_count() > 0 {
                         publish(session.collections(key).map(SectionContent::Collections));
                     }
-                    if request.strong_count() > 0 {
-                        publish(session.playlists(Some(key)).map(SectionContent::Playlists));
+                    if request.strong_count() > 0
+                        && let Some(kind) = PlaylistType::for_kind(kind)
+                    {
+                        publish(session.playlists(kind).map(SectionContent::Playlists));
                     }
                 });
             }

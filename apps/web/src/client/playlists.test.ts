@@ -77,6 +77,21 @@ describe("playlist rules", () => {
     expect(Playlists.accepting(lists, item("track")).map((p) => p.ratingKey)).toEqual(["3"]);
   });
 
+  test("a section shows only playlists of its own media type", () => {
+    const lists = [
+      playlist("1"),
+      playlist("2", { playlistType: "audio" }),
+      playlist("3", { playlistType: "photo" }),
+    ];
+    const shown = (kind: "movies" | "tv" | "music" | "photos" | "liveTv") =>
+      Playlists.ofKind(lists, kind).map((p) => p.ratingKey);
+    expect(shown("movies")).toEqual(["1"]);
+    expect(shown("tv")).toEqual(["1"]);
+    expect(shown("music")).toEqual(["2"]);
+    expect(shown("photos")).toEqual(["3"]);
+    expect(shown("liveTv")).toEqual([]);
+  });
+
   test("item URIs name the server's library item", () => {
     expect(Playlists.itemUri(server, "101")).toBe(uri("101"));
   });
@@ -104,6 +119,29 @@ describe("playlist requests", () => {
     await run(Playlists.list(ctx, server, "4"));
     expect(calls[1]?.url.searchParams.get("sectionID")).toBe("4");
     expect(new Headers(calls[1]?.init?.headers).get("X-Plex-Token")).toBe("server-token");
+  });
+
+  test("real PMS wire shapes decode: smart as a bit or bit string, counts as strings", async () => {
+    stub(() =>
+      Response.json({
+        MediaContainer: {
+          Metadata: [
+            { ...playlist("811"), smart: 1, leafCount: "4", duration: "3600000" },
+            { ...playlist("812"), smart: "0", leafCount: 2, duration: 1200 },
+            { ...playlist("813"), smart: "1" },
+            { ...playlist("814"), smart: 0 },
+          ],
+        },
+      }),
+    );
+    const all = Result.getOrThrow(await run(Playlists.list(ctx, server)));
+    expect(all.map((p) => [p.ratingKey, p.smart, p.leafCount, p.duration])).toEqual([
+      ["811", true, 4, 3_600_000],
+      ["812", false, 2, 1200],
+      ["813", true, undefined, undefined],
+      ["814", false, undefined, undefined],
+    ]);
+    expect(Playlists.accepting(all, item("movie")).map((p) => p.ratingKey)).toEqual(["812", "814"]);
   });
 
   test("playlist items come from the playlist", async () => {

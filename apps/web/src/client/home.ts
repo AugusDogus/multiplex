@@ -102,9 +102,18 @@ export const Friend = S.Struct({
 });
 export type Friend = typeof Friend.Type;
 
+/**
+ * `/api/users` as read: invitable friends, plus the account ids of the Plex Home Guest
+ * (`guest="1"`), who is never a friend to invite from either source.
+ */
+export type PlexTvFriends = {
+  readonly friends: readonly Friend[];
+  readonly guestIds: ReadonlySet<number>;
+};
+
 const decodeFriend = S.decodeUnknownResult(Friend);
-/** `guest="1"` marks the Plex Home Guest profile, who is never a friend to invite. */
-const decodeGuestFlag = S.decodeUnknownResult(S.Struct({ guest: S.Literals(["1", "true"]) }));
+const isGuest = S.is(S.Struct({ guest: S.Literals(["1", "true"]) }));
+const decodeGuestId = S.decodeUnknownResult(S.Struct({ id: S.FiniteFromString.check(S.isInt()) }));
 
 /** One `allFriendsV2` entry from the plex.tv Community GraphQL API. */
 const CommunityFriend = S.Struct({
@@ -114,7 +123,6 @@ const CommunityFriend = S.Struct({
     displayName: S.optionalKey(S.NullOr(S.String)),
     username: S.optionalKey(S.NullOr(S.String)),
     avatar: S.optionalKey(S.NullOr(S.String)),
-    guest: S.optionalKey(S.Boolean),
   }),
 });
 const decodeCommunityFriend = S.decodeUnknownResult(CommunityFriend);
@@ -127,10 +135,10 @@ const allFriendsQuery =
 const present = (value: string | null | undefined) =>
   value === undefined || value === null || value === "" ? undefined : value;
 
-/** A Community friend as a Friend, unless it has no name to show or is the Home Guest. */
+/** A Community friend as a Friend, unless it has no name to show. */
 function fromCommunity(entry: unknown): readonly Friend[] {
   const decoded = decodeCommunityFriend(entry);
-  if (Result.isFailure(decoded) || decoded.success.user.guest === true) return [];
+  if (Result.isFailure(decoded)) return [];
   const { idRaw, displayName, username, avatar } = decoded.success.user;
   const title = present(displayName) ?? present(username);
   if (title === undefined) return [];
@@ -154,22 +162,32 @@ export const Avatar = {
 
 export const Friends = {
   /**
-   * Friends from plex.tv XML; entries missing an id or title are skipped, never guessed, and the
-   * Plex Home Guest is left out.
+   * Friends from plex.tv XML; entries missing an id or title are skipped, never guessed. The
+   * Plex Home Guest is left out, and its id kept so other sources can leave it out too.
    */
-  parse: (xml: string): Result.Result<readonly Friend[], string> =>
-    Result.map(Xml.elements(xml, "User"), (users) =>
-      users.flatMap((attributes) => {
-        if (Result.isSuccess(decodeGuestFlag(attributes))) return [];
+  parse: (xml: string): Result.Result<PlexTvFriends, string> =>
+    Result.map(Xml.elements(xml, "User"), (users) => {
+      const friends: Friend[] = [];
+      const guestIds = new Set<number>();
+      for (const attributes of users) {
+        if (isGuest(attributes)) {
+          const guest = decodeGuestId(attributes);
+          if (Result.isSuccess(guest)) guestIds.add(guest.success.id);
+          continue;
+        }
         const decoded = decodeFriend(attributes);
-        return Result.isSuccess(decoded) ? [decoded.success] : [];
-      }),
-    ),
+        if (Result.isSuccess(decoded)) friends.push(decoded.success);
+      }
+      return { friends, guestIds };
+    }),
 
-  /** Both lists as one, by numeric account id; the first list's entry wins a duplicate. */
-  merge: (first: readonly Friend[], second: readonly Friend[]): readonly Friend[] => {
-    const seen = new Set<number>();
-    return [...first, ...second].filter((friend) => {
+  /**
+   * plex.tv and Community friends as one list, by numeric account id: plex.tv's entry wins a
+   * duplicate, and any id plex.tv marks as the Home Guest is left out of both.
+   */
+  merge: (plexTv: PlexTvFriends, community: readonly Friend[]): readonly Friend[] => {
+    const seen = new Set<number>(plexTv.guestIds);
+    return [...plexTv.friends, ...community].filter((friend) => {
       if (seen.has(friend.id)) return false;
       seen.add(friend.id);
       return true;
@@ -241,7 +259,7 @@ export const Friends = {
       ),
       Effect.catchTag("HttpStatusError", (error) =>
         error.status === 404 && ctx.endpoints.kind === "Emulator"
-          ? Effect.succeed<readonly Friend[]>([])
+          ? Effect.succeed<PlexTvFriends>({ friends: [], guestIds: new Set() })
           : Effect.fail(error),
       ),
     );

@@ -427,6 +427,42 @@ struct WatchlistTests {
         #expect(puts.allSatisfy { query($0.url) == ["ratingKey": "101"] && $0.headers["X-Plex-Token"] == "tok" })
     }
 
+    /// Discover pages of `pageSize` titles out of `total`, honouring the requested window.
+    static func pagedDiscover(total: Int) -> FakeHTTP {
+        FakeHTTP(["discover.provider.plex.tv/library/sections/watchlist/all": { request in
+            let start = Int(query(request.url)["X-Plex-Container-Start"] ?? "") ?? -1
+            let size = Int(query(request.url)["X-Plex-Container-Size"] ?? "") ?? -1
+            let keys = start >= 0 && size > 0 ? Array((0..<total).dropFirst(start).prefix(size)) : []
+            return json(["MediaContainer": [
+                "offset": start, "size": keys.count, "totalSize": total,
+                "Metadata": keys.map { ["ratingKey": "k\($0)", "guid": "plex://movie/k\($0)", "type": "movie", "title": "Title \($0)"] },
+            ]])
+        }])
+    }
+
+    @Test func allPagesThroughTheWatchlistUntilTotalSize() async throws {
+        let http = Self.pagedDiscover(total: 123)
+        let items = try await WatchlistClient.all(liveContext(http), token: "user-token")
+        #expect(items.map(\.ratingKey) == (0..<123).map { "k\($0)" })
+        let windows = await http.requests.map { query($0.url) }
+        #expect(windows == [0, 50, 100].map { ["X-Plex-Container-Start": String($0), "X-Plex-Container-Size": "50"] })
+    }
+
+    @Test func allStopsAtTenPagesAndOnASinglePageWithoutTotalSize() async throws {
+        let huge = Self.pagedDiscover(total: 10_000)
+        let capped = try await WatchlistClient.all(liveContext(huge), token: "t")
+        #expect(capped.count == 500)
+        #expect(await huge.requests.count == 10)
+
+        let exact = Self.pagedDiscover(total: 50)
+        #expect(try await WatchlistClient.all(liveContext(exact), token: "t").count == 50)
+        #expect(await exact.requests.count == 1)
+
+        let unsized = FakeHTTP(["discover.provider.plex.tv/library/sections/watchlist/all": FakeHTTP.json(Self.watchlistJSON.replacingOccurrences(of: #""totalSize":1,"#, with: ""))])
+        #expect(try await WatchlistClient.all(liveContext(unsized), token: "t").map(\.title) == ["Afterglow"])
+        #expect(await unsized.requests.count == 1)
+    }
+
     @Test func malformedOrFailedWatchlistSurfacesTypedErrors() async throws {
         let empty = FakeHTTP(["discover.provider.plex.tv/library/sections/watchlist/all": FakeHTTP.json(#"{"MediaContainer":{"size":0}}"#)])
         #expect(try await WatchlistClient.list(liveContext(empty), token: "t").isEmpty)
@@ -453,6 +489,13 @@ struct WatchlistTests {
         #expect(WatchlistClient.discoverRatingKey(for: try item("episode", guid: "plex://episode/abc")) == nil)
         #expect(WatchlistClient.discoverRatingKey(for: try item("movie", guid: "com.plexapp.agents.imdb://tt0111161")) == nil)
         #expect(WatchlistClient.discoverRatingKey(for: try item("movie", guid: "plex://movie/")) == nil)
+        for guid in [
+            "plex://movie/abc/def", "plex://movie//abc", "plex://movie/abc/", "plex://movie/abc-def",
+            "plex://movie/abc?x=1", "plex://movie/abc#x", "plex://movie/ab%20c", "plex://movie/äbc",
+            "plex://movie", "plex://show/a/b", "PLEX://movie/abc", "plex://user@movie/abc",
+        ] {
+            #expect(WatchlistClient.discoverRatingKey(for: try item("movie", guid: guid)) == nil, "\(guid)")
+        }
         #expect(WatchlistClient.discoverRatingKey(for: try item("movie", guid: nil)) == nil)
     }
 }

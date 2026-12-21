@@ -1,5 +1,7 @@
 package gg.multiplex.core.media
 
+import gg.multiplex.core.net.LenientBoolean
+import gg.multiplex.core.net.LenientInt
 import kotlinx.serialization.Serializable
 
 /** Plex `playlistType`: what a playlist can hold. */
@@ -59,8 +61,8 @@ internal data class RawPlaylist(
     val key: String,
     val title: String,
     val playlistType: String? = null,
-    val smart: Boolean = false,
-    val leafCount: Int? = null,
+    @Serializable(with = LenientBoolean::class) val smart: Boolean = false,
+    @Serializable(with = LenientInt::class) val leafCount: Int? = null,
     val duration: Long? = null,
     val composite: String? = null,
     val thumb: String? = null,

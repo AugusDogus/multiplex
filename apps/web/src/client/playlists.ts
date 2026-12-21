@@ -1,13 +1,35 @@
-import { Effect, Schema as S } from "effect";
+import { Effect, Schema as S, SchemaTransformation } from "effect";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { PlaylistUnsupported, type RequestError, type UnsafeServerPath } from "./errors";
-import { decodeEach, Listing, listingItems, type MediaItem, PlexCount } from "./library";
+import {
+  decodeEach,
+  Listing,
+  listingItems,
+  type MediaItem,
+  type MediaKind,
+  PlexCount,
+} from "./library";
 import { pms, pmsVoid, query } from "./pms";
 
 const PlaylistType = S.Literals(["video", "audio", "photo"]);
 /** What a playlist holds; Plex keeps films and episodes, music and photos in separate lists. */
 export type PlaylistType = typeof PlaylistType.Type;
+
+/** PMS sends `smart` as a boolean, a bit or a bit string depending on version and endpoint. */
+const PlexFlag = S.Union([
+  S.Boolean,
+  S.BooleanFromBit,
+  S.Literals(["0", "1"]).pipe(
+    S.decodeTo(
+      S.Boolean,
+      SchemaTransformation.transform({
+        decode: (bit) => bit === "1",
+        encode: (flag): "0" | "1" => (flag ? "1" : "0"),
+      }),
+    ),
+  ),
+]);
 
 /** A playlist on the server (`GET /playlists`). Smart playlists fill themselves from a filter. */
 const Playlist = S.Struct({
@@ -15,8 +37,9 @@ const Playlist = S.Struct({
   key: S.String,
   title: S.String,
   playlistType: PlaylistType,
-  smart: S.optionalKey(S.Boolean),
+  smart: S.optionalKey(PlexFlag),
   leafCount: S.optionalKey(PlexCount),
+  duration: S.optionalKey(PlexCount),
   composite: S.optionalKey(S.String),
   thumb: S.optionalKey(S.String),
 });
@@ -41,6 +64,30 @@ export const Playlists = {
         : photoTypes.has(item.type)
           ? "photo"
           : undefined,
+
+  /** The playlist type a library section's items join, or `undefined` for Live TV. */
+  forKind: (kind: MediaKind): PlaylistType | undefined => {
+    switch (kind) {
+      case "movies":
+      case "tv":
+        return "video";
+      case "music":
+        return "audio";
+      case "photos":
+        return "photo";
+      case "liveTv":
+        return undefined;
+    }
+  },
+
+  /**
+   * Playlists that belong in a section of `kind`. PMS does not reliably filter `?sectionID=`,
+   * so a section never shows another media type's playlists.
+   */
+  ofKind: (playlists: readonly Playlist[], kind: MediaKind): readonly Playlist[] => {
+    const type = Playlists.forKind(kind);
+    return playlists.filter((p) => p.playlistType === type);
+  },
 
   /** Playlists `item` can be added to: same type, and not smart (those fill themselves). */
   accepting: (playlists: readonly Playlist[], item: MediaItem): readonly Playlist[] => {

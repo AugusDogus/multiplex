@@ -14,9 +14,11 @@
 #include "mpx_http.h"
 #include "mpx_ws.h"
 
-#include "../../../apps/consoles/console_artwork.h"
-#include "jpeg_420.h"
+static const char *auth_url;
+#define MPX_PLEX_AUTH_URL auth_url
+#include "../../../apps/consoles/console_app.h"
 #include "gx_hal.h"
+#include "jpeg_420.h"
 #include "ps2_hal.h"
 #include "ps3_hal.h"
 #include "ps4_hal.h"
@@ -190,7 +192,8 @@ static unsigned g_settings_posts;
 
 static void server_sidebar(int fd, char *req, size_t used, size_t cap) {
   static char settings[4096] =
-      "[{\"id\":\"experience\",\"value\":\"{\\\"recentSearches\\\":["
+      "[{\"id\":\"experience\",\"type\":\"json\",\"value\":\"{"
+      "\\\"recentSearches\\\":["
       "\\\"caf\\u00e9\\\"],\\\"sidebarSettings\\\":{\\\"pinnedSources\\\":["
       "{\\\"machineIdentifier\\\":\\\"other\\\","
       "\\\"providerIdentifier\\\":\\\"com.plexapp.plugins.library\\\","
@@ -450,7 +453,7 @@ static void verify_real_net(const char *name, MpxPlatformHal *hal,
                       sizeof(io)) == MPX_OK,
         name);
   strcpy(plex.token, "fallback");
-  strcpy(plex.machine_id, "hal-test-pms");
+  strcpy(plex.machine_id, "0123456789abcdef0123456789abcdef01234567");
   static MpxApp app;
   CHECK(mpx_app_init(&app, NULL, 0) == MPX_OK, name);
   app.screen = MPX_SCREEN_DETAIL;
@@ -470,9 +473,10 @@ static void verify_real_net(const char *name, MpxPlatformHal *hal,
             count == 2 && !strcmp(pins[0].machine_id, "other") &&
             !strcmp(pins[1].machine_id, plex.machine_id) &&
             !strcmp(pins[1].title, shelf->heading) &&
-            !strcmp(pins[1].source_type, "show") &&
+            !strcmp(pins[1].source_type, "tv") &&
             !strcmp(pins[1].provider_id, "com.plexapp.plugins.library") &&
-            !strcmp(pins[1].key, "/library/sections/4/all") &&
+            !strcmp(pins[1].key, "source--tv--0123456789abcdef0123456789abcdef"
+                                 "01234567--com.plexapp.plugins.library--4") &&
             !strcmp(pins[1].directory_id, "4"),
         name);
   CHECK(mpx_plex_toggle_pinned_source(&plex, &pins[1], true) == MPX_OK, name);
@@ -792,7 +796,56 @@ static void verify_fb_rendered(const char *name, MpxPlatformHal *hal,
   CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, 77u) == MPX_ERR_NOT_FOUND, name);
 }
 
+static unsigned auth_requests;
+
+static MpxStatus auth_http(void *ctx, const char *method, const char *url,
+                           const char *headers, const uint8_t *body, size_t len,
+                           uint8_t *buf, size_t cap, MpxHttpResponse *resp) {
+  (void)ctx;
+  ++auth_requests;
+  CHECK(!body && !len && !strstr(headers, "X-Plex-Token:"), "no credentials");
+  const char *payload;
+  if (!strcmp(method, "GET") && !strcmp(url, "http://pms.test/identity"))
+    payload = "{\"machineIdentifier\":\"local\",\"version\":\"1\"}";
+  else if (!strcmp(method, "POST") &&
+           !strcmp(url, "http://auth.test/api/v2/pins"))
+    payload = "{\"id\":1,\"code\":\"TEST\"}";
+  else
+    return MPX_ERR_PROTOCOL;
+  if (strlen(payload) > cap)
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  memcpy(buf, payload, strlen(payload));
+  *resp = (MpxHttpResponse){200, strlen(payload)};
+  return MPX_OK;
+}
+
+static void verify_explicit_server(void) {
+  static MpxMediaPlayer player;
+  static MpxSockNetContext net;
+  MpxPlatformHal hal = {.media = {.ctx = &player},
+                        .net = {.ctx = &net, .http_request = auth_http}};
+  MpxAppConfig cfg = {"test", "console", MPX_TIER_2, 1024u * 1024u};
+  MpxConsoleAppState *s = &mpx_console_state;
+  const char *server = "http://pms.test";
+  auth_url = "https://plex.tv";
+  CHECK(mpx_console_app_start(s, &hal, &player, &net, &cfg, server) ==
+                MPX_ERR_INVALID_ARG &&
+            auth_requests == 0,
+        "live auth rejects cleartext before identity or PIN");
+  auth_url = "http://auth.test";
+  CHECK(mpx_console_app_start(s, &hal, &player, &net, &cfg, server) == MPX_OK &&
+            s->link == MPX_CONSOLE_LINK_PIN && auth_requests == 2,
+        "local emulator permits HTTP identity and PIN");
+  /* Even a stale client with an outstanding PIN must fail before polling. */
+  strcpy(s->plex.auth_base_url, "https://PLEX.TV.:443/");
+  mpx_console_poll_pin(s);
+  CHECK(s->link == MPX_CONSOLE_LINK_OFFLINE && auth_requests == 2 &&
+            !s->plex.token[0],
+        "live PIN approval cannot supply a token to a cleartext server");
+}
+
 int main(void) {
+  verify_explicit_server();
   MpxPlatformHal hal;
   LoopbackServer server;
 

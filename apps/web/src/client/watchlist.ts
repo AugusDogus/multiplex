@@ -1,7 +1,7 @@
 import { Effect, Schema as S } from "effect";
 import type { PlexContext } from "./config";
 import { requestJson, requestVoid } from "./http";
-import { decodeEach, Listing, type MediaItem } from "./library";
+import { decodeEach, type MediaItem, PlexCount } from "./library";
 import { query } from "./pms";
 
 /** A title on the account's Plex Discover watchlist; it need not be on any server. */
@@ -21,6 +21,18 @@ const decodeEntry = S.decodeUnknownResult(WatchlistEntry);
 /** Discover ids are opaque alphanumerics (`5d7768ba96b655001fdc0408`); nothing else is sent. */
 const discoverId = /^[A-Za-z0-9]+$/;
 const plexGuid = /^plex:\/\/[a-z]+\/([A-Za-z0-9]+)$/;
+
+/** One page of `/library/sections/watchlist/all`; `totalSize` says how many pages follow. */
+const WatchlistPage = S.Struct({
+  MediaContainer: S.Struct({
+    totalSize: S.optionalKey(PlexCount),
+    Metadata: S.optionalKey(S.Array(S.Unknown)),
+  }),
+});
+
+/** Discover pages hold 50 titles; 10 pages (500 titles) bound one read. */
+const pageSize = 50;
+const maxPages = 10;
 
 const url = (ctx: PlexContext, path: string) => new URL(path, ctx.endpoints.discover);
 
@@ -63,26 +75,58 @@ export const Watchlist = {
     return on ? [Watchlist.entryOf(item, key), ...others] : others;
   },
 
+  /**
+   * `entries` with only `key`'s titles put back as `before` had them, at their old place; every
+   * other title stays as it is now, so one failed change never undoes another that succeeded.
+   */
+  reverted: (
+    entries: readonly WatchlistEntry[],
+    before: readonly WatchlistEntry[],
+    key: string,
+  ): readonly WatchlistEntry[] => {
+    const others = entries.filter((entry) => Watchlist.entryKey(entry) !== key);
+    const index = before.findIndex((entry) => Watchlist.entryKey(entry) === key);
+    if (index === -1) return others;
+    const mine = before.filter((entry) => Watchlist.entryKey(entry) === key);
+    return [...others.slice(0, index), ...mine, ...others.slice(index)];
+  },
+
   /** The library item that is this watchlist title, among `items`, if the server has it. */
   match: (entry: WatchlistEntry, items: readonly MediaItem[]): MediaItem | undefined => {
     const key = Watchlist.entryKey(entry);
     return key === undefined ? undefined : items.find((item) => Watchlist.keyOf(item) === key);
   },
 
-  /** The first 50 titles; entries that do not decode are skipped. */
+  /**
+   * The whole watchlist, page by page, up to 500 titles; entries that do not decode are
+   * skipped. Any page that fails fails the read, so membership is never judged from a part.
+   */
   list: (ctx: PlexContext, token: string) =>
-    requestJson(
-      "Load your Plex watchlist",
-      url(
-        ctx,
-        `/library/sections/watchlist/all?${query({
-          "X-Plex-Container-Start": 0,
-          "X-Plex-Container-Size": 50,
-        })}`,
-      ),
-      Listing,
-      { identity: ctx.identity, token },
-    ).pipe(Effect.map((r) => decodeEach(decodeEntry, r))),
+    Effect.gen(function* () {
+      const entries: WatchlistEntry[] = [];
+      let offset = 0;
+      for (let page = 0; page < maxPages; page++) {
+        const r = yield* requestJson(
+          "Load your Plex watchlist",
+          url(
+            ctx,
+            `/library/sections/watchlist/all?${query({
+              "X-Plex-Container-Start": offset,
+              "X-Plex-Container-Size": pageSize,
+            })}`,
+          ),
+          WatchlistPage,
+          { identity: ctx.identity, token },
+        );
+        const raw = r.MediaContainer.Metadata ?? [];
+        entries.push(...decodeEach(decodeEntry, r));
+        offset += raw.length;
+        const total = r.MediaContainer.totalSize;
+        if (raw.length === 0 || (total === undefined ? raw.length < pageSize : offset >= total))
+          break;
+      }
+      return entries;
+    }),
 
   set: (ctx: PlexContext, token: string, key: string, on: boolean) =>
     requestVoid(

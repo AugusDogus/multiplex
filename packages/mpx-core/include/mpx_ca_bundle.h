@@ -1,8 +1,9 @@
 #ifndef MPX_CA_BUNDLE_H
 #define MPX_CA_BUNDLE_H
 
-/* Same six Mozilla roots as gx-common/gx_ca_bundle.h. The terminating NUL
- * is part of the length passed to mbedtls_x509_crt_parse. */
+/* Seven Mozilla roots shared with GX, including GTS Root R4
+ * for clients.plex.tv. The length passed to mbedtls_x509_crt_parse includes
+ * the terminating NUL. */
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverlength-strings"

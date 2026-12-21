@@ -138,9 +138,20 @@ pub struct Profile {
     pub protected: bool,
 }
 
+pub(crate) fn plex_u64<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<u64, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(s) => s.parse().map_err(serde::de::Error::custom),
+        value => value
+            .as_u64()
+            .ok_or_else(|| serde::de::Error::custom("expected a nonnegative Plex integer")),
+    }
+}
+
 #[derive(Deserialize)]
 struct Friend {
-    #[serde(rename = "idRaw")]
+    #[serde(rename = "idRaw", deserialize_with = "plex_u64")]
     id: u64,
     #[serde(rename = "id")]
     uuid: Option<String>,
@@ -274,6 +285,34 @@ pub struct PinnedSource {
 }
 
 impl PinnedSource {
+    fn library_type(kind: &str) -> &str {
+        match kind {
+            "movie" => "movies",
+            "show" => "tv",
+            "artist" => "music",
+            other => other,
+        }
+    }
+
+    fn library_key(kind: &str, machine: &str, directory: &str) -> String {
+        format!("source--{kind}--{machine}--{LIBRARY_PROVIDER}--{directory}")
+    }
+
+    // A caller can re-pin a source read from an older client.
+    fn sidebar_value(&self) -> Value {
+        let mut pin = json!(self);
+        if self.provider_identifier == LIBRARY_PROVIDER && !self.source_type.is_empty() {
+            let kind = Self::library_type(&self.source_type);
+            pin["sourceType"] = json!(kind);
+            pin["key"] = json!(Self::library_key(
+                kind,
+                &self.machine_identifier,
+                &self.directory_id
+            ));
+        }
+        pin
+    }
+
     pub(crate) fn same_source(&self, other: &Self) -> bool {
         self.machine_identifier == other.machine_identifier
             && self.provider_identifier == other.provider_identifier
@@ -710,11 +749,13 @@ impl Session {
         }
         Ok(())
     }
-    pub(crate) fn library_source(&self, key: String, kind: String, title: String) -> PinnedSource {
+    pub(crate) fn library_source(&self, key: String, kind: &str, title: String) -> PinnedSource {
+        let source_type = PinnedSource::library_type(kind);
+        let machine = &self.endpoint.machine_identifier;
         PinnedSource {
-            key: format!("/library/sections/{key}/all"),
-            source_type: kind,
-            machine_identifier: self.endpoint.machine_identifier.clone(),
+            key: PinnedSource::library_key(source_type, machine, &key),
+            source_type: source_type.into(),
+            machine_identifier: machine.clone(),
             provider_identifier: LIBRARY_PROVIDER.into(),
             directory_id: key,
             title,
@@ -761,10 +802,11 @@ impl Session {
             return Ok(pinned_sources(&data));
         }
         if pinned {
-            pins.push(json!(source));
+            pins.push(source.sidebar_value());
         } else {
             pins.retain(|p| !matches(p));
         }
+        sidebar["hasCompletedSetup"] = Value::Bool(true);
         let updated = pinned_sources(&data);
         let settings = json!([{
             "id":"experience", "type":"json", "value":Value::Object(data).to_string(), "hidden":true
@@ -1069,12 +1111,50 @@ impl Session {
     }
 
     pub fn watchlist(&self) -> Result<Vec<crate::catalog::WatchlistItem>> {
-        let response: crate::catalog::MetadataList<_> = self.client.get(
-            self.client.base("https://discover.provider.plex.tv"),
-            "/library/sections/watchlist/all?X-Plex-Container-Start=0&X-Plex-Container-Size=50",
-            Some(&self.account_token),
-        )?;
-        Ok(response.items())
+        #[derive(Deserialize)]
+        struct Response {
+            #[serde(rename = "MediaContainer")]
+            page: Page,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            offset: Option<usize>,
+            size: Option<usize>,
+            total_size: Option<usize>,
+            #[serde(default, rename = "Metadata")]
+            items: Vec<crate::catalog::WatchlistItem>,
+        }
+
+        const PAGE_SIZE: usize = 50;
+        const MAX_PAGES: usize = 10;
+        let mut items = Vec::new();
+        for _ in 0..MAX_PAGES {
+            let start = items.len();
+            let path = format!(
+                "/library/sections/watchlist/all?X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}"
+            );
+            let Response { page } = self.client.get(
+                self.client.base("https://discover.provider.plex.tv"),
+                &path,
+                Some(&self.account_token),
+            )?;
+            if page.offset.is_some_and(|offset| offset != start)
+                || page.size.is_some_and(|size| size != page.items.len())
+            {
+                return Err(Error::Invalid(path));
+            }
+            if page.items.is_empty() {
+                break;
+            }
+            items.extend(page.items.into_iter().take(PAGE_SIZE * MAX_PAGES - start));
+            if items.len() == PAGE_SIZE * MAX_PAGES
+                || page.total_size.is_none_or(|total| items.len() >= total)
+            {
+                break;
+            }
+        }
+        Ok(items)
     }
 
     pub fn set_watchlist(&self, key: &str, add: bool) -> Result<()> {
@@ -1318,6 +1398,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_pins_use_plex_web_source_types_and_keys() {
+        for (section, expected) in [
+            ("movie", "movies"),
+            ("show", "tv"),
+            ("artist", "music"),
+            ("photo", "photo"),
+            ("livetv", "livetv"),
+        ] {
+            let kind = PinnedSource::library_type(section);
+            assert_eq!(kind, expected);
+            assert_eq!(
+                PinnedSource::library_key(kind, "pms", "4"),
+                format!("source--{expected}--pms--com.plexapp.plugins.library--4")
+            );
+        }
+    }
+
+    #[test]
     fn experience_preserves_opaque_sources_and_initializes_only_missing_settings() -> Result<()> {
         let user = |value: Value| json!({"settings":[{"id":"experience","type":"json","value":value.to_string()}]});
         let first = experience(&json!({"settings":[]}))?;
@@ -1337,6 +1435,13 @@ mod tests {
             ["Anime", "TV Shows"]
         );
         assert_eq!(sources[0].extra["extra"], json!([1]));
+        let repinned = sources[0].sidebar_value();
+        assert_eq!(repinned["sourceType"], "tv");
+        assert_eq!(
+            repinned["key"],
+            "source--tv--pms--com.plexapp.plugins.library--4"
+        );
+        assert_eq!(repinned["extra"], json!([1]));
         assert_eq!(Value::Object(parsed), data);
         for invalid in [
             json!({}),
@@ -1384,7 +1489,7 @@ mod tests {
         };
         let community = || {
             serde_json::from_value::<Vec<Friend>>(json!([
-                {"idRaw":1}, {"idRaw":2}, {"idRaw":4,"displayName":"Sam"}, {"idRaw":5}
+                {"idRaw":1}, {"idRaw":"2"}, {"idRaw":"4","displayName":"Sam"}, {"idRaw":5}
             ]))
         };
         let home = serde_json::from_value::<Vec<HomeIdentity>>(json!([

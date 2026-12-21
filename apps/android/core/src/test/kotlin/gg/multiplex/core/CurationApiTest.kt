@@ -328,6 +328,49 @@ class CurationApiTest {
         assertTrue(puts.all { it.url.queryParameter("ratingKey") == "101" && it.headers["X-Plex-Token"] == "account-token" })
     }
 
+    /** Pages of a [total]-entry Discover Watchlist, honoring the container window, and the starts asked for. */
+    private fun pagedWatchlist(total: Int, block: suspend (WatchlistClient, List<Int>) -> Unit) = runTest {
+        val starts = Collections.synchronizedList(mutableListOf<Int>())
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val start = request.url.queryParameter("X-Plex-Container-Start")?.toIntOrNull() ?: return MockResponse.Builder().code(400).build()
+                    val size = request.url.queryParameter("X-Plex-Container-Size")?.toIntOrNull() ?: return MockResponse.Builder().code(400).build()
+                    starts += start
+                    val page = (start until minOf(start + size, total)).joinToString(",") { """{"ratingKey":"w$it","type":"movie","title":"Title $it"}""" }
+                    return MockResponse.Builder().body("""{"MediaContainer":{"totalSize":$total,"Metadata":[$page]}}""").build()
+                }
+            }
+            server.start()
+            block(WatchlistClient(PlexContext(Endpoints.Emulator(server.url("/").toString()), identity), http), starts)
+        }
+    }
+
+    @Test
+    fun `the whole watchlist loads page by page until the reported total`() = pagedWatchlist(total = 120) { client, starts ->
+        val all = ok(client.all(session))
+        assertEquals((0 until 120).map { "w$it" }, all.map { it.ratingKey })
+        assertEquals(listOf(0, 50, 100), starts)
+    }
+
+    @Test
+    fun `a watchlist that fits one page takes one request, and an empty one too`() {
+        pagedWatchlist(total = 50) { client, starts ->
+            assertEquals(50, ok(client.all(session)).size)
+            assertEquals(listOf(0), starts)
+        }
+        pagedWatchlist(total = 0) { client, starts ->
+            assertEquals(emptyList<WatchlistItem>(), ok(client.all(session)))
+            assertEquals(listOf(0), starts)
+        }
+    }
+
+    @Test
+    fun `watchlist paging stops at ten pages however large the reported total`() = pagedWatchlist(total = 10_000) { client, starts ->
+        assertEquals(WatchlistClient.PAGE_SIZE * WatchlistClient.MAX_PAGES, ok(client.all(session)).size)
+        assertEquals((0 until WatchlistClient.MAX_PAGES).map { it * WatchlistClient.PAGE_SIZE }, starts)
+    }
+
     @Test
     fun `an unreachable discover origin is a network error value`() = runTest {
         val context = PlexContext(Endpoints.Emulator("http://127.0.0.1:1"), identity)

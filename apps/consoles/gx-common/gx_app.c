@@ -100,16 +100,6 @@ static MpxStatus fetch_catalog(void) {
 }
 
 static MpxStatus connect_plex(const MpxAppConfig *cfg) {
-  MpxStatus st = mpx_gx_hal_init_network(&g_gx, true, 20);
-  printf("MPX_NET status=%d ip=%s gateway=%s\n", st, g_gx.local_ip,
-         g_gx.gateway_ip);
-  if (!g_gx.network_ready) {
-    return st;
-  }
-  st = mpx_gx_tls_init(&g_gx);
-  printf("MPX_TLS init=%d\n", st);
-  if (st != MPX_OK)
-    return st;
 #ifdef MPX_PLEX_AUTH_URL
   const char *auth = MPX_PLEX_AUTH_URL;
 #else
@@ -120,11 +110,21 @@ static MpxStatus connect_plex(const MpxAppConfig *cfg) {
 #else
   const char *server = auth; /* Replaced by authenticated PMS discovery. */
 #endif
-  st =
-      mpx_plex_init(&g_plex, g_hal.net, g_hal.storage, server,
+  MpxStatus st =
+      mpx_plex_init(&g_plex, g_hal.net, g_hal.storage, auth,
                     cfg->local_device_id, g_plex_io_buf, sizeof(g_plex_io_buf));
   if (st == MPX_OK)
     st = mpx_plex_set_endpoints(&g_plex, auth, server, MPX_GX_SYNCPLAY_URL);
+  if (st != MPX_OK)
+    return st;
+  st = mpx_gx_hal_init_network(&g_gx, true, 20);
+  printf("MPX_NET status=%d ip=%s gateway=%s\n", st, g_gx.local_ip,
+         g_gx.gateway_ip);
+  if (!g_gx.network_ready) {
+    return st;
+  }
+  st = mpx_gx_tls_init(&g_gx);
+  printf("MPX_TLS init=%d\n", st);
   if (st != MPX_OK)
     return st;
 #ifndef MPX_PLEX_SERVER_URL

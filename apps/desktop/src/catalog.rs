@@ -368,10 +368,21 @@ impl<T> MetadataList<T> {
 }
 
 pub struct SectionHub {
-    pub hub_identifier: String,
+    pub hub_identifier: Option<String>,
     pub title: String,
-    pub kind: String,
+    pub kind: Option<String>,
     pub entries: Arc<Vec<Entry>>,
+}
+
+fn optional_count<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    #[derive(Deserialize)]
+    struct Count(#[serde(deserialize_with = "crate::net::plex_u64")] u64);
+
+    Option::<Count>::deserialize(d)?
+        .map(|count| usize::try_from(count.0).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[derive(Deserialize)]
@@ -379,6 +390,7 @@ pub struct SectionHub {
 pub struct Collection {
     pub rating_key: String,
     pub title: String,
+    #[serde(default, deserialize_with = "optional_count")]
     pub child_count: Option<usize>,
 }
 
@@ -392,11 +404,15 @@ pub enum PlaylistType {
 
 impl PlaylistType {
     pub fn for_item(item: &MediaItem) -> Option<Self> {
-        match item {
-            MediaItem::Movie(_) | MediaItem::Tv(_) => Some(Self::Video),
-            MediaItem::Music(_) => Some(Self::Audio),
-            MediaItem::Photo(_) => Some(Self::Photo),
-            MediaItem::LiveTv(_) => None,
+        Self::for_kind(item.media_kind())
+    }
+
+    pub(crate) fn for_kind(kind: MediaKind) -> Option<Self> {
+        match kind {
+            MediaKind::Movie | MediaKind::Tv => Some(Self::Video),
+            MediaKind::Music => Some(Self::Audio),
+            MediaKind::Photo => Some(Self::Photo),
+            MediaKind::LiveTv => None,
         }
     }
 
@@ -417,6 +433,7 @@ pub struct Playlist {
     pub playlist_type: PlaylistType,
     #[serde(default, deserialize_with = "plex_flag")]
     pub smart: bool,
+    #[serde(default, deserialize_with = "optional_count")]
     pub leaf_count: Option<usize>,
 }
 
@@ -552,7 +569,7 @@ impl Session {
             };
             sections.insert(
                 section.key.clone(),
-                Arc::new(self.library_source(section.key.clone(), section.kind, title)),
+                Arc::new(self.library_source(section.key.clone(), &section.kind, title)),
             );
             const SECTION_LIMIT: usize = 120;
             let mut start = 0;
@@ -785,20 +802,20 @@ impl Session {
     pub fn section_hubs(&self, section: &str, count: usize) -> Result<Vec<SectionHub>> {
         validate_key(section)?;
         let path = format!("/hubs/sections/{section}?count={count}");
-        self.pms::<Response>(&path)?
-            .data
-            .hub
+        let hubs = self.pms::<Response>(&path)?.data.hub;
+        Ok(hubs
             .into_iter()
-            .map(|hub| {
-                let invalid = || Error::Invalid(path.clone());
-                Ok(SectionHub {
-                    hub_identifier: hub.identifier.ok_or_else(invalid)?,
-                    title: hub.title.ok_or_else(invalid)?,
-                    kind: hub.kind.ok_or_else(invalid)?,
-                    entries: Arc::new(self.media_entries(hub.metadata.into_iter())),
+            .filter_map(|hub| {
+                let title = hub.title.filter(|s| !s.trim().is_empty())?;
+                let entries = self.media_entries(hub.metadata.into_iter());
+                (!entries.is_empty()).then(|| SectionHub {
+                    hub_identifier: hub.identifier,
+                    title,
+                    kind: hub.kind,
+                    entries: Arc::new(entries),
                 })
             })
-            .collect()
+            .collect())
     }
 
     pub fn collections(&self, section: &str) -> Result<Vec<Collection>> {
@@ -812,15 +829,16 @@ impl Session {
         self.entries(&format!("/library/collections/{key}/children"))
     }
 
-    pub fn playlists(&self, section: Option<&str>) -> Result<Vec<Playlist>> {
-        let path = match section {
-            Some(id) => {
-                validate_key(id)?;
-                format!("/playlists?sectionID={id}")
-            }
-            None => "/playlists".into(),
-        };
-        Ok(self.pms::<MetadataList<Playlist>>(&path)?.items())
+    pub fn playlists(&self, kind: PlaylistType) -> Result<Vec<Playlist>> {
+        // PMS can ignore sectionID. Check the type before decoding type-specific fields.
+        self.pms::<MetadataList<serde_json::Value>>("/playlists")?
+            .items()
+            .into_iter()
+            .filter(|item| item["playlistType"] == kind.as_str())
+            .map(|item| {
+                serde_json::from_value(item).map_err(|_| Error::Invalid("/playlists".into()))
+            })
+            .collect()
     }
 
     pub fn playlist_items(&self, key: &str) -> Result<Vec<Entry>> {
@@ -1214,18 +1232,44 @@ mod tests {
         assert!(empty.items().is_empty());
         let collections: MetadataList<Collection> =
             serde_json::from_value(json!({"MediaContainer":{"Metadata":[
-                {"ratingKey":"42","title":"Films","childCount":2}
+                {"ratingKey":"42","title":"Films","childCount":2},
+                {"ratingKey":"43","title":"Series","childCount":"3"},
+                {"ratingKey":"44","title":"Unknown","childCount":null}
             ]}}))?;
-        assert_eq!(collections.items()[0].child_count, Some(2));
+        let counts: Vec<_> = collections
+            .items()
+            .into_iter()
+            .map(|c| c.child_count)
+            .collect();
+        assert_eq!(counts, [Some(2), Some(3), None]);
         Ok(())
     }
 
     #[test]
     fn playlists_decode_plex_flags_and_reject_unknown_types() -> serde_json::Result<()> {
-        let mut value = json!({"ratingKey":"27","title":"Mix","playlistType":"audio","smart":1});
-        let playlist: Playlist = serde_json::from_value(value.clone())?;
-        assert_eq!(playlist.playlist_type, PlaylistType::Audio);
-        assert!(playlist.smart);
+        let mut value =
+            json!({"ratingKey":"27","title":"Mix","playlistType":"audio","leafCount":"5"});
+        for (flag, expected) in [
+            (json!(true), true),
+            (json!(1), true),
+            (json!("1"), true),
+            (json!(false), false),
+            (json!(0), false),
+            (json!("0"), false),
+        ] {
+            value["smart"] = flag;
+            let playlist: Playlist = serde_json::from_value(value.clone())?;
+            assert_eq!(playlist.playlist_type, PlaylistType::Audio);
+            assert_eq!(playlist.smart, expected);
+            assert_eq!(playlist.leaf_count, Some(5));
+        }
+        value["leafCount"] = json!("-1");
+        assert!(serde_json::from_value::<Playlist>(value.clone()).is_err());
+        value["leafCount"] = json!(5);
+        assert_eq!(
+            serde_json::from_value::<Playlist>(value.clone())?.leaf_count,
+            Some(5)
+        );
         value["playlistType"] = json!("unknown");
         assert!(serde_json::from_value::<Playlist>(value).is_err());
         Ok(())

@@ -37,22 +37,49 @@ public struct WatchlistItem: Codable, Sendable, Hashable, Identifiable {
 /// authorized with the account token rather than a media server token.
 public enum WatchlistClient {
     private struct Page: Decodable {
-        struct Container: Decodable { let Metadata: [WatchlistItem]? }
+        struct Container: Decodable {
+            let Metadata: [WatchlistItem]?
+            let totalSize: Int?
+        }
         let MediaContainer: Container
     }
 
     /// Discover can only watchlist movies and shows.
     static let watchlistableTypes: Set<String> = ["movie", "show"]
+    /// Titles per `GET /library/sections/watchlist/all` page.
+    public static let pageSize = 50
+    /// `all` stops after this many pages (500 titles) even if Discover reports more.
+    public static let maxPages = 10
 
     /// The Discover key for a library item, from its `plex://<type>/<key>` GUID. `nil` when the
-    /// item has no Plex agent GUID or is not a movie or show, so it cannot be watchlisted.
+    /// item has no Plex agent GUID, is not a movie or show, or the key is not one alphanumeric
+    /// path segment, so it cannot be watchlisted.
     public static func discoverRatingKey(for item: MediaItem) -> String? {
-        guard watchlistableTypes.contains(item.type), let guid = item.guid,
-              let components = URLComponents(string: guid), components.scheme == "plex",
-              let host = components.host, watchlistableTypes.contains(host)
-        else { return nil }
-        let key = components.path.split(separator: "/").last.map(String.init) ?? ""
-        return key.isEmpty ? nil : key
+        let scheme = "plex://"
+        guard watchlistableTypes.contains(item.type), let guid = item.guid, guid.hasPrefix(scheme) else { return nil }
+        let parts = guid.dropFirst(scheme.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, watchlistableTypes.contains(String(parts[0])) else { return nil }
+        let key = parts[1]
+        guard !key.isEmpty, key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        return String(key)
+    }
+
+    /// The whole Watchlist, page by page, until Discover's `totalSize` is reached (at most
+    /// `maxPages` pages of `pageSize`). A response without `totalSize` is the whole list.
+    public static func all(_ ctx: PlexContext, token: String) async throws(PlexError) -> [WatchlistItem] {
+        var items: [WatchlistItem] = []
+        var seen: Set<String> = []
+        var start = 0
+        for _ in 0..<maxPages {
+            let page = try await fetchPage(ctx, token: token, start: start, size: pageSize)
+            let metadata = page.Metadata ?? []
+            for item in metadata where seen.insert(item.ratingKey).inserted {
+                items.append(item)
+            }
+            start += metadata.count
+            guard !metadata.isEmpty, let total = page.totalSize, start < total else { break }
+        }
+        return items
     }
 
     /// One page of the Watchlist (`GET /library/sections/watchlist/all`).
@@ -62,6 +89,15 @@ public enum WatchlistClient {
         start: Int = 0,
         size: Int = 50
     ) async throws(PlexError) -> [WatchlistItem] {
+        try await fetchPage(ctx, token: token, start: start, size: size).Metadata ?? []
+    }
+
+    private static func fetchPage(
+        _ ctx: PlexContext,
+        token: String,
+        start: Int,
+        size: Int
+    ) async throws(PlexError) -> Page.Container {
         let op = "Load Plex Watchlist"
         let url = try PlexURL.make(
             ctx.endpoints.discover,
@@ -72,7 +108,7 @@ public enum WatchlistClient {
             ],
             operation: op
         )
-        return try await ctx.json(op, url: url, as: Page.self, token: token).MediaContainer.Metadata ?? []
+        return try await ctx.json(op, url: url, as: Page.self, token: token).MediaContainer
     }
 
     /// Adds a Discover title (`PUT /actions/addToWatchlist?ratingKey=...`).

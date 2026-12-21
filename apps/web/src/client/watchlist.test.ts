@@ -78,6 +78,20 @@ describe("Discover keys", () => {
     expect(Watchlist.toggled([], item, "xyz", true)).toHaveLength(1);
   });
 
+  test("reverting one failed change restores only that title, keeping newer changes", () => {
+    const before = [entry("a"), entry("b"), entry("c")];
+    const item = film("1", "plex://movie/b");
+    // "b" was removed (and failed); meanwhile "x" was added and "c" removed successfully.
+    const now = [entry("x"), entry("a")];
+    expect(Watchlist.reverted(now, before, "b").map((e) => e.ratingKey)).toEqual(["x", "b", "a"]);
+    // "z" was added (and failed) while "a" was removed successfully.
+    const added = Watchlist.toggled([entry("b")], film("2", "plex://movie/z"), "z", true);
+    expect(Watchlist.reverted(added, [entry("a"), entry("b")], "z")).toEqual([entry("b")]);
+    expect(Watchlist.reverted(Watchlist.toggled(before, item, "b", false), before, "b")).toEqual(
+      before,
+    );
+  });
+
   test("membership, matching and the entry an item becomes", () => {
     const list = [entry("abc"), entry("zzz", { guid: "plex://show/def" })];
     expect(Watchlist.has(list, "abc")).toBe(true);
@@ -122,6 +136,59 @@ describe("Discover requests", () => {
       "X-Plex-Container-Size": "50",
     });
     expect(new Headers(calls[0]?.init?.headers).get("X-Plex-Token")).toBe("account-token");
+  });
+
+  test("pages through the whole watchlist until totalSize, so title 51 and on are members", async () => {
+    const total = 120;
+    const calls = stub((url) => {
+      const start = Number(url.searchParams.get("X-Plex-Container-Start"));
+      const size = Number(url.searchParams.get("X-Plex-Container-Size"));
+      const count = Math.max(0, Math.min(size, total - start));
+      return Response.json({
+        MediaContainer: {
+          totalSize: String(total),
+          Metadata: Array.from({ length: count }, (_, i) => entry(`k${start + i}`)),
+        },
+      });
+    });
+    const list = Result.getOrThrow(await run(Watchlist.list(live, "t")));
+    expect(list).toHaveLength(total);
+    expect(Watchlist.has(list, "k119")).toBe(true);
+    expect(calls.map((c) => c.url.searchParams.get("X-Plex-Container-Start"))).toEqual([
+      "0",
+      "50",
+      "100",
+    ]);
+  });
+
+  test("paging stops after 500 titles even if the server claims more", async () => {
+    const calls = stub((url) => {
+      const start = Number(url.searchParams.get("X-Plex-Container-Start"));
+      return Response.json({
+        MediaContainer: {
+          totalSize: 10_000,
+          Metadata: Array.from({ length: 50 }, (_, i) => entry(`k${start + i}`)),
+        },
+      });
+    });
+    const list = Result.getOrThrow(await run(Watchlist.list(live, "t")));
+    expect(list).toHaveLength(500);
+    expect(calls).toHaveLength(10);
+  });
+
+  test("a failed later page fails the read rather than answering a partial list", async () => {
+    stub((url) =>
+      url.searchParams.get("X-Plex-Container-Start") === "0"
+        ? Response.json({
+            MediaContainer: {
+              totalSize: 60,
+              Metadata: Array.from({ length: 50 }, (_, i) => entry(`k${i}`)),
+            },
+          })
+        : new Response("", { status: 503 }),
+    );
+    const result = await run(Watchlist.list(live, "t"));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
   });
 
   test("adding and removing PUT the Discover key; the emulator serves them itself", async () => {

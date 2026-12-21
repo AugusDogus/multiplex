@@ -3,7 +3,13 @@ import type { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { Catalog } from "./Home";
-import { type CatalogScope, type CatalogSnapshot, type SavedSession, Storage } from "./storage";
+import {
+  type CatalogScope,
+  type CatalogSnapshot,
+  type SavedSession,
+  SessionFingerprint,
+  Storage,
+} from "./storage";
 
 /** A signed-in browser with a verified server to browse. */
 export type Ready = {
@@ -44,14 +50,24 @@ export const CatalogCache = {
     };
   },
 
-  /** Persist the live catalog, or drop a snapshot that no longer applies. */
-  save: (ready: Ready) => {
+  /**
+   * Persist the live catalog, or drop a snapshot that no longer applies. A tab whose account is
+   * no longer the saved sign-in (another tab signed in or switched profile since) writes nothing,
+   * so it never replaces the current account's snapshot.
+   */
+  save: (ready: Ready): "Saved" | "Refused" | "Cleared" | "NotSignedIn" => {
+    if (Storage.session()?.token !== ready.session.token) return "NotSignedIn";
     const snapshot = CatalogCache.snapshot(ready);
-    if (snapshot === undefined) return Storage.clearCachedCatalog();
-    Storage.saveCachedCatalog(CatalogCache.scope(ready.client.ctx.endpoints), snapshot, [
-      ready.session.token,
-      ready.catalog.server.accessToken,
-    ]);
+    if (snapshot === undefined) {
+      Storage.clearCachedCatalog();
+      return "Cleared";
+    }
+    return Storage.saveCachedCatalog(
+      CatalogCache.scope(ready.client.ctx.endpoints),
+      SessionFingerprint.of(ready.session.token),
+      snapshot,
+      [ready.session.token, ready.catalog.server.accessToken],
+    );
   },
 
   /** The Ready a snapshot describes, signed with the saved session's token. */

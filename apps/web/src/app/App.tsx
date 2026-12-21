@@ -21,7 +21,7 @@ import { Invite, Profiles } from "./People";
 import { Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
 import { ServerImages } from "./serverImages";
-import { CatalogScope, type SavedSession, Storage } from "./storage";
+import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
 import { Theme } from "./theme";
 import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession } from "./Watch";
 
@@ -174,7 +174,10 @@ function save(endpoints: Endpoints, token: string) {
 function boot(): Screen {
   const saved = Storage.session();
   if (saved === undefined) return { kind: "Connect", error: null };
-  const snapshot = Storage.cachedCatalog(CatalogScope.of(saved));
+  const snapshot = Storage.cachedCatalog(
+    CatalogScope.of(saved),
+    SessionFingerprint.of(saved.token),
+  );
   if (snapshot === undefined)
     return { kind: "Loading", label: "Signing in and finding your server…" };
   const ready = CatalogCache.restore(makeClient(endpointsOf(saved)), saved, snapshot);
@@ -182,6 +185,29 @@ function boot(): Screen {
 }
 
 const currentRoute = () => Route.parse(window.location.href);
+
+/** The account and server an optimistic change was made under. */
+type Owner = { readonly token: string; readonly machineIdentifier: string };
+
+const ownerOf = (ready: Ready): Owner => ({
+  token: ready.session.token,
+  machineIdentifier: ready.catalog.server.machineIdentifier,
+});
+
+/**
+ * Whether `ready` is still the account and server `owner` names. A late answer for another Plex
+ * Home profile or server is dropped instead of being written over what is shown now.
+ */
+const owns = (ready: Ready | undefined, owner: Owner) =>
+  ready !== undefined &&
+  ready.session.token === owner.token &&
+  ready.catalog.server.machineIdentifier === owner.machineIdentifier;
+
+/** `row` with `item` put back at `index`, unless it is already there again. */
+const reinsert = (row: readonly MediaItem[], item: MediaItem, index: number) =>
+  row.some((i) => i.ratingKey === item.ratingKey)
+    ? row
+    : [...row.slice(0, index), item, ...row.slice(index)];
 
 /** The view a route is drawn over: its own destination, else Home. */
 function viewOf(route: Route | undefined): View {
@@ -244,6 +270,9 @@ export function App() {
   /** Latest stage for teardown during navigation, and a counter that drops stale resolutions. */
   const stageRef = useRef(stage);
   stageRef.current = stage;
+  /** The signed-in account and server as last rendered, to drop answers for ones since left. */
+  const readyRef = useRef<Ready | undefined>(undefined);
+  readyRef.current = screen.kind === "Ready" ? screen.ready : undefined;
   const navSeq = useRef(0);
   /** Items seen this session by rating key, so Back/Forward reopen them without a fetch. */
   const known = useRef(new Map<string, MediaItem>());
@@ -684,48 +713,65 @@ export function App() {
 
   /**
    * Add or remove an item on the Plex watchlist. The shelf and toggle change at once; a refused
-   * change puts the watchlist back and says so.
+   * change puts back only this title, and says so, while the same account and server are shown.
    */
   async function setOnWatchlist(item: MediaItem, on: boolean) {
     const key = Watchlist.keyOf(item);
     if (key === undefined || watchlist.kind !== "Known") return false;
+    const owner = ownerOf(current);
     const before = watchlist.entries;
     setWatchlist({ kind: "Known", entries: Watchlist.toggled(before, item, key, on) });
     const result = await runResult(
       on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
     );
     if (Result.isSuccess(result)) return true;
-    setWatchlist({ kind: "Known", entries: before });
+    if (!owns(readyRef.current, owner)) return false;
+    setWatchlist((now) =>
+      now.kind === "Known"
+        ? { kind: "Known", entries: Watchlist.reverted(now.entries, before, key) }
+        : now,
+    );
     setNotice(
       `${describe(result.failure)} ${item.title} is ${on ? "still not" : "still"} on your Plex watchlist.`,
     );
     return false;
   }
 
-  /** Swap in a Continue Watching row, only while the same server is shown. */
-  function setContinueWatching(server: VerifiedServer, continueWatching: readonly MediaItem[]) {
+  /** Change the Continue Watching row, only while the same account and server are shown. */
+  function updateContinueWatching(
+    owner: Owner,
+    update: (row: readonly MediaItem[]) => readonly MediaItem[],
+  ) {
     setScreen((now) =>
-      now.kind === "Ready" &&
-      now.ready.catalog.server.machineIdentifier === server.machineIdentifier
-        ? { ...now, ready: { ...now.ready, catalog: { ...now.ready.catalog, continueWatching } } }
+      now.kind === "Ready" && owns(now.ready, owner)
+        ? {
+            ...now,
+            ready: {
+              ...now.ready,
+              catalog: {
+                ...now.ready.catalog,
+                continueWatching: update(now.ready.catalog.continueWatching),
+              },
+            },
+          }
         : now,
     );
   }
 
   /**
-   * Hide an item from Continue Watching. The row drops it at once; a refused removal puts the
-   * row back and says so.
+   * Hide an item from Continue Watching. The row drops it at once; a refused removal puts only
+   * this item back where it was, and says so.
    */
   async function removeFromContinueWatching(item: MediaItem) {
-    const { server } = catalog;
-    const before = catalog.continueWatching;
-    setContinueWatching(
-      server,
-      before.filter((i) => i.ratingKey !== item.ratingKey),
+    const owner = ownerOf(current);
+    const index = catalog.continueWatching.findIndex((i) => i.ratingKey === item.ratingKey);
+    updateContinueWatching(owner, (row) => row.filter((i) => i.ratingKey !== item.ratingKey));
+    const result = await runResult(
+      client.removeFromContinueWatching(catalog.server, item.ratingKey),
     );
-    const result = await runResult(client.removeFromContinueWatching(server, item.ratingKey));
     if (Result.isSuccess(result)) return true;
-    setContinueWatching(server, before);
+    if (!owns(readyRef.current, owner)) return false;
+    if (index !== -1) updateContinueWatching(owner, (row) => reinsert(row, item, index));
     setNotice(
       `${describe(result.failure)} ${item.title} was not removed from Continue Watching; its progress is unchanged.`,
     );
@@ -898,10 +944,10 @@ export function App() {
     });
   }
 
-  /** Swap in a pin list; pins are account-wide, so they apply whichever server is shown. */
-  function setPinned(pinned: readonly PinnedSource[]) {
+  /** Swap in a pin list, only while the account and server it was changed under are shown. */
+  function setPinned(owner: Owner, pinned: readonly PinnedSource[]) {
     setScreen((now) =>
-      now.kind === "Ready"
+      now.kind === "Ready" && owns(now.ready, owner)
         ? { ...now, ready: { ...now.ready, catalog: { ...now.ready.catalog, pinned } } }
         : now,
     );
@@ -919,13 +965,15 @@ export function App() {
       library.section,
       server.accessToken === session.token,
     );
+    const owner = ownerOf(current);
     const before = catalog.pinned;
-    setPinned(SidebarPins.apply(before, source, action));
+    setPinned(owner, SidebarPins.apply(before, source, action));
     setPinSaving({ kind: "Saving", sectionKey: library.section.key });
     const result = await runResult(client.togglePinnedSource(session, source, action));
     setPinSaving({ kind: "Idle" });
-    if (Result.isSuccess(result)) return setPinned(result.success);
-    setPinned(before);
+    if (Result.isSuccess(result)) return setPinned(owner, result.success);
+    if (!owns(readyRef.current, owner)) return;
+    setPinned(owner, before);
     setNotice(
       `${describe(result.failure)} ${LibraryTabs.title(library)} is shown ${action === "pin" ? "unpinned" : "pinned"} again here; reload to see what Plex has saved.`,
     );

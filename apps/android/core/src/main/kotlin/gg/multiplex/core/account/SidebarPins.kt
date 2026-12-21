@@ -13,7 +13,6 @@ import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.resolveUrl
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -45,13 +44,14 @@ data class PinnedSource(
         /** The provider of a Plex Media Server's own library sections. */
         const val LIBRARY_PROVIDER = "com.plexapp.plugins.library"
 
-        /** The pin Plex Web writes for a library [section] on [server]. */
+        /** The pin Plex Web writes for a library [section] on [server], in the shape verified on `clients.plex.tv`. */
         fun of(server: VerifiedServer, section: Section): PinnedSource {
             val identity = Identity(server.machineIdentifier, LIBRARY_PROVIDER, section.key)
-            val key = "/library/sections/${section.key}/all"
+            val sourceType = sourceType(section.type)
+            val key = "source--$sourceType--${identity.machineIdentifier}--${identity.providerIdentifier}--${identity.directoryID}"
             val raw = buildJsonObject {
                 put("key", key)
-                put("sourceType", section.type)
+                put("sourceType", sourceType)
                 put("machineIdentifier", identity.machineIdentifier)
                 put("providerIdentifier", identity.providerIdentifier)
                 put("directoryID", identity.directoryID)
@@ -59,7 +59,15 @@ data class PinnedSource(
                 put("serverFriendlyName", server.name)
                 put("isFullOwnedServer", server.owned)
             }
-            return PinnedSource(identity, key, section.type, section.title, server.name, server.owned, raw)
+            return PinnedSource(identity, key, sourceType, section.title, server.name, server.owned, raw)
+        }
+
+        /** Plex Web's `sourceType` for a library section `type`; types it does not rename pass through. */
+        private fun sourceType(sectionType: String): String = when (sectionType) {
+            "movie" -> "movies"
+            "show" -> "tv"
+            "artist" -> "music"
+            else -> sectionType
         }
 
         /** Reads one stored entry; null when it lacks the identity tuple (it is still kept on write). */
@@ -92,7 +100,8 @@ data class PinnedSource(
  * return a new value that keeps every other key of `experience` and `sidebarSettings`
  * (`homeSettings`, `recentSearches`, ...) and every stored entry Multiplex cannot read.
  */
-data class SidebarPins(val experience: JsonObject) {
+@ConsistentCopyVisibility
+data class SidebarPins private constructor(val experience: JsonObject) {
     private val sidebar: JsonObject = experience[SIDEBAR] as? JsonObject ?: JsonObject(emptyMap())
     private val entries: List<JsonElement> = sidebar[PINNED] as? JsonArray ?: emptyList()
 
@@ -125,14 +134,19 @@ data class SidebarPins(val experience: JsonObject) {
         private const val SETUP = "hasCompletedSetup"
 
         val Empty = SidebarPins(JsonObject(emptyMap()))
+
+        /**
+         * [experience] as pins, or null when `sidebarSettings` is not an object or its
+         * `pinnedSources` is not an array: writing pins over such a value would erase it.
+         */
+        fun parse(experience: JsonObject): SidebarPins? {
+            val sidebar = experience[SIDEBAR] ?: return SidebarPins(experience)
+            if (sidebar !is JsonObject) return null
+            val pinned = sidebar[PINNED]
+            return if (pinned == null || pinned is JsonArray) SidebarPins(experience) else null
+        }
     }
 }
-
-@Serializable
-private data class UserSetting(val id: String, val type: String? = null, val value: JsonElement? = null)
-
-@Serializable
-private data class UserSettingsBody(val settings: List<UserSetting> = emptyList())
 
 /**
  * Plex's synced sidebar pins on `clients.plex.tv` (the emulator origin locally): read them from
@@ -145,7 +159,7 @@ class PlexSidebarPinsClient(private val context: PlexContext, private val http: 
     suspend fun read(session: Session): PlexResult<SidebarPins> {
         val operation = "Load pinned libraries"
         return resolveUrl(operation, context.endpoints.clients, USER_PATH).flatMap { url ->
-            http.json(operation, url, UserSettingsBody.serializer(), token = session.token, headers = PRODUCT).map { url to it }
+            http.json(operation, url, JsonObject.serializer(), token = session.token, headers = PRODUCT).map { url to it }
         }.flatMap { (url, body) -> experience(operation, PlexHttp.redact(url), body) }
     }
 
@@ -182,31 +196,43 @@ class PlexSidebarPinsClient(private val context: PlexContext, private val http: 
         }.map { pins }
     }
 
-    private fun experience(operation: String, url: String, body: UserSettingsBody): PlexResult<SidebarPins> {
-        val setting = body.settings.firstOrNull { it.id == EXPERIENCE && it.type == JSON_TYPE }
+    /**
+     * The pins in a `/api/v2/user` body. Only an account with no `experience` setting at all has no
+     * pins; any `experience` Multiplex cannot read exactly is an error, because the next pin would
+     * write over it.
+     */
+    private fun experience(operation: String, url: String, body: JsonObject): PlexResult<SidebarPins> {
+        val settings = body[SETTINGS] as? JsonArray ?: return unreadable(operation, url, "plex.tv returned the account without its settings list")
+        if (settings.any { it !is JsonObject }) return unreadable(operation, url, "plex.tv returned a settings list with an entry that is not an object")
+        val setting = settings.filterIsInstance<JsonObject>().firstOrNull { it.string("id") == EXPERIENCE }
             ?: return PlexResult.ok(SidebarPins.Empty)
-        val text = (setting.value as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (setting.string("type") != JSON_TYPE) return unreadable(operation, url, "the account's Plex experience setting is not stored as JSON")
+        val text = setting.string("value") ?: return unreadable(operation, url, "the account's Plex experience setting has no text value")
         val parsed = try {
-            text?.let { PlexJson.parseToJsonElement(it) }
+            PlexJson.parseToJsonElement(text)
         } catch (_: SerializationException) {
             null
         }
-        return when (parsed) {
-            is JsonObject -> PlexResult.ok(SidebarPins(parsed))
-            else -> PlexResult.err(
-                PlexError.Decode(
-                    operation,
-                    url,
-                    "$operation failed: the account's Plex experience setting is not a JSON object, so pins were not read and nothing was " +
-                        "changed. Pin or unpin a library in Plex Web to repair it, then retry.",
-                ),
-            )
-        }
+        if (parsed !is JsonObject) return unreadable(operation, url, "the account's Plex experience setting is not a JSON object")
+        return SidebarPins.parse(parsed)?.let { PlexResult.ok(it) }
+            ?: unreadable(operation, url, "the account's Plex sidebar settings or pinned libraries have an unexpected shape")
     }
+
+    private fun unreadable(operation: String, url: String, why: String): PlexResult<Nothing> = PlexResult.err(
+        PlexError.Decode(
+            operation,
+            url,
+            "$operation failed: $why, so pins were not read and nothing was changed. Pin or unpin a library in Plex Web to repair it, then retry.",
+        ),
+    )
+
+    /** A string primitive member; numbers, booleans and null are not strings here. */
+    private fun JsonObject.string(name: String): String? = (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private companion object {
         const val USER_PATH = "/api/v2/user?includeSubscriptions=1&includeProviders=1&includeSettings=1&includeSharedSettings=1"
         const val SETTINGS_PATH = "/api/v2/user/settings?sharedSettings=1"
+        const val SETTINGS = "settings"
         const val EXPERIENCE = "experience"
         const val JSON_TYPE = "json"
 

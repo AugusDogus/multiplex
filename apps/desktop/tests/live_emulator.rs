@@ -194,6 +194,40 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
 }
 
 #[test]
+fn mixed_section_responses_and_paginated_watchlist() -> TestResult {
+    use mpx_desktop::catalog::PlaylistType;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server =
+        std::thread::spawn(move || support::serve_catalog(listener, None, None, None, true));
+    let session = sign_in(&origin)?;
+    let hubs = session.section_hubs("10", 12)?;
+    assert_eq!(hubs.len(), 1);
+    assert_eq!(hubs[0].title, "New");
+    assert_eq!(hubs[0].hub_identifier, None);
+    assert_eq!(hubs[0].kind, None);
+    assert_eq!(hubs[0].entries[0].key(), "201");
+    for (kind, expected) in [
+        (PlaylistType::Audio, "Songs"),
+        (PlaylistType::Photo, "Photos"),
+        (PlaylistType::Video, "Films"),
+    ] {
+        let lists = session.playlists(kind)?;
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].title, expected);
+    }
+    let watchlist = session.watchlist()?;
+    assert_eq!(watchlist.len(), 53);
+    assert_eq!(watchlist[52].rating_key, "52");
+    session.delete("room-1")?;
+    server
+        .join()
+        .map_err(|_| "scripted server panicked")?
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
 fn movies_tracks_and_photos_continue_past_the_first_120_items() -> TestResult {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -880,18 +914,20 @@ fn section_hubs_collections_playlists_and_history() -> TestResult {
         session
             .section_hubs("2", 12)?
             .iter()
-            .any(|hub| hub.hub_identifier == "show.inprogress.2"
-                && hub.entries.iter().any(|e| e.key() == "204"))
+            .any(
+                |hub| hub.hub_identifier.as_deref() == Some("show.inprogress.2")
+                    && hub.entries.iter().any(|e| e.key() == "204")
+            )
     );
     session.remove_from_continue_watching("204")?;
     assert!(!recent()?);
     let hubs = session.section_hubs("1", 1)?;
     let added = hubs
         .iter()
-        .find(|hub| hub.hub_identifier == "movie.recentlyadded.1")
+        .find(|hub| hub.hub_identifier.as_deref() == Some("movie.recentlyadded.1"))
         .ok_or("missing movie hub")?;
     assert_eq!(added.title, "Recently Added in Movies");
-    assert_eq!(added.kind, "movie");
+    assert_eq!(added.kind.as_deref(), Some("movie"));
     assert_eq!(added.entries.len(), 1);
     assert_eq!(added.entries[0].key(), "101");
     let collections = session.collections("1")?;
@@ -909,17 +945,18 @@ fn section_hubs_collections_playlists_and_history() -> TestResult {
     assert!(!playlist.smart);
     assert_eq!(playlist.leaf_count, Some(1));
     let key = &playlist.rating_key;
-    let listed = |section| -> TestResult<bool> {
+    let listed = |kind| -> TestResult<bool> {
         Ok(session
-            .playlists(section)?
+            .playlists(kind)?
             .iter()
             .any(|list| &list.rating_key == key))
     };
-    assert!(listed(None)? && listed(Some("1"))? && !listed(Some("4"))?);
+    assert!(listed(PlaylistType::Video)?);
+    assert!(!listed(PlaylistType::Audio)? && !listed(PlaylistType::Photo)?);
     session.add_to_playlist(key, "102")?;
     assert_eq!(keys(session.playlist_items(key)?), ["101", "102"]);
     session.delete_playlist(key)?;
-    assert!(!listed(None)?);
+    assert!(!listed(PlaylistType::Video)?);
     assert!(matches!(
         session.playlist_items(key),
         Err(Error::Status(_, 404))

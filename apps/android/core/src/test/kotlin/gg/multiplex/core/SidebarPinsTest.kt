@@ -42,8 +42,9 @@ class SidebarPinsTest {
         is PlexResult.Err -> throw AssertionError("expected Ok, got ${result.error}")
     }
 
+    /** A pin as Plex Web stores it on `clients.plex.tv`. */
     private fun pin(directory: String, type: String, title: String) = buildJsonObject {
-        put("key", "/library/sections/$directory/all")
+        put("key", "source--$type--machine-den--com.plexapp.plugins.library--$directory")
         put("sourceType", type)
         put("machineIdentifier", "machine-den")
         put("providerIdentifier", PinnedSource.LIBRARY_PROVIDER)
@@ -64,10 +65,10 @@ class SidebarPinsTest {
                 put(
                     "pinnedSources",
                     buildJsonArray {
-                        add(pin("7", "show", "Anime"))
-                        add(pin("1", "movie", "Movies"))
+                        add(pin("7", "tv", "Anime"))
+                        add(pin("1", "movies", "Movies"))
                         add(buildJsonObject { put("title", "Unreadable") })
-                        add(pin("2", "show", "TV Shows"))
+                        add(pin("2", "tv", "TV Shows"))
                     },
                 )
             },
@@ -120,7 +121,7 @@ class SidebarPinsTest {
             plex.enqueue(json(userBody(experience)))
             val pins = ok(client(plex).read(session))
             assertEquals(listOf("Anime", "Movies", "TV Shows"), pins.pinned.map { it.title })
-            assertEquals(listOf("show", "movie", "show"), pins.pinned.map { it.sourceType })
+            assertEquals(listOf("tv", "movies", "tv"), pins.pinned.map { it.sourceType })
             assertEquals(PinnedSource.Identity("machine-den", PinnedSource.LIBRARY_PROVIDER, "7"), pins.pinned.first().identity)
             assertEquals(JsonPrimitive("kept"), pins.pinned.first().raw["futureField"])
             assertEquals(1, pins.indexOf(PinnedSource.Identity("machine-den", PinnedSource.LIBRARY_PROVIDER, "1")))
@@ -148,6 +149,48 @@ class SidebarPinsTest {
             val corrupt = client(plex).read(session)
             assertTrue((corrupt as? PlexResult.Err)?.error is PlexError.Decode)
         }
+    }
+
+    /** `/api/v2/user` bodies whose `experience` Multiplex cannot read exactly, so a pin would overwrite it. */
+    private val unreadableBodies = mapOf(
+        "no settings" to """{"id":1}""",
+        "settings not an array" to """{"settings":{"id":"experience"}}""",
+        "settings entry not an object" to """{"settings":["experience"]}""",
+        "experience typed as a string" to """{"settings":[{"id":"experience","type":"string","value":"{}"}]}""",
+        "experience without a type" to """{"settings":[{"id":"experience","value":"{}"}]}""",
+        "experience without a value" to """{"settings":[{"id":"experience","type":"json"}]}""",
+        "experience value not a string" to """{"settings":[{"id":"experience","type":"json","value":{"sidebarSettings":{}}}]}""",
+        "experience value a JSON array" to """{"settings":[{"id":"experience","type":"json","value":"[]"}]}""",
+        "sidebarSettings not an object" to """{"settings":[{"id":"experience","type":"json","value":"{\"sidebarSettings\":[]}"}]}""",
+        "sidebarSettings null" to """{"settings":[{"id":"experience","type":"json","value":"{\"sidebarSettings\":null}"}]}""",
+        "pinnedSources not an array" to
+            """{"settings":[{"id":"experience","type":"json","value":"{\"sidebarSettings\":{\"pinnedSources\":{}}}"}]}""",
+    )
+
+    @Test
+    fun `an experience setting Multiplex cannot read exactly fails closed and is never overwritten`() = runTest {
+        val photos = PinnedSource.of(den, Section("9", "photo", "Photos"))
+        unreadableBodies.forEach { (case, body) ->
+            MockWebServer().use { plex ->
+                plex.start()
+                plex.enqueue(json(body))
+                plex.enqueue(json(body))
+                assertTrue(case, (client(plex).read(session) as? PlexResult.Err)?.error is PlexError.Decode)
+                val write = client(plex).setPinned(session, photos, pinned = true)
+                assertTrue(case, (write as? PlexResult.Err)?.error is PlexError.Decode)
+                assertEquals(case, 2, plex.requestCount)
+                assertTrue(case, (1..2).all { plex.takeRequest().method == "GET" })
+            }
+        }
+    }
+
+    @Test
+    fun `an experience without sidebar settings or pins is readable and pinning adds them`() {
+        val bare = SidebarPins.parse(buildJsonObject { put("homeSettings", buildJsonObject {}) })
+        val tv = PinnedSource.of(den, Section("2", "show", "TV Shows"))
+        assertEquals(listOf(tv.identity), bare?.pin(tv)?.pinned?.map { it.identity })
+        val noPins = SidebarPins.parse(buildJsonObject { put("sidebarSettings", buildJsonObject { put("collapsed", true) }) })
+        assertEquals(emptyList<PinnedSource>(), noPins?.pinned)
     }
 
     @Test
@@ -178,7 +221,8 @@ class SidebarPinsTest {
             // An explicit hasCompletedSetup is never overwritten.
             assertEquals(JsonPrimitive(false), stored.sidebar()["hasCompletedSetup"])
             val appended = stored.sidebar().getValue("pinnedSources").jsonArray.last().jsonObject
-            assertEquals(JsonPrimitive("/library/sections/9/all"), appended["key"])
+            assertEquals(JsonPrimitive("source--photo--machine-den--com.plexapp.plugins.library--9"), appended["key"])
+            assertEquals(JsonPrimitive("photo"), appended["sourceType"])
             assertEquals(JsonPrimitive("Den"), appended["serverFriendlyName"])
             assertEquals(JsonPrimitive(true), appended["isFullOwnedServer"])
         }
@@ -201,6 +245,33 @@ class SidebarPinsTest {
             plex.enqueue(json(userBody(stored)))
             assertEquals(saved.pinned, ok(client(plex).read(session)).pinned)
         }
+    }
+
+    @Test
+    fun `new pins use Plex Web's live source type and key shape`() {
+        val expected = mapOf("movie" to "movies", "show" to "tv", "artist" to "music", "photo" to "photo", "livetv" to "livetv")
+        expected.forEach { (sectionType, sourceType) ->
+            val source = PinnedSource.of(den, Section("4", sectionType, "Library"))
+            val key = "source--$sourceType--machine-den--com.plexapp.plugins.library--4"
+            assertEquals(sourceType, source.sourceType)
+            assertEquals(key, source.key)
+            assertEquals(JsonPrimitive(sourceType), source.raw["sourceType"])
+            assertEquals(JsonPrimitive(key), source.raw["key"])
+        }
+        // A pin stored with another key and source type for the same library is still the same pin.
+        val legacy = buildJsonObject {
+            put("key", "/library/sections/2/all")
+            put("sourceType", "show")
+            put("machineIdentifier", "machine-den")
+            put("providerIdentifier", PinnedSource.LIBRARY_PROVIDER)
+            put("directoryID", "2")
+        }
+        val stored = buildJsonObject { put("sidebarSettings", buildJsonObject { put("pinnedSources", buildJsonArray { add(legacy) }) }) }
+        val pins = SidebarPins.parse(stored) ?: throw AssertionError("a well-formed experience is readable")
+        val tv = PinnedSource.of(den, Section("2", "show", "TV Shows"))
+        assertTrue(pins.isPinned(tv.identity))
+        assertEquals(pins, pins.pin(tv))
+        assertEquals(emptyList<PinnedSource>(), pins.unpin(tv.identity).pinned)
     }
 
     @Test

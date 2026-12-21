@@ -59,8 +59,8 @@ function defaultSettings(): StoredSetting[] {
           hasCompletedSetup: true,
           pinnedSources: [
             {
-              key: "/library/sections/1/all",
-              sourceType: "movie",
+              key: `source--movies--${machineIdentifier}--com.plexapp.plugins.library--1`,
+              sourceType: "movies",
               machineIdentifier,
               providerIdentifier: "com.plexapp.plugins.library",
               directoryID: "1",
@@ -69,8 +69,8 @@ function defaultSettings(): StoredSetting[] {
               isFullOwnedServer: true,
             },
             {
-              key: "/library/sections/2/all",
-              sourceType: "show",
+              key: `source--tv--${machineIdentifier}--com.plexapp.plugins.library--2`,
+              sourceType: "tv",
               machineIdentifier,
               providerIdentifier: "com.plexapp.plugins.library",
               directoryID: "2",
@@ -247,15 +247,31 @@ export function auth() {
         );
       if (path === "/library/sections/watchlist/all") {
         const list = watchlistFor(id);
+        const startRaw =
+          url.searchParams.get("X-Plex-Container-Start") ??
+          req.headers.get("X-Plex-Container-Start") ??
+          "0";
+        const sizeRaw =
+          url.searchParams.get("X-Plex-Container-Size") ??
+          req.headers.get("X-Plex-Container-Size") ??
+          String(list.length);
+        const offset = /^\d+$/.test(startRaw) ? Number(startRaw) : NaN;
+        const limit = /^\d+$/.test(sizeRaw) ? Number(sizeRaw) : NaN;
+        if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(limit))
+          return Response.json(
+            { error: "Container start and size must be nonnegative integers." },
+            { status: 400 },
+          );
+        const slice = list.slice(offset, offset + limit);
         return Response.json({
           MediaContainer: {
             librarySectionID: "watchlist",
             librarySectionTitle: "Watchlist",
             identifier: "tv.plex.provider.discover",
-            offset: 0,
+            offset,
             totalSize: list.length,
-            size: list.length,
-            Metadata: list,
+            size: slice.length,
+            Metadata: slice,
           },
         });
       }

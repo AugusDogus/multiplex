@@ -13,7 +13,7 @@ import {
   type SectionHub,
 } from "../client/library";
 import { type PinAction, SidebarPins } from "../client/pinnedSources";
-import type { Playlist } from "../client/playlists";
+import { type Playlist, Playlists } from "../client/playlists";
 import { PlayerIcon, Shelf, type ShelfTileNav, Tile } from "../components/ui";
 import { type Catalog, ChannelTile, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
@@ -245,12 +245,21 @@ const soft = <A,>(effect: Effect.Effect<readonly A[], unknown>) =>
  * Hubs, collections and playlists are extras: each loads on its own and any that fail or come
  * back empty simply do not show, so the section grid is never held up or replaced by an error.
  */
-function loadExtras(client: WebClient, server: VerifiedServer, sectionKey: string) {
+function loadExtras(
+  client: WebClient,
+  server: VerifiedServer,
+  sectionKey: string,
+  kind: MediaKind,
+) {
   return Effect.all(
     {
       hubs: soft(client.sectionHubs(server, sectionKey)),
       collections: soft(client.collections(server, sectionKey)),
-      playlists: soft(client.playlists(server, sectionKey)),
+      playlists: soft(
+        client
+          .playlists(server, sectionKey)
+          .pipe(Effect.map((playlists) => Playlists.ofKind(playlists, kind))),
+      ),
     },
     { concurrency: 3 },
   );
@@ -270,15 +279,15 @@ function SectionBrowser(props: {
 
   useEffect(() => {
     let cancelled = false;
-    void Effect.runPromise(loadExtras(client, catalog.server, library.section.key)).then(
-      (loaded) => {
-        if (!cancelled) setExtras(loaded);
-      },
-    );
+    void Effect.runPromise(
+      loadExtras(client, catalog.server, library.section.key, library.kind),
+    ).then((loaded) => {
+      if (!cancelled) setExtras(loaded);
+    });
     return () => {
       cancelled = true;
     };
-  }, [client, catalog.server, library.section.key]);
+  }, [client, catalog.server, library.section.key, library.kind]);
 
   if (open !== null)
     return (

@@ -113,7 +113,8 @@ describe("Plex friends", () => {
 </MediaContainer>`;
 
   test("decodes <User> attributes with entities, skipping entries without an id", () => {
-    const friends = Result.getOrThrow(Friends.parse(xml));
+    const { friends, guestIds } = Result.getOrThrow(Friends.parse(xml));
+    expect(guestIds.size).toBe(0);
     expect(friends).toEqual([
       { id: 101, title: "Ann & Co", username: "ann", thumb: "https://plex.tv/users/a/avatar" },
       { id: 102, title: "Bo's & more", thumb: "http://insecure/avatar" },
@@ -175,7 +176,10 @@ describe("Plex friends from both sources", () => {
           user: { id: "uuid-83", idRaw: "83", username: "jordan", displayName: "Jordan" },
           createdAt: "2024-01-02T00:00:00Z",
         },
-        { user: { id: "uuid-84", idRaw: 84, username: "home-guest", guest: true } },
+        {
+          user: { id: "uuid-99", idRaw: 99, username: "guest", displayName: "Guest" },
+          createdAt: "2024-01-03T00:00:00Z",
+        },
         { user: { id: "uuid-85", username: "no numeric id" } },
         { user: { id: "uuid-86", idRaw: 86, displayName: "", username: null } },
       ],
@@ -185,6 +189,12 @@ describe("Plex friends from both sources", () => {
     url.pathname === "/api/users"
       ? new Response(usersXml, { headers: { "content-type": "application/xml" } })
       : Response.json(community);
+
+  test("parse keeps the Home Guest's id apart from the friends", () => {
+    const { friends, guestIds } = Result.getOrThrow(Friends.parse(usersXml));
+    expect(friends.map((f) => f.id)).toEqual([81, 82]);
+    expect([...guestIds]).toEqual([99]);
+  });
 
   test("merges plex.tv and Community friends by account id, without the Home Guest", async () => {
     const calls = stub(both);
@@ -226,6 +236,7 @@ describe("Plex friends from both sources", () => {
     expect(friends.map((f) => [f.id, f.title])).toEqual([
       [81, "Sam (community)"],
       [83, "Jordan"],
+      [99, "Guest"],
     ]);
   });
 
@@ -236,15 +247,13 @@ describe("Plex friends from both sources", () => {
     expect(Result.isFailure(result) && result.failure.message).toContain("List Plex friends");
   });
 
-  test("merge keeps the first entry of a duplicated id", () => {
+  test("merge keeps plex.tv's entry of a duplicated id and drops plex.tv's Home Guest", () => {
     expect(
-      Friends.merge(
-        [{ id: 1, title: "A" }],
-        [
-          { id: 1, title: "B" },
-          { id: 2, title: "C" },
-        ],
-      ),
+      Friends.merge({ friends: [{ id: 1, title: "A" }], guestIds: new Set([3]) }, [
+        { id: 3, title: "Guest" },
+        { id: 1, title: "B" },
+        { id: 2, title: "C" },
+      ]),
     ).toEqual([
       { id: 1, title: "A" },
       { id: 2, title: "C" },

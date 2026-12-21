@@ -77,6 +77,27 @@ class WatchlistClient(private val context: PlexContext, private val http: PlexHt
         }.map { WatchlistPage(it.container.metadata, it.container.totalSize) }
     }
 
+    /**
+     * The whole Watchlist, [PAGE_SIZE] entries per request, until Discover's `totalSize` is reached.
+     * Stops after [MAX_PAGES] pages ([PAGE_SIZE] x [MAX_PAGES] entries) so a misreported total can
+     * never loop; an entry that shifts between pages while loading appears once.
+     */
+    suspend fun all(session: Session): PlexResult<List<WatchlistItem>> {
+        val items = mutableListOf<WatchlistItem>()
+        var start = 0
+        repeat(MAX_PAGES) {
+            val page = when (val loaded = watchlist(session, start, PAGE_SIZE)) {
+                is PlexResult.Ok -> loaded.value
+                is PlexResult.Err -> return loaded
+            }
+            items += page.items
+            start += page.items.size
+            val total = page.totalSize
+            if (page.items.isEmpty() || total == null || start >= total) return PlexResult.ok(items.distinctBy { it.ratingKey })
+        }
+        return PlexResult.ok(items.distinctBy { it.ratingKey })
+    }
+
     suspend fun add(session: Session, key: DiscoverKey): PlexResult<Unit> = action(session, "Add to your Watchlist", "/actions/addToWatchlist", key)
 
     suspend fun remove(session: Session, key: DiscoverKey): PlexResult<Unit> = action(session, "Remove from your Watchlist", "/actions/removeFromWatchlist", key)
@@ -88,5 +109,6 @@ class WatchlistClient(private val context: PlexContext, private val http: PlexHt
 
     companion object {
         const val PAGE_SIZE = 50
+        const val MAX_PAGES = 10
     }
 }

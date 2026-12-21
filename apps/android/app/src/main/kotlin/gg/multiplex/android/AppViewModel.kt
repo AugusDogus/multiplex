@@ -431,8 +431,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A server switch keeps the account's list on screen while it refreshes.
         if (_watchlist.value !is Remote.Loaded) _watchlist.value = Remote.Loading
         watchlistJob = viewModelScope.launch {
-            _watchlist.value = when (val loaded = graph.watchlist.watchlist(session)) {
-                is PlexResult.Ok -> Remote.Loaded(Watchlist(loaded.value.items))
+            _watchlist.value = when (val loaded = graph.watchlist.all(session)) {
+                is PlexResult.Ok -> Remote.Loaded(Watchlist(loaded.value))
                 is PlexResult.Err -> Remote.Failed(loaded.error)
             }
         }

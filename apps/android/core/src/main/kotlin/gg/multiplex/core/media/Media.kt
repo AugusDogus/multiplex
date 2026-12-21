@@ -1,6 +1,7 @@
 package gg.multiplex.core.media
 
 import kotlinx.serialization.SerialName
+import gg.multiplex.core.net.LenientInt
 import kotlinx.serialization.Serializable
 
 /** The five first-class Multiplex media kinds. */
@@ -146,7 +147,7 @@ data class MediaItem(
     val grandparentThumb: String? = null,
     val grandparentArt: String? = null,
     val viewCount: Int? = null,
-    val leafCount: Int? = null,
+    @Serializable(with = LenientInt::class) val leafCount: Int? = null,
     val viewedLeafCount: Int? = null,
     /** Unix seconds the item joined its library; drives Recently Added ordering. */
     val addedAt: Long? = null,
@@ -204,7 +205,7 @@ data class MediaCollection(
     val title: String,
     val thumb: String? = null,
     val summary: String? = null,
-    val childCount: Int? = null,
+    @Serializable(with = LenientInt::class) val childCount: Int? = null,
 ) {
     /** The collection as a browsable container, so the details sheet can drill into it. */
     fun asItem(): MediaItem = MediaItem(ratingKey = ratingKey, key = key, type = TYPE, title = title, thumb = thumb, summary = summary, leafCount = childCount)

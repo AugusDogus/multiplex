@@ -901,7 +901,8 @@ MpxStatus mpx_json_find_i64(MpxStrSlice obj, const char *key, int64_t *out) {
   return MPX_OK;
 }
 
-MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out) {
+static MpxStatus json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out,
+                               bool allow_string) {
   if (out == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
@@ -910,10 +911,23 @@ MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out) {
   if (st != MPX_OK) {
     return st;
   }
+  if (allow_string && val.len >= 2 && val.ptr[0] == '"') {
+    val.ptr++;
+    val.len -= 2;
+  }
   if (!parse_u64_dec(val.ptr, val.len, out)) {
     return MPX_ERR_PARSE;
   }
   return MPX_OK;
+}
+
+MpxStatus mpx_json_find_u64(MpxStrSlice obj, const char *key, uint64_t *out) {
+  return json_find_u64(obj, key, out, false);
+}
+
+MpxStatus mpx_json_find_u64_or_string(MpxStrSlice obj, const char *key,
+                                      uint64_t *out) {
+  return json_find_u64(obj, key, out, true);
 }
 
 MpxStatus mpx_json_find_bool(MpxStrSlice obj, const char *key, bool *out) {

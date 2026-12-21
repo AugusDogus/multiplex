@@ -1875,6 +1875,11 @@ static void test_live_pms_quirks(void) {
                        .play = fake_media_play_ok};
   OK(mpx_plex_start_playback(&c, &media, "383633", MPX_MEDIA_MOVIE, 0));
   assert(state.decision_hits == 1 && state.start_hits == 1);
+  strcpy(c.auth_base_url, "https://plex.tv");
+  strcpy(c.server_base_url, "http://pms.test");
+  assert(mpx_plex_start_playback(&c, &media, "383633", MPX_MEDIA_MOVIE, 0) ==
+         MPX_ERR_INVALID_ARG);
+  assert(state.decision_hits == 1 && state.start_hits == 1);
 }
 
 typedef struct {
@@ -2061,12 +2066,26 @@ static void test_pms_history(void) {
   OK(mpx_plex_load_collections(&c, "1", rows, 1, &count));
   assert(count == 1 && !strcmp(rows[0].rating_key, "901") &&
          !strcmp(rows[0].title, "Sci-Fi") && rows[0].item_count == 2);
+  f.response =
+      "{\"MediaContainer\":{\"Metadata\":["
+      "{\"title\":\"Missing key\"},{\"ratingKey\":\"903\"},"
+      "{\"ratingKey\":\"904\",\"title\":\"Docs\",\"childCount\":\"12\"}]}}";
+  OK(mpx_plex_load_collections(&c, "1", rows, 1, &count));
+  assert(count == 1 && !strcmp(rows[0].rating_key, "904") &&
+         rows[0].item_count == 12);
   f.path = "/playlists";
   f.response = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"801\","
                "\"title\":\"Friday Night\",\"leafCount\":3}]}}";
   OK(mpx_plex_load_playlists(&c, rows, 1, &count));
   assert(count == 1 && !strcmp(rows[0].rating_key, "801") &&
          !strcmp(rows[0].title, "Friday Night") && rows[0].item_count == 3);
+  f.response =
+      "{\"MediaContainer\":{\"Metadata\":["
+      "{\"ratingKey\":\"802\",\"title\":\"\"},"
+      "{\"ratingKey\":\"803\",\"title\":\"Jazz\",\"leafCount\":\"7\"}]}}";
+  OK(mpx_plex_load_playlists(&c, rows, 1, &count));
+  assert(count == 1 && !strcmp(rows[0].rating_key, "803") &&
+         rows[0].item_count == 7);
   f.response =
       "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"1234567890123456\","
       "\"title\":\"Oversized key\"}]}}";

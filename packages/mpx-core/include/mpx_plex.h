@@ -32,7 +32,7 @@ typedef struct MpxPlexListItem {
 
 typedef struct MpxPlexPinnedSource {
   char machine_id[64], provider_id[48], directory_id[16];
-  char title[32], source_type[16], key[64];
+  char title[32], source_type[16], key[160];
 } MpxPlexPinnedSource;
 
 typedef struct MpxPlexRoomUser {

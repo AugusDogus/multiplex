@@ -190,15 +190,7 @@ pub fn serve_catalog(
         assert!(header("x-plex-client-identifier:").is_some());
         if path == "/library/sections/watchlist/all" {
             assert_eq!(header("x-plex-token:"), Some("account"));
-            assert_eq!(query, "X-Plex-Container-Start=0&X-Plex-Container-Size=50");
-            // Discover may be down even while the local server works.
-            write!(
-                stream,
-                "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            )?;
-            continue;
-        }
-        if path.starts_with("/library/")
+        } else if path.starts_with("/library/")
             || path == "/playlists"
             || path.starts_with("/hubs/")
             || path.starts_with("/:/")
@@ -217,6 +209,28 @@ pub fn serve_catalog(
             assert_eq!(header("accept:"), Some("application/json"));
         }
         let value = match (method, path) {
+            ("GET", "/library/sections/watchlist/all") if extended_library => {
+                let start = match query {
+                    "X-Plex-Container-Start=0&X-Plex-Container-Size=50" => 0,
+                    "X-Plex-Container-Start=50&X-Plex-Container-Size=50" => 50,
+                    _ => return Err(format!("unexpected watchlist page {query}").into()),
+                };
+                let items: Vec<_> = (start..(start + 50).min(53))
+                    .map(|i| json!({"ratingKey":i.to_string(),"title":format!("Film {i}"),"type":"movie"}))
+                    .collect();
+                json!({"MediaContainer":{
+                    "size":items.len(),"totalSize":53,"offset":start,"Metadata":items
+                }})
+            }
+            ("GET", "/library/sections/watchlist/all") => {
+                assert_eq!(query, "X-Plex-Container-Start=0&X-Plex-Container-Size=50");
+                // Discover may be down even while the local server works.
+                write!(
+                    stream,
+                    "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )?;
+                continue;
+            }
             ("GET", "/api/v2/user") if !query.is_empty() => {
                 assert_eq!(
                     query,
@@ -240,6 +254,7 @@ pub fn serve_catalog(
                     json!({"value":json!([{"id":"experience","type":"json","value":next.to_string(),"hidden":true}]).to_string()})
                 );
                 let mut expected = experience.clone();
+                expected["sidebarSettings"]["hasCompletedSetup"] = json!(true);
                 expected["sidebarSettings"]["pinnedSources"] =
                     next["sidebarSettings"]["pinnedSources"].clone();
                 assert_eq!(next, expected);
@@ -255,7 +270,7 @@ pub fn serve_catalog(
                 if let Some(pin) = next_pins.get(pins.len()) {
                     assert_eq!(
                         pin,
-                        &json!({"key":"/library/sections/10/all","sourceType":"movie",
+                        &json!({"key":"source--movies--multiplex-local-pms--com.plexapp.plugins.library--10","sourceType":"movies",
                         "machineIdentifier":"multiplex-local-pms","providerIdentifier":"com.plexapp.plugins.library",
                         "directoryID":"10","title":"Cinema","serverFriendlyName":"Local","isFullOwnedServer":true})
                     );
@@ -323,9 +338,25 @@ pub fn serve_catalog(
                 assert!(header("x-plex-token:").is_none());
                 json!({"MediaContainer":{"machineIdentifier":"multiplex-local-pms"}})
             }
+            ("GET", "/hubs/sections/10") if extended_library => {
+                let item = json!({"ratingKey":"201","type":"show","title":"Orbit"});
+                json!({"MediaContainer":{"Hub":[
+                    {"Metadata":[item]}, {"title":"  ","Metadata":[item]}, {"title":"Empty"},
+                    {"title":"New","Metadata":[item]}
+                ]}})
+            }
             ("GET", path) if path.starts_with("/hubs/sections/") => {
                 assert_eq!(query, "count=12");
                 json!({"MediaContainer":{"Hub":[]}})
+            }
+            ("GET", "/playlists") if extended_library => {
+                assert!(query.is_empty());
+                json!({"MediaContainer":{"Metadata":[
+                    {"ratingKey":"31","playlistType":"audio","title":"Songs"},
+                    {"playlistType":"unknown"},
+                    {"ratingKey":"32","playlistType":"photo","title":"Photos"},
+                    {"ratingKey":"33","playlistType":"video","title":"Films"}
+                ]}})
             }
             ("GET", path) if path.ends_with("/collections") || path == "/playlists" => {
                 json!({"MediaContainer":{"size":0}})

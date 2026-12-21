@@ -896,4 +896,29 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
       allFriendsV2: [{ user: { idRaw: 81 } }, { user: { idRaw: 83, displayName: "Jordan" } }],
     },
   });
+
+  // Per-user playlist isolation + Watchlist pagination
+  const other = await approve();
+  const mine = await (
+    await request(
+      "/playlists?type=video&title=Private&smart=0&uri=server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/101",
+      token,
+      "POST",
+    )
+  ).json();
+  const privateKey = S.decodeUnknownSync(createdSchema)(mine).MediaContainer.Metadata[0]?.ratingKey;
+  expect(privateKey).toBeDefined();
+  expect((await request(`/playlists/${privateKey}`, other, "DELETE")).status).toBe(404);
+  expect((await request(`/playlists/${privateKey}/items`, token)).status).toBe(200);
+  expect((await request("/actions/addToWatchlist?ratingKey=101", token, "PUT")).status).toBe(200);
+  expect(
+    await (
+      await request(
+        "/library/sections/watchlist/all?X-Plex-Container-Start=1&X-Plex-Container-Size=1",
+        token,
+      )
+    ).json(),
+  ).toMatchObject({
+    MediaContainer: { offset: 1, totalSize: 2, size: 1, Metadata: [{ ratingKey: "102" }] },
+  });
 });

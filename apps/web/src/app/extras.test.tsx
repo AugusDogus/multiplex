@@ -236,7 +236,7 @@ describe("Library section extras", () => {
     expect(page).not.toContain("Delete");
   });
 
-  test("an opened playlist can be deleted after a confirmation", () => {
+  test("an opened playlist renders Delete, its confirming state and a failed delete", () => {
     expect(body(friday)).toContain(">Delete playlist<");
     const confirming = body(friday, { deleting: { kind: "Confirming" } });
     expect(confirming).toContain("Delete &quot;Friday&quot;");

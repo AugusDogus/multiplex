@@ -71,6 +71,30 @@ public final class AppModel {
     @ObservationIgnored private let debugToken: String?
     #endif
 
+    /// The signed-in profile an account-wide load or change (pins, Watchlist, Home users) ran
+    /// for. A completion applies only while that profile is still active.
+    private struct AccountScope: Equatable {
+        let userUUID: String
+        let token: String
+    }
+
+    /// The profile and server a server load or change (libraries, playlists, Live TV) ran for.
+    /// A completion applies only while both are still active, so a slow reply from the previous
+    /// profile or server never lands on the current one.
+    private struct ServerScope: Equatable {
+        let account: AccountScope
+        let machineIdentifier: String
+    }
+
+    private var accountScope: AccountScope? {
+        session.map { AccountScope(userUUID: $0.user.uuid, token: $0.token) }
+    }
+
+    private var serverScope: ServerScope? {
+        guard let accountScope, let server else { return nil }
+        return ServerScope(account: accountScope, machineIdentifier: server.machineIdentifier)
+    }
+
     private static let selectedServerDefaultsKey = "gg.multiplex.selectedServerMachineID"
     private static let log = Logger(subsystem: "gg.multiplex", category: "AppModel")
 
@@ -219,18 +243,29 @@ public final class AppModel {
         session = nil
         servers = []
         server = nil
-        continueWatching = []
-        libraries = []
+        clearAccountState()
+        phase = .signedOut
+    }
+
+    /// Drops everything shown for the current profile, so nothing from it stays visible while
+    /// (or if) another profile fails to load.
+    private func clearAccountState() {
         sidebarPins = nil
-        dvr = nil
-        channels = []
-        guide = []
         homeUsers = []
         friends = []
         watchlistTask?.cancel()
         watchlist = []
+        clearServerState()
+    }
+
+    /// Drops everything shown for the current server.
+    private func clearServerState() {
+        continueWatching = []
+        libraries = []
         playlists = []
-        phase = .signedOut
+        dvr = nil
+        channels = []
+        guide = []
     }
 
     /// Switches the active Plex Home profile, surfacing any failure as a notice.
@@ -262,6 +297,7 @@ public final class AppModel {
             )
             player.stop()
             room.reset()
+            clearAccountState()
             await finishSignIn(token: switched.token, persist: true)
             if case let .failed(error) = phase { return .failure(error) }
             return .success(())
@@ -285,10 +321,10 @@ public final class AppModel {
             guard let selected = discovered.first(where: { $0.machineIdentifier == preferredID }) ?? discovered.first else {
                 throw .noServerFound
             }
-            if self.session?.token != session.token {
-                sidebarPins = nil
-                watchlistTask?.cancel()
-                watchlist = []
+            if accountScope != AccountScope(userUUID: session.user.uuid, token: session.token) {
+                clearAccountState()
+            } else if server?.machineIdentifier != selected.machineIdentifier {
+                clearServerState()
             }
             self.session = session
             self.servers = discovered
@@ -301,8 +337,11 @@ public final class AppModel {
             room.session = session
             room.server = selected
             room.servers = discovered
+            let scope = accountScope
             await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: discovered)
             try await reload()
+            // A newer sign-in or profile switch owns the phase now.
+            guard accountScope == scope else { return }
             phase = .ready
             refreshWatchlistInBackground()
             await refreshAccountExtras()
@@ -330,19 +369,21 @@ public final class AppModel {
     }
 
     public func refreshAccountExtras() async {
-        guard let session else { return }
+        guard let session, let scope = accountScope else { return }
         do throws(PlexError) {
-            homeUsers = try await PlexHomeClient.users(context, token: session.token)
+            let users = try await PlexHomeClient.users(context, token: session.token)
+            if accountScope == scope { homeUsers = users }
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
-            homeUsers = []
+            if accountScope == scope { homeUsers = [] }
         } catch {
             Self.log.error("Plex Home users unavailable: \(error.description, privacy: .public)")
         }
 
         do throws(PlexError) {
-            friends = try await FriendsClient.list(context, token: session.token)
+            let list = try await FriendsClient.list(context, token: session.token)
+            if accountScope == scope { friends = list }
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
-            friends = []
+            if accountScope == scope { friends = [] }
         } catch {
             Self.log.error("Plex friends unavailable: \(error.description, privacy: .public)")
         }
@@ -356,39 +397,40 @@ public final class AppModel {
         downloads.setScope(profileUUID: session?.user.uuid ?? downloads.activeProfileUUID, serverMachineIdentifier: next.machineIdentifier)
         player.server = next
         room.server = next
-        continueWatching = []
-        libraries = []
-        playlists = []
-        dvr = nil
-        channels = []
-        guide = []
+        clearServerState()
         UserDefaults.standard.set(next.machineIdentifier, forKey: Self.selectedServerDefaultsKey)
         await refresh()
     }
 
     // MARK: Library
 
+    /// Reloads the current server. Results that arrive after the profile or server changed are
+    /// dropped; the newer load fills them in.
     public func reload() async throws(PlexError) {
-        guard let server else { return }
-        let token = session?.token
-        async let pins = Self.loadSidebarPins(context, token: token)
+        guard let server, let session, let scope = serverScope else { return }
+        async let pins = Self.loadSidebarPins(context, token: session.token)
         async let loadedPlaylists = Self.loadPlaylists(context, server)
-        libraries = try await LibraryClient.all(context, server)
-        applyLoadedSidebarPins(await pins, token: token)
-        applyLoadedPlaylists(await loadedPlaylists, server: server)
+        let loadedLibraries = try await LibraryClient.all(context, server)
+        guard serverScope == scope else { return }
+        libraries = loadedLibraries
+        applyLoadedSidebarPins(await pins, scope: scope.account)
+        applyLoadedPlaylists(await loadedPlaylists, scope: scope)
         await refreshContinueWatching()
+        guard serverScope == scope else { return }
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
         dvr = nil
         channels = []
         guide = []
         do throws(PlexError) {
             guard let dvr = try await LibraryClient.dvrs(context, server).first else { return }
+            let loadedChannels = try await LibraryClient.channels(context, server, dvr: dvr)
+            guard serverScope == scope else { return }
             self.dvr = dvr
-            channels = try await LibraryClient.channels(context, server, dvr: dvr)
+            channels = loadedChannels
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             return
         } catch {
-            presentNotice(error.userFacingMessage)
+            if serverScope == scope { presentNotice(error.userFacingMessage) }
             return
         }
         await refreshGuide()
@@ -408,13 +450,15 @@ public final class AppModel {
     }
 
     public func refreshContinueWatching() async {
-        guard let server else { return }
+        guard let server, let scope = serverScope else { return }
         do throws(PlexError) {
-            continueWatching = try await PlexLibrary.continueWatching(context, server)
+            let items = try await PlexLibrary.continueWatching(context, server)
+            guard serverScope == scope else { return }
+            continueWatching = items
         } catch let .httpStatus(_, _, status) where status == 404 {
-            continueWatching = []
+            if serverScope == scope { continueWatching = [] }
         } catch {
-            presentNotice(error.userFacingMessage)
+            if serverScope == scope { presentNotice(error.userFacingMessage) }
         }
     }
 
@@ -422,29 +466,33 @@ public final class AppModel {
     /// is unchanged.
     @discardableResult
     public func removeFromContinueWatching(_ item: MediaItem) async -> Bool {
-        guard let server else { return false }
+        guard let server, let scope = serverScope else { return false }
         do throws(PlexError) {
             try await LibraryClient.removeFromContinueWatching(context, server, ratingKey: item.ratingKey)
+            guard serverScope == scope else { return true }
             continueWatching.removeAll { $0.ratingKey == item.ratingKey }
             await refreshContinueWatching()
             return true
         } catch {
+            guard serverScope == scope else { return false }
             presentNotice("\"\(item.title)\" is still in Continue Watching. \(error.userFacingMessage)")
             return false
         }
     }
 
     public func refreshGuide(now: Date = Date()) async {
-        guard let server, let dvr else { return }
+        guard let server, let dvr, let scope = serverScope else { return }
         let slotMinutes = MultiplexTokens.Primitive.epgSlotMinutes
         let start = EpgGuide.windowStart(containing: now, slotMinutes: slotMinutes)
         let end = start.addingTimeInterval(TimeInterval(slotMinutes * 60 * Self.guideSlots))
         do throws(PlexError) {
-            guide = try await LibraryClient.guide(context, server, dvr: dvr, from: start, to: end)
+            let airings = try await LibraryClient.guide(context, server, dvr: dvr, from: start, to: end)
+            guard serverScope == scope, self.dvr == dvr else { return }
+            guide = airings
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
-            guide = []
+            if serverScope == scope { guide = [] }
         } catch {
-            presentNotice(error.userFacingMessage)
+            if serverScope == scope { presentNotice(error.userFacingMessage) }
         }
     }
 
@@ -481,7 +529,7 @@ public final class AppModel {
     /// Pins or unpins `library` in Plex. The change shows at once and is rolled back, with a
     /// notice, if Plex does not save it.
     public func togglePinnedLibrary(_ library: Library) async {
-        guard let session, let server, pinChangeInFlight == nil else { return }
+        guard let session, let server, let scope = accountScope, pinChangeInFlight == nil else { return }
         let source = PinnedSource(section: library.section, server: server)
         let pin = !isLibraryPinned(library)
         let before = sidebarPins
@@ -491,10 +539,10 @@ public final class AppModel {
         sidebarPins = pin ? current.pinning(source) : current.unpinning(source.identity)
         do throws(PlexError) {
             let saved = try await PlexSidebarPins.setPinned(pin, source, context, token: session.token)
-            guard self.session?.token == session.token else { return }
+            guard accountScope == scope else { return }
             sidebarPins = saved
         } catch {
-            guard self.session?.token == session.token else { return }
+            guard accountScope == scope else { return }
             sidebarPins = before
             let title = library.section.title
             let outcome = pin
@@ -504,8 +552,7 @@ public final class AppModel {
         }
     }
 
-    nonisolated private static func loadSidebarPins(_ context: PlexContext, token: String?) async -> Result<SidebarPins, PlexError>? {
-        guard let token else { return nil }
+    nonisolated private static func loadSidebarPins(_ context: PlexContext, token: String) async -> Result<SidebarPins, PlexError> {
         do throws(PlexError) {
             return .success(try await PlexSidebarPins.fetch(context, token: token))
         } catch {
@@ -514,8 +561,8 @@ public final class AppModel {
     }
 
     /// Pins are optional: libraries still load when they cannot be read, just in server order.
-    private func applyLoadedSidebarPins(_ result: Result<SidebarPins, PlexError>?, token: String?) {
-        guard let result, session?.token == token, pinChangeInFlight == nil else { return }
+    private func applyLoadedSidebarPins(_ result: Result<SidebarPins, PlexError>, scope: AccountScope) {
+        guard accountScope == scope, pinChangeInFlight == nil else { return }
         switch result {
         case let .success(pins):
             sidebarPins = pins
@@ -529,11 +576,11 @@ public final class AppModel {
     /// Reloads the Watchlist without blocking the caller. A failure keeps the last known list
     /// and is only logged: Home never waits on Discover.
     public func refreshWatchlistInBackground() {
-        guard let token = session?.token else { return }
+        guard let scope = accountScope else { return }
         watchlistTask?.cancel()
         watchlistTask = Task { [context] in
-            let result = await Self.loadWatchlist(context, token: token)
-            guard !Task.isCancelled, self.session?.token == token else { return }
+            let result = await Self.loadWatchlist(context, token: scope.token)
+            guard !Task.isCancelled, self.accountScope == scope else { return }
             switch result {
             case let .success(items):
                 self.watchlist = items
@@ -545,7 +592,7 @@ public final class AppModel {
 
     nonisolated private static func loadWatchlist(_ context: PlexContext, token: String) async -> Result<[WatchlistItem], PlexError> {
         do throws(PlexError) {
-            return .success(try await WatchlistClient.list(context, token: token))
+            return .success(try await WatchlistClient.all(context, token: token))
         } catch {
             return .failure(error)
         }
@@ -584,7 +631,7 @@ public final class AppModel {
     }
 
     private func setWatchlisted(_ add: Bool, entry: WatchlistItem) async {
-        guard let session, watchlistChangeInFlight == nil else { return }
+        guard let session, let scope = accountScope, watchlistChangeInFlight == nil else { return }
         let before = watchlist
         watchlistChangeInFlight = entry.ratingKey
         defer { watchlistChangeInFlight = nil }
@@ -598,7 +645,7 @@ public final class AppModel {
                 try await WatchlistClient.remove(context, token: session.token, ratingKey: entry.ratingKey)
             }
         } catch {
-            guard self.session?.token == session.token else { return }
+            guard accountScope == scope else { return }
             watchlist = before
             let outcome = add
                 ? "Could not add \"\(entry.title)\" to your Watchlist."
@@ -611,9 +658,10 @@ public final class AppModel {
 
     /// Curated hubs for one library section; empty when the server has none.
     public func sectionHubs(for section: LibrarySection) async -> [SearchHub] {
-        guard let server else { return [] }
+        guard let server, let scope = serverScope else { return [] }
         do throws(PlexError) {
-            return try await LibraryClient.sectionHubs(context, server, sectionKey: section.key)
+            let hubs = try await LibraryClient.sectionHubs(context, server, sectionKey: section.key)
+            return serverScope == scope ? hubs : []
         } catch {
             Self.log.error("Hubs for section \(section.key, privacy: .public) unavailable: \(error.description, privacy: .public)")
             return []
@@ -622,9 +670,10 @@ public final class AppModel {
 
     /// Collections in one library section; empty when the server has none.
     public func collections(in section: LibrarySection) async -> [PlexCollection] {
-        guard let server else { return [] }
+        guard let server, let scope = serverScope else { return [] }
         do throws(PlexError) {
-            return try await LibraryClient.collections(context, server, sectionKey: section.key)
+            let collections = try await LibraryClient.collections(context, server, sectionKey: section.key)
+            return serverScope == scope ? collections : []
         } catch {
             Self.log.error("Collections for section \(section.key, privacy: .public) unavailable: \(error.description, privacy: .public)")
             return []
@@ -657,20 +706,22 @@ public final class AppModel {
     }
 
     public func refreshPlaylists() async {
-        guard let server else { return }
-        applyLoadedPlaylists(await Self.loadPlaylists(context, server), server: server)
+        guard let server, let scope = serverScope else { return }
+        applyLoadedPlaylists(await Self.loadPlaylists(context, server), scope: scope)
     }
 
     /// Creates a playlist named `title` holding `item`.
     @discardableResult
     public func createPlaylist(titled title: String, with item: MediaItem) async -> Bool {
-        guard let server, let kind = PlexPlaylist.kind(for: item) else { return false }
+        guard let server, let scope = serverScope, let kind = PlexPlaylist.kind(for: item) else { return false }
         do throws(PlexError) {
             let created = try await PlaylistClient.create(context, server, title: title, kind: kind, ratingKeys: [item.ratingKey])
+            guard serverScope == scope else { return true }
             playlists.append(created)
             await refreshPlaylists()
             return true
         } catch {
+            guard serverScope == scope else { return false }
             presentNotice("No playlist was created. \(error.userFacingMessage)")
             return false
         }
@@ -678,12 +729,14 @@ public final class AppModel {
 
     @discardableResult
     public func add(_ item: MediaItem, to playlist: PlexPlaylist) async -> Bool {
-        guard let server else { return false }
+        guard let server, let scope = serverScope else { return false }
         do throws(PlexError) {
             try await PlaylistClient.add(context, server, playlist: playlist.ratingKey, ratingKeys: [item.ratingKey])
+            guard serverScope == scope else { return true }
             await refreshPlaylists()
             return true
         } catch {
+            guard serverScope == scope else { return false }
             presentNotice("\"\(item.title)\" was not added to \"\(playlist.title)\". \(error.userFacingMessage)")
             return false
         }
@@ -692,12 +745,13 @@ public final class AppModel {
     /// Deletes a playlist. Its library items are untouched.
     @discardableResult
     public func delete(_ playlist: PlexPlaylist) async -> Bool {
-        guard let server else { return false }
+        guard let server, let scope = serverScope else { return false }
         do throws(PlexError) {
             try await PlaylistClient.delete(context, server, playlist: playlist.ratingKey)
-            playlists.removeAll { $0.ratingKey == playlist.ratingKey }
+            if serverScope == scope { playlists.removeAll { $0.ratingKey == playlist.ratingKey } }
             return true
         } catch {
+            guard serverScope == scope else { return false }
             presentNotice("\"\(playlist.title)\" was not deleted. \(error.userFacingMessage)")
             return false
         }
@@ -712,8 +766,8 @@ public final class AppModel {
     }
 
     /// Playlists are optional: a server that cannot list them still browses normally.
-    private func applyLoadedPlaylists(_ result: Result<[PlexPlaylist], PlexError>, server loadedFrom: VerifiedServer) {
-        guard server?.machineIdentifier == loadedFrom.machineIdentifier else { return }
+    private func applyLoadedPlaylists(_ result: Result<[PlexPlaylist], PlexError>, scope: ServerScope) {
+        guard serverScope == scope else { return }
         switch result {
         case let .success(loaded):
             playlists = loaded

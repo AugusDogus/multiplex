@@ -180,15 +180,23 @@ export function library() {
     itemKeys: string[];
   }
   let nextPlaylistId = 802;
-  const playlists: StoredPlaylist[] = [
-    {
-      ratingKey: "801",
-      title: "Friday Night",
-      playlistType: "video",
-      smart: false,
-      itemKeys: ["101", "102"],
-    },
-  ];
+  const userPlaylists = new Map<number, StoredPlaylist[]>();
+  function playlistsFor(userId: number): StoredPlaylist[] {
+    let list = userPlaylists.get(userId);
+    if (!list) {
+      list = [
+        {
+          ratingKey: "801",
+          title: "Friday Night",
+          playlistType: "video",
+          smart: false,
+          itemKeys: ["101", "102"],
+        },
+      ];
+      userPlaylists.set(userId, list);
+    }
+    return list;
+  }
 
   function parseUriRatingKeys(uri: string | null): string[] {
     if (!uri) return [];
@@ -242,7 +250,8 @@ export function library() {
     return new Response(null, { status: 200 });
   }
 
-  return (req: Request, url: URL) => {
+  return (req: Request, url: URL, userId: number) => {
+    const playlists = playlistsFor(userId);
     const { pathname: path, searchParams: q } = url;
     if (req.method === "PUT") {
       if (path === "/actions/removeFromContinueWatching") {

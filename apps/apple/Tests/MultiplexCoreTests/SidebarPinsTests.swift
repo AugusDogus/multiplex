@@ -100,6 +100,51 @@ struct SidebarPinsTests {
         #expect(pins.pinnedSources.isEmpty)
     }
 
+    @Test func missingOrNonArraySettingsAreRefusedInsteadOfTreatedAsUnset() {
+        let url = PlexSidebarPins.clientsOrigin(.live)
+        let bodies = [
+            #"{"id":1,"uuid":"user-1"}"#,
+            #"{"settings":null}"#,
+            #"{"settings":{}}"#,
+            #"{"settings":"experience"}"#,
+        ]
+        for body in bodies {
+            #expect(throws: PlexError.self, "\(body)") {
+                _ = try PlexSidebarPins.parse(Data(body.utf8), operation: "Load", url: url)
+            }
+        }
+    }
+
+    @Test func experienceEntryThatIsNotAJSONSettingIsRefusedWhateverItsType() {
+        let url = PlexSidebarPins.clientsOrigin(.live)
+        let pins = #"{\"sidebarSettings\":{\"pinnedSources\":[]}}"#
+        let bodies = [
+            #"{"settings":[{"id":"experience","type":"string","value":"\#(pins)"}]}"#,
+            #"{"settings":[{"id":"experience","value":"\#(pins)"}]}"#,
+            #"{"settings":[{"id":"language","type":"string","value":"en"},{"id":"experience","type":"text","value":"\#(pins)"}]}"#,
+            #"{"settings":[{"id":"experience","type":"json"}]}"#,
+            #"{"settings":[{"id":"experience","type":"json","value":{"sidebarSettings":{}}}]}"#,
+            #"{"settings":[{"id":"experience","type":"json","value":null}]}"#,
+        ]
+        for body in bodies {
+            #expect(throws: PlexError.self, "\(body)") {
+                _ = try PlexSidebarPins.parse(Data(body.utf8), operation: "Load", url: url)
+            }
+        }
+    }
+
+    @Test func newPinsUsePlexWebSourceTypesAndKeys() {
+        let cases: [(section: String, sourceType: String)] = [
+            ("movie", "movies"), ("show", "tv"), ("artist", "music"), ("photo", "photo"), ("mixed", "mixed"),
+        ]
+        for (type, sourceType) in cases {
+            let pin = PinnedSource(section: Self.section("3", type, "Library"), server: Fixtures.server)
+            #expect(pin.sourceType == sourceType)
+            #expect(pin.key == "source--\(sourceType)--machine-1--com.plexapp.plugins.library--3")
+            #expect(pin.identity == .library(machineIdentifier: "machine-1", sectionKey: "3"))
+        }
+    }
+
     @Test func unreadableSettingsAreRefusedInsteadOfTreatedAsEmpty() {
         let url = PlexSidebarPins.clientsOrigin(.live)
         let bodies = [
@@ -151,8 +196,8 @@ struct SidebarPinsTests {
         #expect(pinned.first?["color"] as? String == "teal")
         #expect(pinned[1]["directoryID"] as? Int == 1)
         let kids = try #require(pinned.last)
-        #expect(kids["key"] as? String == "/library/sections/9/all")
-        #expect(kids["sourceType"] as? String == "show")
+        #expect(kids["key"] as? String == "source--tv--machine-1--com.plexapp.plugins.library--9")
+        #expect(kids["sourceType"] as? String == "tv")
         #expect(kids["machineIdentifier"] as? String == "machine-1")
         #expect(kids["providerIdentifier"] as? String == "com.plexapp.plugins.library")
         #expect(kids["directoryID"] as? String == "9")

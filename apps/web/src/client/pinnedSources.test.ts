@@ -126,12 +126,30 @@ describe("GET /api/v2/user sidebar pins", () => {
 
   test("an account without an experience setting has no pins", () => {
     expect(SidebarPins.parse({ settings: [] })).toEqual({ setting: { kind: "Unset" }, pinned: [] });
-    expect(SidebarPins.parse({})).toEqual({ setting: { kind: "Unset" }, pinned: [] });
-    const unreadable = SidebarPins.parse({
-      settings: [{ id: "experience", type: "json", value: "not json" }],
+    expect(SidebarPins.parse({ settings: [{ id: "other", type: "json", value: "{}" }] })).toEqual({
+      setting: { kind: "Unset" },
+      pinned: [],
     });
-    expect(unreadable.setting.kind).toBe("Unreadable");
-    expect(unreadable.pinned).toEqual([]);
+  });
+
+  test("a missing settings array or malformed experience entry is unreadable, never unset", () => {
+    const malformed: readonly unknown[] = [
+      { id: "experience", type: "json", value: "not json" },
+      { id: "experience", type: "json", value: "[1]" },
+      { id: "experience", type: "json" },
+      { id: "experience", type: "json", value: 7 },
+      { id: "experience", type: "text", value: "{}" },
+      { id: "experience", value: "{}" },
+    ];
+    expect(SidebarPins.parse({})).toEqual({
+      setting: { kind: "Unreadable", reason: "missing settings array" },
+      pinned: [],
+    });
+    for (const entry of malformed) {
+      const state = SidebarPins.parse({ settings: [entry] });
+      expect(state.setting.kind).toBe("Unreadable");
+      expect(state.pinned).toEqual([]);
+    }
   });
 
   test("offline is a typed failure the caller can degrade from", async () => {
@@ -153,6 +171,25 @@ const server: VerifiedServer = {
   accessToken: "t",
   local: true,
   relay: false,
+};
+
+/** Toggling a pin against `body` fails as unreadable and never POSTs. */
+const refusesToWrite = (body: unknown) => async () => {
+  const calls: Call[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: new URL(String(input)), init });
+        return Promise.resolve(Response.json(body));
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  restore = () => spy.mockRestore();
+  const movies = SidebarPins.forSection(server, { key: "1", type: "movie", title: "Movies" }, true);
+  const result = await run(SidebarPins.toggle(live, "t", movies, "pin"));
+  expect(Result.isFailure(result) && result.failure).toBeInstanceOf(SidebarSettingsUnreadable);
+  expect(calls.some((c) => c.init?.method === "POST")).toBe(false);
 };
 
 describe("POST /api/v2/user/settings?sharedSettings=1", () => {
@@ -220,29 +257,18 @@ describe("POST /api/v2/user/settings?sharedSettings=1", () => {
     });
   });
 
-  test("an unreadable experience setting is never overwritten", async () => {
-    const calls: Call[] = [];
-    const spy = spyOn(globalThis, "fetch").mockImplementation(
-      Object.assign(
-        (input: RequestInfo | URL, init?: RequestInit) => {
-          calls.push({ url: new URL(String(input)), init });
-          return Promise.resolve(
-            Response.json({ settings: [{ id: "experience", type: "json", value: "[1]" }] }),
-          );
-        },
-        { preconnect: globalThis.fetch.preconnect },
-      ),
-    );
-    restore = () => spy.mockRestore();
-    const movies = SidebarPins.forSection(
-      server,
-      { key: "1", type: "movie", title: "Movies" },
-      true,
-    );
-    const result = await run(SidebarPins.toggle(live, "t", movies, "pin"));
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(SidebarSettingsUnreadable);
-    expect(calls.some((c) => c.init?.method === "POST")).toBe(false);
-  });
+  test(
+    "an unreadable experience setting is never overwritten",
+    refusesToWrite({ settings: [{ id: "experience", type: "json", value: "[1]" }] }),
+  );
+  test(
+    "an experience entry without a value is never overwritten",
+    refusesToWrite({ settings: [{ id: "experience", type: "json" }] }),
+  );
+  test(
+    "a user body without settings is never overwritten",
+    refusesToWrite({ id: 1, username: "augie" }),
+  );
 
   test("pins match library sections by machine, provider and directory", () => {
     const anime = SidebarPins.forSection(server, { key: "4", type: "show", title: "Anime" }, true);

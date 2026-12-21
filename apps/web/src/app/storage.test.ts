@@ -3,7 +3,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import { CatalogCache, type Ready } from "./catalogCache";
-import { type CatalogSnapshot, Storage } from "./storage";
+import { type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
 
 /** In-memory `localStorage`, so the real read/write paths run under bun:test. */
 class MemoryStorage implements globalThis.Storage {
@@ -73,36 +73,37 @@ const snapshot: CatalogSnapshot = {
 };
 const live = { mode: "Live" } as const;
 const token = "secret-token";
+const account = SessionFingerprint.of(token);
 
 describe("catalog snapshot", () => {
   test("round-trips for the same sign-in scope only", () => {
-    expect(Storage.saveCachedCatalog(live, snapshot, [token])).toBe("Saved");
-    expect(Storage.cachedCatalog(live)).toEqual(snapshot);
-    expect(Storage.cachedCatalog({ mode: "Emulator", origin: "http://127.0.0.1:32401" })).toBe(
-      undefined,
-    );
+    expect(Storage.saveCachedCatalog(live, account, snapshot, [token])).toBe("Saved");
+    expect(Storage.cachedCatalog(live, account)).toEqual(snapshot);
+    expect(
+      Storage.cachedCatalog({ mode: "Emulator", origin: "http://127.0.0.1:32401" }, account),
+    ).toBe(undefined);
   });
 
   test("emulator snapshots are pinned to their origin", () => {
     const local = { mode: "Emulator", origin: "http://127.0.0.1:32401" } as const;
-    Storage.saveCachedCatalog(local, snapshot, [token]);
-    expect(Storage.cachedCatalog(local)).toEqual(snapshot);
-    expect(Storage.cachedCatalog({ mode: "Emulator", origin: "http://127.0.0.1:9" })).toBe(
+    Storage.saveCachedCatalog(local, account, snapshot, [token]);
+    expect(Storage.cachedCatalog(local, account)).toEqual(snapshot);
+    expect(Storage.cachedCatalog({ mode: "Emulator", origin: "http://127.0.0.1:9" }, account)).toBe(
       undefined,
     );
-    expect(Storage.cachedCatalog(live)).toBeUndefined();
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
   });
 
   test("corrupt JSON reads as absent and is removed", () => {
     memory.setItem("mpx.catalog", "{not json");
-    expect(Storage.cachedCatalog(live)).toBeUndefined();
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
     expect(memory.getItem("mpx.catalog")).toBeNull();
   });
 
   test("schema-invalid snapshots read as absent: wrong version, kind or field types", () => {
-    const valid = { version: 1, scope: live, ...snapshot };
+    const valid = { version: 2, scope: live, session: account, ...snapshot };
     const invalid = [
-      { ...valid, version: 2 },
+      { ...valid, version: 3 },
       { ...valid, scope: { mode: "Cloud" } },
       { ...valid, user: { ...valid.user, id: "1" } },
       { ...valid, server: { ...valid.server, local: "yes" } },
@@ -112,58 +113,59 @@ describe("catalog snapshot", () => {
     ];
     for (const entry of invalid) {
       memory.setItem("mpx.catalog", JSON.stringify(entry));
-      expect(Storage.cachedCatalog(live)).toBeUndefined();
+      expect(Storage.cachedCatalog(live, account)).toBeUndefined();
       expect(memory.getItem("mpx.catalog")).toBeNull();
     }
   });
 
   test("never persists a token: a payload carrying one is refused and nothing is kept", () => {
-    Storage.saveCachedCatalog(live, snapshot, [token]);
+    Storage.saveCachedCatalog(live, account, snapshot, [token]);
     const leaky: CatalogSnapshot = {
       ...snapshot,
       continueWatching: [{ ...movie, thumb: `/photo?url=x&t=${token}` }],
     };
-    expect(Storage.saveCachedCatalog(live, leaky, [token])).toBe("Refused");
+    expect(Storage.saveCachedCatalog(live, account, leaky, [token])).toBe("Refused");
     expect(memory.getItem("mpx.catalog")).toBeNull();
     const param: CatalogSnapshot = {
       ...snapshot,
       continueWatching: [{ ...movie, thumb: "/photo?X-Plex-Token=abc" }],
     };
-    expect(Storage.saveCachedCatalog(live, param, [token])).toBe("Refused");
-    expect(Storage.cachedCatalog(live)).toBeUndefined();
+    expect(Storage.saveCachedCatalog(live, account, param, [token])).toBe("Refused");
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
   });
 
   test("sign-out forgets the session, the server choice and the snapshot", () => {
     Storage.saveSession({ mode: "Live", token });
     Storage.saveServer("pms-1");
-    Storage.saveCachedCatalog(live, snapshot, [token]);
+    Storage.saveCachedCatalog(live, account, snapshot, [token]);
     Storage.forget();
     expect(Storage.session()).toBeUndefined();
     expect(Storage.server()).toBeUndefined();
-    expect(Storage.cachedCatalog(live)).toBeUndefined();
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
     expect(memory.length).toBe(0);
   });
 
   test("clearing drops only the snapshot", () => {
     Storage.saveSession({ mode: "Live", token });
-    Storage.saveCachedCatalog(live, snapshot, [token]);
+    Storage.saveCachedCatalog(live, account, snapshot, [token]);
     Storage.clearCachedCatalog();
-    expect(Storage.cachedCatalog(live)).toBeUndefined();
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
     expect(Storage.session()).toEqual({ mode: "Live", token });
   });
 });
 
 test("a snapshot saved before pins were synced still restores, with no pins", () => {
   const { pinned: _, ...older } = snapshot;
-  expect(Storage.saveCachedCatalog(live, older, [token])).toBe("Saved");
-  expect(Storage.cachedCatalog(live)).toEqual(older);
+  expect(Storage.saveCachedCatalog(live, account, older, [token])).toBe("Saved");
+  expect(Storage.cachedCatalog(live, account)).toEqual(older);
 });
 
 describe("CatalogCache", () => {
+  beforeEach(() => Storage.saveSession({ mode: "Live", token }));
   const server = { ...snapshot.server, accessToken: token };
-  const ready = (accessToken: string): Ready => ({
+  const ready = (accessToken: string, sessionToken = token): Ready => ({
     client: fromPartial<WebClient>({ ctx: { endpoints: { kind: "Live" } } }),
-    session: { user: { ...snapshot.user, authToken: token }, token },
+    session: { user: { ...snapshot.user, authToken: sessionToken }, token: sessionToken },
     servers: [{ ...server, accessToken }],
     catalog: {
       server: { ...server, accessToken },
@@ -181,15 +183,15 @@ describe("CatalogCache", () => {
   });
 
   test("a server with its own token is not snapshotted, and saving clears an old one", () => {
-    Storage.saveCachedCatalog(live, snapshot, [token]);
+    Storage.saveCachedCatalog(live, account, snapshot, [token]);
     expect(CatalogCache.snapshot(ready("shared-server-token"))).toBeUndefined();
     CatalogCache.save(ready("shared-server-token"));
-    expect(Storage.cachedCatalog(live)).toBeUndefined();
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
   });
 
   test("save then restore paints the same catalog, signed with the saved session", () => {
     CatalogCache.save(ready(token));
-    expect(Storage.cachedCatalog(live)).toEqual(snapshot);
+    expect(Storage.cachedCatalog(live, account)).toEqual(snapshot);
     const client = fromPartial<WebClient>({});
     const restored = CatalogCache.restore(client, { mode: "Live", token }, snapshot);
     expect(restored.catalog.server).toEqual(server);
@@ -197,5 +199,38 @@ describe("CatalogCache", () => {
     expect(restored.session).toEqual({ user: snapshot.user, token });
     expect(restored.catalog.libraries).toEqual(snapshot.libraries);
     expect(restored.catalog.continueWatching).toEqual(snapshot.continueWatching);
+  });
+
+  test("a snapshot saved for account A is never restored for account B", () => {
+    const tokenB = "other-account-token";
+    expect(CatalogCache.save(ready(token))).toBe("Saved");
+    expect(JSON.stringify(memory.getItem("mpx.catalog"))).not.toContain(token);
+    expect(Storage.cachedCatalog(live, SessionFingerprint.of(tokenB))).toBeUndefined();
+    expect(Storage.cachedCatalog(live, account)).toEqual(snapshot);
+  });
+
+  test("a stale tab of account A cannot overwrite account B's snapshot", () => {
+    const tokenB = "other-account-token";
+    const accountB = SessionFingerprint.of(tokenB);
+    // Another tab signs in as B and saves B's catalog.
+    Storage.saveSession({ mode: "Live", token: tokenB });
+    const userB = { ...snapshot, user: { ...snapshot.user, id: 2, uuid: "u-2", title: "Bo" } };
+    Storage.saveCachedCatalog(live, accountB, userB, [tokenB]);
+    // This tab, still showing A, confirms its catalog afterwards.
+    expect(CatalogCache.save(ready(token))).toBe("NotSignedIn");
+    expect(Storage.cachedCatalog(live, accountB)).toEqual(userB);
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
+  });
+
+  test("a snapshot from before session fingerprints is never restored", () => {
+    memory.setItem("mpx.catalog", JSON.stringify({ version: 1, scope: live, ...snapshot }));
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
+    expect(memory.getItem("mpx.catalog")).toBeNull();
+  });
+
+  test("session fingerprints are stable, distinct per token and never the token", () => {
+    expect(SessionFingerprint.of(token)).toBe(SessionFingerprint.of(token));
+    expect(SessionFingerprint.of(token)).not.toBe(SessionFingerprint.of(`${token}x`));
+    expect(SessionFingerprint.of(token)).toMatch(/^[0-9a-f]{16}$/);
   });
 });
