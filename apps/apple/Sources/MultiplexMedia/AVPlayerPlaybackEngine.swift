@@ -510,7 +510,12 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     private func activateAudioSession(isAudio: Bool) {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: isAudio ? .default : .moviePlayback, policy: isAudio ? .longFormAudio : .longFormVideo, options: [])
+            #if os(tvOS)
+            let policy: AVAudioSession.RouteSharingPolicy = isAudio ? .longFormAudio : .default
+            #else
+            let policy: AVAudioSession.RouteSharingPolicy = isAudio ? .longFormAudio : .longFormVideo
+            #endif
+            try session.setCategory(.playback, mode: isAudio ? .default : .moviePlayback, policy: policy, options: [])
             try session.setActive(true)
         } catch {
             // Playback still works in the foreground; background audio and AirPlay routing may not.

@@ -67,11 +67,7 @@ struct LinkCodeView: View {
         VStack(spacing: theme.gap) {
             Text("Go to \(link.host() ?? "plex.tv")\(link.path()) and enter")
                 .font(theme.font(.title))
-            Text(code)
-                .font(theme.font(.display).monospaced())
-                .foregroundStyle(theme.palette.accent.color)
-                .textSelection(.enabled)
-                .accessibilityLabel("Code \(code.map(String.init).joined(separator: " "))")
+            codeLabel
             ProgressView("Waiting for plex.tv")
             HStack(spacing: theme.gap) {
                 #if os(iOS)
@@ -82,6 +78,19 @@ struct LinkCodeView: View {
             .multiplexGlassButton()
         }
         .padding(theme.edgeInset)
+    }
+
+    @ViewBuilder
+    private var codeLabel: some View {
+        let label = Text(code)
+            .font(theme.font(.display).monospaced())
+            .foregroundStyle(theme.palette.accent.color)
+            .accessibilityLabel("Code \(code.map(String.init).joined(separator: " "))")
+        #if os(tvOS)
+        label
+        #else
+        label.textSelection(.enabled)
+        #endif
     }
 }
 

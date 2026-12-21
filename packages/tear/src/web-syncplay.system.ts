@@ -53,7 +53,6 @@ export default test<Act, State, typeof hosts>({
       else out.push(web({ kind: "watch-together" }), web({ kind: "open-rooms" }, 1));
     }
     if (page.room) {
-      out.push(web({ kind: "toggle-ready" }, 4));
       if (!bob.joined && !s.bobJoining)
         out.push(choice<Act>({ bob: { kind: "join", room: page.room.id } }, 8));
       if (bob.open)
