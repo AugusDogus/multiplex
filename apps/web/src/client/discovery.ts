@@ -82,12 +82,16 @@ export function candidates(resource: Resource, endpoints: Endpoints): readonly C
     });
 }
 
-function verify(ctx: PlexContext, resource: Resource, connection: Connection) {
+function verify(ctx: PlexContext, resource: Resource, connection: Connection, token: string) {
+  // Plex Media Server varies Access-Control-Allow-Origin on X-Plex-Token: unauthenticated
+  // /identity returns "https://app.plex.tv" for non-localhost origins, while an authenticated
+  // /identity reflects the calling origin (for example https://multiplex.gg).
+  const accessToken = resource.accessToken ?? token;
   return requestJson(
     "Verify Plex Media Server identity",
     new URL("/identity", connection.uri),
     Identity,
-    { identity: ctx.identity, timeoutMs: 4000 },
+    { identity: ctx.identity, token: accessToken, timeoutMs: 4000 },
   ).pipe(
     Effect.map((identity) => identity.MediaContainer.machineIdentifier),
     Effect.result,
@@ -122,7 +126,7 @@ export const Discovery = {
               attempt: { uri: candidate.uri, outcome: candidate.outcome },
             });
           const { connection } = candidate;
-          return verify(ctx, resource, connection).pipe(
+          return verify(ctx, resource, connection, token).pipe(
             Effect.map((result): ProbeOutcome => {
               if (Result.isFailure(result))
                 return {

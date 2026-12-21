@@ -78,3 +78,22 @@ test("allServers reports an account with no servers", async () => {
   spy.mockRestore();
   expect(Result.isFailure(result) && result.failure).toBeInstanceOf(NoServerFound);
 });
+
+test("verify sends the server token on /identity so PMS reflects non-localhost CORS origins", async () => {
+  const seenTokens: (string | null)[] = [];
+  const fake = (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === "/api/v2/resources")
+      return Promise.resolve(Response.json([resource("Augie's Haus", "haus", true)]));
+    const headers = new Headers(init?.headers);
+    seenTokens.push(headers.get("X-Plex-Token"));
+    return Promise.resolve(Response.json({ MediaContainer: { machineIdentifier: "haus" } }));
+  };
+  const spy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(fake, { preconnect: globalThis.fetch.preconnect }),
+  );
+  const servers = Result.getOrThrow(await run(Discovery.allServers(ctx, "account-token")));
+  spy.mockRestore();
+  expect(servers).toHaveLength(1);
+  expect(seenTokens).toEqual(["haus-token"]);
+});
