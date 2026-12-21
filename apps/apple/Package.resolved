@@ -1,0 +1,15 @@
+{
+  "originHash" : "43bc32df3405449b39c080c2a70d08050d6245e34e0f137d4681d22e40e9b981",
+  "pins" : [
+    {
+      "identity" : "tear",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/anomalyco/tear",
+      "state" : {
+        "revision" : "5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434",
+        "version" : "0.4.0"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -7,7 +7,9 @@ import PackageDescription
 let enableMPV = ProcessInfo.processInfo.environment["MULTIPLEX_MPV"] == "1"
 
 var mediaDependencies: [Target.Dependency] = ["MultiplexCore"]
-var packageDependencies: [Package.Dependency] = []
+var packageDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/anomalyco/tear", from: "0.4.0"),
+]
 if enableMPV {
     packageDependencies.append(.package(url: "https://github.com/mpvkit/MPVKit.git", from: "0.40.0"))
     mediaDependencies.append(.product(name: "MPVKit", package: "MPVKit"))
@@ -25,6 +27,7 @@ let package = Package(
         // xtool builds an app bundle from a library product whose target owns `@main`.
         .library(name: "MultiplexApp", targets: ["MultiplexApp"]),
         .library(name: "MultiplexTV", targets: ["MultiplexTV"]),
+        .executable(name: "MultiplexTearHost", targets: ["MultiplexTearHost"]),
     ],
     dependencies: packageDependencies,
     targets: [
@@ -41,7 +44,21 @@ let package = Package(
         ),
         .target(name: "MultiplexApp", dependencies: ["MultiplexFeatures"]),
         .target(name: "MultiplexTV", dependencies: ["MultiplexFeatures"]),
-        .testTarget(name: "MultiplexCoreTests", dependencies: ["MultiplexCore"]),
+        .executableTarget(
+            name: "MultiplexTearHost",
+            dependencies: [
+                "MultiplexCore",
+                .product(name: "TearHost", package: "tear"),
+            ]
+        ),
+        .testTarget(
+            name: "MultiplexCoreTests",
+            dependencies: [
+                "MultiplexCore",
+                .product(name: "TearPBT", package: "tear"),
+                .product(name: "TearPBTSwiftTesting", package: "tear"),
+            ]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

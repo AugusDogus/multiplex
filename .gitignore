@@ -22,5 +22,7 @@ Thumbs.db
 # Test & emulator artifacts
 test-results/
 playwright-report/
+.tear-failures/
+.strobe/
 *.log
 packages/mpx-core/build/

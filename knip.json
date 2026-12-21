@@ -1,5 +1,13 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": [".agents/**"],
-  "ignoreDependencies": ["@total-typescript/shoehorn"]
+  "ignoreDependencies": ["@total-typescript/shoehorn"],
+  "workspaces": {
+    ".": {
+      "entry": ["perf/*.bench.ts", "perf/serve.ts", "perf/fixture.ts", "perf/syncplay-target.ts"]
+    },
+    "packages/tear": {
+      "entry": ["src/*.tear.ts", "src/*.system.ts"]
+    }
+  }
 }
