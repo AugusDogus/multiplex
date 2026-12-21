@@ -10,6 +10,8 @@ public struct BrowseView: View {
     let embedded: Bool
     let onReveal: ((MediaItem) -> Void)?
     @State private var path: [MediaItem] = []
+    @State private var inviteItem: MediaItem?
+    @State private var lightbox: MediaItem?
     #if os(iOS)
     @State private var isHeaderElevated = false
     #endif
@@ -26,12 +28,25 @@ public struct BrowseView: View {
     }
 
     public var body: some View {
-        if embedded {
-            browseContent
-        } else {
-            NavigationStack(path: $path) {
+        Group {
+            if embedded {
                 browseContent
+            } else {
+                NavigationStack(path: $path) {
+                    browseContent
+                }
             }
+        }
+        .multiplexSheet(isPresented: Binding(get: { inviteItem != nil }, set: { if !$0 { inviteItem = nil } })) {
+            if let item = inviteItem {
+                WatchTogetherInviteSheet(item: item, dismiss: { inviteItem = nil })
+                    .environment(app)
+            }
+        }
+        .fullScreenCover(item: $lightbox) { photo in
+            PhotoLightboxView(photo: photo) { lightbox = nil }
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
         }
     }
 
@@ -70,8 +85,8 @@ public struct BrowseView: View {
                             .contextMenu {
                                 Button("Details", systemImage: "info.circle") { reveal(item) }
                                 if item.playable != nil {
-                                    Button("Watch Together", systemImage: "person.2.fill") {
-                                        Task { await app.room.start(watching: item) }
+                                    Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
+                                        inviteItem = item
                                     }
                                 }
                                 Button("Mark Watched", systemImage: "checkmark") {
@@ -138,6 +153,8 @@ public struct BrowseView: View {
     private func reveal(_ item: MediaItem) {
         if let onReveal {
             onReveal(item)
+        } else if item.playable == .image {
+            lightbox = item
         } else {
             path.append(item)
         }
@@ -174,7 +191,8 @@ struct FeaturedHero: View {
     let item: MediaItem
     let bleedTop: Bool
     let summaryWhenCompact: Bool
-    let reveal: (MediaItem) -> Void
+    /// Opens a container item; `nil` when the hero already shows that item's detail page.
+    let reveal: ((MediaItem) -> Void)?
     @State private var containerWidth: CGFloat = 0
     @State private var inviteSheetVisible = false
     @Environment(AppModel.self) private var app
@@ -188,7 +206,7 @@ struct FeaturedHero: View {
         item: MediaItem,
         bleedTop: Bool = false,
         summaryWhenCompact: Bool = true,
-        reveal: @escaping (MediaItem) -> Void
+        reveal: ((MediaItem) -> Void)?
     ) {
         self.item = item
         self.bleedTop = bleedTop
@@ -209,7 +227,7 @@ struct FeaturedHero: View {
         let effectiveWidth = containerWidth > 0 ? containerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
         let pixelHeight = Int((heroHeight * displayScale).rounded())
-        // Episodes headline their show (show art) over `S1 · E1 · Episode · 45 min left`,
+        // Episodes headline their show (show art) over `S1 · E1 · Episode · 45m left`,
         // matching Web and Desktop; movies headline the title over `Year · Runtime`.
         let backdropPath = item.type == "episode"
             ? (item.grandparentArt ?? item.art ?? item.thumb)
@@ -227,16 +245,14 @@ struct FeaturedHero: View {
                     app.play(item)
                 }
                 .multiplexGlassButton(prominent: true)
-                Button("Watch Together", systemImage: "person.2.fill") {
-                    if app.friends.isEmpty {
-                        Task { await app.room.start(watching: item) }
-                    } else {
+                if item.playable == .video {
+                    Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
                         inviteSheetVisible = true
                     }
+                    .multiplexGlassButton()
                 }
-                .multiplexGlassButton()
             }
-            if item.playable == nil {
+            if item.playable == nil, let reveal {
                 Button("Open", systemImage: "chevron.right") { reveal(item) }
                     .multiplexGlassButton()
             }
@@ -273,7 +289,8 @@ struct DetailView: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap) {
-                    FeaturedHero(item: activeItem, reveal: reveal)
+                    // Already on this item's page: no "Open" that would push it again.
+                    FeaturedHero(item: activeItem, reveal: nil)
                     if activeItem.playable == .video {
                         metadataBar
                     }
@@ -281,7 +298,10 @@ struct DetailView: View {
                         TrackList(tracks: children)
                     } else if !children.isEmpty {
                         MultiplexShelf(childTitle, items: children) { child in
-                            if child.playable != nil {
+                            if child.playable == .image {
+                                // Photos open in the lightbox the hosting screen owns, never the player.
+                                ItemTile(item: child, shape: .photo) { reveal(child) }
+                            } else if child.playable != nil {
                                 ItemTile(item: child, shape: child.type == "episode" ? .still : .poster) {
                                     app.play(child, episodeQueue: child.type == "episode" ? children : [])
                                 }
@@ -310,7 +330,7 @@ struct DetailView: View {
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
-            if let duration = DurationFormat.short(activeItem.duration) {
+            if let duration = activeItem.runtimeLabel {
                 Text(duration)
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)

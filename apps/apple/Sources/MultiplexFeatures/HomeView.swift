@@ -12,6 +12,7 @@ import SwiftUI
 public struct HomeView: View {
     @State private var path = NavigationPath()
     @State private var lightbox: MediaItem?
+    @State private var inviteItem: MediaItem?
     #if os(iOS)
     @State private var isHeaderElevated = false
     #endif
@@ -65,8 +66,8 @@ public struct HomeView: View {
                                 .contextMenu {
                                     Button("Details", systemImage: "info.circle") { open(item) }
                                     if item.playable != nil {
-                                        Button("Watch Together", systemImage: "person.2.fill") {
-                                            Task { await app.room.start(watching: item) }
+                                        Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
+                                            inviteItem = item
                                         }
                                     }
                                     Button("Mark Watched", systemImage: "checkmark") {
@@ -157,6 +158,12 @@ public struct HomeView: View {
             PhotoLightboxView(photo: photo) { lightbox = nil }
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
+        }
+        .multiplexSheet(isPresented: Binding(get: { inviteItem != nil }, set: { if !$0 { inviteItem = nil } })) {
+            if let item = inviteItem {
+                WatchTogetherInviteSheet(item: item, dismiss: { inviteItem = nil })
+                    .environment(app)
+            }
         }
     }
 

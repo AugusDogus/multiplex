@@ -1,0 +1,165 @@
+import Foundation
+
+/// Watch Together room rules shared by the iPhone, iPad and Apple TV shells, matching Web and
+/// Desktop: the first room user is the host, the host starts once everyone present is ready,
+/// and a departing host deletes the room on Plex.
+public enum WatchTogether {
+    /// Whether `userID` hosts `room` (Plex lists the host first).
+    public static func isHost(of room: Room, userID: Int) -> Bool {
+        room.users.first?.id == userID
+    }
+
+    /// The host may start once at least one viewer is seated and every seat is ready.
+    public static func canStart(seats: [Seat]) -> Bool {
+        !seats.isEmpty && seats.allSatisfy { $0.isReady == true }
+    }
+
+    /// What leaving a room asks of `together.plex.tv`.
+    public enum Departure: Sendable, Equatable {
+        /// Host leaves: `DELETE /rooms/{id}` ends the room for everyone.
+        case deleteRoom
+        /// Guest on the emulator: `POST /rooms/{id}/leave` drops membership.
+        case leaveEmulatorRoom
+        /// Guest on live Plex: closing SyncPlay is leaving; there is no leave endpoint.
+        case closeSocketOnly
+    }
+
+    public static func departure(isHost: Bool, isEmulator: Bool) -> Departure {
+        if isHost { return .deleteRoom }
+        return isEmulator ? .leaveEmulatorRoom : .closeSocketOnly
+    }
+
+    /// Finds the server and item key a room plays across every discovered server. Fails with
+    /// `roomMediaUnavailable` when the room names no media or a server this account cannot reach.
+    public static func resolveSource(of room: Room, in servers: [VerifiedServer]) -> Result<(server: VerifiedServer, source: SourceURI), PlexError> {
+        guard let source = room.source else {
+            return .failure(.roomMediaUnavailable(room: room.title, reason: "the room does not say what it is playing"))
+        }
+        guard let server = servers.first(where: { $0.machineIdentifier == source.machineIdentifier }) else {
+            return .failure(.roomMediaUnavailable(
+                room: room.title,
+                reason: "it plays from a Plex server (\(source.machineIdentifier)) this account cannot reach"
+            ))
+        }
+        return .success((server, source))
+    }
+}
+
+extension Together {
+    /// Leaves `room` as `departure` says. Closing the SyncPlay socket is the caller's job.
+    public static func depart(_ ctx: PlexContext, session: PlexSession, room: Room, as departure: WatchTogether.Departure) async throws(PlexError) {
+        switch departure {
+        case .deleteRoom: try await remove(ctx, session: session, id: room.id)
+        case .leaveEmulatorRoom: try await leave(ctx, session: session, id: room.id)
+        case .closeSocketOnly: break
+        }
+    }
+}
+
+/// User-facing Watch Together copy. Only real Plex capabilities are described: friends are
+/// invited through Plex, never through a Multiplex link.
+public enum WatchTogetherCopy {
+    public static let title = "Watch Together"
+    public static let inviteFriends = "Invite Friends"
+    public static let noFriends = "Add Plex friends at plex.tv to invite them to Watch Together."
+    public static let noRooms = "No Watch Together rooms yet. Start one from any movie or episode with Watch Together."
+    public static let waitingForViewers = "Waiting for viewers to join this room."
+    public static let waitingForHost = "Waiting for the host to start"
+    public static let start = "Start"
+    public static let markReady = "I'm ready"
+    public static let markNotReady = "Not ready"
+    public static let leave = "Leave Room"
+    public static let reconnect = "Reconnect"
+    public static let reconnecting = "Reconnecting"
+    public static let inSync = "In sync"
+    public static let catchingUp = "Catching up"
+    public static let easingBack = "Easing back"
+    public static let connected = "SyncPlay connected"
+    public static let disconnectedHint = "Lost the connection to the room. Playback stays where it is; reconnect to sync again, or leave the room."
+
+    /// `Start` or `Start (2)` for the room-creation picker.
+    public static func startRoom(inviting count: Int) -> String {
+        count > 0 ? "\(start) (\(count))" : start
+    }
+
+    /// `Invite` or `Invite (2)` for the in-room picker.
+    public static func sendInvites(count: Int) -> String {
+        count > 0 ? "Invite (\(count))" : "Invite"
+    }
+
+    /// Confirmation after `POST /rooms/{id}/invite` succeeds.
+    public static func invited(_ count: Int) -> String {
+        count == 1 ? "Invited 1 friend" : "Invited \(count) friends"
+    }
+
+    /// Short status for the room header: `In sync`, `Reconnecting`, or the disconnect reason.
+    public static func disconnected(reason: String?) -> String {
+        guard let reason, !reason.isEmpty else { return "Disconnected" }
+        return "Disconnected (\(reason))"
+    }
+}
+
+/// Every Apple screen named in `spec/conformance/parity.contract.json` (`screens.apple`).
+public enum AppleScreen: String, CaseIterable, Sendable {
+    case signIn = "sign-in"
+    case home
+    case library
+    case roomsEmpty = "rooms-empty"
+    case roomsActive = "rooms-active"
+    case detailsMovie = "details-movie"
+    case detailsShow = "details-show"
+    case playerSolo = "player-solo"
+    case playerRoom = "player-room"
+    case search
+    case settings
+}
+
+/// Fixed copy each Apple screen renders, so parity tests can sweep it for banned strings.
+public enum AppleScreenCopy {
+    public static let signInHeadline = "Your Plex, together. Sign in with your Plex account; Multiplex talks to your server directly."
+    public static let signInButton = "Sign in with Plex"
+    public static let searchPrompt = "Movies, shows, episodes, music, photos"
+    public static let homePinPrompt = "4-digit PIN"
+    public static let homePinHint = "Enter the profile's 4-digit PIN."
+
+    public static func strings(for screen: AppleScreen) -> [String] {
+        switch screen {
+        case .signIn:
+            [signInHeadline, signInButton, "Waiting for plex.tv", "Open plex.tv/link"]
+        case .home:
+            ["Home", "Continue Watching", "Live TV On Now", "Downloaded", "Details", "Mark Watched", WatchTogetherCopy.title]
+        case .library:
+            ["Library", MediaFormat.itemCount(0), MediaFormat.itemCount(1), MediaFormat.itemCount(42)] + LibrarySort.allCases.map(\.label)
+        case .roomsEmpty:
+            ["Rooms", WatchTogetherCopy.noRooms, WatchTogetherCopy.noFriends]
+        case .roomsActive:
+            [
+                WatchTogetherCopy.inviteFriends, WatchTogetherCopy.noFriends, WatchTogetherCopy.waitingForViewers,
+                WatchTogetherCopy.waitingForHost, WatchTogetherCopy.start, WatchTogetherCopy.markReady,
+                WatchTogetherCopy.markNotReady, WatchTogetherCopy.leave, WatchTogetherCopy.reconnect,
+                WatchTogetherCopy.reconnecting, WatchTogetherCopy.inSync, WatchTogetherCopy.connected,
+                WatchTogetherCopy.disconnectedHint, WatchTogetherCopy.disconnected(reason: nil),
+                WatchTogetherCopy.invited(1), WatchTogetherCopy.invited(3), WatchTogetherCopy.sendInvites(count: 2),
+            ]
+        case .detailsMovie:
+            ["Play", "Resume", WatchTogetherCopy.title, "Mark Watched", "Mark Unwatched", "Download", MediaFormat.duration(ms: 8_640_000) ?? ""]
+        case .detailsShow:
+            [
+                WatchTogetherCopy.title, MediaFormat.episodeCode(season: 1, episode: 1) ?? "",
+                MediaFormat.remaining(durationMs: 2_700_000, viewOffsetMs: 0) ?? "", "Watched",
+            ]
+        case .playerSolo:
+            [WatchTogetherCopy.title, WatchTogetherCopy.startRoom(inviting: 0), WatchTogetherCopy.startRoom(inviting: 2), "LIVE", "Subtitles", "Playback Settings", "Skip Intro", "Skip Credits", "Up Next"]
+        case .playerRoom:
+            [
+                WatchTogetherCopy.inSync, WatchTogetherCopy.catchingUp, WatchTogetherCopy.easingBack,
+                WatchTogetherCopy.reconnecting, WatchTogetherCopy.disconnected(reason: nil), WatchTogetherCopy.reconnect,
+                WatchTogetherCopy.leave, WatchTogetherCopy.inviteFriends,
+            ]
+        case .search:
+            ["Search", searchPrompt, "Searching"]
+        case .settings:
+            ["Servers", "Profiles", "Sign out", homePinPrompt, homePinHint, "Switch Profile", "Plex Home PIN"]
+        }
+    }
+}

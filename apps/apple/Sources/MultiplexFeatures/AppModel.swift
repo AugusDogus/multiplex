@@ -124,12 +124,15 @@ public final class AppModel {
         player.onSeek = { [weak self] positionMs in
             self?.seek(to: positionMs)
         }
+        room.onRoomServer = { [weak self] server in
+            await self?.switchServer(server)
+        }
     }
 
     // MARK: Deep Links & Universal Links
 
-    /// Handles `multiplex://room/<id>`, `https://multiplex.gg/r/<id>`, `https://multiplex.gg/room/<id>`,
-    /// and `https://multiplex.gg/watch/<id>`. Persists across sign-in and auto-joins once `phase == .ready`.
+    /// Handles `multiplex://room/<id>` and `multiplex.gg` Universal Links (`/r/`, `/room/`, `/watch/`).
+    /// Persists across sign-in and auto-joins once `phase == .ready`.
     public func handleDeepLink(_ url: URL) {
         guard let link = MultiplexDeepLink(url: url) else { return }
         pendingDeepLink = link
@@ -195,9 +198,10 @@ public final class AppModel {
         downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
         player.stop()
         player.server = nil
-        room.leave()
+        room.reset()
         room.session = nil
         room.server = nil
+        room.servers = []
         session = nil
         servers = []
         server = nil
@@ -211,24 +215,40 @@ public final class AppModel {
         phase = .signedOut
     }
 
-    /// Switches the active Plex Home profile (`POST /api/v2/home/users/{uuid}/switch`).
+    /// Switches the active Plex Home profile, surfacing any failure as a notice.
     @discardableResult
     public func switchHomeUser(_ user: HomeUser, pin: String?) async -> Bool {
-        guard let session else { return false }
+        switch await switchHomeProfile(user, pin: pin) {
+        case .success:
+            return true
+        case let .failure(error):
+            // A failed sign-in after switching already shows the failure screen.
+            if case .failed = phase { return false }
+            presentNotice(error.userFacingMessage)
+            return false
+        }
+    }
+
+    /// Switches the active Plex Home profile (`POST /api/v2/home/users/{uuid}/switch`). Protected
+    /// profiles need their 4-digit PIN; a wrong PIN fails with `homePinRejected` and keeps the
+    /// current profile.
+    public func switchHomeProfile(_ user: HomeUser, pin: String?) async -> Result<Void, PlexError> {
+        guard let session else { return .failure(.cancelled(operation: "Switch Plex Home user")) }
         do throws(PlexError) {
             let switched = try await PlexHomeClient.switchUser(
                 context,
                 token: session.token,
                 userUUID: user.uuid,
-                pin: pin
+                pin: pin,
+                profileName: user.displayName
             )
             player.stop()
-            room.leave()
+            room.reset()
             await finishSignIn(token: switched.token, persist: true)
-            return phase == .ready
+            if case let .failed(error) = phase { return .failure(error) }
+            return .success(())
         } catch {
-            presentNotice(error.userFacingMessage)
-            return false
+            return .failure(error)
         }
     }
 
@@ -257,6 +277,7 @@ public final class AppModel {
             player.server = selected
             room.session = session
             room.server = selected
+            room.servers = discovered
             await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: discovered)
             try await reload()
             phase = .ready
@@ -407,6 +428,16 @@ public final class AppModel {
         }
     }
 
+    /// Tunes a Live TV channel on the server's DVR and plays the tuned session.
+    public func tune(_ channel: LiveChannel) async {
+        guard let server, let dvr else { return }
+        do throws(PlexError) {
+            play(try await LibraryClient.tune(context, server, dvr: dvr, channel: channel))
+        } catch {
+            presentNotice(error.userFacingMessage)
+        }
+    }
+
     public func metadata(for ratingKey: String) async -> MediaItem? {
         guard let server else { return nil }
         do throws(PlexError) {
@@ -475,13 +506,28 @@ public final class AppModel {
 
     // MARK: Playback (routes through Watch Together when a room is active)
 
+    /// Plays `item`. A title other than the active room's leaves the room first, so solo
+    /// playback never routes play, pause or seek to an old room.
     public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = []) {
+        if room.isActive, room.room?.source?.key != item.key {
+            room.leave()
+        }
         player.play(item, queue: queue, episodeQueue: episodeQueue)
+    }
+
+    /// Closes the player. Closing ends Watch Together too: the room is left (and deleted when
+    /// hosting), so nothing played afterwards is sent to it.
+    public func closePlayer() {
+        player.stop()
+        if room.room != nil {
+            room.leave()
+        }
     }
 
     /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,
     /// working both online and during airplane-mode cold start.
     public func playDownloaded(_ entry: DownloadEntry) {
+        if room.isActive { room.leave() }
         player.playDownloaded(entry)
     }
 

@@ -19,6 +19,7 @@ public struct PlayerScreen: View {
     @State private var chromeVisible = true
     @State private var roomVisible = false
     @State private var tracksVisible = false
+    @State private var startRoomVisible = false
     @State private var doubleTapIndicator: DoubleTapSkip?
 
     private enum DoubleTapSkip: Equatable {
@@ -35,7 +36,8 @@ public struct PlayerScreen: View {
         let controller = app.player.controller
         let state = controller.state
         let resolvedDurationMs = state.durationMs ?? app.player.current?.duration.map { UInt64(max(0, $0)) }
-        let isLive = resolvedDurationMs == nil && app.player.current?.playable == .live
+        // Live comes from what the item is (a channel or tuned airing), never from a missing duration.
+        let isLive = app.player.current?.playable == .live
         ZStack {
             theme.palette.canvas.color.ignoresSafeArea()
             PlayerSurface(controller: controller)
@@ -126,6 +128,7 @@ public struct PlayerScreen: View {
                             title: app.player.current?.title ?? "",
                             positionMs: state.positionMs,
                             durationMs: resolvedDurationMs,
+                            isLive: isLive,
                             isPlaying: state.status == .playing,
                             sync: app.room.isActive ? app.room.sync : .solo,
                             onTogglePlay: { app.togglePlay() },
@@ -165,6 +168,12 @@ public struct PlayerScreen: View {
             TrackPickerSheet(dismiss: { tracksVisible = false })
                 .environment(app)
         }
+        .multiplexSheet(isPresented: $startRoomVisible) {
+            if let item = app.player.current {
+                WatchTogetherInviteSheet(item: item, dismiss: { startRoomVisible = false })
+                    .environment(app)
+            }
+        }
         .environment(\.chromeBackdrop, state.isHDR ? .hdrVideo : .sdrVideo)
         .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: chromeVisible)
         .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: roomVisible)
@@ -187,7 +196,7 @@ public struct PlayerScreen: View {
         .statusBarHidden(!chromeVisible)
         #else
         .onPlayPauseCommand { app.togglePlay() }
-        .onExitCommand { if chromeVisible { app.player.stop() } else { chromeVisible = true } }
+        .onExitCommand { if chromeVisible { app.closePlayer() } else { chromeVisible = true } }
         .onMoveCommand { _ in chromeVisible = true }
         #endif
     }
@@ -202,7 +211,7 @@ public struct PlayerScreen: View {
         return VStack(alignment: .leading, spacing: theme.gap * 0.85) {
             HStack(spacing: theme.gap * 0.5) {
                 Button {
-                    app.player.stop()
+                    app.closePlayer()
                 } label: {
                     MultiplexDeckCircleIcon(systemImage: "xmark")
                 }
@@ -232,14 +241,23 @@ public struct PlayerScreen: View {
                     .accessibilityLabel("AirPlay")
                 #endif
 
-                if app.player.hasMatchingPlaybackServer {
+                if app.room.isActive {
                     Button {
                         roomVisible.toggle()
                     } label: {
                         MultiplexDeckCircleIcon(systemImage: "person.2.fill")
                     }
                     .multiplexPressStyle()
-                    .accessibilityLabel("Watch Together")
+                    .accessibilityLabel(WatchTogetherCopy.title)
+                } else if app.player.hasMatchingPlaybackServer, app.player.current?.playable == .video {
+                    // Solo: start a room for what is playing now, through the friend picker.
+                    Button {
+                        startRoomVisible = true
+                    } label: {
+                        MultiplexDeckCircleIcon(systemImage: "person.2.fill")
+                    }
+                    .multiplexPressStyle()
+                    .accessibilityLabel(WatchTogetherCopy.title)
                 }
             }
 
@@ -287,13 +305,27 @@ public struct PlayerScreen: View {
         case .solo:
             EmptyView()
         case .inSync:
-            Label("In sync", systemImage: "person.2.fill")
+            Label(WatchTogetherCopy.inSync, systemImage: "person.2.fill")
                 .font(theme.font(.caption))
                 .foregroundStyle(theme.palette.syncActive.color)
         case let .correcting(rate):
-            Label(rate >= 1 ? "Catching up" : "Easing back", systemImage: "arrow.triangle.2.circlepath")
+            Label(rate >= 1 ? WatchTogetherCopy.catchingUp : WatchTogetherCopy.easingBack, systemImage: "arrow.triangle.2.circlepath")
                 .font(theme.font(.caption))
                 .foregroundStyle(theme.palette.warning.color)
+        case .reconnecting:
+            Label(WatchTogetherCopy.reconnecting, systemImage: "arrow.triangle.2.circlepath")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.warning.color)
+        case .disconnected:
+            Button {
+                roomVisible = true
+            } label: {
+                Label(WatchTogetherCopy.disconnected(reason: nil), systemImage: "wifi.exclamationmark")
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.offline.color)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the room to reconnect or leave")
         }
     }
 
@@ -374,7 +406,7 @@ public struct PlayerScreen: View {
                     .multiplexGlassButton()
                 }
                 Button("Close", role: .cancel) {
-                    app.player.stop()
+                    app.closePlayer()
                 }
                 .multiplexGlassButton()
             }
@@ -516,10 +548,8 @@ private struct UpNextCard: View {
     }
 
     private var episodeTitle: String {
-        if let season = episode.parentIndex, let number = episode.index {
-            return "S\(season) · E\(number) \(episode.title)"
-        }
-        return episode.title
+        guard let code = episode.episodeCode else { return episode.title }
+        return "\(code) \(episode.title)"
     }
 }
 
@@ -634,9 +664,7 @@ private struct TrackPickerSheet: View {
 public struct WatchTogetherInviteSheet: View {
     let item: MediaItem
     let dismiss: () -> Void
-    @State private var selectedIDs: Set<Int> = []
     @Environment(AppModel.self) private var app
-    @Environment(\.multiplexTheme) private var theme
 
     public init(item: MediaItem, dismiss: @escaping () -> Void) {
         self.item = item
@@ -644,73 +672,137 @@ public struct WatchTogetherInviteSheet: View {
     }
 
     public var body: some View {
+        FriendPickerSheet(
+            heading: item.title,
+            confirmLabel: { WatchTogetherCopy.startRoom(inviting: $0) },
+            allowsEmptySelection: true,
+            dismiss: dismiss
+        ) { invited in
+            Task { await app.room.start(watching: item, invite: invited) }
+        }
+    }
+}
+
+/// In-room picker: invites Plex friends to the active room (`POST /rooms/{id}/invite`).
+struct RoomInviteSheet: View {
+    let dismiss: () -> Void
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        FriendPickerSheet(
+            heading: app.room.room?.title,
+            confirmLabel: { WatchTogetherCopy.sendInvites(count: $0) },
+            allowsEmptySelection: false,
+            dismiss: dismiss
+        ) { invited in
+            Task { await app.room.invite(invited) }
+        }
+    }
+}
+
+/// Multi-select list of the account's Plex friends.
+private struct FriendPickerSheet: View {
+    let heading: String?
+    let confirmLabel: (Int) -> String
+    let allowsEmptySelection: Bool
+    let dismiss: () -> Void
+    let onConfirm: ([Int]) -> Void
+    @State private var selectedIDs: Set<Int> = []
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    init(
+        heading: String?,
+        confirmLabel: @escaping (Int) -> String,
+        allowsEmptySelection: Bool,
+        dismiss: @escaping () -> Void,
+        onConfirm: @escaping ([Int]) -> Void
+    ) {
+        self.heading = heading
+        self.confirmLabel = confirmLabel
+        self.allowsEmptySelection = allowsEmptySelection
+        self.dismiss = dismiss
+        self.onConfirm = onConfirm
+    }
+
+    var body: some View {
         NavigationStack {
             List {
-                Section("Watching") {
-                    Text(item.title)
-                        .font(theme.font(.body))
+                if let heading, !heading.isEmpty {
+                    Section("Watching") {
+                        Text(heading)
+                            .font(theme.font(.body))
+                    }
                 }
-                Section("Invite Friends") {
+                Section(WatchTogetherCopy.inviteFriends) {
                     if app.friends.isEmpty {
-                        Text("No Plex friends found on this account. You can still start a room and share the link.")
+                        Text(WatchTogetherCopy.noFriends)
                             .font(theme.font(.caption))
                             .foregroundStyle(theme.palette.textSecondary.color)
                     } else {
                         ForEach(app.friends) { friend in
-                            let isSelected = selectedIDs.contains(friend.id)
-                            Button {
-                                if isSelected {
-                                    selectedIDs.remove(friend.id)
-                                } else {
-                                    selectedIDs.insert(friend.id)
-                                }
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: theme.gap / 4) {
-                                        Text(friend.displayName)
-                                            .font(theme.font(.body))
-                                            .foregroundStyle(theme.palette.textPrimary.color)
-                                        if let username = friend.username, username != friend.displayName {
-                                            Text("@\(username)")
-                                                .font(theme.font(.caption))
-                                                .foregroundStyle(theme.palette.textSecondary.color)
-                                        }
-                                    }
-                                    Spacer()
-                                    if isSelected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(theme.palette.accent.color)
-                                    } else {
-                                        Image(systemName: "circle")
-                                            .foregroundStyle(theme.palette.textTertiary.color)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .multiplexPressStyle()
+                            friendRow(friend)
                         }
                     }
                 }
             }
-            .navigationTitle("Watch Together")
+            .navigationTitle(WatchTogetherCopy.title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: dismiss)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(selectedIDs.isEmpty ? "Start" : "Start (\(selectedIDs.count))") {
-                        let invited = Array(selectedIDs)
+                    Button(confirmLabel(selectedIDs.count)) {
+                        let invited = selectedIDs.sorted()
                         dismiss()
-                        Task { await app.room.start(watching: item, invite: invited) }
+                        onConfirm(invited)
                     }
+                    .disabled(!allowsEmptySelection && selectedIDs.isEmpty)
                 }
             }
         }
     }
+
+    private func friendRow(_ friend: PlexFriend) -> some View {
+        let isSelected = selectedIDs.contains(friend.id)
+        return Button {
+            if isSelected {
+                selectedIDs.remove(friend.id)
+            } else {
+                selectedIDs.insert(friend.id)
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: theme.gap / 4) {
+                    Text(friend.displayName)
+                        .font(theme.font(.body))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                    if let username = friend.username, username != friend.displayName {
+                        Text("@\(username)")
+                            .font(theme.font(.caption))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(theme.palette.accent.color)
+                } else {
+                    Image(systemName: "circle")
+                        .foregroundStyle(theme.palette.textTertiary.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .multiplexPressStyle()
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
 }
 
-/// Active Watch Together room: SyncPlay status, invite link, participant roster, ready toggle and leave.
+/// Active Watch Together room: SyncPlay status, roster, ready toggle, host Start, Plex friend
+/// invites, reconnect after a drop, and leave.
 public struct RoomPanel: View {
+    @State private var inviteVisible = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -722,18 +814,22 @@ public struct RoomPanel: View {
                 title: room.title,
                 sync: app.room.sync,
                 seats: app.room.seats,
-                inviteCode: room.id,
-                isInviteCopied: app.room.copyFeedback.isCopied,
-                inviteToastMessage: app.room.copyFeedback.toastMessage,
+                notice: app.room.inviteConfirmation,
                 isLocalReady: app.room.isLocalReady,
                 isActive: app.room.isActive,
-                onCopyInvite: { app.room.copyInviteLink() },
+                startControl: startControl,
+                onInvite: { inviteVisible = true },
+                onReconnect: { Task { await app.room.reconnect() } },
                 onToggleReady: { app.room.toggleReady() },
                 onLeave: { app.room.leave() }
             )
+            .multiplexSheet(isPresented: $inviteVisible) {
+                RoomInviteSheet(dismiss: { inviteVisible = false })
+                    .environment(app)
+            }
         } else {
             VStack(alignment: .leading, spacing: theme.gap / 2) {
-                Text("Watch Together")
+                Text(WatchTogetherCopy.title)
                     .font(theme.font(.title))
                     .foregroundStyle(theme.palette.textPrimary.color)
                 Text("Not in a Watch Together room. Start one from any movie or episode, or join from the Rooms tab.")
@@ -742,6 +838,14 @@ public struct RoomPanel: View {
             }
             .padding(theme.gap)
         }
+    }
+
+    /// Start shows while the room is paused: enabled for the host once everyone is ready,
+    /// a waiting hint for guests.
+    private var startControl: MultiplexRoom.StartControl {
+        guard app.room.link == .connected, app.player.controller.state.status != .playing else { return .hidden }
+        guard app.room.isHost else { return .waitingForHost }
+        return .host(enabled: app.room.canStart, start: { app.room.startForEveryone() })
     }
 }
 
@@ -813,7 +917,7 @@ public struct WatchTogetherView: View {
                             .padding(theme.edgeInset)
                     }
                 } else if app.room.rooms.isEmpty {
-                    Text("No Watch Together rooms yet. Start one from any movie or episode with Watch Together.")
+                    Text(WatchTogetherCopy.noRooms)
                         .font(theme.font(.body))
                         .foregroundStyle(theme.palette.textSecondary.color)
                         .padding(theme.edgeInset)

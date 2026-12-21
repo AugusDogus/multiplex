@@ -228,6 +228,7 @@ private struct HomePinSheet: View {
     let dismiss: () -> Void
     let onSwitched: (() -> Void)?
     @State private var pin = ""
+    @State private var pinError: String?
     @State private var isSubmitting = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -241,26 +242,49 @@ private struct HomePinSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Enter PIN for \(user.displayName)") {
-                    SecureField("4-digit PIN", text: $pin)
+                Section {
+                    SecureField(AppleScreenCopy.homePinPrompt, text: $pin)
                         #if os(iOS)
                         .keyboardType(.numberPad)
                         #endif
                         .font(theme.font(.title).monospaced())
+                        .onChange(of: pin) { _, next in
+                            // Digits only, at most four: Plex Home PINs are exactly 4 digits.
+                            let digits = String(next.filter { $0.isASCII && $0.isNumber }.prefix(HomePin.length))
+                            if digits != next { pin = digits }
+                            pinError = nil
+                        }
+                } header: {
+                    Text("Enter PIN for \(user.displayName)")
+                } footer: {
+                    if let pinError {
+                        Text(pinError)
+                            .foregroundStyle(theme.palette.warning.color)
+                    } else {
+                        Text(AppleScreenCopy.homePinHint)
+                    }
                 }
                 Section {
                     Button(isSubmitting ? "Switching..." : "Switch Profile") {
+                        guard let valid = HomePin.normalized(pin) else {
+                            pinError = PlexError.homePinMalformed.userFacingMessage
+                            return
+                        }
                         isSubmitting = true
                         Task {
-                            let ok = await app.switchHomeUser(user, pin: pin)
+                            let outcome = await app.switchHomeProfile(user, pin: valid)
                             isSubmitting = false
-                            if ok {
+                            switch outcome {
+                            case .success:
                                 dismiss()
                                 onSwitched?()
+                            case let .failure(error):
+                                pinError = error.userFacingMessage
+                                if case .homePinRejected = error { pin = "" }
                             }
                         }
                     }
-                    .disabled(pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+                    .disabled(HomePin.normalized(pin) == nil || isSubmitting)
                 }
             }
             .navigationTitle("Plex Home PIN")
@@ -352,21 +376,4 @@ struct FloatingHeroHeader: View {
     }
 }
 #endif
-
-enum DurationFormat {
-    static func short(_ durationMs: Double?) -> String? {
-        guard let durationMs, durationMs > 0 else { return nil }
-        let totalMinutes = Int((durationMs / 60_000).rounded())
-        if totalMinutes < 1 {
-            let seconds = max(1, Int((durationMs / 1000).rounded()))
-            return "\(seconds)s"
-        }
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-        if hours > 0 {
-            return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
-        }
-        return "\(minutes)m"
-    }
-}
 #endif

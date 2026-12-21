@@ -35,6 +35,22 @@ public enum JSONValue: Codable, Sendable, Equatable {
     }
 }
 
+/// Which SyncPlay dialect a socket speaks. Live Plex (`*.plex.tv`, `*.syncplay.plex.services`)
+/// is standard SyncPlay 1.6.4: no `Ping`/`Pong` frames and no `commandId` in `State`. The local
+/// emulator additionally speaks JSON `Ping`/`Pong` and numbered `commandId` claims.
+public enum SyncPlayWire: Sendable, Equatable {
+    case live
+    case emulator
+
+    /// Live for Plex SyncPlay hosts; every other host (loopback, LAN emulator) is the emulator.
+    public static func detect(host: String?) -> SyncPlayWire {
+        let host = (host ?? "").lowercased()
+        let isPlex = host == "plex.tv" || host.hasSuffix(".plex.tv")
+            || host == "syncplay.plex.services" || host.hasSuffix(".syncplay.plex.services")
+        return isPlex ? .live : .emulator
+    }
+}
+
 /// SyncPlay 1.6.4 frames as `together.plex.tv` / `syncplay.plex.tv` speak them.
 /// Positions on the wire are seconds; the client core works in milliseconds.
 public enum SyncPlayFrames {
@@ -175,6 +191,7 @@ public enum SyncPlayFrames {
         ])]))
     }
 
+    /// Emulator State claim: numbered `commandId` plus the matching client counter.
     public static func state(commandID: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64) throws(PlexError) -> String {
         try encode(.object(["State": .object([
             "commandId": .integer(Int64(clamping: commandID)),
@@ -186,6 +203,30 @@ public enum SyncPlayFrames {
             "ignoringOnTheFly": .object(["client": .integer(Int64(clamping: commandID))]),
             "ping": .object(["clientLatencyCalculation": .number(Double(nowMs) / 1000)]),
         ])]))
+    }
+
+    /// Live Plex State change: standard SyncPlay, so no `commandId`; the change is identified by
+    /// the `ignoringOnTheFly.client` counter the server acknowledges.
+    public static func liveState(clientCounter: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64) throws(PlexError) -> String {
+        try encode(.object(["State": .object([
+            "playstate": .object([
+                "paused": .bool(paused),
+                "position": .number(Double(positionMs) / 1000),
+                "doSeek": .bool(doSeek),
+            ]),
+            "ignoringOnTheFly": .object(["client": .integer(Int64(clamping: clientCounter))]),
+            "ping": .object(["clientLatencyCalculation": .number(Double(nowMs) / 1000)]),
+        ])]))
+    }
+
+    /// `Set.file` announcing what this peer plays, as Plex clients send it right after `Hello`:
+    /// `name` is itself JSON, `{"ads":{"playing":false},"uri":"server://..."}`.
+    public static func file(sourceUri: String) throws(PlexError) -> String {
+        let name = try encode(.object([
+            "ads": .object(["playing": .bool(false)]),
+            "uri": .string(sourceUri),
+        ]))
+        return try encode(.object(["Set": .object(["file": .object(["name": .string(name)])])]))
     }
 
     /// Replies to a counter-only heartbeat or server change: echoes the server counter (0 for a
@@ -210,6 +251,7 @@ public enum SyncPlayFrames {
         ])]))
     }
 
+    /// Emulator-only liveness probe; live Plex is probed with `List` instead.
     public static func ping(_ value: JSONValue) throws(PlexError) -> String {
         try encode(.object(["Ping": value]))
     }
@@ -218,6 +260,7 @@ public enum SyncPlayFrames {
         try ping(.integer(Int64(clamping: nowMs)))
     }
 
+    /// Emulator-only reply to an inbound `Ping`.
     public static func pong(_ value: JSONValue) throws(PlexError) -> String {
         try encode(.object(["Pong": value]))
     }

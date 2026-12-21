@@ -93,24 +93,31 @@ public enum PlexHomeClient {
         }
     }
 
-    /// `POST https://plex.tv/api/v2/home/users/{uuid}/switch` (with optional PIN).
+    /// `POST https://plex.tv/api/v2/home/users/{uuid}/switch` (with optional PIN). A supplied PIN
+    /// must be exactly 4 digits; plex.tv refusing it (HTTP 401/403) is `homePinRejected`.
     public static func switchUser(
         _ ctx: PlexContext,
         token: String,
         userUUID: String,
-        pin: String? = nil
+        pin: String? = nil,
+        profileName: String? = nil
     ) async throws(PlexError) -> PlexSession {
         let op = "Switch Plex Home user"
         var items: [(String, String)] = []
         if let pin {
-            let trimmed = pin.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                items.append(("pin", trimmed))
-            }
+            guard let valid = HomePin.normalized(pin) else { throw .homePinMalformed }
+            items.append(("pin", valid))
         }
         let path = "/api/v2/home/users/\(PlexURL.encodePathSegment(userUUID))/switch"
         let url = try PlexURL.make(ctx.endpoints.plexTV, path: path, items: items, operation: op)
-        let switched = try await ctx.json(op, .post, url: url, as: SwitchResponse.self, token: token)
+        let switched: SwitchResponse
+        do throws(PlexError) {
+            switched = try await ctx.json(op, .post, url: url, as: SwitchResponse.self, token: token)
+        } catch let .httpStatus(_, _, status) where pin != nil && (status == 401 || status == 403) {
+            throw .homePinRejected(profile: profileName ?? "this profile")
+        } catch {
+            throw error
+        }
         let user = PlexUser(
             id: switched.id,
             uuid: switched.uuid,
@@ -119,5 +126,17 @@ public enum PlexHomeClient {
             thumb: switched.thumb
         )
         return PlexSession(user: user, token: switched.authToken)
+    }
+}
+
+/// Plex Home profile PINs: exactly four ASCII digits.
+public enum HomePin {
+    public static let length = 4
+
+    /// The trimmed PIN when it is exactly four digits, otherwise `nil`.
+    public static func normalized(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == length, trimmed.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
+        return trimmed
     }
 }

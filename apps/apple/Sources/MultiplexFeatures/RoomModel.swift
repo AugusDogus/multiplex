@@ -4,26 +4,39 @@ import MultiplexCore
 import MultiplexDesign
 import MultiplexMedia
 import Observation
-#if os(iOS)
-import UIKit
-#endif
+import os
 
 /// Watch Together: `together.plex.tv` room plus a SyncPlay 1.6.4 session. Arbitrated
 /// playback outcomes drive the local engine; transport actions go through the arbiter.
 @MainActor
 @Observable
 public final class RoomModel {
+    /// SyncPlay socket health for the active room.
+    public enum Link: Equatable, Sendable {
+        case idle
+        case connected
+        case reconnecting
+        case disconnected(reason: String)
+    }
+
     public private(set) var room: Room?
     public private(set) var rooms: [Room] = []
     public private(set) var seats: [MultiplexRoom.Seat] = []
     public private(set) var isLocalReady = false
     public private(set) var sync: MultiplexSyncState = .solo
+    public private(set) var link: Link = .idle
     public private(set) var error: PlexError?
     public private(set) var isConnecting = false
-    public private(set) var copyFeedback = CopyFeedbackState()
+    /// `Invited 2 friends` for ~2s after a successful in-room invite.
+    public private(set) var inviteConfirmation: String?
+    private var roster: [Seat] = []
 
     @ObservationIgnored var session: PlexSession?
     @ObservationIgnored var server: VerifiedServer?
+    /// Every server discovered for this account; rooms may play from any of them.
+    @ObservationIgnored var servers: [VerifiedServer] = []
+    /// Makes `server` the active server before a room on it is joined.
+    @ObservationIgnored var onRoomServer: (@MainActor (VerifiedServer) async -> Void)?
     @ObservationIgnored weak var player: PlayerModel?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private var syncPlay: SyncPlaySession?
@@ -33,7 +46,8 @@ public final class RoomModel {
     @ObservationIgnored private var playerReady = false
     @ObservationIgnored private var readiness: Task<Void, Never>?
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
-    @ObservationIgnored private var copyReset: Task<Void, Never>?
+    @ObservationIgnored private var inviteReset: Task<Void, Never>?
+    private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
 
     init(context: PlexContext) {
         self.context = context
@@ -43,29 +57,14 @@ public final class RoomModel {
 
     public var isActive: Bool { room != nil && syncPlay != nil }
 
-    /// Canonical Universal Link or room code for sharing the active Watch Together room.
-    public var inviteLinkText: String? {
-        guard let id = room?.id else { return nil }
-        return MultiplexDeepLink.inviteText(forRoomID: id)
+    /// Whether the signed-in user hosts the active room.
+    public var isHost: Bool {
+        guard let room, let session else { return false }
+        return WatchTogether.isHost(of: room, userID: session.user.id)
     }
 
-    /// Copies the active room's invite link to the system pasteboard (iOS) and shows inline
-    /// `"Copied"` confirmation plus the `"Invite link copied"` toast pill for ~2s.
-    @discardableResult
-    public func copyInviteLink() -> Bool {
-        guard let invite = inviteLinkText else { return false }
-        #if os(iOS)
-        UIPasteboard.general.string = invite
-        #endif
-        let token = copyFeedback.markCopied(text: invite)
-        copyReset?.cancel()
-        copyReset = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(CopyFeedbackState.defaultDurationMs))
-            guard !Task.isCancelled, let self else { return }
-            self.copyFeedback.expire(generation: token)
-        }
-        return true
-    }
+    /// The host's Start unlocks once everyone present is ready, as on Web and Desktop.
+    public var canStart: Bool { link == .connected && WatchTogether.canStart(seats: roster) }
 
     public func refreshRooms() async {
         guard let session else { return }
@@ -96,14 +95,43 @@ public final class RoomModel {
         await run { () async throws(PlexError) -> Room in try await Together.join(context, session: session, id: id) }
     }
 
+    /// Invites Plex friends to the active room (`POST /rooms/{id}/invite`).
+    @discardableResult
+    public func invite(_ friendIDs: [Int]) async -> Bool {
+        guard let room, let session, !friendIDs.isEmpty else { return false }
+        do throws(PlexError) {
+            try await Together.invite(context, session: session, roomId: room.id, users: friendIDs)
+        } catch {
+            self.error = error
+            return false
+        }
+        inviteConfirmation = WatchTogetherCopy.invited(friendIDs.count)
+        inviteReset?.cancel()
+        inviteReset = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self else { return }
+            self.inviteConfirmation = nil
+        }
+        return true
+    }
+
+    /// Resolves the room's media on any discovered server and loads it before joining SyncPlay,
+    /// so a room whose title cannot be played is never activated.
     private func run(_ obtain: () async throws(PlexError) -> Room) async {
-        guard let session, let server else { return }
+        guard let session else { return }
+        if room != nil || syncPlay != nil { leave() }
         isConnecting = true
         defer { isConnecting = false }
         do throws(PlexError) {
             let room = try await obtain()
-            if let source = room.source, source.machineIdentifier != server.machineIdentifier {
-                throw .roomOnOtherServer(room: room.id, machineIdentifier: source.machineIdentifier, server: server.name)
+            let candidates = servers.isEmpty ? (server.map { [$0] } ?? []) : servers
+            let (roomServer, source) = try WatchTogether.resolveSource(of: room, in: candidates).get()
+            let item = try await loadRoomItem(room: room, source: source, from: roomServer)
+            if roomServer.machineIdentifier != server?.machineIdentifier {
+                await onRoomServer?(roomServer)
+            }
+            guard server?.machineIdentifier == roomServer.machineIdentifier else {
+                throw .roomMediaUnavailable(room: room.title, reason: "Multiplex could not switch to \(roomServer.name)")
             }
             let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
                 guard let state = player?.controller.state, state.isReadyToPlay else { return nil }
@@ -116,36 +144,57 @@ public final class RoomModel {
                 token: context.endpoints.isEmulator ? session.token : nil,
                 room: room.id,
                 username: session.user.username,
-                localPositionMs: probe
+                localPositionMs: probe,
+                sourceUri: source.rawValue
             ))
             playerReady = false
             listen(to: syncPlay)
             try await syncPlay.connect()
             self.room = room
             self.syncPlay = syncPlay
+            link = .connected
             player?.isRoomActive = true
             error = nil
-            if let key = room.source?.key, let player, let item = await itemForRoom(key: key) {
+            if let player {
                 player.prepareForRoom(item)
                 awaitReadiness(of: player, then: syncPlay)
-            } else {
-                playerReady = true
             }
         } catch {
             self.error = error
-            leave()
+            resetLocalState()
         }
     }
 
-    /// Waits (bounded) for the prepared item to load, then applies the latest room snapshot once.
+    private func loadRoomItem(room: Room, source: SourceURI, from roomServer: VerifiedServer) async throws(PlexError) -> MediaItem {
+        let item: MediaItem
+        do throws(PlexError) {
+            item = try await LibraryClient.item(context, roomServer, key: source.key)
+        } catch {
+            Self.log.error("Room \(room.id, privacy: .public) media \(source.key, privacy: .public) failed to load: \(error.description, privacy: .public)")
+            throw .roomMediaUnavailable(room: room.title, reason: "\(roomServer.name) could not load what it plays")
+        }
+        guard item.playable == .video || item.playable == .audio else {
+            throw .roomMediaUnavailable(room: room.title, reason: "\"\(item.title)\" has no playable media on \(roomServer.name)")
+        }
+        return item
+    }
+
+    /// Waits for the prepared item to load, then applies the latest room snapshot once. A load
+    /// failure leaves the room instead of syncing a player that has nothing to play.
     private func awaitReadiness(of player: PlayerModel, then syncPlay: SyncPlaySession) {
         readiness?.cancel()
         readiness = Task { [weak self] in
-            let deadline = ContinuousClock.now + .seconds(20)
-            while !Task.isCancelled, !player.controller.state.isReadyToPlay, ContinuousClock.now < deadline {
+            while !Task.isCancelled, !player.controller.state.isReadyToPlay {
+                if case .failed = player.controller.state.status { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }
+            if case let .failed(message) = player.controller.state.status {
+                let title = self.room?.title ?? "this room"
+                self.error = .roomMediaUnavailable(room: title, reason: PlexError.sanitizeUserMessage(message))
+                self.leave()
+                return
+            }
             let machine = await syncPlay.machine
             self.playerReady = true
             // Live rooms send counter-only State frames, so `commandID` can be 0 for a room already playing.
@@ -157,44 +206,72 @@ public final class RoomModel {
         }
     }
 
-    private func itemForRoom(key: String) async -> MediaItem? {
-        guard let server else { return nil }
+    /// Re-opens SyncPlay after a drop, then snaps to the room's confirmed timeline.
+    public func reconnect() async {
+        guard let syncPlay, room != nil else { return }
+        link = .reconnecting
+        sync = .reconnecting
         do throws(PlexError) {
-            return try await LibraryClient.item(context, server, key: key)
+            try await syncPlay.reconnect()
         } catch {
+            guard self.syncPlay === syncPlay else { return }
+            link = .disconnected(reason: error.userFacingMessage)
+            sync = .disconnected
             self.error = error
-            return nil
+            return
+        }
+        guard self.syncPlay === syncPlay else { return }
+        link = .connected
+        sync = .inSync
+        error = nil
+        guard playerReady, await syncPlay.hasAuthoritativeState else { return }
+        let machine = await syncPlay.machine
+        apply(.hardSeek(targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()), paused: machine.paused))
+    }
+
+    /// Leaves the active room: closes SyncPlay and, as host, deletes the room on Plex.
+    public func leave() {
+        let leaving = (syncPlay: syncPlay, room: room, session: session)
+        let departure = WatchTogether.departure(isHost: isHost, isEmulator: context.endpoints.isEmulator)
+        resetLocalState()
+        Task {
+            await leaving.syncPlay?.close()
+            guard let room = leaving.room, let session = leaving.session else { return }
+            do throws(PlexError) {
+                try await Together.depart(context, session: session, room: room, as: departure)
+            } catch {
+                self.error = error
+            }
         }
     }
 
-    public func leave() {
+    /// Leaves any room and forgets the account's room list (sign-out, profile switch).
+    func reset() {
+        leave()
+        rooms = []
+        error = nil
+    }
+
+    private func resetLocalState() {
         events?.cancel()
         events = nil
         readiness?.cancel()
         readiness = nil
         nudgeReset?.cancel()
         nudgeReset = nil
-        copyReset?.cancel()
-        copyReset = nil
-        copyFeedback.reset()
+        inviteReset?.cancel()
+        inviteReset = nil
+        inviteConfirmation = nil
         playerReady = false
-        let leaving = (syncPlay, room, session)
+        if syncPlay != nil { player?.controller.setRate(1) }
         syncPlay = nil
         room = nil
         player?.isRoomActive = false
         seats = []
+        roster = []
         isLocalReady = false
         sync = .solo
-        Task {
-            await leaving.0?.close()
-            if let room = leaving.1, let session = leaving.2 {
-                do throws(PlexError) {
-                    try await Together.leave(context, session: session, id: room.id)
-                } catch {
-                    self.error = error
-                }
-            }
-        }
+        link = .idle
     }
 
     // MARK: Transport through the arbiter
@@ -209,6 +286,12 @@ public final class RoomModel {
         perform { (syncPlay: SyncPlaySession) async throws(PlexError) in
             try await syncPlay.seek(to: positionMs)
         }
+    }
+
+    /// Host only: starts playback for everyone once every seat is ready.
+    public func startForEveryone() {
+        guard isHost, canStart, let player else { return }
+        requestPause(false, at: player.controller.state.positionMs)
     }
 
     public func setReady(_ ready: Bool) {
@@ -230,7 +313,11 @@ public final class RoomModel {
     }
 
     private func perform(_ action: @escaping @Sendable (SyncPlaySession) async throws(PlexError) -> Void) {
-        guard let syncPlay else { return }
+        guard let syncPlay, let room else { return }
+        guard link == .connected else {
+            error = .syncPlay(.notConnected(room: room.title))
+            return
+        }
         Task {
             do throws(PlexError) {
                 try await action(syncPlay)
@@ -248,18 +335,27 @@ public final class RoomModel {
         events = Task { [weak self] in
             for await event in syncPlay.events {
                 guard let self else { return }
-                self.handle(event, me: username)
+                self.handle(event, me: username, from: syncPlay)
             }
         }
     }
 
-    private func handle(_ event: SyncPlaySession.Event, me: String?) {
+    private func handle(_ event: SyncPlaySession.Event, me: String?, from source: SyncPlaySession) {
         switch event {
         case .welcome:
             break
         case let .seats(list):
-            let host = room?.users.first?.title
-            seats = list.map { .init(id: $0.username, name: $0.username, isReady: $0.isReady, isHost: $0.username == host) }
+            roster = list
+            let hostTitle = room?.users.first?.title
+            let selfIsHost = isHost
+            seats = list.map {
+                .init(
+                    id: $0.username,
+                    name: $0.username,
+                    isReady: $0.isReady,
+                    isHost: (selfIsHost && $0.username == me) || $0.username == hostTitle
+                )
+            }
             if let me, let mine = list.first(where: { $0.username == me }), let ready = mine.isReady {
                 isLocalReady = ready
             }
@@ -271,7 +367,13 @@ public final class RoomModel {
         case let .protocolError(message):
             error = .syncPlay(.undecodableFrame(reason: message))
         case let .closed(reason):
-            if room != nil { error = .syncPlay(.connectFailed(room: room?.id ?? "", reason: reason)) }
+            // A dropped socket must never keep claiming "In sync": show it and offer Reconnect.
+            guard room != nil, syncPlay === source, link != .reconnecting else { return }
+            nudgeReset?.cancel()
+            nudgeReset = nil
+            player?.controller.setRate(1)
+            link = .disconnected(reason: reason)
+            sync = .disconnected
         }
     }
 

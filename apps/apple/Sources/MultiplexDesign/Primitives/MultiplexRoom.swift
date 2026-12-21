@@ -2,8 +2,8 @@
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Watch Together room: SyncPlay status, invite code, participant roster, ready toggle and leave.
-/// Value types only, so the primitive stays independent of the protocol core.
+/// Watch Together room: SyncPlay status, participant roster, ready toggle, host Start, invites,
+/// reconnect and leave. Value types only, so the primitive stays independent of the protocol core.
 public struct MultiplexRoom: View {
     public struct Seat: Identifiable, Sendable, Equatable {
         public let id: String
@@ -19,15 +19,23 @@ public struct MultiplexRoom: View {
         }
     }
 
+    /// Who may start playback, matching Web and Desktop: the host's Start unlocks once everyone
+    /// present is ready; guests wait for the host.
+    public enum StartControl {
+        case hidden
+        case waitingForHost
+        case host(enabled: Bool, start: () -> Void)
+    }
+
     let title: String?
     let sync: MultiplexSyncState
     let seats: [Seat]
-    let inviteCode: String?
-    let isInviteCopied: Bool
-    let inviteToastMessage: String?
+    let notice: String?
     let isLocalReady: Bool
     let isActive: Bool
-    let onCopyInvite: (() -> Void)?
+    let startControl: StartControl
+    let onInvite: (() -> Void)?
+    let onReconnect: (() -> Void)?
     let onToggleReady: (() -> Void)?
     let onLeave: (() -> Void)?
     @Environment(\.multiplexTheme) private var theme
@@ -37,68 +45,88 @@ public struct MultiplexRoom: View {
         title: String? = nil,
         sync: MultiplexSyncState = .solo,
         seats: [Seat],
-        inviteCode: String? = nil,
-        isInviteCopied: Bool = false,
-        inviteToastMessage: String? = nil,
+        notice: String? = nil,
         isLocalReady: Bool = false,
         isActive: Bool = true,
-        onCopyInvite: (() -> Void)? = nil,
+        startControl: StartControl = .hidden,
+        onInvite: (() -> Void)? = nil,
+        onReconnect: (() -> Void)? = nil,
         onToggleReady: (() -> Void)? = nil,
         onLeave: (() -> Void)? = nil
     ) {
         self.title = title
         self.sync = sync
         self.seats = seats
-        self.inviteCode = inviteCode
-        self.isInviteCopied = isInviteCopied
-        self.inviteToastMessage = inviteToastMessage
+        self.notice = notice
         self.isLocalReady = isLocalReady
         self.isActive = isActive
-        self.onCopyInvite = onCopyInvite
+        self.startControl = startControl
+        self.onInvite = onInvite
+        self.onReconnect = onReconnect
         self.onToggleReady = onToggleReady
         self.onLeave = onLeave
+    }
+
+    private var isDisconnected: Bool {
+        switch sync {
+        case .disconnected, .reconnecting: true
+        case .solo, .inSync, .correcting: false
+        }
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: theme.gap) {
             headerSection
-            if let inviteCode, !inviteCode.isEmpty, let onCopyInvite {
-                inviteRow(code: inviteCode, onCopy: onCopyInvite)
+            if isDisconnected {
+                reconnectRow
             }
             rosterSection
+            if !isDisconnected {
+                startRow
+            }
             if onToggleReady != nil || onLeave != nil {
                 actionsRow
             }
         }
         .padding(theme.gap)
         .overlay(alignment: .top) {
-            if let toast = inviteToastMessage, !toast.isEmpty {
-                copyToastPill(toast)
+            if let notice, !notice.isEmpty {
+                noticePill(notice)
             }
         }
         .animation(
             reduceMotion ? MultiplexMotion.reducedMotionFade(ms: MultiplexTokens.Motion.sheetMs) : MultiplexMotion.transition,
-            value: inviteToastMessage
-        )
-        .animation(
-            reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
-            value: isInviteCopied
+            value: notice
         )
         .animation(
             reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
             value: isLocalReady
         )
+        .animation(
+            reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+            value: sync
+        )
     }
 
     private var headerSection: some View {
-        VStack(alignment: .leading, spacing: theme.gap / 3) {
-            if let title, !title.isEmpty {
-                Text(title)
-                    .font(theme.font(.title))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .lineLimit(2)
+        HStack(alignment: .top, spacing: theme.gap / 2) {
+            VStack(alignment: .leading, spacing: theme.gap / 3) {
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(theme.font(.title))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .lineLimit(2)
+                }
+                syncStatusBadge
             }
-            syncStatusBadge
+            Spacer(minLength: 0)
+            if let onInvite, !isDisconnected {
+                Button(action: onInvite) {
+                    Label("Invite Friends", systemImage: "person.badge.plus")
+                        .font(theme.font(.caption).weight(.semibold))
+                }
+                .multiplexGlassButton()
+            }
         }
     }
 
@@ -112,6 +140,14 @@ public struct MultiplexRoom: View {
             Label(rate >= 1 ? "Catching up" : "Easing back", systemImage: "arrow.triangle.2.circlepath")
                 .font(theme.font(.caption).weight(.medium))
                 .foregroundStyle(theme.palette.warning.color)
+        case .reconnecting:
+            Label("Reconnecting", systemImage: "arrow.triangle.2.circlepath")
+                .font(theme.font(.caption).weight(.medium))
+                .foregroundStyle(theme.palette.warning.color)
+        case .disconnected:
+            Label("Disconnected", systemImage: "wifi.exclamationmark")
+                .font(theme.font(.caption).weight(.medium))
+                .foregroundStyle(theme.palette.offline.color)
         case .solo:
             if isActive {
                 Label("SyncPlay connected", systemImage: "person.2.fill")
@@ -125,45 +161,42 @@ public struct MultiplexRoom: View {
         }
     }
 
-    private func inviteRow(code: String, onCopy: @escaping () -> Void) -> some View {
-        HStack(spacing: theme.gap / 2) {
-            VStack(alignment: .leading, spacing: theme.gap / 4) {
-                Text("Room Invite")
-                    .font(theme.font(.overline))
-                    .foregroundStyle(theme.palette.textTertiary.color)
-                Text(code)
-                    .font(theme.font(.caption).monospaced())
-                    .foregroundStyle(theme.palette.textSecondary.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 0)
-            Button(action: onCopy) {
-                HStack(spacing: theme.gap / 3) {
-                    Image(systemName: isInviteCopied ? "checkmark" : "link")
-                        .contentTransition(.symbolEffect(.replace))
-                    Text(isInviteCopied ? "Copied" : "Copy Invite")
-                        .lineLimit(1)
+    private var reconnectRow: some View {
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            Text("Lost the connection to the room. Playback stays where it is; reconnect to sync again, or leave the room.")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.textSecondary.color)
+            if let onReconnect {
+                Button(action: onReconnect) {
+                    Label("Reconnect", systemImage: "arrow.clockwise")
+                        .font(theme.font(.caption).weight(.semibold))
                 }
-                .font(theme.font(.caption).weight(.semibold))
-                .foregroundStyle(isInviteCopied ? theme.palette.syncActive.color : theme.palette.textPrimary.color)
-                .padding(.horizontal, theme.gap * 0.85)
-                .padding(.vertical, theme.gap * 0.45)
-                .multiplexGlass(in: Capsule(), interactive: true)
+                .multiplexGlassButton(prominent: true)
+                .disabled(sync == .reconnecting)
             }
-            .multiplexPressStyle()
-            .accessibilityLabel(isInviteCopied ? "Invite link copied" : "Copy invite link")
-        }
-        .padding(.vertical, theme.gap / 3)
-        .overlay(alignment: .top) {
-            Rectangle().fill(theme.hairlineColor).frame(height: theme.hairline)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.hairlineColor).frame(height: theme.hairline)
         }
     }
 
-    private func copyToastPill(_ message: String) -> some View {
+    @ViewBuilder private var startRow: some View {
+        switch startControl {
+        case .hidden:
+            EmptyView()
+        case .waitingForHost:
+            Text("Waiting for the host to start")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.textTertiary.color)
+        case let .host(enabled, start):
+            Button(action: start) {
+                Label("Start", systemImage: "play.fill")
+                    .font(theme.font(.caption).weight(.semibold))
+            }
+            .multiplexGlassButton(prominent: enabled)
+            .disabled(!enabled)
+            .accessibilityHint(enabled ? "Starts playback for everyone" : "Unlocks once everyone is ready")
+        }
+    }
+
+    private func noticePill(_ message: String) -> some View {
         HStack(spacing: theme.gap / 3) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(theme.palette.syncActive.color)
@@ -250,10 +283,10 @@ public struct MultiplexRoom: View {
 
     private var actionsRow: some View {
         HStack(spacing: theme.gap / 2) {
-            if let onToggleReady {
+            if let onToggleReady, !isDisconnected {
                 Button(action: onToggleReady) {
                     Label(
-                        isLocalReady ? "Ready" : "Mark Ready",
+                        isLocalReady ? "Not ready" : "I'm ready",
                         systemImage: isLocalReady ? "checkmark.circle.fill" : "circle"
                     )
                     .font(theme.font(.caption).weight(.semibold))

@@ -7,6 +7,10 @@ public enum MultiplexSyncState: Sendable, Equatable {
     case solo
     case inSync
     case correcting(rate: Double)
+    /// The SyncPlay socket dropped and is being re-opened.
+    case reconnecting
+    /// The SyncPlay socket dropped; the room is no longer in sync until reconnected.
+    case disconnected
 }
 
 /// Cinema player deck inspired by Crucible's docked/floating Liquid Glass layout:
@@ -22,6 +26,7 @@ public struct MultiplexTransport<Accessory: View>: View {
     let title: String
     let positionMs: UInt64
     let durationMs: UInt64?
+    let isLive: Bool
     let isPlaying: Bool
     let sync: SyncState
     let onTogglePlay: () -> Void
@@ -41,6 +46,7 @@ public struct MultiplexTransport<Accessory: View>: View {
         title: String = "",
         positionMs: UInt64,
         durationMs: UInt64?,
+        isLive: Bool = false,
         isPlaying: Bool,
         sync: SyncState = .solo,
         onTogglePlay: @escaping () -> Void,
@@ -50,14 +56,13 @@ public struct MultiplexTransport<Accessory: View>: View {
         self.title = title
         self.positionMs = positionMs
         self.durationMs = durationMs
+        self.isLive = isLive
         self.isPlaying = isPlaying
         self.sync = sync
         self.onTogglePlay = onTogglePlay
         self.onSeek = onSeek
         self.accessory = accessory()
     }
-
-    private var isLive: Bool { durationMs == nil }
 
     private var isFloating: Bool {
         #if os(iOS)

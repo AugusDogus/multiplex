@@ -81,10 +81,15 @@ public struct LibraryView: View {
         }
     }
 
+    /// Only sections with something in them: a kind with no items (or no libraries), Live TV
+    /// without channels, and Downloads with nothing downloaded are all hidden alike.
     private var availableDestinations: [LibraryDestination] {
         LibraryDestination.allCases.filter { destination in
-            guard let kind = destination.mediaKind else { return true }
-            return kind == .liveTV ? !app.channels.isEmpty : !app.libraries(of: kind).isEmpty
+            switch destination.mediaKind {
+            case .liveTV?: !app.channels.isEmpty
+            case let kind?: app.libraries(of: kind).contains { !$0.items.isEmpty }
+            case nil: !app.downloads.entries.isEmpty
+            }
         }
     }
 
@@ -269,7 +274,7 @@ struct LibraryGrid: View {
 
     private func sortBar(itemCount: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.gap / 2) {
-            Text(itemCount == 1 ? "1 item" : "\(itemCount.formatted()) items")
+            Text(MediaFormat.itemCount(itemCount))
                 .font(theme.font(.caption).monospacedDigit())
                 .foregroundStyle(theme.palette.textSecondary.color)
             Spacer(minLength: 0)

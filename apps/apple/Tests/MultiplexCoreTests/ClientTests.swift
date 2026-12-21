@@ -1192,12 +1192,12 @@ struct DailyDriverLibraryTests {
         let episode = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
         {"ratingKey":"10","key":"/library/metadata/10","type":"episode","title":"Freedom Day","grandparentTitle":"Silo","parentIndex":1,"index":1,"duration":3600000}
         """#.utf8))
-        #expect(episode.heroMetadataLine == "Silo · S01E01")
+        #expect(episode.heroMetadataLine == "Silo · S1 · E1")
 
         let movie = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
         {"ratingKey":"11","key":"/library/metadata/11","type":"movie","title":"Patton","year":1970,"duration":8640000}
         """#.utf8))
-        #expect(movie.heroMetadataLine == "1970 · 144 min")
+        #expect(movie.heroMetadataLine == "1970 · 2h 24m")
 
         let show = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
         {"ratingKey":"12","key":"/library/metadata/12","type":"show","title":"Silo","year":2023,"leafCount":10}
@@ -1436,9 +1436,12 @@ struct SyncPlayTests {
         #expect(try SyncPlayFrames.hello(username: "augie", room: "r") == #"{"Hello":{"room":{"name":"r"},"username":"augie","version":"1.6.4"}}"#)
     }
 
+    /// The local emulator speaks JSON Ping/Pong and numbered `commandId` claims; live Plex does not.
+    static let emulatorSyncPlayURL = builtIn("ws://127.0.0.1:32401/syncplay")
+
     static func session(_ socket: FakeSocket) -> SyncPlaySession {
         SyncPlaySession(
-            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "tok", room: "room-1", username: "augie", timeout: .seconds(2)),
+            options: .init(url: Self.emulatorSyncPlayURL, token: "tok", room: "room-1", username: "augie", timeout: .seconds(2)),
             transport: socket,
             now: { 10_000 }
         )
@@ -1484,7 +1487,7 @@ struct SyncPlayTests {
         }
     }
 
-    @Test func liveCounterOnlyFramesAreAcknowledgedAndPingIsAnswered() async throws {
+    @Test func liveCounterOnlyFramesAreAcknowledgedAndPingIsNeverAnswered() async throws {
         let socket = FakeSocket(onSend: { frame in
             if frame.contains("\"Hello\"") {
                 return [
@@ -1494,7 +1497,7 @@ struct SyncPlayTests {
             }
             return []
         })
-        let session = Self.session(socket)
+        let session = Self.liveSession(socket)
         try await session.connect()
         #expect(await session.machine.commandID == 1)
         #expect(await session.machine.positionMs == 30_000)
@@ -1504,7 +1507,8 @@ struct SyncPlayTests {
         await socket.deliver(#"{"Ping":42}"#)
         await socket.deliver(#"{"Set":{"ready":{"username":"sam","isReady":true}}}"#)
         for await event in session.events { if case .seats = event { break } }
-        #expect(await socket.sent.contains(#"{"Pong":42}"#))
+        // Live Plex never speaks Ping/Pong: a stray Ping is not answered.
+        #expect(await !socket.sent.contains(where: { $0.contains("\"Pong\"") }))
         await session.close()
     }
 
@@ -1565,7 +1569,7 @@ struct SyncPlayTests {
 
     @Test func silentServerTimesOut() async {
         let session = SyncPlaySession(
-            options: .init(url: builtIn("wss://syncplay.plex.tv/ws"), token: "t", room: "quiet", username: "augie", timeout: .milliseconds(50)),
+            options: .init(url: Self.emulatorSyncPlayURL, token: "t", room: "quiet", username: "augie", timeout: .milliseconds(50)),
             transport: FakeSocket()
         )
         await #expect(throws: PlexError.syncPlay(.timeout(room: "quiet", waitedMs: 50))) {
@@ -1607,7 +1611,7 @@ struct SyncPlayTests {
 
         let session = SyncPlaySession(
             options: .init(
-                url: builtIn("wss://syncplay.plex.tv/ws"),
+                url: Self.emulatorSyncPlayURL,
                 token: "tok",
                 room: "room-1",
                 username: "augie",
@@ -1691,7 +1695,7 @@ struct SyncPlayTests {
         })
         let session = SyncPlaySession(
             options: .init(
-                url: builtIn("wss://syncplay.plex.tv/ws"),
+                url: Self.emulatorSyncPlayURL,
                 token: "tok",
                 room: "room-1",
                 username: "augie",
@@ -1731,7 +1735,7 @@ struct SyncPlayTests {
         let socket = FakeSocket(onSend: Self.serverReplies)
         let session = SyncPlaySession(
             options: .init(
-                url: builtIn("wss://syncplay.plex.tv/ws"),
+                url: Self.emulatorSyncPlayURL,
                 token: "tok",
                 room: "room-1",
                 username: "augie",
@@ -1781,7 +1785,7 @@ struct SyncPlayTests {
         }
         let session = SyncPlaySession(
             options: .init(
-                url: builtIn("wss://syncplay.plex.tv/ws"),
+                url: Self.emulatorSyncPlayURL,
                 token: "tok",
                 room: "room-1",
                 username: "augie",
@@ -1838,7 +1842,7 @@ struct SyncPlayTests {
         })
         let session = SyncPlaySession(
             options: .init(
-                url: builtIn("wss://syncplay.plex.tv/ws"),
+                url: Self.emulatorSyncPlayURL,
                 token: "tok",
                 room: "room-1",
                 username: "augie",

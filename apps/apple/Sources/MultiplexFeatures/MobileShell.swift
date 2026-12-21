@@ -46,7 +46,7 @@ public struct MultiplexMobileShell: View {
     }
 
     private func dismissedPlayer() {
-        if case .video = app.player.presentation { app.player.stop() }
+        if case .video = app.player.presentation { app.closePlayer() }
     }
 }
 

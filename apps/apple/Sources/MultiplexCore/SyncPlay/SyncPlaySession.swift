@@ -28,6 +28,10 @@ public actor SyncPlaySession {
         public let drift: DriftConfig
         public let timeout: Duration
         public let liveness: SyncPlayLivenessConfig
+        /// `server://...` URI of what the room plays, announced with `Set.file` after `Hello`.
+        public let sourceUri: String?
+        /// Dialect of the socket; detected from `url`'s host unless given.
+        public let wire: SyncPlayWire
         /// Measured player position, so heartbeats correct real drift rather than modelled drift.
         public let localPositionMs: (@Sendable () async -> UInt64?)?
 
@@ -39,7 +43,9 @@ public actor SyncPlaySession {
             drift: DriftConfig = .standard,
             timeout: Duration = .seconds(8),
             localPositionMs: (@Sendable () async -> UInt64?)? = nil,
-            liveness: SyncPlayLivenessConfig = .standard
+            liveness: SyncPlayLivenessConfig = .standard,
+            sourceUri: String? = nil,
+            wire: SyncPlayWire? = nil
         ) {
             self.url = url
             self.token = token
@@ -49,6 +55,8 @@ public actor SyncPlaySession {
             self.timeout = timeout
             self.liveness = liveness
             self.localPositionMs = localPositionMs
+            self.sourceUri = sourceUri
+            self.wire = wire ?? SyncPlayWire.detect(host: url.host)
         }
     }
 
@@ -156,11 +164,17 @@ public actor SyncPlaySession {
     private func handshake(_ connection: any WebSocketConnection) async -> Handshake {
         do throws(PlexError) {
             try await connection.send(text: SyncPlayFrames.hello(username: options.username, room: options.room))
-            try await connection.send(text: SyncPlayFrames.list())
             var welcomed = false
             while !Task.isCancelled {
                 guard let frame = try await nextFrame(connection) else { continue }
-                if case .hello = frame { welcomed = true }
+                if case .hello = frame, !welcomed {
+                    welcomed = true
+                    // Plex clients announce their file, then ask for the roster, right after Hello.
+                    if let sourceUri = options.sourceUri {
+                        try await connection.send(text: SyncPlayFrames.file(sourceUri: sourceUri))
+                    }
+                    try await connection.send(text: SyncPlayFrames.list())
+                }
                 await receive(frame, on: connection)
                 if welcomed, case .state = frame { return .joined }
             }
@@ -197,7 +211,8 @@ public actor SyncPlaySession {
     }
 
     /// Evaluates the liveness watchdog once at `now()` and performs any resulting action
-    /// (`Ping` probe or blackhole disconnect + unacknowledged-claim rollback).
+    /// (a probe, or blackhole disconnect + unacknowledged-claim rollback). The probe is `List`
+    /// on live Plex, which answers it with `List`, and JSON `Ping` on the emulator.
     @discardableResult
     public func pollLiveness() async -> SyncPlayLivenessWatchdog.Action {
         guard case let .open(connection, activeID) = link else { return .none }
@@ -216,7 +231,11 @@ public actor SyncPlaySession {
             return .none
         case .sendPing:
             do throws(PlexError) {
-                try await connection.send(text: try SyncPlayFrames.ping(nowMs: currentMs))
+                let probe = switch options.wire {
+                case .live: try SyncPlayFrames.list()
+                case .emulator: try SyncPlayFrames.ping(nowMs: currentMs)
+                }
+                try await connection.send(text: probe)
             } catch {
                 await handleTransportDrop(connectionID: connectionID, connection: connection, reason: error.description)
             }
@@ -371,6 +390,8 @@ public actor SyncPlaySession {
         case let .error(payload):
             continuation.yield(.protocolError("Server rejected a frame: \(payload)"))
         case let .ping(value):
+            // Live Plex never sends Ping and must never receive Pong; only the emulator is answered.
+            guard options.wire == .emulator else { return }
             await reply(try SyncPlayFrames.pong(value), on: connection)
         case .pong:
             break
@@ -393,7 +414,7 @@ public actor SyncPlaySession {
         try await connection.send(text: frame)
     }
 
-    private func command(_ event: SyncplayEvent) async throws(PlexError) {
+    private func command(_ event: SyncplayEvent, doSeek: Bool) async throws(PlexError) {
         guard case let .open(connection, activeID) = link else {
             throw .syncPlay(.notConnected(room: options.room))
         }
@@ -401,13 +422,12 @@ public actor SyncPlaySession {
         continuation.yield(.playback(outcome, setBy: options.username))
         if case let .broadcast(commandID, paused, positionMs) = outcome.action {
             do throws(PlexError) {
-                let frame = try SyncPlayFrames.state(
-                    commandID: commandID,
-                    paused: paused,
-                    positionMs: positionMs,
-                    doSeek: true,
-                    nowMs: now()
-                )
+                let frame = switch options.wire {
+                case .live:
+                    try SyncPlayFrames.liveState(clientCounter: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: now())
+                case .emulator:
+                    try SyncPlayFrames.state(commandID: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek, nowMs: now())
+                }
                 try await connection.send(text: frame)
             } catch {
                 if case let .open(_, currentID) = link, currentID == activeID {
@@ -419,12 +439,13 @@ public actor SyncPlaySession {
     }
 
     public func seek(to positionMs: UInt64) async throws(PlexError) {
-        try await command(.localSeek(nowMs: now(), positionMs: positionMs))
+        try await command(.localSeek(nowMs: now(), positionMs: positionMs), doSeek: true)
     }
 
+    /// Play and pause keep the current position, so they never set `doSeek`.
     public func setPaused(_ paused: Bool, at positionMs: UInt64) async throws(PlexError) {
         let t = now()
-        try await command(paused ? .localPause(nowMs: t, positionMs: positionMs) : .localPlay(nowMs: t, positionMs: positionMs))
+        try await command(paused ? .localPause(nowMs: t, positionMs: positionMs) : .localPlay(nowMs: t, positionMs: positionMs), doSeek: false)
     }
 
     public func setReady(_ isReady: Bool) async throws(PlexError) {

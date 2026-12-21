@@ -48,7 +48,7 @@ public struct SearchView: View {
                 .padding(.vertical, theme.gap)
             }
             .navigationTitle("Search")
-            .searchable(text: $query, prompt: "Movies, shows, episodes, music, photos")
+            .searchable(text: $query, prompt: AppleScreenCopy.searchPrompt)
             .navigationDestination(for: MediaItem.self) { item in
                 DetailView(item: item, reveal: { open($0) })
             }
@@ -69,7 +69,13 @@ public struct SearchView: View {
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
         }
-        .task(id: query) {
+        .onChange(of: app.server?.machineIdentifier) {
+            // Results and drill-ins belong to the previous server; never show them for the new one.
+            hubs = []
+            path = []
+            lightbox = nil
+        }
+        .task(id: SearchKey(query: query, server: app.server?.machineIdentifier)) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 hubs = []
@@ -77,11 +83,20 @@ public struct SearchView: View {
                 return
             }
             isSearching = true
+            hubs = []
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            hubs = await app.search(trimmed)
+            let found = await app.search(trimmed)
+            guard !Task.isCancelled else { return }
+            hubs = found
             isSearching = false
         }
+    }
+
+    /// Re-runs search when the query or the active server changes.
+    private struct SearchKey: Equatable {
+        let query: String
+        let server: String?
     }
 
     private func open(_ item: MediaItem) {

@@ -92,12 +92,8 @@ public struct ShowDetailView: View {
                     app.play(episode, episodeQueue: currentEpisodes)
                 }
                 .multiplexGlassButton(prominent: true)
-                Button("Watch Together", systemImage: "person.2.fill") {
-                    if app.friends.isEmpty {
-                        Task { await app.room.start(watching: episode) }
-                    } else {
-                        inviteItem = episode
-                    }
+                Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
+                    inviteItem = episode
                 }
                 .multiplexGlassButton()
             }
@@ -146,13 +142,7 @@ public struct ShowDetailView: View {
                 EpisodeRow(
                     episode: episode,
                     onPlay: { app.play(episode, episodeQueue: currentEpisodes) },
-                    onWatchTogether: {
-                        if app.friends.isEmpty {
-                            Task { await app.room.start(watching: episode) }
-                        } else {
-                            inviteItem = episode
-                        }
-                    },
+                    onWatchTogether: { inviteItem = episode },
                     onToggleWatched: {
                         Task {
                             let target = !episode.isWatched
@@ -169,10 +159,8 @@ public struct ShowDetailView: View {
 
     private func playLabel(for episode: MediaItem) -> String {
         let prefix = (episode.viewOffset ?? 0) > 0 ? "Resume" : "Play"
-        if let season = episode.parentIndex, let number = episode.index {
-            return "\(prefix) S\(season) E\(number)"
-        }
-        return prefix
+        guard let code = episode.episodeCode else { return prefix }
+        return "\(prefix) \(code)"
     }
 
     private func loadSeasons() async {
@@ -238,7 +226,7 @@ private struct EpisodeRow: View {
                             .font(theme.font(.overline).monospacedDigit())
                             .foregroundStyle(theme.palette.textSecondary.color)
                     }
-                    if let duration = DurationFormat.short(episode.duration) {
+                    if let duration = episode.runtimeLabel {
                         Text(duration)
                             .font(theme.font(.overline))
                             .foregroundStyle(theme.palette.textTertiary.color)
@@ -262,7 +250,7 @@ private struct EpisodeRow: View {
                 HStack(spacing: theme.gap / 2) {
                     Button("Play", systemImage: "play.fill", action: onPlay)
                         .multiplexGlassButton(prominent: true)
-                    Button("Watch Together", systemImage: "person.2.fill", action: onWatchTogether)
+                    Button(WatchTogetherCopy.title, systemImage: "person.2.fill", action: onWatchTogether)
                         .labelStyle(.iconOnly)
                         .multiplexGlassButton()
                         .accessibilityLabel("Watch Together \(episode.title)")

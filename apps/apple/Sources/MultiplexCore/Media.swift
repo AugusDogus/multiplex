@@ -1514,7 +1514,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         streams.filter { $0.kind == .subtitle }
     }
 
-    /// Concise hero metadata line (e.g. `"Silo · S01E01"` for episodes or `"1970 · 144 min"` for movies).
+    /// Concise hero metadata line (e.g. `"Silo · S1 · E1"` for episodes or `"1970 · 2h 24m"` for movies).
     public var heroMetadataLine: String? {
         switch type {
         case "episode":
@@ -1522,19 +1522,17 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
             if let show = grandparentTitle, !show.isEmpty {
                 parts.append(show)
             }
-            if let season = parentIndex, let episode = index {
-                parts.append("S\(Self.twoDigit(season))E\(Self.twoDigit(episode))")
-            } else if let episode = index {
-                parts.append("E\(Self.twoDigit(episode))")
+            if let code = episodeCode {
+                parts.append(code)
             }
-            if parts.isEmpty, let minutes = Self.runtimeMinutesLabel(duration) {
-                parts.append(minutes)
+            if parts.isEmpty, let runtime = runtimeLabel {
+                parts.append(runtime)
             }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case "movie", "clip":
             var parts: [String] = []
             if let year { parts.append(String(year)) }
-            if let minutes = Self.runtimeMinutesLabel(duration) { parts.append(minutes) }
+            if let runtime = runtimeLabel { parts.append(runtime) }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case "show":
             var parts: [String] = []
@@ -1553,16 +1551,6 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         default:
             return year.map(String.init)
         }
-    }
-
-    private static func twoDigit(_ value: Int) -> String {
-        value >= 0 && value < 10 ? "0\(value)" : String(value)
-    }
-
-    private static func runtimeMinutesLabel(_ durationMs: Double?) -> String? {
-        guard let durationMs, durationMs > 0 else { return nil }
-        let minutes = max(1, Int((durationMs / 60_000).rounded()))
-        return "\(minutes) min"
     }
 
     /// Returns the intro or credits marker covering `positionMs`, if any.
@@ -1593,15 +1581,18 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// Live TV channel from a DVR lineup.
+/// Live TV channel from a DVR lineup. Plex lineups may omit `title`; `displayName` always has a label.
 public struct LiveChannel: Codable, Sendable, Equatable, Identifiable {
     public let id: String
-    public let title: String
+    public let title: String?
     public let callSign: String?
     public let vcn: String?
     public let thumb: String?
 
-    public init(id: String, title: String, callSign: String? = nil, vcn: String? = nil, thumb: String? = nil) {
+    /// Call sign, title, channel number, or identifier, whichever the lineup provides first.
+    public var displayName: String { callSign ?? title ?? vcn ?? id }
+
+    public init(id: String, title: String? = nil, callSign: String? = nil, vcn: String? = nil, thumb: String? = nil) {
         self.id = id
         self.title = title
         self.callSign = callSign
@@ -1615,22 +1606,30 @@ public struct LiveChannel: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let title = try c.decode(String.self, forKey: .title)
-        self.title = title
-        self.id = try c.decodeIfPresent(String.self, forKey: .id)
+        let title = try c.decodeIfPresent(String.self, forKey: .title)
+        let callSign = try c.decodeIfPresent(String.self, forKey: .callSign)
+        let vcn = try c.decodeIfPresent(String.self, forKey: .vcn)
+            ?? c.decodeIfPresent(String.self, forKey: .channelVcn)
+        let explicitID = try c.decodeIfPresent(String.self, forKey: .id)
             ?? c.decodeIfPresent(String.self, forKey: .key)
             ?? c.decodeIfPresent(String.self, forKey: .identifier)
-            ?? title
-        self.callSign = try c.decodeIfPresent(String.self, forKey: .callSign)
-        self.vcn = try c.decodeIfPresent(String.self, forKey: .vcn)
-            ?? c.decodeIfPresent(String.self, forKey: .channelVcn)
+        guard let id = explicitID ?? title ?? callSign ?? vcn else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: c.codingPath,
+                debugDescription: "Live TV channel has no id, key, identifier, title, callSign or vcn"
+            ))
+        }
+        self.id = id
+        self.title = title
+        self.callSign = callSign
+        self.vcn = vcn
         self.thumb = try c.decodeIfPresent(String.self, forKey: .thumb)
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
-        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(title, forKey: .title)
         try c.encodeIfPresent(callSign, forKey: .callSign)
         try c.encodeIfPresent(vcn, forKey: .vcn)
         try c.encodeIfPresent(thumb, forKey: .thumb)
@@ -1645,9 +1644,10 @@ public struct Tuner: Codable, Sendable, Equatable {
     public let tuners: String?
 }
 
+/// A Plex DVR. `epgIdentifier` is absent on DVRs without guide data (antenna-only setups).
 public struct DVR: Codable, Sendable, Equatable {
     public let key: String
-    public let epgIdentifier: String
+    public let epgIdentifier: String?
     public let lineup: String
     public let devices: [Tuner]?
 
@@ -1897,6 +1897,26 @@ public enum LibraryClient {
     private struct Channels: Decodable {
         struct Container: Decodable { let Channel: [LiveChannel]? }
         let MediaContainer: Container
+    }
+
+    /// `POST /livetv/dvrs/{dvr}/channels/{channel}/tune` answers with the tuned session item,
+    /// nested under `MediaSubscription[].MediaGrabOperation[].Metadata` (or a flat `Metadata`).
+    private struct Tuned: Decodable {
+        struct GrabOperation: Decodable { let Metadata: MediaItem? }
+        struct Subscription: Decodable { let MediaGrabOperation: [GrabOperation]? }
+        struct Container: Decodable {
+            let MediaSubscription: [Subscription]?
+            let Metadata: [MediaItem]?
+        }
+        let MediaContainer: Container
+
+        var item: MediaItem? {
+            MediaContainer.MediaSubscription?
+                .lazy
+                .compactMap { $0.MediaGrabOperation?.lazy.compactMap(\.Metadata).first }
+                .first
+                ?? MediaContainer.Metadata?.first
+        }
     }
 
     private static func get<T: Decodable>(
@@ -2162,6 +2182,22 @@ public enum LibraryClient {
         ).MediaContainer.Channel ?? []
     }
 
+    /// Path of the Plex tune request for `channel` on `dvr`.
+    public static func tunePath(dvr: DVR, channel: LiveChannel) -> String {
+        "/livetv/dvrs/\(PlexURL.encodePathSegment(dvr.key))/channels/\(PlexURL.encodePathSegment(channel.id))/tune"
+    }
+
+    /// Tunes `channel` on `dvr` (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`) and returns
+    /// the live session item to hand to the player.
+    public static func tune(_ ctx: PlexContext, _ server: VerifiedServer, dvr: DVR, channel: LiveChannel) async throws(PlexError) -> MediaItem {
+        let op = "Tune \(channel.displayName) on DVR \(dvr.key)"
+        let path = tunePath(dvr: dvr, channel: channel)
+        let url = try PlexURL.server(server.uri, key: path, operation: op)
+        let tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken)
+        guard let item = tuned.item else { throw .itemNotFound(key: path, server: server.name) }
+        return item
+    }
+
     /// Downloads an external sidecar subtitle stream (WebVTT or SRT) from a verified server.
     public static func subtitleText(
         _ ctx: PlexContext,
@@ -2190,9 +2226,10 @@ public enum LibraryClient {
         from start: Date,
         to end: Date
     ) async throws(PlexError) -> [EpgAiring] {
-        let provider = PlexURL.encodePathSegment(
-            dvr.epgIdentifier.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        )
+        let trimmedIdentifier = dvr.epgIdentifier?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        // DVRs without guide data have no EPG provider to ask; the channel list still tunes.
+        guard !trimmedIdentifier.isEmpty else { return [] }
+        let provider = PlexURL.encodePathSegment(trimmedIdentifier)
         let gridAirings: [EpgAiring]
         do throws(PlexError) {
             let items = try await get(

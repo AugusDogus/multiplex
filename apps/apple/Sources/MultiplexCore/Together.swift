@@ -58,6 +58,8 @@ public enum Together {
 
     private struct RoomList: Decodable { let rooms: [Room] }
 
+    private struct InviteBody: Encodable { let users: [Int] }
+
     private static func url(_ ctx: PlexContext, _ path: String, _ op: String) throws(PlexError) -> URL {
         try PlexURL.make(ctx.endpoints.together, path: path, operation: op)
     }
@@ -135,6 +137,20 @@ public enum Together {
             }
         }
         return url
+    }
+
+    /// `POST /rooms/{id}/invite` with `{ "users": [Int] }`: invites Plex friends to an existing room.
+    /// An empty list sends nothing.
+    public static func invite(_ ctx: PlexContext, session: PlexSession, roomId: String, users: [Int]) async throws(PlexError) {
+        guard !users.isEmpty else { return }
+        let op = "Invite friends to Watch Together room"
+        let body: Data
+        do {
+            body = try JSONEncoder().encode(InviteBody(users: users))
+        } catch {
+            throw .decoding(operation: op, url: ctx.endpoints.together.absoluteString, reason: "could not encode request: \(error)")
+        }
+        _ = try await ctx.send(op, .post, url: url(ctx, roomPath(roomId) + "/invite", op), token: session.token, body: body)
     }
 
     public static func remove(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) {

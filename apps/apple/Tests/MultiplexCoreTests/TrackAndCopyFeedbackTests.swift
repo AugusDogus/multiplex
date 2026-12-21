@@ -2,62 +2,8 @@ import Foundation
 import Testing
 @testable import MultiplexCore
 
-@Suite("Track metadata presentation and copy feedback")
+@Suite("Track metadata presentation")
 struct TrackAndCopyFeedbackTests {
-    @Test func copyFeedbackStateTracksGenerationAndGuardsStaleTimers() {
-        var state = CopyFeedbackState()
-        #expect(!state.isCopied)
-        #expect(state.toastMessage == nil)
-        #expect(state.copiedText == nil)
-        #expect(CopyFeedbackState.defaultDurationMs == 2_000)
-        #expect(CopyFeedbackState.defaultToastMessage == "Invite link copied")
-
-        let first = state.markCopied(text: "https://multiplex.gg/r/room-1")
-        #expect(first == 1)
-        #expect(state.isCopied)
-        #expect(state.copiedText == "https://multiplex.gg/r/room-1")
-        #expect(state.toastMessage == "Invite link copied")
-
-        // Rapid second tap advances generation; expiring the first timer must NOT clear fresh feedback.
-        let second = state.markCopied(text: "https://multiplex.gg/r/room-2")
-        #expect(second == 2)
-        let staleExpired = state.expire(generation: first)
-        #expect(!staleExpired)
-        #expect(state.isCopied)
-        #expect(state.copiedText == "https://multiplex.gg/r/room-2")
-        #expect(state.toastMessage == "Invite link copied")
-
-        // Matching generation clears cleanly.
-        let currentExpired = state.expire(generation: second)
-        #expect(currentExpired)
-        #expect(!state.isCopied)
-        #expect(state.copiedText == nil)
-        #expect(state.toastMessage == nil)
-
-        // Expiring again is a safe no-op.
-        let repeatedExpired = state.expire(generation: second)
-        #expect(!repeatedExpired)
-
-        // Leaving a room resets immediately.
-        let third = state.markCopied(text: "https://multiplex.gg/r/room-3")
-        state.reset()
-        #expect(!state.isCopied)
-        #expect(state.toastMessage == nil)
-        let afterResetExpired = state.expire(generation: third)
-        #expect(!afterResetExpired)
-    }
-
-    @Test func deepLinkInviteURLRoundTripsAndRejectsEmptyRoomIDs() throws {
-        #expect(MultiplexDeepLink.inviteURL(forRoomID: "") == nil)
-        #expect(MultiplexDeepLink.inviteURL(forRoomID: "   \n") == nil)
-        #expect(MultiplexDeepLink.inviteText(forRoomID: "  ") == nil)
-
-        let url = try #require(MultiplexDeepLink.inviteURL(forRoomID: "  wt-room-42 "))
-        #expect(url.absoluteString == "https://multiplex.gg/r/wt-room-42")
-        #expect(MultiplexDeepLink(url: url) == .room(id: "wt-room-42"))
-        #expect(MultiplexDeepLink.inviteText(forRoomID: "wt-room-42") == "https://multiplex.gg/r/wt-room-42")
-    }
-
     @Test func audioTracksDisambiguateByCodecChannelsTitleAndDefaultWithoutRawNumbers() {
         let streams = [
             MediaStream(id: 1, streamType: 2, codec: "aac", language: "English", displayTitle: "English", channels: 2, isDefault: true),

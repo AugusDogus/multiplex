@@ -66,10 +66,16 @@ public struct LiveTVView: View {
                 LazyVStack(alignment: .leading, spacing: theme.gap / 4) {
                     ForEach(app.channels) { channel in
                         HStack(spacing: 0) {
-                            Text([channel.vcn, channel.callSign ?? channel.title].compactMap(\.self).joined(separator: " "))
-                                .font(theme.font(.caption))
-                                .lineLimit(2)
-                                .frame(width: channelWidth, height: rowHeight, alignment: .leading)
+                            Button {
+                                Task { await app.tune(channel) }
+                            } label: {
+                                Text([channel.vcn, channel.callSign ?? channel.title ?? channel.id].compactMap(\.self).joined(separator: " "))
+                                    .font(theme.font(.caption))
+                                    .lineLimit(2)
+                                    .frame(width: channelWidth, height: rowHeight, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Tune \(channel.displayName)")
                             ZStack(alignment: .leading) {
                                 ForEach(EpgGuide.row(app.guide, channel: channel.id, start: start, slots: AppModel.guideSlots, slotMinutes: slotMinutes), id: \.airing.id) { cell in
                                     Button { app.play(cell.airing.item) } label: {

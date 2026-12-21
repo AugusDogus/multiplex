@@ -46,11 +46,11 @@ struct SignInView: View {
             MultiplexLogo(size: theme.size(.display) * 1.5)
                 .foregroundStyle(theme.palette.textPrimary.color)
             Text("Multiplex").font(theme.font(.display))
-            Text("Your Plex, together. Sign in with your Plex account; Multiplex talks to your server directly.")
+            Text(AppleScreenCopy.signInHeadline)
                 .font(theme.font(.body))
                 .foregroundStyle(theme.palette.textSecondary.color)
                 .multilineTextAlignment(.center)
-            Button("Sign in with Plex") { app.beginSignIn() }
+            Button(AppleScreenCopy.signInButton) { app.beginSignIn() }
                 .multiplexGlassButton(prominent: true)
         }
         .padding(theme.edgeInset)
@@ -158,7 +158,7 @@ private struct OfflineDownloadsCover: View {
     }
 
     private func dismissedPlayer() {
-        if case .video = app.player.presentation { app.player.stop() }
+        if case .video = app.player.presentation { app.closePlayer() }
     }
 }
 
@@ -269,7 +269,7 @@ struct ItemTile: View {
         switch item.type {
         case "episode":
             if presentsAsShowPoster {
-                return item.shortEpisodeCode ?? item.title
+                return item.episodeCode ?? item.title
             }
             return item.heroMetadataLine ?? item.grandparentTitle
         case "album", "track": return item.parentTitle ?? item.grandparentTitle
@@ -304,15 +304,4 @@ extension MediaKind {
     }
 }
 
-extension MediaItem {
-    /// Compact episode code for poster tiles, e.g. `S1 · E1`; `nil` for non-episodes.
-    var shortEpisodeCode: String? {
-        guard type == "episode" else { return nil }
-        switch (parentIndex, index) {
-        case let (season?, episode?): return "S\(season) · E\(episode)"
-        case (nil, let episode?): return "E\(episode)"
-        default: return nil
-        }
-    }
-}
 #endif

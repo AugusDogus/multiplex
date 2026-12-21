@@ -36,6 +36,13 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
     case itemNotFound(key: String, server: String)
     /// A Watch Together room plays from a different server than the verified one.
     case roomOnOtherServer(room: String, machineIdentifier: String, server: String)
+    /// A Watch Together room's media cannot be resolved or loaded from any server this account
+    /// reaches, so the room was not joined.
+    case roomMediaUnavailable(room: String, reason: String)
+    /// A Plex Home PIN was not exactly four digits, so nothing was sent.
+    case homePinMalformed
+    /// plex.tv rejected the PIN for a protected Plex Home profile.
+    case homePinRejected(profile: String)
     /// A Plex key was not a server-relative path, so no authenticated request was made for it.
     case unsafeServerPath(operation: String, key: String)
     case playbackUnsupported(ratingKey: String, title: String, reason: String)
@@ -69,6 +76,12 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             "\(operation) was refused: '\(key)' is not a path on the verified server, so no token was sent. Pick another item; if this keeps happening, the server returned unexpected metadata."
         case let .roomOnOtherServer(room, machineIdentifier, server):
             "Room \(room) plays from server \(machineIdentifier), not \(server). You stayed out of the room; ask the host which server it is on."
+        case let .roomMediaUnavailable(room, reason):
+            "Can't join \"\(room)\": \(reason). You stayed out of the room and nothing started playing; ask the host to share that server with you, or start a room for something else."
+        case .homePinMalformed:
+            "Plex Home PINs are exactly 4 digits. Nothing was sent; enter the profile's 4-digit PIN."
+        case let .homePinRejected(profile):
+            "That PIN is not correct for \(profile). You are still on your current profile; check the 4-digit PIN and try again."
         case let .itemNotFound(key, server):
             "\(server) has no item at \(key). It may have been removed; pick something else to watch."
         case let .playbackUnsupported(_, title, reason):
