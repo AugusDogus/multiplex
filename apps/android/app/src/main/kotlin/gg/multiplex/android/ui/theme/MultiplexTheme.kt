@@ -135,7 +135,8 @@ private fun typeStyle(spec: TypeSpec, viewport: Viewport): TextStyle {
 private fun tokenTypography(viewport: Viewport): Typography {
     val regular = FontWeight(MultiplexTokens.Typography.weight(AppTier))
     fun style(spec: TypeSpec) = typeStyle(spec, viewport)
-    val display = style(TypeSpec(MultiplexTypeRole.Display, 28f, 34f, FontWeight.Bold, trackingSp = -0.6f))
+    // Hero titles and phone screen titles (Library, Rooms).
+    val display = style(TypeSpec(MultiplexTypeRole.Display, 28f, 34f, FontWeight.Bold, trackingSp = -0.5f))
     val headline = style(TypeSpec(MultiplexTypeRole.Title, 22f, 28f, FontWeight.SemiBold, trackingSp = -0.4f))
     return Typography(
         // PIN codes and status heroes: large, tight and tabular so digits never shift.

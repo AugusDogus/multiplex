@@ -146,6 +146,10 @@ data class MediaItem(
     val viewCount: Int? = null,
     val leafCount: Int? = null,
     val viewedLeafCount: Int? = null,
+    /** Unix seconds the item joined its library; drives Recently Added ordering. */
+    val addedAt: Long? = null,
+    /** Plex's sort key for titles (articles moved, for example `Matrix, The`). */
+    val titleSort: String? = null,
     @SerialName("Media") val media: List<MediaInfo> = emptyList(),
     @SerialName("Marker") val markers: List<Marker> = emptyList(),
 ) {

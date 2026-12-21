@@ -120,16 +120,34 @@ fun MultiplexTile(
             Box(Modifier.matchParentSize().border(Dp.Hairline, Multiplex.palette.textPrimary.copy(alpha = Multiplex.HAIRLINE_ALPHA), shape))
         }
         Spacer(Modifier.height(Multiplex.spacing.half))
-        Text(title, style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // softWrap off ellipsizes mid-word (`The Fresh Prince of…`), never after a dangling space.
+        Text(tileTitle(title), style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         subtitle?.let {
-            Text(it, style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(it, style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
+/** Plex's trailing year disambiguator, `86 Eighty-Six (2021)`. */
+private val TRAILING_YEAR = Regex("""\s*\(\d{4}\)$""")
+
 /**
- * Resume progress as a slim pill inset in the poster's bottom edge, over a soft scrim so it reads
- * on bright artwork. Three quarters of the player scrubber, so it stays the quieter sibling.
+ * A tile caption without Plex's trailing `(YYYY)` disambiguator: under a poster the year is either
+ * the subtitle already or noise that pushes the real title into an ellipsis.
+ */
+fun tileTitle(title: String): String = title.replace(TRAILING_YEAR, "").ifEmpty { title }
+
+/** Where the progress vignette reaches half strength, so the pill sits on a deep, even base. */
+private const val PROGRESS_SCRIM_MID_STOP = 0.45f
+private const val PROGRESS_SCRIM_MID_ALPHA = 0.55f
+private const val PROGRESS_SCRIM_ALPHA = 0.9f
+
+/** Unfilled track over the vignette: visible on any poster, still clearly quieter than the fill. */
+private const val PROGRESS_TRACK_ALPHA = 0.32f
+
+/**
+ * Resume progress as a pill inset in the poster's bottom edge, over a deep vignette so the bright
+ * fill reads on any artwork. The player scrubber's height, so it is legible at poster size.
  */
 @Composable
 private fun TileProgress(progress: Float, modifier: Modifier = Modifier) {
@@ -138,15 +156,21 @@ private fun TileProgress(progress: Float, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(0f to Color.Transparent, 1f to palette.canvas.copy(alpha = 0.64f)))
-            .padding(start = spacing.half, end = spacing.half, top = spacing.gutter, bottom = spacing.half),
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    PROGRESS_SCRIM_MID_STOP to palette.canvas.copy(alpha = PROGRESS_SCRIM_MID_ALPHA),
+                    1f to palette.canvas.copy(alpha = PROGRESS_SCRIM_ALPHA),
+                ),
+            )
+            .padding(start = spacing.half, end = spacing.half, top = spacing.gutter + spacing.half, bottom = spacing.half),
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp * 0.75f)
+                .height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp)
                 .clip(CircleShape)
-                .background(palette.textPrimary.copy(alpha = 0.22f)),
+                .background(palette.textPrimary.copy(alpha = PROGRESS_TRACK_ALPHA)),
         ) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).clip(CircleShape).background(palette.accent))
         }

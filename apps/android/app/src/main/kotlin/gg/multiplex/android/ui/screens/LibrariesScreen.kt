@@ -1,29 +1,42 @@
 package gg.multiplex.android.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.downloads.DownloadState
@@ -38,8 +51,10 @@ import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.tokens.MultiplexTokens
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
-/** Sections of the Libraries tab, in the order Plex lists them. */
+/** Sections of the Library tab, in the order Plex lists them. */
 enum class LibraryTab(val label: String) {
     Movies(MediaKind.Movies.label),
     Tv(MediaKind.Tv.label),
@@ -103,40 +118,84 @@ fun LibrariesScreen(
     }
 }
 
-/** Quiet text tabs; the active one sits in the same soft pill as the active navigation item. */
+/** Gap between library tab labels. */
+private val TabGap = 20.dp
+
+/** Thickness of the active tab's underline. */
+private val IndicatorHeight = 2.dp
+
+/**
+ * Text tabs with a sliding underline, as on iOS: the active label bright with a 2dp textPrimary
+ * bar under it, the rest muted, over a hairline. The strip scrolls when the labels overflow and
+ * keeps the active tab centred in view.
+ */
 @Composable
 fun LibraryTabs(tabs: List<LibraryTab>, selected: LibraryTab?, onSelect: (LibraryTab) -> Unit, modifier: Modifier = Modifier) {
     val spacing = Multiplex.spacing
-    LazyRow(
-        modifier,
-        contentPadding = PaddingValues(horizontal = spacing.gutter - spacing.half),
-        horizontalArrangement = Arrangement.spacedBy(spacing.quarter),
-    ) {
-        items(tabs, key = { it.name }) { tab -> LibraryTabPill(tab, tab == selected) { onSelect(tab) } }
+    val palette = Multiplex.palette
+    val scroll = rememberScrollState()
+    // Each label's x and width in px, in the padded strip's coordinates.
+    val bounds = remember { mutableStateMapOf<LibraryTab, Pair<Float, Float>>() }
+    val x = remember { Animatable(0f) }
+    val width = remember { Animatable(0f) }
+    val spec = Multiplex.liftSpec<Float>()
+    val target = selected?.let { bounds[it] }
+    val gutterPx = with(LocalDensity.current) { spacing.gutter.toPx() }
+    LaunchedEffect(target) {
+        val (tx, tw) = target ?: return@LaunchedEffect
+        if (width.value == 0f) {
+            // First placement: no slide in from the start edge.
+            x.snapTo(tx)
+            width.snapTo(tw)
+        } else {
+            launch { x.animateTo(tx, spec) }
+            launch { width.animateTo(tw, spec) }
+        }
+        scroll.animateScrollTo((gutterPx + tx + tw / 2 - scroll.viewportSize / 2f).roundToInt().coerceAtLeast(0))
+    }
+    val indicator = palette.textPrimary
+    Column(modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
+            Box(
+                Modifier
+                    .padding(horizontal = spacing.gutter)
+                    .drawBehind {
+                        val h = IndicatorHeight.toPx()
+                        if (width.value > 0f) drawRect(indicator, topLeft = Offset(x.value, size.height - h), size = Size(width.value, h))
+                    },
+            ) {
+                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(TabGap)) {
+                    tabs.forEach { tab ->
+                        LibraryTabLabel(
+                            tab,
+                            tab == selected,
+                            onClick = { onSelect(tab) },
+                            modifier = Modifier.onPlaced { bounds[tab] = it.positionInParent().x to it.size.width.toFloat() },
+                        )
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(Dp.Hairline).background(palette.textPrimary.copy(alpha = Multiplex.HAIRLINE_ALPHA)))
     }
 }
 
 @Composable
-private fun LibraryTabPill(tab: LibraryTab, selected: Boolean, onClick: () -> Unit) {
+private fun LibraryTabLabel(tab: LibraryTab, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val interaction = remember { MutableInteractionSource() }
-    val container by animateColorAsState(
-        if (selected) palette.textPrimary.copy(alpha = Multiplex.SELECTION_ALPHA) else Color.Transparent,
-        Multiplex.liftSpec(),
-        label = "tab",
-    )
     val content by animateColorAsState(if (selected) palette.textPrimary else palette.textSecondary, Multiplex.liftSpec(), label = "tabText")
-    Box(
-        Modifier
+    Text(
+        tab.label,
+        style = MaterialTheme.typography.bodyLarge,
+        color = content,
+        maxLines = 1,
+        modifier = modifier
             .pressScale(interaction)
-            .clip(CircleShape)
-            .background(container)
             .selectable(selected = selected, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = spacing.half + spacing.quarter, vertical = spacing.half),
-    ) {
-        Text(tab.label, style = MaterialTheme.typography.titleSmall, color = content, maxLines = 1)
-    }
+            .padding(vertical = spacing.half + spacing.quarter),
+    )
 }
 
 /** Finished downloads as a poster grid; they play from the local copy. */

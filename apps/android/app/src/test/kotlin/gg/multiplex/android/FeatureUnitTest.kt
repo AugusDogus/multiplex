@@ -9,11 +9,17 @@ import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
 import gg.multiplex.android.ui.Destination
 import gg.multiplex.android.ui.screens.LibraryTab
+import gg.multiplex.android.ui.primitives.tileTitle
+import gg.multiplex.android.ui.screens.HeroCopy
+import gg.multiplex.android.ui.screens.LibraryOrder
 import gg.multiplex.android.ui.screens.continueWatchingArt
+import gg.multiplex.android.ui.screens.featuredItem
 import gg.multiplex.android.ui.screens.heroMetadata
+import gg.multiplex.android.ui.screens.itemCountLabel
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.qualityLabel
 import gg.multiplex.android.ui.screens.resumeFor
+import gg.multiplex.android.ui.screens.resumeShelf
 import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
@@ -79,7 +85,7 @@ class FeatureUnitTest {
 
     @Test
     fun `three tabs, with movies resuming only movies and home resuming everything`() {
-        assertEquals(listOf("Home", "Libraries", "Rooms"), Destination.entries.map { it.label })
+        assertEquals(listOf("Home", "Library", "Rooms"), Destination.entries.map { it.label })
         val movie = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat")
         val episode = MediaItem(ratingKey = "2", key = "/library/metadata/2", type = "episode", title = "Pilot")
         val resume = listOf(episode, movie)
@@ -87,6 +93,34 @@ class FeatureUnitTest {
         assertEquals(listOf(episode), resumeFor(MediaKind.Tv, resume))
         assertEquals(resume, resumeFor(null, resume))
         assertTrue(resumeFor(MediaKind.Music, resume).isEmpty())
+    }
+
+    @Test
+    fun `home hero features a resuming item, or a distinct library pick when only one resumes`() {
+        fun item(key: String, art: String? = null, show: String? = null) =
+            MediaItem(ratingKey = key, key = "/library/metadata/$key", type = "episode", title = key, art = art, grandparentRatingKey = show)
+        val plain = item("plain")
+        val backdrop = item("backdrop", art = "/art")
+        val movie = item("movie", art = "/movie-art")
+        val show = item("show", art = "/show-art")
+        // The first resuming entry with a backdrop wins.
+        assertEquals(backdrop, featuredItem(listOf(plain, backdrop), listOf(movie), listOf(show)))
+        // A lone resume entry yields to a library pick that is neither it nor its show.
+        val episode = item("ep", art = "/ep-art", show = "show")
+        assertEquals(movie, featuredItem(listOf(episode), emptyList(), listOf(show, movie)))
+        assertEquals(episode, featuredItem(listOf(episode), emptyList(), listOf(show)))
+        // Nothing resuming: first movie, then first show.
+        assertEquals(movie, featuredItem(emptyList(), listOf(movie), listOf(show)))
+        assertEquals(show, featuredItem(emptyList(), emptyList(), listOf(show)))
+        assertNull(featuredItem(emptyList(), emptyList(), emptyList()))
+    }
+
+    @Test
+    fun `continue watching drops the hero only when the row stays full`() {
+        val items = (1..4).map { MediaItem(ratingKey = "$it", key = "/library/metadata/$it", type = "movie", title = "$it") }
+        assertEquals(items.drop(1), resumeShelf(items, items.first()))
+        assertEquals(items.take(3), resumeShelf(items.take(3), items.first()))
+        assertEquals(items, resumeShelf(items, null))
     }
 
     @Test
@@ -173,11 +207,38 @@ class FeatureUnitTest {
     private val key = owner.key("42")
 
     @Test
+    fun `library order puts recent additions first and keeps unknowns in server order`() {
+        val old = episode.copy(ratingKey = "1", type = "movie", title = "The Matrix", titleSort = "Matrix", year = 1999, addedAt = 100)
+        val new = episode.copy(ratingKey = "2", type = "movie", title = "Arrival", year = 2016, addedAt = 300)
+        val undated = episode.copy(ratingKey = "3", type = "movie", title = "Zodiac")
+        val items = listOf(old, undated, new)
+        assertEquals(listOf(new, old, undated), LibraryOrder.RecentlyAdded.sort(items))
+        assertEquals(listOf(new, old, undated), LibraryOrder.Title.sort(items))
+        assertEquals(listOf(new, old, undated), LibraryOrder.Year.sort(items))
+        assertEquals("869 items", itemCountLabel(869))
+        assertEquals("1 item", itemCountLabel(1))
+    }
+
+    @Test
+    fun `tile titles drop the trailing year disambiguator only`() {
+        assertEquals("86 Eighty-Six", tileTitle("86 Eighty-Six (2021)"))
+        assertEquals("1917", tileTitle("1917"))
+        assertEquals("(2021)", tileTitle("(2021)"))
+        assertEquals("Doctor Who (2005) Specials", tileTitle("Doctor Who (2005) Specials"))
+    }
+
+    @Test
     fun `hero metadata and landscape art use the appropriate episode and movie fields`() {
         val ep = episode.copy(grandparentTitle = "Silo", parentIndex = 1, index = 1, thumb = "/still", grandparentThumb = "/poster", art = "/art")
         val movie = episode.copy(type = "movie", year = 1957, duration = 96 * 60_000L, thumb = "/poster", art = "/art")
         assertEquals("Silo · S01E01", heroMetadata(ep))
         assertEquals("1957 · 96 min", heroMetadata(movie))
+        assertEquals(HeroCopy("Silo", "S1 E1 · Pilot"), HeroCopy.of(ep))
+        assertEquals(HeroCopy("Silo", "E1 · Pilot"), HeroCopy.of(ep.copy(parentIndex = null)))
+        assertEquals(HeroCopy("Pilot", "S1 E1"), HeroCopy.of(ep.copy(grandparentTitle = null)))
+        assertEquals(HeroCopy("Silo", "S1 E1 · Pilot · 12m left"), HeroCopy.of(ep.copy(duration = 50 * 60_000L, viewOffset = 38 * 60_000L)))
+        assertEquals(HeroCopy("Pilot", "1957 · 1h 36m"), HeroCopy.of(movie))
+        assertEquals(HeroCopy("Pilot", "1957 · 1h 6m left"), HeroCopy.of(movie.copy(viewOffset = 30 * 60_000L)))
         assertEquals("/still", continueWatchingArt(ep))
         assertEquals("/art", continueWatchingArt(ep.copy(thumb = "/poster")))
         assertEquals("/art", continueWatchingArt(movie))

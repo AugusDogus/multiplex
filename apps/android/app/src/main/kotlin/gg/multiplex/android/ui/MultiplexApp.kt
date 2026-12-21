@@ -4,9 +4,10 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dns
@@ -31,10 +34,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -52,8 +53,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,7 +79,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import gg.multiplex.android.AppViewModel
@@ -95,9 +97,12 @@ import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
 import gg.multiplex.android.ui.primitives.MultiplexSkipFlash
 import gg.multiplex.android.ui.primitives.MultiplexTransport
+import gg.multiplex.android.ui.primitives.heroHeight
+import gg.multiplex.android.ui.screens.AccountSheet
 import gg.multiplex.android.ui.screens.DetailsSheet
 import gg.multiplex.android.ui.screens.ErrorScreen
 import gg.multiplex.android.ui.screens.HomeScreen
+import gg.multiplex.android.ui.screens.ImageSubtitles
 import gg.multiplex.android.ui.screens.LibrariesScreen
 import gg.multiplex.android.ui.screens.LibraryTab
 import gg.multiplex.android.ui.screens.LibraryTabs
@@ -115,14 +120,13 @@ import gg.multiplex.android.ui.screens.ShowScreen
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SpeedSheet
 import gg.multiplex.android.ui.screens.SubtitleOverlay
-import gg.multiplex.android.ui.screens.ImageSubtitles
 import gg.multiplex.android.ui.screens.TogetherScreen
 import gg.multiplex.android.ui.screens.TrackSheet
+import gg.multiplex.android.ui.screens.featuredItem
 import gg.multiplex.android.ui.screens.hasDownloads
 import gg.multiplex.android.ui.screens.qualityLabel
 import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.android.ui.theme.multiplexGlass
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlayerPrompt
@@ -132,13 +136,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * Three top-level destinations, as in Plex and Infuse: Home, every library (Movies, TV, Music,
+ * Three top-level destinations, as on iOS, Web and Desktop: Home, every library (Movies, TV, Music,
  * Live TV, Photos, Downloads) behind one tab strip, and Watch Together rooms as a first-class tab.
  * Inactive items use outlined glyphs so the filled active glyph reads at a glance.
  */
 enum class Destination(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     Home("Home", Icons.Outlined.Home, Icons.Filled.Home),
-    Libraries("Libraries", Icons.Outlined.VideoLibrary, Icons.Filled.VideoLibrary),
+    Library("Library", Icons.Outlined.VideoLibrary, Icons.Filled.VideoLibrary),
     Rooms("Rooms", Icons.Outlined.Groups, Icons.Filled.Groups),
 }
 
@@ -210,6 +214,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     var searching by rememberSaveable { mutableStateOf(false) }
     var serversOpen by remember { mutableStateOf(false) }
     var profilesOpen by remember { mutableStateOf(false) }
+    var accountOpen by remember { mutableStateOf(false) }
     var topChromePx by remember { mutableIntStateOf(0) }
     var bottomChromePx by remember { mutableIntStateOf(0) }
     val haze = rememberHazeState()
@@ -225,9 +230,23 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     val currentTab = libraryTab?.takeIf { it in libraryTabs } ?: libraryTabs.firstOrNull()
     val openLibrary: (LibraryTab) -> Unit = { tab ->
         libraryTab = tab
-        destination = Destination.Libraries
+        destination = Destination.Library
     }
     val compact = !Multiplex.viewport.isExpanded
+    val closeSearch = {
+        viewModel.clearSearch()
+        searching = false
+    }
+
+    // Home's scroll lives here so the top bar can frost once the hero scrolls away, and so the
+    // position survives switching tabs and opening search.
+    val homeList = rememberLazyListState()
+    val hasHero = remember(home) { featuredItem(home) != null }
+    val heroThresholdPx = with(density) { heroHeight().toPx() } * HERO_FROST_FRACTION
+    val pastHero by remember(hasHero, heroThresholdPx) {
+        derivedStateOf { !hasHero || homeList.firstVisibleItemIndex > 0 || homeList.firstVisibleItemScrollOffset > heroThresholdPx }
+    }
+    val topGlass by animateFloatAsState(if (destination != Destination.Home || pastHero) 1f else 0f, Multiplex.liftSpec(), label = "topGlass")
 
     BackHandler(enabled = destination != Destination.Home) { destination = Destination.Home }
 
@@ -259,8 +278,9 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         onLiveTv = { openLibrary(LibraryTab.LiveTv) },
                         onPhotos = { openLibrary(LibraryTab.Photos) },
                         onOpenKind = { kind -> openLibrary(LibraryTab.of(kind)) },
+                        listState = homeList,
                     )
-                    Destination.Libraries -> LibrariesScreen(
+                    Destination.Library -> LibrariesScreen(
                         currentTab,
                         home,
                         viewModel,
@@ -272,20 +292,9 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 }
             }
         }
-        // Glass only where the content is a Haze source (the compact layout); on wide screens the
-        // bar floats over the hero instead.
-        val topChrome: @Composable (Modifier) -> Unit = { modifier ->
-            TopChrome(
-                home = home,
-                glass = if (compact) haze else null,
-                onServers = { serversOpen = true },
-                onSearch = { searching = true },
-                onProfiles = { profilesOpen = true },
-                modifier = modifier.onSizeChanged { topChromePx = it.height },
-            ) {
-                if (destination == Destination.Libraries && libraryTabs.size > 1) {
-                    LibraryTabs(libraryTabs, currentTab, onSelect = { libraryTab = it }, Modifier.padding(bottom = spacing.half))
-                }
+        val libraryStrip: @Composable () -> Unit = {
+            if (destination == Destination.Library && libraryTabs.size > 1) {
+                LibraryTabs(libraryTabs, currentTab, onSelect = { libraryTab = it })
             }
         }
 
@@ -307,7 +316,14 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     screen()
-                    topChrome(Modifier.align(Alignment.TopCenter))
+                    WideTopChrome(
+                        home = home,
+                        onServers = { serversOpen = true },
+                        onSearch = { searching = true },
+                        onProfiles = { profilesOpen = true },
+                        modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height },
+                        below = libraryStrip,
+                    )
                     Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomChromePx = it.height }.navigationBarsPadding().padding(spacing.half)) {
                         MiniPlayerSlot(viewModel, onOpen = openPlayer)
                     }
@@ -315,9 +331,29 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             }
         } else {
             Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().hazeSource(haze)) { screen() }
-                topChrome(Modifier.align(Alignment.TopCenter))
-                // No scrim: posters scroll cleanly behind the floating capsule.
+                Box(Modifier.fillMaxSize().hazeSource(haze)) {
+                    screen()
+                    // Search sits under the floating capsule, so its circle stays in reach to close it.
+                    if (searching) {
+                        CompositionLocalProvider(LocalChromePadding provides chrome) {
+                            SearchScreen(viewModel, onClose = { searching = false }, onOpen = openItem)
+                        }
+                    }
+                }
+                if (!searching) {
+                    PhoneTopChrome(
+                        destination = destination,
+                        serverName = home.server.name,
+                        haze = haze,
+                        glassAlpha = { topGlass },
+                        onAccount = { accountOpen = true },
+                        modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height },
+                        below = { libraryStrip() },
+                    )
+                }
+                // Under the capsule, over the content: scrolling titles fade out before they reach the
+                // capsule or the system gesture pill, while poster color still bleeds into the glass.
+                BottomProtection(with(density) { bottomChromePx.toDp() } + spacing.gutter, Modifier.align(Alignment.BottomCenter))
                 Column(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -329,7 +365,16 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         onOpen = openPlayer,
                         modifier = Modifier.padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = FloatingNavBarGap),
                     )
-                    FloatingNavBar(haze, destination, onSelect = { destination = it })
+                    FloatingNavBar(
+                        haze,
+                        destination,
+                        onSelect = {
+                            if (searching) closeSearch()
+                            destination = it
+                        },
+                        searching = searching,
+                        onSearch = { if (searching) closeSearch() else searching = true },
+                    )
                 }
             }
         }
@@ -339,7 +384,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             null -> Unit
         }
 
-        if (searching) {
+        if (searching && !compact) {
             SearchScreen(viewModel, onClose = { searching = false }, onOpen = openItem)
         }
 
@@ -388,6 +433,25 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
             )
         }
 
+        if (accountOpen) {
+            AccountSheet(
+                home,
+                viewModel,
+                onPickServer = {
+                    accountOpen = false
+                    page = null
+                    details = null
+                    playerOpen = false
+                    viewModel.switchServer(it)
+                },
+                onSignOut = {
+                    accountOpen = false
+                    viewModel.signOut()
+                },
+                onDismiss = { accountOpen = false },
+            )
+        }
+
         if (profilesOpen) {
             ProfileSheet(
                 home,
@@ -424,14 +488,12 @@ private fun PlayerSlot(viewModel: AppViewModel, serverName: String, synced: Bool
 }
 
 /**
- * Phones: logo + wordmark with quiet icon actions on canvas-tinted glass, so content glides
- * under it instead of hard-clipping. Wide screens: a floating server pill over the hero. [below]
- * hosts a strip under the bar (the Libraries tabs) on the same glass.
+ * Wide screens: a floating server pill, search and profile over the hero (phones use
+ * [PhoneTopChrome]). [below] hosts a strip under the bar (the Library tabs).
  */
 @Composable
-private fun TopChrome(
+private fun WideTopChrome(
     home: Home,
-    glass: HazeState?,
     onServers: () -> Unit,
     onSearch: () -> Unit,
     onProfiles: () -> Unit,
@@ -439,45 +501,19 @@ private fun TopChrome(
     below: @Composable () -> Unit = {},
 ) {
     val spacing = Multiplex.spacing
-    val palette = Multiplex.palette
-    val compact = glass != null
-    Column(
-        modifier
-            .fillMaxWidth()
-            .then(if (glass != null) Modifier.multiplexGlass(glass) else Modifier)
-            .statusBarsPadding(),
-    ) {
+    Column(modifier.fillMaxWidth().statusBarsPadding()) {
         Row(
             // Icon buttons carry their own touch padding; the end inset aligns the avatar to the gutter.
             Modifier.fillMaxWidth().padding(start = spacing.gutter, end = spacing.half, top = spacing.quarter, bottom = spacing.quarter),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (compact) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.half),
-                ) {
-                    MultiplexLogo(size = spacing.gutter + spacing.quarter, tint = palette.textPrimary)
-                    Text("Multiplex", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                }
-            } else {
-                FilledTonalButton(onClick = onServers) {
-                    Icon(Icons.Default.Dns, null)
-                    Text(home.server.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            FilledTonalButton(onClick = onServers) {
+                Icon(Icons.Default.Dns, null)
+                Text(home.server.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (compact) {
-                    IconButton(onClick = onSearch) {
-                        Icon(Icons.Outlined.Search, "Search", tint = palette.textPrimary)
-                    }
-                    IconButton(onClick = onServers) {
-                        Icon(Icons.Outlined.Dns, "Servers (${home.server.name})", tint = palette.textPrimary)
-                    }
-                } else {
-                    FilledTonalIconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
-                }
+                FilledTonalIconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
                 IconButton(onClick = onProfiles) {
                     ProfileAvatar(home.session.user.title, home.session.user.thumb)
                 }
@@ -515,6 +551,32 @@ private fun ProfileAvatar(title: String, thumb: String?) {
         Box(Modifier.matchParentSize().border(Dp.Hairline, palette.textPrimary.copy(alpha = Multiplex.HAIRLINE_ALPHA), CircleShape))
     }
 }
+
+/**
+ * Non-interactive canvas fade at the bottom edge of phone screens, [height] tall: clear at the
+ * top, [BOTTOM_PROTECTION_MID_ALPHA] behind the floating capsule, [BOTTOM_PROTECTION_EDGE_ALPHA]
+ * at the gesture bar. It draws only, so taps fall through to the content below.
+ */
+@Composable
+private fun BottomProtection(height: Dp, modifier: Modifier = Modifier) {
+    val canvas = Multiplex.palette.canvas
+    Box(
+        modifier.fillMaxWidth().height(height).background(
+            Brush.verticalGradient(
+                0f to canvas.copy(alpha = 0f),
+                BOTTOM_PROTECTION_MID_STOP to canvas.copy(alpha = BOTTOM_PROTECTION_MID_ALPHA),
+                1f to canvas.copy(alpha = BOTTOM_PROTECTION_EDGE_ALPHA),
+            ),
+        ),
+    )
+}
+
+private const val BOTTOM_PROTECTION_MID_STOP = 0.5f
+private const val BOTTOM_PROTECTION_MID_ALPHA = 0.72f
+private const val BOTTOM_PROTECTION_EDGE_ALPHA = 0.96f
+
+/** Share of the hero scrolled away before Home's top bar frosts, as on iOS. */
+private const val HERO_FROST_FRACTION = 0.62f
 
 private enum class PlayerSheet { Tracks, Speed, Quality, Room }
 private const val CHROME_IDLE_MS = 4_000L

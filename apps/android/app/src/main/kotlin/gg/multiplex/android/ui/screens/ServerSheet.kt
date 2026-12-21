@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -17,6 +18,7 @@ import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.maxLengthReject
 import androidx.compose.foundation.text.input.then
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
@@ -44,6 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,27 +95,64 @@ private fun sheetItemColors() = ListItemDefaults.colors(
 /** Server switcher: every verified server on the account (owned first), plus the signed-in account. */
 @Composable
 fun ServerSheet(home: Home, onPick: (VerifiedServer) -> Unit, onSignOut: () -> Unit, onDismiss: () -> Unit) {
-    val palette = Multiplex.palette
-    val spacing = Multiplex.spacing
-    val colors = sheetItemColors()
     MultiplexSheet(onDismiss = onDismiss) {
-        Text("Servers", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, modifier = Modifier.padding(horizontal = spacing.gutter))
-        home.servers.forEach { server ->
-            val current = server.machineIdentifier == home.server.machineIdentifier
-            ListItem(
-                onClick = { onPick(server) },
-                supportingContent = { Text(connectionLabel(server)) },
-                trailingContent = if (current) {
-                    { Icon(Icons.Default.Check, "Current server") }
-                } else {
-                    null
-                },
-                colors = colors,
-            ) { Text(server.name) }
-        }
-        HorizontalDivider(color = palette.surface4)
+        SheetTitle("Servers")
+        ServerRows(home, onPick)
+        HorizontalDivider(color = Multiplex.palette.surface4)
         SignOutItem(home, onSignOut)
-        Spacer(Modifier.height(spacing.gutter))
+        Spacer(Modifier.height(Multiplex.spacing.gutter))
+    }
+}
+
+/**
+ * The phone's one switcher behind the server pill: servers, Plex Home profiles and sign out in a
+ * single sheet, so the top bar carries one control instead of three.
+ */
+@Composable
+fun AccountSheet(home: Home, viewModel: AppViewModel, onPickServer: (VerifiedServer) -> Unit, onSignOut: () -> Unit, onDismiss: () -> Unit) {
+    val palette = Multiplex.palette
+    MultiplexSheet(onDismiss = {
+        viewModel.clearProfilePinError()
+        onDismiss()
+    }) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            SheetTitle("Servers")
+            ServerRows(home, onPickServer)
+            HorizontalDivider(color = palette.surface4)
+            SheetTitle("Profiles", Modifier.padding(top = Multiplex.spacing.half))
+            ProfileRows(home, viewModel)
+            HorizontalDivider(color = palette.surface4)
+            SignOutItem(home, onSignOut)
+            Spacer(Modifier.height(Multiplex.spacing.gutter))
+        }
+    }
+}
+
+@Composable
+private fun SheetTitle(title: String, modifier: Modifier = Modifier) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleLarge,
+        color = Multiplex.palette.textPrimary,
+        modifier = modifier.padding(horizontal = Multiplex.spacing.gutter).semantics { heading() },
+    )
+}
+
+@Composable
+private fun ServerRows(home: Home, onPick: (VerifiedServer) -> Unit) {
+    val colors = sheetItemColors()
+    home.servers.forEach { server ->
+        val current = server.machineIdentifier == home.server.machineIdentifier
+        ListItem(
+            onClick = { onPick(server) },
+            supportingContent = { Text(connectionLabel(server)) },
+            trailingContent = if (current) {
+                { Icon(Icons.Default.Check, "Current server") }
+            } else {
+                null
+            },
+            colors = colors,
+        ) { Text(server.name) }
     }
 }
 
@@ -143,9 +184,23 @@ fun Avatar(thumb: String?, modifier: Modifier = Modifier) {
  * shows under the field and the current profile stays signed in. Switching reloads every screen
  * with that profile's own token, servers and watch state.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ProfileSheet(home: Home, viewModel: AppViewModel, onSignOut: () -> Unit, onDismiss: () -> Unit) {
+    MultiplexSheet(onDismiss = {
+        viewModel.clearProfilePinError()
+        onDismiss()
+    }) {
+        SheetTitle("Profiles")
+        ProfileRows(home, viewModel)
+        HorizontalDivider(color = Multiplex.palette.surface4)
+        SignOutItem(home, onSignOut)
+        Spacer(Modifier.height(Multiplex.spacing.gutter))
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ProfileRows(home: Home, viewModel: AppViewModel) {
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val pinError by viewModel.profilePinError.collectAsStateWithLifecycle()
     var pinFor by remember { mutableStateOf<HomeUser?>(null) }
@@ -154,56 +209,47 @@ fun ProfileSheet(home: Home, viewModel: AppViewModel, onSignOut: () -> Unit, onD
     val colors = sheetItemColors()
     LaunchedEffect(Unit) { viewModel.loadProfiles() }
 
-    MultiplexSheet(onDismiss = {
-        viewModel.clearProfilePinError()
-        onDismiss()
-    }) {
-        Text("Profiles", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, modifier = Modifier.padding(horizontal = spacing.gutter))
-        when (val p = profiles) {
-            Remote.Idle, Remote.Loading -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) { LoadingIndicator() }
-            is Remote.Failed -> Row(Modifier.padding(horizontal = spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
-                Text(p.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
-                TextButton(onClick = viewModel::loadProfiles) { Text("Retry") }
-            }
-            is Remote.Loaded -> p.value.forEach { user ->
-                val current = user.uuid == home.session.user.uuid
-                ListItem(
-                    onClick = {
-                        when {
-                            current -> Unit
-                            user.pinProtected -> pinFor = user
-                            else -> viewModel.switchProfile(user, null)
-                        }
+    when (val p = profiles) {
+        Remote.Idle, Remote.Loading -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        is Remote.Failed -> Row(Modifier.padding(horizontal = spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
+            Text(p.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
+            TextButton(onClick = viewModel::loadProfiles) { Text("Retry") }
+        }
+        is Remote.Loaded -> p.value.forEach { user ->
+            val current = user.uuid == home.session.user.uuid
+            ListItem(
+                onClick = {
+                    when {
+                        current -> Unit
+                        user.pinProtected -> pinFor = user
+                        else -> viewModel.switchProfile(user, null)
+                    }
+                },
+                leadingContent = { Avatar(user.thumb) },
+                supportingContent = { Text(profileLabel(user)) },
+                trailingContent = when {
+                    current -> {
+                        { Icon(Icons.Default.Check, "Current profile") }
+                    }
+                    user.pinProtected -> {
+                        { Icon(Icons.Default.Lock, "PIN protected") }
+                    }
+                    else -> null
+                },
+                colors = colors,
+            ) { Text(user.title) }
+            if (pinFor?.uuid == user.uuid) {
+                PinEntry(
+                    user = user,
+                    error = pinError?.takeIf { it.userUuid == user.uuid }?.message,
+                    onSubmit = { pin -> viewModel.switchProfile(user, pin) },
+                    onCancel = {
+                        pinFor = null
+                        viewModel.clearProfilePinError()
                     },
-                    leadingContent = { Avatar(user.thumb) },
-                    supportingContent = { Text(profileLabel(user)) },
-                    trailingContent = when {
-                        current -> {
-                            { Icon(Icons.Default.Check, "Current profile") }
-                        }
-                        user.pinProtected -> {
-                            { Icon(Icons.Default.Lock, "PIN protected") }
-                        }
-                        else -> null
-                    },
-                    colors = colors,
-                ) { Text(user.title) }
-                if (pinFor?.uuid == user.uuid) {
-                    PinEntry(
-                        user = user,
-                        error = pinError?.takeIf { it.userUuid == user.uuid }?.message,
-                        onSubmit = { pin -> viewModel.switchProfile(user, pin) },
-                        onCancel = {
-                            pinFor = null
-                            viewModel.clearProfilePinError()
-                        },
-                    )
-                }
+                )
             }
         }
-        HorizontalDivider(color = palette.surface4)
-        SignOutItem(home, onSignOut)
-        Spacer(Modifier.height(spacing.gutter))
     }
 }
 

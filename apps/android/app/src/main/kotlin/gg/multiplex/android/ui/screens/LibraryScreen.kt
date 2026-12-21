@@ -5,42 +5,61 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.primitives.HeroGlassButton
+import gg.multiplex.android.ui.primitives.HeroPrimaryButton
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.MultiplexShelf
@@ -81,8 +100,45 @@ internal fun bottomClearance(): Dp {
 }
 
 /**
- * Home: a hero, quick access to Live TV and Photos right under it, unified Continue Watching
- * across Movies and TV, offline downloads, then a shelf per Movies, TV and Music library.
+ * The Home hero, as on iOS: the first resuming item with artwork, unless it is the only one, when
+ * a distinct library pick keeps the hero and Continue Watching from showing the same thing; then
+ * the first movie, then the first show, preferring items with a backdrop.
+ */
+fun featuredItem(continueWatching: List<MediaItem>, movies: List<MediaItem>, shows: List<MediaItem>): MediaItem? {
+    val only = continueWatching.singleOrNull()
+    if (only != null) {
+        val distinct = (movies + shows).filter { it.ratingKey != only.ratingKey && it.ratingKey != only.grandparentRatingKey }
+        (distinct.firstOrNull { it.art != null } ?: distinct.firstOrNull())?.let { return it }
+    }
+    return continueWatching.firstOrNull { it.art != null || it.grandparentArt != null }
+        ?: continueWatching.firstOrNull()
+        ?: movies.firstOrNull { it.art != null }
+        ?: movies.firstOrNull()
+        ?: shows.firstOrNull { it.art != null }
+        ?: shows.firstOrNull()
+}
+
+fun featuredItem(home: Home): MediaItem? = featuredItem(
+    home.continueWatching,
+    home.libraries.filter { it.kind == MediaKind.Movies }.flatMap { it.items },
+    home.libraries.filter { it.kind == MediaKind.Tv }.flatMap { it.items },
+)
+
+/** Fewest Continue Watching entries that still fill a 3-across phone row once the hero's is dropped. */
+private const val FULL_RESUME_ROW = 4
+
+/**
+ * Continue Watching under the hero: the hero's own item is dropped only when enough remain to keep
+ * the row full; a short list keeps every entry.
+ */
+fun resumeShelf(continueWatching: List<MediaItem>, featured: MediaItem?): List<MediaItem> =
+    if (featured == null || continueWatching.size < FULL_RESUME_ROW) continueWatching
+    else continueWatching.filter { it.ratingKey != featured.ratingKey }
+
+/**
+ * Home: a full-bleed featured hero behind the status bar and floating top chrome, unified Continue
+ * Watching across Movies and TV, offline downloads, a shelf per Movies, TV and Music library, then
+ * quick access to Live TV and Photos.
  */
 @Composable
 fun HomeScreen(
@@ -93,27 +149,28 @@ fun HomeScreen(
     onLiveTv: () -> Unit,
     onPhotos: () -> Unit,
     onOpenKind: (MediaKind) -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val downloads = LocalDownloads.current
     val offline = downloads.values.filterIsInstance<DownloadState.Done>().map { it.item }
     val shelves = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv || it.kind == MediaKind.Music }
     val hasLiveTv = home.liveTv?.channels?.isNotEmpty() == true
     val hasPhotos = home.libraries.any { it.kind == MediaKind.Photos && it.items.isNotEmpty() }
-    val featured = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv }.flatMap { it.items }
-    val hero = featured.firstOrNull { it.art != null } ?: featured.firstOrNull()
-    val resume = resumeFor(null, home.continueWatching)
+    val hero = featuredItem(home)
+    val resume = resumeShelf(resumeFor(null, home.continueWatching), hero)
     val spacing = Multiplex.spacing
     val expanded = Multiplex.viewport.isExpanded
 
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(
-            top = if (expanded && hero != null) 0.dp else LocalChromePadding.current.calculateTopPadding(),
+            top = if (hero != null) 0.dp else LocalChromePadding.current.calculateTopPadding(),
             bottom = bottomClearance(),
         ),
         verticalArrangement = Arrangement.spacedBy(spacing.gutter),
     ) {
-        if (expanded && hero != null) {
+        if (hero != null) {
             item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
         }
         if (resume.isNotEmpty()) {
@@ -167,20 +224,32 @@ private fun KindChip(label: String, icon: ImageVector, onClick: () -> Unit) {
     )
 }
 
+/**
+ * The featured hero with the signature Multiplex pills: solid Resume or Play and glass Watch
+ * Together. Phones show eyebrow, title and actions only; wide screens add the synopsis and Details.
+ */
 @Composable
 private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit) {
-    val play = remember { MutableInteractionSource() }
-    val details = remember { MutableInteractionSource() }
-    MultiplexHero(item.title, item.art ?: item.thumb, overline = heroMetadata(item), summary = item.summary) {
-        Button(
-            onClick = { if (item.isPlayable) { viewModel.open(item); onPlay() } else onOpen(item) },
-            interactionSource = play,
-            modifier = Modifier.pressScale(play),
-        ) {
-            Icon(Icons.Default.PlayArrow, null)
-            Text(if (item.isPlayable) "Play" else "Open")
+    val expanded = Multiplex.viewport.isExpanded
+    val copy = HeroCopy.of(item)
+    MultiplexHero(
+        copy.title,
+        item.art ?: item.grandparentArt ?: item.thumb,
+        meta = copy.meta,
+        summary = item.summary.takeIf { expanded },
+    ) {
+        if (item.isPlayable) {
+            HeroPrimaryButton(if ((item.viewOffset ?: 0L) > 0L) "Resume" else "Play", Icons.Default.PlayArrow) {
+                viewModel.open(item)
+                onPlay()
+            }
+            if (item.type != "track" && item.type != "photo") {
+                HeroGlassButton("Watch Together", Icons.Default.Groups) { viewModel.startWatchTogether(item) }
+            }
+            if (expanded) HeroGlassButton("Details", Icons.Outlined.Info) { onOpen(item) }
+        } else {
+            HeroPrimaryButton("Open", Icons.Default.PlayArrow) { onOpen(item) }
         }
-        FilledTonalButton(onClick = { onOpen(item) }, interactionSource = details, modifier = Modifier.pressScale(details)) { Text("Details") }
     }
 }
 
@@ -193,9 +262,11 @@ private fun LibraryShelf(
 ) {
     val aspect = aspectFor(library.kind)
     val width = posterWidth(aspect)
+    // Fresh additions first, as on Web, Desktop and Plex, never the alphabetical section listing.
+    val items = remember(library.items) { LibraryOrder.RecentlyAdded.sort(library.items) }
     MultiplexShelf(
         title = library.section.title,
-        items = library.items,
+        items = items,
         key = { it.ratingKey },
         subtitle = serverName,
         onHeaderClick = onHeaderClick,
@@ -297,20 +368,26 @@ private fun PhoneLibraryGrid(
     val spacing = Multiplex.spacing
     val aspect = aspectFor(kind)
     val width = phoneGridTileWidth()
-    val photos = if (kind == MediaKind.Photos) ofKind.flatMap { it.items } else emptyList()
+    var order by rememberSaveable(kind) { mutableStateOf(LibraryOrder.RecentlyAdded) }
+    val sorted = remember(ofKind, order) { ofKind.map { it to order.sort(it.items) } }
+    val photos = if (kind == MediaKind.Photos) sorted.flatMap { it.second } else emptyList()
     val headed = ofKind.size > 1
     LazyVerticalGrid(
         columns = GridCells.Fixed(PHONE_GRID_COLUMNS),
         contentPadding = PaddingValues(
             start = spacing.gutter,
             end = spacing.gutter,
-            top = LocalChromePadding.current.calculateTopPadding(),
+            // Breathing room between the tab underline and the first row.
+            top = LocalChromePadding.current.calculateTopPadding() + PhoneGridGap,
             bottom = bottomClearance(),
         ),
         horizontalArrangement = Arrangement.spacedBy(PhoneGridGap),
         verticalArrangement = Arrangement.spacedBy(PhoneGridGap),
         modifier = Modifier.fillMaxSize(),
     ) {
+        item(key = "utility", span = { GridItemSpan(maxLineSpan) }) {
+            LibraryUtilityRow(ofKind.sumOf { it.items.size }, order, onOrder = { order = it })
+        }
         if (resume.isNotEmpty()) {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 // The shelf scrolls edge to edge and pads itself, so it bleeds out of the grid's gutters.
@@ -319,7 +396,7 @@ private fun PhoneLibraryGrid(
                 }
             }
         }
-        ofKind.forEach { library ->
+        sorted.forEach { (library, items) ->
             if (headed) {
                 item(key = "header-${library.section.key}", span = { GridItemSpan(maxLineSpan) }) {
                     Text(
@@ -330,7 +407,7 @@ private fun PhoneLibraryGrid(
                     )
                 }
             }
-            items(library.items, key = { "${library.section.key}/${it.ratingKey}" }) { item ->
+            items(items, key = { "${library.section.key}/${it.ratingKey}" }) { item ->
                 MultiplexTile(
                     item.title,
                     item.thumb,
@@ -345,6 +422,41 @@ private fun PhoneLibraryGrid(
         }
     }
 }
+
+/** `869 items` and a `Recently Added ⌄` sort menu, as on Web and Desktop. */
+@Composable
+private fun LibraryUtilityRow(count: Int, order: LibraryOrder, onOrder: (LibraryOrder) -> Unit) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(itemCountLabel(count), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1)
+        Box {
+            TextButton(
+                onClick = { open = true },
+                contentPadding = PaddingValues(start = spacing.half, end = 0.dp),
+                modifier = Modifier.semantics { contentDescription = "Sort by ${order.label}" },
+            ) {
+                Text(order.label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1)
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(SortChevronSize))
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                LibraryOrder.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.label) },
+                        onClick = {
+                            onOrder(option)
+                            open = false
+                        },
+                        trailingIcon = { if (option == order) Icon(Icons.Default.Check, contentDescription = "Selected") },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val SortChevronSize = 18.dp
 
 /** Widens a full-span grid item by [amount] on each side, so it reaches past the grid's gutters. */
 private fun Modifier.bleed(amount: Dp): Modifier = layout { measurable, constraints ->
@@ -398,6 +510,46 @@ fun heroMetadata(item: MediaItem): String? {
         listOfNotNull(item.year?.toString(), item.duration?.takeIf { it >= 60_000 }?.let { "${it / 60_000} min" })
     }
     return parts.joinToString(" · ").ifEmpty { null }
+}
+
+/**
+ * The Home hero's editorial copy, as on Web, Desktop and iOS: the show (or movie) as the headline
+ * and one metadata line under it, `S10 E10 · The White Hole · 12m left` for episodes and
+ * `2019 · 1h 59m` for movies. Resuming items show the time left instead of the runtime.
+ */
+data class HeroCopy(val title: String, val meta: String?) {
+    companion object {
+        fun of(item: MediaItem): HeroCopy {
+            val time = timeLeft(item) ?: item.duration?.takeIf { it >= MINUTE_MS }?.let(::runtime)
+            if (item.type != "episode") {
+                return HeroCopy(item.title, listOfNotNull(item.year?.toString(), time).joinToString(" · ").ifEmpty { null })
+            }
+            val show = item.grandparentTitle?.takeIf { it.isNotEmpty() }
+            val code = when {
+                item.parentIndex != null && item.index != null -> "S${item.parentIndex} E${item.index}"
+                item.index != null -> "E${item.index}"
+                else -> null
+            }
+            // Without a show title the episode name is already the headline.
+            val episodeTitle = item.title.takeIf { show != null && it.isNotEmpty() }
+            return HeroCopy(show ?: item.title, listOfNotNull(code, episodeTitle, time).joinToString(" · ").ifEmpty { null })
+        }
+
+        private const val MINUTE_MS = 60_000L
+
+        /** `1h 36m`, `42m`, as Web formats runtimes. */
+        fun runtime(ms: Long): String {
+            val minutes = (ms + MINUTE_MS / 2) / MINUTE_MS
+            val hours = minutes / 60
+            return if (hours > 0) "${hours}h ${minutes % 60}m" else "${minutes}m"
+        }
+
+        private fun timeLeft(item: MediaItem): String? {
+            val offset = item.viewOffset?.takeIf { it > 0 } ?: return null
+            val left = (item.duration ?: return null) - offset
+            return if (left >= MINUTE_MS) "${runtime(left)} left" else null
+        }
+    }
 }
 
 /** `S1 · E3` for episodes; null for everything else. */

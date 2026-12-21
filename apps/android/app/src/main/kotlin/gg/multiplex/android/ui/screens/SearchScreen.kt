@@ -7,10 +7,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -81,7 +86,14 @@ fun SearchScreen(viewModel: AppViewModel, onClose: () -> Unit, onOpen: (MediaIte
     val spacing = Multiplex.spacing
     LaunchedEffect(Unit) { focus.requestFocus() }
 
-    Column(Modifier.fillMaxSize().background(palette.canvas).safeDrawingPadding()) {
+    // The bottom is left to the results' padding, which clears the phone's floating capsule.
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .imePadding(),
+    ) {
         Row(Modifier.fillMaxWidth().padding(spacing.half), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search", tint = palette.textPrimary) }
             OutlinedTextField(
@@ -123,7 +135,7 @@ fun SearchScreen(viewModel: AppViewModel, onClose: () -> Unit, onOpen: (MediaIte
             is SearchState.Results -> if (s.hubs.isEmpty()) {
                 Hint("Nothing matches \"${s.query}\".")
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = spacing.half, bottom = bottomClearance()), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
                     items(s.hubs, key = { it.hubIdentifier ?: it.title }) { hub ->
                         MultiplexShelf(hub.title, hub.items, key = { it.ratingKey }) { item ->
                             val aspect = aspectForType(item.type)
