@@ -118,7 +118,6 @@ public enum AppleScreen: String, CaseIterable, Sendable {
 
 /// Fixed copy each Apple screen renders, so parity tests can sweep it for banned strings.
 public enum AppleScreenCopy {
-    public static let signInHeadline = "Your Plex, together. Sign in with your Plex account; Multiplex talks to your server directly."
     public static let signInButton = "Sign in with Plex"
     public static let searchPrompt = "Movies, shows, episodes, music, photos"
     public static let homePinPrompt = "4-digit PIN"
@@ -127,7 +126,7 @@ public enum AppleScreenCopy {
     public static func strings(for screen: AppleScreen) -> [String] {
         switch screen {
         case .signIn:
-            [signInHeadline, signInButton, "Waiting for plex.tv", "Open plex.tv/link"]
+            ["Multiplex", signInButton, "Waiting for plex.tv", "Open plex.tv/link"]
         case .home:
             ["Home", "Continue Watching", "Live TV On Now", "Downloaded", "Details", "Mark Watched", WatchTogetherCopy.title]
         case .library:

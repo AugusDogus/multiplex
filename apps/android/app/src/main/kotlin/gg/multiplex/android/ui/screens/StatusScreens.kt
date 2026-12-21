@@ -45,8 +45,7 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit) = Centered {
     Text("Multiplex", style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
     when (step) {
         SignInStep.Idle -> {
-            Text("Sign in with your Plex account. Nothing is stored on a Multiplex server.", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, textAlign = TextAlign.Center)
-            Button(onClick = onStart) { Text("Get a sign-in code") }
+            Button(onClick = onStart) { Text("Sign in with Plex") }
         }
         SignInStep.Requesting -> ContainedLoadingIndicator()
         is SignInStep.Code -> {

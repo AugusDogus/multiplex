@@ -46,10 +46,6 @@ struct SignInView: View {
             MultiplexLogo(size: theme.size(.display) * 1.5)
                 .foregroundStyle(theme.palette.textPrimary.color)
             Text("Multiplex").font(theme.font(.display))
-            Text(AppleScreenCopy.signInHeadline)
-                .font(theme.font(.body))
-                .foregroundStyle(theme.palette.textSecondary.color)
-                .multilineTextAlignment(.center)
             Button(AppleScreenCopy.signInButton) { app.beginSignIn() }
                 .multiplexGlassButton(prominent: true)
         }
