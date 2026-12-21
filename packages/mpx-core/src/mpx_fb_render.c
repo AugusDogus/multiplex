@@ -1,0 +1,1069 @@
+#include "mpx_fb_render.h"
+#include "mpx_font_atlas.h"
+
+#include <string.h>
+
+/* ============================================================================
+ * Pure-Integer Helpers (Zero <math.h>, Zero Heap Allocations)
+ * ============================================================================ */
+
+static const int8_t k_bayer4x4[16] = {
+    -8, 0, -6, 2, 4, -4, 6, -2, -5, 3, -7, 1, 7, -1, 5, -3};
+
+static uint32_t isqrt32(uint32_t n) {
+  uint32_t res = 0u;
+  uint32_t bit = UINT32_C(1) << 30;
+  while (bit > n) {
+    bit >>= 2;
+  }
+  while (bit != 0u) {
+    if (n >= res + bit) {
+      n -= res + bit;
+      res = (res >> 1) + bit;
+    } else {
+      res >>= 1;
+    }
+    bit >>= 2;
+  }
+  return res;
+}
+
+static inline uint8_t clamp_u8_i32(int32_t v) {
+  if (v <= 0) {
+    return 0u;
+  }
+  if (v >= 255) {
+    return 255u;
+  }
+  return (uint8_t)v;
+}
+
+static inline uint32_t pack_pixel(MpxFbPixelFormat fmt, uint8_t r, uint8_t g,
+                                  uint8_t b, uint8_t a) {
+  switch (fmt) {
+  case MPX_FB_PIX_RGBA8888:
+    return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) |
+           (uint32_t)a;
+  case MPX_FB_PIX_ABGR8888:
+    return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) |
+           (uint32_t)r;
+  case MPX_FB_PIX_PS2_ABGR8888: {
+    uint32_t ags = ((uint32_t)a + 1u) >> 1;
+    if (ags > 0x80u) {
+      ags = 0x80u;
+    }
+    return (ags << 24) | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+  }
+  case MPX_FB_PIX_ARGB8888:
+  default:
+    return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) |
+           (uint32_t)b;
+  }
+}
+
+static inline void unpack_pixel(MpxFbPixelFormat fmt, uint32_t px, uint8_t *r,
+                                uint8_t *g, uint8_t *b) {
+  switch (fmt) {
+  case MPX_FB_PIX_RGBA8888:
+    *r = (uint8_t)((px >> 24) & 0xFFu);
+    *g = (uint8_t)((px >> 16) & 0xFFu);
+    *b = (uint8_t)((px >> 8) & 0xFFu);
+    break;
+  case MPX_FB_PIX_ABGR8888:
+  case MPX_FB_PIX_PS2_ABGR8888:
+    *r = (uint8_t)(px & 0xFFu);
+    *g = (uint8_t)((px >> 8) & 0xFFu);
+    *b = (uint8_t)((px >> 16) & 0xFFu);
+    break;
+  case MPX_FB_PIX_ARGB8888:
+  default:
+    *r = (uint8_t)((px >> 16) & 0xFFu);
+    *g = (uint8_t)((px >> 8) & 0xFFu);
+    *b = (uint8_t)(px & 0xFFu);
+    break;
+  }
+}
+
+static inline void blend_pixel(const MpxFbTarget *t, int32_t x, int32_t y,
+                               uint8_t sr, uint8_t sg, uint8_t sb, uint8_t sa) {
+  if (sa == 0u) {
+    return;
+  }
+  uint32_t *dst = &t->pixels[(size_t)y * t->stride_px + (size_t)x];
+  if (sa == 255u) {
+    *dst = pack_pixel(t->format, sr, sg, sb, 255u);
+    return;
+  }
+  uint8_t dr = 0u, dg = 0u, db = 0u;
+  unpack_pixel(t->format, *dst, &dr, &dg, &db);
+  uint32_t inv = 255u - (uint32_t)sa;
+  uint8_t or_ = (uint8_t)(((uint32_t)sr * sa + (uint32_t)dr * inv + 127u) / 255u);
+  uint8_t og = (uint8_t)(((uint32_t)sg * sa + (uint32_t)dg * inv + 127u) / 255u);
+  uint8_t ob = (uint8_t)(((uint32_t)sb * sa + (uint32_t)db * inv + 127u) / 255u);
+  *dst = pack_pixel(t->format, or_, og, ob, 255u);
+}
+
+typedef struct FbRectI32 {
+  int32_t x0;
+  int32_t y0;
+  int32_t x1;
+  int32_t y1;
+} FbRectI32;
+
+static inline FbRectI32 rect_intersect(FbRectI32 a, FbRectI32 b) {
+  FbRectI32 out;
+  out.x0 = a.x0 > b.x0 ? a.x0 : b.x0;
+  out.y0 = a.y0 > b.y0 ? a.y0 : b.y0;
+  out.x1 = a.x1 < b.x1 ? a.x1 : b.x1;
+  out.y1 = a.y1 < b.y1 ? a.y1 : b.y1;
+  return out;
+}
+
+static inline int32_t scale_coord(int32_t v, int32_t src_dim, int32_t dst_dim) {
+  if (src_dim <= 0 || src_dim == dst_dim) {
+    return v;
+  }
+  return (int32_t)(((int64_t)v * dst_dim + (src_dim / 2)) / src_dim);
+}
+
+static inline FbRectI32 map_rect(MpxRect rc, int32_t vw, int32_t vh, int32_t tw,
+                                 int32_t th) {
+  FbRectI32 out;
+  out.x0 = scale_coord(rc.x, vw, tw);
+  out.y0 = scale_coord(rc.y, vh, th);
+  out.x1 = scale_coord((int32_t)rc.x + rc.w, vw, tw);
+  out.y1 = scale_coord((int32_t)rc.y + rc.h, vh, th);
+  return out;
+}
+
+/* Integer Q4 signed distance to a rounded box (16 units = 1 pixel).
+ * Negative = inside, 0 = exact edge, positive = outside. */
+static int32_t sdf_round_box_q4(int32_t dx, int32_t dy, int32_t w, int32_t h,
+                                int32_t rad, uint8_t cmask) {
+  if (rad <= 0) {
+    return -16;
+  }
+  int32_t hw = w / 2;
+  int32_t hh = h / 2;
+  if (rad > hw) {
+    rad = hw;
+  }
+  if (rad > hh) {
+    rad = hh;
+  }
+  bool right = (dx * 2 + 1) >= w;
+  bool bottom = (dy * 2 + 1) >= h;
+  uint8_t bit = (!right && !bottom)   ? (uint8_t)MPX_CORNER_TL
+                : (right && !bottom)  ? (uint8_t)MPX_CORNER_TR
+                : (right && bottom)   ? (uint8_t)MPX_CORNER_BR
+                                      : (uint8_t)MPX_CORNER_BL;
+  if ((cmask & bit) == 0u) {
+    return -16;
+  }
+  /* Pixel center in Q1 relative to box edges */
+  int32_t px2 = dx * 2 + 1;
+  int32_t py2 = dy * 2 + 1;
+  int32_t cx2 = right ? ((w - rad) * 2) : (rad * 2);
+  int32_t cy2 = bottom ? ((h - rad) * 2) : (rad * 2);
+  int32_t ox2 = right ? (px2 - cx2) : (cx2 - px2);
+  int32_t oy2 = bottom ? (py2 - cy2) : (cy2 - py2);
+  if (ox2 <= 0 && oy2 <= 0) {
+    return -16 * rad;
+  }
+  if (ox2 <= 0) {
+    return (oy2 - rad * 2) * 8;
+  }
+  if (oy2 <= 0) {
+    return (ox2 - rad * 2) * 8;
+  }
+  /* Scale by 8 -> Q4 (so ox2*8 has 16 units per pixel) */
+  uint32_t ox_q4 = (uint32_t)ox2 * 8u;
+  uint32_t oy_q4 = (uint32_t)oy2 * 8u;
+  uint32_t dist_q4 = isqrt32(ox_q4 * ox_q4 + oy_q4 * oy_q4);
+  return (int32_t)dist_q4 - rad * 16;
+}
+
+/* Convert Q4 signed distance into 0..255 anti-aliased coverage */
+static inline uint8_t sdf_cov_u8(int32_t d_q4) {
+  if (d_q4 <= -8) {
+    return 255u;
+  }
+  if (d_q4 >= 8) {
+    return 0u;
+  }
+  return (uint8_t)(((8 - d_q4) * 255 + 8) / 16);
+}
+
+/* ============================================================================
+ * Primitive Rasterizers
+ * ============================================================================ */
+
+static void draw_round_rect(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
+                            MpxColor fill, MpxColor border, int32_t stroke_px,
+                            int32_t radius_px) {
+  int32_t w = rc.x1 - rc.x0;
+  int32_t h = rc.y1 - rc.y0;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  FbRectI32 vis = rect_intersect(rc, clip);
+  if (vis.x0 >= vis.x1 || vis.y0 >= vis.y1) {
+    return;
+  }
+
+  uint8_t fr = (uint8_t)((fill >> 24) & 0xFFu);
+  uint8_t fg = (uint8_t)((fill >> 16) & 0xFFu);
+  uint8_t fb = (uint8_t)((fill >> 8) & 0xFFu);
+  uint8_t fa = (uint8_t)(fill & 0xFFu);
+
+  uint8_t br = (uint8_t)((border >> 24) & 0xFFu);
+  uint8_t bg = (uint8_t)((border >> 16) & 0xFFu);
+  uint8_t bb = (uint8_t)((border >> 8) & 0xFFu);
+  uint8_t ba = (uint8_t)(border & 0xFFu);
+
+  if (radius_px <= 0 && stroke_px <= 0) {
+    if (fa == 0u) {
+      return;
+    }
+    if (fa == 255u) {
+      uint32_t packed = pack_pixel(t->format, fr, fg, fb, 255u);
+      for (int32_t y = vis.y0; y < vis.y1; ++y) {
+        uint32_t *row = &t->pixels[(size_t)y * t->stride_px];
+        for (int32_t x = vis.x0; x < vis.x1; ++x) {
+          row[x] = packed;
+        }
+      }
+    } else {
+      for (int32_t y = vis.y0; y < vis.y1; ++y) {
+        for (int32_t x = vis.x0; x < vis.x1; ++x) {
+          blend_pixel(t, x, y, fr, fg, fb, fa);
+        }
+      }
+    }
+    return;
+  }
+
+  if (radius_px <= 0 && stroke_px > 0) {
+    for (int32_t y = vis.y0; y < vis.y1; ++y) {
+      int32_t dy = y - rc.y0;
+      bool y_edge = (dy < stroke_px) || (dy >= h - stroke_px);
+      for (int32_t x = vis.x0; x < vis.x1; ++x) {
+        int32_t dx = x - rc.x0;
+        bool is_border = y_edge || (dx < stroke_px) || (dx >= w - stroke_px);
+        if (is_border) {
+          if (ba > 0u) {
+            blend_pixel(t, x, y, br, bg, bb, ba);
+          }
+        } else if (fa > 0u) {
+          blend_pixel(t, x, y, fr, fg, fb, fa);
+        }
+      }
+    }
+    return;
+  }
+
+  int32_t stroke_q4 = stroke_px * 16;
+  for (int32_t y = vis.y0; y < vis.y1; ++y) {
+    int32_t dy = y - rc.y0;
+    bool in_y_mid = (dy >= radius_px && dy < h - radius_px);
+    for (int32_t x = vis.x0; x < vis.x1; ++x) {
+      int32_t dx = x - rc.x0;
+      if (in_y_mid && dx >= stroke_px && dx < w - stroke_px) {
+        if (fa > 0u) {
+          blend_pixel(t, x, y, fr, fg, fb, fa);
+        }
+        continue;
+      }
+      int32_t d_q4 = sdf_round_box_q4(dx, dy, w, h, radius_px, MPX_CORNER_ALL);
+      /* For straight edges of a rounded rect, compute edge distance for border */
+      if (stroke_px > 0) {
+        int32_t ex = dx < (w - 1 - dx) ? dx : (w - 1 - dx);
+        int32_t ey = dy < (h - 1 - dy) ? dy : (h - 1 - dy);
+        int32_t edge_q4 = -(ex < ey ? ex : ey) * 16 - 8;
+        if (edge_q4 > d_q4) {
+          d_q4 = edge_q4;
+        }
+      }
+      uint8_t outer = sdf_cov_u8(d_q4);
+      if (outer == 0u) {
+        continue;
+      }
+      if (stroke_px > 0 && ba > 0u) {
+        uint8_t inner = sdf_cov_u8(d_q4 + stroke_q4);
+        if (inner == 255u) {
+          if (fa > 0u) {
+            blend_pixel(t, x, y, fr, fg, fb, fa);
+          }
+        } else if (inner == 0u) {
+          uint8_t eff = (uint8_t)(((uint32_t)ba * outer + 127u) / 255u);
+          blend_pixel(t, x, y, br, bg, bb, eff);
+        } else {
+          if (fa > 0u) {
+            uint8_t eff_f = (uint8_t)(((uint32_t)fa * inner + 127u) / 255u);
+            blend_pixel(t, x, y, fr, fg, fb, eff_f);
+          }
+          uint8_t bcov = (uint8_t)(outer > inner ? (outer - inner) : 0);
+          uint8_t eff_b = (uint8_t)(((uint32_t)ba * bcov + 127u) / 255u);
+          blend_pixel(t, x, y, br, bg, bb, eff_b);
+        }
+      } else if (fa > 0u) {
+        uint8_t eff = (uint8_t)(((uint32_t)fa * outer + 127u) / 255u);
+        blend_pixel(t, x, y, fr, fg, fb, eff);
+      }
+    }
+  }
+}
+
+static void draw_gradient_quad(const MpxFbTarget *t, FbRectI32 rc,
+                               FbRectI32 clip, const MpxDrawCmd *cmd,
+                               int32_t radius_px) {
+  int32_t w = rc.x1 - rc.x0;
+  int32_t h = rc.y1 - rc.y0;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  FbRectI32 vis = rect_intersect(rc, clip);
+  if (vis.x0 >= vis.x1 || vis.y0 >= vis.y1) {
+    return;
+  }
+
+  uint32_t tl = cmd->data.gradient_quad.color_tl;
+  uint32_t tr = cmd->data.gradient_quad.color_tr;
+  uint32_t bl = cmd->data.gradient_quad.color_bl;
+  uint32_t br = cmd->data.gradient_quad.color_br;
+  uint8_t cmask = cmd->data.gradient_quad.corner_mask;
+  if (cmask == 0u) {
+    cmask = MPX_CORNER_ALL;
+  }
+
+  int32_t tlr = (int32_t)((tl >> 24) & 0xFFu), tlg = (int32_t)((tl >> 16) & 0xFFu),
+          tlb = (int32_t)((tl >> 8) & 0xFFu), tla = (int32_t)(tl & 0xFFu);
+  int32_t trr = (int32_t)((tr >> 24) & 0xFFu), trg = (int32_t)((tr >> 16) & 0xFFu),
+          trb = (int32_t)((tr >> 8) & 0xFFu), tra = (int32_t)(tr & 0xFFu);
+  int32_t blr = (int32_t)((bl >> 24) & 0xFFu), blg = (int32_t)((bl >> 16) & 0xFFu),
+          blb = (int32_t)((bl >> 8) & 0xFFu), bla = (int32_t)(bl & 0xFFu);
+  int32_t brr = (int32_t)((br >> 24) & 0xFFu), brg = (int32_t)((br >> 16) & 0xFFu),
+          brb = (int32_t)((br >> 8) & 0xFFu), bra = (int32_t)(br & 0xFFu);
+
+  int32_t wm1 = w > 1 ? (w - 1) : 1;
+  int32_t hm1 = h > 1 ? (h - 1) : 1;
+
+  for (int32_t y = vis.y0; y < vis.y1; ++y) {
+    int32_t dy = y - rc.y0;
+    int32_t ty = (dy * 256) / hm1;
+    int32_t ity = 256 - ty;
+    int32_t lr = (tlr * ity + blr * ty) >> 8;
+    int32_t lg = (tlg * ity + blg * ty) >> 8;
+    int32_t lb = (tlb * ity + blb * ty) >> 8;
+    int32_t la = (tla * ity + bla * ty) >> 8;
+    int32_t rr = (trr * ity + brr * ty) >> 8;
+    int32_t rg = (trg * ity + brg * ty) >> 8;
+    int32_t rb = (trb * ity + brb * ty) >> 8;
+    int32_t ra = (tra * ity + bra * ty) >> 8;
+
+    for (int32_t x = vis.x0; x < vis.x1; ++x) {
+      int32_t dx = x - rc.x0;
+      uint8_t cov = 255u;
+      if (radius_px > 0) {
+        int32_t d_q4 = sdf_round_box_q4(dx, dy, w, h, radius_px, cmask);
+        cov = sdf_cov_u8(d_q4);
+        if (cov == 0u) {
+          continue;
+        }
+      }
+      int32_t tx = (dx * 256) / wm1;
+      int32_t itx = 256 - tx;
+      int32_t dither = k_bayer4x4[((y & 3) << 2) | (x & 3)] >> 2;
+      uint8_t cr = clamp_u8_i32(((lr * itx + rr * tx) >> 8) + dither);
+      uint8_t cg = clamp_u8_i32(((lg * itx + rg * tx) >> 8) + dither);
+      uint8_t cb = clamp_u8_i32(((lb * itx + rb * tx) >> 8) + dither);
+      int32_t ca = (la * itx + ra * tx) >> 8;
+      uint8_t eff = (uint8_t)(((uint32_t)clamp_u8_i32(ca) * cov + 127u) / 255u);
+      if (eff > 0u) {
+        blend_pixel(t, x, y, cr, cg, cb, eff);
+      }
+    }
+  }
+}
+
+static void draw_shadow_rect(const MpxFbTarget *t, FbRectI32 rc, FbRectI32 clip,
+                             MpxColor color, int32_t radius_px,
+                             int32_t spread_px) {
+  int32_t w = rc.x1 - rc.x0;
+  int32_t h = rc.y1 - rc.y0;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  FbRectI32 vis = rect_intersect(rc, clip);
+  if (vis.x0 >= vis.x1 || vis.y0 >= vis.y1) {
+    return;
+  }
+  if (spread_px < 1) {
+    spread_px = 1;
+  }
+  int32_t iw = w - spread_px * 2;
+  int32_t ih = h - spread_px * 2;
+  if (iw < 2) {
+    iw = 2;
+  }
+  if (ih < 2) {
+    ih = 2;
+  }
+
+  uint8_t cr = (uint8_t)((color >> 24) & 0xFFu);
+  uint8_t cg = (uint8_t)((color >> 16) & 0xFFu);
+  uint8_t cb = (uint8_t)((color >> 8) & 0xFFu);
+  uint8_t base_a = (uint8_t)(color & 0xFFu);
+  if (base_a == 0u) {
+    return;
+  }
+
+  int32_t spread_q4 = spread_px * 16;
+  for (int32_t y = vis.y0; y < vis.y1; ++y) {
+    int32_t dy = (y - rc.y0) - spread_px;
+    for (int32_t x = vis.x0; x < vis.x1; ++x) {
+      int32_t dx = (x - rc.x0) - spread_px;
+      int32_t d_q4 = 0;
+      if (dx >= 0 && dx < iw && dy >= 0 && dy < ih) {
+        d_q4 = sdf_round_box_q4(dx, dy, iw, ih, radius_px, MPX_CORNER_ALL);
+      } else {
+        int32_t ox = dx < 0 ? -dx : (dx >= iw ? (dx - iw + 1) : 0);
+        int32_t oy = dy < 0 ? -dy : (dy >= ih ? (dy - ih + 1) : 0);
+        d_q4 = (int32_t)isqrt32((uint32_t)(ox * ox + oy * oy) * 256u);
+      }
+      if (d_q4 >= spread_q4) {
+        continue;
+      }
+      int32_t t_q8 = d_q4 <= 0 ? 256 : ((spread_q4 - d_q4) * 256) / spread_q4;
+      /* Smoothstep: t^2 * (3 - 2t) in Q8 */
+      int32_t falloff = (t_q8 * t_q8 * (768 - 2 * t_q8)) >> 16;
+      uint8_t a = (uint8_t)(((uint32_t)base_a * (uint32_t)falloff) >> 8);
+      if (a > 0u) {
+        blend_pixel(t, x, y, cr, cg, cb, a);
+      }
+    }
+  }
+}
+
+/* Pure-integer cinema poster/backdrop synthesizer for demo/fallback textures */
+static void cinema_fallback_rgb(uint32_t tex_id, int32_t u_q8, int32_t v_q8,
+                                int32_t x, int32_t y, uint8_t *r, uint8_t *g,
+                                uint8_t *b) {
+  static const uint8_t k_pal[8][6] = {
+      /* top_r, top_g, top_b, bot_r, bot_g, bot_b */
+      {22, 34, 58, 8, 12, 22},   /* Deep Cobalt Cinema */
+      {48, 24, 34, 14, 10, 14},  /* Burgundy Noir */
+      {20, 44, 48, 8, 14, 18},   /* Teal Sci-Fi */
+      {52, 38, 22, 16, 12, 10},  /* Warm Amber Film */
+      {34, 28, 52, 12, 10, 18},  /* Indigo Dusk */
+      {26, 46, 36, 10, 16, 14},  /* Emerald Mist */
+      {46, 32, 30, 14, 10, 10},  /* Copper Twilight */
+      {28, 36, 44, 10, 12, 16}   /* Slate Horizon */
+  };
+  bool is_backdrop = tex_id >= 1000u;
+  uint32_t key = is_backdrop ? (tex_id - 1000u) : tex_id;
+  const uint8_t *p = k_pal[key & 7u];
+
+  int32_t iv = 256 - v_q8;
+  int32_t cr = (p[0] * iv + p[3] * v_q8) >> 8;
+  int32_t cg = (p[1] * iv + p[4] * v_q8) >> 8;
+  int32_t cb = (p[2] * iv + p[5] * v_q8) >> 8;
+
+  /* Subtle off-center cinema rim light bloom */
+  int32_t lx = is_backdrop ? 176 : 128;
+  int32_t ly = is_backdrop ? 96 : 88;
+  int32_t dx = u_q8 - lx;
+  int32_t dy = v_q8 - ly;
+  int32_t d2 = (dx * dx + dy * dy) >> 6;
+  int32_t glow = d2 < 256 ? (256 - d2) : 0;
+  glow = (glow * glow) >> 8;
+  cr += (glow * (p[0] + 38)) >> 8;
+  cg += (glow * (p[1] + 34)) >> 8;
+  cb += (glow * (p[2] + 32)) >> 8;
+
+  /* Subtle dark vignette on poster edges */
+  if (!is_backdrop) {
+    int32_t vx = (u_q8 - 128);
+    int32_t vy = (v_q8 - 128);
+    int32_t v2 = (vx * vx + vy * vy) >> 7;
+    int32_t vig = 256 - (v2 > 110 ? 110 : v2);
+    cr = (cr * vig) >> 8;
+    cg = (cg * vig) >> 8;
+    cb = (cb * vig) >> 8;
+  }
+
+  int32_t dither = k_bayer4x4[((y & 3) << 2) | (x & 3)] >> 2;
+  *r = clamp_u8_i32(cr + dither);
+  *g = clamp_u8_i32(cg + dither);
+  *b = clamp_u8_i32(cb + dither);
+}
+
+static const MpxFbTexSlot *find_texture(const MpxFbRenderer *r,
+                                        uint32_t tex_id) {
+  for (size_t i = 0u; i < MPX_FB_MAX_TEXTURES; ++i) {
+    if (r->textures[i].in_use && r->textures[i].texture_id == tex_id) {
+      return &r->textures[i];
+    }
+  }
+  return NULL;
+}
+
+static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
+                              FbRectI32 rc, FbRectI32 clip,
+                              const MpxDrawCmd *cmd, int32_t radius_px) {
+  int32_t w = rc.x1 - rc.x0;
+  int32_t h = rc.y1 - rc.y0;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  FbRectI32 vis = rect_intersect(rc, clip);
+  if (vis.x0 >= vis.x1 || vis.y0 >= vis.y1) {
+    return;
+  }
+
+  const MpxFbTexSlot *slot = find_texture(r, cmd->data.texture_quad.texture_id);
+  const uint8_t *tex_px =
+      (slot != NULL && slot->byte_len > 0u && r->tex_pool != NULL)
+          ? (r->tex_pool + slot->pool_offset)
+          : NULL;
+  uint8_t cmask = cmd->data.texture_quad.corner_mask;
+  if (cmask == 0u) {
+    cmask = MPX_CORNER_ALL;
+  }
+
+  uint32_t tr = (cmd->color >> 24) & 0xFFu;
+  uint32_t tg = (cmd->color >> 16) & 0xFFu;
+  uint32_t tb = (cmd->color >> 8) & 0xFFu;
+  uint32_t ta = cmd->color & 0xFFu;
+  if (ta == 0u) {
+    return;
+  }
+
+  for (int32_t y = vis.y0; y < vis.y1; ++y) {
+    int32_t dy = y - rc.y0;
+    int32_t v_q8 = ((dy * 2 + 1) * 128) / h;
+    uint32_t sy = (tex_px != NULL && slot->height > 0u)
+                      ? (uint32_t)(((int64_t)dy * slot->height) / h)
+                      : 0u;
+    if (tex_px != NULL && sy >= slot->height) {
+      sy = (uint32_t)slot->height - 1u;
+    }
+    for (int32_t x = vis.x0; x < vis.x1; ++x) {
+      int32_t dx = x - rc.x0;
+      uint8_t cov = 255u;
+      if (radius_px > 0) {
+        int32_t d_q4 = sdf_round_box_q4(dx, dy, w, h, radius_px, cmask);
+        cov = sdf_cov_u8(d_q4);
+        if (cov == 0u) {
+          continue;
+        }
+      }
+      uint8_t sr = 0u, sg = 0u, sb = 0u, sa = 255u;
+      if (tex_px != NULL && slot->width > 0u) {
+        uint32_t sx = (uint32_t)(((int64_t)dx * slot->width) / w);
+        if (sx >= slot->width) {
+          sx = (uint32_t)slot->width - 1u;
+        }
+        const uint8_t *p = tex_px + ((size_t)sy * slot->width + sx) * 4u;
+        sr = p[0];
+        sg = p[1];
+        sb = p[2];
+        sa = p[3];
+      } else {
+        int32_t u_q8 = ((dx * 2 + 1) * 128) / w;
+        cinema_fallback_rgb(cmd->data.texture_quad.texture_id, u_q8, v_q8, x, y,
+                            &sr, &sg, &sb);
+      }
+      sr = (uint8_t)((sr * tr + 127u) / 255u);
+      sg = (uint8_t)((sg * tg + 127u) / 255u);
+      sb = (uint8_t)((sb * tb + 127u) / 255u);
+      uint32_t eff = (sa * ta + 127u) / 255u;
+      eff = (eff * cov + 127u) / 255u;
+      if (eff > 0u) {
+        blend_pixel(t, x, y, sr, sg, sb, (uint8_t)eff);
+      }
+    }
+  }
+}
+
+static void draw_glyph_run(MpxFbRenderer *r, const MpxFbTarget *t,
+                           const MpxDrawList *list, const MpxDrawCmd *cmd,
+                           int32_t vw, int32_t vh, FbRectI32 clip) {
+  if (cmd->data.glyph_run.text_offset >= MPX_DRAWLIST_TEXT_ARENA) {
+    return;
+  }
+  const char *text = &list->text_arena[cmd->data.glyph_run.text_offset];
+  size_t max_len = MPX_DRAWLIST_TEXT_ARENA - cmd->data.glyph_run.text_offset;
+  size_t len = cmd->data.glyph_run.text_len;
+  if (len > max_len) {
+    len = max_len;
+  }
+  if (len == 0u) {
+    return;
+  }
+
+  FbRectI32 rc = map_rect(cmd->rect, vw, vh, (int32_t)t->width,
+                          (int32_t)t->height);
+  FbRectI32 vis = rect_intersect(rc, clip);
+  if (vis.x0 >= vis.x1 || vis.y0 >= vis.y1) {
+    return;
+  }
+
+  uint8_t font_px = cmd->data.glyph_run.font_size_px;
+  if (vh > 0 && vh != (int32_t)t->height) {
+    int32_t scaled = scale_coord(font_px, vh, (int32_t)t->height);
+    font_px = (uint8_t)(scaled < 10 ? 10 : (scaled > 120 ? 120 : scaled));
+  }
+  uint8_t is_t4 = t->even_scanlines ? 1u : 0u;
+  uint16_t scale_q8 = 256u;
+  const MpxFontFace *face = mpx_font_atlas_select(font_px, is_t4, &scale_q8);
+  const uint8_t *atlas = mpx_font_atlas_pixels();
+
+  int32_t total_w = mpx_font_measure_text_px(text, len, font_px, is_t4);
+  int32_t start_x = rc.x0;
+  if (cmd->data.glyph_run.align == (uint8_t)MPX_ALIGN_CENTER) {
+    start_x = rc.x0 + ((rc.x1 - rc.x0) - total_w) / 2;
+  } else if (cmd->data.glyph_run.align == (uint8_t)MPX_ALIGN_RIGHT) {
+    start_x = rc.x1 - total_w;
+  }
+  if (start_x < rc.x0) {
+    start_x = rc.x0;
+  }
+
+  int32_t cap_h = ((int32_t)face->cap_height * (int32_t)scale_q8 + 128) >> 8;
+  int32_t baseline_y = rc.y0 + ((rc.y1 - rc.y0) + cap_h) / 2;
+
+  uint8_t fg_r = (uint8_t)((cmd->color >> 24) & 0xFFu);
+  uint8_t fg_g = (uint8_t)((cmd->color >> 16) & 0xFFu);
+  uint8_t fg_b = (uint8_t)((cmd->color >> 8) & 0xFFu);
+  uint8_t fg_a = (uint8_t)(cmd->color & 0xFFu);
+  if (fg_a == 0u) {
+    return;
+  }
+
+  const char *p = text;
+  const char *end = text + len;
+  int32_t pen_x_q8 = start_x * 256;
+
+  while (p < end) {
+    uint32_t cp = mpx_utf8_next(&p, end);
+    const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(cp)];
+    if (g->width > 0u && g->height > 0u) {
+      const uint8_t *gpix = atlas + g->offset;
+      if (scale_q8 == 256u) {
+        int32_t gx0 = ((pen_x_q8 + 128) / 256) + (int32_t)g->bearing_x;
+        int32_t gy0 = baseline_y + (int32_t)g->bearing_y;
+        for (uint8_t gy = 0u; gy < g->height; ++gy) {
+          int32_t py = gy0 + (int32_t)gy;
+          if (py < vis.y0 || py >= vis.y1) {
+            continue;
+          }
+          const uint8_t *grow = gpix + (size_t)gy * g->width;
+          for (uint8_t gx = 0u; gx < g->width; ++gx) {
+            int32_t px = gx0 + (int32_t)gx;
+            if (px < vis.x0 || px >= vis.x1) {
+              continue;
+            }
+            uint8_t ga = grow[gx];
+            if (ga > 0u) {
+              uint8_t eff = (uint8_t)(((uint32_t)fg_a * ga + 127u) / 255u);
+              blend_pixel(t, px, py, fg_r, fg_g, fg_b, eff);
+            }
+          }
+        }
+      } else {
+        int32_t gx0_q8 = pen_x_q8 + (int32_t)g->bearing_x * (int32_t)scale_q8;
+        int32_t gy0_q8 =
+            baseline_y * 256 + (int32_t)g->bearing_y * (int32_t)scale_q8;
+        int32_t out_w = ((int32_t)g->width * (int32_t)scale_q8 + 255) / 256;
+        int32_t out_h = ((int32_t)g->height * (int32_t)scale_q8 + 255) / 256;
+        int32_t ix0 = gx0_q8 >= 0 ? (gx0_q8 / 256) : -((255 - gx0_q8) / 256);
+        int32_t iy0 = gy0_q8 >= 0 ? (gy0_q8 / 256) : -((255 - gy0_q8) / 256);
+        for (int32_t oy = 0; oy < out_h; ++oy) {
+          int32_t py = iy0 + oy;
+          if (py < vis.y0 || py >= vis.y1) {
+            continue;
+          }
+          int32_t sy_q8 = (int32_t)(((int64_t)(py * 256 + 128 - gy0_q8) * 256) /
+                                    (int32_t)scale_q8) -
+                          128;
+          int32_t y0 = sy_q8 >= 0 ? (sy_q8 / 256) : -((255 - sy_q8) / 256);
+          int32_t fy = sy_q8 - y0 * 256;
+          for (int32_t ox = 0; ox < out_w; ++ox) {
+            int32_t px = ix0 + ox;
+            if (px < vis.x0 || px >= vis.x1) {
+              continue;
+            }
+            int32_t sx_q8 =
+                (int32_t)(((int64_t)(px * 256 + 128 - gx0_q8) * 256) /
+                          (int32_t)scale_q8) -
+                128;
+            int32_t x0 = sx_q8 >= 0 ? (sx_q8 / 256) : -((255 - sx_q8) / 256);
+            int32_t fx = sx_q8 - x0 * 256;
+            uint32_t a00 = (x0 >= 0 && y0 >= 0 && x0 < g->width && y0 < g->height)
+                               ? gpix[(size_t)y0 * g->width + (size_t)x0]
+                               : 0u;
+            uint32_t a10 = (x0 + 1 >= 0 && y0 >= 0 && x0 + 1 < g->width && y0 < g->height)
+                               ? gpix[(size_t)y0 * g->width + (size_t)(x0 + 1)]
+                               : 0u;
+            uint32_t a01 = (x0 >= 0 && y0 + 1 >= 0 && x0 < g->width && y0 + 1 < g->height)
+                               ? gpix[(size_t)(y0 + 1) * g->width + (size_t)x0]
+                               : 0u;
+            uint32_t a11 = (x0 + 1 >= 0 && y0 + 1 >= 0 && x0 + 1 < g->width &&
+                            y0 + 1 < g->height)
+                               ? gpix[(size_t)(y0 + 1) * g->width + (size_t)(x0 + 1)]
+                               : 0u;
+            uint32_t top = a00 * (uint32_t)(256 - fx) + a10 * (uint32_t)fx;
+            uint32_t bot = a01 * (uint32_t)(256 - fx) + a11 * (uint32_t)fx;
+            uint8_t ga = (uint8_t)((top * (uint32_t)(256 - fy) + bot * (uint32_t)fy + 32768u) >> 16);
+            if (ga > 0u) {
+              uint8_t eff = (uint8_t)(((uint32_t)fg_a * ga + 127u) / 255u);
+              blend_pixel(t, px, py, fg_r, fg_g, fg_b, eff);
+            }
+          }
+        }
+      }
+      r->glyphs_rendered++;
+    }
+    pen_x_q8 += (int32_t)g->advance_px * (int32_t)scale_q8;
+  }
+}
+
+static void draw_video_plane(MpxFbRenderer *r, const MpxFbTarget *t,
+                             FbRectI32 rc, FbRectI32 clip,
+                             const MpxDrawCmd *cmd, int32_t radius_px) {
+  int32_t w = rc.x1 - rc.x0;
+  int32_t h = rc.y1 - rc.y0;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  draw_round_rect(t, rc, clip, cmd->data.video_plane.letterbox_color, 0u, 0,
+                  radius_px);
+
+  MpxFbVideoFrame vf;
+  memset(&vf, 0, sizeof(vf));
+  bool have_frame =
+      (r->video_hook.pull_frame != NULL &&
+       r->video_hook.pull_frame(r->video_hook.ctx, r->video_position_ms, &vf) ==
+           MPX_OK &&
+       vf.y_or_rgba != NULL && vf.width > 0u && vf.height > 0u);
+
+  if (!have_frame) {
+    /* Subtle dark cinema theater backdrop when player is idle/buffering */
+    FbRectI32 vis = rect_intersect(rc, clip);
+    for (int32_t y = vis.y0; y < vis.y1; ++y) {
+      int32_t dy = y - rc.y0;
+      int32_t v_q8 = ((dy * 2 + 1) * 128) / h;
+      for (int32_t x = vis.x0; x < vis.x1; ++x) {
+        int32_t dx = x - rc.x0;
+        uint8_t cov = 255u;
+        if (radius_px > 0) {
+          cov = sdf_cov_u8(
+              sdf_round_box_q4(dx, dy, w, h, radius_px, MPX_CORNER_ALL));
+          if (cov == 0u) {
+            continue;
+          }
+        }
+        uint8_t cr = 0u, cg = 0u, cb = 0u;
+        int32_t u_q8 = ((dx * 2 + 1) * 128) / w;
+        cinema_fallback_rgb(1101u + cmd->data.video_plane.plane_id, u_q8, v_q8,
+                            x, y, &cr, &cg, &cb);
+        blend_pixel(t, x, y, cr, cg, cb, cov);
+      }
+    }
+    r->video_planes_rendered++;
+    return;
+  }
+
+  /* Aspect-fit decoded picture inside rc */
+  int32_t fit_w = w;
+  int32_t fit_h = (int32_t)(((int64_t)w * vf.height) / vf.width);
+  if (fit_h > h) {
+    fit_h = h;
+    fit_w = (int32_t)(((int64_t)h * vf.width) / vf.height);
+  }
+  if (fit_w <= 0 || fit_h <= 0) {
+    return;
+  }
+  FbRectI32 dst = {rc.x0 + (w - fit_w) / 2, rc.y0 + (h - fit_h) / 2,
+                   rc.x0 + (w - fit_w) / 2 + fit_w,
+                   rc.y0 + (h - fit_h) / 2 + fit_h};
+  FbRectI32 vis = rect_intersect(dst, clip);
+  if (vis.x0 >= vis.x1 || vis.y0 >= vis.y1) {
+    return;
+  }
+
+  for (int32_t y = vis.y0; y < vis.y1; ++y) {
+    int32_t dy = y - dst.y0;
+    uint32_t sy = (uint32_t)(((int64_t)dy * vf.height) / fit_h);
+    if (sy >= vf.height) {
+      sy = (uint32_t)vf.height - 1u;
+    }
+    const uint8_t *py = vf.y_or_rgba + (size_t)sy * vf.y_stride;
+    const uint8_t *pu =
+        vf.u_plane != NULL ? (vf.u_plane + (size_t)(sy >> 1) * vf.uv_stride)
+                           : NULL;
+    const uint8_t *pv =
+        vf.v_plane != NULL ? (vf.v_plane + (size_t)(sy >> 1) * vf.uv_stride)
+                           : NULL;
+    int32_t rdy = y - rc.y0;
+    for (int32_t x = vis.x0; x < vis.x1; ++x) {
+      int32_t dx = x - dst.x0;
+      uint8_t cov = 255u;
+      if (radius_px > 0) {
+        cov = sdf_cov_u8(sdf_round_box_q4(x - rc.x0, rdy, w, h, radius_px,
+                                          MPX_CORNER_ALL));
+        if (cov == 0u) {
+          continue;
+        }
+      }
+      uint32_t sx = (uint32_t)(((int64_t)dx * vf.width) / fit_w);
+      if (sx >= vf.width) {
+        sx = (uint32_t)vf.width - 1u;
+      }
+      uint8_t cr = 0u, cg = 0u, cb = 0u;
+      if (vf.format == MPX_FB_VIDEO_RGBA8888) {
+        const uint8_t *p = py + (size_t)sx * 4u;
+        cr = p[0];
+        cg = p[1];
+        cb = p[2];
+      } else if (pu != NULL && pv != NULL) {
+        int32_t u = (int32_t)pu[sx >> 1] - 128;
+        int32_t v = (int32_t)pv[sx >> 1] - 128;
+        int32_t ir, ig, ib;
+        if (vf.full_range) {
+          int32_t c = (int32_t)py[sx] * 256;
+          ir = (c + 359 * v + 128) >> 8;
+          ig = (c - 88 * u - 183 * v + 128) >> 8;
+          ib = (c + 454 * u + 128) >> 8;
+        } else {
+          int32_t c = ((int32_t)py[sx] - 16) * 298;
+          ir = (c + 409 * v + 128) >> 8;
+          ig = (c - 100 * u - 208 * v + 128) >> 8;
+          ib = (c + 516 * u + 128) >> 8;
+        }
+        cr = clamp_u8_i32(ir);
+        cg = clamp_u8_i32(ig);
+        cb = clamp_u8_i32(ib);
+      }
+      blend_pixel(t, x, y, cr, cg, cb, cov);
+    }
+  }
+  r->video_planes_rendered++;
+}
+
+/* ============================================================================
+ * Public API
+ * ============================================================================ */
+
+void mpx_fb_renderer_init(MpxFbRenderer *r, uint8_t *tex_pool_opt,
+                          size_t tex_pool_cap) {
+  if (r == NULL) {
+    return;
+  }
+  memset(r, 0, sizeof(*r));
+  r->tex_pool = tex_pool_opt;
+  r->tex_pool_cap = tex_pool_opt != NULL ? tex_pool_cap : 0u;
+}
+
+void mpx_fb_renderer_set_video_hook(MpxFbRenderer *r, MpxFbVideoHook hook) {
+  if (r != NULL) {
+    r->video_hook = hook;
+  }
+}
+
+void mpx_fb_renderer_set_video_position_ms(MpxFbRenderer *r,
+                                           uint64_t position_ms) {
+  if (r != NULL) {
+    r->video_position_ms = position_ms;
+  }
+}
+
+MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
+                                uint16_t width, uint16_t height,
+                                const uint8_t *rgba_pixels, size_t byte_len) {
+  if (r == NULL || texture_id == 0u || width == 0u || height == 0u ||
+      rgba_pixels == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  size_t required = (size_t)width * (size_t)height * 4u;
+  if (byte_len < required) {
+    return MPX_ERR_INVALID_ARG;
+  }
+
+  size_t slot_idx = MPX_FB_MAX_TEXTURES;
+  for (size_t i = 0u; i < MPX_FB_MAX_TEXTURES; ++i) {
+    if (r->textures[i].in_use && r->textures[i].texture_id == texture_id) {
+      slot_idx = i;
+      break;
+    }
+    if (!r->textures[i].in_use && slot_idx == MPX_FB_MAX_TEXTURES) {
+      slot_idx = i;
+    }
+  }
+  if (slot_idx == MPX_FB_MAX_TEXTURES) {
+    return MPX_ERR_CAPACITY;
+  }
+
+  MpxFbTexSlot *slot = &r->textures[slot_idx];
+  size_t slot_cap =
+      (r->tex_pool != NULL) ? (r->tex_pool_cap / MPX_FB_MAX_TEXTURES) : 0u;
+  uint16_t dst_w = width;
+  uint16_t dst_h = height;
+  if (slot_cap > 0u) {
+    while ((size_t)dst_w * (size_t)dst_h * 4u > slot_cap && dst_w > 1u &&
+           dst_h > 1u) {
+      dst_w = (uint16_t)((dst_w + 1u) >> 1);
+      dst_h = (uint16_t)((dst_h + 1u) >> 1);
+    }
+    size_t dst_bytes = (size_t)dst_w * (size_t)dst_h * 4u;
+    if (dst_bytes <= slot_cap) {
+      uint32_t offset = (uint32_t)(slot_idx * slot_cap);
+      uint8_t *dst = r->tex_pool + offset;
+      if (dst_w == width && dst_h == height) {
+        memcpy(dst, rgba_pixels, dst_bytes);
+      } else {
+        for (uint16_t y = 0u; y < dst_h; ++y) {
+          uint32_t sy = ((uint32_t)y * height) / dst_h;
+          for (uint16_t x = 0u; x < dst_w; ++x) {
+            uint32_t sx = ((uint32_t)x * width) / dst_w;
+            memcpy(dst + ((size_t)y * dst_w + x) * 4u,
+                   rgba_pixels + ((size_t)sy * width + sx) * 4u, 4u);
+          }
+        }
+      }
+      slot->pool_offset = offset;
+      slot->byte_len = (uint32_t)dst_bytes;
+    } else {
+      slot->pool_offset = 0u;
+      slot->byte_len = 0u;
+    }
+  } else {
+    slot->pool_offset = 0u;
+    slot->byte_len = 0u;
+  }
+
+  slot->in_use = true;
+  slot->texture_id = texture_id;
+  slot->width = dst_w;
+  slot->height = dst_h;
+  slot->avg_rgba = ((uint32_t)rgba_pixels[0] << 24) |
+                   ((uint32_t)rgba_pixels[1] << 16) |
+                   ((uint32_t)rgba_pixels[2] << 8) | rgba_pixels[3];
+  return MPX_OK;
+}
+
+MpxStatus mpx_fb_destroy_texture(MpxFbRenderer *r, uint32_t texture_id) {
+  if (r == NULL || texture_id == 0u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  for (size_t i = 0u; i < MPX_FB_MAX_TEXTURES; ++i) {
+    if (r->textures[i].in_use && r->textures[i].texture_id == texture_id) {
+      memset(&r->textures[i], 0, sizeof(r->textures[i]));
+      return MPX_OK;
+    }
+  }
+  return MPX_ERR_NOT_FOUND;
+}
+
+MpxStatus mpx_fb_render_drawlist(MpxFbRenderer *r, const MpxFbTarget *target,
+                                 const MpxDrawList *list) {
+  if (r == NULL || target == NULL || list == NULL || target->pixels == NULL ||
+      target->width == 0u || target->height == 0u ||
+      target->stride_px < target->width) {
+    return MPX_ERR_INVALID_ARG;
+  }
+
+  /* Clear canvas to Multiplex canonical background color */
+  uint32_t bg = mpx_multiplex_palette().bg_canvas;
+  uint32_t clear_px = pack_pixel(
+      target->format, (uint8_t)((bg >> 24) & 0xFFu),
+      (uint8_t)((bg >> 16) & 0xFFu), (uint8_t)((bg >> 8) & 0xFFu), 255u);
+  for (uint32_t y = 0u; y < target->height; ++y) {
+    uint32_t *row = &target->pixels[(size_t)y * target->stride_px];
+    for (uint32_t x = 0u; x < target->width; ++x) {
+      row[x] = clear_px;
+    }
+  }
+
+  int32_t vw = list->layout.viewport.w > 0 ? list->layout.viewport.w
+                                           : (int32_t)target->width;
+  int32_t vh = list->layout.viewport.h > 0 ? list->layout.viewport.h
+                                           : (int32_t)target->height;
+
+  FbRectI32 clip_stack[MPX_MAX_CLIP_DEPTH + 1];
+  int clip_top = 0;
+  clip_stack[0] = (FbRectI32){0, 0, (int32_t)target->width,
+                              (int32_t)target->height};
+
+  for (size_t i = 0u; i < list->cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list->cmds[i];
+    FbRectI32 clip = clip_stack[clip_top];
+    FbRectI32 rc = map_rect(cmd->rect, vw, vh, (int32_t)target->width,
+                            (int32_t)target->height);
+    int32_t stroke = scale_coord(cmd->stroke_px, vh, (int32_t)target->height);
+    if (cmd->stroke_px > 0u && stroke < 1) {
+      stroke = 1;
+    }
+
+    switch ((MpxDrawCmdType)cmd->type) {
+    case MPX_DRAW_CLIP_PUSH:
+      if (clip_top < MPX_MAX_CLIP_DEPTH) {
+        clip_top++;
+        clip_stack[clip_top] = rect_intersect(clip, rc);
+      }
+      break;
+    case MPX_DRAW_CLIP_POP:
+      if (clip_top > 0) {
+        clip_top--;
+      }
+      break;
+    case MPX_DRAW_FILL_RECT:
+      draw_round_rect(target, rc, clip, cmd->color,
+                      cmd->data.fill_rect.border_color, stroke, 0);
+      break;
+    case MPX_DRAW_ROUND_RECT_9SLICE: {
+      int32_t rad = scale_coord(cmd->data.round_rect.radius_px, vh,
+                                (int32_t)target->height);
+      draw_round_rect(target, rc, clip, cmd->color,
+                      cmd->data.round_rect.border_color, stroke, rad);
+      break;
+    }
+    case MPX_DRAW_TEXTURE_QUAD: {
+      int32_t rad = scale_coord(cmd->data.texture_quad.radius_px, vh,
+                                (int32_t)target->height);
+      draw_texture_quad(r, target, rc, clip, cmd, rad);
+      break;
+    }
+    case MPX_DRAW_GLYPH_RUN:
+      draw_glyph_run(r, target, list, cmd, vw, vh, clip);
+      break;
+    case MPX_DRAW_VIDEO_PLANE: {
+      int32_t rad = scale_coord(cmd->data.video_plane.radius_px, vh,
+                                (int32_t)target->height);
+      draw_video_plane(r, target, rc, clip, cmd, rad);
+      break;
+    }
+    case MPX_DRAW_GRADIENT_QUAD: {
+      int32_t rad = scale_coord(cmd->data.gradient_quad.radius_px, vh,
+                                (int32_t)target->height);
+      draw_gradient_quad(target, rc, clip, cmd, rad);
+      break;
+    }
+    case MPX_DRAW_SHADOW_RECT: {
+      int32_t rad = scale_coord(cmd->data.shadow_rect.radius_px, vh,
+                                (int32_t)target->height);
+      int32_t spread = scale_coord(cmd->data.shadow_rect.spread_px, vh,
+                                   (int32_t)target->height);
+      draw_shadow_rect(target, rc, clip, cmd->color, rad, spread);
+      break;
+    }
+    default:
+      break;
+    }
+    r->cmds_rendered++;
+  }
+
+  r->frames_rendered++;
+  return MPX_OK;
+}

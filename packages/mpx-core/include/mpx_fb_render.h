@@ -1,0 +1,110 @@
+#ifndef MPX_FB_RENDER_H
+#define MPX_FB_RENDER_H
+
+/*
+ * Multiplex Zero-Malloc Pure-C11 Software Framebuffer DrawList Renderer
+ *
+ * Renders every MpxDrawCmdType (FILL_RECT, ROUND_RECT_9SLICE, TEXTURE_QUAD,
+ * GLYPH_RUN via Inter mpx_font_atlas.h, VIDEO_PLANE via BT.601 YUV420p/RGBA8,
+ * CLIP_PUSH/POP, GRADIENT_QUAD with 4x4 Bayer dithering, SHADOW_RECT) directly
+ * into any console's linear framebuffer (GS CT32, NV2A XVideo, RSX XRGB8,
+ * Xenos, Switch NWindow RGBA8, PS4/PS5 VideoOut BGRA8, Win32/GDK DIB).
+ *
+ * Strictly zero heap allocations (passes nm -u audit) and zero <math.h>
+ * dependency so every bare-metal and console SDK builds cleanly.
+ */
+
+#include "mpx_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum MpxFbPixelFormat {
+  MPX_FB_PIX_RGBA8888 = 0,     /* uint32 word: (R<<24)|(G<<16)|(B<<8)|A */
+  MPX_FB_PIX_ABGR8888 = 1,     /* uint32 word: (A<<24)|(B<<16)|(G<<8)|R (LE R,G,B,A) */
+  MPX_FB_PIX_ARGB8888 = 2,     /* uint32 word: (A<<24)|(R<<16)|(G<<8)|B (LE B,G,R,A / BE A,R,G,B) */
+  MPX_FB_PIX_PS2_ABGR8888 = 3  /* PS2 GS PSMCT32: (A_GS<<24)|(B<<16)|(G<<8)|R, A_GS=0..0x80 */
+} MpxFbPixelFormat;
+
+typedef struct MpxFbTarget {
+  uint32_t *pixels;
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride_px;
+  MpxFbPixelFormat format;
+  bool even_scanlines;
+} MpxFbTarget;
+
+typedef enum MpxFbVideoFormat {
+  MPX_FB_VIDEO_YUV420P = 0,
+  MPX_FB_VIDEO_RGBA8888 = 1
+} MpxFbVideoFormat;
+
+typedef struct MpxFbVideoFrame {
+  MpxFbVideoFormat format;
+  const uint8_t *y_or_rgba;
+  const uint8_t *u_plane;
+  const uint8_t *v_plane;
+  uint16_t width;
+  uint16_t height;
+  uint16_t y_stride;
+  uint16_t uv_stride;
+  bool full_range;
+  uint64_t pts_ms;
+} MpxFbVideoFrame;
+
+typedef struct MpxFbVideoHook {
+  void *ctx;
+  MpxStatus (*pull_frame)(void *ctx, uint64_t position_ms,
+                          MpxFbVideoFrame *out_frame);
+} MpxFbVideoHook;
+
+enum {
+  MPX_FB_MAX_TEXTURES = 16
+};
+
+typedef struct MpxFbTexSlot {
+  bool in_use;
+  uint32_t texture_id;
+  uint16_t width;
+  uint16_t height;
+  uint32_t pool_offset;
+  uint32_t byte_len;
+  uint32_t avg_rgba;
+} MpxFbTexSlot;
+
+typedef struct MpxFbRenderer {
+  MpxFbTexSlot textures[MPX_FB_MAX_TEXTURES];
+  uint8_t *tex_pool;
+  size_t tex_pool_cap;
+  MpxFbVideoHook video_hook;
+  uint64_t video_position_ms;
+  uint32_t frames_rendered;
+  uint32_t cmds_rendered;
+  uint32_t glyphs_rendered;
+  uint32_t video_planes_rendered;
+} MpxFbRenderer;
+
+void mpx_fb_renderer_init(MpxFbRenderer *r, uint8_t *tex_pool_opt,
+                          size_t tex_pool_cap);
+
+void mpx_fb_renderer_set_video_hook(MpxFbRenderer *r, MpxFbVideoHook hook);
+
+void mpx_fb_renderer_set_video_position_ms(MpxFbRenderer *r,
+                                           uint64_t position_ms);
+
+MpxStatus mpx_fb_upload_texture(MpxFbRenderer *r, uint32_t texture_id,
+                                uint16_t width, uint16_t height,
+                                const uint8_t *rgba_pixels, size_t byte_len);
+
+MpxStatus mpx_fb_destroy_texture(MpxFbRenderer *r, uint32_t texture_id);
+
+MpxStatus mpx_fb_render_drawlist(MpxFbRenderer *r, const MpxFbTarget *target,
+                                 const MpxDrawList *list);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MPX_FB_RENDER_H */
