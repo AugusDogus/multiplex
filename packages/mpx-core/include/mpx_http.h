@@ -100,6 +100,10 @@ MpxStatus mpx_json_find_bool(MpxStrSlice obj, const char *key, bool *out);
 MpxStatus mpx_json_array_next(MpxStrSlice *arr_cursor, bool *is_first,
                               MpxStrSlice *out_item);
 
+MpxStatus mpx_json_object_next(MpxStrSlice *obj_cursor, bool *is_first,
+                               char *out_key, size_t key_cap,
+                               MpxStrSlice *out_val);
+
 /* ============================================================================
  * Bounded Plex XML Tag & Attribute Extractor (Zero Malloc)
  * ============================================================================ */

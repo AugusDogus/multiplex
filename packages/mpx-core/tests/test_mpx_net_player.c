@@ -290,6 +290,8 @@ static void websocket(int fd, const char *request) {
     uint8_t data[512], frame[512];
     assert(read_frame(fd, data, sizeof(data)).opcode == MPX_WS_TEXT);
     assert(strstr((char *)data, "\"Hello\""));
+    assert(read_frame(fd, data, sizeof(data)).opcode == MPX_WS_TEXT);
+    assert(!strcmp((char *)data, "{\"List\":{}}"));
     send_text(fd, "\x81\x0c{\"Hello\":{}}");
     if (!reconnect) {
       reconnect = true;
@@ -316,6 +318,8 @@ static void websocket(int fd, const char *request) {
   MpxWsFrame hello = read_frame(fd, data, sizeof(data));
   assert(hello.opcode == 1 && strstr((char *)data, "\"Hello\"") &&
          strstr((char *)data, "\"room-1\""));
+  MpxWsFrame list_req = read_frame(fd, data, sizeof(data));
+  assert(list_req.opcode == 1 && !strcmp((char *)data, "{\"List\":{}}"));
   MpxWsFrame pong = read_frame(fd, data, sizeof(data));
   assert(pong.opcode == 10 && pong.payload_len == 2 && !memcmp(data, "hi", 2));
   send_text(fd, "\x81\x0c{\"Hello\":{}}");
@@ -404,8 +408,8 @@ static bool handle_request(int fd) {
     assert(sscanf(authority, "Host: auth.test:%u", &port) == 1);
     char resources[512];
     snprintf(resources, sizeof(resources),
-             "[{\"provides\":\"server\",\"clientIdentifier\":\"server-1\","
-             "\"accessToken\":\"pms-token\",\"connections\":["
+             "[{\"provides\":\"server,controller\",\"clientIdentifier\":"
+             "\"server-1\",\"accessToken\":\"pms-token\",\"connections\":["
              "{\"uri\":\"http://other.test:%u\"},"
              "{\"uri\":\"http://127.0.0.1:%u\"}]}]",
              port, port);
@@ -436,9 +440,11 @@ static bool handle_request(int fd) {
       send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
     else
       library_page(fd, req);
+  } else if (strstr(req, "GET /livetv/dvrs ")) {
+    send_text(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
   } else if (strstr(req, "GET /livetv/epg ")) {
     respond(fd, "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"301\","
-                "\"title\":\"On Air\"}]}}");
+                "\"title\":\"On Air\",\"vcn\":\"4.1\"}]}}");
   } else if (strstr(req, "GET "
                          "/:/"
                          "timeline?ratingKey=101&state=playing&time=1500&"
@@ -446,7 +452,7 @@ static bool handle_request(int fd) {
     send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
   } else if (strstr(req, "GET /video/:/transcode/universal/decision?")) {
     assert(strstr(req, "hasMDE=1&") &&
-           strstr(req, "X-Plex-Platform: Web\r\n"));
+           strstr(req, "X-Plex-Platform: Console\r\n"));
     respond(fd, "{\"MediaContainer\":{\"generalDecisionCode\":1001}}");
   } else if (strstr(req, "GET /video/:/transcode/universal/start.m3u8?")) {
     if (strstr(req, "X-Plex-Token=expired-playlist ")) {
@@ -1763,7 +1769,8 @@ static void test_tls(const char *ca_file, const char *cert, const char *key) {
 #endif
 
 typedef struct LiveQuirksHttp {
-  int epg_403_hits;
+  int dvr_403_hits;
+  int legacy_epg_hits;
   int decision_hits;
   int start_hits;
 } LiveQuirksHttp;
@@ -1782,20 +1789,31 @@ static MpxStatus live_quirks_http(void *ctx, const char *method,
   if (strstr(url, "/library/sections/1/all")) {
     payload = "{\"MediaContainer\":{\"size\":1,\"totalSize\":1,\"Metadata\":["
               "{\"ratingKey\":\"383633\",\"title\":\"12 Angry Men\","
-              "\"duration\":5768768}]}}";
+              "\"year\":1957,\"duration\":5768768}]}}";
+    resp->status_code = 200;
+  } else if (strstr(url, "/library/sections/2/all")) {
+    payload = "{\"MediaContainer\":{\"size\":1,\"totalSize\":1,\"Metadata\":["
+              "{\"ratingKey\":\"9001\",\"title\":\"Pilot\","
+              "\"grandparentTitle\":\"Silo\",\"parentIndex\":1,\"index\":1,"
+              "\"duration\":2700000}]}}";
     resp->status_code = 200;
   } else if (strstr(url, "/library/sections")) {
-    payload = "{\"MediaContainer\":{\"size\":1,\"Directory\":["
-              "{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Movies\"}]}}";
+    payload = "{\"MediaContainer\":{\"size\":2,\"Directory\":["
+              "{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Movies\"},"
+              "{\"key\":\"2\",\"type\":\"show\",\"title\":\"Shows\"}]}}";
     resp->status_code = 200;
-  } else if (strstr(url, "/livetv/epg")) {
-    q->epg_403_hits++;
+  } else if (strstr(url, "/livetv/dvrs")) {
+    q->dvr_403_hits++;
     payload = "<html>403 Forbidden</html>";
     resp->status_code = 403;
+  } else if (strstr(url, "/livetv/epg")) {
+    q->legacy_epg_hits++;
+    payload = "<html>404 Not Found</html>";
+    resp->status_code = 404;
   } else if (strstr(url, "/video/:/transcode/universal/decision")) {
     q->decision_hits++;
     assert(strstr(url, "hasMDE=1") != NULL);
-    assert(headers && strstr(headers, "X-Plex-Platform: Web") != NULL);
+    assert(headers && strstr(headers, "X-Plex-Platform: Console") != NULL);
     payload = "{\"MediaContainer\":{\"generalDecisionCode\":1001}}";
     resp->status_code = 200;
   } else {
@@ -1839,9 +1857,14 @@ static void test_live_pms_quirks(void) {
   MpxAppConfig cfg = {"test", "mpx-live-test", MPX_TIER_2, 1024u * 1024u};
   OK(mpx_app_init(&app, &cfg, 0));
   OK(mpx_plex_fetch_catalog(&c, &app));
-  assert(state.epg_403_hits == 1);
+  assert(state.dvr_403_hits == 1 && state.legacy_epg_hits == 0);
   assert(app.shelves[MPX_MEDIA_MOVIE].item_count == 1 &&
-         !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[0].rating_key, "383633"));
+         !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[0].rating_key, "383633") &&
+         !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[0].subtitle,
+                 "1957 \xC2\xB7 1h 37m"));
+  assert(app.shelves[MPX_MEDIA_TV].item_count == 1 &&
+         !strcmp(app.shelves[MPX_MEDIA_TV].items[0].subtitle,
+                 "S1 \xC2\xB7 E1 \xC2\xB7 45m"));
   MpxMediaHal media = {.ctx = &state,
                        .open_stream = fake_media_open_count,
                        .play = fake_media_play_ok};

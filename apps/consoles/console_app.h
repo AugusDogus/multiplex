@@ -116,9 +116,11 @@ typedef struct MpxConsoleAppState {
   /* SyncPlay: the last local claim sent, seek command id and pause state. */
   uint64_t ws_sent_command, ws_seek_command;
   bool ws_last_paused;
-  /* The room app.sync belongs to. Survives failed sends and reconnects; only
-   * leaving the room screen or a 401 clears it. */
+  bool ws_ready_dirty;
+  /* The room app.sync belongs to. Survives reconnects; leaving or a 401 clears
+   * it. Unacknowledged claims roll back on disconnect. */
   char room_sync_code[MPX_APP_ROOM_CODE_MAX];
+  char room_source_uri[256];
   /* SyncPlay diagnostics: frames sent and remote corrections applied. */
   uint64_t ws_states_sent, sync_hard_seeks, sync_soft_nudges;
 #ifdef MPX_ENABLE_TLS
@@ -418,6 +420,12 @@ static inline void mpx_console_handle_unauthorized(MpxConsoleAppState *s) {
   if (s->plex.ws_connected) {
     (void)mpx_plex_ws_close(&s->plex);
   }
+  if ((s->app.room_code[0] != '\0' || s->room_sync_code[0] != '\0') &&
+      s->plex.token[0] != '\0') {
+    const char *code =
+        s->app.room_code[0] != '\0' ? s->app.room_code : s->room_sync_code;
+    (void)mpx_plex_leave_room(&s->plex, s->together_url, code);
+  }
   s->room_sync_code[0] = '\0';
   if (s->uses_discovery) {
     s->discover_after_pin = true;
@@ -623,14 +631,14 @@ static inline const MpxCatalogItem *mpx_console_room_media(const MpxApp *app) {
 }
 
 /* Joins the account's Watch Together room for the current title over
- * /rooms, creating one when none matches its sourceUri, then sends the
- * SyncPlay Hello. A room other than room_sync_code starts SyncPlay
- * arbitration from commandId 0. A reconnect to the same room keeps app.sync
- * and resends an unacknowledged local claim, since it may never have reached
- * the room. Each discovery resolves from the configured SyncPlay origin, so
- * an earlier room's advertised origin never leaks into the next room. The
- * advertised origin receives the account token, so an untrusted one fails
- * the join (mpx_plex_resolve_syncplay_url). */
+ * /rooms, creating one when none matches its sourceUri, then sends SyncPlay
+ * Hello, Set.file and List. A room other than room_sync_code starts SyncPlay
+ * arbitration from commandId 0. Disconnects cleanly roll back unacknowledged
+ * local claims so stale pre-disconnect claims are never blindly replayed over
+ * newer room state. Each discovery resolves from the configured SyncPlay
+ * origin, so an earlier room's advertised origin never leaks into the next
+ * room. The advertised origin receives the account token, so an untrusted one
+ * fails the join (mpx_plex_resolve_syncplay_url). */
 static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
   if (s->app.room_code[0] == '\0') {
     const MpxCatalogItem *item = mpx_console_room_media(&s->app);
@@ -672,6 +680,8 @@ static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
       return st;
     }
     snprintf(s->app.room_code, sizeof(s->app.room_code), "%s", room.code);
+    snprintf(s->room_source_uri, sizeof(s->room_source_uri), "%s", source_uri);
+    mpx_plex_apply_room_users(&room, &s->app, s->plex.client_id);
   }
   if (strcmp(s->app.room_code, s->room_sync_code) != 0) {
     MpxDriftConfig drift = s->app.sync.drift;
@@ -685,24 +695,46 @@ static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
     s->ws_seek_command = 0u;
     snprintf(s->room_sync_code, sizeof(s->room_sync_code), "%s",
              s->app.room_code);
-  } else if (s->app.sync.authority == MPX_AUTH_CLAIMED) {
-    printf("MPX_SYNC resend_claim cmd=%" PRIu64 " room=%s\n",
-           s->app.sync.command_id, s->app.room_code);
-    s->ws_sent_command = 0u;
   }
-  return mpx_plex_ws_connect(&s->plex, s->app.room_code);
+  return mpx_plex_ws_connect_for_media(&s->plex, s->app.room_code,
+                                       s->room_source_uri);
+}
+
+static inline void mpx_console_rollback_disconnect(MpxConsoleAppState *s) {
+  mpx_sync_rollback_unacked(&s->app.sync);
+  s->app.player_paused = s->app.sync.paused;
+  s->ws_last_paused = s->app.sync.paused;
+  s->ws_sent_command = s->app.sync.command_id;
+  s->ws_seek_command = 0u;
+  s->ws_ready_dirty = false;
+  s->app.room_code[0] = '\0';
 }
 
 static inline void mpx_console_update_room(MpxConsoleAppState *s,
                                            MpxMediaHal *media) {
   bool in_room = s->app.screen == MPX_SCREEN_ROOM;
   if (!in_room) {
+    char leave_code[MPX_APP_ROOM_CODE_MAX];
+    snprintf(leave_code, sizeof(leave_code), "%s",
+             s->app.room_code[0] != '\0' ? s->app.room_code
+                                         : s->room_sync_code);
     if (s->plex.ws_connected) {
       printf("MPX_SYNC close=%d\n", (int)mpx_plex_ws_close(&s->plex));
+    }
+    if (leave_code[0] != '\0' && s->plex.token[0] != '\0') {
+      MpxStatus lst =
+          mpx_plex_leave_room(&s->plex, s->together_url, leave_code);
+      printf("MPX_SYNC leave=%d room=%s\n", (int)lst, leave_code);
     }
     /* Rediscover on the next entry: the room may be gone by then. */
     s->app.room_code[0] = '\0';
     s->room_sync_code[0] = '\0';
+    s->room_source_uri[0] = '\0';
+    s->ws_ready_dirty = false;
+    if (!s->app.is_demo_mode) {
+      s->app.seat_count = 0u;
+      s->app.local_seat_index = 0u;
+    }
     return;
   }
   if (!s->plex.ws_connected && s->now_ms >= s->next_ws_retry_ms) {
@@ -721,6 +753,18 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
   }
   if (!s->plex.ws_connected) {
     return;
+  }
+  if (s->ws_ready_dirty) {
+    s->ws_ready_dirty = false;
+    if (s->app.local_seat_index < s->app.seat_count) {
+      bool ready = s->app.seats[s->app.local_seat_index].ready;
+      MpxStatus rst = mpx_plex_ws_send_ready(&s->plex, ready);
+      printf("MPX_SYNC ready=%d st=%d\n", (int)ready, (int)rst);
+      if (rst != MPX_OK && !s->plex.ws_connected) {
+        mpx_console_rollback_disconnect(s);
+        return;
+      }
+    }
   }
   if (s->app.player_paused != s->ws_last_paused &&
       s->app.player_paused != s->app.sync.paused) {
@@ -748,9 +792,9 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
            (int)s->app.sync.paused, (int)do_seek, (int)st);
     if (st != MPX_OK) {
       if (!s->plex.ws_connected) {
-        s->app.room_code[0] = '\0';
+        mpx_console_rollback_disconnect(s);
       }
-      return; /* Not marked sent, so the claim is retried. */
+      return;
     }
     s->ws_sent_command = s->app.sync.command_id;
     s->ws_states_sent++;
@@ -759,7 +803,7 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
   for (int i = 0; i < 4 && s->plex.ws_connected; ++i) {
     MpxSyncEvent evt;
     MpxStatus st =
-        mpx_plex_ws_poll_sync(&s->plex, &s->app.sync, s->now_ms, &evt);
+        mpx_plex_ws_poll_room(&s->plex, &s->app, s->now_ms, &evt);
     if (st == MPX_OK) {
       st = mpx_console_apply_remote(s, media, &evt);
       if (st != MPX_OK) {
@@ -773,9 +817,8 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
       if (s->plex.ws_connected) {
         (void)mpx_plex_ws_close(&s->plex);
       }
-      /* Rediscover on reconnect so a deleted room is replaced while
-       * room_sync_code preserves same-room arbitration and pending claims. */
-      s->app.room_code[0] = '\0';
+      /* Roll back unacked claims on disconnect and rediscover on reconnect. */
+      mpx_console_rollback_disconnect(s);
     }
     break;
   }
@@ -784,6 +827,12 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
 static inline void mpx_console_tick(MpxConsoleAppState *s,
                                     MpxInputState input) {
   if (s->link != MPX_CONSOLE_LINK_PIN) {
+    if (s->link == MPX_CONSOLE_LINK_ONLINE &&
+        s->app.screen == MPX_SCREEN_ROOM &&
+        s->app.room_zone == MPX_ROOM_FOCUS_READY &&
+        (input.buttons_pressed & MPX_BTN_ACCEPT) != 0u) {
+      s->ws_ready_dirty = true;
+    }
     (void)mpx_app_tick(&s->app, &input, s->now_ms);
     return;
   }
@@ -883,6 +932,12 @@ static inline void mpx_console_app_finish(MpxConsoleAppState *s,
   mpx_console_retry_stop(s, true);
   if (s->plex.ws_connected) {
     (void)mpx_plex_ws_close(&s->plex);
+  }
+  if ((s->app.room_code[0] != '\0' || s->room_sync_code[0] != '\0') &&
+      s->plex.token[0] != '\0') {
+    const char *code =
+        s->app.room_code[0] != '\0' ? s->app.room_code : s->room_sync_code;
+    (void)mpx_plex_leave_room(&s->plex, s->together_url, code);
   }
   printf("MPX_CONSOLE exit link=%d screen=%d frames=%" PRIu64 "\n",
          (int)s->link, (int)s->app.screen, s->app.perf.frame_index);

@@ -9,11 +9,72 @@
  * Static Presets & Helpers (Zero Malloc)
  * ============================================================================ */
 
-static const char *const k_audio_tracks[2] = {
-    "Audio: Original 5.1 Surround", "Audio: Stereo Downmix (AAC)"};
+size_t mpx_format_episode_code(uint32_t season, uint32_t episode, char *out,
+                               size_t out_cap) {
+  if (out == NULL || out_cap == 0u) {
+    return 0u;
+  }
+  int n = snprintf(out, out_cap, "S%" PRIu32 " \xC2\xB7 E%" PRIu32, season,
+                   episode);
+  if (n < 0) {
+    out[0] = '\0';
+    return 0u;
+  }
+  return (size_t)n < out_cap ? (size_t)n : (out_cap - 1u);
+}
 
-static const char *const k_sub_tracks[2] = {"Subtitles: Off",
-                                            "Subtitles: English (SDH)"};
+size_t mpx_format_duration(uint64_t duration_ms, char *out, size_t out_cap) {
+  if (out == NULL || out_cap == 0u) {
+    return 0u;
+  }
+  uint64_t total_min =
+      duration_ms == 0u ? 0u : ((duration_ms - 1u) / UINT64_C(60000)) + 1u;
+  uint64_t hours = total_min / 60u;
+  uint64_t mins = total_min % 60u;
+  int n = 0;
+  if (hours == 0u) {
+    n = snprintf(out, out_cap, "%" PRIu64 "m", mins);
+  } else if (mins == 0u) {
+    n = snprintf(out, out_cap, "%" PRIu64 "h", hours);
+  } else {
+    n = snprintf(out, out_cap, "%" PRIu64 "h %" PRIu64 "m", hours, mins);
+  }
+  if (n < 0) {
+    out[0] = '\0';
+    return 0u;
+  }
+  return (size_t)n < out_cap ? (size_t)n : (out_cap - 1u);
+}
+
+size_t mpx_format_remaining_time(uint64_t duration_ms, uint64_t view_offset_ms,
+                                 char *out, size_t out_cap) {
+  if (out == NULL || out_cap == 0u) {
+    return 0u;
+  }
+  uint64_t rem_ms =
+      duration_ms > view_offset_ms ? (duration_ms - view_offset_ms) : 0u;
+  char dur_buf[32];
+  (void)mpx_format_duration(rem_ms, dur_buf, sizeof(dur_buf));
+  int n = snprintf(out, out_cap, "%s left", dur_buf);
+  if (n < 0) {
+    out[0] = '\0';
+    return 0u;
+  }
+  return (size_t)n < out_cap ? (size_t)n : (out_cap - 1u);
+}
+
+size_t mpx_format_item_count(size_t count, char *out, size_t out_cap) {
+  if (out == NULL || out_cap == 0u) {
+    return 0u;
+  }
+  int n = count == 1u ? snprintf(out, out_cap, "1 item")
+                      : snprintf(out, out_cap, "%zu items", count);
+  if (n < 0) {
+    out[0] = '\0';
+    return 0u;
+  }
+  return (size_t)n < out_cap ? (size_t)n : (out_cap - 1u);
+}
 
 static MpxColor mpx_with_alpha(MpxColor rgba, uint8_t alpha) {
   return (rgba & UINT32_C(0xFFFFFF00)) | (uint32_t)alpha;
@@ -40,6 +101,7 @@ static void init_item(MpxCatalogItem *it, MpxMediaKind kind, uint32_t tex_id,
   memset(it, 0, sizeof(*it));
   it->kind = kind;
   it->texture_id = tex_id;
+  it->backdrop_texture_id = tex_id > 0u ? tex_id + 1000u : 0u;
   it->duration_ms = dur_ms;
   it->progress_pct = progress;
   it->channel_number = chan;
@@ -172,7 +234,7 @@ static void seed_default_catalog(MpxApp *app) {
 
 static void seed_default_room(MpxApp *app, const char *local_dev,
                               uint64_t now_ms) {
-  copy_cstr(app->room_code, sizeof(app->room_code), "MPX-4821");
+  copy_cstr(app->room_code, sizeof(app->room_code), "DEMO-ROOM");
   (void)mpx_sync_init(&app->sync, local_dev, 12u, false, 1420000u, now_ms,
                       mpx_drift_config_default());
   app->last_drift_ms = 12;
@@ -211,7 +273,7 @@ static void seed_default_room(MpxApp *app, const char *local_dev,
 
   app->seats[3].participant.plex_user_id = 103u;
   copy_cstr(app->seats[3].participant.device_id,
-            sizeof(app->seats[3].participant.device_id), "web-guest-04");
+            sizeof(app->seats[3].participant.device_id), "demo-web-04");
   app->seats[3].participant.can_create_room = false;
   app->seats[3].participant.is_present = false;
   copy_cstr(app->seats[3].display_name, sizeof(app->seats[3].display_name),
@@ -275,6 +337,7 @@ MpxStatus mpx_app_init(MpxApp *app, const MpxAppConfig *cfg, uint64_t now_ms) {
   app->pin_code[0] = '\0';
   app->pin_expires_sec = 0u;
   app->authenticated = false;
+  app->is_demo_mode = false;
 
   app->home_zone = MPX_HOME_FOCUS_SHELF;
   app->active_shelf = 0u;
@@ -312,6 +375,7 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   copy_cstr(app->pin_code, sizeof(app->pin_code), "K7M4");
   app->pin_expires_sec = 295u;
   app->authenticated = true;
+  app->is_demo_mode = true;
 
   app->home_zone = MPX_HOME_FOCUS_SHELF;
   app->active_shelf = 0u;
@@ -518,12 +582,6 @@ static void tick_detail(MpxApp *app, uint32_t pressed) {
       break;
     case 1u:
       start_playback(app, app->detail_shelf, app->detail_col, true);
-      break;
-    case 2u:
-      app->audio_track_idx = (uint8_t)((app->audio_track_idx + 1u) % 2u);
-      break;
-    case 3u:
-      app->subtitle_track_idx = (uint8_t)((app->subtitle_track_idx + 1u) % 2u);
       break;
     default:
       app->screen = MPX_SCREEN_HOME;
@@ -732,17 +790,24 @@ typedef struct MpxAvatarStyle {
 } MpxAvatarStyle;
 
 static MpxAvatarStyle avatar_style_for_name(const char *name) {
-  char c = (name != NULL) ? name[0] : '\0';
-  if (c >= 'a' && c <= 'z') {
-    c = (char)(c - 'a' + 'A');
+  uint32_t hash = UINT32_C(2166136261);
+  if (name != NULL) {
+    for (const char *p = name; *p != '\0'; ++p) {
+      unsigned char ch = (unsigned char)*p;
+      if (ch >= 'a' && ch <= 'z') {
+        ch = (unsigned char)(ch - 'a' + 'A');
+      }
+      hash ^= (uint32_t)ch;
+      hash *= UINT32_C(16777619);
+    }
   }
-  switch (c) {
-  case 'A':
+  switch (hash & 3u) {
+  case 0u:
     return (MpxAvatarStyle){MPX_COLOR_ACCENT_RGBA8, MPX_COLOR_ON_ACCENT_RGBA8};
-  case 'M':
+  case 1u:
     return (MpxAvatarStyle){MPX_COLOR_SURFACE4_RGBA8,
                             MPX_COLOR_TEXT_PRIMARY_RGBA8};
-  case 'K':
+  case 2u:
     return (MpxAvatarStyle){MPX_COLOR_SURFACE3_RGBA8,
                             MPX_COLOR_TEXT_SECONDARY_RGBA8};
   default:
@@ -966,17 +1031,36 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
     }
   }
 
-  /* Right-side Watch Together pill with crisp overlapping circular avatars A, M, K */
+  /* Right-side Watch Together pill with real seat badges from app->seats[] (0..3).
+   * When app->seat_count == 0, render a clean pill with ZERO fake avatars. */
   const char *wt_label = is_t4 ? "Room" : "Watch Together";
+  const MpxRoomSeat *badge_seats[3];
+  uint8_t badge_count = 0u;
+  for (size_t i = 0u; i < app->seat_count && i < 8u && badge_count < 3u; ++i) {
+    if (app->seats[i].participant.is_present) {
+      badge_seats[badge_count++] = &app->seats[i];
+    }
+  }
+  for (size_t i = 0u; i < app->seat_count && i < 8u && badge_count < 3u; ++i) {
+    if (!app->seats[i].participant.is_present) {
+      badge_seats[badge_count++] = &app->seats[i];
+    }
+  }
+
   int16_t av_sz = is_t4 ? 20 : (app->tier == MPX_TIER_3 ? 24 : 30);
   int16_t av_step = is_t4 ? 22 : (app->tier == MPX_TIER_3 ? 19 : 24);
-  int16_t av_group_w = (int16_t)(av_step * 2 + av_sz);
+  int16_t av_group_w =
+      badge_count > 0u ? (int16_t)(av_step * (int16_t)(badge_count - 1u) + av_sz)
+                       : 0;
   uint8_t wt_font = ts.caption;
   int16_t wt_text_w =
       (int16_t)(mpx_measure_text_px(app->tier, wt_label, wt_font) + 4);
-  int16_t wt_pad = even_i16((nav_h - av_sz) / 2);
-  int16_t wt_w = (int16_t)(wt_pad + av_group_w + (is_t4 ? 6 : 10) + wt_text_w +
-                           (is_t4 ? 8 : 14));
+  int16_t wt_pad =
+      badge_count > 0u ? even_i16((nav_h - av_sz) / 2) : (is_t4 ? 10 : 16);
+  int16_t wt_w = badge_count > 0u
+                     ? (int16_t)(wt_pad + av_group_w + (is_t4 ? 6 : 10) +
+                                 wt_text_w + (is_t4 ? 8 : 14))
+                     : (int16_t)(wt_pad + wt_text_w + wt_pad);
   int16_t wt_h = cap_h;
   int16_t wt_y = nav_y;
   int16_t wt_x = (int16_t)(safe.x + safe.w - wt_w - (is_t4 ? 2 : 16));
@@ -1027,10 +1111,21 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  /* Overlapping monochrome circular avatars A, M, K (same badges as Room) */
-  static const char *const k_av_initials[3] = {"A", "M", "K"};
+  /* Dynamic monochrome circular avatars from real seats (never hardcoded A/M/K) */
   int16_t av_y = even_i16(wt_y + (wt_h - av_sz) / 2);
-  for (uint8_t a = 0u; a < 3u; ++a) {
+  for (uint8_t a = 0u; a < badge_count; ++a) {
+    const MpxRoomSeat *seat = badge_seats[a];
+    const char *label_src = seat->display_name[0] != '\0'
+                                ? seat->display_name
+                                : seat->participant.device_id;
+    char initial[2] = {'?', '\0'};
+    if (label_src != NULL && label_src[0] != '\0') {
+      char ch = label_src[0];
+      if (ch >= 'a' && ch <= 'z') {
+        ch = (char)(ch - 'a' + 'A');
+      }
+      initial[0] = ch;
+    }
     MpxRect avr = {(int16_t)(wt_x + wt_pad + (int16_t)a * av_step), av_y, av_sz,
                    av_sz};
     if (a > 0u && !is_t4) {
@@ -1046,23 +1141,28 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
         return st;
       }
     }
-    const MpxAvatarStyle av = avatar_style_for_name(k_av_initials[a]);
+    const MpxAvatarStyle av = avatar_style_for_name(label_src);
     st = mpx_draw_round_rect(list, avr, av.bg, av.bg, 0u,
                              (uint16_t)(av_sz / 2), 2u, (uint8_t)(5u + a));
     if (st != MPX_OK) {
       return st;
     }
-    st = mpx_draw_glyph_run(list, avr, k_av_initials[a], av.fg, wt_font,
+    st = mpx_draw_glyph_run(list, avr, initial, av.fg, wt_font,
                             MPX_ALIGN_CENTER, (uint8_t)(5u + a));
     if (st != MPX_OK) {
       return st;
     }
   }
 
-  MpxRect wt_tr = {(int16_t)(wt_x + wt_pad + av_group_w + (is_t4 ? 6 : 10)),
-                   wt_y, wt_text_w, wt_h};
+  MpxRect wt_tr =
+      badge_count > 0u
+          ? (MpxRect){(int16_t)(wt_x + wt_pad + av_group_w + (is_t4 ? 6 : 10)),
+                      wt_y, wt_text_w, wt_h}
+          : (MpxRect){(int16_t)(wt_x + wt_pad), wt_y, wt_text_w, wt_h};
   return mpx_draw_glyph_run(list, wt_tr, wt_label, MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                            wt_font, MPX_ALIGN_LEFT, 8u);
+                            wt_font,
+                            badge_count > 0u ? MPX_ALIGN_LEFT : MPX_ALIGN_CENTER,
+                            8u);
 }
 
 static MpxStatus render_simple_top_bar(MpxApp *app, MpxDrawList *list,
@@ -1497,8 +1597,8 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   const MpxCatalogItem *feat = mpx_app_focused_item(app);
   MpxCatalogItem empty_feat;
   if (feat == NULL) {
-    init_item(&empty_feat, app->shelves[app->active_shelf].kind, 101u, 0u, 0u,
-              0u, "No Library Loaded", "", "Connect to Plex Media Server");
+    init_item(&empty_feat, app->shelves[app->active_shelf].kind, 0u, 0u, 0u, 0u,
+              "No Library Loaded", "", "Connect to Plex Media Server");
     feat = &empty_feat;
   }
 
@@ -1508,9 +1608,20 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   int16_t hero_bleed_h =
       even_i16(is_t4 ? (vp.h * 58) / 100 : (vp.h * 55) / 100);
   MpxRect bleed_r = {0, 0, vp.w, hero_bleed_h};
-  MpxStatus st = mpx_draw_texture_quad_full_bleed(
-      list, bleed_r, feat->texture_id + 1000u, MPX_COLOR_TEXT_PRIMARY_RGBA8,
-      0u);
+  uint32_t hero_backdrop_id =
+      feat->backdrop_texture_id != 0u
+          ? feat->backdrop_texture_id
+          : (feat->texture_id != 0u ? feat->texture_id + 1000u : 0u);
+  MpxStatus st = MPX_OK;
+  if (hero_backdrop_id != 0u) {
+    st = mpx_draw_texture_quad_full_bleed(
+        list, bleed_r, hero_backdrop_id, MPX_COLOR_TEXT_PRIMARY_RGBA8, 0u);
+  } else {
+    st = mpx_draw_gradient_quad(
+        list, bleed_r, MPX_COLOR_SURFACE2_RGBA8, MPX_COLOR_SURFACE1_RGBA8,
+        MPX_COLOR_CANVAS_RGBA8, MPX_COLOR_CANVAS_RGBA8, 0u, MPX_CORNER_ALL,
+        MPX_DRAW_FLAG_FULL_BLEED, 0u);
+  }
   if (st != MPX_OK) {
     return st;
   }
@@ -1597,6 +1708,28 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
                                      MPX_ALIGN_LEFT, 5u);
   if (st != MPX_OK) {
     return st;
+  }
+
+  /* Subtle Offline Demo pill ONLY when running seeded demo fallback */
+  if (app->is_demo_mode) {
+    static const char k_demo_label[] = "Offline Demo";
+    int16_t demo_tw =
+        (int16_t)(mpx_measure_text_px(app->tier, k_demo_label, ts.caption) + 4);
+    int16_t demo_pad = is_t4 ? 8 : 14;
+    int16_t demo_w = (int16_t)(demo_tw + demo_pad * 2);
+    int16_t demo_h = is_t4 ? 22 : 30;
+    MpxRect demo_r = {(int16_t)(safe.x + safe.w - demo_w - (is_t4 ? 8 : 16)),
+                      even_i16(title_r.y), demo_w, demo_h};
+    st = draw_glass_capsule(list, demo_r, 5u);
+    if (st != MPX_OK) {
+      return st;
+    }
+    st = mpx_draw_glyph_run(list, demo_r, k_demo_label,
+                            MPX_COLOR_TEXT_SECONDARY_RGBA8, ts.caption,
+                            MPX_ALIGN_CENTER, 6u);
+    if (st != MPX_OK) {
+      return st;
+    }
   }
 
   /* Clean Cinema Metadata (2026 · Sci-Fi · 2h 08m · 4K HDR) */
@@ -1733,8 +1866,8 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
           ? &sh->items[app->detail_col]
           : NULL;
   const char *opts[MPX_APP_DETAIL_OPTIONS] = {
-      "Play Now", "Start Watch Together", k_audio_tracks[app->audio_track_idx],
-      k_sub_tracks[app->subtitle_track_idx], "Back to Library"};
+      (it != NULL && it->progress_pct > 0u) ? "Resume" : "Play Now",
+      "Start Watch Together", "Back to Library"};
 
   const MpxRect safe = list->layout.safe_rect;
   const bool is_t4 = app->tier == MPX_TIER_4;
@@ -1816,9 +1949,16 @@ static MpxStatus render_player(MpxApp *app, MpxDrawList *list) {
           : NULL;
   char status_buf[48];
   if (app->player_kind == MPX_MEDIA_LIVE_TV && it != NULL) {
-    snprintf(status_buf, sizeof(status_buf), "Live CH %u.%u",
-             (unsigned int)(it->channel_number / 10u),
-             (unsigned int)(it->channel_number % 10u));
+    if (it->channel_number == 0u) {
+      snprintf(status_buf, sizeof(status_buf), "Live TV");
+    } else if ((it->channel_number % 10u) != 0u) {
+      snprintf(status_buf, sizeof(status_buf), "Live CH %u.%u",
+               (unsigned int)(it->channel_number / 10u),
+               (unsigned int)(it->channel_number % 10u));
+    } else {
+      snprintf(status_buf, sizeof(status_buf), "Live CH %u",
+               (unsigned int)(it->channel_number / 10u));
+    }
   } else if (app->player_kind == MPX_MEDIA_MUSIC) {
     snprintf(status_buf, sizeof(status_buf), "Track %u/%zu",
              (unsigned int)(app->player_col + 1u),
@@ -1922,13 +2062,31 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   const bool is_t4 = app->tier == MPX_TIER_4;
   const MpxTypeScale ts = type_scale_for_tier(app->tier);
 
+  const MpxCatalogShelf *psh =
+      app->player_shelf < MPX_APP_SHELF_COUNT ? &app->shelves[app->player_shelf]
+                                              : &app->shelves[0];
+  const MpxCatalogItem *np_item =
+      (psh->item_count > 0u && app->player_col < psh->item_count)
+          ? &psh->items[app->player_col]
+          : NULL;
+  uint32_t room_backdrop_id = 0u;
+  if (np_item != NULL) {
+    room_backdrop_id =
+        np_item->backdrop_texture_id != 0u
+            ? np_item->backdrop_texture_id
+            : (np_item->texture_id != 0u ? np_item->texture_id + 1000u : 0u);
+  }
+
   /* =========================================================================
    * 1. FULL-BLEED DARK CINEMA AMBIENT BACKDROP (NO NEON CAGES!)
    * ========================================================================= */
-  MpxStatus st = mpx_draw_texture_quad_full_bleed(
-      list, vp, 1101u, MPX_COLOR_TEXT_PRIMARY_RGBA8, 0u);
-  if (st != MPX_OK) {
-    return st;
+  MpxStatus st = MPX_OK;
+  if (room_backdrop_id != 0u) {
+    st = mpx_draw_texture_quad_full_bleed(
+        list, vp, room_backdrop_id, MPX_COLOR_TEXT_PRIMARY_RGBA8, 0u);
+    if (st != MPX_OK) {
+      return st;
+    }
   }
   st = mpx_draw_gradient_quad(
       list, vp, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0xDCu),
@@ -2030,14 +2188,7 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  const MpxCatalogShelf *psh =
-      app->player_shelf < MPX_APP_SHELF_COUNT ? &app->shelves[app->player_shelf]
-                                              : &app->shelves[0];
-  const MpxCatalogItem *np_item =
-      (psh->item_count > 0u && app->player_col < psh->item_count)
-          ? &psh->items[app->player_col]
-          : NULL;
-  const char *np_title = np_item != NULL ? np_item->title : "Solaris Drift";
+  const char *np_title = np_item != NULL ? np_item->title : "No Media Selected";
   uint64_t np_dur = np_item != NULL ? np_item->duration_ms : 0u;
   uint64_t np_pos =
       app->player_in_room ? app->player_pos_ms : app->sync.position_ms;

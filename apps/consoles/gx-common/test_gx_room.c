@@ -3,8 +3,9 @@
 #include <assert.h>
 
 static const char *rooms, *frame;
-static unsigned requests, connections, claims;
+static unsigned requests, leaves, connections, claims, file_sets, lists, readies;
 static char claim[256];
+static char last_ready[128];
 static bool disconnect_next;
 
 static MpxStatus request(void *ctx, const char *method, const char *url,
@@ -13,6 +14,12 @@ static MpxStatus request(void *ctx, const char *method, const char *url,
   (void)ctx;
   (void)headers;
   ++requests;
+  if (!strcmp(method, "DELETE")) {
+    assert(!body && !len && !strcmp(url, "https://together.plex.tv/rooms/B"));
+    ++leaves;
+    *resp = (MpxHttpResponse){204, 0};
+    return MPX_OK;
+  }
   assert(!strcmp(method, "GET") && !body && !len);
   assert(!strcmp(url, "https://together.plex.tv/rooms"));
   assert(rooms && strlen(rooms) <= cap);
@@ -35,8 +42,21 @@ static MpxStatus send_frame(void *ctx, uint32_t handle, const uint8_t *buf,
   char json[sizeof(claim)];
   memcpy(json, buf, len);
   json[len] = 0;
+  /* Live syncplay.plex.tv must never receive banned keys or commandId. */
+  assert(!strstr(json, "\"Ping\"") && !strstr(json, "\"Pong\"") &&
+         !strstr(json, "\"Chat\"") && !strstr(json, "\"Reaction\"") &&
+         !strstr(json, "\"commandId\""));
   if (strstr(json, "\"Hello\"")) {
     assert(strstr(json, handle == 1 ? "\"name\":\"A\"" : "\"name\":\"B\""));
+  } else if (strstr(json, "\"Set\"") && strstr(json, "\"file\"")) {
+    assert(strstr(json, "server://pms/com.plexapp.plugins.library/library/"
+                        "metadata/42"));
+    ++file_sets;
+  } else if (strstr(json, "\"Set\"") && strstr(json, "\"ready\"")) {
+    strcpy(last_ready, json);
+    ++readies;
+  } else if (!strcmp(json, "{\"List\":{}}")) {
+    ++lists;
   } else {
     assert(strstr(json, "\"State\""));
     strcpy(claim, json);
@@ -96,11 +116,18 @@ int main(void) {
   g_gx.initialized = g_app.player_in_room = true;
   g_gx.media_ctx.state = MPX_PLAYER_PLAYING;
   rooms = "{\"rooms\":[{\"code\":\"A\",\"sourceUri\":"
-          "\"server://pms/library/metadata/42\"}]}";
+          "\"server://pms/library/metadata/42\","
+          "\"users\":[{\"id\":1,\"title\":\"Host\"}]}]}";
   frame = "{\"State\":{\"commandId\":7,\"playstate\":{\"paused\":false,"
           "\"position\":12}}}";
   update_room(1000);
-  assert(g_app.sync.command_id == 7 && !g_app.sync.paused);
+  assert(g_app.sync.command_id == 7 && !g_app.sync.paused && file_sets == 1 &&
+         lists == 1 && g_app.seat_count == 2);
+  /* Inbound List updates live roster readiness and presence. */
+  frame = "{\"List\":{\"A\":{\"Host\":{\"isReady\":true},"
+          "\"gx\":{\"isReady\":false}}}}";
+  update_room(1050);
+  assert(g_app.seats[0].ready && !g_app.seats[1].ready);
   disconnect_next = true;
   update_room(1100);
   assert(!g_plex.ws_connected && g_app.screen == MPX_SCREEN_ROOM);
@@ -113,41 +140,52 @@ int main(void) {
          g_app.sync.paused && g_gx.media_ctx.state == MPX_PLAYER_PAUSED &&
          g_gx.media_ctx.position_ms == 3000);
 
+  /* Ready button emits SyncPlay Set.ready over WS in live mode. */
+  g_app.room_zone = MPX_ROOM_FOCUS_READY;
+  tick((MpxInputState){.buttons_pressed = MPX_BTN_ACCEPT}, 3050, 0);
+  assert(readies == 1 && strstr(last_ready, "\"isReady\":true"));
+
+  /* Unacknowledged local claims roll back cleanly on disconnect so stale
+   * pre-disconnect claims are never blindly replayed over newer room state. */
   MpxInputState toggle = {.buttons_pressed = MPX_BTN_PLAY_PAUSE};
   tick(toggle, 3100, 0);
   tick(toggle, 3200, 0);
-  assert(claims == 2 && strstr(claim, "\"commandId\":2") &&
+  assert(claims == 2 && strstr(claim, "\"client\":2") &&
          strstr(claim, "\"paused\":true") && strstr(claim, "\"doSeek\":false"));
   disconnect_next = true;
   update_room(3300);
-  assert(!g_plex.ws_connected);
+  assert(!g_plex.ws_connected && g_app.sync.authority == MPX_AUTH_CONFIRMED &&
+         g_app.sync.command_id == 0 && g_app.sync.paused);
   update_room(5000);
-  assert(connections == 3 && claims == 3 && g_app.sync.command_id == 2 &&
-         g_app.sync.authority == MPX_AUTH_CLAIMED && g_app.sync.paused &&
-         strstr(claim, "\"commandId\":2") && strstr(claim, "\"paused\":true") &&
-         strstr(claim, "\"doSeek\":false") &&
-         strstr(claim, "\"clientLatencyCalculation\":5.000"));
+  assert(connections == 3 && claims == 2 && g_app.sync.command_id == 0 &&
+         g_app.sync.authority == MPX_AUTH_CONFIRMED && g_app.sync.paused);
   update_room(5100);
-  assert(claims == 3);
+  assert(claims == 2);
   tick((MpxInputState){.buttons_pressed = MPX_BTN_R1}, 5200, 0);
-  assert(claims == 4 && strstr(claim, "\"doSeek\":true") &&
-         strstr(claim, "\"position\":13.000"));
+  assert(claims == 3 && strstr(claim, "\"client\":1") &&
+         strstr(claim, "\"doSeek\":true") &&
+         strstr(claim, "\"position\":13.000") &&
+         strstr(claim, "\"clientLatencyCalculation\":5.200"));
   disconnect_next = true;
   update_room(5300);
+  assert(!g_plex.ws_connected && g_app.sync.authority == MPX_AUTH_CONFIRMED &&
+         g_app.sync.command_id == 0);
   update_room(7000);
-  assert(connections == 4 && claims == 5 && strstr(claim, "\"commandId\":3") &&
-         strstr(claim, "\"doSeek\":true"));
+  assert(connections == 4 && claims == 3 &&
+         g_app.sync.authority == MPX_AUTH_CONFIRMED &&
+         g_app.sync.command_id == 0);
   g_app.room_zone = MPX_ROOM_FOCUS_SYNC_PLAY;
   tick((MpxInputState){.buttons_pressed = MPX_BTN_ACCEPT}, 7100, 0);
-  assert(claims == 6 && strstr(claim, "\"doSeek\":false") &&
+  assert(claims == 4 && strstr(claim, "\"doSeek\":false") &&
          strstr(claim, "\"paused\":false"));
 
-  /* Leaving while disconnected makes even the same code a fresh entry. */
+  /* Leaving while disconnected deletes the live room and makes re-entry fresh. */
   disconnect_next = true;
   update_room(7200);
   tick((MpxInputState){.buttons_pressed = MPX_BTN_BACK}, 7300, 0);
+  assert(leaves == 1);
   tick((MpxInputState){.buttons_pressed = MPX_BTN_MENU}, 7400, 0);
-  assert(connections == 5 && claims == 6 && g_app.sync.command_id == 0 &&
+  assert(connections == 5 && claims == 4 && g_app.sync.command_id == 0 &&
          g_app.sync.authority == MPX_AUTH_CONFIRMED);
-  puts("PASS: GX media guard, replacement room, reconnect and claim intent");
+  puts("PASS: GX media guard, live SyncPlay compliance, rollback on disconnect and leave");
 }

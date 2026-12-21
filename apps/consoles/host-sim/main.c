@@ -2034,34 +2034,15 @@ static void enrich_live_server_app(MpxApp *app, const LiveServerSession *ls,
   }
   app->player_paused = false;
 
-  copy_str_bounded(app->room_code, sizeof(app->room_code), "LIVE-SYNC");
-  (void)mpx_sync_init(&app->sync, local_dev, 12u, false, app->player_pos_ms,
+  app->room_code[0] = '\0';
+  (void)mpx_sync_init(&app->sync, local_dev, 0u, false, app->player_pos_ms,
                       app->now_ms, mpx_drift_config_default());
   app->last_drift_ms = 0;
   app->sync_ok = true;
 
   memset(&app->seats, 0, sizeof(app->seats));
-  app->seat_count = 2u;
+  app->seat_count = 0u;
   app->local_seat_index = 0u;
-  app->seats[0].participant.plex_user_id = 101u;
-  copy_str_bounded(app->seats[0].participant.device_id,
-                   sizeof(app->seats[0].participant.device_id), local_dev);
-  app->seats[0].participant.can_create_room = false;
-  app->seats[0].participant.is_present = true;
-  copy_str_bounded(app->seats[0].display_name,
-                   sizeof(app->seats[0].display_name), "You \xC2\xB7 Console");
-  app->seats[0].ready = true;
-
-  app->seats[1].participant.plex_user_id = 100u;
-  copy_str_bounded(app->seats[1].participant.device_id,
-                   sizeof(app->seats[1].participant.device_id), "live-pms");
-  app->seats[1].participant.can_create_room = true;
-  app->seats[1].participant.is_present = true;
-  copy_str_bounded(app->seats[1].display_name,
-                   sizeof(app->seats[1].display_name),
-                   ls->plex.machine_id[0] != '\0' ? ls->plex.machine_id
-                                                  : "Live PMS");
-  app->seats[1].ready = true;
 }
 
 /* PIN auth against the auth endpoint. With --auto-approve-emulate the local

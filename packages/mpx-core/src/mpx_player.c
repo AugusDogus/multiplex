@@ -77,7 +77,7 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
     int added =
         snprintf(headers + used, sizeof(headers) - used,
                  "X-Plex-Product: Multiplex\r\nX-Plex-Version: 2.0.0\r\n"
-                 "X-Plex-Platform: Web\r\nX-Plex-Device: Console\r\n%s%.*s%s",
+                 "X-Plex-Platform: Console\r\nX-Plex-Device: Console\r\n%s%.*s%s",
                  sess_len ? "X-Plex-Client-Identifier: " : "", (int)sess_len,
                  sess_len ? sess : "", sess_len ? "\r\n" : "");
     if (added < 0 || (size_t)added >= sizeof(headers) - used)

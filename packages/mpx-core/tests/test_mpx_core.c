@@ -3,6 +3,7 @@
 #include "mpx_hal.h"
 #include "mpx_hls.h"
 #include "mpx_http.h"
+#include "mpx_plex.h"
 #include "../../tokens/generated/mpx_tokens.h"
 
 #include <ctype.h>
@@ -1320,6 +1321,356 @@ static void run_app_controller_tests(void) {
          "Room + MPX_PERF)\n");
 }
 
+typedef struct LiveWireCapture {
+  char frames[16][512];
+  size_t count;
+  const char *next_rx;
+} LiveWireCapture;
+
+static MpxStatus cap_ws_connect(void *ctx, const char *url, uint32_t *handle) {
+  (void)ctx;
+  (void)url;
+  *handle = 1u;
+  return MPX_OK;
+}
+
+static MpxStatus cap_ws_send(void *ctx, uint32_t handle, const uint8_t *buf,
+                             size_t len) {
+  (void)handle;
+  LiveWireCapture *cap = (LiveWireCapture *)ctx;
+  if (cap->count < 16u && len < sizeof(cap->frames[0])) {
+    memcpy(cap->frames[cap->count], buf, len);
+    cap->frames[cap->count][len] = '\0';
+    cap->count++;
+  }
+  return MPX_OK;
+}
+
+static MpxStatus cap_ws_poll(void *ctx, uint32_t handle, uint8_t *buf,
+                             size_t cap_len, size_t *out_len) {
+  (void)handle;
+  LiveWireCapture *cap = (LiveWireCapture *)ctx;
+  if (cap->next_rx == NULL) {
+    return MPX_ERR_INCOMPLETE;
+  }
+  size_t n = strlen(cap->next_rx);
+  if (n > cap_len) {
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  memcpy(buf, cap->next_rx, n);
+  *out_len = n;
+  cap->next_rx = NULL;
+  return MPX_OK;
+}
+
+static MpxStatus cap_ws_close(void *ctx, uint32_t handle) {
+  (void)ctx;
+  (void)handle;
+  return MPX_OK;
+}
+
+static MpxStatus cap_http_unused(void *ctx, const char *method, const char *url,
+                                 const char *headers, const uint8_t *body,
+                                 size_t body_len, uint8_t *out_buf,
+                                 size_t out_cap, MpxHttpResponse *out_resp) {
+  (void)ctx;
+  (void)method;
+  (void)url;
+  (void)headers;
+  (void)body;
+  (void)body_len;
+  (void)out_buf;
+  (void)out_cap;
+  (void)out_resp;
+  return MPX_ERR_UNSUPPORTED;
+}
+
+static void assert_drawlist_no_banned_live_copy(const MpxDrawList *list,
+                                                const char *ctx_label,
+                                                bool check_zero_avatars) {
+  static const char *const k_banned[] = {
+      "MPX-4821",
+      "Join on plex.tv",
+      "Send a message",
+      "Popcorn",
+      "Room Invite",
+      "You can still start the room and share its link.",
+      "Start the room and share its link instead.",
+      "No Plex friends found",
+      "share the link",
+      "Join a Watch Together room by ID",
+      "https://multiplex.gg/r/",
+      "Solaris Drift",
+      "LIVE-SYNC",
+      "web-guest-04",
+      "Audio: Original 5.1 Surround",
+      "Subtitles: English (SDH)",
+      "Offline Demo",
+      "Live CH 0.0"};
+  for (size_t ci = 0u; ci < list->cmd_count; ++ci) {
+    const MpxDrawCmd *c = &list->cmds[ci];
+    if (c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD) {
+      EXPECT(c->data.texture_quad.texture_id != 1101u &&
+                 c->data.texture_quad.texture_id != 101u,
+             "%s leaked demo texture_id %u", ctx_label,
+             (unsigned)c->data.texture_quad.texture_id);
+      continue;
+    }
+    if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
+      continue;
+    }
+    const char *txt = &list->text_arena[c->data.glyph_run.text_offset];
+    for (size_t bi = 0u; bi < sizeof(k_banned) / sizeof(k_banned[0]); ++bi) {
+      EXPECT(strstr(txt, k_banned[bi]) == NULL,
+             "%s emitted banned live UI string '%s' in '%s'", ctx_label,
+             k_banned[bi], txt);
+    }
+    if (check_zero_avatars) {
+      EXPECT(strcmp(txt, "A") != 0 && strcmp(txt, "M") != 0 &&
+                 strcmp(txt, "K") != 0,
+             "%s emitted fake avatar badge '%s' when seat_count == 0",
+             ctx_label, txt);
+    }
+  }
+}
+
+static void run_live_mode_parity_sweep_tests(void) {
+  /* 1. Formatting helpers verified against spec/conformance/parity.contract.json */
+  char buf[64];
+  mpx_format_episode_code(1u, 1u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "S1 \xC2\xB7 E1") == 0, "ep 1x1: got '%s'", buf);
+  mpx_format_episode_code(1u, 9u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "S1 \xC2\xB7 E9") == 0, "ep 1x9: got '%s'", buf);
+  mpx_format_episode_code(10u, 12u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "S10 \xC2\xB7 E12") == 0, "ep 10x12: got '%s'", buf);
+
+  mpx_format_duration(60000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "1m") == 0, "dur 60000: got '%s'", buf);
+  mpx_format_duration(2700000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "45m") == 0, "dur 2700000: got '%s'", buf);
+  mpx_format_duration(3600000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "1h") == 0, "dur 3600000: got '%s'", buf);
+  mpx_format_duration(7260000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "2h 1m") == 0, "dur 7260000: got '%s'", buf);
+  mpx_format_duration(8640000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "2h 24m") == 0, "dur 8640000: got '%s'", buf);
+
+  mpx_format_remaining_time(1320000u, 1290000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "1m left") == 0, "rem 1m: got '%s'", buf);
+  mpx_format_remaining_time(2700000u, 0u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "45m left") == 0, "rem 45m: got '%s'", buf);
+  mpx_format_remaining_time(7200000u, 0u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "2h left") == 0, "rem 2h: got '%s'", buf);
+  mpx_format_remaining_time(7320000u, 60000u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "2h 1m left") == 0, "rem 2h 1m: got '%s'", buf);
+
+  mpx_format_item_count(0u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "0 items") == 0, "count 0: got '%s'", buf);
+  mpx_format_item_count(1u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "1 item") == 0, "count 1: got '%s'", buf);
+  mpx_format_item_count(42u, buf, sizeof(buf));
+  EXPECT(strcmp(buf, "42 items") == 0, "count 42: got '%s'", buf);
+
+  /* 2. Exhaustive LIVE-mode state-tree & draw-list sweep:
+   * 5 screens x 5 media kinds x 3 tiers (75 full renders) + empty-room check. */
+  static MpxApp live_app;
+  static MpxDrawList list;
+  const MpxScreen screens[5] = {MPX_SCREEN_PIN_AUTH, MPX_SCREEN_HOME,
+                                MPX_SCREEN_DETAIL, MPX_SCREEN_PLAYER,
+                                MPX_SCREEN_ROOM};
+  const MpxMediaKind kinds[5] = {MPX_MEDIA_MOVIE, MPX_MEDIA_TV,
+                                 MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
+                                 MPX_MEDIA_PHOTO};
+  const MpxTier tiers[3] = {MPX_TIER_2, MPX_TIER_3, MPX_TIER_4};
+
+  size_t states_checked = 0u;
+  for (size_t ti = 0u; ti < 3u; ++ti) {
+    MpxAppConfig cfg = {"console-live", "dev-live-01", tiers[ti],
+                        UINT64_C(256) * 1024u * 1024u};
+    EXPECT(mpx_app_init(&live_app, &cfg, 1000u) == MPX_OK, "live app init");
+    EXPECT(!live_app.is_demo_mode, "mpx_app_init must clear is_demo_mode");
+    live_app.authenticated = true;
+    snprintf(live_app.pin_code, sizeof(live_app.pin_code), "Z9Q2");
+
+    /* Populate realistic live catalog items across all 5 media kinds */
+    for (size_t ki = 0u; ki < 5u; ++ki) {
+      MpxCatalogShelf *sh = &live_app.shelves[ki];
+      sh->item_count = 1u;
+      MpxCatalogItem *it = &sh->items[0];
+      memset(it, 0, sizeof(*it));
+      it->kind = kinds[ki];
+      it->texture_id = 0u;
+      it->backdrop_texture_id = 0u;
+      snprintf(it->rating_key, sizeof(it->rating_key), "%zu", 500u + ki);
+      if (kinds[ki] == MPX_MEDIA_MOVIE) {
+        it->duration_ms = 7260000u;
+        it->progress_pct = 25u;
+        snprintf(it->title, sizeof(it->title), "12 Angry Men");
+        snprintf(it->subtitle, sizeof(it->subtitle), "1957 \xC2\xB7 2h 1m");
+        snprintf(it->metadata, sizeof(it->metadata), "1957 \xC2\xB7 2h 1m");
+      } else if (kinds[ki] == MPX_MEDIA_TV) {
+        it->duration_ms = 2700000u;
+        it->progress_pct = 10u;
+        snprintf(it->title, sizeof(it->title), "Freedom Day");
+        snprintf(it->subtitle, sizeof(it->subtitle), "S1 \xC2\xB7 E1 \xC2\xB7 45m");
+        snprintf(it->metadata, sizeof(it->metadata), "Silo \xC2\xB7 S1 \xC2\xB7 E1");
+      } else if (kinds[ki] == MPX_MEDIA_LIVE_TV) {
+        it->duration_ms = 3600000u;
+        it->channel_number = 0u; /* Must render "Live TV", never "Live CH 0.0" */
+        snprintf(it->title, sizeof(it->title), "Local Broadcast");
+        snprintf(it->subtitle, sizeof(it->subtitle), "Live TV");
+        snprintf(it->metadata, sizeof(it->metadata), "Live TV");
+      } else if (kinds[ki] == MPX_MEDIA_MUSIC) {
+        it->duration_ms = 240000u;
+        snprintf(it->title, sizeof(it->title), "Nocturne Op 9");
+        snprintf(it->subtitle, sizeof(it->subtitle), "Chopin \xC2\xB7 4m");
+        snprintf(it->metadata, sizeof(it->metadata), "Chopin \xC2\xB7 4m");
+      } else {
+        it->duration_ms = 6000u;
+        snprintf(it->title, sizeof(it->title), "Harbor Sunrise");
+        snprintf(it->subtitle, sizeof(it->subtitle), "2026");
+        snprintf(it->metadata, sizeof(it->metadata), "2026");
+      }
+    }
+
+    for (size_t ki = 0u; ki < 5u; ++ki) {
+      live_app.active_shelf = (uint8_t)ki;
+      live_app.detail_shelf = (uint8_t)ki;
+      live_app.detail_col = 0u;
+      live_app.player_shelf = (uint8_t)ki;
+      live_app.player_col = 0u;
+      live_app.player_kind = kinds[ki];
+      live_app.player_dur_ms = live_app.shelves[ki].items[0].duration_ms;
+      live_app.seat_count = 0u;
+
+      for (size_t si = 0u; si < 5u; ++si) {
+        live_app.screen = screens[si];
+        EXPECT(mpx_app_render(&live_app, &list, 16667u) == MPX_OK,
+               "live render tier=%u kind=%zu screen=%zu", (unsigned)tiers[ti],
+               ki, si);
+        EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+               "live safe area tier=%u kind=%zu screen=%zu",
+               (unsigned)tiers[ti], ki, si);
+        char label[64];
+        snprintf(label, sizeof(label), "live(t=%u,k=%zu,s=%zu)",
+                 (unsigned)tiers[ti], ki, si);
+        assert_drawlist_no_banned_live_copy(&list, label, true);
+        states_checked++;
+      }
+    }
+
+    /* Empty room with np_item == NULL must render "No Media Selected" and no demo textures */
+    EXPECT(mpx_app_init(&live_app, &cfg, 1000u) == MPX_OK, "empty live init");
+    live_app.authenticated = true;
+    live_app.screen = MPX_SCREEN_ROOM;
+    EXPECT(mpx_app_render(&live_app, &list, 16667u) == MPX_OK,
+           "empty live room render");
+    assert_drawlist_no_banned_live_copy(&list, "empty-live-room", true);
+    bool saw_no_media = false;
+    for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
+      const MpxDrawCmd *c = &list.cmds[ci];
+      if (c->type == (uint8_t)MPX_DRAW_GLYPH_RUN &&
+          strcmp(&list.text_arena[c->data.glyph_run.text_offset],
+                 "No Media Selected") == 0) {
+        saw_no_media = true;
+      }
+    }
+    EXPECT(saw_no_media, "empty live room must render 'No Media Selected'");
+  }
+  EXPECT(states_checked == 75u, "expected 75 state-tree combinations, got %zu",
+         states_checked);
+
+  /* Demo mode explicitly renders the "Offline Demo" indicator on Home */
+  MpxAppConfig dcfg = {"gamecube", "gc-demo", MPX_TIER_4,
+                       UINT64_C(24) * 1024u * 1024u};
+  EXPECT(mpx_app_init(&live_app, &dcfg, 1000u) == MPX_OK, "demo init");
+  EXPECT(mpx_app_seed_demo(&live_app) == MPX_OK && live_app.is_demo_mode,
+         "demo seed sets is_demo_mode");
+  EXPECT(mpx_app_render(&live_app, &list, 16667u) == MPX_OK, "demo home render");
+  bool saw_offline_demo = false;
+  for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
+    const MpxDrawCmd *c = &list.cmds[ci];
+    if (c->type == (uint8_t)MPX_DRAW_GLYPH_RUN &&
+        strcmp(&list.text_arena[c->data.glyph_run.text_offset],
+               "Offline Demo") == 0) {
+      saw_offline_demo = true;
+    }
+  }
+  EXPECT(saw_offline_demo, "demo mode Home must render 'Offline Demo'");
+
+  /* 3. Live SyncPlay wire compliance test for syncplay.plex.tv */
+  LiveWireCapture wire;
+  memset(&wire, 0, sizeof(wire));
+  uint8_t io_buf[1024];
+  MpxNetHal net = {.ctx = &wire,
+                   .http_request = cap_http_unused,
+                   .ws_connect = cap_ws_connect,
+                   .ws_send = cap_ws_send,
+                   .ws_poll = cap_ws_poll,
+                   .ws_close = cap_ws_close};
+  MpxPlexClient plex;
+  EXPECT(mpx_plex_init(&plex, net, (MpxStorageHal){0}, "https://plex.tv",
+                       "console-live-1", io_buf, sizeof(io_buf)) == MPX_OK,
+         "live plex init");
+  EXPECT(mpx_plex_set_endpoints(&plex, "https://plex.tv",
+                                "https://pms.plex.direct:32400",
+                                "https://syncplay.plex.tv") == MPX_OK,
+         "live endpoints");
+  snprintf(plex.token, sizeof(plex.token), "live-token");
+  EXPECT(mpx_plex_ws_connect_for_media(
+             &plex, "room-live-1",
+             "server://pms/com.plexapp.plugins.library/library/metadata/42") ==
+             MPX_OK,
+         "live ws connect");
+  EXPECT(mpx_plex_ws_send_ready(&plex, true) == MPX_OK, "live ws send ready");
+  EXPECT(mpx_plex_ws_send_state_ex(&plex, 1u, 15250u, false, true, 5000u) ==
+             MPX_OK,
+         "live ws send state");
+  /* Trigger 15s idle liveness probe -> must emit {"List":{}}, NEVER Ping */
+  MpxSyncEvent evt;
+  EXPECT(mpx_plex_ws_poll_room(&plex, &live_app, 0u, &evt) ==
+             MPX_ERR_INCOMPLETE,
+         "liveness start");
+  EXPECT(mpx_plex_ws_poll_room(&plex, &live_app, 15000u, &evt) ==
+             MPX_ERR_INCOMPLETE,
+         "liveness probe");
+  /* Inbound Ping on live Plex must NEVER emit Pong */
+  wire.next_rx = "{\"Ping\":12345}";
+  EXPECT(mpx_plex_ws_poll_room(&plex, &live_app, 15100u, &evt) ==
+             MPX_ERR_INCOMPLETE,
+         "ignore ping on live");
+  EXPECT(mpx_plex_ws_close(&plex) == MPX_OK, "live ws close");
+
+  EXPECT(wire.count == 6u, "expected 6 live outbound frames, got %zu",
+         wire.count);
+  EXPECT(strstr(wire.frames[0], "\"Hello\"") != NULL, "frame 0 Hello");
+  EXPECT(strstr(wire.frames[1], "\"Set\"") != NULL &&
+             strstr(wire.frames[1], "\"file\"") != NULL,
+         "frame 1 Set.file");
+  EXPECT(strcmp(wire.frames[2], "{\"List\":{}}") == 0, "frame 2 List");
+  EXPECT(strcmp(wire.frames[3], "{\"Set\":{\"ready\":{\"isReady\":true}}}") == 0,
+         "frame 3 Set.ready");
+  EXPECT(strstr(wire.frames[4], "\"State\"") != NULL &&
+             strstr(wire.frames[4], "\"ignoringOnTheFly\":{\"client\":1}") !=
+                 NULL,
+         "frame 4 State");
+  EXPECT(strcmp(wire.frames[5], "{\"List\":{}}") == 0,
+         "frame 5 15s idle liveness probe is List");
+  for (size_t fi = 0u; fi < wire.count; ++fi) {
+    EXPECT(strstr(wire.frames[fi], "\"Ping\"") == NULL &&
+               strstr(wire.frames[fi], "\"Pong\"") == NULL &&
+               strstr(wire.frames[fi], "\"Chat\"") == NULL &&
+               strstr(wire.frames[fi], "\"Reaction\"") == NULL &&
+               strstr(wire.frames[fi], "\"commandId\"") == NULL,
+           "live outbound frame %zu violated syncplayWire contract: %s", fi,
+           wire.frames[fi]);
+  }
+
+  printf("  [PASS] live-mode parity sweep (%zu states + formatting vectors + "
+         "live SyncPlay wire)\n",
+         states_checked);
+}
+
 int main(int argc, char **argv) {
   const char *vectors_path =
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
@@ -1341,6 +1692,7 @@ int main(int argc, char **argv) {
   run_http_and_extractors_tests();
   run_hls_tests();
   run_app_controller_tests();
+  run_live_mode_parity_sweep_tests();
 
   free(raw);
 

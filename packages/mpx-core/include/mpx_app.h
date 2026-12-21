@@ -24,7 +24,7 @@ enum {
   MPX_APP_META_MAX = 72,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_DETAIL_OPTIONS = 5
+  MPX_APP_DETAIL_OPTIONS = 3
 };
 
 typedef enum MpxScreen {
@@ -50,6 +50,7 @@ typedef enum MpxRoomFocusZone {
 typedef struct MpxCatalogItem {
   MpxMediaKind kind;
   uint32_t texture_id;
+  uint32_t backdrop_texture_id;
   uint32_t duration_ms;
   uint8_t progress_pct;
   uint16_t channel_number;
@@ -108,8 +109,9 @@ typedef struct MpxApp {
   uint8_t detail_shelf;
   uint8_t detail_col;
   uint8_t detail_option_idx;
-  uint8_t audio_track_idx;
-  uint8_t subtitle_track_idx;
+
+  /* True ONLY when populated via mpx_app_seed_demo (offline fallback / visual oracle). */
+  bool is_demo_mode;
 
   /* Media Player Transport state (VOD, Live TV, Music, Photo) */
   MpxMediaKind player_kind;
@@ -163,6 +165,14 @@ MpxStatus mpx_app_format_perf_json(const MpxApp *app, char *out_buf,
 
 /* Returns the currently focused catalog item on Home. */
 const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app);
+
+/* Cross-client formatting helpers (spec/conformance/parity.contract.json). */
+size_t mpx_format_episode_code(uint32_t season, uint32_t episode, char *out,
+                               size_t out_cap);
+size_t mpx_format_duration(uint64_t duration_ms, char *out, size_t out_cap);
+size_t mpx_format_remaining_time(uint64_t duration_ms, uint64_t view_offset_ms,
+                                 char *out, size_t out_cap);
+size_t mpx_format_item_count(size_t count, char *out, size_t out_cap);
 
 #ifdef __cplusplus
 }

@@ -944,6 +944,63 @@ MpxStatus mpx_json_array_next(MpxStrSlice *arr_cursor, bool *is_first,
   return MPX_OK;
 }
 
+MpxStatus mpx_json_object_next(MpxStrSlice *obj_cursor, bool *is_first,
+                               char *out_key, size_t key_cap,
+                               MpxStrSlice *out_val) {
+  if (obj_cursor == NULL || obj_cursor->ptr == NULL || is_first == NULL ||
+      out_key == NULL || key_cap == 0u || out_val == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  JsonReader r = {obj_cursor->ptr, obj_cursor->ptr + obj_cursor->len, 0u};
+  jr_skip_ws(&r);
+  if (*is_first) {
+    if (r.p >= r.end || *r.p != '{') {
+      return MPX_ERR_PARSE;
+    }
+    r.p++;
+    jr_skip_ws(&r);
+    if (r.p < r.end && *r.p == '}') {
+      r.p++;
+      obj_cursor->ptr = r.p;
+      obj_cursor->len = (size_t)(r.end - r.p);
+      return MPX_ERR_NOT_FOUND;
+    }
+    *is_first = false;
+  } else {
+    if (r.p >= r.end || *r.p == '}') {
+      if (r.p < r.end) {
+        r.p++;
+      }
+      obj_cursor->ptr = r.p;
+      obj_cursor->len = (size_t)(r.end - r.p);
+      return MPX_ERR_NOT_FOUND;
+    }
+    if (*r.p != ',') {
+      return MPX_ERR_PARSE;
+    }
+    r.p++;
+    jr_skip_ws(&r);
+  }
+  if (!jr_read_string(&r, out_key, key_cap)) {
+    return MPX_ERR_PARSE;
+  }
+  jr_skip_ws(&r);
+  if (r.p >= r.end || *r.p != ':') {
+    return MPX_ERR_PARSE;
+  }
+  r.p++;
+  jr_skip_ws(&r);
+  const char *vstart = r.p;
+  if (!jr_skip_value(&r)) {
+    return MPX_ERR_PARSE;
+  }
+  out_val->ptr = vstart;
+  out_val->len = (size_t)(r.p - vstart);
+  obj_cursor->ptr = r.p;
+  obj_cursor->len = (size_t)(r.end - r.p);
+  return MPX_OK;
+}
+
 /* ============================================================================
  * Bounded Plex XML Tag & Attribute Extractor (Zero Malloc)
  * ============================================================================ */

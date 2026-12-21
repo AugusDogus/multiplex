@@ -581,12 +581,12 @@ static bool a_stops_released(void) {
  * (g_sent_goal claim frames in total), and B adopted it. */
 static char g_room[MPX_APP_ROOM_CODE_MAX];
 static uint64_t g_claim, g_sent_goal;
-static bool a_claim_delivered(void) {
+static bool a_reconnected_confirmed(void) {
   return g_a.s->plex.ws_connected &&
          strcmp(g_a.s->app.room_code, g_room) == 0 &&
-         g_a.s->ws_states_sent == g_sent_goal &&
-         g_a.s->ws_sent_command == g_claim && b_paused() &&
-         g_b.s->app.sync.command_id == g_claim;
+         g_a.s->app.sync.authority == MPX_AUTH_CONFIRMED &&
+         g_a.s->app.sync.command_id == g_claim && !g_a.s->app.sync.paused &&
+         !b_paused() && g_a.s->ws_states_sent == g_sent_goal;
 }
 
 static bool a_connect_failed(void) {
@@ -928,85 +928,76 @@ int main(int argc, char **argv) {
   printf("PASS: SOFT_NUDGE rate_milli=%d\n", (int)g_b_nudge_rate);
 
   /* 7b. A's pause claim fails to send (the link drops) and the next connect
-   * fails too, so A rediscovers the same room over /rooms. It must keep the
-   * claim and deliver it on reconnect, not restart at commandId 0. */
+   * fails too, so A rediscovers the same room over /rooms. Disconnect must
+   * cleanly roll back the unacknowledged claim so stale pre-disconnect claims
+   * are never replayed over newer room state. */
   snprintf(g_room, sizeof(g_room), "%s", room);
   uint64_t a_frames = g_a.s->ws_states_sent;
+  g_claim = g_a.s->app.sync.command_id;
   g_fail_pause_sends = 1;
   g_fail_connects = 1;
   press(&g_a, MPX_BTN_ACCEPT);
-  g_claim = g_a.s->app.sync.command_id;
   CHECK(g_fail_pause_sends == 0 && !g_a.s->plex.ws_connected &&
-            g_a.s->ws_states_sent == a_frames && g_claim > 0u &&
-            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED &&
-            g_a.s->app.sync.paused && g_a.s->app.player_paused,
-        "A's pause claim send failed (cmd=%" PRIu64 " ws=%d)", g_claim,
-        (int)g_a.s->plex.ws_connected);
+            g_a.s->ws_states_sent == a_frames &&
+            g_a.s->app.sync.command_id == g_claim &&
+            g_a.s->app.sync.authority == MPX_AUTH_CONFIRMED &&
+            !g_a.s->app.sync.paused && !g_a.s->app.player_paused,
+        "A rolled back unacked pause claim on send disconnect (cmd=%" PRIu64
+        " ws=%d)",
+        g_a.s->app.sync.command_id, (int)g_a.s->plex.ws_connected);
   CHECK(pump_until_ms(7000u, a_connect_failed),
         "A's reconnect failed (armed=%d ws=%d room=%s)", g_fail_connects,
         (int)g_a.s->plex.ws_connected, g_a.s->app.room_code);
-  CHECK(g_a.s->app.sync.command_id == g_claim && g_a.s->app.sync.paused &&
-            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED &&
+  CHECK(g_a.s->app.sync.command_id == g_claim && !g_a.s->app.sync.paused &&
+            g_a.s->app.sync.authority == MPX_AUTH_CONFIRMED &&
             strcmp(g_a.s->room_sync_code, room) == 0 && !b_paused(),
-        "A kept its pending claim across the failed connect (cmd=%" PRIu64
+        "A stayed rolled back across failed connect (cmd=%" PRIu64
         " sync_room=%s)",
         g_a.s->app.sync.command_id, g_a.s->room_sync_code);
-  g_sent_goal = a_frames + 1u;
-  CHECK(pump_until_ms(12000u, a_claim_delivered),
-        "A delivered its pause claim after rediscovery (room=%s ws=%d "
-        "cmd=%" PRIu64 " sent=%" PRIu64 " b_paused=%d b_cmd=%" PRIu64 ")",
+  g_sent_goal = a_frames;
+  CHECK(pump_until_ms(12000u, a_reconnected_confirmed),
+        "A reconnected without replaying rolled-back claim (room=%s ws=%d "
+        "cmd=%" PRIu64 " sent=%" PRIu64 " b_paused=%d)",
         g_a.s->app.room_code, (int)g_a.s->plex.ws_connected,
-        g_a.s->app.sync.command_id, g_a.s->ws_states_sent, (int)b_paused(),
-        g_b.s->app.sync.command_id);
-  CHECK(g_a.s->app.sync.command_id == g_claim && g_a.s->app.sync.paused &&
-            g_a.s->app.player_paused && gap(pos(&g_a), pos(&g_b)) <= 2u,
-        "A and B paused on A's claim (cmd=%" PRIu64 " a=%" PRIu64 " b=%" PRIu64
-        ")",
-        g_a.s->app.sync.command_id, pos(&g_a), pos(&g_b));
-  printf("PASS: failed send + failed connect -> same room %s, pause claim "
-         "%" PRIu64 " delivered on reconnect\n",
-         room, g_claim);
-  press(&g_a, MPX_BTN_ACCEPT);
-  CHECK(pump_until_ms(5000u, b_synced_playing), "B resumed with A");
+        g_a.s->app.sync.command_id, g_a.s->ws_states_sent, (int)b_paused());
+  printf("PASS: failed send + failed connect -> same room %s, unacked claim "
+         "rolled back cleanly\n",
+         room);
 
-  /* 7c. A's pause claim is lost and the link drops before any ack. On
-   * reconnect to the same room the server's playing heartbeats carry an
-   * older commandId: A must resend its unacknowledged claim, not stall. */
+  /* 7c. A's pause claim is lost and the link drops before any ack. Disconnect
+   * rolls back the unacked claim cleanly so A reconnects at the confirmed room
+   * state without replaying a stale pre-disconnect claim. */
   a_frames = g_a.s->ws_states_sent;
+  g_claim = g_a.s->app.sync.command_id;
   g_drop_pause_sends = 1;
   press(&g_a, MPX_BTN_ACCEPT);
-  g_claim = g_a.s->app.sync.command_id;
   CHECK(g_drop_pause_sends == 0 && !g_a.s->plex.ws_connected &&
             g_a.s->app.room_code[0] == '\0' &&
             strcmp(g_a.s->room_sync_code, room) == 0 &&
             g_a.s->ws_states_sent == a_frames + 1u &&
-            g_a.s->ws_sent_command == g_claim &&
-            g_a.s->app.sync.authority == MPX_AUTH_CLAIMED && !b_paused() &&
+            g_a.s->app.sync.command_id == g_claim &&
+            g_a.s->app.sync.authority == MPX_AUTH_CONFIRMED && !b_paused() &&
             strstr(g_a_last_claim, "\"doSeek\":false") != NULL &&
             strstr(g_a_last_claim, "\"clientLatencyCalculation\":") != NULL &&
             strstr(g_a_last_claim, "\"clientLatencyCalculation\":0.000") ==
                 NULL,
-        "A's pause claim %" PRIu64
-        " was lost with the link (ws=%d sent=%" PRIu64 " claim=%s)",
-        g_claim, (int)g_a.s->plex.ws_connected, g_a.s->ws_states_sent,
-        g_a_last_claim);
-  g_sent_goal = a_frames + 2u;
-  CHECK(pump_until_ms(8000u, a_claim_delivered),
-        "A resent its unacknowledged claim on reconnect (ws=%d cmd=%" PRIu64
-        " sent=%" PRIu64 " b_paused=%d b_cmd=%" PRIu64 ")",
+        "A rolled back lost unacked pause claim on disconnect (ws=%d "
+        "cmd=%" PRIu64 " sent=%" PRIu64 " claim=%s)",
         (int)g_a.s->plex.ws_connected, g_a.s->app.sync.command_id,
-        g_a.s->ws_states_sent, (int)b_paused(), g_b.s->app.sync.command_id);
+        g_a.s->ws_states_sent, g_a_last_claim);
+  g_sent_goal = a_frames + 1u;
+  CHECK(pump_until_ms(8000u, a_reconnected_confirmed),
+        "A reconnected after unacked rollback without replay (ws=%d cmd=%" PRIu64
+        " sent=%" PRIu64 " b_paused=%d)",
+        (int)g_a.s->plex.ws_connected, g_a.s->app.sync.command_id,
+        g_a.s->ws_states_sent, (int)b_paused());
   pump_for_ms(1500u); /* include at least one server State tick */
-  CHECK(a_claim_delivered() && g_a.s->app.sync.command_id == g_claim &&
-            g_a.s->app.sync.authority == MPX_AUTH_CONFIRMED &&
-            g_a.s->app.player_paused && gap(pos(&g_a), pos(&g_b)) <= 2u,
-        "A's resent claim was acknowledged (cmd=%" PRIu64 " authority=%d)",
+  CHECK(a_reconnected_confirmed() && b_synced_playing(),
+        "A stayed synced with confirmed room state (cmd=%" PRIu64
+        " authority=%d)",
         g_a.s->app.sync.command_id, (int)g_a.s->app.sync.authority);
-  printf("PASS: unacknowledged pause claim %" PRIu64 " resent on same-room "
-         "reconnect\n",
-         g_claim);
-  press(&g_a, MPX_BTN_ACCEPT);
-  CHECK(pump_until_ms(5000u, b_synced_playing), "B resumed with A");
+  printf("PASS: unacknowledged pause claim rolled back on disconnect without "
+         "stale replay\n");
 
   /* 8. Leave over HTTPS. A's timeline and transcode stop are dropped (503),
    * so the stop stays pending and the periodic retry must release it. */

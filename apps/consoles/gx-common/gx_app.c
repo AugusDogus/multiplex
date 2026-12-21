@@ -37,8 +37,10 @@ static MpxPlexClient g_plex;
 static MpxGxMediaCodec g_codec;
 static bool g_live;
 static char g_room_sync_code[MPX_APP_ROOM_CODE_MAX];
+static char g_room_source_uri[256];
 static uint64_t g_ws_sent_command;
 static bool g_ws_do_seek;
+static bool g_ws_ready_dirty;
 static uint64_t next_timeline_ms, next_stop_retry_ms;
 static bool timeline_paused;
 #ifdef MPX_GX_DEBUG_STATS
@@ -382,8 +384,11 @@ static MpxStatus find_room(void) {
   if (st == MPX_OK)
     st = mpx_plex_set_endpoints(&g_plex, g_plex.auth_base_url,
                                 g_plex.server_base_url, resolved);
-  if (st == MPX_OK)
+  if (st == MPX_OK) {
     memcpy(g_app.room_code, room.code, sizeof(room.code));
+    memcpy(g_room_source_uri, source_uri, sizeof(g_room_source_uri));
+    mpx_plex_apply_room_users(&room, &g_app, g_plex.client_id);
+  }
   return st;
 }
 
@@ -424,17 +429,40 @@ static void apply_remote(MpxSyncEvent *evt) {
     stop_playback(item, st);
 }
 
+static void rollback_disconnect(void) {
+  mpx_sync_rollback_unacked(&g_app.sync);
+  g_app.player_paused = g_app.sync.paused;
+  g_ws_sent_command = g_app.sync.command_id;
+  g_ws_do_seek = false;
+  g_ws_ready_dirty = false;
+  g_app.room_code[0] = 0;
+}
+
 static void update_room(uint64_t frame_ms) {
   static uint64_t retry_ms;
   bool in_room = g_app.authenticated && g_app.screen == MPX_SCREEN_ROOM;
-  if (!in_room)
-    g_room_sync_code[0] = '\0';
   if (!g_live || !in_room) {
+    char leave_code[MPX_APP_ROOM_CODE_MAX];
+    snprintf(leave_code, sizeof(leave_code), "%s",
+             g_app.room_code[0] ? g_app.room_code : g_room_sync_code);
     if (g_plex.ws_connected) {
       MpxStatus st = mpx_plex_ws_close(&g_plex);
       if (st != MPX_OK)
         printf("MPX_SYNC close=%d\n", st);
-      g_app.room_code[0] = 0;
+    }
+    if (g_live && !in_room && leave_code[0] && g_plex.token[0]) {
+      MpxStatus lst =
+          mpx_plex_leave_room(&g_plex, MPX_GX_TOGETHER_URL, leave_code);
+      if (lst != MPX_OK)
+        printf("MPX_SYNC leave=%d\n", lst);
+    }
+    g_app.room_code[0] = 0;
+    g_room_sync_code[0] = '\0';
+    g_room_source_uri[0] = '\0';
+    g_ws_ready_dirty = false;
+    if (!g_app.is_demo_mode) {
+      g_app.seat_count = 0;
+      g_app.local_seat_index = 0;
     }
     retry_ms = 0;
     return;
@@ -445,7 +473,8 @@ static void update_room(uint64_t frame_ms) {
     retry_ms = frame_ms + 2000;
     MpxStatus st = find_room();
     if (st == MPX_OK)
-      st = mpx_plex_ws_connect(&g_plex, g_app.room_code);
+      st = mpx_plex_ws_connect_for_media(&g_plex, g_app.room_code,
+                                         g_room_source_uri);
     printf("MPX_SYNC connect=%d\n", st);
     if (st != MPX_OK) {
       g_app.room_code[0] = 0;
@@ -465,9 +494,20 @@ static void update_room(uint64_t frame_ms) {
       memcpy(g_room_sync_code, g_app.room_code, sizeof(g_room_sync_code));
       g_ws_do_seek = false;
     }
-    g_ws_sent_command = 0;
+    g_ws_sent_command = g_app.sync.command_id;
   }
-  /* Replay unacknowledged local claims once per connection. */
+  if (g_ws_ready_dirty) {
+    g_ws_ready_dirty = false;
+    if (g_app.local_seat_index < g_app.seat_count) {
+      MpxStatus rst = mpx_plex_ws_send_ready(
+          &g_plex, g_app.seats[g_app.local_seat_index].ready);
+      if (rst != MPX_OK && !g_plex.ws_connected) {
+        rollback_disconnect();
+        return;
+      }
+    }
+  }
+  /* Send newly created local claims once; disconnect rolls back unacked claims. */
   if (g_app.sync.authority == MPX_AUTH_CLAIMED &&
       g_ws_sent_command != g_app.sync.command_id) {
     MpxStatus sent = mpx_plex_ws_send_state_ex(
@@ -476,7 +516,10 @@ static void update_room(uint64_t frame_ms) {
     printf("MPX_SYNC send=%d command=%llu paused=%d\n", sent,
            (unsigned long long)g_app.sync.command_id, g_app.player_paused);
     if (sent != MPX_OK) {
-      g_app.room_code[0] = 0;
+      if (!g_plex.ws_connected)
+        rollback_disconnect();
+      else
+        g_app.room_code[0] = 0;
       return;
     }
     g_ws_sent_command = g_app.sync.command_id;
@@ -485,14 +528,14 @@ static void update_room(uint64_t frame_ms) {
                        g_app.screen == MPX_SCREEN_ROOM;
        ++i) {
     MpxSyncEvent evt;
-    MpxStatus st = mpx_plex_ws_poll_sync(&g_plex, &g_app.sync, frame_ms, &evt);
+    MpxStatus st = mpx_plex_ws_poll_room(&g_plex, &g_app, frame_ms, &evt);
     if (st == MPX_OK) {
       apply_remote(&evt);
       continue;
     }
     if (st != MPX_ERR_INCOMPLETE) {
       if (!g_plex.ws_connected)
-        g_app.room_code[0] = 0;
+        rollback_disconnect();
       printf("MPX_SYNC poll=%d\n", st);
     }
     break;
@@ -541,6 +584,11 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
       poll_pin();
     }
   } else {
+    if (g_live && before == MPX_SCREEN_ROOM &&
+        g_app.room_zone == MPX_ROOM_FOCUS_READY &&
+        (input.buttons_pressed & MPX_BTN_ACCEPT) != 0u) {
+      g_ws_ready_dirty = true;
+    }
     mpx_app_tick(&g_app, &input, frame_ms);
   }
   if (g_app.screen != MPX_SCREEN_ROOM)

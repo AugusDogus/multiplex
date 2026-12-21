@@ -9,6 +9,8 @@ typedef struct MpxPlexClient {
   char auth_base_url[256], server_base_url[256], syncplay_base_url[256];
   char token[256], account_token[256], client_id[MPX_DEVICE_ID_MAX];
   char machine_id[128], server_version[64], pin_code[MPX_APP_PIN_CODE_MAX];
+  char ws_room[MPX_APP_ROOM_CODE_MAX];
+  char ws_source_uri[256];
   uint64_t pin_id;
   uint64_t ws_last_command;
   uint64_t ws_last_rx_ms, ws_ping_sent_ms;
@@ -21,11 +23,21 @@ typedef struct MpxPlexClient {
   size_t io_cap;
 } MpxPlexClient;
 
+enum { MPX_PLEX_MAX_ROOM_USERS = 8 };
+
+typedef struct MpxPlexRoomUser {
+  uint64_t plex_user_id;
+  char username[MPX_DEVICE_ID_MAX];
+  char display_name[24];
+} MpxPlexRoomUser;
+
 typedef struct MpxPlexRoom {
   char code[MPX_APP_ROOM_CODE_MAX];
   char title[128];
   char source_uri[256];
   char syncplay_url[256];
+  MpxPlexRoomUser users[MPX_PLEX_MAX_ROOM_USERS];
+  size_t user_count;
 } MpxPlexRoom;
 
 MpxStatus mpx_plex_init(MpxPlexClient *client, MpxNetHal net,
@@ -88,9 +100,18 @@ MpxStatus mpx_plex_create_room_for_media(MpxPlexClient *client,
 MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *client,
                                         const char *advertised_url,
                                         char *out_url, size_t out_cap);
-/* Connect sends the SyncPlay Hello for an existing room. Poll returns
- * MPX_ERR_INCOMPLETE until a State arrives. Times in the API are ms. */
+void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
+                               const char *local_device_id);
+/* Calls DELETE /rooms/{id} on live together.plex.tv or POST /rooms/{id}/leave
+ * on local emulator hosts. */
+MpxStatus mpx_plex_leave_room(MpxPlexClient *client, const char *together_url,
+                              const char *room_code);
+/* Connect sends SyncPlay Hello, optional Set.file (when source_uri is set),
+ * and List. Poll returns MPX_ERR_INCOMPLETE until a State arrives. Times are
+ * in ms. */
 MpxStatus mpx_plex_ws_connect(MpxPlexClient *client, const char *room);
+MpxStatus mpx_plex_ws_connect_for_media(MpxPlexClient *client, const char *room,
+                                        const char *source_uri);
 /* Idle timing starts at the first poll. Zero idle disables probing. */
 void mpx_plex_ws_set_liveness(MpxPlexClient *client, uint32_t idle_ping_ms,
                               uint32_t pong_timeout_ms);
@@ -99,6 +120,10 @@ MpxStatus mpx_plex_ws_poll(MpxPlexClient *client, uint64_t now_ms,
 /* A disconnect during poll rolls back outstanding local claims in sync. */
 MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *client, MpxSyncState *sync,
                                 uint64_t now_ms, MpxSyncEvent *event);
+/* Like mpx_plex_ws_poll_sync, plus updates app->seats from List and Set frames. */
+MpxStatus mpx_plex_ws_poll_room(MpxPlexClient *client, MpxApp *app,
+                                uint64_t now_ms, MpxSyncEvent *event);
+MpxStatus mpx_plex_ws_send_ready(MpxPlexClient *client, bool is_ready);
 MpxStatus mpx_plex_ws_send_state(MpxPlexClient *client, uint64_t command_id,
                                  uint64_t position_ms, bool paused);
 MpxStatus mpx_plex_ws_send_state_ex(MpxPlexClient *client, uint64_t command_id,
