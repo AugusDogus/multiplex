@@ -1425,14 +1425,15 @@ fn status_pill(label: &'static str, tint: Rgba8) -> El {
 
 fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
     let focused = s.focus == FocusTarget::RoomSeat { seat_idx: idx };
-    let (status, tint) = if !pt.is_present {
-        ("OFFLINE", P.offline)
-    } else if !pt.is_ready {
-        ("NOT READY", P.warning)
-    } else if pt.is_host {
-        ("HOST", P.host)
-    } else {
+    let (status, tint) = if pt.is_ready {
         ("READY", P.sync_active)
+    } else {
+        ("BUFFERING", P.warning)
+    };
+    let device = if pt.is_present {
+        pt.device_id.as_str()
+    } else {
+        "Offline"
     };
 
     let badge = el()
@@ -1484,10 +1485,14 @@ fn seat_row(s: &DesktopState, idx: usize, pt: &Participant) -> El {
                         .color(c(P.text_primary)),
                 )
                 .child(
-                    text(pt.device_id.as_str())
-                        .truncate()
-                        .font(font(TypeRole::Overline, 0.0))
-                        .color(c(P.text_tertiary)),
+                    text(if pt.is_host {
+                        format!("Host  ·  {device}")
+                    } else {
+                        device.to_owned()
+                    })
+                    .truncate()
+                    .font(font(TypeRole::Overline, 0.0))
+                    .color(c(P.text_tertiary)),
                 ),
         )
         .child(status_pill(status, tint));
@@ -1652,11 +1657,7 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
     panel.child(footnote)
 }
 
-/// Lobby controls: the local Ready toggle, the host's Start once every present seat is ready,
-/// and Leave Room.
 fn room_controls(s: &DesktopState) -> El {
-    let me = s.local_seat();
-    let ready = me.is_some_and(|p| p.is_ready);
     let mut controls = row()
         .key("room-controls")
         .role("group")
@@ -1664,17 +1665,9 @@ fn room_controls(s: &DesktopState) -> El {
         .w_full()
         .items_center()
         .flex_wrap()
-        .gap(space::SM)
-        .child(
-            action(
-                "room-ready",
-                if ready { "Not ready" } else { "I'm ready" },
-                DesktopState::toggle_ready,
-            )
-            .checked(ready),
-        );
+        .gap(space::SM);
     if s.room.phase == crate::state::RoomPhase::Lobby {
-        controls = if me.is_some_and(|p| p.is_host) {
+        controls = if s.room.is_host() {
             controls.child(
                 action("room-start", "Start", DesktopState::start_room)
                     .disabled(!s.room_can_start()),

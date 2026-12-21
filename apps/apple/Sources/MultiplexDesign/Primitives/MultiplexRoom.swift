@@ -2,8 +2,9 @@
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Watch Together room: SyncPlay status, participant roster, ready toggle, host Start, invites,
-/// reconnect and leave. Value types only, so the primitive stays independent of the protocol core.
+/// Watch Together room: SyncPlay status, participant roster with each seat's automatic buffer
+/// readiness, host Start, invites, reconnect and leave. Value types only, so the primitive stays
+/// independent of the protocol core.
 public struct MultiplexRoom: View {
     public struct Seat: Identifiable, Sendable, Equatable {
         public let id: String
@@ -31,12 +32,10 @@ public struct MultiplexRoom: View {
     let sync: MultiplexSyncState
     let seats: [Seat]
     let notice: String?
-    let isLocalReady: Bool
     let isActive: Bool
     let startControl: StartControl
     let onInvite: (() -> Void)?
     let onReconnect: (() -> Void)?
-    let onToggleReady: (() -> Void)?
     let onLeave: (() -> Void)?
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,24 +45,20 @@ public struct MultiplexRoom: View {
         sync: MultiplexSyncState = .solo,
         seats: [Seat],
         notice: String? = nil,
-        isLocalReady: Bool = false,
         isActive: Bool = true,
         startControl: StartControl = .hidden,
         onInvite: (() -> Void)? = nil,
         onReconnect: (() -> Void)? = nil,
-        onToggleReady: (() -> Void)? = nil,
         onLeave: (() -> Void)? = nil
     ) {
         self.title = title
         self.sync = sync
         self.seats = seats
         self.notice = notice
-        self.isLocalReady = isLocalReady
         self.isActive = isActive
         self.startControl = startControl
         self.onInvite = onInvite
         self.onReconnect = onReconnect
-        self.onToggleReady = onToggleReady
         self.onLeave = onLeave
     }
 
@@ -84,7 +79,7 @@ public struct MultiplexRoom: View {
             if !isDisconnected {
                 startRow
             }
-            if onToggleReady != nil || onLeave != nil {
+            if onLeave != nil {
                 actionsRow
             }
         }
@@ -100,7 +95,7 @@ public struct MultiplexRoom: View {
         )
         .animation(
             reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
-            value: isLocalReady
+            value: seats
         )
         .animation(
             reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
@@ -283,17 +278,6 @@ public struct MultiplexRoom: View {
 
     private var actionsRow: some View {
         HStack(spacing: theme.gap / 2) {
-            if let onToggleReady, !isDisconnected {
-                Button(action: onToggleReady) {
-                    Label(
-                        isLocalReady ? "Not ready" : "I'm ready",
-                        systemImage: isLocalReady ? "checkmark.circle.fill" : "circle"
-                    )
-                    .font(theme.font(.caption).weight(.semibold))
-                }
-                .multiplexGlassButton(prominent: isLocalReady)
-                .accessibilityLabel(isLocalReady ? "Ready, tap to mark not ready" : "Mark ready")
-            }
             Spacer(minLength: 0)
             if let onLeave {
                 Button("Leave Room", role: .destructive, action: onLeave)
@@ -319,10 +303,11 @@ public struct MultiplexRoom: View {
         }
     }
 
+    /// Read-only status from the seat's automatic SyncPlay `Set.ready` (player buffer readiness).
     private func readinessLabel(for seat: Seat) -> String {
         switch seat.isReady {
         case true?: return "Ready"
-        case false?: return "Not ready"
+        case false?: return "Buffering"
         case nil: return "Joining"
         }
     }

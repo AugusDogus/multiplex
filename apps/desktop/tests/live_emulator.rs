@@ -88,6 +88,14 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     let mut a = Syncplay::connect(&host, room)?;
     let mut b = Syncplay::connect(&guest, guest.join(&id)?)?;
     let deadline = Instant::now() + Duration::from_secs(5);
+    // These protocol-only peers have no playback worker.
+    for peer in [&mut a, &mut b] {
+        while peer.state.phase == mpx_desktop::state::RoomPhase::Connecting {
+            peer.poll()?;
+            assert!(Instant::now() < deadline, "SyncPlay handshake timed out");
+        }
+        peer.ready(true)?;
+    }
     while !b.state.lobby.everyone_present()
         || !a.state.participants.iter().all(|p| p.is_ready)
         || a.last_pong.is_none()
@@ -264,10 +272,7 @@ fn interactive_room_shortcuts() -> TestResult {
     wait(&mut state, |s| s.room.lobby.everyone_present())?;
     let id = state.room.room_id.clone();
     wait(&mut state, |s| s.local_seat().is_some_and(|p| p.is_ready))?;
-    state.handle_key(&Key::Text("y".into()));
-    wait(&mut state, |s| s.local_seat().is_some_and(|p| !p.is_ready))?;
-    state.handle_key(&Key::Text("y".into()));
-    wait(&mut state, |s| s.local_seat().is_some_and(|p| p.is_ready))?;
+    assert!(!state.handle_key(&Key::Text("y".into())));
     state.handle_key(&Key::Text("l".into()));
     wait(&mut state, |s| s.room.room_id.is_empty())?;
     state.handle_key(&Key::Text("j".into()));

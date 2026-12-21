@@ -13,7 +13,7 @@ extern "C" {
  * Deterministic Zero-Malloc Console Application Controller (MpxApp)
  * Drives PIN Auth, Home (5 media shelves + focus memory), Detail Sheet,
  * Media Player Transport (VOD / Live TV / Music / Photo), and Watch Together
- * Room (SyncPlay v1.6.4 + roster + ready / pause / leave controls).
+ * Room (SyncPlay v1.6.4 + roster + pause / leave controls).
  * ============================================================================ */
 
 enum {
@@ -42,9 +42,8 @@ typedef enum MpxHomeFocusZone {
 } MpxHomeFocusZone;
 
 typedef enum MpxRoomFocusZone {
-  MPX_ROOM_FOCUS_READY = 0,
-  MPX_ROOM_FOCUS_SYNC_PLAY = 1,
-  MPX_ROOM_FOCUS_LEAVE = 2
+  MPX_ROOM_FOCUS_SYNC_PLAY = 0,
+  MPX_ROOM_FOCUS_LEAVE = 1
 } MpxRoomFocusZone;
 
 typedef struct MpxCatalogItem {

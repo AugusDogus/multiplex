@@ -310,6 +310,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 }
             }) {
                 Ok(Some(outcome)) => {
+                    if matches!(outcome.action, SyncplayAction::HardSeek { .. }) {
+                        worker.report_readiness(false);
+                    }
                     if let Some(player) = &mut worker.player {
                         match correct(player.as_mut(), &outcome.action) {
                             Ok(deadline) => worker.reset_rate = deadline,
@@ -501,6 +504,7 @@ struct Worker {
     playing: String,
     playing_key: String,
     reset_rate: Option<Instant>,
+    last_progress: Option<(u64, Instant)>,
     send: Notify,
 }
 impl Worker {
@@ -513,6 +517,7 @@ impl Worker {
             playing: String::new(),
             playing_key: String::new(),
             reset_rate: None,
+            last_progress: None,
             reported: Instant::now(),
             send,
             persist_profile,
@@ -564,8 +569,50 @@ impl Worker {
         }
         Ok(self.player.as_ref().ok_or(Error::Media)?.telemetry())
     }
+    fn report_readiness(&mut self, ready: bool) {
+        if self
+            .room
+            .as_ref()
+            .is_some_and(|room| room.needs_ready(ready))
+            && let Err(error) = self.handle(Command::Ready(ready))
+        {
+            // The next socket poll handles reconnection. A failed write must not close the room.
+            (self.send)(Update::Status(error.to_string()));
+        }
+    }
+
+    fn local_playback_ready(&mut self, tel: &PlaybackTelemetry, now: Instant) -> bool {
+        let buffered = self.room.as_ref().is_some_and(Syncplay::connected)
+            && self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.playback_ready());
+        if !buffered || tel.state != TransportState::Playing {
+            self.last_progress = None;
+            return buffered && tel.state == TransportState::Paused;
+        }
+        // A stalled decoder can stop delivering frames without a buffering event.
+        // External mpv exposes the playhead instead of a frame counter.
+        let progress = if tel.presented_frames > 0 {
+            tel.presented_frames
+        } else {
+            tel.position_ms
+        };
+        if let Some((previous, since)) = self.last_progress
+            && previous == progress
+        {
+            return now.duration_since(since) < Duration::from_secs(1);
+        }
+        self.last_progress = Some((progress, now));
+        true
+    }
+
     fn tick(&mut self) -> Result<()> {
         let mut tel = self.sample_player()?;
+        if self.room.is_some() {
+            let ready = self.local_playback_ready(&tel, Instant::now());
+            self.report_readiness(ready);
+        }
         if self.scrobble.due(&tel) {
             match self.session.scrobble(&self.playing_key) {
                 Ok(()) => (self.send)(Update::Watched(self.playing_key.clone(), true)),
@@ -701,6 +748,7 @@ impl Worker {
             tel.position_ms = ms;
         }
         let url = self.plan(details, quality, force_hls)?;
+        self.report_readiness(false);
         let player = self.player.as_mut().ok_or(Error::Media)?;
         let mut reload = || -> Result<()> {
             player.configure(Setting::Subtitle(None))?;
@@ -1083,6 +1131,7 @@ impl Worker {
             player.set_rate(1.0)?;
         }
         self.reset_rate = None;
+        self.last_progress = None;
         self.room = Some(fresh);
         Ok(())
     }
@@ -1124,7 +1173,7 @@ impl Worker {
         }
     }
     fn handle(&mut self, cmd: Command) -> Result<()> {
-        if !matches!(cmd, Command::Sync(_) | Command::Rooms) {
+        if !matches!(cmd, Command::Sync(_) | Command::Rooms | Command::Ready(_)) {
             (self.send)(Update::Status(String::new()));
         }
         match cmd {
@@ -1290,6 +1339,9 @@ impl Worker {
                     return Err(Error::Lobby);
                 }
                 let tel = self.sample_player()?;
+                if matches!(cmd, Command::Seek(_)) {
+                    self.report_readiness(false);
+                }
                 let player = self.player.as_mut().ok_or(Error::Media)?;
                 if self.room.is_some() {
                     player.set_rate(1.0)?;
@@ -1322,6 +1374,7 @@ impl Worker {
     }
     fn detach_room(&mut self) -> Option<WatchTogetherState> {
         let room = self.room.take()?;
+        self.last_progress = None;
         (self.send)(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
         Some(room.state.clone())
     }
@@ -1424,6 +1477,99 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn room_reports_player_buffering_once_per_transition_and_connection() -> TestResult {
+        use gstreamer::prelude::ElementExt;
+        use serde_json::{Value, json};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let http = listener.try_clone()?;
+        let server = thread::spawn(move || support::serve(http));
+        let session = Client::new(Some(&origin))?.connect_with_token("account")?;
+        let catalog = session.catalog()?;
+        let rooms = [session.room("room-1")?, session.room("room-1")?];
+        session.delete("room-1")?;
+        server
+            .join()
+            .map_err(|_| "HTTP peer panicked")?
+            .map_err(|e| e.to_string())?;
+
+        let mut worker = Worker::new(session, catalog, Arc::new(|_| {}), false);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("room.mp4");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=96x64",
+                    "-c:v",
+                    "libx264",
+                    "-t",
+                    "2"
+                ])
+                .arg(&path)
+                .status()?
+                .success()
+        );
+        let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
+        let mut player = InWindowPlayer::new(rune::NativeSurface::new())?;
+        let bus = player.playbin().bus().ok_or("missing playbin bus")?;
+        player.load(url.as_str(), MediaKind::Movie, 2000)?;
+        player.pause()?;
+        let start = Instant::now();
+        while !player.playback_ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "preroll timed out"
+            );
+            player.tick(0)?;
+            thread::sleep(Duration::from_millis(10));
+        }
+        worker.player = Some(Box::new(player));
+        for room in rooms {
+            let socket = listener.try_clone()?;
+            let server = thread::spawn(move || {
+                let (tcp, _) = socket.accept()?;
+                tcp.set_read_timeout(Some(Duration::from_secs(3)))?;
+                tungstenite::accept(tcp).map_err(std::io::Error::other)
+            });
+            worker.room = Some(Syncplay::connect(&worker.session, room)?);
+            let mut peer = server.join().map_err(|_| "WebSocket peer panicked")??;
+            worker.tick()?; // No readiness before Hello.
+            let tel = worker.sample_player()?;
+            assert!(!worker.local_playback_ready(&tel, Instant::now()));
+            let hello = peer.read()?;
+            peer.send(hello)?;
+            worker.room_mut()?.poll()?;
+            let mut read = || -> std::result::Result<Value, Box<dyn std::error::Error>> {
+                Ok(serde_json::from_str(peer.read()?.to_text()?)?)
+            };
+            assert!(read()?["List"].is_object());
+            assert!(read()?["Set"]["file"].is_object());
+            assert!(read()?["Ping"].is_number());
+            for (percent, ready) in [(100, true), (15, false), (100, true)] {
+                bus.post(gstreamer::message::Buffering::new(percent))?;
+                worker.tick()?;
+                worker.tick()?;
+                assert_eq!(read()?, json!({"Set":{"ready":{"isReady":ready}}}));
+            }
+            let mut playing = tel;
+            playing.state = TransportState::Playing;
+            let now = Instant::now();
+            assert!(worker.local_playback_ready(&playing, now));
+            let later = now + Duration::from_secs(2);
+            assert!(!worker.local_playback_ready(&playing, later));
+            playing.presented_frames += 1;
+            assert!(worker.local_playback_ready(&playing, later));
+        }
+        Ok(())
     }
 
     #[test]

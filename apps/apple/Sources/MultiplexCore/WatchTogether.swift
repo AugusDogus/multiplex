@@ -66,8 +66,10 @@ public enum WatchTogetherCopy {
     public static let waitingForViewers = "Waiting for viewers to join this room."
     public static let waitingForHost = "Waiting for the host to start"
     public static let start = "Start"
-    public static let markReady = "I'm ready"
-    public static let markNotReady = "Not ready"
+    /// Read-only roster status from each seat's automatic SyncPlay `Set.ready` signal.
+    public static let seatReady = "Ready"
+    public static let seatBuffering = "Buffering"
+    public static let seatJoining = "Joining"
     public static let leave = "Leave Room"
     public static let reconnect = "Reconnect"
     public static let reconnecting = "Reconnecting"
@@ -135,8 +137,8 @@ public enum AppleScreenCopy {
         case .roomsActive:
             [
                 WatchTogetherCopy.inviteFriends, WatchTogetherCopy.noFriends, WatchTogetherCopy.waitingForViewers,
-                WatchTogetherCopy.waitingForHost, WatchTogetherCopy.start, WatchTogetherCopy.markReady,
-                WatchTogetherCopy.markNotReady, WatchTogetherCopy.leave, WatchTogetherCopy.reconnect,
+                WatchTogetherCopy.waitingForHost, WatchTogetherCopy.start, WatchTogetherCopy.seatReady,
+                WatchTogetherCopy.seatBuffering, WatchTogetherCopy.seatJoining, WatchTogetherCopy.leave, WatchTogetherCopy.reconnect,
                 WatchTogetherCopy.reconnecting, WatchTogetherCopy.inSync, WatchTogetherCopy.connected,
                 WatchTogetherCopy.disconnectedHint, WatchTogetherCopy.disconnected(reason: nil),
                 WatchTogetherCopy.invited(1), WatchTogetherCopy.invited(3), WatchTogetherCopy.sendInvites(count: 2),

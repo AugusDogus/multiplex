@@ -1044,6 +1044,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hostUsername)
         _together.value = inRoom
         roomJob = viewModelScope.launch {
+            launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
             session.events.collect { event ->
                 when (event) {
                     // Local commands arrive as Broadcast (ignored by apply); self-echoes are not accepted.

@@ -152,7 +152,7 @@ pub struct WatchTogetherState {
     pub participants: Vec<Participant>,
     pub syncplay: SyncplayMachine,
     pub lobby: LobbyMachine,
-    /// Plex user id of this desktop's seat, used for the Ready toggle and host-only Start.
+    /// Plex user id of this desktop's seat, used for host-only controls.
     pub local_user_id: u64,
     pub last_drift_ms: i64,
     pub clock_ms: u64,
@@ -1109,7 +1109,7 @@ impl DesktopState {
             Input::Browse if self.room.room_id.is_empty() => {
                 "R  Room    N  Create    I  Invite    J  Join    1-5  Libraries".into()
             }
-            Input::Browse => "Y  Ready    L  Leave    A/S  Tracks".into(),
+            Input::Browse => "L  Leave    A/S  Tracks".into(),
         }
     }
     fn set_offset(&mut self, key: &str, offset: u64) {
@@ -1530,23 +1530,6 @@ impl DesktopState {
         self.room.can_start()
     }
 
-    /// Flips the local seat's SyncPlay ready flag. Live rooms wait for the server echo.
-    pub fn toggle_ready(&mut self) {
-        let Some(ready) = self.local_seat().map(|p| !p.is_ready) else {
-            return;
-        };
-        if self.is_live() {
-            self.send(Command::Ready(ready));
-        } else if let Some(seat) = self
-            .room
-            .participants
-            .iter_mut()
-            .find(|p| p.plex_user_id == self.room.local_user_id)
-        {
-            seat.is_ready = ready;
-        }
-    }
-
     /// Host-only Start: resumes the room's playback through SyncPlay.
     pub fn start_room(&mut self) {
         if !self.room_can_start() {
@@ -1726,7 +1709,6 @@ impl DesktopState {
                     self.show_room_panel = true;
                     self.input = Input::Join(String::new());
                 }
-                "y" if in_room => self.toggle_ready(),
                 "l" if in_room => self.send(Command::Leave),
                 "a" | "s" if self.video_settings_available() => self.panel = Panel::Settings,
                 "1" | "2" | "3" | "4" | "5" => {

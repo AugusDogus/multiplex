@@ -35,6 +35,7 @@ import gg.multiplex.core.playback.SubtitleSidecar
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,14 +65,21 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private var queue: List<QueueEntry> = emptyList()
     private var future: ListenableFuture<MediaController>? = null
 
-    /** Whether the playhead is moving; position sampling runs only while it is. */
+    /** Whether the playhead is moving; position sampling runs while it is. */
     private val playing = MutableStateFlow(false)
+
+    /** Whether the player is filling its buffer; sampled too, so a paused room seat sees its buffer grow. */
+    private val loading = MutableStateFlow(false)
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = publish(player)
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             playing.value = isPlaying
+        }
+
+        override fun onIsLoadingChanged(isLoading: Boolean) {
+            loading.value = isLoading
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -107,6 +115,7 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         controller.value = null
         pending.clear()
         playing.value = false
+        loading.value = false
         future?.let(MediaController::releaseFuture)
         future = null
     }
@@ -133,6 +142,11 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
             hasNext = player.hasNextMediaItem(),
             sampledAtMs = SystemClock.elapsedRealtime(),
             error = player.playerError?.let(::describe),
+            // Only a prepared player (`STATE_READY` / `STATE_ENDED`) can play what it buffered.
+            bufferedPositionMs = when (player.playbackState) {
+                Player.STATE_READY, Player.STATE_ENDED -> player.bufferedPosition
+                else -> player.currentPosition
+            },
         )
     }
 
@@ -213,10 +227,10 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         }
     }
 
-    /** Samples the playhead for transport and mini-player progress, only while playback is moving. */
+    /** Samples the playhead and buffer for transport, mini-player and room readiness while playing or buffering. */
     suspend fun samplePositions() {
-        playing.collectLatest { isPlaying ->
-            while (isPlaying) {
+        combine(playing, loading) { isPlaying, isLoading -> isPlaying || isLoading }.collectLatest { sampling ->
+            while (sampling) {
                 controller.value?.let(::publish)
                 delay(POSITION_SAMPLE_MS)
             }

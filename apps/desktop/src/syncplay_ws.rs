@@ -186,7 +186,6 @@ impl Frames {
             let name = json!({"ads":{"playing":false},"uri":source}).to_string();
             frames.push(json!({"Set":{"file":{"name":name}}}));
         }
-        frames.push(self.ready(true));
         if self.emulator {
             frames.push(json!({"Ping":now}));
         }
@@ -241,6 +240,7 @@ pub struct Syncplay {
     watchdog: LivenessWatchdog,
     before_claim: Option<SyncplayMachine>,
     pub last_pong: Option<u64>,
+    last_ready: Option<bool>,
 }
 
 impl WatchTogetherState {
@@ -372,6 +372,7 @@ impl Syncplay {
             watchdog: LivenessWatchdog::new(15_000, 5_000),
             before_claim: None,
             last_pong: None,
+            last_ready: None,
         };
         this.send(hello)?;
         Ok(this)
@@ -386,6 +387,14 @@ impl Syncplay {
     fn disconnect(&mut self) -> Error {
         // Drop the transport immediately, without waiting for a close handshake.
         self.ws = None;
+        if let Some(seat) = self
+            .state
+            .participants
+            .iter_mut()
+            .find(|seat| seat.plex_user_id == self.state.local_user_id)
+        {
+            seat.is_ready = false;
+        }
         if let Some(confirmed) = self.before_claim.take() {
             self.state.syncplay = confirmed;
         }
@@ -403,8 +412,17 @@ impl Syncplay {
     fn send(&mut self, frame: Value) -> Result<()> {
         self.send_message(Message::text(frame.to_string()))
     }
+    pub(crate) fn connected(&self) -> bool {
+        self.ws.is_some() && matches!(self.state.phase, RoomPhase::Lobby | RoomPhase::Started)
+    }
+    // Keep the last successful report per socket, independent of delayed roster echoes.
+    pub(crate) fn needs_ready(&self, value: bool) -> bool {
+        self.connected() && self.last_ready != Some(value)
+    }
     pub fn ready(&mut self, value: bool) -> Result<()> {
-        self.send(self.frames.ready(value))
+        self.send(self.frames.ready(value))?;
+        self.last_ready = Some(value);
+        Ok(())
     }
     pub fn control(&mut self, position_ms: u64, paused: Option<bool>) -> Result<SyncplayOutcome> {
         if self.ws.is_none() {

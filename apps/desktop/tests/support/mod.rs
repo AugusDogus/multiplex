@@ -38,8 +38,9 @@ fn relay(a: &mut Peer, b: &mut Peer) -> Result {
             name["uri"],
             "server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/101"
         );
-        assert_eq!(read(peer)?["Set"]["ready"]["isReady"], true);
         let ping = read(peer)?;
+        assert!(ping["Ping"].is_number());
+        assert_eq!(read(peer)?["Set"]["ready"]["isReady"], true);
         send(peer, json!({"List":{"room-1":seats}}))?;
         send(peer, json!({"Ping":42}))?;
         send(peer, json!({"Pong":ping["Ping"]}))?;

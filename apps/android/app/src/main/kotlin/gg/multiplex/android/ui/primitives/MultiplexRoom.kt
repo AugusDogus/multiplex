@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,15 +31,15 @@ import gg.multiplex.core.syncplay.Seat
 import gg.multiplex.tokens.MultiplexTokens
 
 /**
- * Shared room controls for the Rooms tab and the player sheet: seats, ready toggle, and the host's
- * Start, which unlocks once everyone present is ready (as on Web and Desktop).
+ * Shared room controls for the Rooms tab and the player sheet: seats and the host's Start, which
+ * unlocks once everyone present is ready (as on Web and Desktop). Readiness is SyncPlay's automatic
+ * `Set.ready` buffer signal, reported by [gg.multiplex.android.AppViewModel]; seats only show it.
  */
 @Composable
 fun MultiplexRoom(
     title: String,
     snapshot: RoomSnapshot,
     hostUsername: String?,
-    onReady: (Boolean) -> Unit,
     onStart: () -> Unit,
     onLeave: () -> Unit,
     actions: @Composable () -> Unit,
@@ -48,7 +47,6 @@ fun MultiplexRoom(
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val localUsername = snapshot.machine.localDeviceId
-    val ready = snapshot.seats[localUsername]?.isReady == true
     val start = WatchTogether.start(snapshot, hostUsername)
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(spacing.gutter),
@@ -67,9 +65,6 @@ fun MultiplexRoom(
             TextButton(onClick = onLeave) { Text("Leave room") }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            FilledTonalButton(onClick = { onReady(!ready) }, enabled = snapshot.link == LinkState.Open) {
-                Text(if (ready) "Not ready" else "I'm ready")
-            }
             if (start != RoomStart.WaitingForHost) {
                 Button(onClick = onStart, enabled = start == RoomStart.Ready) { Text("Start") }
             }
@@ -86,10 +81,11 @@ fun MultiplexRoom(
 private fun SeatView(seat: Seat, isLocal: Boolean, isHost: Boolean) {
     val palette = Multiplex.palette
     val avatar = Multiplex.viewport.vh(MultiplexTokens.Primitive.RoomAvatarVh)
-    val (status, ring) = when (seat.isReady) {
-        true -> "Ready" to palette.syncActive
-        false -> "Not ready" to palette.warning
-        null -> "Waiting" to palette.offline
+    val status = WatchTogether.seatStatus(seat.isReady)
+    val ring = when (seat.isReady) {
+        true -> palette.syncActive
+        false -> palette.warning
+        null -> palette.offline
     }
     Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half), verticalAlignment = Alignment.CenterVertically) {
         Box(

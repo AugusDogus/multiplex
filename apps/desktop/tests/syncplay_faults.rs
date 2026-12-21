@@ -64,8 +64,8 @@ fn connect(listener: &TcpListener, session: &Session) -> TestResult<(Syncplay, P
     peer.send(Message::text(hello.to_string()))?;
     client.poll()?;
     assert!(read(&mut peer)?["List"].is_object());
-    assert_eq!(read(&mut peer)?["Set"]["ready"]["isReady"], true);
     let ping = read(&mut peer)?;
+    assert!(ping["Ping"].is_number());
     peer.send(Message::text(json!({"Pong":ping["Ping"]}).to_string()))?;
     state(&mut peer, 12.5, true)?;
     let start = Instant::now();

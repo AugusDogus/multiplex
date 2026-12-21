@@ -49,7 +49,6 @@ import gg.multiplex.android.ui.primitives.MultiplexRoom
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
-import gg.multiplex.core.net.PlexResult
 import kotlinx.coroutines.launch
 
 /** Watch Together lobby (rooms on together.plex.tv, friends to invite) and the live SyncPlay room. */
@@ -218,7 +217,6 @@ private fun RoomPanel(
         title = room.room.title,
         snapshot = snapshot,
         hostUsername = room.hostUsername,
-        onReady = { report(viewModel, room.session.setReady(it)) },
         onStart = {
             viewModel.startRoom()
             onWatch?.invoke()
@@ -234,10 +232,6 @@ private fun RoomPanel(
         }
     }
     if (inviting) InviteSheet(viewModel, onDismiss = { inviting = false })
-}
-
-private fun report(viewModel: AppViewModel, result: PlexResult<Unit>) {
-    if (result is PlexResult.Err) viewModel.notify(result.error.message)
 }
 
 private const val NO_FRIENDS = "No Plex friends yet. Add friends at plex.tv to invite them."

@@ -18,7 +18,7 @@ The emulator approves its own PIN. Only an explicit loopback emulator origin all
 - Space pauses or resumes. Left and Right seek by 15 seconds during playback. For movies and episodes, A or S opens audio and subtitle settings. Streaming also offers quality controls. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
 - R toggles Watch Together. Open Rooms to browse invitations. Click a room or use Up, Down and Enter to join. J accepts a room ID. Live Plex requires an invited seat. Launch with `--room-url multiplex://room/ROOM_ID` to join after sign-in.
 - N creates a room for a movie or episode. Press I or choose Invite friends, select one or more Plex friends and choose Send invites. The host can also invite friends from an active room.
-- Y or I'm ready toggles your SyncPlay ready flag. The host can start playback once all invited seats are present and ready. L leaves the room. When the host leaves on live Plex, the room closes for everyone.
+- SyncPlay reports readiness automatically as the player buffers. The host can start playback once all invited seats are present and ready. L leaves the room. When the host leaves on live Plex, the room closes for everyone.
 
 A worker handles Plex REST, SyncPlay 1.6.4 and player commands. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, and track lobby presence. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
 

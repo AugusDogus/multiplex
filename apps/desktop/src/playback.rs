@@ -468,6 +468,9 @@ pub struct MpvIpcBackend {
     _dir: tempfile::TempDir,
     info: PlaybackTelemetry,
     serial: u64,
+    has_playhead: bool,
+    seeking: bool,
+    paused_for_cache: bool,
     emulator: Option<String>,
 }
 
@@ -558,6 +561,9 @@ impl MpvIpcBackend {
             _process: process,
             _dir: dir,
             serial: 0,
+            has_playhead: false,
+            seeking: false,
+            paused_for_cache: false,
             emulator: emulator.map(str::to_owned),
             info: PlaybackTelemetry {
                 backend_name: "mpv",
@@ -575,9 +581,15 @@ impl MpvIpcBackend {
             },
         };
         // Read updates alongside existing IPC replies without extra round trips per frame.
-        for (id, name) in ["volume", "mute", "demuxer-cache-duration"]
-            .iter()
-            .enumerate()
+        for (id, name) in [
+            "volume",
+            "mute",
+            "demuxer-cache-duration",
+            "seeking",
+            "paused-for-cache",
+        ]
+        .iter()
+        .enumerate()
         {
             player.command("observe playback", json!(["observe_property", id, name]))?;
         }
@@ -603,6 +615,8 @@ impl MpvIpcBackend {
                         self.info.muted = muted;
                     }
                 }
+                Some("seeking") => self.seeking = data == true,
+                Some("paused-for-cache") => self.paused_for_cache = data == true,
                 Some("demuxer-cache-duration") => {
                     self.info.buffered_ms = (data.as_f64().unwrap_or_default() * 1000.0) as u64;
                 }
@@ -631,6 +645,9 @@ impl MpvIpcBackend {
                 return command_data(operation, &reply);
             }
         }
+    }
+    pub(crate) fn can_play(&self) -> bool {
+        self.has_playhead && !self.seeking && !self.paused_for_cache
     }
     pub(crate) fn sample_position(&mut self) -> Result<Option<u64>, PlaybackError> {
         if self.info.state == TransportState::Idle {
@@ -683,6 +700,7 @@ impl PlaybackBackend for MpvIpcBackend {
         if !allowed {
             return Err(PlaybackError::Rejected("media URL"));
         }
+        self.has_playhead = false;
         self.command("loadfile", json!(["loadfile", key, "replace"]))?;
         let start = Instant::now();
         while self.receive()?["event"] != "file-loaded" {
@@ -723,7 +741,8 @@ impl PlaybackBackend for MpvIpcBackend {
         Ok(())
     }
     fn tick(&mut self, _delta_ms: u64) -> Result<(), PlaybackError> {
-        if self.sample_position()?.is_none() {
+        self.has_playhead = self.sample_position()?.is_some();
+        if !self.has_playhead {
             return Ok(());
         }
         let paused = self.command("pause", json!(["get_property", "pause"]))?;

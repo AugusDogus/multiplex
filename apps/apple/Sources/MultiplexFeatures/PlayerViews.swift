@@ -799,8 +799,8 @@ private struct FriendPickerSheet: View {
     }
 }
 
-/// Active Watch Together room: SyncPlay status, roster, ready toggle, host Start, Plex friend
-/// invites, reconnect after a drop, and leave.
+/// Active Watch Together room: SyncPlay status, roster with automatic buffer readiness, host
+/// Start, Plex friend invites, reconnect after a drop, and leave.
 public struct RoomPanel: View {
     @State private var inviteVisible = false
     @Environment(AppModel.self) private var app
@@ -815,12 +815,10 @@ public struct RoomPanel: View {
                 sync: app.room.sync,
                 seats: app.room.seats,
                 notice: app.room.inviteConfirmation,
-                isLocalReady: app.room.isLocalReady,
                 isActive: app.room.isActive,
                 startControl: startControl,
                 onInvite: { inviteVisible = true },
                 onReconnect: { Task { await app.room.reconnect() } },
-                onToggleReady: { app.room.toggleReady() },
                 onLeave: { app.room.leave() }
             )
             .multiplexSheet(isPresented: $inviteVisible) {

@@ -140,10 +140,14 @@ int main(void) {
          g_app.sync.paused && g_gx.media_ctx.state == MPX_PLAYER_PAUSED &&
          g_gx.media_ctx.position_ms == 3000);
 
-  /* Ready button emits SyncPlay Set.ready over WS in live mode. */
-  g_app.room_zone = MPX_ROOM_FOCUS_READY;
-  tick((MpxInputState){.buttons_pressed = MPX_BTN_ACCEPT}, 3050, 0);
-  assert(readies == 1 && strstr(last_ready, "\"isReady\":true"));
+  /* Playback readiness automatically emits SyncPlay Set.ready over WS in live mode. */
+  assert(readies >= 1 && strstr(last_ready, "\"isReady\":true"));
+  g_gx.media_ctx.state = MPX_PLAYER_IDLE;
+  update_room(3050);
+  assert(strstr(last_ready, "\"isReady\":false"));
+  g_gx.media_ctx.state = MPX_PLAYER_PAUSED;
+  update_room(3060);
+  assert(strstr(last_ready, "\"isReady\":true"));
 
   /* Unacknowledged local claims roll back cleanly on disconnect so stale
    * pre-disconnect claims are never blindly replayed over newer room state. */

@@ -116,7 +116,8 @@ typedef struct MpxConsoleAppState {
   /* SyncPlay: the last local claim sent, seek command id and pause state. */
   uint64_t ws_sent_command, ws_seek_command;
   bool ws_last_paused;
-  bool ws_ready_dirty;
+  bool ws_last_ready_sent;
+  bool ws_ready_announced;
   /* The room app.sync belongs to. Survives reconnects; leaving or a 401 clears
    * it. Unacknowledged claims roll back on disconnect. */
   char room_sync_code[MPX_APP_ROOM_CODE_MAX];
@@ -427,6 +428,8 @@ static inline void mpx_console_handle_unauthorized(MpxConsoleAppState *s) {
     (void)mpx_plex_leave_room(&s->plex, s->together_url, code);
   }
   s->room_sync_code[0] = '\0';
+  s->ws_last_ready_sent = false;
+  s->ws_ready_announced = false;
   if (s->uses_discovery) {
     s->discover_after_pin = true;
   }
@@ -696,6 +699,8 @@ static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
     snprintf(s->room_sync_code, sizeof(s->room_sync_code), "%s",
              s->app.room_code);
   }
+  s->ws_last_ready_sent = false;
+  s->ws_ready_announced = false;
   return mpx_plex_ws_connect_for_media(&s->plex, s->app.room_code,
                                        s->room_source_uri);
 }
@@ -706,7 +711,8 @@ static inline void mpx_console_rollback_disconnect(MpxConsoleAppState *s) {
   s->ws_last_paused = s->app.sync.paused;
   s->ws_sent_command = s->app.sync.command_id;
   s->ws_seek_command = 0u;
-  s->ws_ready_dirty = false;
+  s->ws_last_ready_sent = false;
+  s->ws_ready_announced = false;
   s->app.room_code[0] = '\0';
 }
 
@@ -730,7 +736,8 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     s->app.room_code[0] = '\0';
     s->room_sync_code[0] = '\0';
     s->room_source_uri[0] = '\0';
-    s->ws_ready_dirty = false;
+    s->ws_last_ready_sent = false;
+    s->ws_ready_announced = false;
     if (!s->app.is_demo_mode) {
       s->app.seat_count = 0u;
       s->app.local_seat_index = 0u;
@@ -754,17 +761,27 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
   if (!s->plex.ws_connected) {
     return;
   }
-  if (s->ws_ready_dirty) {
-    s->ws_ready_dirty = false;
-    if (s->app.local_seat_index < s->app.seat_count) {
-      bool ready = s->app.seats[s->app.local_seat_index].ready;
-      MpxStatus rst = mpx_plex_ws_send_ready(&s->plex, ready);
-      printf("MPX_SYNC ready=%d st=%d\n", (int)ready, (int)rst);
-      if (rst != MPX_OK && !s->plex.ws_connected) {
+  bool playback_ready =
+      (s->player != NULL) &&
+      (s->player->state == MPX_PLAYER_PLAYING ||
+       s->player->state == MPX_PLAYER_PAUSED ||
+       (s->player->state == MPX_PLAYER_OPEN &&
+        (mpx_hls_ring_buffer_health_ms(&s->player->hls) >= 4000u ||
+         s->player->hls.endlist)));
+  if (s->app.local_seat_index < s->app.seat_count) {
+    s->app.seats[s->app.local_seat_index].ready = playback_ready;
+  }
+  if (!s->ws_ready_announced || playback_ready != s->ws_last_ready_sent) {
+    MpxStatus rst = mpx_plex_ws_send_ready(&s->plex, playback_ready);
+    printf("MPX_SYNC ready=%d st=%d\n", (int)playback_ready, (int)rst);
+    if (rst != MPX_OK) {
+      if (!s->plex.ws_connected) {
         mpx_console_rollback_disconnect(s);
-        return;
       }
+      return;
     }
+    s->ws_last_ready_sent = playback_ready;
+    s->ws_ready_announced = true;
   }
   if (s->app.player_paused != s->ws_last_paused &&
       s->app.player_paused != s->app.sync.paused) {
@@ -827,12 +844,6 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
 static inline void mpx_console_tick(MpxConsoleAppState *s,
                                     MpxInputState input) {
   if (s->link != MPX_CONSOLE_LINK_PIN) {
-    if (s->link == MPX_CONSOLE_LINK_ONLINE &&
-        s->app.screen == MPX_SCREEN_ROOM &&
-        s->app.room_zone == MPX_ROOM_FOCUS_READY &&
-        (input.buttons_pressed & MPX_BTN_ACCEPT) != 0u) {
-      s->ws_ready_dirty = true;
-    }
     (void)mpx_app_tick(&s->app, &input, s->now_ms);
     return;
   }

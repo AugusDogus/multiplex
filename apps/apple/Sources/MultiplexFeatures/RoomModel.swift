@@ -22,7 +22,6 @@ public final class RoomModel {
     public private(set) var room: Room?
     public private(set) var rooms: [Room] = []
     public private(set) var seats: [MultiplexRoom.Seat] = []
-    public private(set) var isLocalReady = false
     public private(set) var sync: MultiplexSyncState = .solo
     public private(set) var link: Link = .idle
     public private(set) var error: PlexError?
@@ -45,6 +44,9 @@ public final class RoomModel {
     /// and the latest authoritative state is applied once when the player becomes ready.
     @ObservationIgnored private var playerReady = false
     @ObservationIgnored private var readiness: Task<Void, Never>?
+    /// Samples player buffer readiness and sends SyncPlay `Set.ready` on each transition.
+    @ObservationIgnored private var readySignal: Task<Void, Never>?
+    @ObservationIgnored private var readyReporter = ReadyReporter()
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
@@ -158,6 +160,7 @@ public final class RoomModel {
             if let player {
                 player.prepareForRoom(item)
                 awaitReadiness(of: player, then: syncPlay)
+                reportReadiness(of: player, to: syncPlay)
             }
         } catch {
             self.error = error
@@ -206,6 +209,30 @@ public final class RoomModel {
         }
     }
 
+    /// Sends `Set.ready` automatically from the player's buffer state while the room link is up:
+    /// ready once the item is loaded and not stalled for data, not ready while buffering. Sent
+    /// once per transition, and again after a join, drop or reconnect.
+    private func reportReadiness(of player: PlayerModel, to syncPlay: SyncPlaySession) {
+        readySignal?.cancel()
+        readyReporter.reset()
+        readySignal = Task { [weak self, weak player] in
+            while !Task.isCancelled {
+                guard let self, let player, self.syncPlay === syncPlay else { return }
+                let playerReady = player.controller.state.isPlayerReady
+                if let isReady = self.readyReporter.next(playerReady: playerReady, connected: self.link == .connected) {
+                    do throws(PlexError) {
+                        try await syncPlay.setReady(isReady)
+                    } catch {
+                        guard self.syncPlay === syncPlay else { return }
+                        self.readyReporter.reset()
+                        self.error = error
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
     /// Re-opens SyncPlay after a drop, then snaps to the room's confirmed timeline.
     public func reconnect() async {
         guard let syncPlay, room != nil else { return }
@@ -221,6 +248,7 @@ public final class RoomModel {
             return
         }
         guard self.syncPlay === syncPlay else { return }
+        readyReporter.reset()
         link = .connected
         sync = .inSync
         error = nil
@@ -257,6 +285,9 @@ public final class RoomModel {
         events = nil
         readiness?.cancel()
         readiness = nil
+        readySignal?.cancel()
+        readySignal = nil
+        readyReporter.reset()
         nudgeReset?.cancel()
         nudgeReset = nil
         inviteReset?.cancel()
@@ -269,7 +300,6 @@ public final class RoomModel {
         player?.isRoomActive = false
         seats = []
         roster = []
-        isLocalReady = false
         sync = .solo
         link = .idle
     }
@@ -292,24 +322,6 @@ public final class RoomModel {
     public func startForEveryone() {
         guard isHost, canStart, let player else { return }
         requestPause(false, at: player.controller.state.positionMs)
-    }
-
-    public func setReady(_ ready: Bool) {
-        guard let syncPlay else { return }
-        let previous = isLocalReady
-        isLocalReady = ready
-        Task {
-            do throws(PlexError) {
-                try await syncPlay.setReady(ready)
-            } catch {
-                self.isLocalReady = previous
-                self.error = error
-            }
-        }
-    }
-
-    public func toggleReady() {
-        setReady(!isLocalReady)
     }
 
     private func perform(_ action: @escaping @Sendable (SyncPlaySession) async throws(PlexError) -> Void) {
@@ -355,9 +367,6 @@ public final class RoomModel {
                     isReady: $0.isReady,
                     isHost: (selfIsHost && $0.username == me) || $0.username == hostTitle
                 )
-            }
-            if let me, let mine = list.first(where: { $0.username == me }), let ready = mine.isReady {
-                isLocalReady = ready
             }
         case let .playback(outcome, _):
             // Before the room's item is ready, keep the room state in the session's machine and

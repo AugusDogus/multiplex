@@ -9,7 +9,12 @@ interface ParityContract {
     readonly liveBannedTopLevelKeys: readonly string[];
     readonly liveBannedStateFields: readonly string[];
   };
+  /** `Set.ready` follows each player's buffer; UI offering a manual ready-up is banned. */
+  readonly bannedManualReadyUiStrings: readonly string[];
 }
+
+/** Case-insensitive, and a typographic apostrophe counts as a straight one. */
+const normalizeCopy = (text: string) => text.toLowerCase().replaceAll("\u2019", "'");
 
 const ROOT = process.cwd();
 const CONTRACT_PATH = join(ROOT, "spec/conformance/parity.contract.json");
@@ -68,6 +73,14 @@ function loadContract(): ParityContract {
   ) {
     throw new Error(`Invalid parity contract at ${CONTRACT_PATH}: missing syncplayWire`);
   }
+  if (
+    !isRecord(raw.syncplayReady) ||
+    !isStringArray(raw.syncplayReady.bannedManualReadyUiStrings)
+  ) {
+    throw new Error(
+      `Invalid parity contract at ${CONTRACT_PATH}: missing syncplayReady.bannedManualReadyUiStrings`,
+    );
+  }
   return {
     version: raw.version,
     bannedLiveUiStrings: raw.bannedLiveUiStrings,
@@ -76,6 +89,7 @@ function loadContract(): ParityContract {
       liveBannedTopLevelKeys: raw.syncplayWire.liveBannedTopLevelKeys,
       liveBannedStateFields: raw.syncplayWire.liveBannedStateFields,
     },
+    bannedManualReadyUiStrings: raw.syncplayReady.bannedManualReadyUiStrings,
   };
 }
 
@@ -124,6 +138,14 @@ function main(): void {
         if (allowed?.has(banned)) continue;
         if (line.includes(banned)) {
           violations.push(`${rel}:${i + 1}: banned live UI string "${banned}"`);
+        }
+      }
+      const copy = normalizeCopy(line);
+      for (const banned of contract.bannedManualReadyUiStrings) {
+        if (copy.includes(normalizeCopy(banned))) {
+          violations.push(
+            `${rel}:${i + 1}: manual ready control "${banned}"; SyncPlay Set.ready must follow the player's buffer and connection, never a button`,
+          );
         }
       }
     }

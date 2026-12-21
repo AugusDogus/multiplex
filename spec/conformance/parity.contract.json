@@ -43,6 +43,10 @@
     "liveBannedStateFields": ["commandId"],
     "liveRequiredPostHelloFrames": ["List", "Set.file"]
   },
+  "syncplayReady": {
+    "description": "Set.ready { isReady } is each player's automatic readiness: a stable SyncPlay link and enough media buffered to play smoothly. Clients publish it from their player whenever it changes; it is never a manual ready-up control, so UI copy offering one is banned.",
+    "bannedManualReadyUiStrings": ["I'm ready", "Mark ready"]
+  },
   "bannedLiveUiStrings": [
     "MPX-4821",
     "Join on plex.tv",

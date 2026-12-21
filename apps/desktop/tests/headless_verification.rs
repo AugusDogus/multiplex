@@ -80,7 +80,6 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
         "room-seat-1",
         "room-seat-2",
         "room-controls",
-        "room-ready",
         "room-leave",
         "multiplex-transport",
         "video-surface",
@@ -175,18 +174,16 @@ fn header_nav_switches_between_home_library_and_rooms() {
 }
 
 #[test]
-fn room_ready_toggle_flips_the_local_seat() {
+fn room_readiness_is_read_only() {
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
-    rt.frame(0.);
-    assert!(rt.state.local_seat().is_some_and(|p| p.is_ready));
-    rt.click("room-ready");
-    rt.frame(0.);
-    assert!(rt.state.local_seat().is_some_and(|p| !p.is_ready));
-    assert!(!rt.state.room_can_start());
-    assert!(rt.find_by_role("button", "I'm ready").is_ok());
-    rt.click("room-ready");
-    rt.frame(0.);
-    assert!(rt.state.local_seat().is_some_and(|p| p.is_ready));
+    for ready in [true, false] {
+        rt.state.room.participants[0].is_ready = ready;
+        rt.frame(0.);
+        assert!(rt.find("room-ready").is_none());
+        for label in ["I'm ready", "Not ready", "READY", "BUFFERING"] {
+            assert!(rt.find_by_role("button", label).is_err());
+        }
+    }
 }
 
 #[test]

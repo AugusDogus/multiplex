@@ -205,6 +205,8 @@ pub struct InWindowPlayer {
     info: PlaybackTelemetry,
     pending_seek: Option<u64>,
     preroll: bool,
+    seeking: bool,
+    buffering: bool,
 }
 
 impl InWindowPlayer {
@@ -253,6 +255,8 @@ impl InWindowPlayer {
             surface,
             pending_seek: None,
             preroll: false,
+            seeking: false,
+            buffering: false,
             info: PlaybackTelemetry {
                 backend_name: "GStreamer",
                 state: TransportState::Idle,
@@ -366,6 +370,7 @@ impl InWindowPlayer {
                     ClockTime::NONE,
                 )
                 .map_err(|_| PlaybackError::Pipeline("seek"))?;
+            self.seeking = true;
         }
         self.info.position_ms = ms;
         self.info.playback_rate = rate;
@@ -388,6 +393,8 @@ impl PlaybackBackend for InWindowPlayer {
         self.info.position_ms = 0;
         self.info.playback_rate = 1.;
         self.preroll = true;
+        self.seeking = false;
+        self.buffering = false;
         self.pending_seek = None;
         self.info.presented_frames = 0;
         self.pipeline.set_property("uri", key);
@@ -432,7 +439,9 @@ impl PlaybackBackend for InWindowPlayer {
                 gst::MessageView::Eos(_) if self.info.media_kind != MediaKind::Photo => {
                     self.info.state = TransportState::Idle
                 }
-                gst::MessageView::AsyncDone(_) if self.preroll => {
+                gst::MessageView::Buffering(progress) => self.buffering = progress.percent() < 100,
+                gst::MessageView::AsyncDone(_) if !self.preroll => self.seeking = false,
+                gst::MessageView::AsyncDone(_) => {
                     self.preroll = false;
                     if matches!(self.info.media_kind, MediaKind::Movie | MediaKind::Tv)
                         && self.pipeline.property::<i32>("n-video") == 0
@@ -494,6 +503,10 @@ pub(crate) trait LivePlayer: PlaybackBackend {
     fn ready(&self) -> bool {
         true
     }
+    // Track discovery only needs preroll. SyncPlay also needs uninterrupted playback.
+    fn playback_ready(&self) -> bool {
+        self.ready()
+    }
 }
 impl LivePlayer for InWindowPlayer {
     fn sample(&mut self) -> Result<Option<u64>> {
@@ -505,6 +518,9 @@ impl LivePlayer for InWindowPlayer {
     }
     fn ready(&self) -> bool {
         !self.preroll
+    }
+    fn playback_ready(&self) -> bool {
+        self.ready() && !self.seeking && !self.buffering && self.info.presented_frames > 0
     }
     fn caption(&self) -> Option<String> {
         self.external
@@ -531,6 +547,9 @@ impl LivePlayer for InWindowPlayer {
     }
 }
 impl LivePlayer for crate::playback::MpvIpcBackend {
+    fn playback_ready(&self) -> bool {
+        self.can_play()
+    }
     fn external(&mut self, session: &crate::net::Session, key: &str) -> crate::net::Result<()> {
         Ok(self.add_subtitle(session.stream(key)?.as_str())?)
     }
@@ -648,15 +667,18 @@ mod tests {
         let mut player = InWindowPlayer::new(surface.clone())?;
         let url = url::Url::from_file_path(path).map_err(|_| "clip path")?;
         player.load(url.as_str(), MediaKind::Movie, 3000)?;
+        assert!(!player.playback_ready());
         let start = std::time::Instant::now();
         while player.telemetry().presented_frames < 4 {
             assert!(start.elapsed().as_secs() < 6);
             std::thread::sleep(std::time::Duration::from_millis(15));
             player.tick(0)?;
         }
+        assert!(player.playback_ready());
         player.subtitle(Some(0))?;
         player.seek_ms(250)?;
-        while player.caption().is_none() {
+        assert!(!player.playback_ready());
+        while player.caption().is_none() || !player.playback_ready() {
             assert!(start.elapsed().as_secs() < 4, "no embedded cue");
             std::thread::sleep(std::time::Duration::from_millis(15));
             player.tick(0)?;

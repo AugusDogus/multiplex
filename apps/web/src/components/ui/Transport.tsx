@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { PlaybackIntent } from "../../client/playback";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
+import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
 import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
@@ -187,6 +188,11 @@ export type TransportProps = {
   /** Client-rendered subtitles for video, attached as a native `<track>`. */
   readonly textTrack?: TextTrackSource;
   readonly onSample?: (sample: PlaybackSample) => void;
+  /**
+   * Whether the media can play smoothly now, re-read on every buffer and network event (repeats
+   * included). Watch Together publishes it as SyncPlay `Set.ready`.
+   */
+  readonly onReadiness?: (ready: boolean) => void;
   /** Overlay on the stage, such as a room notice. */
   readonly children?: ReactNode;
 };
@@ -404,6 +410,26 @@ export function Transport(props: TransportProps) {
       });
   };
 
+  const onReadiness = useRef(props.onReadiness);
+  onReadiness.current = props.onReadiness;
+  const activity = useRef<MediaActivity>(BufferReadiness.loading);
+  const readiness = (change: Partial<MediaActivity> = {}) => {
+    activity.current = { ...activity.current, ...change };
+    const el = media.current;
+    if (el)
+      onReadiness.current?.(
+        BufferReadiness.of(
+          {
+            readyState: el.readyState,
+            currentTime: el.currentTime,
+            duration: el.duration,
+            bufferedEnd: bufferedEnd(el),
+          },
+          activity.current,
+        ),
+      );
+  };
+
   const sync = () => {
     const el = media.current;
     if (el)
@@ -534,6 +560,8 @@ export function Transport(props: TransportProps) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable]")) return;
+    // A modal over the player (such as the Watch Together lobby) owns the keyboard.
+    if (target?.closest("dialog[open]")) return;
     wake();
     const onSlider = Boolean(target?.closest('[role="slider"]'));
     const onButton = Boolean(target?.closest("button"));
@@ -616,13 +644,17 @@ export function Transport(props: TransportProps) {
       apply(latest.current);
       sync();
       syncVolume();
+      readiness();
     },
     onTimeUpdate: () => {
       sync();
       sample("Tick");
     },
     onDurationChange: sync,
-    onProgress: sync,
+    onProgress: () => {
+      sync();
+      readiness({ stalled: false });
+    },
     onPlay: () => {
       sync();
       sample("Tick");
@@ -632,17 +664,32 @@ export function Transport(props: TransportProps) {
       sample("Tick");
     },
     onVolumeChange: syncVolume,
-    onLoadStart: () => setWaiting(true),
-    onWaiting: () => setWaiting(true),
-    onCanPlay: () => setWaiting(false),
+    onLoadStart: () => {
+      setWaiting(true);
+      readiness(BufferReadiness.loading);
+    },
+    onEmptied: () => readiness(BufferReadiness.loading),
+    onWaiting: () => {
+      setWaiting(true);
+      readiness({ waiting: true });
+    },
+    onStalled: () => readiness({ stalled: true }),
+    onCanPlay: () => {
+      setWaiting(false);
+      readiness({ waiting: false, stalled: false });
+    },
+    onCanPlayThrough: () => readiness({ waiting: false, stalled: false }),
+    onSeeking: () => readiness({ seeking: true }),
     onSeeked: () => {
       setWaiting(false);
       sample("Seeked");
+      readiness({ seeking: false });
     },
     onPlaying: () => {
       setWaiting(false);
       setEnded(false);
       sync();
+      readiness({ waiting: false, stalled: false });
     },
     onEnded: () => {
       sync();
@@ -651,6 +698,8 @@ export function Transport(props: TransportProps) {
     onError: () => {
       setWaiting(false);
       setFailure("The browser could not decode this media. Try another item or browser.");
+      // The element has nothing playable left until a new stream loads.
+      onReadiness.current?.(false);
     },
   };
 
@@ -677,12 +726,14 @@ export function Transport(props: TransportProps) {
             {props.artworkUrl ? (
               <Img className="mpx-transport__artwork" src={props.artworkUrl} alt="" />
             ) : null}
-            <audio ref={media} {...mediaEvents} />
+            <audio ref={media} preload="auto" {...mediaEvents} />
           </>
         ) : (
           <video
             ref={media}
             playsInline
+            // Buffer ahead even while paused: a Watch Together lobby waits on it.
+            preload="auto"
             onClick={() => {
               if (!tapRevealed.current) togglePlay();
             }}

@@ -351,6 +351,71 @@ struct ParityTogetherTests {
     }
 }
 
+/// Plex Watch Together has no ready-up button: SyncPlay `Set.ready` reports the player's buffer
+/// readiness automatically, and the roster only shows it.
+@Suite("Watch Together readiness is automatic")
+struct AutomaticReadinessTests {
+    static let manualReadyCopy = ["I'm ready", "Not ready", "Mark ready", "tap to mark not ready"]
+    static let manualReadyIdentifiers = ["onToggleReady", "toggleReady", "isLocalReady", "markReady", "markNotReady"]
+
+    @Test func noScreenOffersAManualReadyToggleAndTheRosterShowsBufferState() {
+        for screen in AppleScreen.allCases {
+            for text in AppleScreenCopy.strings(for: screen) {
+                for manual in Self.manualReadyCopy {
+                    #expect(!text.contains(manual), "\(screen.rawValue) renders manual ready copy \"\(text)\"")
+                }
+            }
+        }
+        #expect(WatchTogetherCopy.seatReady == "Ready")
+        #expect(WatchTogetherCopy.seatBuffering == "Buffering")
+        let room = AppleScreenCopy.strings(for: .roomsActive)
+        #expect(room.contains(WatchTogetherCopy.seatReady))
+        #expect(room.contains(WatchTogetherCopy.seatBuffering))
+    }
+
+    @Test func appleSourcesHaveNoManualReadyToggle() throws {
+        let sources = ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources")
+        let enumerator = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        var scanned = 0
+        for case let file as URL in enumerator where file.pathExtension == "swift" {
+            scanned += 1
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for (offset, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                for manual in Self.manualReadyCopy where line.contains("\"\(manual)") {
+                    Issue.record("\(file.lastPathComponent):\(offset + 1) renders manual ready copy \"\(manual)\"")
+                }
+                for identifier in Self.manualReadyIdentifiers where line.contains(identifier) {
+                    Issue.record("\(file.lastPathComponent):\(offset + 1) still wires a manual ready toggle (\(identifier))")
+                }
+            }
+        }
+        #expect(scanned > 50)
+    }
+
+    @Test func roomRosterLabelsSeatsReadyOrBuffering() throws {
+        let file = ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources/MultiplexDesign/Primitives/MultiplexRoom.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains(#"case true?: return "Ready""#))
+        #expect(text.contains(#"case false?: return "Buffering""#))
+        #expect(!text.contains("Button(action: onToggle"))
+    }
+
+    @Test func roomModelDrivesSetReadyFromPlayerBufferState() throws {
+        let file = ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources/MultiplexFeatures/RoomModel.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains("player.controller.state.isPlayerReady"))
+        #expect(text.contains("readyReporter.next(playerReady:"))
+        #expect(text.contains("try await syncPlay.setReady(isReady)"))
+    }
+
+    @Test func playerReadinessNeedsALoadedItemThatIsNotBuffering() {
+        #expect(!ReadyReporter.isPlayerReady(isReadyToPlay: false, isBuffering: false))
+        #expect(!ReadyReporter.isPlayerReady(isReadyToPlay: false, isBuffering: true))
+        #expect(!ReadyReporter.isPlayerReady(isReadyToPlay: true, isBuffering: true))
+        #expect(ReadyReporter.isPlayerReady(isReadyToPlay: true, isBuffering: false))
+    }
+}
+
 @Suite("Parity contract: banned live UI strings")
 struct ParityBannedStringTests {
     @Test func everyAppleScreenIsSweptAndShowsNoBannedString() throws {

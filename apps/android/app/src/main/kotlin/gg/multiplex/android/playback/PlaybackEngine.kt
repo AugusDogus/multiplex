@@ -38,6 +38,8 @@ sealed interface PlaybackStatus {
         val sampledAtMs: Long,
         /** Why the player stopped, with recovery advice; null while playback is healthy. */
         val error: String? = null,
+        /** How far the player has buffered, on the same timeline as [positionMs]; defaults to nothing ahead. */
+        val bufferedPositionMs: Long = positionMs,
     ) : PlaybackStatus {
         /** [positionMs] projected to [nowMs] (same clock as [sampledAtMs]) while the playhead moves. */
         fun positionAt(nowMs: Long): Long =

@@ -28,7 +28,6 @@ fn shortcuts() -> El {
         ("←  →", "Seek 15 seconds"),
         ("F", "Toggle fullscreen"),
         ("M", "Mute or unmute"),
-        ("Y", "Toggle ready in a room"),
         ("/   ⌘K   Ctrl+K", "Search library"),
         ("?", "Keyboard shortcuts"),
         ("Esc", "Dismiss or go back"),

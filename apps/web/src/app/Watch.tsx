@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import { browserMediaEnvironment } from "../client/browser";
 import { Format } from "../client/format";
@@ -10,6 +10,7 @@ import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/play
 import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
 import { Markers, resolveUpNext, Streams } from "../client/streams";
 import { type SubtitlePlan, Subtitles } from "../client/subtitles";
+import { ReadyPublisher } from "../client/syncplay/readiness";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import {
@@ -649,7 +650,8 @@ export function TogetherSession(props: {
   const view = useRoom(sync, props.room, props.session);
   const handle = useRef<TransportHandle>(null);
   const [planned, setPlanned] = useState<Planned | null>(null);
-  const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: true });
+  // The player loads paused behind the lobby; the room's commands decide when it plays.
+  const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: false });
   const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   /** Plex user IDs in the room: the ones it was created with, plus friends invited since. */
@@ -686,8 +688,9 @@ export function TogetherSession(props: {
     };
   }, [probe]);
 
+  // Plan right away: the player buffers behind the lobby, and its buffer is what `Set.ready` says.
   useEffect(() => {
-    if (!live || planned) return;
+    if (planned) return;
     let cancelled = false;
     runResult(prepare(client, server, props.item)).then((result) => {
       if (cancelled) return;
@@ -697,7 +700,9 @@ export function TogetherSession(props: {
     return () => {
       cancelled = true;
     };
-  }, [live, planned, client, server, props.item]);
+  }, [planned, client, server, props.item]);
+
+  const ready = useReadyPublisher(sync, view.connected, setNotice);
 
   const act = (effect: ReturnType<SyncPlaySession["seek"]>) =>
     runResult(effect).then((result) =>
@@ -718,15 +723,14 @@ export function TogetherSession(props: {
   ) : null;
 
   const roomUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
-  if (!live || !planned)
-    return (
+  const lobby =
+    live && planned ? null : (
       <Sheet open title="Watch Together" placement="bottom" onClose={leave}>
         {banner}
         <Room
           title={item.title}
           seats={view.seats}
           isHost={view.isHost}
-          onReady={(ready) => act(sync.setReady(ready))}
           onStart={() => act(sync.setPaused(false, 0))}
           onLeave={leave}
           link={{ url: roomUrl, copy: () => copyText(roomUrl) }}
@@ -742,33 +746,64 @@ export function TogetherSession(props: {
             onDone={() => setPicking(false)}
           />
         ) : null}
-        {live && !planned ? <p className="web-muted">Preparing playback…</p> : null}
+        {!planned ? <p className="web-muted">Preparing playback…</p> : null}
       </Sheet>
     );
+  if (!planned) return lobby;
 
   const art = artwork(server, item);
   return (
-    <Transport
-      intent={planned.intent}
-      title={item.title}
-      meta={meta(item)}
-      subtitle={`Watching together · ${view.seats.length} in room`}
-      {...(art ? { artworkUrl: art } : {})}
-      startAtSeconds={start.atSeconds}
-      autoplay={start.autoplay}
-      {...(view.command ? { command: view.command } : {})}
-      drift={view.drift}
-      seats={view.seats}
-      handle={handle}
-      settings={settings.groups}
-      {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
-      skips={skips(item)}
-      onSample={progress.onSample}
-      onSeek={(ms) => act(sync.seek(ms))}
-      onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
-      onClose={leave}
-    >
-      {banner}
-    </Transport>
+    <>
+      <Transport
+        intent={planned.intent}
+        title={item.title}
+        meta={meta(item)}
+        subtitle={`Watching together · ${view.seats.length} in room`}
+        {...(art ? { artworkUrl: art } : {})}
+        startAtSeconds={start.atSeconds}
+        autoplay={start.autoplay}
+        {...(view.command ? { command: view.command } : {})}
+        drift={view.drift}
+        seats={view.seats}
+        handle={handle}
+        settings={settings.groups}
+        {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
+        skips={skips(item)}
+        onSample={progress.onSample}
+        onReadiness={ready.report}
+        onSeek={(ms) => act(sync.seek(ms))}
+        onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
+        onClose={leave}
+      >
+        {lobby ? null : banner}
+      </Transport>
+      {lobby}
+    </>
   );
+}
+
+/**
+ * Publishes the player's buffer readiness as SyncPlay `Set.ready`, once per change. Each room
+ * gets a fresh publisher, and a reconnect re-sends the current readiness to the new link.
+ */
+function useReadyPublisher(
+  sync: SyncPlaySession,
+  connected: boolean,
+  onError: (message: string) => void,
+) {
+  const latestOnError = useRef(onError);
+  latestOnError.current = onError;
+  const publisher = useMemo(
+    () =>
+      ReadyPublisher.make({
+        isOpen: () => sync.isOpen(),
+        send: (ready) => runResult(sync.setReady(ready)),
+        onError: (error) => latestOnError.current(describe(error)),
+      }),
+    [sync],
+  );
+  useEffect(() => {
+    if (connected) publisher.relink();
+  }, [publisher, connected]);
+  return publisher;
 }

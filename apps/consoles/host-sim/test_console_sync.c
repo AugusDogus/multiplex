@@ -411,6 +411,9 @@ static int g_fail_connects;    /* WebSocket connect fails */
 static bool g_break_link;
 static char g_a_ws_origin[64];   /* origin of A's last WebSocket connect */
 static char g_a_last_claim[512]; /* last outbound State claim from A */
+static char g_a_last_ready[128]; /* last outbound Set.ready from A */
+static unsigned g_a_ready_true_sends;
+static unsigned g_a_ready_false_sends;
 
 static bool is_state_claim(const uint8_t *payload, size_t len) {
   static const char prefix[] = "{\"State\":{\"commandId\":";
@@ -430,6 +433,19 @@ static MpxStatus a_ws_send(void *ctx, uint32_t handle, const uint8_t *payload,
         len < sizeof(g_a_last_claim) - 1u ? len : sizeof(g_a_last_claim) - 1u;
     memcpy(g_a_last_claim, payload, n);
     g_a_last_claim[n] = '\0';
+  }
+  if (find_bytes((const char *)payload, len, "\"Set\"") != NULL &&
+      find_bytes((const char *)payload, len, "\"ready\"") != NULL) {
+    size_t n =
+        len < sizeof(g_a_last_ready) - 1u ? len : sizeof(g_a_last_ready) - 1u;
+    memcpy(g_a_last_ready, payload, n);
+    g_a_last_ready[n] = '\0';
+    if (find_bytes((const char *)payload, len, "\"isReady\":true") != NULL) {
+      g_a_ready_true_sends++;
+    } else if (find_bytes((const char *)payload, len, "\"isReady\":false") !=
+               NULL) {
+      g_a_ready_false_sends++;
+    }
   }
   if (is_pause_claim(payload, len) && g_fail_pause_sends > 0) {
     g_fail_pause_sends--;
@@ -819,11 +835,22 @@ int main(int argc, char **argv) {
          "decoy %s for 101) and joined over WSS\n",
          room, decoy);
 
-  /* 3. A adopts the paused room state, then plays. */
+  /* 3. A adopts the paused room state, automatically announces Set.ready
+   * from live playback/buffer health, then plays directly from the default
+   * SyncPlay button (no manual Ready button). */
   CHECK(pump_until_ms(5000u, a_joined_paused),
         "A joined over WSS and paused with the room (ws=%d state=%d)",
         (int)g_a.s->plex.ws_connected, (int)g_a.player->state);
-  press(&g_a, MPX_BTN_RIGHT); /* Ready -> Sync play */
+  CHECK(g_a.s->app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
+        "A room focus starts on Pause/Play (zone=%d)",
+        (int)g_a.s->app.room_zone);
+  CHECK(g_a.s->ws_ready_announced && g_a.s->ws_last_ready_sent &&
+            g_a_ready_true_sends == 1u &&
+            strstr(g_a_last_ready, "\"isReady\":true") != NULL,
+        "A automatically sent Set.ready=true on join (announced=%d last=%d "
+        "true_sends=%u frame=%s)",
+        (int)g_a.s->ws_ready_announced, (int)g_a.s->ws_last_ready_sent,
+        g_a_ready_true_sends, g_a_last_ready);
   press(&g_a, MPX_BTN_ACCEPT);
   CHECK(pump_until_ms(3000u, a_playing_claimed), "A play claim sent");
 
@@ -850,6 +877,9 @@ int main(int argc, char **argv) {
   CHECK(pump_until_ms(5000u, b_synced_playing),
         "B synchronized (a=%" PRIu64 " b=%" PRIu64 " state=%d)", pos(&g_a),
         pos(&g_b), (int)g_b.player->state);
+  CHECK(g_b.s->ws_ready_announced && g_b.s->ws_last_ready_sent,
+        "B automatically announced Set.ready=true (announced=%d last=%d)",
+        (int)g_b.s->ws_ready_announced, (int)g_b.s->ws_last_ready_sent);
   pump_for_ms(1500u);
   CHECK(g_b.s->ws_states_sent == 0u, "B never claimed (sent=%" PRIu64 ")",
         g_b.s->ws_states_sent);
@@ -1064,13 +1094,57 @@ int main(int argc, char **argv) {
         "Room 2 stays at commandId 0 without claims (command_id=%" PRIu64
         " sent=%" PRIu64 ")",
         g_a.s->app.sync.command_id, g_a.s->ws_states_sent);
+  /* Verify automatic buffer-driven Set.ready transitions while in Room 2:
+   * IDLE -> isReady=false, OPEN with <4000ms buffer -> stays false,
+   * OPEN with >=4000ms buffer -> transitions to isReady=true, then back to
+   * IDLE -> transitions back to isReady=false. */
+  CHECK(g_a.s->ws_ready_announced && !g_a.s->ws_last_ready_sent &&
+            g_a_ready_false_sends >= 1u &&
+            strstr(g_a_last_ready, "\"isReady\":false") != NULL,
+        "Room 2 IDLE player sent Set.ready=false (announced=%d last=%d "
+        "false_sends=%u frame=%s)",
+        (int)g_a.s->ws_ready_announced, (int)g_a.s->ws_last_ready_sent,
+        g_a_ready_false_sends, g_a_last_ready);
+  unsigned true_before_buf = g_a_ready_true_sends;
+  unsigned false_before_buf = g_a_ready_false_sends;
+  (void)mpx_hls_ring_init(&g_a.player->hls);
+  g_a.player->state = MPX_PLAYER_OPEN;
+  g_a.player->hls.count = 1u;
+  g_a.player->hls.items[0].duration_ms = 2000u;
+  frame(&g_a, 0u);
+  CHECK(!g_a.s->ws_last_ready_sent && g_a_ready_true_sends == true_before_buf,
+        "OPEN with 2000ms buffer stays unready (last=%d true_sends=%u)",
+        (int)g_a.s->ws_last_ready_sent, g_a_ready_true_sends);
+  g_a.player->hls.items[0].duration_ms = 4000u;
+  frame(&g_a, 0u);
+  CHECK(g_a.s->ws_last_ready_sent &&
+            g_a_ready_true_sends == true_before_buf + 1u &&
+            strstr(g_a_last_ready, "\"isReady\":true") != NULL,
+        "OPEN with 4000ms buffer automatically sent Set.ready=true "
+        "(last=%d true_sends=%u frame=%s)",
+        (int)g_a.s->ws_last_ready_sent, g_a_ready_true_sends, g_a_last_ready);
+  if (g_a.s->app.local_seat_index < g_a.s->app.seat_count) {
+    CHECK(g_a.s->app.seats[g_a.s->app.local_seat_index].ready,
+          "local seat reflects ready=true");
+  }
+  (void)mpx_hls_ring_init(&g_a.player->hls);
+  g_a.player->state = MPX_PLAYER_IDLE;
+  frame(&g_a, 0u);
+  CHECK(!g_a.s->ws_last_ready_sent &&
+            g_a_ready_false_sends == false_before_buf + 1u &&
+            strstr(g_a_last_ready, "\"isReady\":false") != NULL,
+        "dropping back to IDLE automatically sent Set.ready=false "
+        "(last=%d false_sends=%u frame=%s)",
+        (int)g_a.s->ws_last_ready_sent, g_a_ready_false_sends, g_a_last_ready);
   printf("PASS: fresh room %s after deleting %s: connected=1 paused=1 "
-         "command_id=0 (Room 1 reached %" PRIu64 ")\n",
+         "command_id=0 + automatic HLS buffer Set.ready transitions "
+         "(Room 1 reached %" PRIu64 ")\n",
          room2, room, room1_cmd);
   press(&g_a, MPX_BTN_BACK);
   CHECK(!g_a.s->plex.ws_connected && g_a.s->app.room_code[0] == '\0' &&
-            g_a.s->room_sync_code[0] == '\0',
-        "A left Room 2");
+            g_a.s->room_sync_code[0] == '\0' && !g_a.s->ws_ready_announced &&
+            !g_a.s->ws_last_ready_sent,
+        "A left Room 2 and reset ready announcement state");
 
   /* 9b. Room 2 advertised the auth origin, a trusted origin distinct from
    * the configured SyncPlay one. Room 3 advertises no endpoint (the proxy

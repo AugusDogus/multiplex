@@ -12,6 +12,7 @@ import { createWebClient } from "../client/index";
 import { type Channel, Library, type MediaItem } from "../client/library";
 import { Quality } from "../client/playback";
 import { SyncPlayWire } from "../client/syncplay/frames";
+import { BufferReadiness, type BufferSnapshot, ReadyPublisher } from "../client/syncplay/readiness";
 import { connectSyncPlay, type SyncPlaySession } from "../client/syncplay/session";
 import type { Room } from "../client/together";
 import { Connect, RoomsView, Settings } from "./App";
@@ -21,6 +22,7 @@ import { type Catalog, Feature, Home } from "./Home";
 import { LibraryView } from "./LibraryView";
 import { InviteFriendsForm, InviteForm } from "./People";
 import type { PaletteAction } from "./palette";
+import { runResult } from "./run";
 import { type Planned, SoloPlayer, TogetherSession } from "./Watch";
 
 /** `spec/conformance/parity.contract.json`, decoded at the boundary: only what this suite reads. */
@@ -40,6 +42,7 @@ const Contract = S.Struct({
     liveRequiredPostHelloFrames: S.Array(S.String),
   }),
   bannedLiveUiStrings: S.Array(S.String),
+  syncplayReady: S.Struct({ bannedManualReadyUiStrings: S.Array(S.String) }),
   screens: S.Struct({ web: S.Array(S.String) }),
 });
 const contract = S.decodeUnknownSync(Contract)(
@@ -178,6 +181,18 @@ const liveRoom: Room = {
   ],
 };
 
+/** The `Set.ready` frame a player sends for `value`. */
+const isReady = (value: boolean) => ({ Set: { ready: { isReady: value } } });
+const readyFrames = (ws: FakeSocket) =>
+  ws.sent.filter((raw) => raw.includes('"ready"')).map(parseFrame);
+/** A <video> buffer reading for a 2h 1m movie. */
+const media = (readyState: number, bufferedEnd: number, currentTime = 0): BufferSnapshot => ({
+  readyState,
+  currentTime,
+  duration: 7260,
+  bufferedEnd,
+});
+
 describe("live SyncPlay wire (syncplay.plex.tv)", () => {
   test("hosts classify as live or emulator", () => {
     expect(SyncPlayWire.fromUrl("wss://syncplay.plex.tv/ws")).toBe("Live");
@@ -251,6 +266,70 @@ describe("live SyncPlay wire (syncplay.plex.tv)", () => {
     expect(sync.isOpen()).toBe(true);
     expectLiveWire(ws.sent);
     sync.close();
+  });
+
+  test("the player's buffer, never a button, drives Set.ready: once per change, again after a reconnect", async () => {
+    useFakeSockets();
+    const hello = { Hello: { version: "1.6.4", username: "augie", room: { name: liveRoom.id } } };
+    const connecting = Effect.runPromise(
+      connectSyncPlay({
+        url: "wss://syncplay.plex.tv/ws",
+        room: liveRoom.id,
+        username: "augie",
+        liveness: "off",
+      }),
+    );
+    const first = await socket();
+    first.receive(hello);
+    first.receive(liveState({}));
+    const sync = await connecting;
+    const errors: string[] = [];
+    const ready = ReadyPublisher.make({
+      isOpen: () => sync.isOpen(),
+      send: (value) => runResult(sync.setReady(value)),
+      onError: (error) => errors.push(error.message),
+    });
+    const flowing = { waiting: false, stalled: false, seeking: false };
+
+    // As the <video> loads, buffers and rebuffers: loadstart, loadedmetadata, canplay, progress,
+    // canplaythrough, waiting.
+    ready.report(BufferReadiness.of(media(0, 0), BufferReadiness.loading));
+    ready.report(BufferReadiness.of(media(1, 0), BufferReadiness.loading));
+    ready.report(BufferReadiness.of(media(3, 4), flowing));
+    ready.report(BufferReadiness.of(media(3, 12), flowing));
+    ready.report(BufferReadiness.of(media(4, 30), flowing));
+    ready.report(BufferReadiness.of(media(2, 30, 30), { ...flowing, waiting: true }));
+    await settle();
+    expect(readyFrames(first)).toEqual([isReady(false), isReady(true), isReady(false)]);
+
+    ready.report(BufferReadiness.of(media(4, 60, 30), flowing));
+    await settle();
+    expect(readyFrames(first)).toEqual([
+      isReady(false),
+      isReady(true),
+      isReady(false),
+      isReady(true),
+    ]);
+
+    // A fresh link has heard nothing: the current readiness goes out once more, and only once.
+    const reconnecting = Effect.runPromise(sync.reconnect());
+    const second = await socket();
+    second.receive(hello);
+    second.receive(liveState({}));
+    await reconnecting;
+    ready.relink();
+    ready.report(BufferReadiness.of(media(4, 61, 31), flowing));
+    await settle();
+    expect(readyFrames(second)).toEqual([isReady(true)]);
+
+    // Over a closed link nothing is sent, and nothing fails.
+    sync.close();
+    ready.report(BufferReadiness.of(media(2, 61, 61), { ...flowing, stalled: true }));
+    await settle();
+    expect(readyFrames(second)).toEqual([isReady(true)]);
+    expect(errors).toEqual([]);
+    expectLiveWire(first.sent);
+    expectLiveWire(second.sent);
   });
 });
 
@@ -518,7 +597,15 @@ const screens: readonly Screen[] = [
         onProgressSaved={noop}
       />
     ),
-    controls: ["Watch Together", "Lobby", "Not ready", "Start", "Invite friends", "Copy room link"],
+    controls: [
+      "Watch Together",
+      "Lobby",
+      "Host · Ready",
+      "Buffering",
+      "Start",
+      "Invite friends",
+      "Copy room link",
+    ],
   },
   {
     name: "command-palette",
@@ -646,7 +733,10 @@ describe("every web screen", () => {
       const html = renderToStaticMarkup(screen.element);
       for (const control of screen.controls) expect(html).toContain(control);
       const text = textOf(html);
-      for (const banned of contract.bannedLiveUiStrings) {
+      for (const banned of [
+        ...contract.bannedLiveUiStrings,
+        ...contract.syncplayReady.bannedManualReadyUiStrings,
+      ]) {
         expect(text.toLowerCase()).not.toContain(banned.toLowerCase());
         expect(html.toLowerCase()).not.toContain(banned.toLowerCase());
       }

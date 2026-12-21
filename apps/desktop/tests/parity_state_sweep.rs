@@ -108,6 +108,10 @@ fn live_syncplay_frames() -> TestResult {
     for host in ["syncplay.plex.tv", "pop-atl00.syncplay.plex.services"] {
         let builder = Frames::for_host(host);
         let post = builder.after_hello(source, 5000);
+        assert!(
+            post.iter()
+                .all(|frame| frame.pointer("/Set/ready").is_none())
+        );
         for required in &wire.live_required_post_hello_frames {
             let path = format!("/{}", required.replace('.', "/"));
             assert!(
@@ -238,7 +242,16 @@ fn sweep(state: DesktopState, screen: &str, expected: &[&str], banned: &[String]
 
 #[test]
 fn every_desktop_screen_and_library_tab() -> TestResult {
-    let contract = contract()?;
+    let mut contract = contract()?;
+    contract.banned_live_ui_strings.extend(
+        [
+            "I'm ready",
+            "Not ready",
+            "Toggle ready in a room",
+            "Y  Ready",
+        ]
+        .map(String::from),
+    );
     let (catalog, mut rooms) = fixture()?;
     let room = rooms.pop().ok_or("missing room")?;
     for screen in &contract.screens.desktop {
@@ -309,10 +322,14 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     check(variant, &[label])?;
                 }
                 state.room = active_room(&room);
+                state.room.participants[1].is_ready = false;
+                assert!(!state.handle_key(&Key::Text("y".into())));
                 state.open_rooms();
                 &[
                     "Desktop test",
                     "Paused",
+                    "READY",
+                    "BUFFERING",
                     "Start",
                     "Invite friends",
                     "Leave Room",

@@ -1,5 +1,6 @@
 #include "mpx_app.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_hls.h"
 #include "mpx_http.h"
@@ -1256,38 +1257,101 @@ static void run_app_controller_tests(void) {
   EXPECT(app.player_col == 1u, "live tv channel switched");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render live tv");
 
-  /* Watch Together Room: ready toggle, pause, leave */
+  /* Watch Together Room: only real playback controls (Pause / Play and Leave),
+   * no manual Ready toggle button. */
   inp.buttons_pressed = MPX_BTN_MENU;
   (void)mpx_app_tick(&app, &inp, 2100u);
   EXPECT(app.screen == MPX_SCREEN_ROOM &&
              app.prev_screen == MPX_SCREEN_PLAYER && app.player_in_room,
          "menu brings solo playback into the room");
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
+         "room focus defaults to Pause/Play control");
+  inp.buttons_pressed = MPX_BTN_LEFT;
+  (void)mpx_app_tick(&app, &inp, 2150u);
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
+         "left stays on Pause/Play (no manual Ready button)");
   bool was_ready = app.seats[app.local_seat_index].ready;
-  app.room_zone = MPX_ROOM_FOCUS_READY;
+  bool was_paused = app.sync.paused;
   inp.buttons_pressed = MPX_BTN_ACCEPT;
   (void)mpx_app_tick(&app, &inp, 2200u);
-  EXPECT(app.seats[app.local_seat_index].ready == !was_ready, "ready toggled");
+  EXPECT(app.sync.paused == !was_paused, "accept toggles SyncPlay pause/play");
+  EXPECT(app.seats[app.local_seat_index].ready == was_ready,
+         "room button never manually mutates seat.ready");
 
-  /* The Room has one row of controls: Ready, Pause / Resume, Leave */
+  /* The Room has one row of 2 controls: Pause / Play, Leave */
   inp.buttons_pressed = MPX_BTN_RIGHT;
   (void)mpx_app_tick(&app, &inp, 2300u);
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "right moves to Leave");
   (void)mpx_app_tick(&app, &inp, 2310u);
-  (void)mpx_app_tick(&app, &inp, 2320u);
   EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "right stops at Leave");
   inp.buttons_pressed = MPX_BTN_DOWN;
   (void)mpx_app_tick(&app, &inp, 2330u);
   EXPECT(app.room_zone == MPX_ROOM_FOCUS_LEAVE, "down keeps room focus");
   inp.buttons_pressed = MPX_BTN_LEFT;
   (void)mpx_app_tick(&app, &inp, 2340u);
-  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY, "left moves to Pause");
-  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render room t4");
+  EXPECT(app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY, "left moves to Pause/Play");
+
+  /* Verify both Tier 4 (480i) and Tier 2 (1080p) Room renders emit ONLY
+   * Pause/Play + Leave buttons and read-only Ready / Buffering / Offline
+   * roster pills, with zero manual Ready button copy and zero text clipping. */
+  app.seats[0].participant.is_present = true;
+  app.seats[0].ready = true;
+  app.seats[1].participant.is_present = true;
+  app.seats[1].ready = false;
+  app.seats[3].participant.is_present = false;
+  app.seats[3].ready = false;
+  const MpxTier room_tiers[2] = {MPX_TIER_4, MPX_TIER_2};
+  for (size_t rti = 0u; rti < 2u; ++rti) {
+    app.tier = room_tiers[rti];
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK,
+           "render room tier=%u", (unsigned)room_tiers[rti]);
+    bool saw_play_or_pause = false;
+    bool saw_leave = false;
+    bool saw_ready_pill = false;
+    bool saw_buffering_pill = false;
+    bool saw_offline_pill = false;
+    for (size_t ci = 0u; ci < list.cmd_count; ++ci) {
+      const MpxDrawCmd *c = &list.cmds[ci];
+      if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
+        continue;
+      }
+      const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
+      int32_t px_w = mpx_measure_text_px(room_tiers[rti], txt,
+                                         c->data.glyph_run.font_size_px);
+      EXPECT(px_w <= c->rect.w,
+             "room tier=%u glyph '%s' (%dpx) fits rect width %dpx",
+             (unsigned)room_tiers[rti], txt, px_w, (int)c->rect.w);
+      EXPECT(strcmp(txt, "Set Ready") != 0 && strcmp(txt, "Not Ready") != 0 &&
+                 strcmp(txt, "Wait") != 0,
+             "room tier=%u must not render manual Ready button or Wait: '%s'",
+             (unsigned)room_tiers[rti], txt);
+      if (strcmp(txt, "Play") == 0 || strcmp(txt, "Pause") == 0) {
+        saw_play_or_pause = true;
+      } else if (strcmp(txt, "Leave") == 0) {
+        saw_leave = true;
+      } else if (strcmp(txt, "Ready") == 0) {
+        saw_ready_pill = true;
+      } else if (strcmp(txt, "Buffering") == 0) {
+        saw_buffering_pill = true;
+      } else if (strcmp(txt, "Offline") == 0) {
+        saw_offline_pill = true;
+      }
+    }
+    EXPECT(saw_play_or_pause && saw_leave,
+           "room tier=%u emits Play/Pause and Leave buttons",
+           (unsigned)room_tiers[rti]);
+    EXPECT(saw_ready_pill && saw_buffering_pill && saw_offline_pill,
+           "room tier=%u emits read-only Ready, Buffering, and Offline pills",
+           (unsigned)room_tiers[rti]);
+  }
+  app.tier = MPX_TIER_4;
 
   app.room_zone = MPX_ROOM_FOCUS_LEAVE;
   inp.buttons_pressed = MPX_BTN_ACCEPT;
   (void)mpx_app_tick(&app, &inp, 2400u);
   EXPECT(app.screen == MPX_SCREEN_HOME && !app.player_in_room &&
-             app.room_zone == MPX_ROOM_FOCUS_READY,
-         "leave exits the room to Home");
+             app.room_zone == MPX_ROOM_FOCUS_SYNC_PLAY,
+         "leave exits the room to Home and resets focus");
   (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
   inp.buttons_pressed = MPX_BTN_MENU;
   (void)mpx_app_tick(&app, &inp, 2450u);
@@ -1406,7 +1470,9 @@ static void assert_drawlist_no_banned_live_copy(const MpxDrawList *list,
       "Audio: Original 5.1 Surround",
       "Subtitles: English (SDH)",
       "Offline Demo",
-      "Live CH 0.0"};
+      "Live CH 0.0",
+      "Set Ready",
+      "Not Ready"};
   for (size_t ci = 0u; ci < list->cmd_count; ++ci) {
     const MpxDrawCmd *c = &list->cmds[ci];
     if (c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD) {
@@ -1671,6 +1737,119 @@ static void run_live_mode_parity_sweep_tests(void) {
          states_checked);
 }
 
+typedef struct TestVideoPattern {
+  uint8_t y[16 * 16];
+  uint8_t u[8 * 8];
+  uint8_t v[8 * 8];
+} TestVideoPattern;
+
+static MpxStatus test_pull_video(void *ctx, uint64_t pos_ms,
+                                 MpxFbVideoFrame *out) {
+  const TestVideoPattern *p = (const TestVideoPattern *)ctx;
+  (void)pos_ms;
+  out->format = MPX_FB_VIDEO_YUV420P;
+  out->y_or_rgba = p->y;
+  out->u_plane = p->u;
+  out->v_plane = p->v;
+  out->width = 16u;
+  out->height = 16u;
+  out->y_stride = 16u;
+  out->uv_stride = 8u;
+  out->full_range = true;
+  out->pts_ms = 1000u;
+  return MPX_OK;
+}
+
+static void run_fb_render_tests(void) {
+  static MpxApp app;
+  static MpxDrawList list;
+  static uint32_t fb[640u * 480u];
+  static uint8_t tex_pool[MPX_FB_MAX_TEXTURES * 64u * 64u * 4u];
+  static MpxFbRenderer renderer;
+  static TestVideoPattern vpat;
+
+  /* Bright teal YUV420p frame: Y=180, U=210, V=40 -> strong green/blue */
+  memset(vpat.y, 180, sizeof(vpat.y));
+  memset(vpat.u, 210, sizeof(vpat.u));
+  memset(vpat.v, 40, sizeof(vpat.v));
+
+  mpx_fb_renderer_init(&renderer, tex_pool, sizeof(tex_pool));
+
+  /* Upload a 4x4 magenta test texture and verify overwrite/destroy */
+  uint8_t tex4x4[4u * 4u * 4u];
+  for (size_t i = 0u; i < 16u; ++i) {
+    tex4x4[i * 4u + 0u] = 240u;
+    tex4x4[i * 4u + 1u] = 40u;
+    tex4x4[i * 4u + 2u] = 200u;
+    tex4x4[i * 4u + 3u] = 255u;
+  }
+  EXPECT(mpx_fb_upload_texture(&renderer, 101u, 4u, 4u, tex4x4,
+                               sizeof(tex4x4) - 1u) == MPX_ERR_INVALID_ARG,
+         "fb upload rejects truncated RGBA");
+  EXPECT(mpx_fb_upload_texture(&renderer, 101u, 4u, 4u, tex4x4,
+                               sizeof(tex4x4)) == MPX_OK,
+         "fb upload accepts valid RGBA");
+
+  MpxAppConfig cfg = {"fb-test", "fb-test-dev", MPX_TIER_4,
+                      UINT64_C(32) * 1024u * 1024u};
+  EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "fb app init");
+  EXPECT(mpx_app_seed_demo(&app) == MPX_OK, "fb app seed demo");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "fb render home list");
+
+  MpxFbTarget target = {fb, 640u, 480u, 640u, MPX_FB_PIX_ARGB8888, true};
+  EXPECT(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
+         "fb render Home drawlist");
+  EXPECT(renderer.glyphs_rendered > 20u && renderer.cmds_rendered > 10u,
+         "fb renderer drew real Inter glyphs and drawlist primitives");
+
+  size_t non_bg = 0u;
+  size_t magenta_hits = 0u;
+  uint32_t bg_px = fb[0];
+  for (size_t i = 0u; i < 640u * 480u; ++i) {
+    if (fb[i] != bg_px) {
+      non_bg++;
+    }
+    uint8_t r = (uint8_t)((fb[i] >> 16) & 0xFFu);
+    uint8_t g = (uint8_t)((fb[i] >> 8) & 0xFFu);
+    uint8_t b = (uint8_t)(fb[i] & 0xFFu);
+    if (r > 200u && g < 80u && b > 160u) {
+      magenta_hits++;
+    }
+  }
+  EXPECT(non_bg > 80000u, "fb Home frame covers >80k non-background pixels");
+  EXPECT(magenta_hits > 1000u,
+         "fb uploaded RGBA texture 101 painted into poster quad");
+
+  /* Video plane with live YUV420p decoder hook on Room screen */
+  MpxFbVideoHook vhook = {&vpat, test_pull_video};
+  mpx_fb_renderer_set_video_hook(&renderer, vhook);
+  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_ROOM) == MPX_OK, "fb room screen");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "fb room drawlist");
+  target.format = MPX_FB_PIX_PS2_ABGR8888;
+  EXPECT(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
+         "fb render Room drawlist with PS2 CT32 format");
+  EXPECT(renderer.video_planes_rendered == 1u, "fb rendered 1 video plane");
+
+  size_t teal_hits = 0u;
+  for (size_t i = 0u; i < 640u * 480u; ++i) {
+    uint8_t r = (uint8_t)(fb[i] & 0xFFu);
+    uint8_t g = (uint8_t)((fb[i] >> 8) & 0xFFu);
+    uint8_t b = (uint8_t)((fb[i] >> 16) & 0xFFu);
+    uint8_t a_gs = (uint8_t)((fb[i] >> 24) & 0xFFu);
+    EXPECT(a_gs <= 0x80u, "PS2 CT32 alpha stays in [0..0x80]");
+    if (r < 90u && g > 150u && b > 200u) {
+      teal_hits++;
+    }
+  }
+  EXPECT(teal_hits > 20000u,
+         "fb YUV420p video frame converted & blitted into VIDEO_PLANE");
+  EXPECT(mpx_fb_destroy_texture(&renderer, 101u) == MPX_OK, "fb destroy tex");
+  EXPECT(mpx_fb_destroy_texture(&renderer, 101u) == MPX_ERR_NOT_FOUND,
+         "fb double destroy tex returns NOT_FOUND");
+  printf("  [PASS] mpx_fb_render (zero-malloc C11 rasterizer: Inter glyphs, "
+         "uploaded textures, YUV420p VIDEO_PLANE, ARGB8/PS2 CT32)\n");
+}
+
 int main(int argc, char **argv) {
   const char *vectors_path =
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
@@ -1693,6 +1872,7 @@ int main(int argc, char **argv) {
   run_hls_tests();
   run_app_controller_tests();
   run_live_mode_parity_sweep_tests();
+  run_fb_render_tests();
 
   free(raw);
 

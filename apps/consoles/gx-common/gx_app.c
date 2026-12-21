@@ -40,7 +40,8 @@ static char g_room_sync_code[MPX_APP_ROOM_CODE_MAX];
 static char g_room_source_uri[256];
 static uint64_t g_ws_sent_command;
 static bool g_ws_do_seek;
-static bool g_ws_ready_dirty;
+static bool g_ws_last_ready_sent;
+static bool g_ws_ready_announced;
 static uint64_t next_timeline_ms, next_stop_retry_ms;
 static bool timeline_paused;
 #ifdef MPX_GX_DEBUG_STATS
@@ -434,7 +435,8 @@ static void rollback_disconnect(void) {
   g_app.player_paused = g_app.sync.paused;
   g_ws_sent_command = g_app.sync.command_id;
   g_ws_do_seek = false;
-  g_ws_ready_dirty = false;
+  g_ws_last_ready_sent = false;
+  g_ws_ready_announced = false;
   g_app.room_code[0] = 0;
 }
 
@@ -459,7 +461,8 @@ static void update_room(uint64_t frame_ms) {
     g_app.room_code[0] = 0;
     g_room_sync_code[0] = '\0';
     g_room_source_uri[0] = '\0';
-    g_ws_ready_dirty = false;
+    g_ws_last_ready_sent = false;
+    g_ws_ready_announced = false;
     if (!g_app.is_demo_mode) {
       g_app.seat_count = 0;
       g_app.local_seat_index = 0;
@@ -496,15 +499,25 @@ static void update_room(uint64_t frame_ms) {
     }
     g_ws_sent_command = g_app.sync.command_id;
   }
-  if (g_ws_ready_dirty) {
-    g_ws_ready_dirty = false;
+  {
+    const MpxMediaPlayer *mp = &g_gx.media_ctx;
+    bool playback_ready =
+        mp->state == MPX_PLAYER_PLAYING || mp->state == MPX_PLAYER_PAUSED ||
+        (mp->state == MPX_PLAYER_OPEN &&
+         (mpx_hls_ring_buffer_health_ms(&mp->hls) >= 4000u || mp->hls.endlist));
     if (g_app.local_seat_index < g_app.seat_count) {
-      MpxStatus rst = mpx_plex_ws_send_ready(
-          &g_plex, g_app.seats[g_app.local_seat_index].ready);
-      if (rst != MPX_OK && !g_plex.ws_connected) {
-        rollback_disconnect();
+      g_app.seats[g_app.local_seat_index].ready = playback_ready;
+    }
+    if (!g_ws_ready_announced || playback_ready != g_ws_last_ready_sent) {
+      MpxStatus rst = mpx_plex_ws_send_ready(&g_plex, playback_ready);
+      if (rst != MPX_OK) {
+        if (!g_plex.ws_connected) {
+          rollback_disconnect();
+        }
         return;
       }
+      g_ws_last_ready_sent = playback_ready;
+      g_ws_ready_announced = true;
     }
   }
   /* Send newly created local claims once; disconnect rolls back unacked claims. */
@@ -584,11 +597,6 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
       poll_pin();
     }
   } else {
-    if (g_live && before == MPX_SCREEN_ROOM &&
-        g_app.room_zone == MPX_ROOM_FOCUS_READY &&
-        (input.buttons_pressed & MPX_BTN_ACCEPT) != 0u) {
-      g_ws_ready_dirty = true;
-    }
     mpx_app_tick(&g_app, &input, frame_ms);
   }
   if (g_app.screen != MPX_SCREEN_ROOM)

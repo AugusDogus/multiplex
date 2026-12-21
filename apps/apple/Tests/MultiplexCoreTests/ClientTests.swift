@@ -1577,6 +1577,47 @@ struct SyncPlayTests {
         }
     }
 
+    /// `Set.ready` is the player's automatic buffer readiness, never a user toggle: it follows the
+    /// engine's loaded/buffering state, is sent once per transition, and is resent after a drop.
+    @Test func playerBufferReadinessDrivesSetReadyOncePerTransition() async throws {
+        let socket = FakeSocket(onSend: Self.serverReplies)
+        let session = Self.session(socket)
+        try await session.connect()
+        let readyFrames = [try SyncPlayFrames.ready(true), try SyncPlayFrames.ready(false)]
+        let sentBefore = await socket.sent.count
+
+        var reporter = ReadyReporter()
+        let samples: [(isReadyToPlay: Bool, isBuffering: Bool, connected: Bool)] = [
+            (false, false, true), // loading: not ready
+            (false, false, true), // unchanged: deduplicated
+            (true, true, true), // loaded but still buffering: unchanged
+            (true, false, true), // buffered enough: ready
+            (true, false, true), // unchanged: deduplicated
+            (true, true, true), // rebuffering: not ready
+            (true, false, false), // link down: nothing sent
+            (true, false, true), // reconnected: ready resent
+        ]
+        for sample in samples {
+            let playerReady = ReadyReporter.isPlayerReady(isReadyToPlay: sample.isReadyToPlay, isBuffering: sample.isBuffering)
+            if let isReady = reporter.next(playerReady: playerReady, connected: sample.connected) {
+                try await session.setReady(isReady)
+            }
+        }
+        let sent = await socket.sent.dropFirst(sentBefore).filter { readyFrames.contains($0) }
+        #expect(sent == [
+            try SyncPlayFrames.ready(false),
+            try SyncPlayFrames.ready(true),
+            try SyncPlayFrames.ready(false),
+            try SyncPlayFrames.ready(true),
+        ])
+
+        // Joining or reconnecting resets the report so the current readiness is announced again.
+        #expect(reporter.next(playerReady: true, connected: true) == nil)
+        reporter.reset()
+        #expect(reporter.next(playerReady: true, connected: true) == true)
+        await session.close()
+    }
+
     @Test func actionsBeforeConnectAreRefused() async {
         let session = Self.session(FakeSocket())
         await #expect(throws: PlexError.syncPlay(.notConnected(room: "room-1"))) {

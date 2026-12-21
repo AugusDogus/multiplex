@@ -21,6 +21,8 @@ final class MPVCore: Sendable {
         var isHDR = false
         var paused = false
         var ended = false
+        /// `paused-for-cache` or `seeking`: mpv is waiting for media data.
+        var buffering = false
         var sampledAtMs: UInt64 = 0
     }
 
@@ -73,6 +75,8 @@ final class MPVCore: Sendable {
                 var speed = 1.0
                 var paused: Int32 = 0
                 var eof: Int32 = 0
+                var pausedForCache: Int32 = 0
+                var seeking: Int32 = 0
                 if mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0, position.isFinite, position >= 0 {
                     snapshot.positionMs = UInt64(position * 1000)
                     snapshot.sampledAtMs = PlaybackState.clockMs()
@@ -90,6 +94,9 @@ final class MPVCore: Sendable {
                 _ = mpv_get_property(handle, "pause", MPV_FORMAT_FLAG, &paused)
                 snapshot.paused = paused != 0
                 snapshot.ended = eof != 0
+                _ = mpv_get_property(handle, "paused-for-cache", MPV_FORMAT_FLAG, &pausedForCache)
+                _ = mpv_get_property(handle, "seeking", MPV_FORMAT_FLAG, &seeking)
+                snapshot.buffering = pausedForCache != 0 || seeking != 0
                 continuation.resume(returning: snapshot)
             }
         }
@@ -197,6 +204,7 @@ public final class MPVPlaybackEngine: PlaybackController {
         state.durationMs = snapshot.durationMs
         if let rate = snapshot.rate { state.rate = rate }
         state.isHDR = snapshot.isHDR
+        if state.isBuffering != snapshot.buffering { state.isBuffering = snapshot.buffering }
         if snapshot.ended {
             state.status = .ended
             if !endReported {

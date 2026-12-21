@@ -66,6 +66,9 @@ public struct PlaybackState: Sendable, Equatable {
     public var isHDR = false
     /// The loaded item can accept seeks and play/pause (AVPlayerItem `.readyToPlay`).
     public var isReadyToPlay = false
+    /// The player is stalled waiting for media data: AVPlayer waiting to play or not likely to
+    /// keep up, or mpv paused for cache or seeking.
+    public var isBuffering = false
     /// `PlaybackState.clockMs()` when `positionMs` was sampled from the player.
     public var sampledAtMs: UInt64 = 0
     /// Audio tracks exposed by the active media asset (`AVMediaSelectionGroup` or mpv).
@@ -80,6 +83,11 @@ public struct PlaybackState: Sendable, Equatable {
     public var videoAspectRatio: Double?
 
     public init() {}
+
+    /// Buffered enough to play smoothly; drives the automatic SyncPlay `Set.ready` signal.
+    public var isPlayerReady: Bool {
+        ReadyReporter.isPlayerReady(isReadyToPlay: isReadyToPlay, isBuffering: isBuffering)
+    }
 
     /// Monotonic milliseconds for `sampledAtMs`.
     public static func clockMs() -> UInt64 {

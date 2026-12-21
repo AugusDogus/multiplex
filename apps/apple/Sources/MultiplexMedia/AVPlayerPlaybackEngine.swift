@@ -475,6 +475,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             state.rate = Double(player.rate)
         }
         updateVideoAspectRatio()
+        let buffering = isBuffering()
+        if state.isBuffering != buffering { state.isBuffering = buffering }
         if case .ended = state.status { return }
         if let error = player.currentItem?.error {
             state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
@@ -486,6 +488,15 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         case .waitingToPlayAtSpecifiedRate: state.status = .loading
         @unknown default: state.status = .loading
         }
+    }
+
+    /// Stalled for media data: a pending resume seek, AVPlayer waiting to play, or a buffer that
+    /// is neither likely to keep up nor full.
+    private func isBuffering() -> Bool {
+        guard let item = player.currentItem else { return false }
+        if pendingResumeSeekMs != nil { return true }
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { return true }
+        return !item.isPlaybackLikelyToKeepUp && !item.isPlaybackBufferFull
     }
 
     private func updateVideoAspectRatio() {

@@ -6,7 +6,10 @@ export type SeatView = {
   readonly name: string;
   readonly host: boolean;
   readonly you: boolean;
-  /** `null` until the viewer has said either way. */
+  /**
+   * SyncPlay `Set.ready`: whether this seat's player has buffered enough to play smoothly. Players
+   * report it on their own; `null` until the first report.
+   */
   readonly ready: boolean | null;
 };
 
@@ -45,7 +48,7 @@ function SeatRow(props: { readonly seats: readonly SeatView[] }) {
           </span>
           <span className="mpx-seat__state">
             {seat.host ? "Host · " : ""}
-            {seat.ready === true ? "Ready" : "Not ready"}
+            {seat.ready === true ? "Ready" : "Buffering"}
           </span>
         </li>
       ))}
@@ -130,7 +133,6 @@ export type RoomProps = {
   readonly title: string;
   readonly seats: readonly SeatView[];
   readonly isHost: boolean;
-  readonly onReady: (ready: boolean) => void;
   readonly onStart: () => void;
   readonly onLeave: () => void;
   /** The room's link, for friends already invited on Plex. */
@@ -140,12 +142,12 @@ export type RoomProps = {
 };
 
 /**
- * Watch Together lobby: seats, ready toggle, the host's Start (which unlocks once everyone
- * present is ready), Invite friends, the room link and Leave. Once live, the player's seat dots and drift badge
- * carry the room.
+ * Watch Together lobby: seats with each player's buffer readiness, the host's Start (which
+ * unlocks once every player present has buffered), Invite friends, the room link and Leave.
+ * Readiness is never a button: players report it from their buffer. Once live, the player's seat
+ * dots and drift badge carry the room.
  */
 export function Room(props: RoomProps) {
-  const me = props.seats.find((s) => s.you);
   const everyoneReady = props.seats.length > 0 && props.seats.every((s) => s.ready === true);
   return (
     <div className="mpx-room" data-phase="lobby">
@@ -156,15 +158,6 @@ export function Room(props: RoomProps) {
       <h3 className="mpx-room__title">{props.title}</h3>
       <SeatRow seats={props.seats} />
       <div className="mpx-room__actions">
-        <button
-          type="button"
-          className="mpx-button"
-          data-variant="secondary"
-          aria-pressed={me?.ready === true}
-          onClick={() => props.onReady(me?.ready !== true)}
-        >
-          {me?.ready === true ? "Not ready" : "I'm ready"}
-        </button>
         {props.isHost ? (
           <button
             type="button"

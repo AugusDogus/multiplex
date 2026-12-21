@@ -2551,7 +2551,7 @@ int main(int argc, char **argv) {
 
   /* Watch Together Room screen (Tier 4 -> tier4-room.png) */
   (void)mpx_app_set_screen(&app, MPX_SCREEN_ROOM);
-  app.room_zone = MPX_ROOM_FOCUS_READY;
+  app.room_zone = MPX_ROOM_FOCUS_SYNC_PLAY;
   snprintf(path_buf, sizeof(path_buf), "%s/tier4-room.png", out_dir);
   if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-room")) {
     all_ok = false;

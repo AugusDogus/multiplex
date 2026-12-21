@@ -486,12 +486,15 @@ describe("Watched and See all", () => {
   });
 });
 
+/** Each seat's status line in rendered Room markup. */
+const seatStates = (html: string) =>
+  [...html.matchAll(/<span class="mpx-seat__state">(.*?)<\/span>/g)].map((m) => m[1]);
+
 describe("Room", () => {
   const props: RoomProps = {
     title: "Movie Night",
     seats,
     isHost: true,
-    onReady: noop,
     onStart: noop,
     onLeave: noop,
   };
@@ -506,6 +509,29 @@ describe("Room", () => {
     expect(renderToStaticMarkup(<Room {...props} isHost={false} />)).toContain(
       "Waiting for the host to start",
     );
+  });
+
+  test("readiness is a read-only buffer status per seat, never a ready-up button", () => {
+    const buffering = seats.map((s): SeatView => Object.assign({}, s, { ready: false }));
+    for (const html of [
+      renderToStaticMarkup(<Room {...props} />),
+      renderToStaticMarkup(<Room {...props} seats={buffering} isHost={false} />),
+    ]) {
+      expect(html).not.toMatch(/i(&#x27;|')m ready/i);
+      expect(html).not.toMatch(/mark ready/i);
+      expect(html).not.toContain("Not ready");
+      expect(html).not.toContain("aria-pressed");
+      const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1] ?? "");
+      expect(buttons.some((label) => /ready|buffering/i.test(label))).toBe(false);
+    }
+    expect(seatStates(renderToStaticMarkup(<Room {...props} />))).toEqual([
+      "Host · Ready",
+      "Buffering",
+    ]);
+    expect(seatStates(renderToStaticMarkup(<Room {...props} seats={buffering} />))).toEqual([
+      "Host · Buffering",
+      "Buffering",
+    ]);
   });
 });
 
@@ -606,7 +632,6 @@ describe("Watch Together invite", () => {
     title: "Movie Night",
     seats,
     isHost: true,
-    onReady: noop,
     onStart: noop,
     onLeave: noop,
   };

@@ -120,6 +120,7 @@ class UiStateParityTest {
         "rooms-empty" to listOf(WatchTogether.linkLabel(LinkState.Idle)),
         "rooms-active" to LinkState.entries.map(WatchTogether::linkLabel) +
             listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost).map(WatchTogether::startHint) +
+            listOf(true, false, null).map(WatchTogether::seatStatus) +
             room.title,
         "details-movie" to listOfNotNull(detailsMeta(movie), heroMetadata(movie), timeLeft(movie)),
         "details-show" to listOfNotNull(heroMetadata(show), detailsMeta(episode), episodeNumber(episode), timeLeft(episode)),
