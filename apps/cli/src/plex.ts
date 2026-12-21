@@ -28,6 +28,12 @@ const ContinueWatching = S.Struct({
     Hub: S.optionalKey(S.Array(S.Struct({ Metadata: S.Array(Item) }))),
   }),
 });
+const RawHub = S.Struct({
+  title: S.String,
+  type: S.String,
+  size: S.Int,
+  Metadata: S.optionalKey(S.Array(Item)),
+});
 const Hub = S.Struct({ title: S.String, type: S.String, size: S.Int, Metadata: S.Array(Item) });
 const Rooms = S.Struct({
   rooms: S.Array(S.Struct({ id: S.String, title: S.String, type: S.optionalKey(S.String) })),
@@ -47,8 +53,8 @@ const homeUsers = defineContract({
   description: "List Plex Home profiles and their access flags.",
   input: S.Struct({ emulatorOrigin }),
   output: S.Struct({
-    id: S.Int,
-    name: S.String,
+    id: S.optionalKey(S.Int),
+    name: S.optionalKey(S.String),
     users: S.Array(
       S.Struct({
         ...Friend.fields,
@@ -170,9 +176,16 @@ export const plexCapabilities = [
       const { MediaContainer } = yield* read(
         endpoint,
         "/hubs/search?" + query,
-        S.Struct({ MediaContainer: S.Struct({ Hub: S.optionalKey(S.Array(Hub)) }) }),
+        S.Struct({ MediaContainer: S.Struct({ Hub: S.optionalKey(S.Array(RawHub)) }) }),
       );
-      return { hubs: MediaContainer.Hub ?? [] };
+      return {
+        hubs: (MediaContainer.Hub ?? []).map((hub) => ({
+          title: hub.title,
+          type: hub.type,
+          size: hub.size,
+          Metadata: hub.Metadata ?? [],
+        })),
+      };
     }),
   ),
   implement(

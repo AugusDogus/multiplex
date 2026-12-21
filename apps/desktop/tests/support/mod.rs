@@ -250,6 +250,17 @@ pub fn serve_with_requests(
                     }
                 }
             }
+            ("GET", "/video/:/transcode/universal/decision") => {
+                assert_eq!(header("x-plex-token:"), Some("pms"));
+                let params: std::collections::HashMap<_, _> =
+                    url::form_urlencoded::parse(query.as_bytes()).collect();
+                assert_eq!(params.get("hasMDE").map(AsRef::as_ref), Some("1"));
+                assert_eq!(
+                    params.get("X-Plex-Platform").map(AsRef::as_ref),
+                    Some("Web")
+                );
+                json!({"MediaContainer":{"generalDecisionCode":1001,"transcodeDecisionCode":1001}})
+            }
             ("GET", "/video/:/transcode/universal/stop") => {
                 assert_eq!(header("x-plex-token:"), Some("pms"));
                 let id = uuid::Uuid::parse_str(query.strip_prefix("session=").ok_or("session")?)?;

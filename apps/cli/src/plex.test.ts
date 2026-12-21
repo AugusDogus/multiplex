@@ -256,3 +256,112 @@ test("live requests separate account, discovery and server credentials and redac
     spy.mockRestore();
   }
 });
+
+function liveQuirksFake(input: string | URL | Request) {
+  const url = new URL(
+    typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+  );
+  switch (url.pathname) {
+    case "/api/v2/home/users":
+      return Promise.resolve(
+        Response.json({
+          subscription: false,
+          users: [
+            {
+              id: 835383679,
+              uuid: "7d735ac528f513fb",
+              title: "multiplextest2",
+              username: "multiplextest2",
+              friendlyName: null,
+              thumb: null,
+              protected: false,
+              admin: true,
+              restricted: false,
+            },
+          ],
+        }),
+      );
+    case "/api/v2/resources":
+      return Promise.resolve(
+        Response.json([
+          {
+            name: "Home",
+            provides: "server",
+            clientIdentifier: "pms-live",
+            accessToken: "synthetic-server",
+            owned: false,
+            connections: [
+              { protocol: "https", uri: "https://secure.invalid", local: false, relay: false },
+            ],
+          },
+        ]),
+      );
+    case "/identity":
+      return Promise.resolve(Response.json({ MediaContainer: { machineIdentifier: "pms-live" } }));
+    case "/hubs/search":
+      return Promise.resolve(
+        Response.json({
+          MediaContainer: {
+            Hub: [
+              {
+                title: "Movies",
+                type: "movie",
+                size: 1,
+                Metadata: [
+                  {
+                    ratingKey: "383633",
+                    key: "/library/metadata/383633",
+                    title: "12 Angry Men",
+                    type: "movie",
+                  },
+                ],
+              },
+              { title: "Shows", type: "show", size: 0 },
+            ],
+          },
+        }),
+      );
+    default:
+      return Promise.resolve(new Response("not found", { status: 404 }));
+  }
+}
+
+test("live Plex homeUsers without Plex Home and search with empty hubs decode cleanly", async () => {
+  const spy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(liveQuirksFake, { preconnect: fetch.preconnect }),
+  );
+  try {
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({ MPX_PLEX_TOKEN: "synthetic-account" }),
+    );
+    const home = await Effect.runPromise(
+      registry.invoke("plex.homeUsers", {}).pipe(Effect.provide(config)),
+    );
+    expect(home).toMatchObject({
+      users: [{ id: 835383679, title: "multiplextest2", username: "multiplextest2" }],
+    });
+    const found = await Effect.runPromise(
+      registry.invoke("plex.search", { query: "12 Angry" }).pipe(Effect.provide(config)),
+    );
+    expect(found).toEqual({
+      hubs: [
+        {
+          title: "Movies",
+          type: "movie",
+          size: 1,
+          Metadata: [
+            {
+              ratingKey: "383633",
+              key: "/library/metadata/383633",
+              title: "12 Angry Men",
+              type: "movie",
+            },
+          ],
+        },
+        { title: "Shows", type: "show", size: 0, Metadata: [] },
+      ],
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});

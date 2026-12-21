@@ -538,3 +538,12 @@ test("discovery tries https first and never falls back to plain HTTP against liv
     "Refused",
   ]);
 });
+
+test("non-finite offsetSeconds clamps to offset=0 instead of NaN", async () => {
+  const intent = Result.getOrThrow(await plan(asMkv(movie), env(true), Number.NaN));
+  expect(intent.kind).toBe("Hls");
+  if (intent.kind === "Hls") {
+    expect(new URL(intent.url).searchParams.get("offset")).toBe("0");
+    expect(intent.startSeconds).toBe(0);
+  }
+});

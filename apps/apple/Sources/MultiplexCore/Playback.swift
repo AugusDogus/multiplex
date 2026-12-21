@@ -181,6 +181,7 @@ public enum PlaybackPlanner {
         ]
         if media == .video, let bitrate = quality.maxVideoBitrate {
             items.append(("maxVideoBitrate", String(bitrate)))
+            items.append(("videoQuality", "100"))
             items.append(("autoAdjustQuality", "0"))
         }
         if media == .video, let resolution = quality.videoResolution {
@@ -194,7 +195,18 @@ public enum PlaybackPlanner {
                 items.append(("subtitles", "none"))
             }
         }
-        items += sessionParams(identity: identity, server: server)
+        // Live PMS rejects X-Plex-Platform=macOS on universal transcodes with HTTP 400;
+        // iOS and tvOS are accepted natively, while macOS uses the Web HLS profile.
+        let transcodeIdentity = identity.platform == "macOS"
+            ? ClientIdentity(
+                clientIdentifier: identity.clientIdentifier,
+                platform: "Web",
+                device: identity.device,
+                product: identity.product,
+                version: identity.version
+            )
+            : identity
+        items += sessionParams(identity: transcodeIdentity, server: server)
         return try PlexURL.make(server.uri, path: path, items: items, operation: "Build transcode URL for \(item.title)")
     }
 

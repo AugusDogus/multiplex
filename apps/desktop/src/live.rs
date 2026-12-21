@@ -610,8 +610,11 @@ impl Worker {
             // aborts here, before the current stream stops.
             let (audio, subtitle) = plex_selection(details);
             self.persist_streams(audio, subtitle)?;
-            self.session
-                .hls(&self.playing_key, quality, id, subtitles)?
+            let hls = self
+                .session
+                .hls(&self.playing_key, quality, id, subtitles)?;
+            self.session.prime_transcode(&hls)?;
+            hls
         } else {
             direct.clone()
         };

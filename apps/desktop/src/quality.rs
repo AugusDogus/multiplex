@@ -96,7 +96,11 @@ impl Session {
             ("partIndex", "0"),
             ("session", &session.to_string()),
             ("X-Plex-Product", "Multiplex"),
-            ("X-Plex-Platform", std::env::consts::OS),
+            // Live PMS rejects "linux"/"macos" on universal transcodes with HTTP 400;
+            // "Web" is universally recognized for HLS across Linux, macOS, and Windows.
+            ("X-Plex-Platform", "Web"),
+            ("X-Plex-Device", "Desktop"),
+            ("X-Plex-Device-Name", "Multiplex Desktop"),
             ("X-Plex-Version", env!("CARGO_PKG_VERSION")),
         ]);
         if subtitles == Subtitles::Burn {
@@ -110,6 +114,20 @@ impl Session {
             ]);
         }
         Ok(url)
+    }
+
+    /// Primes PMS `/video/:/transcode/universal/decision?hasMDE=1` before opening
+    /// `start.m3u8`. Live PMS requires a decision for fresh client sessions; a 404
+    /// from minimal emulators is ignored.
+    pub(crate) fn prime_transcode(&self, hls_url: &Url) -> Result<()> {
+        let Some(query) = hls_url.query() else {
+            return Ok(());
+        };
+        let path = format!("/video/:/transcode/universal/decision?hasMDE=1&{query}");
+        match self.pms::<serde_json::Value>(&path) {
+            Ok(_) | Err(crate::net::Error::Status(_, 404)) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 }
 

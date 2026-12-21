@@ -285,6 +285,20 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
 }
 export async function streams(url: URL, transcodes?: Set<string>) {
   const path = url.pathname;
+  if (
+    path === "/video/:/transcode/universal/decision" ||
+    path === "/music/:/transcode/universal/decision"
+  ) {
+    return Response.json({
+      MediaContainer: {
+        size: 1,
+        generalDecisionCode: 1001,
+        generalDecisionText: "Direct play not available; Conversion OK.",
+        transcodeDecisionCode: 1001,
+        transcodeDecisionText: "Direct play not available; Conversion OK.",
+      },
+    });
+  }
   if (path === transcode || path === "/music/:/transcode/universal/start.m3u8")
     return playlist(url.searchParams, false, transcodes);
   if (

@@ -320,7 +320,8 @@ export function planPlayback(
     const isAudio = item.type === "track";
     const kind = isAudio ? "audio" : "video";
     const live = item.type === "channel" || (container === "m3u8" && !item.duration);
-    const offsetSeconds = live ? 0 : Math.max(0, options.offsetSeconds);
+    const offsetSeconds =
+      live || !Number.isFinite(options.offsetSeconds) ? 0 : Math.max(0, options.offsetSeconds);
     const quality: Quality = options.quality ?? Quality.original;
     const tracks: TrackDelivery = options.tracks ?? { kind: "ServerDefault" };
     // A quality cap or a track choice only takes effect through the universal transcoder.

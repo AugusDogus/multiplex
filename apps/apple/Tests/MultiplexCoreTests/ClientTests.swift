@@ -227,10 +227,28 @@ struct PlaybackTests {
         #expect(q720["directStream"] == "0")
         #expect(q720["directPlay"] == "0")
         #expect(q720["maxVideoBitrate"] == "4000")
+        #expect(q720["videoQuality"] == "100")
         #expect(q720["videoResolution"] == "1280x720")
         #expect(q720["waitForSegments"] == "1")
         #expect(q720["subtitles"] == "none")
         #expect(q720["subtitleSize"] == nil)
+
+        let macIdentity = ClientIdentity(clientIdentifier: "mac-test", platform: "macOS", device: "Mac")
+        let macPlan = try PlaybackPlanner.plan(
+            identity: macIdentity,
+            server: Fixtures.server,
+            item: item,
+            decoder: .avFoundation,
+            offsetSeconds: 0,
+            viewport: (1920, 1080),
+            quality: .p720
+        )
+        guard case let .hls(macURL, _, _, _) = macPlan else {
+            Issue.record("expected HLS transcode on macOS, got \(macPlan)")
+            return
+        }
+        #expect(query(macURL)["X-Plex-Platform"] == "Web")
+        #expect(query(macURL)["videoQuality"] == "100")
 
         let burned = try PlaybackPlanner.plan(
             identity: Fixtures.identity,
