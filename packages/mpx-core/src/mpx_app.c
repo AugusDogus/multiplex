@@ -1963,14 +1963,7 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
   size_t order[8];
   size_t elected = mpx_elect_leaders(parts, app->seat_count, order, 8u);
 
-  char room_sub[MPX_APP_ROOM_CODE_MAX + sizeof("\xC2\xB7  Room ") - 1];
-  if (strcmp(app->room_code, "Local Room") == 0 ||
-      strcmp(app->room_code, "Preview") == 0) {
-    snprintf(room_sub, sizeof(room_sub), "\xC2\xB7  %s", app->room_code);
-  } else {
-    snprintf(room_sub, sizeof(room_sub), "\xC2\xB7  Room %s",
-             app->room_code[0] != '\0' ? app->room_code : "MPX");
-  }
+  const char *room_sub = "\xC2\xB7  Watch Together";
   char sync_pill[48];
   snprintf(sync_pill, sizeof(sync_pill), "SyncPlay  \xC2\xB7  %+" PRId32 "ms",
            app->last_drift_ms);
@@ -2263,49 +2256,16 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  /* Footer: invite code + where to join */
-  int16_t foot_line_h = is_t4 ? 20 : 30;
-  int16_t foot_y =
-      even_i16(panel.y + panel.h - (is_t4 ? 12 : 20) - foot_line_h * 2);
-  MpxRect foot_rule = {inner_x, even_i16(foot_y - (is_t4 ? 10 : 16)), inner_w,
-                       stroke};
-  st = mpx_draw_fill_rect(list, foot_rule, hairline_color(), hairline_color(),
-                          0u, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  bool has_code = app->room_code[0] != '\0' &&
-                  strcmp(app->room_code, "Local Room") != 0 &&
-                  strcmp(app->room_code, "Preview") != 0;
-  char code_line[MPX_APP_ROOM_CODE_MAX + 8];
-  snprintf(code_line, sizeof(code_line), "Code: %s",
-           has_code ? app->room_code : "-");
-  MpxRect code_r = {inner_x, foot_y, inner_w, foot_line_h};
-  st = mpx_draw_glyph_run_ellipsized(list, code_r, code_line,
-                                     MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.caption,
-                                     MPX_ALIGN_LEFT, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-  MpxRect join_r = {inner_x, (int16_t)(foot_y + foot_line_h), inner_w,
-                    foot_line_h};
-  st = mpx_draw_glyph_run(list, join_r, "Join on plex.tv",
-                          MPX_COLOR_TEXT_SECONDARY_RGBA8, ts.caption,
-                          MPX_ALIGN_LEFT, 4u);
-  if (st != MPX_OK) {
-    return st;
-  }
-
   /* Roster rows: badge, name over device, quiet status pill */
-  int16_t row_h = is_t4 ? 44 : 80;
-  int16_t row_gap = is_t4 ? 8 : 16;
+  int16_t row_h = is_t4 ? 48 : 84;
+  int16_t row_gap = is_t4 ? 10 : 18;
   int16_t av_sz = is_t4 ? 28 : 52;
   int16_t pill_w = is_t4 ? 58 : 96;
   int16_t pill_h = is_t4 ? 20 : 30;
   int16_t name_h = is_t4 ? 20 : 30;
   int16_t dev_h = is_t4 ? 18 : 26;
-  int16_t rows_limit = even_i16(foot_rule.y - (is_t4 ? 8 : 14));
-  int16_t cy = even_i16(hdr_rule.y + stroke + (is_t4 ? 10 : 18));
+  int16_t rows_limit = even_i16(panel.y + panel.h - (is_t4 ? 12 : 20));
+  int16_t cy = even_i16(hdr_rule.y + stroke + (is_t4 ? 12 : 20));
 
   for (size_t i = 0u; i < app->seat_count && i < 8u; ++i) {
     if (cy + row_h > rows_limit) {
