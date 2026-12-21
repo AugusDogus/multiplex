@@ -481,7 +481,7 @@ fn header_bar(s: &DesktopState) -> El {
     } else {
         brand
     };
-    let brand = if s.is_live() {
+    let brand = if s.is_live() && s.shelves.is_empty() {
         brand.child(action("downloads", "Downloads", |s| {
             s.panel = Panel::Downloads
         }))
@@ -1967,13 +1967,20 @@ fn panel(s: &DesktopState, root: El) -> El {
             "Invite a friend"
         }
         Panel::Servers => {
-            list = list.child(
-                action("home-profiles", "Switch Plex Home profile", |s| {
-                    s.panel = Panel::Closed;
-                    s.send(Command::Profiles);
-                })
-                .w_full(),
-            );
+            list = list
+                .child(
+                    action("home-profiles", "Switch Plex Home profile", |s| {
+                        s.panel = Panel::Closed;
+                        s.send(Command::Profiles);
+                    })
+                    .w_full(),
+                )
+                .child(
+                    action("downloads", "Downloads", |s| {
+                        s.panel = Panel::Downloads;
+                    })
+                    .w_full(),
+                );
             for (i, name) in s.servers.iter().enumerate() {
                 list = list.child(
                     action(format!("server-{i}"), name.clone(), move |s| {

@@ -193,11 +193,6 @@ public struct HomeView: View {
                 quickPill(title: MediaKind.liveTV.label, systemImage: MediaKind.liveTV.systemImage, route: .liveTV)
                 quickPill(title: MediaKind.music.label, systemImage: MediaKind.music.systemImage, route: .music)
                 quickPill(title: MediaKind.photos.label, systemImage: MediaKind.photos.systemImage, route: .photos)
-                quickPill(
-                    title: app.downloads.entries.isEmpty ? "Downloads" : "Downloads (\(app.downloads.entries.count))",
-                    systemImage: "arrow.down.circle",
-                    route: .downloads
-                )
             }
             .padding(.vertical, theme.gap / 4)
             .scrollTargetLayout()

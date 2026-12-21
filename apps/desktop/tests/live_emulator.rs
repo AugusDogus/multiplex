@@ -627,6 +627,8 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     wait(&mut rt, |rt| !rt.state.shelves.is_empty())?;
     let offset = rx.recv_timeout(Duration::from_secs(3))?.parse::<u64>()?;
     assert!((2200..4000).contains(&offset));
+    rt.click("header-sync-status");
+    rt.frame(0.);
     rt.click("downloads");
     rt.frame(0.);
     rt.click("play-download-0");

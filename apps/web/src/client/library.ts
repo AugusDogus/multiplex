@@ -585,9 +585,18 @@ export const Library = {
       "PUT",
     ),
 
-  /** Live TV channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint. */
+  /**
+   * Live TV channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint.
+   * Shared/non-admin accounts receive HTTP 403 on `/livetv/dvrs` when Live TV is not granted;
+   * treat 403/404 as no channels rather than surfacing a raw error banner on Home.
+   */
   channels: (ctx: PlexContext, server: VerifiedServer) =>
     pms(ctx, server, "List DVRs", "/livetv/dvrs", Dvrs).pipe(
+      Effect.catchTag("HttpStatusError", (err) =>
+        err.status === 403 || err.status === 404
+          ? Effect.succeed({ MediaContainer: { Dvr: [] } })
+          : Effect.fail(err),
+      ),
       Effect.flatMap((r) =>
         Effect.forEach(r.MediaContainer.Dvr ?? [], (dvr) =>
           pms(
