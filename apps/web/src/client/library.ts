@@ -6,9 +6,11 @@ import {
   ItemNotFound,
   LiveTvUnavailable,
   NetworkError,
+  type RequestError,
   UnsafeServerPath,
 } from "./errors";
-import { redact, requestJson, requestVoid } from "./http";
+import { Format } from "./format";
+import { redact, requestBlob, requestJson, requestVoid } from "./http";
 import { ServerPath } from "./serverPath";
 
 export type MediaKind = "movies" | "tv" | "liveTv" | "music" | "photos";
@@ -169,6 +171,8 @@ export type Channel = {
   readonly title: string;
   /** The DVR guide this channel is listed in, for looking up what is on air. */
   readonly epgIdentifier: string;
+  /** DVR and lineup channel a real PMS tunes with `POST /livetv/dvrs/{dvr}/channels/{id}/tune`. */
+  readonly tuning?: { readonly dvrKey: string; readonly channelIdentifier: string };
   readonly gridKey?: string;
   readonly callSign?: string;
   readonly vcn?: string;
@@ -214,15 +218,64 @@ const OnNow = S.Struct({
 });
 type GridProgram = typeof GridProgram.Type;
 
+/** A tuned program: `/livetv/dvrs/{dvr}/channels/{id}/tune` answers with its live session part. */
+const TunedProgram = S.Struct({
+  title: S.optionalKey(S.String),
+  Media: S.optionalKey(
+    S.Array(S.Struct({ Part: S.optionalKey(S.Array(S.Struct({ key: S.String }))) })),
+  ),
+});
+const Tuned = S.Struct({
+  MediaContainer: S.Struct({
+    MediaSubscription: S.optionalKey(
+      S.Array(
+        S.Struct({
+          MediaGrabOperation: S.optionalKey(
+            S.Array(
+              S.Struct({
+                Metadata: S.optionalKey(S.Union([TunedProgram, S.Array(TunedProgram)])),
+              }),
+            ),
+          ),
+        }),
+      ),
+    ),
+  }),
+});
+
+/** The first tuned program with a stream part, and that part's key. */
+function tunedPart(response: typeof Tuned.Type) {
+  const programs = (response.MediaContainer.MediaSubscription ?? [])
+    .flatMap((sub) => sub.MediaGrabOperation ?? [])
+    .flatMap((grab) =>
+      grab.Metadata === undefined
+        ? []
+        : Array.isArray(grab.Metadata)
+          ? grab.Metadata
+          : [grab.Metadata],
+    );
+  for (const program of programs) {
+    const key = program.Media?.[0]?.Part?.[0]?.key;
+    if (key !== undefined) return { title: program.title, key };
+  }
+  return undefined;
+}
+
 /** Plex EPG identifiers look like `tv.plex.providers.epg.xmltv:73`; the colon stays literal. */
 const epgIdentifierPattern = /^[A-Za-z0-9._:-]+$/;
 
-function normalizeChannel(raw: typeof RawChannel.Type, epgIdentifier: string): Channel {
+function normalizeChannel(
+  raw: typeof RawChannel.Type,
+  dvr: { readonly key: string; readonly epgIdentifier: string },
+): Channel {
   const vcn = raw.vcn ?? raw.channelVcn;
   return {
     id: raw.id ?? raw.key ?? raw.identifier ?? raw.title,
     title: raw.title,
-    epgIdentifier,
+    epgIdentifier: dvr.epgIdentifier,
+    ...(raw.identifier !== undefined
+      ? { tuning: { dvrKey: dvr.key, channelIdentifier: raw.identifier } }
+      : {}),
     ...(raw.gridKey !== undefined ? { gridKey: raw.gridKey } : {}),
     ...(raw.callSign !== undefined ? { callSign: raw.callSign } : {}),
     ...(vcn !== undefined ? { vcn } : {}),
@@ -285,6 +338,7 @@ const searchGroups: readonly {
 ];
 
 const libraryIdentifier = "com.plexapp.plugins.library";
+const downloadTimeoutMs = 6 * 60 * 60_000;
 
 function resolve(server: VerifiedServer, op: string, path: string) {
   return Effect.fromResult(ServerPath.resolve(server.uri, path)).pipe(
@@ -607,9 +661,7 @@ export const Library = {
             Channels,
           ).pipe(
             Effect.map((c) =>
-              (c.MediaContainer.Channel ?? []).map((raw) =>
-                normalizeChannel(raw, dvr.epgIdentifier),
-              ),
+              (c.MediaContainer.Channel ?? []).map((raw) => normalizeChannel(raw, dvr)),
             ),
           ),
         ),
@@ -635,6 +687,39 @@ export const Library = {
           `lists an unexpected guide identifier ("${channel.epgIdentifier}"), so its guide was not requested. Re-run the DVR guide setup in Plex settings.`,
         ),
       );
+    const playable = (key: string, program: string | undefined): MediaItem => ({
+      ratingKey: channel.id,
+      key,
+      type: "channel",
+      title: program === undefined ? channel.title : `${channel.title} · ${program}`,
+      ...(channel.thumb !== undefined ? { thumb: channel.thumb } : {}),
+      Media: [{ container: "m3u8", Part: [{ key, container: "m3u8" }] }],
+    });
+    // A real PMS hands out a live session for the channel; the emulator streams the guide's part.
+    if (ctx.endpoints.kind === "Live" && channel.tuning !== undefined) {
+      const { dvrKey, channelIdentifier } = channel.tuning;
+      const op = `Tune ${channel.title}`;
+      const path = `/livetv/dvrs/${encodeURIComponent(dvrKey)}/channels/${encodeURIComponent(channelIdentifier)}/tune`;
+      return resolve(server, op, path).pipe(
+        Effect.flatMap((url) =>
+          requestJson(op, url, Tuned, {
+            identity: ctx.identity,
+            token: server.accessToken,
+            method: "POST",
+          }),
+        ),
+        Effect.flatMap((response) => {
+          const part = tunedPart(response);
+          return part === undefined
+            ? Effect.fail(
+                unavailable(
+                  "was tuned but the server returned no stream. The DVR may have no free tuner; check the DVR in Plex settings, then try again.",
+                ),
+              )
+            : Effect.succeed(playable(part.key, part.title));
+        }),
+      );
+    }
     // Built as a literal path so `tv.plex.providers.epg.xmltv:73` keeps its colon (never `%3A`).
     const base = `/${channel.epgIdentifier}`;
     const params = new URLSearchParams({ type: "1" });
@@ -679,15 +764,7 @@ export const Library = {
               "has nothing streamable on air right now. The DVR may have no free tuner or no guide data for this hour; check the DVR in Plex settings, then try again.",
             ),
           );
-        const item: MediaItem = {
-          ratingKey: channel.id,
-          key: first.part.key,
-          type: "channel",
-          title: `${channel.title} · ${first.program.title}`,
-          ...(channel.thumb !== undefined ? { thumb: channel.thumb } : {}),
-          Media: [{ container: "m3u8", Part: [{ key: first.part.key, container: "m3u8" }] }],
-        };
-        return Effect.succeed(item);
+        return Effect.succeed(playable(first.part.key, first.program.title));
       }),
     );
   },
@@ -697,8 +774,9 @@ export const Library = {
     leafTypes.has(item.type) && item.Media?.[0]?.Part[0] !== undefined,
 
   /**
-   * The original file from the verified server, as an attachment (`download=1`). The part key is
+   * The original file on the verified server, as an attachment (`download=1`). The part key is
    * resolved against the server origin, so a hostile key can never carry the token elsewhere.
+   * The URL itself holds no token: {@link Library.download} sends it as a header.
    */
   downloadUrl: (server: VerifiedServer, item: MediaItem): Result.Result<string, string> => {
     const part = item.Media?.[0]?.Part[0];
@@ -706,9 +784,56 @@ export const Library = {
       return Result.fail(`"${item.title}" has no single file to download`);
     return Result.map(ServerPath.resolve(server.uri, part.key), (url) => {
       url.searchParams.set("download", "1");
-      url.searchParams.set("X-Plex-Token", server.accessToken);
       return url.href;
     });
+  },
+
+  /**
+   * The original file as a Blob, fetched with the server token in a header so it never lands in
+   * a link, the address bar or browser history. `filename` is the part's own file name.
+   */
+  download: (ctx: PlexContext, server: VerifiedServer, item: MediaItem) => {
+    const op = `Download ${item.title}`;
+    return Effect.fromResult(Library.downloadUrl(server, item)).pipe(
+      Effect.mapError(
+        (why) =>
+          new UnsafeServerPath({
+            key: item.key,
+            message: `${op} was refused: ${why}. Nothing was downloaded.`,
+          }),
+      ),
+      Effect.flatMap((href) => {
+        const url = new URL(href);
+        const name = decodeURIComponent(url.pathname.split("/").at(-1) ?? "") || item.title;
+        // A whole film can take a long time; only a stalled connection should give up.
+        return requestBlob(op, url, {
+          identity: ctx.identity,
+          token: server.accessToken,
+          timeoutMs: downloadTimeoutMs,
+        }).pipe(Effect.map((blob) => ({ blob, filename: name })));
+      }),
+    );
+  },
+
+  /**
+   * Artwork from {@link Library.imageUrl}, fetched with the server token in a header. Only URLs
+   * on the verified server's origin are fetched, so the token never goes anywhere else.
+   */
+  image: (
+    ctx: PlexContext,
+    server: VerifiedServer,
+    href: string,
+  ): Effect.Effect<Blob, RequestError | UnsafeServerPath> => {
+    const op = "Load artwork";
+    const url = URL.canParse(href) ? new URL(href) : undefined;
+    if (url === undefined || url.origin !== new URL(server.uri).origin)
+      return Effect.fail(
+        new UnsafeServerPath({
+          key: href,
+          message: `${op} was refused: it is not on ${server.name}, so the server token was not sent.`,
+        }),
+      );
+    return requestBlob(op, url, { identity: ctx.identity, token: server.accessToken });
   },
 
   isPlayable: (item: MediaItem) =>
@@ -738,10 +863,13 @@ export const Library = {
   /** `S1 · E2`, when the item is an episode with both indexes. */
   episodeCode: (item: MediaItem) =>
     item.type === "episode" && item.parentIndex !== undefined && item.index !== undefined
-      ? `S${item.parentIndex} · E${item.index}`
+      ? Format.episodeCode(item.parentIndex, item.index)
       : undefined,
 
-  /** Server-relative image transcode; works for posters, stills, album art and photos. */
+  /**
+   * Server-relative image transcode; works for posters, stills, album art and photos. It holds no
+   * token: load it through {@link Library.image}, which sends the token as a header.
+   */
   imageUrl: (server: VerifiedServer, path: string, width: number, height: number) => {
     const url = new URL("/photo/:/transcode", server.uri);
     url.searchParams.set("width", String(Math.round(width)));
@@ -749,7 +877,6 @@ export const Library = {
     url.searchParams.set("minSize", "1");
     url.searchParams.set("upscale", "1");
     url.searchParams.set("url", path);
-    url.searchParams.set("X-Plex-Token", server.accessToken);
     return url.href;
   },
 } as const;

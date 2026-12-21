@@ -1,5 +1,6 @@
 import { Result, Schema as S } from "effect";
 import { MediaItem, MediaKind } from "../client/library";
+import { Theme } from "./theme";
 
 /**
  * Per-browser conveniences only: a stable Plex client identifier, the last sign-in, the last
@@ -54,12 +55,14 @@ type CachedCatalog = typeof CachedCatalog.Type;
 export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope">;
 
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
+const decodeTheme = S.decodeUnknownResult(S.Literals(Theme.all));
 const decodeCatalog = S.decodeUnknownResult(S.fromJsonString(CachedCatalog));
 const keys = {
   clientId: "mpx.clientId",
   session: "mpx.session",
   server: "mpx.server",
   catalog: "mpx.catalog",
+  theme: "mpx.theme",
 } as const;
 
 function read(key: string) {
@@ -103,6 +106,12 @@ export const Storage = {
   },
   saveSession: (session: SavedSession | null) =>
     write(keys.session, session === null ? null : JSON.stringify(session)),
+  /** The appearance last picked in Settings; anything unknown reads as following the system. */
+  theme: (): Theme => {
+    const decoded = decodeTheme(read(keys.theme));
+    return Result.isSuccess(decoded) ? decoded.success : "system";
+  },
+  saveTheme: (theme: Theme) => write(keys.theme, theme === "system" ? null : theme),
   /** Machine identifier of the server last chosen in the switcher. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),

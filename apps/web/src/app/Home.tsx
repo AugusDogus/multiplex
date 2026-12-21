@@ -1,4 +1,5 @@
 import type { VerifiedServer } from "../client/discovery";
+import { Format } from "../client/format";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import { Hero, Shelf, type ShelfTileNav, Tile, type TileShape } from "../components/ui";
 
@@ -39,25 +40,21 @@ function tileShape(item: MediaItem, channels: readonly Channel[]): TileShape {
   }
 }
 
-/** Whole minutes rounded up, as Desktop shows them: `45m`, `2h`, `2h 1m`. */
-const runtime = (ms: number) => {
-  const minutes = Math.ceil(ms / 60000);
-  const hours = Math.floor(minutes / 60);
-  if (hours === 0) return `${minutes}m`;
-  return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
-};
-
 function subtitle(item: MediaItem) {
   if (item.type === "episode" && item.index !== undefined) return `Episode ${item.index}`;
   const facts = [
     item.year === undefined ? undefined : String(item.year),
-    item.type === "movie" && item.duration ? runtime(item.duration) : undefined,
+    item.type === "movie" && item.duration ? Format.duration(item.duration) : undefined,
   ].filter((v): v is string => v !== undefined);
   return facts.length > 0 ? facts.join(" · ") : undefined;
 }
 
+/**
+ * Watch Together shares one file's timeline, so it needs a library leaf. Live TV channels have no
+ * shared position on Plex and never offer it.
+ */
 export const canWatchTogether = (item: MediaItem) =>
-  Library.isPlayable(item) && ["movie", "episode", "channel", "clip"].includes(item.type);
+  Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type);
 
 /** What the Home hero shows: the next thing to resume, else the first watchable title. */
 export type Feature = {
@@ -81,9 +78,9 @@ export const Feature = {
     const episode = item.type === "episode";
     const time =
       item.viewOffset && item.duration && item.viewOffset < item.duration
-        ? `${runtime(item.duration - item.viewOffset)} left`
+        ? Format.remainingTime(item.duration, item.viewOffset)
         : item.duration
-          ? runtime(item.duration)
+          ? Format.duration(item.duration)
           : undefined;
     const meta = episode
       ? [Library.episodeCode(item), item.title, time]

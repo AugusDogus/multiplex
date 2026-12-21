@@ -489,7 +489,6 @@ describe("Watched and See all", () => {
 describe("Room", () => {
   const props: RoomProps = {
     title: "Movie Night",
-    roomId: "room-1",
     seats,
     isHost: true,
     onReady: noop,
@@ -605,7 +604,6 @@ describe("settings popover polish", () => {
 describe("Watch Together invite", () => {
   const lobby: RoomProps = {
     title: "Movie Night",
-    roomId: "room-1",
     seats,
     isHost: true,
     onReady: noop,
@@ -617,15 +615,24 @@ describe("Watch Together invite", () => {
     const html = renderToStaticMarkup(
       <Room
         {...lobby}
-        invite={{ url: "https://app.multiplex.gg/room/room-1", copy: async () => "Copied" }}
+        link={{ url: "https://app.multiplex.gg/room/room-1", copy: async () => "Copied" }}
       />,
     );
     expect(html).toContain('class="mpx-button mpx-copy"');
     expect(html).toContain('data-state="Idle"');
     expect(html).toMatch(
-      /<span aria-hidden="false">Copy invite link<\/span><span aria-hidden="true">Copied<\/span>/,
+      /<span aria-hidden="false">Copy room link<\/span><span aria-hidden="true">Copied<\/span>/,
     );
     expect(html).not.toContain("mpx-toast");
     expect(renderToStaticMarkup(<Room {...lobby} />)).not.toContain("mpx-copy");
+  });
+
+  test("only the host can invite more friends, and the lobby never shows a room code", () => {
+    const host = renderToStaticMarkup(<Room {...lobby} onInviteFriends={noop} />);
+    expect(host).toContain(">Invite friends</button>");
+    expect(host).not.toContain("room-1");
+    expect(
+      renderToStaticMarkup(<Room {...lobby} isHost={false} onInviteFriends={noop} />),
+    ).not.toContain("Invite friends");
   });
 });

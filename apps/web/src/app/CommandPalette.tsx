@@ -2,7 +2,7 @@ import { Result } from "effect";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem, type SearchGroup } from "../client/library";
-import { PlayerIcon } from "../components/ui";
+import { Img, PlayerIcon } from "../components/ui";
 import type { Catalog } from "./Home";
 import { Palette, type PaletteAction, type PaletteRow } from "./palette";
 import { describe, runResult } from "./run";
@@ -111,7 +111,7 @@ function Row(props: {
         <>
           <span className="web-palette__thumb" aria-hidden="true">
             {row.item.thumb ? (
-              <img
+              <Img
                 src={Library.imageUrl(props.catalog.server, row.item.thumb, 96, 144)}
                 alt=""
                 loading="lazy"

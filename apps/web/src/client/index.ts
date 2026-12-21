@@ -46,6 +46,8 @@ export function createWebClient(ctx: PlexContext) {
       Library.children(ctx, server, ratingKey),
     continueWatching: (server: VerifiedServer) => Library.continueWatching(ctx, server),
     search: (server: VerifiedServer, query: string) => Library.search(ctx, server, query),
+    image: (server: VerifiedServer, href: string) => Library.image(ctx, server, href),
+    download: (server: VerifiedServer, item: MediaItem) => Library.download(ctx, server, item),
     timeline: (server: VerifiedServer, report: TimelineReport) =>
       Library.timeline(ctx, server, report),
     timelineOnExit: (server: VerifiedServer, report: TimelineReport) =>
@@ -81,6 +83,8 @@ export function createWebClient(ctx: PlexContext) {
       create: (session: Session, input: RoomInput) => Together.create(ctx, session, input),
       list: (session: Session) => Together.list(ctx, session),
       get: (session: Session, id: string) => Together.get(ctx, session, id),
+      invite: (session: Session, id: string, users: readonly number[]) =>
+        Together.inviteUsers(ctx, session, id, users),
       join: (session: Session, id: string) => Together.join(ctx, session, id),
       leave: (session: Session, id: string) => Together.leave(ctx, session, id),
       remove: (session: Session, id: string) => Together.remove(ctx, session, id),
@@ -98,6 +102,7 @@ export function createWebClient(ctx: PlexContext) {
             ...(ctx.endpoints.kind === "Emulator" ? { token: session.token } : {}),
             room: room.id,
             username: session.user.username,
+            ...(room.sourceUri === undefined ? {} : { sourceUri: room.sourceUri }),
             ...options,
           }),
         ),

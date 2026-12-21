@@ -38,7 +38,20 @@ const movie = (ratingKey: string, extra: Partial<MediaItem> = {}): MediaItem => 
   ...extra,
 });
 
-const library = (key: string, kind: MediaKind, items: readonly MediaItem[] = []): Library => ({
+/** One drawable item of each kind, so a fixture library has something to show by default. */
+const sampleType: Record<MediaKind, string> = {
+  movies: "movie",
+  tv: "show",
+  liveTv: "channel",
+  music: "artist",
+  photos: "photo",
+};
+
+const library = (
+  key: string,
+  kind: MediaKind,
+  items: readonly MediaItem[] = [movie(`${key}-sample`, { type: sampleType[kind] })],
+): Library => ({
   kind,
   section: { key, type: kind, title: "" },
   items,
@@ -226,6 +239,23 @@ describe("Library", () => {
     expect(subtitleOf(movie("m1", { duration: 2_700_000 }))).toBe("2005 · 45m");
     expect(subtitleOf(movie("m1"))).toBe("2005");
     expect(subtitleOf(movie("m1", { type: "show", duration: 1_320_000 }))).toBe("2005");
+  });
+
+  test("sections with nothing to show get no tab and no grid", () => {
+    const data = catalog({
+      libraries: [library("1", "movies"), library("2", "tv", []), library("3", "music", [])],
+    });
+    expect(LibraryTabs.available(data)).toEqual(["movies"]);
+    // Seasons alone are not drawn in a TV grid, so they do not make a tab either.
+    const seasons = library("4", "tv", [movie("s1", { type: "season" })]);
+    expect(LibraryTabs.available(catalog({ libraries: [seasons] }))).toEqual([]);
+  });
+
+  test("the item count matches what the grid draws, plus pages still to load", () => {
+    expect(LibraryTabs.count(3, 3, 3)).toBe(3);
+    // Two loaded items the grid cannot draw (for example seasons) are not counted.
+    expect(LibraryTabs.count(5, 3, 5)).toBe(3);
+    expect(LibraryTabs.count(60, 58, 100)).toBe(98);
   });
 
   test("a server with nothing to browse says so", () => {

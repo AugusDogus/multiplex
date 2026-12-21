@@ -1,5 +1,6 @@
 import { Result } from "effect";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import {
   type Channel,
@@ -28,14 +29,28 @@ const gridShape: Record<MediaKind, "poster" | "square" | "channel" | "photo"> = 
   photos: "photo",
 };
 
+/** Items of a library its grid shows; containers (seasons, albums) open from their parent. */
+const shownIn = (library: Library, items: readonly MediaItem[]) =>
+  items.filter((i) => shelfTypes[library.kind].includes(i.type));
+
 export const LibraryTabs = {
-  /** The kinds this server actually has, in tab order. A Live TV guide with channels counts. */
+  /**
+   * The kinds this server has something to show for, in tab order: a section with items it can
+   * draw, or a Live TV guide with channels. Empty sections never get a tab.
+   */
   available: (catalog: Catalog): readonly MediaKind[] =>
     tabOrder.filter(
       (kind) =>
-        catalog.libraries.some((l) => l.kind === kind) ||
+        catalog.libraries.some((l) => l.kind === kind && shownIn(l, l.items).length > 0) ||
         (kind === "liveTv" && catalog.channels.length > 0),
     ),
+
+  /**
+   * How many items a section grid holds: those it shows, plus pages not loaded yet. Loaded items
+   * the grid cannot draw are left out, so a fully loaded grid counts exactly what is on screen.
+   */
+  count: (loaded: number, shown: number, totalSize: number) =>
+    Math.max(shown, totalSize - (loaded - shown)),
 
   /** The tab to show: the one asked for when the server has it, else the first it has. */
   resolve: (available: readonly MediaKind[], wanted: MediaKind | null): MediaKind | undefined =>
@@ -58,7 +73,9 @@ export function LibraryView(props: {
   const available = useMemo(() => LibraryTabs.available(catalog), [catalog]);
   const current = LibraryTabs.resolve(available, props.media);
   const [sort, setSort] = useState<LibrarySort>("addedAt:desc");
-  const sections = catalog.libraries.filter((l) => l.kind === current);
+  const sections = catalog.libraries.filter(
+    (l) => l.kind === current && shownIn(l, l.items).length > 0,
+  );
   const guide = current === "liveTv" && catalog.channels.length > 0;
 
   return (
@@ -216,7 +233,7 @@ function SectionGrid(props: {
     };
   }, [client, catalog.server, library.section.key, sort, start, attempt]);
 
-  const shown = browse.items.filter((i) => shelfTypes[library.kind].includes(i.type));
+  const shown = shownIn(library, browse.items);
   const title = library.section.title || MediaKind.label(library.kind);
   const more = browse.kind === "Loaded" && browse.items.length < browse.totalSize;
 
@@ -226,7 +243,9 @@ function SectionGrid(props: {
         {props.titled ? <h2 className="web-library__section-title">{title}</h2> : null}
         {browse.kind === "Loaded" ? (
           <span className="web-library__count">
-            {browse.totalSize === 1 ? "1 item" : `${browse.totalSize} items`}
+            {Format.itemCount(
+              LibraryTabs.count(browse.items.length, shown.length, browse.totalSize),
+            )}
           </span>
         ) : null}
       </div>

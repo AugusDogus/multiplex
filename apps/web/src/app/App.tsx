@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
@@ -18,7 +18,9 @@ import type { PaletteAction } from "./palette";
 import { Invite, Profiles } from "./People";
 import { Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
+import { ServerImages } from "./serverImages";
 import { CatalogScope, type SavedSession, Storage } from "./storage";
+import { Theme } from "./theme";
 import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession } from "./Watch";
 
 type Screen =
@@ -231,6 +233,9 @@ export function App() {
   const routed = useRef(false);
   const booted = useRef(false);
   onRoute.current = () => {};
+
+  // The saved appearance applies before the first paint, whatever screen that is.
+  useLayoutEffect(() => Theme.apply(Storage.theme()), []);
 
   // An unknown address falls back to Home instead of rendering a page that does not exist.
   useEffect(() => {
@@ -627,9 +632,9 @@ export function App() {
     return true;
   }
 
-  /** Join by ID; any failure says why and leaves the page as it was. */
-  async function joinRoom(id: string, mode: "push" | "replace", seq = ++navSeq.current) {
-    setStatus(`Joining room ${id}…`);
+  /** Open a room this account is in; any failure says why and leaves the page as it was. */
+  async function openRoom(id: string, mode: "push" | "replace", seq = ++navSeq.current) {
+    setStatus("Opening the Watch Together room…");
     const fail = (message: string) => {
       if (seq !== navSeq.current) return false;
       setStatus(null);
@@ -646,7 +651,7 @@ export function App() {
       : undefined;
     if (!source || !server)
       return fail(
-        `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
+        "This Watch Together room plays from a server this browser is not connected to. Ask the host which server it is on.",
       );
     const item = await runResult(client.item(server, source.key));
     if (Result.isFailure(item)) return fail(describe(item.failure));
@@ -704,8 +709,8 @@ export function App() {
           stageRef.current.joined.room.id === route.roomId
         )
           return;
-        return void joinRoom(route.roomId, "replace", seq).then((joined) => {
-          if (!joined && seq === navSeq.current) write(routeOf(view, stageRef.current), "replace");
+        return void openRoom(route.roomId, "replace", seq).then((opened) => {
+          if (!opened && seq === navSeq.current) write(routeOf(view, stageRef.current), "replace");
         });
     }
   };
@@ -829,153 +834,149 @@ export function App() {
   const overHero = view.kind === "Home" && Feature.of(catalog) !== undefined;
 
   return (
-    <div className="web-shell" data-bleed={overHero}>
-      <Header
-        destination={view.kind}
-        overHero={overHero}
-        status={status}
-        session={session}
-        servers={servers}
-        server={catalog.server}
-        onNavigate={navigate}
-        onSearch={() => setModal({ kind: "Palette" })}
-        onSwitchServer={(id) => void switchServer(id)}
-        onSettings={() => setModal({ kind: "Settings" })}
-        onSignOut={signOut}
-      />
-      {notice ? (
-        <p className="web-notice web-notice--page" role="alert">
-          {notice}{" "}
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="ghost"
-            onClick={() => setNotice(null)}
-          >
-            Dismiss
-          </button>
-        </p>
-      ) : null}
-      {view.kind === "Library" ? (
-        <LibraryView
-          key={catalog.server.machineIdentifier}
-          client={client}
-          catalog={catalog}
-          media={view.media}
-          onKind={(media) => go({ kind: "Library", media }, idle, "replace")}
-          onSelect={openDetails}
-          onTune={tune}
+    <ServerImages client={client} server={catalog.server}>
+      <div className="web-shell" data-bleed={overHero}>
+        <Header
+          destination={view.kind}
+          overHero={overHero}
+          status={status}
+          session={session}
+          servers={servers}
+          server={catalog.server}
+          onNavigate={navigate}
+          onSearch={() => setModal({ kind: "Palette" })}
+          onSwitchServer={(id) => void switchServer(id)}
+          onSettings={() => setModal({ kind: "Settings" })}
+          onSignOut={signOut}
         />
-      ) : view.kind === "Rooms" ? (
-        <main className="web-rooms">
-          <header className="web-library__header">
-            <h1 className="web-library__title">Rooms</h1>
-            <p className="web-muted">
-              Join a Watch Together room by ID, or pick one you are invited to.
-            </p>
-          </header>
-          <Rooms client={client} session={session} onJoin={(id) => void joinRoom(id, "push")} />
-        </main>
-      ) : (
-        <Home
-          catalog={catalog}
-          onSelect={openDetails}
-          onPlay={play}
-          onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-          onTune={tune}
-          onOpenLibrary={openLibrary}
-        />
-      )}
-      <Sheet
-        open={stage.kind === "Details"}
-        title={stage.kind === "Details" ? stage.item.title : ""}
-        placement="bottom"
-        onClose={() => back()}
-      >
-        {stage.kind === "Details" ? (
-          <Details
-            key={stage.item.ratingKey}
+        {notice ? (
+          <p className="web-notice web-notice--page" role="alert">
+            {notice}{" "}
+            <button
+              type="button"
+              className="mpx-button"
+              data-variant="ghost"
+              onClick={() => setNotice(null)}
+            >
+              Dismiss
+            </button>
+          </p>
+        ) : null}
+        {view.kind === "Library" ? (
+          <LibraryView
+            key={catalog.server.machineIdentifier}
             client={client}
             catalog={catalog}
-            item={stage.item}
+            media={view.media}
+            onKind={(media) => go({ kind: "Library", media }, idle, "replace")}
+            onSelect={openDetails}
+            onTune={tune}
+          />
+        ) : view.kind === "Rooms" ? (
+          <Rooms client={client} session={session} onOpen={(id) => void openRoom(id, "push")} />
+        ) : (
+          <Home
+            catalog={catalog}
             onSelect={openDetails}
             onPlay={play}
             onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-            onChanged={refresh}
+            onTune={tune}
+            onOpenLibrary={openLibrary}
           />
-        ) : null}
-      </Sheet>
-      <Sheet
-        open={modal.kind === "Invite"}
-        title={modal.kind === "Invite" ? `Watch Together · ${modal.item.title}` : ""}
-        placement="bottom"
-        onClose={closeModal}
-      >
-        {modal.kind === "Invite" ? (
-          <Invite
-            key={modal.item.ratingKey}
-            client={client}
-            session={session}
-            item={modal.item}
-            onStart={(users) => startRoom(modal.item, users)}
-          />
-        ) : null}
-      </Sheet>
-      <Sheet
-        open={modal.kind === "Settings"}
-        title="Settings"
-        placement="side"
-        onClose={closeModal}
-      >
-        {modal.kind === "Settings" ? (
-          <Settings
-            ready={current}
-            onSwitch={switchServer}
-            onSwitchProfile={(token) => switchProfile(client, token)}
-            onSignOut={signOut}
-          />
-        ) : null}
-      </Sheet>
-      {stage.kind === "Playing" ? (
-        <SoloPlayer
-          key={stage.planned.item.ratingKey}
-          client={client}
-          server={catalog.server}
-          planned={stage.planned}
+        )}
+        <Sheet
+          open={stage.kind === "Details"}
+          title={stage.kind === "Details" ? stage.item.title : ""}
+          placement="bottom"
           onClose={() => back()}
-          onPlayNext={(item) => playItem(item, "replace")}
-          onProgressSaved={refresh}
-        />
-      ) : null}
-      {stage.kind === "Together" ? (
-        <TogetherSession
-          key={stage.joined.room.id}
-          client={client}
-          server={stage.joined.server}
-          session={session}
-          room={stage.joined.room}
-          sync={stage.joined.sync}
-          item={stage.joined.item}
-          probe={stage.joined.probe}
-          onLeave={() => back()}
-          onProgressSaved={refresh}
-        />
-      ) : null}
-      {modal.kind === "Palette" ? (
-        <CommandPalette
-          client={client}
-          catalog={catalog}
-          actions={actions}
-          onSelectItem={openDetails}
+        >
+          {stage.kind === "Details" ? (
+            <Details
+              key={stage.item.ratingKey}
+              client={client}
+              catalog={catalog}
+              item={stage.item}
+              onSelect={openDetails}
+              onPlay={play}
+              onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+              onChanged={refresh}
+            />
+          ) : null}
+        </Sheet>
+        <Sheet
+          open={modal.kind === "Invite"}
+          title={modal.kind === "Invite" ? `Watch Together · ${modal.item.title}` : ""}
+          placement="bottom"
           onClose={closeModal}
-        />
-      ) : null}
-      {modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={closeModal} /> : null}
-    </div>
+        >
+          {modal.kind === "Invite" ? (
+            <Invite
+              key={modal.item.ratingKey}
+              client={client}
+              session={session}
+              item={modal.item}
+              onStart={(users) => startRoom(modal.item, users)}
+            />
+          ) : null}
+        </Sheet>
+        <Sheet
+          open={modal.kind === "Settings"}
+          title="Settings"
+          placement="side"
+          onClose={closeModal}
+        >
+          {modal.kind === "Settings" ? (
+            <Settings
+              ready={current}
+              onSwitch={switchServer}
+              onSwitchProfile={(token) => switchProfile(client, token)}
+              onSignOut={signOut}
+            />
+          ) : null}
+        </Sheet>
+        {stage.kind === "Playing" ? (
+          <SoloPlayer
+            key={stage.planned.item.ratingKey}
+            client={client}
+            server={catalog.server}
+            planned={stage.planned}
+            onClose={() => back()}
+            onPlayNext={(item) => playItem(item, "replace")}
+            onProgressSaved={refresh}
+          />
+        ) : null}
+        {stage.kind === "Together" ? (
+          <ServerImages client={client} server={stage.joined.server}>
+            <TogetherSession
+              key={stage.joined.room.id}
+              client={client}
+              server={stage.joined.server}
+              session={session}
+              room={stage.joined.room}
+              sync={stage.joined.sync}
+              item={stage.joined.item}
+              probe={stage.joined.probe}
+              onLeave={() => back()}
+              onProgressSaved={refresh}
+            />
+          </ServerImages>
+        ) : null}
+        {modal.kind === "Palette" ? (
+          <CommandPalette
+            client={client}
+            catalog={catalog}
+            actions={actions}
+            onSelectItem={openDetails}
+            onClose={closeModal}
+          />
+        ) : null}
+        {modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={closeModal} /> : null}
+      </div>
+    </ServerImages>
   );
 }
 
-function Connect(props: {
+export function Connect(props: {
   readonly error: string | null;
   readonly pendingRoom: string | undefined;
   readonly onLive: () => void;
@@ -1006,7 +1007,7 @@ function Connect(props: {
         ) : null}
         {props.pendingRoom ? (
           <p className="web-notice" role="status">
-            Sign in to join Watch Together room <code>{props.pendingRoom}</code>. It opens as soon
+            Sign in to open Watch Together room <code>{props.pendingRoom}</code>. It opens as soon
             as you are in.
           </p>
         ) : null}
@@ -1042,95 +1043,97 @@ function Connect(props: {
   );
 }
 
+/** `1 member`, `3 members`: everyone in the room, the host included. */
+const members = (count: number) => (count === 1 ? "1 member" : `${count} members`);
+
+/** The Watch Together rooms this account hosts or was invited to (`GET /rooms`). */
 function Rooms(props: {
   readonly client: WebClient;
   readonly session: Session;
-  readonly onJoin: (id: string) => void;
+  readonly onOpen: (id: string) => void;
 }) {
   const { client, session } = props;
-  const [rooms, setRooms] = useState<readonly RoomData[] | string | null>(null);
-  const [id, setId] = useState("");
+  const [rooms, setRooms] = useState<RoomList>({ kind: "Loading" });
   useEffect(() => {
     let cancelled = false;
     runResult(client.rooms.list(session)).then((result) => {
       if (!cancelled)
-        setRooms(Result.isSuccess(result) ? result.success : describe(result.failure));
+        setRooms(
+          Result.isSuccess(result)
+            ? { kind: "Loaded", rooms: result.success }
+            : { kind: "Failed", message: describe(result.failure) },
+        );
     });
     return () => {
       cancelled = true;
     };
   }, [client, session]);
+  return <RoomsView rooms={rooms} onOpen={props.onOpen} />;
+}
+
+type RoomList =
+  | { readonly kind: "Loading" }
+  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Loaded"; readonly rooms: readonly RoomData[] };
+
+/** The Rooms destination once `GET /rooms` has answered (or while it is loading). */
+export function RoomsView(props: {
+  readonly rooms: RoomList;
+  readonly onOpen: (id: string) => void;
+}) {
+  const { rooms } = props;
   return (
-    <>
-      <form
-        className="web-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (id.trim()) props.onJoin(id.trim());
-        }}
-      >
-        <input
-          className="mpx-input"
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-          placeholder="Room ID"
-          aria-label="Room ID"
-        />
-        <button type="submit" className="mpx-button" data-variant="primary" disabled={!id.trim()}>
-          Join
-        </button>
-      </form>
-      {typeof rooms === "string" ? (
+    <main className="web-rooms">
+      <header className="web-library__header">
+        <h1 className="web-library__title">Rooms</h1>
+        <p className="web-muted">Watch Together rooms you host or are invited to on Plex.</p>
+      </header>
+      {rooms.kind === "Failed" ? (
         <p className="web-notice" role="alert">
-          {rooms}
+          {rooms.message}
         </p>
-      ) : rooms === null ? (
+      ) : rooms.kind === "Loading" ? (
         <p className="web-muted">Loading rooms…</p>
-      ) : rooms.length === 0 ? (
+      ) : rooms.rooms.length === 0 ? (
         <p className="web-muted">
           No rooms you are invited to. Start one from any movie or episode.
         </p>
       ) : (
         <ul className="web-list">
-          {rooms.map((room) => (
+          {rooms.rooms.map((room) => (
             <li key={room.id} className="web-row">
               <span>
                 <strong>{room.title}</strong>
-                <span className="web-muted"> · {room.users.length} invited</span>
+                <span className="web-muted"> · {members(room.users.length)}</span>
               </span>
               <button
                 type="button"
                 className="mpx-button"
                 data-variant="secondary"
-                onClick={() => props.onJoin(room.id)}
+                onClick={() => props.onOpen(room.id)}
               >
-                Join
+                Open
               </button>
             </li>
           ))}
         </ul>
       )}
-    </>
+    </main>
   );
 }
 
-type Theme = "system" | "light" | "dark";
-
-function Settings(props: {
+export function Settings(props: {
   readonly ready: Ready;
   readonly onSwitch: (machineIdentifier: string) => void;
   readonly onSwitchProfile: (token: string) => void;
   readonly onSignOut: () => void;
 }) {
   const { session, catalog, client, servers } = props.ready;
-  const [theme, setTheme] = useState<Theme>(() => {
-    const current = document.documentElement.dataset.mpxTheme;
-    return current === "light" || current === "dark" ? current : "system";
-  });
+  const [theme, setTheme] = useState<Theme>(Theme.current);
   function choose(next: Theme) {
     setTheme(next);
-    if (next === "system") delete document.documentElement.dataset.mpxTheme;
-    else document.documentElement.dataset.mpxTheme = next;
+    Theme.apply(next);
+    Storage.saveTheme(next);
   }
   return (
     <>
@@ -1184,7 +1187,7 @@ function Settings(props: {
       <fieldset className="web-field">
         <legend>Appearance</legend>
         <div className="web-row">
-          {(["system", "light", "dark"] as const).map((option) => (
+          {Theme.all.map((option) => (
             <button
               key={option}
               type="button"

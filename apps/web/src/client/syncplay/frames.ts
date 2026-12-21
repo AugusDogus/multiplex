@@ -54,6 +54,25 @@ export type Inbound = typeof Inbound.Type;
 
 const decode = S.decodeUnknownResult(S.fromJsonString(Inbound));
 
+/**
+ * Which SyncPlay server a session talks to. Live `syncplay.plex.tv` speaks plain SyncPlay 1.6.4
+ * and answers `Ping`, `Pong` or a `State.commandId` with "Unknown command"; only the local
+ * emulator understands those Multiplex extensions.
+ */
+export type SyncPlayWire = "Live" | "Emulator";
+
+export const SyncPlayWire = {
+  /** Live for `*.plex.tv` and `*.syncplay.plex.services`; any other host is the emulator. */
+  fromUrl: (url: string): SyncPlayWire => {
+    const host = URL.canParse(url) ? new URL(url).hostname.toLowerCase() : "";
+    return host === "plex.tv" ||
+      host.endsWith(".plex.tv") ||
+      host.endsWith(".syncplay.plex.services")
+      ? "Live"
+      : "Emulator";
+  },
+} as const;
+
 export const Frames = {
   decode: (raw: string): Result.Result<Inbound, string> =>
     Result.mapError(decode(raw), (e) => e.message),
@@ -61,10 +80,17 @@ export const Frames = {
   hello: (username: string, room: string) =>
     JSON.stringify({ Hello: { version: protocolVersion, username, room: { name: room } } }),
 
-  state: (commandId: number, paused: boolean, positionMs: number, doSeek: boolean) =>
+  /** A local claim. The emulator also gets its `commandId`; live Plex counts with `client`. */
+  state: (
+    wire: SyncPlayWire,
+    commandId: number,
+    paused: boolean,
+    positionMs: number,
+    doSeek: boolean,
+  ) =>
     JSON.stringify({
       State: {
-        commandId,
+        ...(wire === "Emulator" ? { commandId } : {}),
         playstate: { paused, position: positionMs / 1000, doSeek },
         ignoringOnTheFly: { client: commandId },
         ping: { clientLatencyCalculation: Date.now() / 1000 },
@@ -73,7 +99,17 @@ export const Frames = {
 
   ready: (isReady: boolean) => JSON.stringify({ Set: { ready: { isReady } } }),
   list: () => JSON.stringify({ List: {} }),
-  ping: (value: number) => JSON.stringify({ Ping: value }),
+  /** The room's item, as Plex clients announce it right after `Hello`. */
+  file: (sourceUri: string) =>
+    JSON.stringify({
+      Set: { file: { name: JSON.stringify({ ads: { playing: false }, uri: sourceUri }) } },
+    }),
+  /**
+   * Idle liveness probe. Live SyncPlay always answers `List` (and has no `Ping`), so the probe
+   * there is a `List`; the emulator gets a `Ping` it answers with `Pong`.
+   */
+  probe: (wire: SyncPlayWire, now: number) =>
+    wire === "Live" ? JSON.stringify({ List: {} }) : JSON.stringify({ Ping: now }),
   pong: (value: unknown) => JSON.stringify({ Pong: value }),
   /**
    * Reply to a counter-only heartbeat or server change: echoes the server counter (0 for a plain

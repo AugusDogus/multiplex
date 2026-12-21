@@ -1,7 +1,7 @@
 import { Effect, Result } from "effect";
 import { SyncPlayError } from "../errors";
 import { Arbiter, type ArbiterState, type ArbiterStep } from "./arbiter";
-import { Frames, type Inbound } from "./frames";
+import { Frames, type Inbound, SyncPlayWire } from "./frames";
 
 export type Seat = { readonly username: string; readonly isReady: boolean | null };
 
@@ -19,6 +19,10 @@ export type SyncPlayOptions = {
   readonly token?: string;
   readonly room: string;
   readonly username: string;
+  /** Defaults to {@link SyncPlayWire.fromUrl}: live Plex hosts never see Multiplex extensions. */
+  readonly wire?: SyncPlayWire;
+  /** The room's `server://` item, announced with `Set.file` right after `Hello`. */
+  readonly sourceUri?: string;
   readonly timeoutMs?: number;
   readonly now?: () => number;
   /** Measured player position, so heartbeats correct real drift rather than modelled drift. */
@@ -29,7 +33,7 @@ export type SyncPlayOptions = {
 
 /**
  * How long an open link may stay silent. After `idlePingMs` with no inbound frame the peer sends
- * a `Ping`; if nothing at all arrives within `pongTimeoutMs` after that, the link is dead even
+ * a probe (`List` on live Plex, `Ping` on the emulator); if nothing at all arrives within `pongTimeoutMs` after that, the link is dead even
  * though no FIN or RST ever came (a NAT or proxy blackhole), and the session closes it.
  */
 export type Liveness = { readonly idlePingMs: number; readonly pongTimeoutMs: number };
@@ -88,6 +92,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? 8000;
   const liveness = options.liveness ?? Liveness.live;
+  const wire = options.wire ?? SyncPlayWire.fromUrl(options.url);
   let link: Link = { kind: "Idle" };
   let state: ArbiterState = Arbiter.initial(options.username, now());
   let confirmed: ArbiterState = state;
@@ -146,8 +151,14 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   }
 
   function receive(frame: Inbound, reply: (frame: string) => void) {
-    if ("Hello" in frame) return emit({ kind: "Welcome", username: frame.Hello.username });
-    if ("Ping" in frame) return reply(Frames.pong(frame.Ping));
+    if ("Hello" in frame) {
+      // As Plex clients do: ask for the seats, then name the room's item.
+      reply(Frames.list());
+      if (options.sourceUri !== undefined) reply(Frames.file(options.sourceUri));
+      return emit({ kind: "Welcome", username: frame.Hello.username });
+    }
+    // Live SyncPlay has no Ping/Pong; answering one there would be an unknown command.
+    if ("Ping" in frame) return wire === "Emulator" ? reply(Frames.pong(frame.Ping)) : undefined;
     if ("State" in frame) {
       const event = remoteEvent(state, frame.State);
       const serverAck = frame.State.ignoringOnTheFly?.server ?? 0;
@@ -207,7 +218,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     let abandoned = false;
     const dog = watchdog(liveness, {
       probe: () => {
-        if (socket.readyState === WebSocket.OPEN) socket.send(Frames.ping(now()));
+        if (socket.readyState === WebSocket.OPEN) socket.send(Frames.probe(wire, now()));
       },
       expire: () => {
         if (link.kind !== "Open" || link.socket !== socket) return;
@@ -225,7 +236,6 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     };
     socket.addEventListener("open", () => {
       socket.send(Frames.hello(options.username, options.room));
-      socket.send(Frames.list());
     });
     socket.addEventListener("message", (message) => {
       // The room has moved on from a socket the watchdog gave up on; a late frame is stale.
@@ -256,7 +266,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         Effect.fail(
           new SyncPlayError({
             reason: "ConnectFailed",
-            message: `SyncPlay closed before joining room ${options.room} (code ${event.code}${event.reason ? `: ${event.reason}` : ""}). Join the room over Watch Together first, then retry.`,
+            message: `SyncPlay closed before joining room ${options.room} (code ${event.code}${event.reason ? `: ${event.reason}` : ""}). Open the room over Watch Together first, then retry.`,
           }),
         ),
       );
@@ -293,7 +303,9 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   function command(step: ArbiterStep): Effect.Effect<void, SyncPlayError> {
     const action = step.action;
     if (action.kind === "broadcast") {
-      return send(Frames.state(action.commandId, action.paused, action.positionMs, true)).pipe(
+      return send(
+        Frames.state(wire, action.commandId, action.paused, action.positionMs, true),
+      ).pipe(
         Effect.tap(() =>
           Effect.sync(() => {
             state = step.state;

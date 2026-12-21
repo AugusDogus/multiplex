@@ -33,9 +33,13 @@ propTest(
     (id, paused, positionMs, doSeek, username, room, cx) => {
       cx.collect(paused ? "paused" : "playing");
       cx.collect(id === 0 ? "first-command" : "later-command");
-      const state = decoded(Frames.state(id, paused, positionMs, doSeek));
+      const state = decoded(Frames.state("Emulator", id, paused, positionMs, doSeek));
       if (!("State" in state)) throw new Error("Frames.state did not decode as State");
       expect(state.State.commandId).toBe(id);
+      const live = decoded(Frames.state("Live", id, paused, positionMs, doSeek));
+      if (!("State" in live)) throw new Error("Frames.state did not decode as State");
+      expect(live.State.commandId).toBeUndefined();
+      expect(live.State.ignoringOnTheFly?.client).toBe(id);
       expect(state.State.playstate.paused).toBe(paused);
       expect(state.State.playstate.doSeek).toBe(doSeek);
       expect(state.State.ignoringOnTheFly?.client).toBe(id);

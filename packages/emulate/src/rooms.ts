@@ -10,6 +10,9 @@ const RoomFields = S.Struct({
   users: S.optionalKey(S.NullOr(S.Array(count))),
 });
 const roomInput = S.decodeUnknownResult(S.fromJsonString(RoomFields));
+const inviteInput = S.decodeUnknownResult(
+  S.fromJsonString(S.Struct({ users: S.Array(count).check(S.isMinLength(1)) })),
+);
 const decode = S.decodeUnknownResult(
   S.fromJsonString(
     S.Union([
@@ -203,12 +206,20 @@ export function rooms() {
       all.set(id, room);
       return Response.json(room.snapshot(), { status: 201 });
     }
-    const match = /^\/rooms\/([^/]+)(?:\/(join|leave))?$/.exec(path);
+    const match = /^\/rooms\/([^/]+)(?:\/(join|leave|invite))?$/.exec(path);
     const id = match?.[1];
     const room = id ? all.get(id) : undefined;
     if (!room || !id) return;
     const action = match?.[2];
-    if (req.method === "POST" && action === "join") room.users.add(userId);
+    if (req.method === "POST" && action === "invite") {
+      // `together.plex.tv`: the host adds Plex friends to a room that already exists.
+      if (room.host !== userId)
+        return Response.json({ error: "Only the host can invite to a room" }, { status: 403 });
+      const input = inviteInput((await req.text()) || "{}");
+      if (Result.isFailure(input))
+        return Response.json({ error: "Invite needs { users: [Plex user IDs] }" }, { status: 400 });
+      for (const user of input.success.users) room.users.add(user);
+    } else if (req.method === "POST" && action === "join") room.users.add(userId);
     else if (req.method === "POST" && action === "leave") {
       room.users.delete(userId);
       room.disconnect(userId);

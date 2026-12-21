@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { SeatDots, type SeatView } from "./Room";
 
@@ -30,7 +31,7 @@ export function Hero(props: HeroProps) {
   return (
     <section className="mpx-hero" style={style} aria-label={props.title}>
       {props.backdropUrl ? (
-        <img className="mpx-hero__backdrop" src={props.backdropUrl} alt="" decoding="async" />
+        <Img className="mpx-hero__backdrop" src={props.backdropUrl} alt="" decoding="async" />
       ) : null}
       <div className="mpx-hero__wash" aria-hidden="true" />
       <div className="mpx-hero__body">

@@ -104,6 +104,12 @@ export type Friend = typeof Friend.Type;
 
 const decodeFriend = S.decodeUnknownResult(Friend);
 
+/** Plex account avatars come from plex.tv's CDN; anything that is not https is never loaded. */
+export const Avatar = {
+  httpsOnly: (url: string | undefined) =>
+    url !== undefined && url.startsWith("https://") ? url : undefined,
+} as const;
+
 export const Friends = {
   /** Friends from plex.tv XML; entries missing an id or title are skipped, never guessed. */
   parse: (xml: string): Result.Result<readonly Friend[], string> =>
@@ -115,8 +121,7 @@ export const Friends = {
     ),
 
   /** Avatar URL, only when it is https (plex.tv serves avatars from its CDN). */
-  avatar: (friend: Friend) =>
-    friend.thumb !== undefined && friend.thumb.startsWith("https://") ? friend.thumb : undefined,
+  avatar: (friend: Friend) => Avatar.httpsOnly(friend.thumb),
 
   /**
    * `GET https://plex.tv/api/users`. The local emulator has no friends API; there a 404 is an

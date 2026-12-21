@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from "react";
+import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 
 /** Each shape maps to one Multiplex aspect token; only channels carry a badge. */
@@ -30,6 +31,11 @@ export type TileProps = {
 export function Tile(props: TileProps) {
   const { shape, progress } = props;
   const shown = progress !== undefined && progress > 0 ? Math.min(1, progress) : undefined;
+  const placeholder = (
+    <span className="mpx-tile__placeholder" aria-hidden="true">
+      {props.title.slice(0, 1)}
+    </span>
+  );
   return (
     <button
       type="button"
@@ -46,11 +52,16 @@ export function Tile(props: TileProps) {
     >
       <span className="mpx-tile__art">
         {props.imageUrl ? (
-          <img src={props.imageUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+          <Img
+            src={props.imageUrl}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            fallback={placeholder}
+          />
         ) : (
-          <span className="mpx-tile__placeholder" aria-hidden="true">
-            {props.title.slice(0, 1)}
-          </span>
+          placeholder
         )}
         {shape.kind === "channel" ? (
           <span className="mpx-tile__badge" data-live={shape.live}>

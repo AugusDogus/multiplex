@@ -1,4 +1,5 @@
 export { Hero } from "./Hero";
+export { Img, type ImageSource, ImageSourceContext } from "./Img";
 export { MultiplexLogo, multiplexLogoPath } from "./MultiplexLogo";
 export { Room, type CopyOutcome, type RoomPhase, type RoomProps, type SeatView } from "./Room";
 export { PlayerIcon } from "./PlayerIcon";

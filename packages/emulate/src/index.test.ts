@@ -723,3 +723,26 @@ test("sections sort before paging and episodes expose streams, art and markers",
     },
   });
 });
+
+test("the host invites Plex friends into an existing room; SyncPlay takes List and Set.file", async () => {
+  const host = await approve();
+  const friend = await approve();
+  const room = S.decodeUnknownSync(S.Struct({ id: S.String }))(
+    await (await request("/rooms", host, "POST", { title: "Together" })).json(),
+  );
+  const path = `/rooms/${room.id}/invite`;
+  expect((await request(path, friend, "POST", { users: [2] })).status).toBe(403);
+  expect((await request(path, host, "POST", { users: [] })).status).toBe(400);
+  expect((await request(path, host, "POST", { users: ["x"] })).status).toBe(400);
+  expect(await (await request(path, host, "POST", { users: [2] })).json()).toMatchObject({
+    users: [{ id: 1 }, { id: 2 }],
+  });
+  expect(await (await request("/rooms", friend)).json()).toMatchObject({ rooms: [room] });
+  const guest = await client("guest", room.id, friend);
+  guest.send({
+    Set: { file: { name: JSON.stringify({ ads: { playing: false }, uri: "server://pms/1" }) } },
+  });
+  guest.send({ List: {} });
+  expect(await guest.next("List")).toMatchObject({ [room.id]: { guest: { isReady: null } } });
+  guest.socket.close();
+});

@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { PlaybackIntent } from "../../client/playback";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
+import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 import { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
 import { SeatDots, type SeatView } from "./Room";
@@ -670,11 +671,11 @@ export function Transport(props: TransportProps) {
     >
       <div className="mpx-transport__stage">
         {intent.kind === "Image" ? (
-          <img className="mpx-transport__photo" src={intent.url} alt={props.title} />
+          <Img className="mpx-transport__photo" src={intent.url} alt={props.title} />
         ) : intent.media === "audio" ? (
           <>
             {props.artworkUrl ? (
-              <img className="mpx-transport__artwork" src={props.artworkUrl} alt="" />
+              <Img className="mpx-transport__artwork" src={props.artworkUrl} alt="" />
             ) : null}
             <audio ref={media} {...mediaEvents} />
           </>

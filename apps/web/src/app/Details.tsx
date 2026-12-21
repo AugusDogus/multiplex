@@ -1,9 +1,10 @@
 import { Result } from "effect";
 import { useEffect, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
+import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
-import { PlayerIcon, Shelf } from "../components/ui";
+import { Img, PlayerIcon, Shelf } from "../components/ui";
 import { type Catalog, canWatchTogether, ItemTile } from "./Home";
 import { describe, runResult } from "./run";
 
@@ -33,8 +34,7 @@ function useChildren(client: WebClient, server: VerifiedServer, ratingKey: strin
   return state;
 }
 
-const minutes = (ms: number | undefined) =>
-  ms === undefined ? undefined : `${Math.max(1, Math.round(ms / 60_000))} min`;
+const runtime = (ms: number | undefined) => (ms === undefined ? undefined : Format.duration(ms));
 
 type Actions = {
   readonly onSelect: (item: MediaItem) => void;
@@ -63,7 +63,7 @@ export function Details(
     item.grandparentTitle,
     Library.episodeCode(item),
     item.year === undefined ? undefined : String(item.year),
-    minutes(item.duration),
+    runtime(item.duration),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -101,7 +101,7 @@ export function Details(
             onChanged={props.onChanged}
           />
         ) : null}
-        <DownloadLink server={catalog.server} item={item} />
+        <DownloadButton client={client} server={catalog.server} item={item} />
       </div>
       {item.type === "show" ? (
         <Seasons client={client} catalog={catalog} show={item} {...actions} />
@@ -114,24 +114,64 @@ export function Details(
   );
 }
 
+type Saving =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Downloading" }
+  | { readonly kind: "Failed"; readonly message: string };
+
+/** How long a saved file's `blob:` URL outlives the click that hands it to the browser. */
+const releaseDownloadMs = 60_000;
+
 /**
- * Save the original file from the server (`download=1`, so PMS sends it as an attachment). This
- * is a plain browser download of the untouched file; nothing is transcoded or cached in-app.
+ * Save the original file from the server (`download=1`, so PMS sends it as an attachment). The
+ * file is fetched with the server token in a header and handed to the browser as a Blob, so the
+ * token never sits in a link, the address bar or browser history.
  */
-function DownloadLink(props: { readonly server: VerifiedServer; readonly item: MediaItem }) {
-  const url = Library.downloadUrl(props.server, props.item);
-  if (Result.isFailure(url)) return null;
+function DownloadButton(props: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly item: MediaItem;
+}) {
+  const { client, server, item } = props;
+  const [state, setState] = useState<Saving>({ kind: "Idle" });
+  if (Result.isFailure(Library.downloadUrl(server, item))) return null;
+  async function save() {
+    setState({ kind: "Downloading" });
+    const result = await runResult(client.download(server, item));
+    if (Result.isFailure(result))
+      return setState({
+        kind: "Failed",
+        message: `${describe(result.failure)} Nothing was saved; try Download again.`,
+      });
+    const href = URL.createObjectURL(result.success.blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = result.success.filename;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), releaseDownloadMs);
+    setState({ kind: "Idle" });
+  }
   return (
-    <a
-      className="mpx-button"
-      data-variant="secondary"
-      href={url.success}
-      download
-      rel="noopener"
-      aria-label={`Download ${props.item.title}`}
-    >
-      Download
-    </a>
+    <>
+      <button
+        type="button"
+        className="mpx-button"
+        data-variant="secondary"
+        aria-label={`Download ${item.title}`}
+        disabled={state.kind === "Downloading"}
+        onClick={save}
+      >
+        {state.kind === "Downloading" ? "Downloading…" : "Download"}
+      </button>
+      {state.kind === "Failed" ? (
+        <p className="web-notice" role="alert">
+          {state.message}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -199,7 +239,7 @@ function Children(props: {
   return (
     <Shelf
       id={`children-${props.item.ratingKey}`}
-      title={children.value.length === 1 ? "1 item" : `${children.value.length} items`}
+      title={Format.itemCount(children.value.length)}
       items={children.value}
       itemKey={(i) => i.ratingKey}
       renderTile={(child, nav) => (
@@ -309,6 +349,7 @@ function Episodes(
       {episodes.map((episode) => (
         <EpisodeRow
           key={episode.ratingKey}
+          client={props.client}
           server={server}
           episode={episode}
           onSelect={props.onSelect}
@@ -321,7 +362,11 @@ function Episodes(
 }
 
 function EpisodeRow(
-  props: Actions & { readonly server: VerifiedServer; readonly episode: MediaItem },
+  props: Actions & {
+    readonly client: WebClient;
+    readonly server: VerifiedServer;
+    readonly episode: MediaItem;
+  },
 ) {
   const { server, episode } = props;
   const progress = Library.progress(episode);
@@ -337,7 +382,7 @@ function EpisodeRow(
         onClick={() => props.onPlay(episode)}
       >
         {episode.thumb ? (
-          <img
+          <Img
             src={Library.imageUrl(server, episode.thumb, 480, 270)}
             alt=""
             loading="lazy"
@@ -364,7 +409,7 @@ function EpisodeRow(
           {[number, episode.title].filter(Boolean).join(" · ")}
         </button>
         <p className="web-muted">
-          {[minutes(episode.duration), watched ? "Watched" : undefined].filter(Boolean).join(" · ")}
+          {[runtime(episode.duration), watched ? "Watched" : undefined].filter(Boolean).join(" · ")}
         </p>
         {episode.summary ? <p className="web-episode__summary">{episode.summary}</p> : null}
         <div className="web-actions">
@@ -376,15 +421,17 @@ function EpisodeRow(
           >
             {episode.viewOffset ? "▶ Resume" : "▶ Play"}
           </button>
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="secondary"
-            onClick={() => props.onWatchTogether(episode)}
-          >
-            Watch Together
-          </button>
-          <DownloadLink server={server} item={episode} />
+          {canWatchTogether(episode) ? (
+            <button
+              type="button"
+              className="mpx-button"
+              data-variant="secondary"
+              onClick={() => props.onWatchTogether(episode)}
+            >
+              Watch Together
+            </button>
+          ) : null}
+          <DownloadButton client={props.client} server={server} item={episode} />
         </div>
       </div>
     </li>

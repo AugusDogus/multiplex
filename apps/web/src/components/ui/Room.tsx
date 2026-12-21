@@ -55,8 +55,11 @@ function SeatRow(props: { readonly seats: readonly SeatView[] }) {
 
 export type CopyOutcome = "Copied" | "Failed";
 
-/** The room's shareable link and how to put it on the clipboard. */
-type RoomInvite = {
+/**
+ * The room's link and how to put it on the clipboard. Only Plex friends invited to the room can
+ * open it; the link is a shortcut for them, not an invitation.
+ */
+type RoomLink = {
   readonly url: string;
   readonly copy: () => Promise<CopyOutcome>;
 };
@@ -70,10 +73,10 @@ type CopyState =
   | { readonly kind: "Failed"; readonly at: number };
 
 /**
- * One-click invite: the button itself flips to `Copied` and a toast confirms it, without
- * blocking anything. Both labels share one grid cell so the button never changes width.
+ * One-click copy of the room link: the button itself flips to `Copied` and a toast confirms it,
+ * without blocking anything. Both labels share one grid cell so the button never changes width.
  */
-function InviteButton(props: { readonly invite: RoomInvite }) {
+function CopyLinkButton(props: { readonly link: RoomLink }) {
   const [state, setState] = useState<CopyState>({ kind: "Idle" });
   useEffect(() => {
     if (state.kind === "Idle") return;
@@ -92,13 +95,13 @@ function InviteButton(props: { readonly invite: RoomInvite }) {
         data-variant="secondary"
         data-state={state.kind}
         onClick={async () => {
-          const outcome = await props.invite.copy();
+          const outcome = await props.link.copy();
           setState({ kind: outcome, at: Date.now() });
         }}
       >
         <PlayerIcon name={copied ? "check" : "link"} small />
         <span className="mpx-copy__labels">
-          <span aria-hidden={copied}>Copy invite link</span>
+          <span aria-hidden={copied}>Copy room link</span>
           <span aria-hidden={!copied}>Copied</span>
         </span>
       </button>
@@ -107,11 +110,12 @@ function InviteButton(props: { readonly invite: RoomInvite }) {
           {state.kind === "Copied" ? (
             <>
               <PlayerIcon name="check" small />
-              Invite link copied
+              Room link copied. Only friends invited on Plex can open it.
             </>
           ) : (
             <>
-              The browser blocked copying. Share this link: <code>{props.invite.url}</code>
+              The browser blocked copying. Room link for invited friends:{" "}
+              <code>{props.link.url}</code>
             </>
           )}
         </p>
@@ -124,19 +128,20 @@ export type RoomPhase = "lobby" | "live";
 
 export type RoomProps = {
   readonly title: string;
-  readonly roomId: string;
   readonly seats: readonly SeatView[];
   readonly isHost: boolean;
   readonly onReady: (ready: boolean) => void;
   readonly onStart: () => void;
   readonly onLeave: () => void;
-  /** Offered in the lobby so the host can share the room in one click. */
-  readonly invite?: RoomInvite;
+  /** The room's link, for friends already invited on Plex. */
+  readonly link?: RoomLink;
+  /** Host only: open the picker that invites more Plex friends into this room. */
+  readonly onInviteFriends?: () => void;
 };
 
 /**
  * Watch Together lobby: seats, ready toggle, the host's Start (which unlocks once everyone
- * present is ready), invite link and Leave. Once live, the player's seat dots and drift badge
+ * present is ready), Invite friends, the room link and Leave. Once live, the player's seat dots and drift badge
  * carry the room.
  */
 export function Room(props: RoomProps) {
@@ -145,8 +150,8 @@ export function Room(props: RoomProps) {
   return (
     <div className="mpx-room" data-phase="lobby">
       <div className="mpx-room__head">
-        <p className="mpx-room__overline">Room {props.roomId}</p>
-        {props.invite ? <InviteButton invite={props.invite} /> : null}
+        <p className="mpx-room__overline">Lobby</p>
+        {props.link ? <CopyLinkButton link={props.link} /> : null}
       </div>
       <h3 className="mpx-room__title">{props.title}</h3>
       <SeatRow seats={props.seats} />
@@ -173,6 +178,16 @@ export function Room(props: RoomProps) {
         ) : (
           <span className="mpx-room__hint">Waiting for the host to start</span>
         )}
+        {props.isHost && props.onInviteFriends ? (
+          <button
+            type="button"
+            className="mpx-button"
+            data-variant="secondary"
+            onClick={props.onInviteFriends}
+          >
+            Invite friends
+          </button>
+        ) : null}
         <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onLeave}>
           Leave
         </button>

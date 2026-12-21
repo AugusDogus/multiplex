@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import type { VerifiedServer } from "../client/discovery";
+import { Avatar } from "../client/home";
 import { MultiplexLogo, PlayerIcon } from "../components/ui";
 import { Keys, paletteKeys } from "./CommandPalette";
 import { InAppLink } from "./inAppLink";
@@ -121,10 +122,11 @@ export function Header(props: HeaderProps) {
   );
 }
 
-function Avatar(props: { readonly session: Session }) {
+function AccountAvatar(props: { readonly session: Session }) {
   const { user } = props.session;
-  return user.thumb ? (
-    <img className="web-avatar" src={user.thumb} alt="" decoding="async" />
+  const thumb = Avatar.httpsOnly(user.thumb);
+  return thumb ? (
+    <img className="web-avatar" src={thumb} alt="" decoding="async" />
   ) : (
     <span className="web-avatar" aria-hidden="true">
       {user.title.slice(0, 1).toUpperCase()}
@@ -152,7 +154,7 @@ function AccountMenu(props: HeaderProps) {
         aria-expanded={open}
         aria-label={`${server.name}, signed in as ${session.user.title}`}
       >
-        <Avatar session={session} />
+        <AccountAvatar session={session} />
         <span className="web-account__server">{server.name}</span>
         <PlayerIcon name="chevronDown" small />
       </button>
@@ -166,7 +168,7 @@ function AccountMenu(props: HeaderProps) {
         onToggle={(event) => setOpen(event.newState === "open")}
       >
         <div className="web-account-menu__who">
-          <Avatar session={session} />
+          <AccountAvatar session={session} />
           <span>
             <strong>{session.user.title}</strong>
             <span className="web-muted">Signed in with Plex</span>

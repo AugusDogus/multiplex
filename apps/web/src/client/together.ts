@@ -63,6 +63,19 @@ export const Together = {
 
   get,
 
+  /** `POST /rooms/{id}/invite`: the host adds Plex friends (by Plex user ID) to an existing room. */
+  inviteUsers: (
+    ctx: PlexContext,
+    session: Session,
+    roomId: string,
+    users: readonly number[],
+  ): Effect.Effect<void, RequestError> =>
+    requestVoid("Invite friends to Watch Together room", url(ctx, `${roomPath(roomId)}/invite`), {
+      ...opts(ctx, session),
+      method: "POST",
+      body: { users },
+    }),
+
   /**
    * Live `together.plex.tv` has no join endpoint: joining is opening SyncPlay for the room.
    * Only the emulator tracks membership over `POST /rooms/:id/join`.

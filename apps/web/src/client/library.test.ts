@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Effect, Result } from "effect";
 import { ClientIdentity, Endpoints } from "./config";
 import type { VerifiedServer } from "./discovery";
-import { HttpStatusError, LiveTvUnavailable } from "./errors";
+import { HttpStatusError, LiveTvUnavailable, UnsafeServerPath } from "./errors";
 import { type Channel, Library, type MediaItem } from "./library";
 import { Markers, nextEpisode, resolveUpNext, Streams } from "./streams";
 
@@ -599,10 +599,37 @@ describe("page exit and downloads", () => {
     expect(url.origin).toBe(server.uri);
     expect(url.pathname).toBe("/library/parts/9/1/file.mkv");
     expect(url.searchParams.get("download")).toBe("1");
-    expect(url.searchParams.get("X-Plex-Token")).toBe("server-token");
+    // The token travels as a header (see `download`), never in a link or the browser history.
+    expect(url.searchParams.has("X-Plex-Token")).toBe(false);
     expect(Library.canDownload({ ...movie("1"), type: "show" })).toBe(false);
     const hostile: MediaItem = { ...movie("9"), Media: [{ Part: [{ key: "//evil.example/x" }] }] };
     expect(Result.isFailure(Library.downloadUrl(server, hostile))).toBe(true);
+  });
+
+  test("a download fetches the file with the token in a header and names it after the part", async () => {
+    const calls = stub(() => new Response("bytes", { status: 200 }));
+    const item: MediaItem = {
+      ...movie("9"),
+      Media: [{ Part: [{ key: "/library/parts/9/1/My%20File.mkv" }] }],
+    };
+    const result = await run(Library.download(ctx, server, item));
+    expect(Result.isSuccess(result) && result.success.filename).toBe("My File.mkv");
+    expect(Result.isSuccess(result) && (await result.success.blob.text())).toBe("bytes");
+    expect(calls[0]?.url.searchParams.has("X-Plex-Token")).toBe(false);
+    expect(headers(calls[0]).get("X-Plex-Token")).toBe("server-token");
+    const missing = await run(Library.download(ctx, server, { ...movie("9"), type: "show" }));
+    expect(Result.isFailure(missing) && missing.failure).toBeInstanceOf(UnsafeServerPath);
+  });
+
+  test("artwork URLs hold no token; loading one sends it as a header, only to the server", async () => {
+    const href = Library.imageUrl(server, "/library/metadata/9/thumb/1", 400, 600);
+    expect(new URL(href).searchParams.has("X-Plex-Token")).toBe(false);
+    const calls = stub(() => new Response("png", { status: 200 }));
+    expect(Result.isSuccess(await run(Library.image(ctx, server, href)))).toBe(true);
+    expect(headers(calls[0]).get("X-Plex-Token")).toBe("server-token");
+    const elsewhere = await run(Library.image(ctx, server, "https://evil.example/x.png"));
+    expect(Result.isFailure(elsewhere)).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -645,6 +672,53 @@ describe("live TV guide fallbacks", () => {
     stub(() => new Response("", { status: 500 }));
     const result = await run(Library.liveStream(ctx, server, channel));
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
+  });
+
+  test("a real PMS channel with DVR tuning metadata is tuned over POST; the emulator is not", async () => {
+    const tunable: Channel = { ...channel, tuning: { dvrKey: "7", channelIdentifier: "002" } };
+    const tuned = {
+      MediaContainer: {
+        MediaSubscription: [
+          {
+            MediaGrabOperation: [
+              {
+                Metadata: {
+                  title: "News",
+                  Media: [{ Part: [{ key: "/livetv/sessions/abc/1/index.m3u8" }] }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const calls = stub((url) =>
+      url.pathname.endsWith("/tune")
+        ? Response.json(tuned)
+        : url.pathname.endsWith("/grid")
+          ? Response.json({ MediaContainer: {} })
+          : onNow({ channelIdentifier: "301", onAir: true }),
+    );
+    const item = Result.getOrThrow(await run(Library.liveStream(ctx, server, tunable)));
+    expect(calls.map((c) => [c.init?.method, c.url.pathname])).toEqual([
+      ["POST", "/livetv/dvrs/7/channels/002/tune"],
+    ]);
+    expect(item).toMatchObject({
+      type: "channel",
+      key: "/livetv/sessions/abc/1/index.m3u8",
+      title: "Multiplex TV · News",
+    });
+    const emulator = { ...ctx, endpoints: Endpoints.emulator("http://127.0.0.1:32401") };
+    const fromGuide = Result.getOrThrow(await run(Library.liveStream(emulator, server, tunable)));
+    expect(fromGuide.key).toBe("/livetv/301/news.m3u8");
+    expect(calls.filter((c) => c.url.pathname.endsWith("/tune"))).toHaveLength(1);
+  });
+
+  test("a tune that returns no stream says so", async () => {
+    stub(() => Response.json({ MediaContainer: { MediaSubscription: [] } }));
+    const tunable: Channel = { ...channel, tuning: { dvrKey: "7", channelIdentifier: "002" } };
+    const result = await run(Library.liveStream(ctx, server, tunable));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(LiveTvUnavailable);
   });
 
   test("an unexpected EPG identifier is refused before any request", async () => {

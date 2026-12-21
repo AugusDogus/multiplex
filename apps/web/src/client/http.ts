@@ -117,6 +117,23 @@ export function requestText(operation: string, url: URL, options: RequestOptions
   );
 }
 
+/** One call whose body is binary (artwork, a file to save). */
+export function requestBlob(operation: string, url: URL, options: RequestOptions) {
+  return send(operation, url, { accept: "*/*", ...options }).pipe(
+    Effect.flatMap((response) =>
+      Effect.tryPromise({
+        try: () => response.blob(),
+        catch: (cause) =>
+          new DecodeError({
+            operation,
+            url: redact(url),
+            message: `${operation} returned a body that could not be read: ${String(cause)}`,
+          }),
+      }),
+    ),
+  );
+}
+
 /** A call whose body we do not need (for example `204 No Content`). */
 export function requestVoid(operation: string, url: URL, options: RequestOptions) {
   return send(operation, url, options).pipe(

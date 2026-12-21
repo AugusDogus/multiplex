@@ -2,6 +2,7 @@ import { Effect, Result } from "effect";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import { browserMediaEnvironment } from "../client/browser";
+import { Format } from "../client/format";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
@@ -25,6 +26,7 @@ import {
   type UpNextPrompt,
 } from "../components/ui";
 import { onPageExit } from "./pageExit";
+import { InviteFriends } from "./People";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
 import type { TrackSelection } from "./trackSelection";
@@ -100,14 +102,14 @@ function artwork(server: VerifiedServer, item: MediaItem) {
   return item.thumb ? Library.imageUrl(server, item.thumb, 600, 600) : undefined;
 }
 
-/** The player's metadata line, e.g. `1957 · 96 min`. Plex durations are milliseconds. */
+/** The player's metadata line, e.g. `1957 · 1h 36m`. Plex durations are milliseconds. */
 function meta(item: MediaItem): readonly string[] {
   const code = Library.episodeCode(item);
   return [
     ...(item.grandparentTitle === undefined ? [] : [item.grandparentTitle]),
     ...(code === undefined ? [] : [code]),
     ...(item.year === undefined || code !== undefined ? [] : [String(item.year)]),
-    ...(item.duration === undefined ? [] : [`${Math.round(item.duration / 60_000)} min`]),
+    ...(item.duration === undefined ? [] : [Format.duration(item.duration)]),
   ];
 }
 
@@ -649,6 +651,11 @@ export function TogetherSession(props: {
   const [planned, setPlanned] = useState<Planned | null>(null);
   const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: true });
   const [notice, setNotice] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  /** Plex user IDs in the room: the ones it was created with, plus friends invited since. */
+  const [members, setMembers] = useState<ReadonlySet<number>>(
+    () => new Set(props.room.users.map((u) => u.id)),
+  );
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, setNotice);
@@ -710,21 +717,31 @@ export function TogetherSession(props: {
     </p>
   ) : null;
 
-  const inviteUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
+  const roomUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
   if (!live || !planned)
     return (
       <Sheet open title="Watch Together" placement="bottom" onClose={leave}>
         {banner}
         <Room
           title={item.title}
-          roomId={props.room.id}
           seats={view.seats}
           isHost={view.isHost}
           onReady={(ready) => act(sync.setReady(ready))}
           onStart={() => act(sync.setPaused(false, 0))}
           onLeave={leave}
-          invite={{ url: inviteUrl, copy: () => copyText(inviteUrl) }}
+          link={{ url: roomUrl, copy: () => copyText(roomUrl) }}
+          onInviteFriends={() => setPicking(true)}
         />
+        {view.isHost && picking ? (
+          <InviteFriends
+            client={client}
+            session={props.session}
+            roomId={props.room.id}
+            members={members}
+            onInvited={(users) => setMembers((current) => new Set([...current, ...users]))}
+            onDone={() => setPicking(false)}
+          />
+        ) : null}
         {live && !planned ? <p className="web-muted">Preparing playback…</p> : null}
       </Sheet>
     );
