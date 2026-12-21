@@ -1,9 +1,5 @@
 package gg.multiplex.android.ui.screens
 
-import android.content.ClipData
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -29,8 +25,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,30 +37,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Remote
-import gg.multiplex.android.RoomDeepLink
 import gg.multiplex.android.TogetherState
-import gg.multiplex.android.ui.primitives.CopyFeedback
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexRoom
 import gg.multiplex.android.ui.primitives.MultiplexSheet
-import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.net.PlexResult
-import gg.multiplex.tokens.MultiplexTokens
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Watch Together lobby (rooms on together.plex.tv, friends to invite) and the live SyncPlay room. */
@@ -77,18 +60,8 @@ fun TogetherScreen(viewModel: AppViewModel, onWatch: () -> Unit) {
     val spacing = Multiplex.spacing
     val chrome = LocalChromePadding.current
     when (val s = state) {
-        is TogetherState.InRoom -> {
-            val snackbar = remember { SnackbarHostState() }
-            val scope = rememberCoroutineScope()
-            Box(Modifier.fillMaxSize().padding(chrome)) {
-                RoomPanel(viewModel, s, onWatch = onWatch, onCopied = {
-                    scope.launch {
-                        snackbar.currentSnackbarData?.dismiss()
-                        snackbar.showSnackbar("Invite link copied")
-                    }
-                })
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
-            }
+        is TogetherState.InRoom -> Box(Modifier.fillMaxSize().padding(chrome)) {
+            RoomPanel(viewModel, s, onWatch = onWatch)
         }
         is TogetherState.Lobby -> {
             LaunchedEffect(Unit) {
@@ -118,84 +91,81 @@ fun TogetherScreen(viewModel: AppViewModel, onWatch: () -> Unit) {
     }
 }
 
-/**
- * Copies the room's invite link. The button confirms inline ("Copied" with a check) for
- * [CopyFeedback.HOLD_MS]; both labels share one slot so the button never changes width, and the
- * swap is an opacity crossfade, which reduced motion keeps.
- */
-@Composable
-private fun CopyInviteButton(link: String, onCopied: () -> Unit) {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var feedback by remember(link) { mutableStateOf<CopyFeedback>(CopyFeedback.Idle) }
-    val copiedSerial = (feedback as? CopyFeedback.Copied)?.serial
-    LaunchedEffect(copiedSerial) {
-        if (copiedSerial == null) return@LaunchedEffect
-        delay(CopyFeedback.HOLD_MS)
-        feedback = feedback.expired(copiedSerial)
-    }
-    val fade = tween<Float>(MultiplexTokens.Motion.LiftMs, easing = MultiplexTokens.Motion.Easing)
-    val copiedAlpha by animateFloatAsState(if (copiedSerial != null) 1f else 0f, fade, label = "copied")
-    val interaction = remember { MutableInteractionSource() }
-    OutlinedButton(
-        onClick = {
-            scope.launch {
-                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Watch Together invite", link)))
-                feedback = feedback.copied()
-                onCopied()
-            }
-        },
-        interactionSource = interaction,
-        modifier = Modifier.pressScale(interaction),
-    ) {
-        // Both labels keep the slot's width; only the visible one is announced.
-        Box(
-            Modifier.clearAndSetSemantics { contentDescription = if (copiedSerial != null) "Copied" else "Copy invite link" },
-            contentAlignment = Alignment.Center,
-        ) {
-            ButtonLabel(Icons.Default.ContentCopy, "Copy invite", Modifier.graphicsLayer { alpha = 1f - copiedAlpha })
-            ButtonLabel(Icons.Default.Check, "Copied", Modifier.graphicsLayer { alpha = copiedAlpha })
-        }
-    }
-}
-
-@Composable
-private fun ButtonLabel(icon: ImageVector, label: String, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(ButtonDefaults.IconSize))
-        Text(label, maxLines = 1)
-    }
-}
-
 /** Friends as selectable chips (names and avatars, never numeric ids); picks are invited to the next room you start. */
 @Composable
 private fun FriendPicker(viewModel: AppViewModel) {
     val friends by viewModel.friends.collectAsStateWithLifecycle()
     val invitees by viewModel.invitees.collectAsStateWithLifecycle()
     val palette = Multiplex.palette
-    val spacing = Multiplex.spacing
-    Column(verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter)) {
         Text("Invite friends", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-        when (val f = friends) {
-            Remote.Idle, Remote.Loading -> Text("Loading your Plex friends…", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-            is Remote.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(f.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
-                TextButton(onClick = viewModel::retryFriends) { Text("Retry") }
+        FriendChips(friends, invitees, onToggle = viewModel::toggleInvitee, onRetry = viewModel::retryFriends) { picked ->
+            Text(
+                if (picked.isEmpty()) "Pick friends, then start Watch Together from any movie or episode." else "The next room you start will invite ${picked.joinToString { it.displayName }}.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Plex friends as chips, with loading, failure and empty states; [footer] sees the picked friends. */
+@Composable
+private fun FriendChips(
+    friends: Remote<List<Friend>>,
+    selected: Set<Long>,
+    onToggle: (Friend) -> Unit,
+    onRetry: () -> Unit,
+    footer: @Composable (picked: List<Friend>) -> Unit,
+) {
+    val palette = Multiplex.palette
+    when (friends) {
+        Remote.Idle, Remote.Loading -> Text("Loading your Plex friends…", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+        is Remote.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(friends.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
+            TextButton(onClick = onRetry) { Text("Retry") }
+        }
+        is Remote.Loaded -> if (friends.value.isEmpty()) {
+            Text(NO_FRIENDS, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+        } else {
+            LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
+                items(friends.value, key = { it.id }) { friend -> FriendChip(friend, friend.id in selected) { onToggle(friend) } }
             }
-            is Remote.Loaded -> if (f.value.isEmpty()) {
-                Text("No Plex friends yet. Add friends at plex.tv to invite them.", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-            } else {
-                LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-                    items(f.value, key = { it.id }) { friend -> FriendChip(friend, friend.id in invitees) { viewModel.toggleInvitee(friend) } }
-                }
-                val picked = f.value.filter { it.id in invitees }
-                Text(
-                    if (picked.isEmpty()) "Pick friends, then start Watch Together from any movie or episode." else "Rooms you start will invite ${picked.joinToString { it.displayName }}.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            footer(friends.value.filter { it.id in selected })
+        }
+    }
+}
+
+/**
+ * The in-room invite picker: picks are sent to this room with `POST /rooms/{id}/invite`, and the
+ * sheet closes once Plex accepts them.
+ */
+@Composable
+private fun InviteSheet(viewModel: AppViewModel, onDismiss: () -> Unit) {
+    val friends by viewModel.friends.collectAsStateWithLifecycle()
+    var picked by remember { mutableStateOf(emptySet<Long>()) }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    LaunchedEffect(Unit) { viewModel.loadFriends() }
+    MultiplexSheet(onDismiss = onDismiss) {
+        Column(Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+            Text("Invite friends", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+            FriendChips(friends, picked, onToggle = { friend -> picked = if (friend.id in picked) picked - friend.id else picked + friend.id }, onRetry = viewModel::retryFriends) { chosen ->
+                FilledTonalButton(
+                    enabled = chosen.isNotEmpty() && !sending,
+                    onClick = {
+                        sending = true
+                        scope.launch {
+                            val sent = viewModel.inviteToRoom(picked)
+                            sending = false
+                            if (sent) onDismiss()
+                        }
+                    },
+                ) { Text(if (sending) "Sending invites" else "Send invites") }
             }
         }
     }
@@ -241,25 +211,34 @@ private fun RoomPanel(
     viewModel: AppViewModel,
     room: TogetherState.InRoom,
     onWatch: (() -> Unit)? = null,
-    onCopied: () -> Unit = {},
 ) {
     val snapshot by room.session.state.collectAsStateWithLifecycle()
-    val invite = remember(room.room.id) { RoomDeepLink.invite(room.room.id) }
+    var inviting by remember(room.room.id) { mutableStateOf(false) }
     MultiplexRoom(
         title = room.room.title,
-        roomId = room.room.id,
         snapshot = snapshot,
         hostUsername = room.hostUsername,
         onReady = { report(viewModel, room.session.setReady(it)) },
+        onStart = {
+            viewModel.startRoom()
+            onWatch?.invoke()
+        },
         onLeave = viewModel::leaveRoom,
     ) {
-        if (invite != null) CopyInviteButton(invite, onCopied)
+        OutlinedButton(onClick = { inviting = true }) {
+            Icon(Icons.Default.PersonAdd, null, Modifier.size(ButtonDefaults.IconSize))
+            Text("Invite friends", Modifier.padding(start = Multiplex.spacing.quarter))
+        }
         if (onWatch != null && room.itemRatingKey != null) {
-            FilledTonalButton(onClick = onWatch) { Text("Start watching") }
+            FilledTonalButton(onClick = onWatch) { Text("Open player") }
         }
     }
+    if (inviting) InviteSheet(viewModel, onDismiss = { inviting = false })
 }
 
 private fun report(viewModel: AppViewModel, result: PlexResult<Unit>) {
     if (result is PlexResult.Err) viewModel.notify(result.error.message)
 }
+
+private const val NO_FRIENDS = "No Plex friends yet. Add friends at plex.tv to invite them."
+

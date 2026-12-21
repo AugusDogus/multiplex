@@ -34,7 +34,7 @@
                 <data android:scheme="multiplex" android:host="room" />
             </intent-filter>
 
-            <!-- Verified App Link: https://multiplex.gg/r/<id> -->
+            <!-- Verified incoming App Link: host multiplex.gg, path /r/<id> or /watch/<id> -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

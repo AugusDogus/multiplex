@@ -18,6 +18,3 @@ enum class LibraryOrder(val label: String) {
         Year -> items.sortedByDescending { it.year ?: Int.MIN_VALUE }
     }
 }
-
-/** `869 items`, `1 item`. */
-fun itemCountLabel(count: Int): String = if (count == 1) "1 item" else "$count items"

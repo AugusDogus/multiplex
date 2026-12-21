@@ -41,8 +41,8 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.MultiplexSheet
-import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 
 /**
@@ -63,13 +63,13 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
         Column(Modifier.padding(horizontal = spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
             item.grandparentTitle?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.accent) }
             Text(item.title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-            episodeNumber(item)?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary) }
+            detailsMeta(item)?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary) }
             item.summary?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 6, overflow = TextOverflow.Ellipsis) }
             if (item.isPlayable) {
                 Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { viewModel.open(item, children ?: listOf(item)); onPlay() }) {
                         Icon(Icons.Default.PlayArrow, null)
-                        Text(item.viewOffset?.let { "Resume ${formatClock(it)}" } ?: "Play")
+                        Text(if (timeLeft(item) != null) "Resume" else "Play")
                     }
                     if (item.type != "track" && item.type != "photo") {
                         FilledTonalButton(onClick = { viewModel.startWatchTogether(item); onDismiss() }) {
@@ -107,7 +107,7 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
                             if (child.isWatched) {
                                 Icon(Icons.Default.CheckCircle, "Watched", tint = palette.textSecondary)
                             } else {
-                                child.duration?.let { Text(formatClock(it)) }
+                                child.duration?.takeIf { it > 0 }?.let { Text(MediaFormat.duration(it)) }
                             }
                             if (child.type in DOWNLOADABLE) {
                                 DownloadAction(downloads[child.ratingKey], child.title, onDownload = { viewModel.download(child) }, onDelete = { viewModel.deleteDownload(child) })
@@ -156,3 +156,9 @@ fun DownloadAction(state: DownloadState?, title: String, onDownload: () -> Unit,
         }
     }
 }
+
+/** `S1 · E3 · 12m left` or `2019 · 1h 36m`: the details sheet's one metadata line, in the shared formats. */
+fun detailsMeta(item: MediaItem): String? = listOfNotNull(
+    episodeNumber(item) ?: item.year?.toString(),
+    timeLeft(item) ?: item.duration?.takeIf { it > 0 && item.type != "photo" }?.let(MediaFormat::duration),
+).joinToString(" · ").ifEmpty { null }

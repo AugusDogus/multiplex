@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.downloads.DownloadState
-import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.Multiplex
 
 /** No remote artwork, metadata queries or server selection are needed to browse these files. */
@@ -39,7 +38,7 @@ fun OfflineLibrary(viewModel: AppViewModel, copies: List<DownloadState.Done>, on
                 val resume = progress.resume(record.key)
                 val position = resume?.positionMs ?: item.viewOffset
                 val subtitle = listOfNotNull(
-                    record.serverName, episodeNumber(item), position?.takeIf { it > 0 }?.let { "Resume ${formatClock(it)}" },
+                    record.serverName, episodeNumber(item), position?.let { timeLeft(item.copy(viewOffset = it)) },
                 ).joinToString(" · ")
                 ListItem(
                     onClick = { viewModel.openOffline(record.key) },

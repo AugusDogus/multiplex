@@ -50,7 +50,7 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit) = Centered {
         }
         SignInStep.Requesting -> ContainedLoadingIndicator()
         is SignInStep.Code -> {
-            Text("Go to ${step.linkUrl.removePrefix("https://")} and enter", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary)
+            Text(linkPrompt(step.linkUrl), style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary)
             Text(step.code, style = MaterialTheme.typography.displayLarge, color = palette.accent)
             Text("Waiting for Plex to confirm…", style = MaterialTheme.typography.bodyMedium, color = palette.textTertiary)
         }
@@ -66,3 +66,6 @@ fun ErrorScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit, onO
         OutlinedButton(onClick = onSignOut) { Text("Sign out") }
     }
 }
+
+/** `Go to plex.tv/link and enter`, for the endpoint the app signs in against. */
+fun linkPrompt(linkUrl: String): String = "Go to ${linkUrl.removePrefix("https://")} and enter"

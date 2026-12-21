@@ -61,6 +61,14 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            val contract = rootProject.layout.projectDirectory.file("../../spec/conformance/parity.contract.json")
+            test.inputs.file(contract).withPropertyName("parityContract")
+            // The parity sweep also reads the app's own sources for banned copy.
+            test.inputs.dir(layout.projectDirectory.dir("src/main")).withPropertyName("appSources")
+            test.systemProperty("multiplex.parityContract", contract.asFile.absolutePath)
+            test.systemProperty("multiplex.appSources", layout.projectDirectory.dir("src/main").asFile.absolutePath)
+        }
     }
 }
 

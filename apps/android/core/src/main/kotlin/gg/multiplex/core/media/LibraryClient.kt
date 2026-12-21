@@ -50,19 +50,34 @@ private data class RawChannel(
     val id: String? = null,
     val key: String? = null,
     val identifier: String? = null,
-    val title: String,
+    val title: String? = null,
     val callSign: String? = null,
     val vcn: String? = null,
     val channelVcn: String? = null,
     val thumb: String? = null,
 ) {
-    fun toChannel(): Channel = Channel(
-        id = id ?: key ?: identifier ?: title,
-        title = title,
-        callSign = callSign,
-        vcn = vcn ?: channelVcn,
-        thumb = thumb,
-    )
+    /** Untitled channels (real PMS lineups have them) are named by call sign, then number; a channel with no identity at all is dropped. */
+    fun toChannel(): Channel? {
+        val number = vcn ?: channelVcn
+        val name = title ?: callSign ?: number
+        val channelId = id ?: key ?: identifier ?: name ?: return null
+        return Channel(
+            id = channelId,
+            title = name ?: "Channel $channelId",
+            callSign = callSign,
+            vcn = number,
+            thumb = thumb,
+        )
+    }
+}
+
+/** `POST /livetv/dvrs/{dvr}/channels/{channel}/tune`: the tuned session's part, wrapped in `Metadata` or bare `Media`. */
+@Serializable
+private data class TuneBody(
+    @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
+    @SerialName("Media") val media: List<MediaInfo> = emptyList(),
+) {
+    val partKey: String? get() = metadata.firstOrNull()?.media.orEmpty().ifEmpty { media }.firstOrNull()?.parts?.firstOrNull()?.key
 }
 
 @Serializable
@@ -78,9 +93,15 @@ enum class TimelineState(val wire: String) {
 
 /** Direct Plex Media Server browsing for all five media kinds. */
 class LibraryClient(private val http: PlexHttp) {
-    private suspend fun <T> pms(server: VerifiedServer, operation: String, path: String, body: KSerializer<T>): PlexResult<T> =
+    private suspend fun <T> pms(
+        server: VerifiedServer,
+        operation: String,
+        path: String,
+        body: KSerializer<T>,
+        method: HttpMethod = HttpMethod.GET,
+    ): PlexResult<T> =
         resolveUrl(operation, server.uri, path).flatMap { url ->
-            http.json(operation, url, Container.serializer(body), token = server.accessToken)
+            http.json(operation, url, Container.serializer(body), token = server.accessToken, method = method)
         }.map { it.container }
 
     suspend fun sections(server: VerifiedServer): PlexResult<List<Section>> =
@@ -166,7 +187,27 @@ class LibraryClient(private val http: PlexHttp) {
     /** Live TV channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint. */
     suspend fun channels(server: VerifiedServer, dvr: Dvr): PlexResult<List<Channel>> =
         pms(server, "List channels for DVR ${dvr.key}", "/livetv/epg/channels?lineup=${encode(dvr.lineup)}", ChannelBody.serializer())
-            .map { body -> body.channels.map { it.toChannel() } }
+            .map { body -> body.channels.mapNotNull { it.toChannel() } }
+
+    /**
+     * Tunes [channelIdentifier] on [dvr] (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`) and
+     * returns the part key of the live session PMS started, to be planned like any HLS part.
+     */
+    suspend fun tune(server: VerifiedServer, dvr: Dvr, channelIdentifier: String): PlexResult<String> {
+        val operation = "Tune channel $channelIdentifier on DVR ${dvr.key}"
+        if (channelIdentifier.isBlank() || channelIdentifier in setOf(".", "..")) {
+            return PlexResult.err(PlexError.ItemNotFound(channelIdentifier, "The guide named no tunable channel. Nothing was tuned; pick another airing."))
+        }
+        return pms(server, operation, "/livetv/dvrs/${encode(dvr.key)}/channels/${encode(channelIdentifier)}/tune", TuneBody.serializer(), HttpMethod.POST)
+            .flatMap { body ->
+                body.partKey?.let { PlexResult.ok(it) } ?: PlexResult.err(
+                    PlexError.ItemNotFound(
+                        channelIdentifier,
+                        "${server.name} tuned channel $channelIdentifier but returned no stream. Check the tuner is free in Plex, then retry.",
+                    ),
+                )
+            }
+    }
 
     /**
      * EPG airings overlapping [beginsAtMs, endsAtMs], using Plex range operators
@@ -174,7 +215,7 @@ class LibraryClient(private val http: PlexHttp) {
      * grid is empty or missing (HTTP 404), falls back to the provider's `/hubs/onnow/all` hub.
      */
     suspend fun guide(server: VerifiedServer, dvr: Dvr, beginsAtMs: Long, endsAtMs: Long): PlexResult<List<EpgAiring>> {
-        val provider = epgPath(dvr.epgIdentifier)
+        val provider = epgPath(dvr.epgIdentifier ?: return PlexResult.ok(emptyList()))
         val operation = "Load guide for DVR ${dvr.key}"
         val grid = pms(
             server,

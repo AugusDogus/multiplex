@@ -53,7 +53,6 @@ import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.together.Room
-import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.CoroutineScope
@@ -213,7 +212,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _friends = MutableStateFlow<Remote<List<Friend>>>(Remote.Idle)
     val friends: StateFlow<Remote<List<Friend>>> = _friends.asStateFlow()
 
-    /** Friends invited to the next room this device starts. */
+    /** Friends invited to the next room this device starts; cleared once that room is created. */
     private val _invitees = MutableStateFlow<Set<Long>>(emptySet())
     val invitees: StateFlow<Set<Long>> = _invitees.asStateFlow()
 
@@ -301,7 +300,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Ok -> created.value
             }
             val code = (pin.status(System.currentTimeMillis()) as? PinStatus.Pending)?.code ?: pin.code
-            _phase.value = Phase.SignIn(SignInStep.Code(code, Endpoints.Live.LINK_URL))
+            _phase.value = Phase.SignIn(SignInStep.Code(code, graph.plex.endpoints.linkUrl))
             when (val token = graph.auth.waitForToken(pin.id, intervalMs = PIN_POLL_MS, timeoutMs = PIN_TIMEOUT_MS)) {
                 is PlexResult.Err -> fail(token.error, Retry.SignIn)
                 is PlexResult.Ok -> signInWithToken(token.value)
@@ -385,7 +384,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Deep links
 
-    /** `multiplex://room/<id>` or `https://multiplex.gg/r/<id>`: join now, or once signed in. */
+    /** A room link parsed by [RoomDeepLink]: join now, or once signed in. */
     fun openRoomDeepLink(roomId: String) {
         if (home != null) {
             joinRoomById(roomId)
@@ -617,9 +616,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * for Skip Intro), then plans and plays. Downloaded items play from their local file, and
      * [resolved] skips the metadata round trip when the caller already has it.
      */
-    private suspend fun play(item: MediaItem, siblings: List<MediaItem>, autoPlay: Boolean, startMs: Long, resolved: MediaItem? = null) {
+    private suspend fun play(
+        item: MediaItem,
+        siblings: List<MediaItem>,
+        autoPlay: Boolean,
+        startMs: Long,
+        resolved: MediaItem? = null,
+        server: VerifiedServer? = null,
+    ) {
         detailsJob?.cancel()
-        val h = home ?: return
+        val signedIn = home ?: return
+        // A Watch Together room may play from another discovered server than the selected one.
+        val h = server?.let { signedIn.copy(server = it) } ?: signedIn
         val local = graph.downloads.local(h.scope.key(item.ratingKey))
         val full = resolved ?: local?.item ?: if (item.type == "movie" || item.type == "episode") {
             when (val loaded = graph.library.metadata(h.server, item.ratingKey)) {
@@ -636,7 +644,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val entries = queue.mapNotNull { entry(h, it) }
         val start = entries.indexOfFirst { it.nowPlaying.ratingKey == item.ratingKey }
         if (start < 0) return
-        if (home?.scope != h.scope) return
+        if (home?.scope != signedIn.scope) return
         startPlayback(h.scope, h.server, entries, start, startMs, autoPlay)
         val video = entries[start].takeIf { it.nowPlaying.track == MediaTrack.Video && !it.nowPlaying.live }
         if (video != null) switcher.track(VideoPlayback(h.server, full, video, _quality.value))
@@ -796,8 +804,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _lightbox.value = null
     }
 
+    /**
+     * Live Plex tunes the channel on the DVR first (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`)
+     * and plays the session it returns; the emulator, which has no tuner, plays the guide's part.
+     */
     fun tune(airing: EpgAiring, channel: Channel?) {
-        val part = airing.partKey ?: return
+        val h = home ?: return
+        val dvr = h.liveTv?.dvr
+        if (graph.plex.endpoints is Endpoints.Emulator || dvr == null || airing.channelIdentifier.isBlank()) {
+            airing.partKey?.let { playChannel(airing, channel, it) }
+            return
+        }
+        viewModelScope.launch {
+            val tuned = graph.library.tune(h.server, dvr, airing.channelIdentifier)
+            if (home?.scope != h.scope) return@launch
+            when (tuned) {
+                is PlexResult.Ok -> playChannel(airing, channel, tuned.value)
+                is PlexResult.Err -> _notice.value = tuned.error.message
+            }
+        }
+    }
+
+    private fun playChannel(airing: EpgAiring, channel: Channel?, part: String) {
         val item = MediaItem(
             ratingKey = airing.ratingKey,
             key = part,
@@ -879,10 +907,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryPlayback() = engine.retry()
 
-    private fun isPlayingRoomMedia(room: TogetherState.InRoom): Boolean {
-        val key = room.itemRatingKey ?: return false
-        return (engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.ratingKey == key
-    }
+    private fun isPlayingRoomMedia(room: TogetherState.InRoom): Boolean =
+        WatchTogether.syncs(room, (engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.ratingKey)
 
     // Transport, routed through SyncPlay when playing the room's bound item so unrelated media never leaks.
 
@@ -927,7 +953,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Playback speed is personal; inside a Watch Together room SyncPlay owns the rate. */
     fun setSpeed(rate: Double) {
-        if (_together.value is TogetherState.InRoom) return
+        val room = _together.value as? TogetherState.InRoom
+        if (room != null && isPlayingRoomMedia(room)) return
         engine.setRate(rate)
     }
 
@@ -950,10 +977,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startWatchTogether(item: MediaItem) {
         val h = home ?: return
         viewModelScope.launch {
-            val input = RoomInput(item.title, SourceUri(h.server.machineIdentifier, item.key).toString(), users = _invitees.value.sorted())
-            when (val created = graph.together.create(h.session, input)) {
+            val creation = WatchTogether.creation(item.title, SourceUri(h.server.machineIdentifier, item.key), _invitees.value)
+            when (val created = graph.together.create(h.session, creation.input)) {
                 is PlexResult.Err -> _notice.value = created.error.message
-                is PlexResult.Ok -> enter(h, created.value, item, hostUsername = h.session.user.username)
+                is PlexResult.Ok -> {
+                    // Those friends are invited now; later rooms must not silently invite them again.
+                    _invitees.value = creation.remainingInvitees
+                    enter(h, created.value, item, h.server, hostUsername = h.session.user.username)
+                }
             }
         }
     }
@@ -968,17 +999,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Ok -> result.value
             }
             val source = joined.sourceUri?.let(SourceUri::parse)
-            val item = if (source != null && source.machineIdentifier == h.server.machineIdentifier) {
-                (graph.library.item(h.server, source.key) as? PlexResult.Ok)?.value
-            } else {
-                null
+            // The room may play from any server on the account, not only the selected one.
+            val server = source?.let { WatchTogether.serverFor(it, h.servers) }
+            val item = if (source != null && server != null) graph.library.item(server, source.key).valueOrNull() else null
+            if (item == null && source != null) {
+                _notice.value = if (server == null) {
+                    "This room plays from a server your Plex account cannot reach. Ask the host to share that server, then rejoin the room."
+                } else {
+                    "This room’s video is unavailable on ${server.name}. Check your server access and rejoin the room."
+                }
             }
-            if (item == null && source != null) _notice.value = "This room’s video is unavailable on the selected server. Check your server access and rejoin the room."
-            enter(h, joined, item, hostUsername = null)
+            enter(h, joined, item, server, hostUsername = null)
         }
     }
 
-    private suspend fun enter(h: Home, room: Room, item: MediaItem?, hostUsername: String?) {
+    private suspend fun enter(h: Home, room: Room, item: MediaItem?, server: VerifiedServer?, hostUsername: String?) {
         if (home?.scope != h.scope) return
         leaveRoom()
         val url = when (val resolved = graph.together.syncplayUrl(room)) {
@@ -993,6 +1028,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 token = h.session.token.takeIf { graph.plex.endpoints is Endpoints.Emulator },
                 room = room.id,
                 username = h.session.user.username,
+                sourceUri = room.sourceUri,
             ),
             graph.syncPlayTransport,
             // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
@@ -1026,7 +1062,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
         if (item != null) {
             playbackRequests.cancel()
-            play(item, listOf(item), autoPlay = false, startMs = 0)
+            play(item, listOf(item), autoPlay = false, startMs = 0, server = server)
         }
         when (val connected = session.connect()) {
             is PlexResult.Err -> _notice.value = connected.error.message
@@ -1068,6 +1104,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Invites [users] (plex.tv friend ids) to the room you are in: `POST /rooms/{id}/invite`.
+     * Returns whether Plex accepted the invites; a refusal is shown and nobody is invited.
+     */
+    suspend fun inviteToRoom(users: Set<Long>): Boolean {
+        val h = home ?: return false
+        val room = _together.value as? TogetherState.InRoom ?: return false
+        if (users.isEmpty()) return false
+        return when (val invited = graph.together.invite(h.session, room.room.id, users.sorted())) {
+            is PlexResult.Err -> {
+                _notice.value = invited.error.message
+                false
+            }
+            is PlexResult.Ok -> {
+                val names = (_friends.value as? Remote.Loaded)?.value.orEmpty().filter { it.id in users }.map { it.displayName }
+                _notice.value = if (names.isEmpty()) "Invites sent." else "Invited ${names.joinToString()}."
+                true
+            }
+        }
+    }
+
+    /** The host's Start: plays the room's item for everyone once everyone present is ready. */
+    fun startRoom() {
+        val room = _together.value as? TogetherState.InRoom ?: return
+        val snapshot = room.session.state.value
+        if (WatchTogether.start(snapshot, room.hostUsername) != RoomStart.Ready) return
+        val playingRoomMedia = isPlayingRoomMedia(room)
+        val position = (engine.status.value as? PlaybackStatus.Active)?.takeIf { playingRoomMedia }?.positionAt(SystemClock.elapsedRealtime())
+            ?: snapshot.machine.projectedPositionMs(System.currentTimeMillis())
+        when (val sent = room.session.setPaused(false, position)) {
+            is PlexResult.Err -> _notice.value = sent.error.message
+            is PlexResult.Ok -> if (playingRoomMedia) engine.play()
+        }
+    }
+
+    /**
+     * Leaves the room. A host leaving live Plex ends the room for everyone (`DELETE /rooms/{id}`);
+     * the emulator only tracks membership. Runs on the app scope so leaving on exit still reaches Plex.
+     */
     fun leaveRoom() {
         val current = _together.value as? TogetherState.InRoom ?: return
         roomJob?.cancel()
@@ -1075,7 +1150,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         current.session.close()
         if (isPlayingRoomMedia(current)) stopPlayback()
         _together.value = TogetherState.Lobby(emptyList(), loading = false)
-        home?.let { h -> viewModelScope.launch { graph.together.leave(h.session, current.room.id) } }
+        val h = home ?: return
+        val hosting = current.hostUsername != null && current.hostUsername == h.session.user.username
+        val live = graph.plex.endpoints !is Endpoints.Emulator
+        graph.appScope.launch(Dispatchers.Main.immediate) {
+            val left = if (live && hosting) graph.together.remove(h.session, current.room.id) else graph.together.leave(h.session, current.room.id)
+            if (left is PlexResult.Err && home?.scope == h.scope) _notice.value = left.error.message
+        }
     }
 
     private companion object {

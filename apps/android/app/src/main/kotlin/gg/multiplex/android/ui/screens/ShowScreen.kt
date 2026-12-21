@@ -62,9 +62,9 @@ import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexHero
-import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.launch
@@ -226,15 +226,10 @@ private fun EpisodeRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val remaining = episode.duration?.let { total -> episode.viewOffset?.let { total - it } }
             Text(
                 listOfNotNull(
-                    episode.duration?.let(::formatClock),
-                    when {
-                        watched -> "Watched"
-                        remaining != null -> "${formatClock(remaining)} left"
-                        else -> null
-                    },
+                    episode.duration?.takeIf { it > 0 }?.let(MediaFormat::duration),
+                    if (watched) "Watched" else timeLeft(episode),
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.textSecondary,

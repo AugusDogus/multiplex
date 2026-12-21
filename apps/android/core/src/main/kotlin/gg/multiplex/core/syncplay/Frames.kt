@@ -9,10 +9,36 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.net.URI
+import java.net.URISyntaxException
 import kotlin.math.roundToLong
 
 /** SyncPlay protocol version spoken by `together.plex.tv` / `syncplay.plex.tv`. Positions are seconds on the wire. */
 const val SYNCPLAY_PROTOCOL_VERSION = "1.6.4"
+
+/**
+ * Which SyncPlay peer a session talks to. Live Plex SyncPlay speaks standard SyncPlay only
+ * (`Hello`, `List`, `Set`, `State`) and answers anything else with "Unknown command"; JSON
+ * `Ping`/`Pong` and `State.commandId` are `@multiplex/emulate` extensions.
+ */
+enum class SyncPlayWire {
+    Live,
+    Emulator,
+    ;
+
+    companion object {
+        /** `plex.tv`, `*.plex.tv` and `*.syncplay.plex.services` are live Plex; an unparseable URL is treated as live too. */
+        fun of(url: String): SyncPlayWire {
+            val host = try {
+                URI(url).host?.lowercase()
+            } catch (_: URISyntaxException) {
+                null
+            } ?: return Live
+            val live = host == "plex.tv" || host.endsWith(".plex.tv") || host.endsWith(".syncplay.plex.services")
+            return if (live) Live else Emulator
+        }
+    }
+}
 
 /** Decoded inbound frame. Unknown or malformed frames become [Malformed] rather than throwing. */
 sealed interface InboundFrame {
@@ -122,9 +148,13 @@ object Frames {
         }
     }.toString()
 
-    fun state(commandId: Long, paused: Boolean, positionMs: Long, doSeek: Boolean, nowMs: Long): String = buildJsonObject {
+    /**
+     * A local claim. [commandId] rides in `ignoringOnTheFly.client`, which is all live Plex reads;
+     * only the emulator also gets it as `commandId`.
+     */
+    fun state(commandId: Long, paused: Boolean, positionMs: Long, doSeek: Boolean, nowMs: Long, wire: SyncPlayWire): String = buildJsonObject {
         putJsonObject("State") {
-            put("commandId", commandId)
+            if (wire == SyncPlayWire.Emulator) put("commandId", commandId)
             putJsonObject("playstate") {
                 put("paused", paused)
                 put("position", positionMs / 1_000.0)
@@ -139,12 +169,34 @@ object Frames {
         putJsonObject("Set") { putJsonObject("ready") { put("isReady", isReady) } }
     }.toString()
 
+    /** Asks for the room roster. Live Plex answers with `List`, so it doubles as the live liveness probe. */
     fun list(): String = buildJsonObject { putJsonObject("List") {} }.toString()
 
+    /**
+     * Names what this client plays, as Plex clients do right after `Hello`:
+     * `{"Set":{"file":{"name":"{\"ads\":{\"playing\":false},\"uri\":\"server://...\"}"}}}`.
+     */
+    fun file(sourceUri: String): String {
+        val name = buildJsonObject {
+            putJsonObject("ads") { put("playing", false) }
+            put("uri", sourceUri)
+        }.toString()
+        return buildJsonObject {
+            putJsonObject("Set") { putJsonObject("file") { put("name", name) } }
+        }.toString()
+    }
+
+    /** Emulator only: live Plex rejects a top-level `Pong`. */
     fun pong(value: JsonElement): String = buildJsonObject { put("Pong", value) }.toString()
 
-    /** Liveness probe; the server answers with `{"Pong": value}`, and any reply proves the link is alive. */
+    /** Emulator-only liveness probe; the emulator answers with `{"Pong": value}`. Live Plex rejects it. */
     fun ping(value: Long): String = buildJsonObject { put("Ping", value) }.toString()
+
+    /** The idle liveness probe for [wire]: `List` on live Plex, `Ping` on the emulator. Any reply proves the link is alive. */
+    fun probe(wire: SyncPlayWire, nowMs: Long): String = when (wire) {
+        SyncPlayWire.Live -> list()
+        SyncPlayWire.Emulator -> ping(nowMs)
+    }
 
     /**
      * Reply to a counter-only heartbeat or server change: echoes the server counter (0 for a plain

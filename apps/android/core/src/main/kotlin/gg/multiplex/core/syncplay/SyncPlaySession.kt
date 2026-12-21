@@ -118,6 +118,8 @@ data class SyncPlayOptions(
     val token: String?,
     val room: String,
     val username: String,
+    /** `server://...` of what the room plays, announced with `Set.file` after `Hello`. */
+    val sourceUri: String? = null,
     val drift: DriftConfig = DriftConfig(),
     val liveness: LivenessConfig = LivenessConfig(),
 )
@@ -126,8 +128,11 @@ data class SyncPlayOptions(
  * Direct SyncPlay 1.6.4 peer over a WebSocket. Every inbound frame is decoded at the boundary and
  * reduced into [state]; the playback engine reacts to [SyncPlayEvent.Playback] actions.
  *
+ * The [SyncPlayWire] follows the URL: live Plex hosts only ever receive `Hello`, `List`, `Set` and
+ * counter-only `State` frames; JSON `Ping`/`Pong` and `commandId` stay on the emulator.
+ *
  * While the link is open a [LivenessWatchdog] watches for a silent blackhole (a peer that stops
- * sending without FIN or RST): after [LivenessConfig.idlePingMs] of silence it probes with `Ping`,
+ * sending without FIN or RST): after [LivenessConfig.idlePingMs] of silence it probes ([Frames.probe]),
  * and when that goes unanswered it cancels the socket, rolls back unacknowledged claims and emits
  * [SyncPlayEvent.Closed] with [LivenessWatchdog.HEARTBEAT_TIMEOUT_CODE] so the caller reconnects.
  */
@@ -139,6 +144,9 @@ class SyncPlaySession(
     private val localPositionMs: () -> Long? = { null },
     private val scheduler: LivenessScheduler = LivenessScheduler.Daemon,
 ) {
+    /** Which dialect this session speaks, from [SyncPlayOptions.url]. */
+    val wire: SyncPlayWire = SyncPlayWire.of(options.url)
+
     private val _state = MutableStateFlow(
         RoomSnapshot(
             machine = SyncplayMachine(options.username, 0, paused = true, positionMs = 0, lastUpdateMs = clock(), drift = options.drift),
@@ -286,7 +294,7 @@ class SyncPlaySession(
             if (!liveness.compareAndSet(current, step.watchdog)) continue
             when (val verdict = step.verdict) {
                 LivenessVerdict.Alive -> Unit
-                LivenessVerdict.Probe -> socketOf(mine)?.send(Frames.ping(now))
+                LivenessVerdict.Probe -> socketOf(mine)?.send(Frames.probe(wire, now))
                 is LivenessVerdict.Expired -> return verdict
             }
             schedule(mine, step.watchdog.deadlineMs - now)
@@ -328,7 +336,7 @@ class SyncPlaySession(
         val preview = _state.value.machine.step(event)
         val action = preview.action
         if (action is SyncplayAction.Broadcast) {
-            val sent = send(Frames.state(action.commandId, action.paused, action.positionMs, doSeek = true, nowMs = clock()))
+            val sent = send(Frames.state(action.commandId, action.paused, action.positionMs, doSeek = true, nowMs = clock(), wire = wire))
             if (sent is PlexResult.Err) return sent
         }
         var step: SyncplayStep? = null
@@ -345,6 +353,10 @@ class SyncPlaySession(
     internal fun receive(frame: InboundFrame) {
         when (frame) {
             is InboundFrame.Hello -> {
+                // As Plex clients do: the roster (live only; the emulator got it with Hello) and what we play.
+                val socket = link.get()?.socket
+                if (wire == SyncPlayWire.Live) socket?.send(Frames.list())
+                options.sourceUri?.let { socket?.send(Frames.file(it)) }
                 _events.tryEmit(SyncPlayEvent.Welcome(frame.username))
             }
             is InboundFrame.State -> {
@@ -378,7 +390,8 @@ class SyncPlaySession(
             }
             is InboundFrame.ServerError -> _events.tryEmit(SyncPlayEvent.ProtocolError("Server rejected a frame: ${frame.detail}"))
             is InboundFrame.Malformed -> _events.tryEmit(SyncPlayEvent.ProtocolError(frame.detail))
-            is InboundFrame.Ping -> link.get()?.socket?.send(Frames.pong(frame.value))
+            // Live Plex never sends a JSON Ping, and rejects a Pong; only the emulator is answered.
+            is InboundFrame.Ping -> if (wire == SyncPlayWire.Emulator) link.get()?.socket?.send(Frames.pong(frame.value))
             InboundFrame.Pong -> Unit
         }
     }
@@ -426,7 +439,8 @@ class SyncPlaySession(
         private fun greet(open: SyncPlaySocket) {
             if (!current()) return
             open.send(Frames.hello(options.username, options.room))
-            open.send(Frames.list())
+            // Live Plex gets List once it answered Hello (see [receive]).
+            if (wire == SyncPlayWire.Emulator) open.send(Frames.list())
         }
 
         override fun onMessage(text: String) {

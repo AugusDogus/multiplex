@@ -69,6 +69,7 @@ import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.Library
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.tokens.MultiplexAspect
@@ -441,7 +442,7 @@ private fun LibraryUtilityRow(count: Int, order: LibraryOrder, onOrder: (Library
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(itemCountLabel(count), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1)
+        Text(MediaFormat.itemCount(count), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1)
         Box(Modifier.wrapContentHeight(unbounded = true)) {
             TextButton(
                 onClick = { open = true },
@@ -512,62 +513,43 @@ fun continueWatchingArt(item: MediaItem): String? =
 
 fun heroMetadata(item: MediaItem): String? {
     val parts = if (item.type == "episode") {
-        val number = listOfNotNull(
-            item.parentIndex?.let { "S${it.toString().padStart(2, '0')}" },
-            item.index?.let { "E${it.toString().padStart(2, '0')}" },
-        ).joinToString("").ifEmpty { null }
-        listOfNotNull(item.grandparentTitle, number)
+        listOfNotNull(item.grandparentTitle, episodeNumber(item))
     } else {
-        listOfNotNull(item.year?.toString(), item.duration?.takeIf { it >= 60_000 }?.let { "${it / 60_000} min" })
+        listOfNotNull(item.year?.toString(), item.duration?.takeIf { it > 0 }?.let(MediaFormat::duration))
     }
     return parts.joinToString(" · ").ifEmpty { null }
 }
 
 /**
  * The Home hero's editorial copy, as on Web, Desktop and iOS: the show (or movie) as the headline
- * and one metadata line under it, `S10 E10 · The White Hole · 12m left` for episodes and
+ * and one metadata line under it, `S10 · E10 · The White Hole · 12m left` for episodes and
  * `2019 · 1h 59m` for movies. Resuming items show the time left instead of the runtime.
  */
 data class HeroCopy(val title: String, val meta: String?) {
     companion object {
         fun of(item: MediaItem): HeroCopy {
-            val time = timeLeft(item) ?: item.duration?.takeIf { it >= MINUTE_MS }?.let(::runtime)
+            val time = timeLeft(item) ?: item.duration?.takeIf { it > 0 }?.let(MediaFormat::duration)
             if (item.type != "episode") {
                 return HeroCopy(item.title, listOfNotNull(item.year?.toString(), time).joinToString(" · ").ifEmpty { null })
             }
             val show = item.grandparentTitle?.takeIf { it.isNotEmpty() }
-            val code = when {
-                item.parentIndex != null && item.index != null -> "S${item.parentIndex} · E${item.index}"
-                item.index != null -> "E${item.index}"
-                else -> null
-            }
             // Without a show title the episode name is already the headline.
             val episodeTitle = item.title.takeIf { show != null && it.isNotEmpty() }
-            return HeroCopy(show ?: item.title, listOfNotNull(code, episodeTitle, time).joinToString(" · ").ifEmpty { null })
-        }
-
-        private const val MINUTE_MS = 60_000L
-
-        /** `1h 36m`, `42m`, as Web formats runtimes. */
-        fun runtime(ms: Long): String {
-            val minutes = (ms + MINUTE_MS / 2) / MINUTE_MS
-            val hours = minutes / 60
-            return if (hours > 0) "${hours}h ${minutes % 60}m" else "${minutes}m"
-        }
-
-        private fun timeLeft(item: MediaItem): String? {
-            val offset = item.viewOffset?.takeIf { it > 0 } ?: return null
-            val left = (item.duration ?: return null) - offset
-            return if (left >= MINUTE_MS) "${runtime(left)} left" else null
+            return HeroCopy(show ?: item.title, listOfNotNull(episodeNumber(item), episodeTitle, time).joinToString(" · ").ifEmpty { null })
         }
     }
 }
 
-/** `S1 · E3` for episodes; null for everything else. */
-fun episodeNumber(item: MediaItem): String? {
-    if (item.type != "episode") return null
-    return listOfNotNull(item.parentIndex?.let { "S$it" }, item.index?.let { "E$it" }).joinToString(" · ").ifEmpty { null }
+/** `12m left` for a partly watched item with time remaining; null otherwise. */
+fun timeLeft(item: MediaItem): String? {
+    val offset = item.viewOffset?.takeIf { it > 0 } ?: return null
+    val duration = item.duration?.takeIf { it > offset } ?: return null
+    return MediaFormat.remainingTime(duration, offset)
 }
+
+/** `S1 · E3` for episodes; null for everything else. */
+fun episodeNumber(item: MediaItem): String? =
+    if (item.type == "episode") MediaFormat.episodeCode(item.parentIndex, item.index) else null
 
 @Composable
 internal fun LoadinglessEmpty(message: String) {

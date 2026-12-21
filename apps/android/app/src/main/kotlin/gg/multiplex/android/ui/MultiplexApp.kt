@@ -89,6 +89,7 @@ import gg.multiplex.android.Home
 import gg.multiplex.android.MainActivity
 import gg.multiplex.android.Phase
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.PlaybackStatus
@@ -203,7 +204,7 @@ private fun FailedConnection(viewModel: AppViewModel, failure: Phase.Failed) {
     OfflineLibrary(viewModel, copies, back) {
         MiniPlayerSlot(viewModel, onOpen = viewModel::stopPlayback)
     }
-    PlayerSlot(viewModel, serverName = "", synced = false, onClose = viewModel::stopPlayback)
+    PlayerSlot(viewModel, serverName = "", together = null, onClose = { viewModel.stopPlayback() })
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -397,10 +398,9 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
         }
 
         if (playerOpen) {
-            val synced = together is TogetherState.InRoom
-            PlayerSlot(viewModel, serverName = home.server.name, synced = synced, onClose = {
+            PlayerSlot(viewModel, serverName = home.server.name, together = together, onClose = { synced ->
                 playerOpen = false
-                // In a room, closing only hides the video so Start watching can bring it back.
+                // The room's video only hides, so Open player brings it back; solo media stops.
                 if (!synced) viewModel.stopPlayback()
             })
         }
@@ -488,10 +488,12 @@ private fun MiniPlayerSlot(viewModel: AppViewModel, onOpen: () -> Unit, modifier
 }
 
 @Composable
-private fun PlayerSlot(viewModel: AppViewModel, serverName: String, synced: Boolean, onClose: () -> Unit) {
+private fun PlayerSlot(viewModel: AppViewModel, serverName: String, together: TogetherState?, onClose: (synced: Boolean) -> Unit) {
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
     (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }?.let {
-        PlayerOverlay(viewModel, it, serverName, synced, onClose)
+        // Only the room's own item is synced; solo media in a room keeps speed and Up Next.
+        val synced = together != null && WatchTogether.syncs(together, it.nowPlaying.ratingKey)
+        PlayerOverlay(viewModel, it, serverName, synced, onClose = { onClose(synced) })
     }
 }
 

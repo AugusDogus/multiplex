@@ -2,6 +2,7 @@ package gg.multiplex.android.playback
 
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.PlaybackIntent
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +35,9 @@ class TranscodeSessions(private val library: LibraryClient, private val scope: C
         val owner = server ?: return
         scope.launch {
             val result = library.stopTranscode(owner, id)
-            if (result is PlexResult.Err) errors.emit(result.error.message)
+            if (result is PlexResult.Err && (result.error as? PlexError.Http)?.status != 404) {
+                errors.emit(result.error.message)
+            }
         }
     }
 }

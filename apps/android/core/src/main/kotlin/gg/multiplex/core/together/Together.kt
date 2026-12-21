@@ -35,6 +35,9 @@ data class Room(
 data class RoomInput(val title: String, val sourceUri: String, val users: List<Long> = emptyList())
 
 @Serializable
+private data class InviteInput(val users: List<Long>)
+
+@Serializable
 private data class RoomList(val rooms: List<Room> = emptyList())
 
 /** `server://<machineIdentifier>/com.plexapp.plugins.library<key>`, as Plex clients name what a room plays. */
@@ -140,6 +143,19 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
         }
     }
 
+    /** Invites Plex friends (by plex.tv user id) to an existing room: `POST /rooms/{id}/invite`. */
+    suspend fun invite(session: Session, id: String, users: List<Long>): PlexResult<Unit> =
+        resolveUrl("Invite friends to Watch Together room", context.endpoints.together, "${roomPath(id)}/invite").flatMap {
+            http.empty(
+                "Invite friends to Watch Together room",
+                it,
+                token = session.token,
+                method = HttpMethod.POST,
+                body = PlexJson.encodeToString(InviteInput.serializer(), InviteInput(users)),
+            )
+        }
+
+    /** Ends a room for everyone: `DELETE /rooms/{id}`. Only the host should call this. */
     suspend fun remove(session: Session, id: String): PlexResult<Unit> =
         resolveUrl("Delete Watch Together room", context.endpoints.together, roomPath(id)).flatMap {
             http.empty("Delete Watch Together room", it, token = session.token, method = HttpMethod.DELETE)

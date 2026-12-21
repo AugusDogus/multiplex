@@ -15,11 +15,11 @@ import gg.multiplex.android.ui.screens.LibraryOrder
 import gg.multiplex.android.ui.screens.continueWatchingArt
 import gg.multiplex.android.ui.screens.featuredItem
 import gg.multiplex.android.ui.screens.heroMetadata
-import gg.multiplex.android.ui.screens.itemCountLabel
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.qualityLabel
 import gg.multiplex.android.ui.screens.resumeFor
 import gg.multiplex.android.ui.screens.resumeShelf
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
@@ -215,8 +215,8 @@ class FeatureUnitTest {
         assertEquals(listOf(new, old, undated), LibraryOrder.RecentlyAdded.sort(items))
         assertEquals(listOf(new, old, undated), LibraryOrder.Title.sort(items))
         assertEquals(listOf(new, old, undated), LibraryOrder.Year.sort(items))
-        assertEquals("869 items", itemCountLabel(869))
-        assertEquals("1 item", itemCountLabel(1))
+        assertEquals("869 items", MediaFormat.itemCount(869))
+        assertEquals("1 item", MediaFormat.itemCount(1))
     }
 
     @Test
@@ -231,8 +231,8 @@ class FeatureUnitTest {
     fun `hero metadata and landscape art use the appropriate episode and movie fields`() {
         val ep = episode.copy(grandparentTitle = "Silo", parentIndex = 1, index = 1, thumb = "/still", grandparentThumb = "/poster", art = "/art")
         val movie = episode.copy(type = "movie", year = 1957, duration = 96 * 60_000L, thumb = "/poster", art = "/art")
-        assertEquals("Silo · S01E01", heroMetadata(ep))
-        assertEquals("1957 · 96 min", heroMetadata(movie))
+        assertEquals("Silo · S1 · E1", heroMetadata(ep))
+        assertEquals("1957 · 1h 36m", heroMetadata(movie))
         assertEquals(HeroCopy("Silo", "S1 · E1 · Pilot"), HeroCopy.of(ep))
         assertEquals(HeroCopy("Silo", "E1 · Pilot"), HeroCopy.of(ep.copy(parentIndex = null)))
         assertEquals(HeroCopy("Pilot", "S1 · E1"), HeroCopy.of(ep.copy(grandparentTitle = null)))

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,20 +23,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
+import gg.multiplex.android.RoomStart
+import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.Seat
 import gg.multiplex.tokens.MultiplexTokens
 
-/** Shared room controls for the Rooms tab and the player sheet. */
+/**
+ * Shared room controls for the Rooms tab and the player sheet: seats, ready toggle, and the host's
+ * Start, which unlocks once everyone present is ready (as on Web and Desktop).
+ */
 @Composable
 fun MultiplexRoom(
     title: String,
-    roomId: String,
     snapshot: RoomSnapshot,
     hostUsername: String?,
     onReady: (Boolean) -> Unit,
+    onStart: () -> Unit,
     onLeave: () -> Unit,
     actions: @Composable () -> Unit,
 ) {
@@ -43,6 +49,7 @@ fun MultiplexRoom(
     val spacing = Multiplex.spacing
     val localUsername = snapshot.machine.localDeviceId
     val ready = snapshot.seats[localUsername]?.isReady == true
+    val start = WatchTogether.start(snapshot, hostUsername)
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(spacing.gutter),
         verticalArrangement = Arrangement.spacedBy(spacing.half),
@@ -50,13 +57,12 @@ fun MultiplexRoom(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                Text("Room $roomId", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-                val (label, color) = when (snapshot.link) {
-                    LinkState.Open -> "In sync" to palette.syncActive
-                    LinkState.Connecting -> "Connecting" to palette.warning
-                    LinkState.Idle, LinkState.Closed -> "Offline" to palette.offline
+                val color = when (snapshot.link) {
+                    LinkState.Open -> palette.syncActive
+                    LinkState.Connecting -> palette.warning
+                    LinkState.Idle, LinkState.Closed -> palette.offline
                 }
-                Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+                Text(WatchTogether.linkLabel(snapshot.link), style = MaterialTheme.typography.labelMedium, color = color)
             }
             TextButton(onClick = onLeave) { Text("Leave room") }
         }
@@ -64,8 +70,12 @@ fun MultiplexRoom(
             FilledTonalButton(onClick = { onReady(!ready) }, enabled = snapshot.link == LinkState.Open) {
                 Text(if (ready) "Not ready" else "I'm ready")
             }
+            if (start != RoomStart.WaitingForHost) {
+                Button(onClick = onStart, enabled = start == RoomStart.Ready) { Text("Start") }
+            }
             actions()
         }
+        Text(WatchTogether.startHint(start), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
         snapshot.seats.values.forEach { seat ->
             SeatView(seat, isLocal = seat.username == localUsername, isHost = seat.username == hostUsername)
         }

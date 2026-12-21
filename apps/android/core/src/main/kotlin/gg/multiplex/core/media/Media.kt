@@ -222,8 +222,9 @@ data class Channel(
     val thumb: String? = null,
 )
 
+/** A PMS DVR. Real servers may omit [epgIdentifier]; such a DVR has channels but no guide. */
 @Serializable
-data class Dvr(val key: String, val epgIdentifier: String, val lineup: String)
+data class Dvr(val key: String, val epgIdentifier: String? = null, val lineup: String)
 
 /** One EPG airing window on a channel, in epoch milliseconds. */
 data class EpgAiring(

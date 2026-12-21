@@ -22,10 +22,13 @@ dependencies {
 }
 
 val conformanceVectors = rootProject.layout.projectDirectory.file("../../spec/conformance/syncplay.vectors.json")
+val parityContract = rootProject.layout.projectDirectory.file("../../spec/conformance/parity.contract.json")
 
 tasks.test {
     inputs.file(conformanceVectors).withPropertyName("conformanceVectors")
+    inputs.file(parityContract).withPropertyName("parityContract")
     systemProperty("multiplex.vectors", conformanceVectors.asFile.absolutePath)
+    systemProperty("multiplex.parityContract", parityContract.asFile.absolutePath)
 }
 
 /**

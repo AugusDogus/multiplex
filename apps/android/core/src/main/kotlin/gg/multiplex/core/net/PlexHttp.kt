@@ -62,7 +62,8 @@ class PlexHttp(
         url: HttpUrl,
         token: String? = null,
         method: HttpMethod = HttpMethod.POST,
-    ): PlexResult<Unit> = execute(operation, url, token, method, null, null).map { }
+        body: String? = null,
+    ): PlexResult<Unit> = execute(operation, url, token, method, body, null).map { }
 
     /** Raw body for the few plex.tv endpoints that only answer in XML (for example `/api/users`). */
     suspend fun xml(

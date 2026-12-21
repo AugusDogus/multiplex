@@ -73,8 +73,9 @@ enum class LibraryTab(val label: String) {
         }
 
         /**
-         * The tabs a server can fill, from its library [kinds]; every library of a kind (Movies,
-         * Anime, ...) shares that kind's tab. Live TV needs a tuner with channels, not just a section.
+         * The tabs a server can fill, from the [kinds] of its non-empty libraries; every library of a
+         * kind (Movies, Anime, ...) shares that kind's tab. Live TV needs a tuner with channels, not
+         * just a section, and Downloads needs a finished download.
          */
         fun available(kinds: Set<MediaKind>, hasLiveTv: Boolean, hasDownloads: Boolean): List<LibraryTab> = entries.filter { tab ->
             when (tab) {
@@ -85,7 +86,7 @@ enum class LibraryTab(val label: String) {
         }
 
         fun available(home: Home, hasDownloads: Boolean): List<LibraryTab> =
-            available(home.libraries.map { it.kind }.toSet(), home.liveTv?.channels?.isNotEmpty() == true, hasDownloads)
+            available(home.libraries.filter { it.items.isNotEmpty() }.map { it.kind }.toSet(), home.liveTv?.channels?.isNotEmpty() == true, hasDownloads)
     }
 }
 

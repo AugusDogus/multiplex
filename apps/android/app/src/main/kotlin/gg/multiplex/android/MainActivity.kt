@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
         consumeRoomLink(intent)
     }
 
-    /** `multiplex://room/<id>` and `https://multiplex.gg/r/<id>` join the room (after sign-in if needed). */
+    /** A room link [RoomDeepLink] accepts joins the room (after sign-in if needed). */
     private fun consumeRoomLink(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val roomId = RoomDeepLink.parse(intent.dataString) ?: return

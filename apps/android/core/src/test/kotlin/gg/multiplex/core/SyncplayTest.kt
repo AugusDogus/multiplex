@@ -13,6 +13,7 @@ import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import gg.multiplex.core.syncplay.SyncPlayWire
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
@@ -63,7 +64,7 @@ class SyncplayTest {
 
     @Test
     fun `frames round trip positions in seconds`() {
-        val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0))
+        val state = Frames.decode(Frames.state(3, paused = false, positionMs = 12_345, doSeek = true, nowMs = 0, wire = SyncPlayWire.Emulator))
         val ping = buildJsonObject { put("clientLatencyCalculation", 0.0) }
         assertEquals(InboundFrame.State(3, false, 12_345, true, null, clientAck = 3, ping = ping), state)
         assertTrue(Frames.hello("augie", "room-1").contains("\"version\":\"1.6.4\""))
@@ -109,7 +110,7 @@ class SyncplayTest {
     }
 
     @Test
-    fun `live counter-only frames decode, are acknowledged, and Ping is answered with Pong`() = runTest {
+    fun `live counter-only frames decode and are acknowledged, and a stray Ping gets no Pong`() = runTest {
         val sent = mutableListOf<String>()
         lateinit var listener: SyncPlaySocketListener
         var opened = ""
@@ -137,8 +138,10 @@ class SyncplayTest {
         assertTrue(sent.last().contains("\"ignoringOnTheFly\":{\"client\":0,\"server\":1}"))
         assertTrue(!sent.last().contains("commandId"))
 
+        // Live Plex rejects a top-level Pong with "Unknown command", so a stray Ping is never answered.
+        val before = sent.size
         listener.onMessage("""{"Ping":42}""")
-        assertEquals("""{"Pong":42}""", sent.last())
+        assertEquals(before, sent.size)
     }
 
     private fun liveSession(sent: MutableList<String>, onListener: (SyncPlaySocketListener) -> Unit) = SyncPlaySession(

@@ -4,7 +4,6 @@ import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.TrackLabels
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
-import gg.multiplex.android.ui.primitives.CopyFeedback
 import gg.multiplex.core.media.Stream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,36 +12,6 @@ import org.junit.Test
 class PolishUnitTest {
     private fun option(index: Int, type: TrackType, label: String, codec: String? = null, channels: Int? = null, forced: Boolean = false, hearingImpaired: Boolean = false) =
         TrackOption(type, groupIndex = index, trackIndex = 0, label = label, language = null, selected = false, codec = codec, channels = channels, forced = forced, hearingImpaired = hearingImpaired)
-
-    // Watch Together invites
-
-    @Test
-    fun `invite links round-trip through the deep link parser`() {
-        val link = RoomDeepLink.invite("film-night_1")
-        assertEquals("https://multiplex.gg/r/film-night_1", link)
-        assertEquals("film-night_1", RoomDeepLink.parse(link))
-    }
-
-    @Test
-    fun `room ids a link could not carry produce no invite`() {
-        assertNull(RoomDeepLink.invite(""))
-        assertNull(RoomDeepLink.invite("a/b"))
-        assertNull(RoomDeepLink.invite("x".repeat(129)))
-    }
-
-    @Test
-    fun `copy feedback holds for two seconds and restarts on every copy`() {
-        assertEquals(2_000L, CopyFeedback.HOLD_MS)
-        val first = CopyFeedback.Idle.copied()
-        assertEquals(CopyFeedback.Copied(1), first)
-        assertEquals(CopyFeedback.Idle, first.expired(1))
-        val again = first.copied()
-        assertEquals(CopyFeedback.Copied(2), again)
-        // The first copy's timer ending must not clear the newer confirmation.
-        assertEquals(again, again.expired(1))
-        assertEquals(CopyFeedback.Idle, again.expired(2))
-        assertEquals(CopyFeedback.Idle, CopyFeedback.Idle.expired(1))
-    }
 
     // Track disambiguation
 

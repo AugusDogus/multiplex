@@ -8,12 +8,14 @@ sealed interface Endpoints {
     val plexTv: String
     val together: String
     val syncplay: String
+    /** Where the user enters the sign-in PIN. */
+    val linkUrl: String
 
     data object Live : Endpoints {
         override val plexTv = "https://plex.tv"
         override val together = "https://together.plex.tv"
         override val syncplay = "wss://syncplay.plex.tv/ws"
-        const val LINK_URL = "https://plex.tv/link"
+        override val linkUrl = "https://plex.tv/link"
     }
 
     /** One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together and SyncPlay. */
@@ -22,6 +24,7 @@ sealed interface Endpoints {
         override val plexTv = base
         override val together = base
         override val syncplay = base.replaceFirst(Regex("^http"), "ws") + "/ws"
+        override val linkUrl = "$base/link"
     }
 
     val allowsPlainHttpServers: Boolean get() = this is Emulator
