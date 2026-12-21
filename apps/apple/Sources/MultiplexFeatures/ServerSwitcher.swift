@@ -4,14 +4,18 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Toolbar server & Plex Home profile switcher menu plus Account / Server / Downloads settings sheet.
+/// Toolbar or floating-pill server & Plex Home profile switcher menu plus Account / Server /
+/// Downloads settings sheet.
 public struct ServerSwitcherMenu: View {
+    let floatingPill: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @State private var settingsVisible = false
     @State private var pinTarget: HomeUser?
 
-    public init() {}
+    public init(floatingPill: Bool = false) {
+        self.floatingPill = floatingPill
+    }
 
     public var body: some View {
         Menu {
@@ -54,13 +58,29 @@ public struct ServerSwitcherMenu: View {
                 settingsVisible = true
             }
         } label: {
-            HStack(spacing: theme.gap / 3) {
-                Image(systemName: "server.rack")
-                Text(app.server?.name ?? "Server")
-                    .lineLimit(1)
+            if floatingPill {
+                HStack(spacing: theme.gap / 3) {
+                    Image(systemName: "server.rack")
+                    Text(app.server?.name ?? "Server")
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(theme.font(.overline).weight(.semibold))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                }
+                .font(theme.font(.caption).weight(.medium))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .padding(.horizontal, theme.gap * 0.75)
+                .padding(.vertical, theme.gap * 0.4)
+                .multiplexGlass(in: Capsule(), interactive: true)
+            } else {
+                HStack(spacing: theme.gap / 3) {
+                    Image(systemName: "server.rack")
+                    Text(app.server?.name ?? "Server")
+                        .lineLimit(1)
+                }
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.textPrimary.color)
             }
-            .font(theme.font(.caption))
-            .foregroundStyle(theme.palette.textPrimary.color)
         }
         .accessibilityLabel("Switch server or profile, current \(app.server?.name ?? "none")")
         .multiplexSheet(isPresented: $settingsVisible) {
@@ -117,7 +137,12 @@ public struct SettingsSheet: View {
                     Section("Plex Home Profiles") {
                         ForEach(app.homeUsers) { user in
                             let isCurrent = user.uuid == app.session?.user.uuid
-                            Button {
+                            MultiplexSheetRow(
+                                title: user.displayName,
+                                subtitle: profileSubtitle(user),
+                                selected: isCurrent,
+                                unselectedSymbol: user.isProtected ? "lock.fill" : nil
+                            ) {
                                 guard !isCurrent else { return }
                                 if user.isProtected {
                                     pinTarget = user
@@ -128,51 +153,20 @@ public struct SettingsSheet: View {
                                         }
                                     }
                                 }
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: theme.gap / 4) {
-                                        Text(user.displayName)
-                                            .font(theme.font(.body))
-                                            .foregroundStyle(theme.palette.textPrimary.color)
-                                        Text(profileSubtitle(user))
-                                            .font(theme.font(.caption))
-                                            .foregroundStyle(theme.palette.textSecondary.color)
-                                    }
-                                    Spacer()
-                                    if isCurrent {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(theme.palette.accent.color)
-                                    } else if user.isProtected {
-                                        Image(systemName: "lock.fill")
-                                            .foregroundStyle(theme.palette.textTertiary.color)
-                                    }
-                                }
                             }
                         }
                     }
                 }
                 Section("Servers") {
                     ForEach(app.servers) { candidate in
-                        Button {
+                        MultiplexSheetRow(
+                            title: candidate.name,
+                            subtitle: serverDetail(candidate),
+                            selected: candidate.machineIdentifier == app.server?.machineIdentifier
+                        ) {
                             Task {
                                 await app.switchServer(candidate)
                                 dismiss()
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: theme.gap / 4) {
-                                    Text(candidate.name)
-                                        .font(theme.font(.body))
-                                        .foregroundStyle(theme.palette.textPrimary.color)
-                                    Text(serverDetail(candidate))
-                                        .font(theme.font(.caption))
-                                        .foregroundStyle(theme.palette.textSecondary.color)
-                                }
-                                Spacer()
-                                if candidate.machineIdentifier == app.server?.machineIdentifier {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(theme.palette.accent.color)
-                                }
                             }
                         }
                     }
@@ -279,6 +273,61 @@ private struct HomePinSheet: View {
         }
     }
 }
+
+#if os(iOS)
+/// Minimal floating header overlay for full-bleed hero screens: completely transparent over the
+/// hero artwork (logo + floating Liquid Glass server switcher pill), smoothly transitioning
+/// into a subtle Liquid Glass bar with the section title once scrolled past the hero.
+struct FloatingHeroHeader: View {
+    let title: String
+    let elevated: Bool
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: theme.gap / 2) {
+            HStack(spacing: theme.gap / 2) {
+                MultiplexLogo(size: theme.size(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                Text(title)
+                    .font(theme.font(.title).weight(.semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(1)
+                    .opacity(elevated ? 1 : 0)
+            }
+            .shadow(
+                color: elevated
+                    ? .clear
+                    : theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                radius: CGFloat(MultiplexTokens.Focus.glowRadiusPx) * 0.5,
+                y: CGFloat(theme.capabilities.minStrokePx)
+            )
+            Spacer(minLength: 0)
+            ServerSwitcherMenu(floatingPill: true)
+        }
+        .padding(.horizontal, theme.edgeInset)
+        .padding(.vertical, theme.gap * 0.45)
+        .background {
+            Rectangle()
+                .fill(.clear)
+                .multiplexGlass(in: Rectangle())
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(theme.palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha * 0.25))
+                        .frame(height: CGFloat(theme.capabilities.minStrokePx))
+                }
+                .ignoresSafeArea(edges: .top)
+                .opacity(elevated ? 1 : 0)
+        }
+        .animation(
+            reduceMotion
+                ? MultiplexMotion.reducedMotionFade(ms: MultiplexTokens.Motion.sheetMs)
+                : MultiplexMotion.transition,
+            value: elevated
+        )
+    }
+}
+#endif
 
 enum DurationFormat {
     static func short(_ durationMs: Double?) -> String? {

@@ -12,82 +12,122 @@ private enum HomeSubRoute: Hashable {
     case downloads
 }
 
-/// Home tab: Continue Watching, sharp Retina featured hero, 1-tap access to Live TV, Music,
-/// Photos, and Offline Downloads, plus quick shelves across every media kind.
+private struct HorizontalScrollEdges: Equatable, Sendable {
+    var leading = false
+    var trailing = false
+}
+
+/// Home tab: Continue Watching, sharp Retina full-bleed featured hero behind status bar and
+/// floating header, 1-tap access to Live TV, Music, Photos, and Offline Downloads, plus quick
+/// shelves across every media kind.
 public struct HomeView: View {
     @State private var path = NavigationPath()
     @State private var lightbox: MediaItem?
+    #if os(iOS)
+    @State private var isHeaderElevated = false
+    #endif
+    @State private var quickStripEdges = HorizontalScrollEdges()
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init() {}
 
     public var body: some View {
+        let featured = featuredItem
+        #if os(iOS)
+        let isCompact = horizontalSizeClass == .compact
+        let elevationThreshold: CGFloat = featured != nil
+            ? max(theme.gap, theme.heroHeight(isCompact: isCompact) * 0.62)
+            : theme.gap * 0.5
+        #endif
+
         NavigationStack(path: $path) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: theme.gap) {
-                    let featured = featuredItem
-                    if let featured {
-                        FeaturedHero(item: featured, reveal: { open($0) })
-                    }
+            ZStack(alignment: .top) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: theme.gap) {
+                        if let featured {
+                            FeaturedHero(item: featured, bleedTop: true, reveal: { open($0) })
+                        } else {
+                            #if os(iOS)
+                            Color.clear
+                                .frame(height: theme.topSafeAreaInset + theme.size(.display) + theme.gap)
+                            #endif
+                        }
 
-                    quickAccessBar
+                        quickAccessBar
 
-                    let resumeItems = continueWatchingShelfItems(excluding: featured)
-                    if !resumeItems.isEmpty {
-                        MultiplexShelf("Continue Watching", items: resumeItems) { item in
-                            ItemTile(item: item, shape: .still) {
-                                if item.playable != nil {
-                                    app.play(item)
-                                } else {
-                                    open(item)
-                                }
-                            }
-                            .contextMenu {
-                                Button("Details", systemImage: "info.circle") { open(item) }
-                                if item.playable != nil {
-                                    Button("Watch Together", systemImage: "person.2.fill") {
-                                        Task { await app.room.start(watching: item) }
+                        let resumeItems = continueWatchingShelfItems(excluding: featured)
+                        if !resumeItems.isEmpty {
+                            MultiplexShelf("Continue Watching", items: resumeItems) { item in
+                                ItemTile(item: item, shape: .still) {
+                                    if item.playable != nil {
+                                        app.play(item)
+                                    } else {
+                                        open(item)
                                     }
                                 }
-                                Button("Mark Watched", systemImage: "checkmark") {
-                                    Task { await app.setWatched(true, for: item) }
+                                .contextMenu {
+                                    Button("Details", systemImage: "info.circle") { open(item) }
+                                    if item.playable != nil {
+                                        Button("Watch Together", systemImage: "person.2.fill") {
+                                            Task { await app.room.start(watching: item) }
+                                        }
+                                    }
+                                    Button("Mark Watched", systemImage: "checkmark") {
+                                        Task { await app.setWatched(true, for: item) }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    let onNowAirings = app.guide.filter(\.onAir)
-                    if !onNowAirings.isEmpty {
-                        MultiplexShelf("Live TV On Now", items: Array(onNowAirings.prefix(12))) { airing in
-                            ItemTile(item: airing.item, shape: .channel) {
-                                app.play(airing.item)
+                        let onNowAirings = app.guide.filter(\.onAir)
+                        if !onNowAirings.isEmpty {
+                            MultiplexShelf("Live TV On Now", items: Array(onNowAirings.prefix(12))) { airing in
+                                ItemTile(item: airing.item, shape: .channel) {
+                                    app.play(airing.item)
+                                }
                             }
                         }
-                    }
 
-                    let downloaded = app.downloads.completedEntries(forServer: app.server?.machineIdentifier)
-                    if !downloaded.isEmpty {
-                        MultiplexShelf("Downloaded", items: downloaded) { entry in
-                            ItemTile(item: entry.item, shape: entry.item.type == "episode" ? .still : .poster) {
-                                app.playDownloaded(entry)
+                        let downloaded = app.downloads.completedEntries(forServer: app.server?.machineIdentifier)
+                        if !downloaded.isEmpty {
+                            MultiplexShelf("Downloaded", items: downloaded) { entry in
+                                ItemTile(item: entry.item, shape: entry.item.type == "episode" ? .still : .poster) {
+                                    app.playDownloaded(entry)
+                                }
                             }
                         }
-                    }
 
-                    ForEach(quickMediaKinds, id: \.self) { kind in
-                        let items = app.libraries(of: kind).flatMap(\.items)
-                        if !items.isEmpty {
-                            MultiplexShelf(kind.label, items: Array(items.prefix(16))) { item in
-                                ItemTile(item: item, shape: ItemTile.shape(for: kind)) {
-                                    open(item)
+                        ForEach(quickMediaKinds, id: \.self) { kind in
+                            let items = app.libraries(of: kind).flatMap(\.items)
+                            if !items.isEmpty {
+                                MultiplexShelf(kind.label, items: Array(items.prefix(16))) { item in
+                                    ItemTile(item: item, shape: ItemTile.shape(for: kind)) {
+                                        open(item)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                .ignoresSafeArea(edges: .top)
+                .refreshable { await app.refresh() }
+                #if os(iOS)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    (geometry.contentOffset.y + geometry.contentInsets.top) > elevationThreshold
+                } action: { _, elevated in
+                    isHeaderElevated = elevated
+                }
+                #endif
+
+                #if os(iOS)
+                FloatingHeroHeader(title: "Home", elevated: isHeaderElevated)
+                #endif
             }
-            .refreshable { await app.refresh() }
             .navigationTitle("Home")
             .navigationDestination(for: MediaItem.self) { item in
                 DetailView(item: item, reveal: { open($0) })
@@ -105,17 +145,7 @@ public struct HomeView: View {
                 }
             }
             #if os(iOS)
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .toolbarTitleDisplayMode(.inlineLarge)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    MultiplexLogo(size: theme.size(.title))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ServerSwitcherMenu()
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             #endif
         }
         .fullScreenCover(item: $lightbox) { photo in
@@ -156,7 +186,9 @@ public struct HomeView: View {
     }
 
     private var quickAccessBar: some View {
-        ScrollView(.horizontal) {
+        let fadeWidth = theme.edgeInset * 1.25
+        let scrollThreshold = CGFloat(theme.capabilities.minStrokePx) * 2
+        return ScrollView(.horizontal) {
             HStack(spacing: theme.gap / 2) {
                 quickPill(title: MediaKind.liveTV.label, systemImage: MediaKind.liveTV.systemImage, route: .liveTV)
                 quickPill(title: MediaKind.music.label, systemImage: MediaKind.music.systemImage, route: .music)
@@ -167,10 +199,56 @@ public struct HomeView: View {
                     route: .downloads
                 )
             }
-            .padding(.horizontal, theme.edgeInset)
             .padding(.vertical, theme.gap / 4)
+            .scrollTargetLayout()
         }
         .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
+        .contentMargins(.leading, theme.edgeInset, for: .scrollContent)
+        .contentMargins(.trailing, theme.edgeInset * 1.5, for: .scrollContent)
+        .onScrollGeometryChange(for: HorizontalScrollEdges.self) { geometry in
+            let leadingOffset = geometry.contentOffset.x + geometry.contentInsets.leading
+            let maxScrollX = max(
+                0,
+                geometry.contentSize.width
+                    + geometry.contentInsets.leading
+                    + geometry.contentInsets.trailing
+                    - geometry.containerSize.width
+            )
+            return HorizontalScrollEdges(
+                leading: leadingOffset > scrollThreshold,
+                trailing: maxScrollX > scrollThreshold && leadingOffset < maxScrollX - scrollThreshold
+            )
+        } action: { _, edges in
+            quickStripEdges = edges
+        }
+        .mask {
+            let opaque = theme.palette.canvas.color
+            let clear = theme.palette.canvas.color.opacity(0)
+            HStack(spacing: 0) {
+                if quickStripEdges.leading {
+                    LinearGradient(
+                        colors: [clear, opaque],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: fadeWidth)
+                }
+                Rectangle().fill(opaque)
+                if quickStripEdges.trailing {
+                    LinearGradient(
+                        colors: [opaque, clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: fadeWidth)
+                }
+            }
+        }
+        .animation(
+            reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+            value: quickStripEdges
+        )
     }
 
     private func quickPill(title: String, systemImage: String, route: HomeSubRoute) -> some View {
@@ -178,13 +256,14 @@ public struct HomeView: View {
             path.append(route)
         } label: {
             Label(title, systemImage: systemImage)
-                .font(theme.font(.caption))
+                .font(theme.font(.caption).weight(.medium))
                 .foregroundStyle(theme.palette.textPrimary.color)
-                .padding(.horizontal, theme.gap)
-                .padding(.vertical, theme.gap / 2)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, theme.gap * 0.85)
+                .padding(.vertical, theme.gap * 0.45)
                 .multiplexGlass(in: Capsule(), interactive: true)
         }
-        .buttonStyle(.plain)
+        .multiplexPressStyle()
     }
 
     private func open(_ item: MediaItem) {

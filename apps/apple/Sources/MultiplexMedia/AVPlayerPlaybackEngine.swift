@@ -424,10 +424,27 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             if option.hasMediaCharacteristic(.containsOnlyForcedSubtitles), !base.localizedCaseInsensitiveContains("forced") {
                 qualifiers.append("Forced")
             }
-            if option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility), !base.localizedCaseInsensitiveContains("sdh") {
+            if (option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility)
+                || option.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility)),
+               !base.localizedCaseInsensitiveContains("sdh") {
                 qualifiers.append("SDH")
             }
-            if let lang = option.extendedLanguageTag, !lang.isEmpty, !base.localizedCaseInsensitiveContains(lang) {
+            if option.hasMediaCharacteristic(.describesVideoForAccessibility),
+               !base.localizedCaseInsensitiveContains("audio description") {
+                qualifiers.append("Audio Description")
+            }
+            if option.hasMediaCharacteristic(.isOriginalContent),
+               !base.localizedCaseInsensitiveContains("original") {
+                qualifiers.append("Original")
+            }
+            if let qualifier = MediaStream.friendlyLanguageQualifier(for: option.extendedLanguageTag),
+               !base.localizedCaseInsensitiveContains(qualifier),
+               !qualifiers.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
+                qualifiers.append(qualifier)
+            } else if let lang = option.extendedLanguageTag,
+                      !lang.isEmpty,
+                      !base.localizedCaseInsensitiveContains(lang),
+                      qualifiers.isEmpty {
                 qualifiers.append(lang)
             }
             let candidate = qualifiers.isEmpty ? base : "\(base) (\(qualifiers.joined(separator: ", ")))"

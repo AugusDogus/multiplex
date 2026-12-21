@@ -10,8 +10,14 @@ public struct BrowseView: View {
     let embedded: Bool
     let onReveal: ((MediaItem) -> Void)?
     @State private var path: [MediaItem] = []
+    #if os(iOS)
+    @State private var isHeaderElevated = false
+    #endif
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init(kind: MediaKind, embedded: Bool = false, onReveal: ((MediaItem) -> Void)? = nil) {
         self.kind = kind
@@ -30,65 +36,84 @@ public struct BrowseView: View {
     }
 
     private var browseContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: theme.gap) {
-                let libraries = app.libraries(of: kind)
-                let all = libraries.flatMap(\.items)
-                let featured = all.first(where: { $0.art != nil }) ?? all.first
-                if let featured {
-                    FeaturedHero(item: featured, reveal: { reveal($0) })
-                }
-                let resume = continueWatchingItems(fallbackFrom: all, excluding: featured)
-                if !resume.isEmpty {
-                    MultiplexShelf("Continue Watching", items: resume) { item in
-                        ItemTile(item: item, shape: .still) {
-                            if item.playable != nil {
-                                app.play(item)
-                            } else {
-                                reveal(item)
-                            }
-                        }
-                        .contextMenu {
-                            Button("Details", systemImage: "info.circle") { reveal(item) }
-                            if item.playable != nil {
-                                Button("Watch Together", systemImage: "person.2.fill") {
-                                    Task { await app.room.start(watching: item) }
+        let libraries = app.libraries(of: kind)
+        let all = libraries.flatMap(\.items)
+        let featured = all.first(where: { $0.art != nil }) ?? all.first
+        #if os(iOS)
+        let isCompact = horizontalSizeClass == .compact
+        let elevationThreshold: CGFloat = featured != nil
+            ? max(theme.gap, theme.heroHeight(isCompact: isCompact) * 0.62)
+            : theme.gap * 0.5
+        #endif
+
+        return ZStack(alignment: .top) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: theme.gap) {
+                    if let featured {
+                        FeaturedHero(item: featured, bleedTop: !embedded, reveal: { reveal($0) })
+                    } else if !embedded {
+                        #if os(iOS)
+                        Color.clear
+                            .frame(height: theme.topSafeAreaInset + theme.size(.display) + theme.gap)
+                        #endif
+                    }
+                    let resume = continueWatchingItems(fallbackFrom: all, excluding: featured)
+                    if !resume.isEmpty {
+                        MultiplexShelf("Continue Watching", items: resume) { item in
+                            ItemTile(item: item, shape: .still) {
+                                if item.playable != nil {
+                                    app.play(item)
+                                } else {
+                                    reveal(item)
                                 }
                             }
-                            Button("Mark Watched", systemImage: "checkmark") {
-                                Task { await app.setWatched(true, for: item) }
+                            .contextMenu {
+                                Button("Details", systemImage: "info.circle") { reveal(item) }
+                                if item.playable != nil {
+                                    Button("Watch Together", systemImage: "person.2.fill") {
+                                        Task { await app.room.start(watching: item) }
+                                    }
+                                }
+                                Button("Mark Watched", systemImage: "checkmark") {
+                                    Task { await app.setWatched(true, for: item) }
+                                }
                             }
                         }
                     }
-                }
-                ForEach(libraries) { library in
-                    shelf(library.section.title, library.items)
-                }
-                if libraries.isEmpty {
-                    Text("No \(kind.label) libraries on \(app.server?.name ?? "this server").")
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .padding(theme.edgeInset)
+                    ForEach(libraries) { library in
+                        shelf(library.section.title, library.items)
+                    }
+                    if libraries.isEmpty {
+                        Text("No \(kind.label) libraries on \(app.server?.name ?? "this server").")
+                            .font(theme.font(.body))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                            .padding(theme.edgeInset)
+                    }
                 }
             }
+            .ignoresSafeArea(edges: embedded ? Edge.Set() : .top)
+            .refreshable { await app.refresh() }
+            #if os(iOS)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                guard !embedded else { return false }
+                return (geometry.contentOffset.y + geometry.contentInsets.top) > elevationThreshold
+            } action: { _, elevated in
+                if !embedded {
+                    isHeaderElevated = elevated
+                }
+            }
+            #endif
+
+            #if os(iOS)
+            if !embedded {
+                FloatingHeroHeader(title: kind.label, elevated: isHeaderElevated)
+            }
+            #endif
         }
-        .refreshable { await app.refresh() }
         .navigationDestination(for: MediaItem.self) { item in DetailView(item: item, reveal: { reveal($0) }) }
         .navigationTitle(kind.label)
         #if os(iOS)
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .toolbar {
-            if !embedded {
-                ToolbarItem(placement: .topBarLeading) {
-                    MultiplexLogo(size: theme.size(.title))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                ServerSwitcherMenu()
-            }
-        }
+        .modifier(BrowseNavigationChrome(embedded: embedded))
         #endif
     }
 
@@ -125,8 +150,29 @@ public struct BrowseView: View {
     }
 }
 
+#if os(iOS)
+private struct BrowseNavigationChrome: ViewModifier {
+    let embedded: Bool
+
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ServerSwitcherMenu()
+                    }
+                }
+        } else {
+            content.toolbar(.hidden, for: .navigationBar)
+        }
+    }
+}
+#endif
+
 struct FeaturedHero: View {
     let item: MediaItem
+    let bleedTop: Bool
     let reveal: (MediaItem) -> Void
     @State private var containerWidth: CGFloat = 0
     @State private var inviteSheetVisible = false
@@ -137,6 +183,12 @@ struct FeaturedHero: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    init(item: MediaItem, bleedTop: Bool = false, reveal: @escaping (MediaItem) -> Void) {
+        self.item = item
+        self.bleedTop = bleedTop
+        self.reveal = reveal
+    }
+
     var body: some View {
         let isCompact: Bool = {
             #if os(iOS)
@@ -145,7 +197,7 @@ struct FeaturedHero: View {
             return false
             #endif
         }()
-        let heroHeight = theme.heroHeight(isCompact: isCompact)
+        let heroHeight = theme.heroHeight(isCompact: isCompact) + (bleedTop ? theme.topSafeAreaInset : 0)
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         let effectiveWidth = containerWidth > 0 ? containerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
@@ -154,7 +206,8 @@ struct FeaturedHero: View {
             title: item.title,
             overline: item.heroMetadataLine,
             summary: item.summary,
-            backdrop: app.artwork(item.art ?? item.grandparentArt ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+            backdrop: app.artwork(item.art ?? item.grandparentArt ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
+            bleedTop: bleedTop
         ) {
             if item.playable != nil {
                 Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {

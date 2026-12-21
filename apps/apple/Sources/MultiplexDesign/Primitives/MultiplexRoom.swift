@@ -56,16 +56,25 @@ public struct MultiplexRoom: View {
     let messages: [Message]
     let bursts: [Burst]
     let canChat: Bool
+    let inviteCode: String?
+    let isInviteCopied: Bool
+    let inviteToastMessage: String?
+    let onCopyInvite: (() -> Void)?
     let onSend: (String) -> Void
     let onReact: (String) -> Void
     @State private var draft = ""
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         seats: [Seat],
         messages: [Message],
         bursts: [Burst],
         canChat: Bool = true,
+        inviteCode: String? = nil,
+        isInviteCopied: Bool = false,
+        inviteToastMessage: String? = nil,
+        onCopyInvite: (() -> Void)? = nil,
         onSend: @escaping (String) -> Void,
         onReact: @escaping (String) -> Void
     ) {
@@ -73,17 +82,29 @@ public struct MultiplexRoom: View {
         self.messages = messages
         self.bursts = bursts
         self.canChat = canChat
+        self.inviteCode = inviteCode
+        self.isInviteCopied = isInviteCopied
+        self.inviteToastMessage = inviteToastMessage
+        self.onCopyInvite = onCopyInvite
         self.onSend = onSend
         self.onReact = onReact
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: theme.gap) {
+            if let inviteCode, !inviteCode.isEmpty, let onCopyInvite {
+                inviteRow(code: inviteCode, onCopy: onCopyInvite)
+            }
             seatRow
             chat
             reactionBar
         }
         .padding(theme.gap)
+        .overlay(alignment: .top) {
+            if let toast = inviteToastMessage, !toast.isEmpty {
+                copyToastPill(toast)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             ZStack {
                 ForEach(bursts.suffix(MultiplexTokens.Primitive.reactionMaxConcurrent)) { burst in
@@ -93,6 +114,73 @@ public struct MultiplexRoom: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+        .animation(
+            reduceMotion ? MultiplexMotion.reducedMotionFade(ms: MultiplexTokens.Motion.sheetMs) : MultiplexMotion.transition,
+            value: inviteToastMessage
+        )
+        .animation(
+            reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+            value: isInviteCopied
+        )
+    }
+
+    private func inviteRow(code: String, onCopy: @escaping () -> Void) -> some View {
+        HStack(spacing: theme.gap / 2) {
+            VStack(alignment: .leading, spacing: theme.gap / 4) {
+                Text("Room Invite")
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textTertiary.color)
+                Text(code)
+                    .font(theme.font(.caption).monospaced())
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            Button(action: onCopy) {
+                HStack(spacing: theme.gap / 3) {
+                    Image(systemName: isInviteCopied ? "checkmark" : "link")
+                        .contentTransition(.symbolEffect(.replace))
+                    Text(isInviteCopied ? "Copied" : "Copy Invite")
+                        .lineLimit(1)
+                }
+                .font(theme.font(.caption).weight(.semibold))
+                .foregroundStyle(isInviteCopied ? theme.palette.syncActive.color : theme.palette.textPrimary.color)
+                .padding(.horizontal, theme.gap * 0.85)
+                .padding(.vertical, theme.gap * 0.45)
+                .multiplexGlass(in: Capsule(), interactive: true)
+            }
+            .multiplexPressStyle()
+            .accessibilityLabel(isInviteCopied ? "Invite link copied" : "Copy invite link")
+        }
+    }
+
+    private func copyToastPill(_ message: String) -> some View {
+        HStack(spacing: theme.gap / 3) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(theme.palette.syncActive.color)
+            Text(message)
+                .font(theme.font(.caption).weight(.medium))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, theme.gap * 0.85)
+        .padding(.vertical, theme.gap * 0.45)
+        .multiplexGlass(in: Capsule())
+        .shadow(
+            color: theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+            radius: CGFloat(MultiplexTokens.Focus.glowRadiusPx)
+        )
+        .padding(.top, theme.gap / 2)
+        .transition(
+            reduceMotion
+                ? .opacity
+                : .move(edge: .top)
+                    .combined(with: .scale(scale: MultiplexMotion.subtleEntryScale))
+                    .combined(with: .opacity)
+        )
+        .allowsHitTesting(false)
+        .accessibilityLabel(message)
     }
 
     private var seatRow: some View {
@@ -157,6 +245,7 @@ public struct MultiplexRoom: View {
                         .submitLabel(.send)
                     Button("Send", systemImage: "paperplane.fill", action: send)
                         .labelStyle(.iconOnly)
+                        .multiplexPressStyle()
                         .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(theme.gap / 2)

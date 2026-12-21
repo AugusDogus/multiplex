@@ -139,6 +139,18 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
             ?? audio.first
     }
 
+    /// Structured display model for track pickers: a crisp primary title plus an optional
+    /// secondary metadata line (codec, channels, title, region/script, SDH/Forced, format).
+    public struct TrackPresentation: Sendable, Equatable {
+        public let title: String
+        public let detail: String?
+
+        public init(title: String, detail: String? = nil) {
+            self.title = title
+            self.detail = detail
+        }
+    }
+
     /// Disambiguates duplicate stream labels across a track list while suppressing noisy
     /// raw container codec strings like `MOV_TEXT` / `TX3G` unless genuinely needed.
     public static func disambiguatedLabels(for streams: [MediaStream]) -> [Int: String] {
@@ -146,28 +158,212 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         for stream in streams {
             groups[stream.label, default: []].append(stream)
         }
-        var seen: [String: Int] = [:]
-        var result: [Int: String] = [:]
+        var candidates: [Int: String] = [:]
+        var candidateCounts: [String: Int] = [:]
         for stream in streams {
             let base = stream.label
             let peers = groups[base] ?? [stream]
-            guard peers.count > 1 else {
-                result[stream.id] = base
-                continue
-            }
-
             let candidate: String
-            if stream.kind == .subtitle {
+            if peers.count <= 1 {
+                candidate = base
+            } else if stream.kind == .subtitle {
                 candidate = subtitleDisambiguatedLabel(for: stream, base: base, peers: peers)
             } else {
-                candidate = nonSubtitleDisambiguatedLabel(for: stream, base: base)
+                candidate = nonSubtitleDisambiguatedLabel(for: stream, base: base, peers: peers)
             }
+            candidates[stream.id] = candidate
+            candidateCounts[candidate, default: 0] += 1
+        }
 
+        // Second pass: if two peers still collide, disambiguate with `Default` when only a subset
+        // of colliding streams are marked default before falling back to an ordinal suffix.
+        var refined: [Int: String] = [:]
+        for stream in streams {
+            var candidate = candidates[stream.id] ?? stream.label
+            if (candidateCounts[candidate] ?? 0) > 1 {
+                let colliding = streams.filter { candidates[$0.id] == candidate }
+                let hasDefault = colliding.contains(where: \.isDefault)
+                let hasNonDefault = colliding.contains { !$0.isDefault }
+                if hasDefault && hasNonDefault && stream.isDefault,
+                   !candidate.localizedCaseInsensitiveContains("default") {
+                    candidate = "\(candidate) (Default)"
+                }
+            }
+            refined[stream.id] = candidate
+        }
+
+        var seen: [String: Int] = [:]
+        var result: [Int: String] = [:]
+        for stream in streams {
+            let candidate = refined[stream.id] ?? stream.label
             let occurrence = (seen[candidate] ?? 0) + 1
             seen[candidate] = occurrence
             result[stream.id] = occurrence > 1 ? "\(candidate) #\(occurrence)" : candidate
         }
         return result
+    }
+
+    /// Builds structured `(title, detail)` rows for track picker sheets so codec, channel layout,
+    /// track title, region/script, SDH/Forced, and subtitle format disambiguate cleanly without
+    /// noisy `#1`/`#2` labels whenever real metadata differentiates tracks.
+    public static func trackPresentations(for streams: [MediaStream]) -> [Int: TrackPresentation] {
+        var baseGroups: [String: [MediaStream]] = [:]
+        for stream in streams {
+            baseGroups[stream.label, default: []].append(stream)
+        }
+
+        var draft: [Int: TrackPresentation] = [:]
+        for stream in streams {
+            let base = stream.label
+            let peers = baseGroups[base] ?? [stream]
+            if stream.kind == .subtitle {
+                draft[stream.id] = subtitlePresentation(for: stream, base: base, peers: peers)
+            } else {
+                draft[stream.id] = nonSubtitlePresentation(for: stream, base: base, peers: peers)
+            }
+        }
+
+        // If two tracks still have identical (title, detail), apply default marker when distinguishing,
+        // and only append an ordinal fallback if every metadata field is genuinely identical.
+        var pairCounts: [String: Int] = [:]
+        func key(for p: TrackPresentation) -> String { "\(p.title)\u{1F}\(p.detail ?? "")" }
+        for stream in streams {
+            if let p = draft[stream.id] {
+                pairCounts[key(for: p), default: 0] += 1
+            }
+        }
+
+        var refined: [Int: TrackPresentation] = [:]
+        for stream in streams {
+            guard var p = draft[stream.id] else { continue }
+            let pairKey = key(for: p)
+            if (pairCounts[pairKey] ?? 0) > 1 {
+                let colliding = streams.filter { draft[$0.id].map(key) == pairKey }
+                let hasDefault = colliding.contains(where: \.isDefault)
+                let hasNonDefault = colliding.contains { !$0.isDefault }
+                if hasDefault && hasNonDefault && stream.isDefault {
+                    let nextDetail = [p.detail, "Default"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    p = TrackPresentation(title: p.title, detail: nextDetail)
+                }
+            }
+            refined[stream.id] = p
+        }
+
+        var seen: [String: Int] = [:]
+        var result: [Int: TrackPresentation] = [:]
+        for stream in streams {
+            guard let p = refined[stream.id] else { continue }
+            let pairKey = key(for: p)
+            let occurrence = (seen[pairKey] ?? 0) + 1
+            seen[pairKey] = occurrence
+            if occurrence > 1 {
+                result[stream.id] = TrackPresentation(title: "\(p.title) #\(occurrence)", detail: p.detail)
+            } else {
+                result[stream.id] = p
+            }
+        }
+        return result
+    }
+
+    private static func subtitlePresentation(
+        for stream: MediaStream,
+        base: String,
+        peers: [MediaStream]
+    ) -> TrackPresentation {
+        var workingTitle = base
+        var metadata: [String] = []
+
+        if let rawTitle = stream.title {
+            let cleanTitle = stripRawSubtitleCodecTags(rawTitle)
+            if !cleanTitle.isEmpty,
+               cleanTitle.localizedCaseInsensitiveCompare(workingTitle) != .orderedSame,
+               !workingTitle.localizedCaseInsensitiveContains(cleanTitle) {
+                if cleanTitle.lowercased().hasPrefix(workingTitle.lowercased()) {
+                    workingTitle = cleanTitle
+                } else {
+                    metadata.append(cleanTitle)
+                }
+            }
+        }
+
+        let peerQualifiers = Set(peers.compactMap { friendlyLanguageQualifier(for: $0.languageCode) })
+        if peerQualifiers.count > 1,
+           let qualifier = friendlyLanguageQualifier(for: stream.languageCode),
+           !workingTitle.localizedCaseInsensitiveContains(qualifier),
+           !metadata.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
+            metadata.append(qualifier)
+        }
+
+        if stream.isSDH, !mentionsSDH(workingTitle), !metadata.contains(where: { mentionsSDH($0) }) {
+            metadata.append("SDH")
+        }
+
+        if stream.forced,
+           !workingTitle.localizedCaseInsensitiveContains("forced"),
+           !metadata.contains(where: { $0.localizedCaseInsensitiveContains("forced") }) {
+            metadata.append("Forced")
+        }
+
+        if let codecName = friendlySubtitleCodec(stream.codec),
+           !workingTitle.localizedCaseInsensitiveContains(codecName),
+           !metadata.contains(where: { $0.localizedCaseInsensitiveContains(codecName) }) {
+            metadata.append(codecName)
+        }
+
+        if stream.key != nil,
+           !workingTitle.localizedCaseInsensitiveContains("external"),
+           !metadata.contains(where: { $0.localizedCaseInsensitiveContains("external") }) {
+            metadata.append("External")
+        }
+
+        return TrackPresentation(
+            title: workingTitle,
+            detail: metadata.isEmpty ? nil : metadata.joined(separator: " · ")
+        )
+    }
+
+    private static func nonSubtitlePresentation(
+        for stream: MediaStream,
+        base: String,
+        peers: [MediaStream]
+    ) -> TrackPresentation {
+        var metadata: [String] = []
+
+        if let title = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty,
+           !base.localizedCaseInsensitiveContains(title) {
+            metadata.append(title)
+        }
+
+        let peerQualifiers = Set(peers.compactMap { friendlyLanguageQualifier(for: $0.languageCode) })
+        if peerQualifiers.count > 1,
+           let qualifier = friendlyLanguageQualifier(for: stream.languageCode),
+           !base.localizedCaseInsensitiveContains(qualifier),
+           !metadata.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
+            metadata.append(qualifier)
+        }
+
+        if let codecName = friendlyAudioCodec(stream.codec),
+           !containsAudioCodec(base, codec: stream.codec, friendly: codecName),
+           !metadata.contains(where: { containsAudioCodec($0, codec: stream.codec, friendly: codecName) }) {
+            metadata.append(codecName)
+        }
+
+        if let channels = stream.channels, stream.kind == .audio,
+           let channelText = friendlyChannelLayout(channels),
+           !containsChannelLayout(base, channels: channels, friendly: channelText),
+           !metadata.contains(where: { containsChannelLayout($0, channels: channels, friendly: channelText) }) {
+            metadata.append(channelText)
+        }
+
+        if stream.forced, !base.localizedCaseInsensitiveContains("forced") {
+            metadata.append("Forced")
+        }
+
+        return TrackPresentation(
+            title: base,
+            detail: metadata.isEmpty ? nil : metadata.joined(separator: " · ")
+        )
     }
 
     private static func subtitleDisambiguatedLabel(
@@ -189,6 +385,14 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
                     extras.append(cleanTitle)
                 }
             }
+        }
+
+        let peerQualifiers = Set(peers.compactMap { friendlyLanguageQualifier(for: $0.languageCode) })
+        if peerQualifiers.count > 1,
+           let qualifier = friendlyLanguageQualifier(for: stream.languageCode),
+           !workingBase.localizedCaseInsensitiveContains(qualifier),
+           !extras.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
+            extras.append(qualifier)
         }
 
         if stream.isSDH, !mentionsSDH(workingBase), !extras.contains(where: { mentionsSDH($0) }) {
@@ -224,24 +428,143 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         return extras.isEmpty ? workingBase : "\(workingBase) (\(extras.joined(separator: ", ")))"
     }
 
-    private static func nonSubtitleDisambiguatedLabel(for stream: MediaStream, base: String) -> String {
+    private static func nonSubtitleDisambiguatedLabel(
+        for stream: MediaStream,
+        base: String,
+        peers: [MediaStream]
+    ) -> String {
         var extras: [String] = []
-        if let title = stream.title, !title.isEmpty, !base.localizedCaseInsensitiveContains(title) {
+        if let title = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty,
+           !base.localizedCaseInsensitiveContains(title) {
             extras.append(title)
         }
-        if let codec = stream.codec, !codec.isEmpty, !base.localizedCaseInsensitiveContains(codec) {
-            extras.append(codec.uppercased())
+
+        let peerQualifiers = Set(peers.compactMap { friendlyLanguageQualifier(for: $0.languageCode) })
+        if peerQualifiers.count > 1,
+           let qualifier = friendlyLanguageQualifier(for: stream.languageCode),
+           !base.localizedCaseInsensitiveContains(qualifier),
+           !extras.contains(where: { $0.localizedCaseInsensitiveContains(qualifier) }) {
+            extras.append(qualifier)
         }
-        if let channels = stream.channels, stream.kind == .audio {
-            let channelText = channels == 6 ? "5.1" : (channels == 8 ? "7.1" : "\(channels)ch")
-            if !base.localizedCaseInsensitiveContains(channelText) {
-                extras.append(channelText)
-            }
+
+        if let codecName = friendlyAudioCodec(stream.codec),
+           !containsAudioCodec(base, codec: stream.codec, friendly: codecName),
+           !extras.contains(where: { containsAudioCodec($0, codec: stream.codec, friendly: codecName) }) {
+            extras.append(codecName)
         }
+
+        if let channels = stream.channels, stream.kind == .audio,
+           let channelText = friendlyChannelLayout(channels),
+           !containsChannelLayout(base, channels: channels, friendly: channelText),
+           !extras.contains(where: { containsChannelLayout($0, channels: channels, friendly: channelText) }) {
+            extras.append(channelText)
+        }
+
         if stream.forced, !base.localizedCaseInsensitiveContains("forced") {
             extras.append("Forced")
         }
         return extras.isEmpty ? base : "\(base) (\(extras.joined(separator: ", ")))"
+    }
+
+    /// Clean human-readable audio codec label (e.g. `dca` -> `DTS`, `eac3` -> `EAC3`, `truehd` -> `TrueHD`).
+    public static func friendlyAudioCodec(_ codec: String?) -> String? {
+        guard let normalized = codec?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty
+        else { return nil }
+        if normalized.hasPrefix("pcm") { return "PCM" }
+        switch normalized {
+        case "dca", "dts": return "DTS"
+        case "truehd": return "TrueHD"
+        case "eac3", "ec-3", "ec3": return "EAC3"
+        case "ac3", "ac-3": return "AC3"
+        case "aac": return "AAC"
+        case "flac": return "FLAC"
+        case "alac": return "ALAC"
+        case "opus": return "Opus"
+        case "vorbis": return "Vorbis"
+        case "mp3": return "MP3"
+        default: return normalized.uppercased()
+        }
+    }
+
+    /// Clean human-readable audio channel layout label (`1` -> `Mono`, `2` -> `Stereo`, `6` -> `5.1`, `8` -> `7.1`).
+    public static func friendlyChannelLayout(_ channels: Int) -> String? {
+        guard channels > 0 else { return nil }
+        switch channels {
+        case 1: return "Mono"
+        case 2: return "Stereo"
+        case 6: return "5.1"
+        case 8: return "7.1"
+        default: return "\(channels)ch"
+        }
+    }
+
+    /// Converts a BCP-47 script or region subtag (e.g. `zh-Hans`, `pt-BR`, `es-419`) into a
+    /// concise human-readable qualifier (`Simplified`, `Brazil`, `Latin America`).
+    public static func friendlyLanguageQualifier(for tag: String?) -> String? {
+        guard let raw = tag?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let parts = raw.replacingOccurrences(of: "_", with: "-").split(separator: "-").map(String.init)
+        guard parts.count >= 2 else { return nil }
+
+        for subtag in parts.dropFirst() {
+            let lower = subtag.lowercased()
+            switch lower {
+            case "hans": return "Simplified"
+            case "hant": return "Traditional"
+            case "latn": return "Latin"
+            case "cyrl": return "Cyrillic"
+            case "419": return "Latin America"
+            case "us": return "US"
+            case "gb", "uk": return "UK"
+            case "br": return "Brazil"
+            case "pt": return "Portugal"
+            case "es": return "Spain"
+            case "mx": return "Mexico"
+            case "ca": return "Canada"
+            case "fr": return "France"
+            case "tw": return "Taiwan"
+            case "hk": return "Hong Kong"
+            case "cn": return "China"
+            default:
+                if subtag.count == 2 || (subtag.count == 3 && subtag.allSatisfy(\.isNumber)) {
+                    if let localized = Locale(identifier: "en").localizedString(forRegionCode: subtag), !localized.isEmpty {
+                        return localized
+                    }
+                    return subtag.uppercased()
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func containsAudioCodec(_ text: String, codec: String?, friendly: String) -> Bool {
+        if text.localizedCaseInsensitiveContains(friendly) { return true }
+        if let codec, !codec.isEmpty, text.localizedCaseInsensitiveContains(codec) { return true }
+        let lower = codec?.lowercased() ?? ""
+        if lower == "eac3" || lower == "ec-3" || lower == "ec3" {
+            return text.localizedCaseInsensitiveContains("dd+") || text.localizedCaseInsensitiveContains("dolby digital plus")
+        }
+        if lower == "ac3" || lower == "ac-3" {
+            return text.localizedCaseInsensitiveContains("dolby digital")
+        }
+        return false
+    }
+
+    private static func containsChannelLayout(_ text: String, channels: Int, friendly: String) -> Bool {
+        if text.localizedCaseInsensitiveContains(friendly) { return true }
+        switch channels {
+        case 1:
+            return text.localizedCaseInsensitiveContains("1.0") || text.localizedCaseInsensitiveContains("1ch")
+        case 2:
+            return text.localizedCaseInsensitiveContains("2.0") || text.localizedCaseInsensitiveContains("2ch")
+        case 6:
+            return text.localizedCaseInsensitiveContains("6ch")
+        case 8:
+            return text.localizedCaseInsensitiveContains("8ch")
+        default:
+            return false
+        }
     }
 
     private static let suppressedSubtitleCodecs: Set<String> = [

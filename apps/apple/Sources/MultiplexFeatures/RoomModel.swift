@@ -5,6 +5,9 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import MultiplexMedia
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 /// Watch Together: `together.plex.tv` room plus a SyncPlay 1.6.4 session. Arbitrated
 /// playback outcomes drive the local engine; transport actions go through the arbiter.
@@ -19,6 +22,7 @@ public final class RoomModel {
     public private(set) var sync: MultiplexSyncState = .solo
     public private(set) var error: PlexError?
     public private(set) var isConnecting = false
+    public private(set) var copyFeedback = CopyFeedbackState()
 
     @ObservationIgnored var session: PlexSession?
     @ObservationIgnored var server: VerifiedServer?
@@ -31,6 +35,7 @@ public final class RoomModel {
     @ObservationIgnored private var playerReady = false
     @ObservationIgnored private var readiness: Task<Void, Never>?
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
+    @ObservationIgnored private var copyReset: Task<Void, Never>?
 
     init(context: PlexContext) {
         self.context = context
@@ -39,6 +44,30 @@ public final class RoomModel {
     func clearError() { error = nil }
 
     public var isActive: Bool { room != nil && syncPlay != nil }
+
+    /// Canonical Universal Link or room code for sharing the active Watch Together room.
+    public var inviteLinkText: String? {
+        guard let id = room?.id else { return nil }
+        return MultiplexDeepLink.inviteText(forRoomID: id)
+    }
+
+    /// Copies the active room's invite link to the system pasteboard (iOS) and shows inline
+    /// `"Copied"` confirmation plus the `"Invite link copied"` toast pill for ~2s.
+    @discardableResult
+    public func copyInviteLink() -> Bool {
+        guard let invite = inviteLinkText else { return false }
+        #if os(iOS)
+        UIPasteboard.general.string = invite
+        #endif
+        let token = copyFeedback.markCopied(text: invite)
+        copyReset?.cancel()
+        copyReset = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(CopyFeedbackState.defaultDurationMs))
+            guard !Task.isCancelled, let self else { return }
+            self.copyFeedback.expire(generation: token)
+        }
+        return true
+    }
 
     public func refreshRooms() async {
         guard let session else { return }
@@ -149,6 +178,9 @@ public final class RoomModel {
         readiness = nil
         nudgeReset?.cancel()
         nudgeReset = nil
+        copyReset?.cancel()
+        copyReset = nil
+        copyFeedback.reset()
         playerReady = false
         let leaving = (syncPlay, room, session)
         syncPlay = nil

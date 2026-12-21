@@ -239,7 +239,7 @@ public struct MultiplexTransport<Accessory: View>: View {
                     .frame(width: sideSize, height: sideSize)
                     .multiplexGlass(in: Circle(), interactive: true)
             }
-            .buttonStyle(.plain)
+            .multiplexPressStyle()
             .accessibilityLabel("Back 10 seconds")
             .disabled(isLive)
             .opacity(isLive ? disabledOpacity : 1)
@@ -256,7 +256,7 @@ public struct MultiplexTransport<Accessory: View>: View {
                         y: trackHeight * 0.5
                     )
             }
-            .buttonStyle(.plain)
+            .multiplexPressStyle()
             .accessibilityLabel(isPlaying ? "Pause" : "Play")
 
             Button { skip(back: false) } label: {
@@ -266,7 +266,7 @@ public struct MultiplexTransport<Accessory: View>: View {
                     .frame(width: sideSize, height: sideSize)
                     .multiplexGlass(in: Circle(), interactive: true)
             }
-            .buttonStyle(.plain)
+            .multiplexPressStyle()
             .accessibilityLabel("Forward 10 seconds")
             .disabled(isLive)
             .opacity(isLive ? disabledOpacity : 1)

@@ -41,4 +41,23 @@ public enum MultiplexDeepLink: Sendable, Equatable, Hashable {
 
         return nil
     }
+
+    /// Canonical shareable Universal Link for a Watch Together room (`https://multiplex.gg/r/<id>`).
+    public static func inviteURL(forRoomID id: String) -> URL? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "multiplex.gg"
+        components.path = "/r/\(trimmed)"
+        return components.url
+    }
+
+    /// Shareable invite string for copying to the clipboard: canonical Universal Link when
+    /// encodable, falling back to the trimmed room code.
+    public static func inviteText(forRoomID id: String) -> String? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return inviteURL(forRoomID: trimmed)?.absoluteString ?? trimmed
+    }
 }

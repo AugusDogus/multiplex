@@ -118,20 +118,23 @@ public struct ShowDetailView: View {
                         Task { await selectSeason(season) }
                     } label: {
                         Text(season.title)
-                            .font(theme.font(.caption))
+                            .font(theme.font(.caption).weight(.medium))
                             .foregroundStyle(isSelected ? theme.palette.onAccent.color : theme.palette.textPrimary.color)
-                            .padding(.horizontal, theme.gap)
-                            .padding(.vertical, theme.gap / 2)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, theme.gap * 0.85)
+                            .padding(.vertical, theme.gap * 0.45)
                             .modifier(SeasonPillSurface(isSelected: isSelected))
                     }
-                    .buttonStyle(.plain)
+                    .multiplexPressStyle()
                     .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
                 }
             }
-            .padding(.horizontal, theme.edgeInset)
             .padding(.vertical, theme.gap / 4)
+            .scrollTargetLayout()
         }
         .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
+        .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
         #if os(tvOS)
         .focusSection()
         #endif

@@ -8,11 +8,18 @@ public struct MultiplexTheme: Sendable, Equatable {
     public let tier: MultiplexTier
     public let palette: MultiplexPalette
     public let viewportHeight: Double
+    public let topSafeAreaInset: CGFloat
 
-    public init(tier: MultiplexTier, prefersLight: Bool, viewportHeight: Double) {
+    public init(
+        tier: MultiplexTier,
+        prefersLight: Bool,
+        viewportHeight: Double,
+        topSafeAreaInset: CGFloat = 0
+    ) {
         self.tier = tier
         palette = MultiplexTokens.palette(for: tier, prefersLight: prefersLight)
         self.viewportHeight = viewportHeight
+        self.topSafeAreaInset = max(0, topSafeAreaInset)
     }
 
     public var capabilities: MultiplexTierCapabilities { MultiplexTokens.capabilities(for: tier) }
@@ -77,20 +84,42 @@ extension EnvironmentValues {
     @Entry public var multiplexTheme: MultiplexTheme = .fallback
 }
 
+private struct ViewportMetrics: Equatable, Sendable {
+    let height: Double
+    let topSafeAreaInset: CGFloat
+}
+
 private struct ThemeRoot: ViewModifier {
     let tier: MultiplexTier
     @Environment(\.colorScheme) private var colorScheme
+    @State private var metrics = ViewportMetrics(height: 0, topSafeAreaInset: 0)
 
     func body(content: Content) -> some View {
-        GeometryReader { proxy in
-            let theme = MultiplexTheme(tier: tier, prefersLight: colorScheme == .light, viewportHeight: Double(proxy.size.height))
-            content
-                .environment(\.multiplexTheme, theme)
-                .tint(theme.palette.accent.color)
-                .foregroundStyle(theme.palette.textPrimary.color)
-                .background(theme.palette.canvas.color.ignoresSafeArea())
-        }
-        .preferredColorScheme(MultiplexTokens.capabilities(for: tier).lightMode ? nil : .dark)
+        let fallbackHeight = Double(MultiplexTokens.capabilities(for: tier).logicalHeight)
+        let resolvedHeight = metrics.height > 0 ? metrics.height : fallbackHeight
+        let theme = MultiplexTheme(
+            tier: tier,
+            prefersLight: colorScheme == .light,
+            viewportHeight: resolvedHeight,
+            topSafeAreaInset: metrics.topSafeAreaInset
+        )
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.multiplexTheme, theme)
+            .tint(theme.palette.accent.color)
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .background(theme.palette.canvas.color.ignoresSafeArea())
+            .onGeometryChange(for: ViewportMetrics.self) { proxy in
+                ViewportMetrics(
+                    height: Double(proxy.size.height),
+                    topSafeAreaInset: proxy.safeAreaInsets.top
+                )
+            } action: { newMetrics in
+                if newMetrics.height > 0 {
+                    metrics = newMetrics
+                }
+            }
+            .preferredColorScheme(MultiplexTokens.capabilities(for: tier).lightMode ? nil : .dark)
     }
 }
 

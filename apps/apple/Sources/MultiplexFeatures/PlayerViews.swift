@@ -15,6 +15,7 @@ import SwiftUI
 public struct PlayerScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var chromeVisible = true
     @State private var roomVisible = false
     @State private var tracksVisible = false
@@ -136,7 +137,7 @@ public struct PlayerScreen: View {
                                 } label: {
                                     MultiplexDeckChipLabel("Subtitles", systemImage: "captions.bubble")
                                 }
-                                .buttonStyle(.plain)
+                                .multiplexPressStyle()
                                 .accessibilityLabel("Audio, Subtitles & Quality")
                             }
                             if !isLive && app.player.hasMatchingPlaybackServer {
@@ -165,11 +166,11 @@ public struct PlayerScreen: View {
                 .environment(app)
         }
         .environment(\.chromeBackdrop, state.isHDR ? .hdrVideo : .sdrVideo)
-        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: chromeVisible)
-        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: roomVisible)
-        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: doubleTapIndicator)
-        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.activeMarker?.id)
-        .animation(MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.shouldShowUpNext)
+        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: chromeVisible)
+        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: roomVisible)
+        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: doubleTapIndicator)
+        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.activeMarker?.id)
+        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.shouldShowUpNext)
         .task(id: doubleTapIndicator) {
             guard doubleTapIndicator != nil else { return }
             try? await Task.sleep(for: .milliseconds(650))
@@ -205,7 +206,7 @@ public struct PlayerScreen: View {
                 } label: {
                     MultiplexDeckCircleIcon(systemImage: "xmark")
                 }
-                .buttonStyle(.plain)
+                .multiplexPressStyle()
                 .accessibilityLabel("Close")
 
                 #if os(iOS)
@@ -215,7 +216,7 @@ public struct PlayerScreen: View {
                     } label: {
                         MultiplexDeckCircleIcon(systemImage: state.isPictureInPictureActive ? "pip.exit" : "pip.enter")
                     }
-                    .buttonStyle(.plain)
+                    .multiplexPressStyle()
                     .accessibilityLabel(state.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture")
                     .disabled(!state.isPictureInPicturePossible && !state.isPictureInPictureActive)
                     .opacity((!state.isPictureInPicturePossible && !state.isPictureInPictureActive) ? disabledControlOpacity : 1)
@@ -237,7 +238,7 @@ public struct PlayerScreen: View {
                     } label: {
                         MultiplexDeckCircleIcon(systemImage: "person.2.fill")
                     }
-                    .buttonStyle(.plain)
+                    .multiplexPressStyle()
                     .accessibilityLabel("Watch Together")
                 }
             }
@@ -447,13 +448,13 @@ private struct SkipMarkerPill: View {
     var body: some View {
         Button(action: action) {
             Label(marker.kind == .credits ? "Skip Credits" : "Skip Intro", systemImage: "forward.end.fill")
-                .font(theme.font(.caption))
+                .font(theme.font(.caption).weight(.semibold))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .padding(.horizontal, theme.gap)
                 .padding(.vertical, theme.gap / 2)
                 .multiplexGlass(in: Capsule(), interactive: true)
         }
-        .buttonStyle(.plain)
+        .multiplexPressStyle()
     }
 }
 
@@ -525,14 +526,13 @@ private struct UpNextCard: View {
 private struct TrackPickerSheet: View {
     let dismiss: () -> Void
     @Environment(AppModel.self) private var app
-    @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         let state = app.player.controller.state
         let plexAudio = app.player.current?.audioStreams ?? []
         let plexSubtitles = app.player.current?.subtitleStreams ?? []
-        let audioLabels = MediaStream.disambiguatedLabels(for: plexAudio)
-        let subtitleLabels = MediaStream.disambiguatedLabels(for: plexSubtitles)
+        let audioRows = MediaStream.trackPresentations(for: plexAudio)
+        let subtitleRows = MediaStream.trackPresentations(for: plexSubtitles)
         let usesPlexStreams = app.player.hasMatchingPlaybackServer && (!plexAudio.isEmpty || !plexSubtitles.isEmpty)
         let isLive = app.player.current?.playable == .live
 
@@ -541,7 +541,7 @@ private struct TrackPickerSheet: View {
                 if !isLive && app.player.hasMatchingPlaybackServer {
                     Section("Video Quality") {
                         ForEach(PlaybackQuality.allCases) { option in
-                            trackRow(
+                            MultiplexSheetRow(
                                 title: option.label,
                                 selected: app.player.quality == option
                             ) {
@@ -556,8 +556,10 @@ private struct TrackPickerSheet: View {
                     Section("Audio") {
                         if usesPlexStreams, !plexAudio.isEmpty {
                             ForEach(plexAudio) { stream in
-                                trackRow(
-                                    title: audioLabels[stream.id] ?? stream.label,
+                                let row = audioRows[stream.id] ?? MediaStream.TrackPresentation(title: stream.label)
+                                MultiplexSheetRow(
+                                    title: row.title,
+                                    subtitle: row.detail,
                                     selected: app.player.selectedPlexAudioID == stream.id
                                 ) {
                                     app.player.selectPlexAudioStream(stream.id)
@@ -566,7 +568,10 @@ private struct TrackPickerSheet: View {
                             }
                         } else {
                             ForEach(state.audioTracks) { track in
-                                trackRow(title: track.displayName, selected: track.isSelected) {
+                                MultiplexSheetRow(
+                                    title: track.displayName,
+                                    selected: track.isSelected
+                                ) {
                                     app.player.selectAVAudioTrack(id: track.id)
                                 }
                             }
@@ -577,13 +582,18 @@ private struct TrackPickerSheet: View {
                 if usesPlexStreams ? !plexSubtitles.isEmpty : !state.subtitleTracks.isEmpty {
                     Section("Subtitles") {
                         if usesPlexStreams, !plexSubtitles.isEmpty {
-                            trackRow(title: "Off", selected: app.player.selectedPlexSubtitleID == nil) {
+                            MultiplexSheetRow(
+                                title: "Off",
+                                selected: app.player.selectedPlexSubtitleID == nil
+                            ) {
                                 app.player.selectPlexSubtitleStream(nil)
                                 dismiss()
                             }
                             ForEach(plexSubtitles) { stream in
-                                trackRow(
-                                    title: subtitleLabels[stream.id] ?? stream.label,
+                                let row = subtitleRows[stream.id] ?? MediaStream.TrackPresentation(title: stream.label)
+                                MultiplexSheetRow(
+                                    title: row.title,
+                                    subtitle: row.detail,
                                     selected: app.player.selectedPlexSubtitleID == stream.id
                                 ) {
                                     app.player.selectPlexSubtitleStream(stream.id)
@@ -592,11 +602,17 @@ private struct TrackPickerSheet: View {
                             }
                         } else {
                             let noneSelected = !state.subtitleTracks.contains(where: \.isSelected)
-                            trackRow(title: "Off", selected: noneSelected) {
+                            MultiplexSheetRow(
+                                title: "Off",
+                                selected: noneSelected
+                            ) {
                                 app.player.selectAVSubtitleTrack(id: nil)
                             }
                             ForEach(state.subtitleTracks) { track in
-                                trackRow(title: track.displayName, selected: track.isSelected) {
+                                MultiplexSheetRow(
+                                    title: track.displayName,
+                                    selected: track.isSelected
+                                ) {
                                     app.player.selectAVSubtitleTrack(id: track.id)
                                 }
                             }
@@ -608,21 +624,6 @@ private struct TrackPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: dismiss)
-                }
-            }
-        }
-    }
-
-    private func trackRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                    .font(theme.font(.body))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(theme.palette.accent.color)
                 }
             }
         }
@@ -684,7 +685,9 @@ public struct WatchTogetherInviteSheet: View {
                                             .foregroundStyle(theme.palette.textTertiary.color)
                                     }
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .multiplexPressStyle()
                         }
                     }
                 }
@@ -718,6 +721,10 @@ public struct RoomPanel: View {
             messages: app.room.messages,
             bursts: app.room.bursts,
             canChat: app.room.isActive,
+            inviteCode: app.room.room?.id,
+            isInviteCopied: app.room.copyFeedback.isCopied,
+            inviteToastMessage: app.room.copyFeedback.toastMessage,
+            onCopyInvite: { app.room.copyInviteLink() },
             onSend: { app.room.sendChat($0) },
             onReact: { app.room.react($0) }
         )
@@ -753,8 +760,11 @@ public struct MiniPlayer: View {
                 }
                 Spacer(minLength: 0)
                 Button(state.status == .playing ? "Pause" : "Play", systemImage: state.status == .playing ? "pause.fill" : "play.fill") { app.togglePlay() }
+                    .multiplexPressStyle()
                 Button("Next", systemImage: "forward.fill") { app.player.next() }
+                    .multiplexPressStyle()
                 Button("Repeat", systemImage: repeatSymbol) { app.player.cycleRepeat() }
+                    .multiplexPressStyle()
             }
             .labelStyle(.iconOnly)
             .padding(.horizontal, theme.gap / 2)

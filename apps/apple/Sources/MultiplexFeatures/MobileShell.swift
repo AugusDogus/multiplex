@@ -65,11 +65,12 @@ private struct MusicAccessory: ViewModifier {
     @Environment(\.multiplexTheme) private var theme
 
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom) {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
             if case .music = app.player.presentation {
                 MiniPlayer()
                     .multiplexGlass(in: Capsule(), interactive: true)
                     .padding(.horizontal, theme.edgeInset)
+                    .padding(.bottom, theme.gap / 2)
             }
         }
     }

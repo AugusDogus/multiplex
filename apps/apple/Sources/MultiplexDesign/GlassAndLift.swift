@@ -37,26 +37,158 @@ private struct MultiplexGlass<S: Shape>: ViewModifier {
     }
 }
 
+/// Shared motion constants and curves derived strictly from `MultiplexTokens`.
+public enum MultiplexMotion {
+    /// Tactile press scale (`0.97`), derived symmetrically from `MultiplexTokens.Focus.hoverScale`.
+    public static let pressScale: CGFloat = 1 - CGFloat((MultiplexTokens.Focus.hoverScale - 1) * 0.75)
+
+    /// Entry/exit scale (`0.95`) so toasts and pills never animate from `scale(0)`.
+    public static let subtleEntryScale: CGFloat = 1 - CGFloat((MultiplexTokens.Focus.hoverScale - 1) * 1.25)
+
+    /// Crisp custom ease-out at `liftMs` (160ms) for tactile press feedback. Zero `easeIn`.
+    public static var press: Animation {
+        let e = MultiplexTokens.Motion.easing
+        return .timingCurve(e.x1, e.y1, e.x2, e.y2, duration: Double(MultiplexTokens.Motion.liftMs) / 1000)
+    }
+
+    /// Crisp custom ease-out at `sheetMs` (220ms) for floating bars, headers, and toasts.
+    public static var transition: Animation {
+        let e = MultiplexTokens.Motion.easing
+        return .timingCurve(e.x1, e.y1, e.x2, e.y2, duration: Double(MultiplexTokens.Motion.sheetMs) / 1000)
+    }
+
+    /// Gentle opacity-only ease-out curve used when `accessibilityReduceMotion` is enabled.
+    public static func reducedMotionFade(ms: Int = MultiplexTokens.Motion.liftMs) -> Animation {
+        .easeOut(duration: Double(ms) / 1000)
+    }
+}
+
+/// Consistent tactile press-scale style (`0.97` on press with crisp ease-out) for chips, pills,
+/// transport controls, and sheet rows. Drops scale motion when `accessibilityReduceMotion` is on.
+public struct MultiplexPressButtonStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        PressBody(configuration: configuration)
+    }
+
+    private struct PressBody: View {
+        let configuration: Configuration
+        @Environment(\.multiplexTheme) private var theme
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !reduceMotion ? MultiplexMotion.pressScale : 1)
+                .opacity(configuration.isPressed ? theme.palette.textSecondary.alpha : 1)
+                .animation(
+                    reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+                    value: configuration.isPressed
+                )
+        }
+    }
+}
+
+/// Tactile glass/prominent capsule button style used across hero CTAs and chrome controls.
+/// Honors the Liquid Glass tier gate, HDR backdrop withdrawal, destructive role tinting,
+/// tvOS focus lift, and `accessibilityReduceMotion`.
+public struct MultiplexGlassButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    public init(prominent: Bool = false) {
+        self.prominent = prominent
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        GlassButtonBody(configuration: configuration, prominent: prominent)
+    }
+
+    private struct GlassButtonBody: View {
+        let configuration: Configuration
+        let prominent: Bool
+        @Environment(\.multiplexTheme) private var theme
+        @Environment(\.chromeBackdrop) private var backdrop
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.isFocused) private var isFocused
+
+        private var foregroundColor: Color {
+            if prominent {
+                return theme.palette.onAccent.color
+            }
+            if configuration.role == .destructive {
+                return theme.palette.live.color
+            }
+            return theme.palette.textPrimary.color
+        }
+
+        private var scale: CGFloat {
+            if reduceMotion { return 1 }
+            if configuration.isPressed { return MultiplexMotion.pressScale }
+            #if os(tvOS)
+            if isFocused { return CGFloat(MultiplexTokens.Focus.scale) }
+            #endif
+            return 1
+        }
+
+        var body: some View {
+            let usesGlass = MultiplexGlass<Capsule>.usesGlass(
+                tier: theme.tier,
+                backdrop: backdrop,
+                reduceTransparency: reduceTransparency
+            )
+            let horizontalPad = theme.gap * 0.9
+            let verticalPad = theme.gap * 0.5
+
+            configuration.label
+                .foregroundStyle(foregroundColor)
+                .padding(.horizontal, horizontalPad)
+                .padding(.vertical, verticalPad)
+                .modifier(GlassButtonSurface(prominent: prominent, usesGlass: usesGlass))
+                .overlay {
+                    #if os(tvOS)
+                    Capsule()
+                        .strokeBorder(
+                            MultiplexTokens.Focus.outlineColor.color,
+                            lineWidth: isFocused ? CGFloat(MultiplexTokens.Focus.outlineWidthPx) : 0
+                        )
+                    #endif
+                }
+                .scaleEffect(scale)
+                .opacity(configuration.isPressed ? theme.palette.textSecondary.alpha : 1)
+                .animation(
+                    reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+                    value: configuration.isPressed
+                )
+                .animation(
+                    reduceMotion ? nil : MultiplexTokens.Motion.lift(for: theme.tier),
+                    value: isFocused
+                )
+        }
+    }
+
+    private struct GlassButtonSurface: ViewModifier {
+        let prominent: Bool
+        let usesGlass: Bool
+        @Environment(\.multiplexTheme) private var theme
+
+        func body(content: Content) -> some View {
+            if prominent {
+                content.background(theme.palette.accent.color, in: Capsule())
+            } else if usesGlass {
+                content.glassEffect(.regular.interactive(), in: Capsule())
+            } else {
+                content.background(theme.palette.surface2.color, in: Capsule())
+            }
+        }
+    }
+}
+
 private struct MultiplexGlassButton: ViewModifier {
     let prominent: Bool
-    @Environment(\.multiplexTheme) private var theme
-    @Environment(\.chromeBackdrop) private var backdrop
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        let glass = MultiplexGlass<Capsule>.usesGlass(tier: theme.tier, backdrop: backdrop, reduceTransparency: reduceTransparency)
-        switch (glass, prominent) {
-        case (true, true):
-            content
-                .foregroundStyle(theme.palette.onAccent.color)
-                .buttonStyle(.glassProminent)
-        case (true, false): content.buttonStyle(.glass)
-        case (false, true):
-            content
-                .foregroundStyle(theme.palette.onAccent.color)
-                .buttonStyle(.borderedProminent)
-        case (false, false): content.buttonStyle(.bordered)
-        }
+        content.buttonStyle(MultiplexGlassButtonStyle(prominent: prominent))
     }
 }
 
@@ -66,9 +198,15 @@ extension View {
         modifier(MultiplexGlass(shape: shape, interactive: interactive))
     }
 
-    /// Native glass button style behind the same gate as `multiplexGlass`.
+    /// Native glass button style behind the same gate as `multiplexGlass`, with consistent
+    /// `0.97` tactile press feedback and crisp ease-out motion.
     public func multiplexGlassButton(prominent: Bool = false) -> some View {
         modifier(MultiplexGlassButton(prominent: prominent))
+    }
+
+    /// Consistent `0.97` press-scale button style for chips, pills, and sheet rows.
+    public func multiplexPressStyle() -> some View {
+        buttonStyle(MultiplexPressButtonStyle())
     }
 
     /// Lift: token focus/hover scale, outline and glow. Reduced motion keeps the outline and
@@ -106,7 +244,7 @@ private struct Lift: ViewModifier {
 }
 
 /// Tile button style. tvOS uses the system card style (focus lift, parallax and specular);
-/// iOS/iPadOS uses token Lift for pointer hover and keyboard focus.
+/// iOS/iPadOS uses token Lift for pointer hover and keyboard focus plus tactile `0.97` press scale.
 public struct MultiplexTileButtonStyle: ButtonStyle {
     public init() {}
 
@@ -118,11 +256,17 @@ public struct MultiplexTileButtonStyle: ButtonStyle {
         let configuration: Configuration
         @Environment(\.isFocused) private var isFocused
         @Environment(\.multiplexTheme) private var theme
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
             configuration.label
                 .multiplexLift(cornerRadius: theme.tileRadius, isActive: isFocused)
+                .scaleEffect(configuration.isPressed && !reduceMotion ? MultiplexMotion.pressScale : 1)
                 .opacity(configuration.isPressed ? theme.palette.textSecondary.alpha : 1)
+                .animation(
+                    reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+                    value: configuration.isPressed
+                )
         }
     }
 }

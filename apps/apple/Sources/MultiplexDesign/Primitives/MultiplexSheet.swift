@@ -43,4 +43,68 @@ extension View {
         modifier(MultiplexSheetModifier(isPresented: isPresented, sheet: content))
     }
 }
+
+/// Tactile selectable row for track pickers and settings sheets: crisp SF Symbol `checkmark`,
+/// optional clean metadata subtitle, and consistent `0.97` ease-out press feedback.
+public struct MultiplexSheetRow: View {
+    let title: String
+    let subtitle: String?
+    let selected: Bool
+    let unselectedSymbol: String?
+    let action: () -> Void
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        selected: Bool,
+        unselectedSymbol: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.selected = selected
+        self.unselectedSymbol = unselectedSymbol
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: theme.gap / 2) {
+                VStack(alignment: .leading, spacing: theme.gap / 4) {
+                    Text(title)
+                        .font(theme.font(.body))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .lineLimit(2)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(theme.font(.caption))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(theme.font(.body).weight(.semibold))
+                        .foregroundStyle(theme.palette.accent.color)
+                        .transition(.opacity)
+                } else if let unselectedSymbol {
+                    Image(systemName: unselectedSymbol)
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textTertiary.color)
+                        .transition(.opacity)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .multiplexPressStyle()
+        .animation(
+            reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+            value: selected
+        )
+        .accessibilityAddTraits(selected ? .isSelected : AccessibilityTraits())
+    }
+}
 #endif
