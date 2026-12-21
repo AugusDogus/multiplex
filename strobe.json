@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/@hona/strobe/schema/strobe.v1.json",
+  "unit": "ms",
+  "build": {
+    "command": "bun --filter @multiplex/web build",
+    "output": "apps/web/dist"
+  },
+  "serve": {
+    "command": "bun perf/serve.ts {port}",
+    "ready": "http://127.0.0.1:{port}/",
+    "dir": "apps/web/dist"
+  },
+  "apps": {
+    "desktop": {
+      "kind": "native",
+      "exe": {
+        "linux": "target/release/mpx-desktop",
+        "macos": "target/release/mpx-desktop",
+        "windows": "target/release/mpx-desktop.exe"
+      },
+      "env": {
+        "HOME": "{home}",
+        "XDG_CONFIG_HOME": "{home}/.config",
+        "XDG_CACHE_HOME": "{home}/.cache"
+      },
+      "unset": ["MPX_PLEX_TOKEN"]
+    }
+  }
+}
