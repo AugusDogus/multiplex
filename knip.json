@@ -4,7 +4,13 @@
   "ignoreDependencies": ["@total-typescript/shoehorn"],
   "workspaces": {
     ".": {
-      "entry": ["perf/*.bench.ts", "perf/serve.ts", "perf/fixture.ts", "perf/syncplay-target.ts"]
+      "entry": [
+        "perf/*.bench.ts",
+        "perf/serve.ts",
+        "perf/fixture.ts",
+        "perf/syncplay-target.ts",
+        "perf/companion-target.ts"
+      ]
     },
     "packages/tear": {
       "entry": ["src/*.tear.ts", "src/*.system.ts"]

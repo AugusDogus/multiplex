@@ -1,9 +1,11 @@
 import { js } from "@anomaly/tear/host/js";
 import type { Effect } from "effect";
-import type { Auth } from "../../../../apps/web/src/client/auth";
+import type { Auth, Session } from "../../../../apps/web/src/client/auth";
+import type { SyncPlayError } from "../../../../apps/web/src/client/errors";
 import type { WebClient } from "../../../../apps/web/src/client/index";
 import type { Arbiter } from "../../../../apps/web/src/client/syncplay/arbiter";
 import type { SyncPlaySession } from "../../../../apps/web/src/client/syncplay/session";
+import type { Room } from "../../../../apps/web/src/client/together";
 
 /** One viewer's actions, carried out with the real web client (`createWebClient`). */
 export type PeerAction =
@@ -31,6 +33,8 @@ export type PeerSnapshot = {
   readonly chat: readonly { readonly id: string; readonly body: string }[];
   readonly reactions: readonly string[];
   readonly seats: readonly string[];
+  /** Times this process's SyncPlay watchdog closed a silent link (code 4000). */
+  readonly heartbeatTimeouts: number;
 };
 
 type Ran<A> =
@@ -41,15 +45,23 @@ type Peer = {
   readonly client: WebClient;
   readonly auth: typeof Auth;
   readonly arbiter: typeof Arbiter;
+  /** `client.syncplay`, with the liveness watchdog tuned to tear's virtual clock. */
+  readonly syncplay: (
+    session: Session,
+    room: Room,
+  ) => Effect.Effect<SyncPlaySession, SyncPlayError>;
   /** Runs a client call to completion; its typed failure becomes the reply's message. */
   readonly run: <A, E extends { readonly message: string }>(
     effect: Effect.Effect<A, E>,
   ) => Promise<Ran<A>>;
   readonly swallowSendErrors: boolean;
   sync: SyncPlaySession | null;
+  heartbeatTimeouts: number;
 };
 
 const chatMax = 20;
+/** On tear's virtual clock: a link silent for 2.5s (1.7s idle, 0.8s for a Pong) is dead. */
+const liveness = { idlePingMs: 1700, pongTimeoutMs: 800 } as const;
 
 /**
  * A SyncPlay viewer running the real `@multiplex/web` client in its own process: PIN sign-in on
@@ -62,22 +74,39 @@ const chatMax = 20;
 export function peerHost() {
   return js<Peer, PeerAction, PeerSnapshot>({
     async start(ctx) {
-      const [client, config, auth, arbiter, { Effect, Result }] = await Promise.all([
-        import("../../../../apps/web/src/client/index"),
-        import("../../../../apps/web/src/client/config"),
-        import("../../../../apps/web/src/client/auth"),
-        import("../../../../apps/web/src/client/syncplay/arbiter"),
-        import("effect"),
-      ]);
+      const [client, config, auth, arbiter, together, session, { Effect, Result }] =
+        await Promise.all([
+          import("../../../../apps/web/src/client/index"),
+          import("../../../../apps/web/src/client/config"),
+          import("../../../../apps/web/src/client/auth"),
+          import("../../../../apps/web/src/client/syncplay/arbiter"),
+          import("../../../../apps/web/src/client/together"),
+          import("../../../../apps/web/src/client/syncplay/session"),
+          import("effect"),
+        ]);
       const origin = ctx.urls["emulator"];
       if (origin === undefined) throw new Error("peer host: the system has no emulator node");
+      const web = client.createWebClient({
+        endpoints: config.Endpoints.emulator(origin),
+        identity: config.ClientIdentity.make(`tear-${ctx.node}`),
+      });
       return {
-        client: client.createWebClient({
-          endpoints: config.Endpoints.emulator(origin),
-          identity: config.ClientIdentity.make(`tear-${ctx.node}`),
-        }),
+        client: web,
         auth: auth.Auth,
         arbiter: arbiter.Arbiter,
+        syncplay: (signedIn, room) =>
+          Effect.fromResult(together.Together.syncplayUrl(web.ctx, room)).pipe(
+            Effect.flatMap((url) =>
+              session.connectSyncPlay({
+                url,
+                token: signedIn.token,
+                room: room.id,
+                username: signedIn.user.username,
+                chatMax,
+                liveness,
+              }),
+            ),
+          ),
         run: async (effect) => {
           const result = await Effect.runPromise(Effect.result(effect));
           return Result.isSuccess(result)
@@ -86,6 +115,7 @@ export function peerHost() {
         },
         swallowSendErrors: ctx.bug === "swallow-send-error",
         sync: null,
+        heartbeatTimeouts: 0,
       };
     },
     act: (peer, action, ctx) => perform(peer, action, ctx.node),
@@ -103,6 +133,7 @@ export function peerHost() {
           chat: [],
           reactions: [],
           seats: [],
+          heartbeatTimeouts: peer.heartbeatTimeouts,
         };
       const state = sync.state();
       return {
@@ -116,6 +147,7 @@ export function peerHost() {
         chat: sync.chat().map((m) => ({ id: m.id, body: m.body })),
         reactions: sync.reactions().map((r) => r.id),
         seats: [...sync.seats().keys()].toSorted(),
+        heartbeatTimeouts: peer.heartbeatTimeouts,
       };
     },
     stop: (peer) => peer.sync?.close(),
@@ -148,9 +180,12 @@ async function perform(peer: Peer, action: PeerAction, node: string): Promise<Pe
         : client.rooms.join(session.value, action.room),
     );
     if (!room.ok) return room;
-    const sync = await peer.run(client.syncplay(session.value, room.value, { chatMax }));
+    const sync = await peer.run(peer.syncplay(session.value, room.value));
     if (!sync.ok) return sync;
     peer.sync = sync.value;
+    sync.value.subscribe((event) => {
+      if (event.kind === "Closed" && event.code === 4000) peer.heartbeatTimeouts += 1;
+    });
     return { ok: true, room: room.value.id };
   }
   const sync = peer.sync;

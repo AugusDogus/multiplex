@@ -27,3 +27,16 @@ tasks.test {
     inputs.file(conformanceVectors).withPropertyName("conformanceVectors")
     systemProperty("multiplex.vectors", conformanceVectors.asFile.absolutePath)
 }
+
+/**
+ * Writes the classpath of the Kotlin Tear host (`src/test/kotlin/gg/multiplex/core/tear`), which
+ * `./tear-host` runs for `tear test --host`. The host lives in the test source set: it drives
+ * real `:core` code and is never packaged into the app.
+ */
+tasks.register("tearHostClasspath") {
+    val classpath = sourceSets.test.get().runtimeClasspath
+    val output = layout.buildDirectory.file("tear-host/classpath.txt")
+    inputs.files(classpath)
+    outputs.file(output)
+    doLast { output.get().asFile.writeText(classpath.files.joinToString(File.pathSeparator)) }
+}

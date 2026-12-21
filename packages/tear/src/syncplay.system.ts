@@ -8,6 +8,10 @@
  * At rest, with both viewers connected and nothing held, the room must agree: the same command,
  * play state, position and chat log, and every chat a viewer was told was sent must have reached
  * the room unless a cut or restart could have dropped it.
+ *
+ * Holding `emulator>viewer` long enough is a silent blackhole: no frame, FIN or RST reaches the
+ * viewer, so only its liveness watchdog (2s idle, 1s for a Pong) can notice and close the link.
+ * The watchdog must never fire while frames still flow.
  */
 import { assert, choice, env, expect, test, type Choice, type TestAction } from "@anomaly/tear/mbt";
 import { emulatorHost } from "./hosts/emulator";
@@ -36,6 +40,8 @@ type State = {
   held: string[];
   /** Viewers whose link was cut and who have not reconnected or joined since. */
   cut: PeerName[];
+  /** Viewers whose inbound link (`emulator>viewer`) has been held at some point. */
+  silenced: PeerName[];
   chats: number;
   /**
    * Chats viewers sent, whether they were told it went out, and whether the network may have
@@ -63,13 +69,19 @@ export default test<Act, State, typeof hosts>({
   links: { alice: ["emulator"], bob: ["emulator"] },
   horizonMs: 250,
   allowPending: true,
-  cover: { settled: 40, "settled-after-reconnect": 3, "settled-after-restart": 1 },
+  cover: {
+    settled: 40,
+    "settled-after-reconnect": 3,
+    "settled-after-restart": 1,
+    "blackhole-detected": 1,
+  },
   state: () => ({
     room: null,
     joining: [],
     stale: [],
     held: [],
     cut: [],
+    silenced: [],
     chats: 0,
     chatLog: [],
     events: [],
@@ -88,7 +100,8 @@ export default test<Act, State, typeof hosts>({
         continue;
       }
       if (!snap.open) {
-        send({ kind: "reconnect" }, 8);
+        const blocked = s.held.includes(`emulator>${peer}`) || s.held.includes(`${peer}>emulator`);
+        if (!blocked) send({ kind: "reconnect" }, 12);
         // The chat box stays on screen while disconnected; the send must fail, not vanish.
         send({ kind: "chat", body: `${peer}-${s.chats + 1}` }, 4);
         continue;
@@ -99,9 +112,20 @@ export default test<Act, State, typeof hosts>({
       send({ kind: "react", emoji: "🎉" });
       out.push(choice<Act>(env.cut(`${peer}>emulator`), 3));
     }
-    for (const link of links)
-      out.push(choice<Act>(s.held.includes(link) ? env.release(link) : env.hold(link), 2));
-    out.push(choice<Act>(env.advance(1000), 3));
+    for (const link of links) {
+      const held = s.held.includes(link);
+      const [from, to] = link.split(">");
+      const peerName = from && isPeer(from) ? from : to && isPeer(to) ? to : undefined;
+      const peerSnap = peerName ? snapshotOf(w.snapshots, peerName) : undefined;
+      const isInboundOpen = !held && from === "emulator" && peerSnap?.open === true;
+      const weight = held ? (peerSnap && !peerSnap.open ? 20 : 2) : isInboundOpen ? 4 : 2;
+      out.push(choice<Act>(held ? env.release(link) : env.hold(link), weight));
+    }
+    // A viewer whose inbound link is held is in a blackhole; let time run so its watchdog can tell.
+    const blackholed = peers.some(
+      (p) => s.held.includes(`emulator>${p}`) && snapshotOf(w.snapshots, p)?.open === true,
+    );
+    out.push(choice<Act>(env.advance(1000), blackholed ? 18 : 3));
     out.push(choice<Act>(env.restart("bob"), 1));
     out.push(choice<Act>(env.restart("emulator"), 1));
     return out;
@@ -131,10 +155,14 @@ export default test<Act, State, typeof hosts>({
     const change = (a as { env: EnvChange }).env;
     const link = change.link ?? "";
     switch (change.kind) {
-      case "hold":
+      case "hold": {
         s.held.push(link);
         s.events.push("hold");
+        const [from, to] = link.split(">");
+        if (from === "emulator" && to !== undefined && isPeer(to) && !s.silenced.includes(to))
+          s.silenced.push(to);
         return w.env.hold(link);
+      }
       case "release":
         s.held = s.held.filter((l) => l !== link);
         return w.env.release(link);
@@ -183,7 +211,15 @@ export default test<Act, State, typeof hosts>({
     const a = snapshotOf(w.snapshots, "alice");
     const b = snapshotOf(w.snapshots, "bob");
     if (!a || !b) return;
-    for (const snap of [a, b]) {
+    for (const [peer, snap] of [
+      ["alice", a],
+      ["bob", b],
+    ] as const) {
+      assert(
+        snap.heartbeatTimeouts === 0 || s.silenced.includes(peer),
+        "no-spurious-heartbeat-timeout",
+        `${peer}'s watchdog closed its link ${snap.heartbeatTimeouts} time(s), but frames from the emulator were never held`,
+      );
       const ids = snap.chat.map((m) => m.id);
       assert(
         new Set(ids).size === ids.length,
@@ -212,6 +248,7 @@ export default test<Act, State, typeof hosts>({
         `${c.peer} was told "${c.body}" was sent, but the room never echoed it`,
       );
     }
+    if (a.heartbeatTimeouts > 0 || b.heartbeatTimeouts > 0) w.collect("blackhole-detected");
     const settled =
       a.open &&
       b.open &&

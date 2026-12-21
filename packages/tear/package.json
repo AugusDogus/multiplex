@@ -5,7 +5,7 @@
   "exports": "./src/index.ts",
   "scripts": {
     "test": "bun test",
-    "test:tear": "tear test src/track-switch.tear.ts --runs 200 && tear test src/effect-sync.system.ts --schedule pct --runs 100 && tear test src/syncplay.system.ts --schedule pct --runs 30",
+    "test:tear": "tear test src/track-switch.tear.ts --runs 200 && tear test src/companion.tear.ts --runs 200 && tear test src/effect-sync.system.ts --schedule pct --runs 100 && tear test src/syncplay.system.ts --schedule pct --runs 30",
     "test:tear:web": "bun --filter @multiplex/web build && tear test src/web-syncplay.system.ts --schedule pct --runs 4",
     "typecheck": "tsc -p tsconfig.json"
   },

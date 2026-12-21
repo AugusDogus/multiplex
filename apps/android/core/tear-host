@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Kotlin Tear host for `bunx --bun tear test --host apps/android/core/tear-host`.
+# Serves `android-syncplay` and `android-track-selection` over tear's JSON-lines channel
+# (TEAR_CHANNEL_FDS=3,4, opened through /dev/fd by the JVM).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Gradle must not hold tear's channel descriptors, and its output belongs on stderr.
+(cd "$here/.." && ./gradlew -q :core:tearHostClasspath 3<&- 4<&-) >&2
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$(cat "$here/build/tear-host/classpath.txt")" gg.multiplex.core.tear.TearServeKt
