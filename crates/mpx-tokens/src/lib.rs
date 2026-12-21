@@ -62,7 +62,15 @@ mod tests {
             assert!(caps.min_stroke_px >= 1);
             assert!(caps.poster_width > 0 && caps.poster_height > 0);
         }
-        assert_eq!(TIER4.safe_rect, Rect { x: 24, y: 18, w: 592, h: 444 });
+        assert_eq!(
+            TIER4.safe_rect,
+            Rect {
+                x: 24,
+                y: 18,
+                w: 592,
+                h: 444
+            }
+        );
         assert_eq!(TIER4.min_stroke_px, 2);
     }
 

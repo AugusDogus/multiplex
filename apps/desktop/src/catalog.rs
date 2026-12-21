@@ -509,7 +509,7 @@ impl Session {
             // One time-bounded grid per lineup, independent of the number of channels.
             let end = now + time::Duration::hours(2).whole_seconds().unsigned_abs();
             let path = format!("/{epg}/grid?type=1&beginsAt={now}&endsAt={end}");
-            let mut listings = self.guide_items(&path)?;
+            let mut listings = self.optional_items(&path)?;
             if !listings.iter().flat_map(|i| &i.media).any(|m| {
                 m.channel_identifier
                     .as_ref()
@@ -518,7 +518,7 @@ impl Session {
                     && m.begins_at.is_some_and(|v| v <= now)
                     && m.ends_at.is_some_and(|v| v > now)
             }) {
-                listings.extend(self.guide_items(&format!("/{epg}/hubs/onnow/all"))?);
+                listings.extend(self.optional_items(&format!("/{epg}/hubs/onnow/all"))?);
             }
             for item in listings {
                 for media in item.media {
@@ -566,7 +566,7 @@ impl Session {
         })
     }
 
-    fn guide_items(&self, path: &str) -> Result<Vec<Item>> {
+    fn optional_items(&self, path: &str) -> Result<Vec<Item>> {
         match self.pms::<Response>(path) {
             Err(Error::Status(_, 403 | 404)) => Ok(vec![]),
             response => {
@@ -680,16 +680,10 @@ impl Session {
         )
     }
     pub fn continue_watching(&self) -> Result<Option<LibraryShelf>> {
-        let entries = match self.entries("/hubs/continueWatching") {
-            Err(Error::Status(_, 403 | 404)) => return Ok(None),
-            result => result?,
-        };
-        let items: Vec<_> = entries
+        let items: Vec<_> = self
+            .optional_items("/hubs/continueWatching")?
             .into_iter()
-            .filter_map(|e| match e {
-                Entry::Playable(item, _) => Some(*item),
-                _ => None,
-            })
+            .filter_map(|item| item.recent(&self.endpoint.machine_identifier))
             .collect();
         Ok(items
             .first()
@@ -778,6 +772,17 @@ impl Session {
 }
 
 impl Item {
+    // Regular TV shelves use the series poster. Continue Watching needs the episode frame.
+    fn recent(mut self, machine: &str) -> Option<MediaItem> {
+        self.grandparent_thumb = None;
+        self.thumb = self.thumb.filter(|path| !path.is_empty());
+        self.art = self
+            .art
+            .filter(|path| !path.is_empty())
+            .or(self.grandparent_art.take());
+        self.playable(machine)
+    }
+
     fn playable(self, machine: &str) -> Option<MediaItem> {
         let media = self.media.first()?;
         let part_key = media.part()?.to_owned();

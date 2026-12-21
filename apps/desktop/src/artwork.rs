@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use crate::{catalog::Catalog, net::Session};
-use mpx_protocol::{ArtworkRef, MediaItem, MediaKind};
+use mpx_protocol::{ArtworkRef, LibraryShelf, MediaItem, MediaKind};
 use mpx_tokens::{Aspect, DARK, Rgba8, primitive};
 use rune::Pixels;
 
@@ -56,7 +56,28 @@ pub enum ArtSlot {
     Backdrop,
     /// Shelf tile at the media kind's native aspect ratio.
     Tile,
+    /// Continue Watching frame, independent of the same item's poster.
+    Still,
     Episode,
+}
+
+impl ArtSlot {
+    pub(crate) fn for_shelf(shelf: &LibraryShelf) -> Self {
+        if shelf.shelf_id == "recent" {
+            Self::Still
+        } else {
+            Self::Tile
+        }
+    }
+
+    fn shelf_path(self, item: &MediaItem) -> Option<&String> {
+        let art = references(item);
+        match (self, item) {
+            (Self::Still, MediaItem::Movie(_)) => art.art.as_ref().or(art.thumb.as_ref()),
+            (Self::Still, _) => art.thumb.as_ref().or(art.art.as_ref()),
+            _ => art.thumb.as_ref(),
+        }
+    }
 }
 
 const HUES: [Rgba8; 5] = [
@@ -158,6 +179,7 @@ impl Artwork {
     #[must_use]
     pub const fn slot_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
         match slot {
+            ArtSlot::Still => (primitive::TILE_STILL.w * 32, primitive::TILE_STILL.h * 32),
             ArtSlot::Episode => (
                 primitive::HERO_BACKDROP.w * 16,
                 primitive::HERO_BACKDROP.h * 16,
@@ -678,21 +700,40 @@ pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
         }
     }
     for shelf in &catalog.shelves {
-        let display = crate::catalog::shelf_display_items(shelf);
-        if let Some((_, hero)) = display.first() {
-            let art = references(hero);
-            if let Some(path) = art.art.as_ref().or(art.thumb.as_ref()) {
-                requests.push((hero.key(), hero.media_kind(), ArtSlot::Backdrop, path));
-            }
-        }
-        for (_, item) in display.into_iter().take(10) {
-            if let Some(path) = &references(item).thumb {
-                requests.push((item.key(), item.media_kind(), ArtSlot::Tile, path));
-            }
-        }
+        requests.extend(shelf_requests(shelf));
     }
     fetch_batch(session, &requests);
 }
+
+fn shelf_requests(shelf: &LibraryShelf) -> Vec<(&str, MediaKind, ArtSlot, &String)> {
+    let display = crate::catalog::shelf_display_items(shelf);
+    let mut requests = Vec::new();
+    if let Some((_, hero)) = display.first() {
+        let art = references(hero);
+        if let Some(path) = art.art.as_ref().or(art.thumb.as_ref()) {
+            requests.push((hero.key(), hero.media_kind(), ArtSlot::Backdrop, path));
+        }
+    }
+    let slot = ArtSlot::for_shelf(shelf);
+    for (_, item) in display.into_iter().take(10) {
+        if let Some(path) = slot.shelf_path(item) {
+            requests.push((item.key(), item.media_kind(), slot, path));
+        }
+    }
+    requests
+}
+
+pub(crate) fn refresh_recent(
+    session: &Session,
+    shelf: &LibraryShelf,
+    previous: Option<&LibraryShelf>,
+) {
+    let old = previous.map(shelf_requests).unwrap_or_default();
+    let mut requests = shelf_requests(shelf);
+    requests.retain(|request| !old.contains(request));
+    fetch_batch(session, &requests);
+}
+
 pub(crate) fn prefetch_episodes(session: &Session, entries: &[(String, String)]) {
     let requests: Vec<_> = entries
         .iter()

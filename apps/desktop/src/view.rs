@@ -19,7 +19,7 @@ use crate::state::{
 use crate::tokens::{self, space, veil};
 use crate::{in_window::Setting, live::Command, state::Panel};
 
-const P: Palette = tokens::desktop_palette(false);
+pub(crate) const P: Palette = tokens::desktop_palette(false);
 const VIEW_W: f32 = crate::DEFAULT_WINDOW_SIZE.0;
 const VIEW_H: f32 = crate::DEFAULT_WINDOW_SIZE.1;
 /// Full-bleed backdrop height from `primitive::HERO_HEIGHT_VH`.
@@ -73,15 +73,15 @@ static ICON_USERS: Icon = Icon {
     body: r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-fn c(token: Rgba8) -> Color {
+pub(crate) fn c(token: Rgba8) -> Color {
     tokens::rgba(token)
 }
 
-fn a(token: Rgba8, opacity: f32) -> Color {
+pub(crate) fn a(token: Rgba8, opacity: f32) -> Color {
     tokens::rgba_with_opacity(token, opacity)
 }
 
-fn font(role: TypeRole, boost: f32) -> TextStyle {
+pub(crate) fn font(role: TypeRole, boost: f32) -> TextStyle {
     tokens::text_style(role, VIEW_H, boost)
 }
 
@@ -235,7 +235,7 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .fill(c(P.canvas))
         .child(hero_backdrop(s))
         .child(content);
-    panel(s, root)
+    s.overlays.draw(panel(s, root))
 }
 
 fn hero_backdrop(s: &DesktopState) -> El {
@@ -265,7 +265,10 @@ fn hero_backdrop(s: &DesktopState) -> El {
             FRAC_PI_2,
             [
                 (0.0, a(P.canvas, veil::SCRIM)),
-                (0.3, a(P.canvas, veil::GLASS)),
+                (
+                    primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.,
+                    a(P.canvas, veil::GLASS),
+                ),
                 (0.62, a(P.canvas, veil::FAINT)),
                 (1.0, a(P.canvas, 0.0)),
             ],
@@ -276,18 +279,23 @@ fn hero_backdrop(s: &DesktopState) -> El {
             [VIEW_W * 0.55, HERO_H * 0.75],
             [(0.0, a(key, veil::RAISED)), (1.0, a(key, 0.0))],
         ))
-        // Top veil for the header and an eased fade into the canvas below.
+        // Fade the hero into the canvas, then shade the header independently of hero height.
         .child(full(el()).linear_gradient(
             PI,
             [
-                (0.0, a(P.canvas, veil::GLASS)),
-                (0.16, a(P.canvas, 0.0)),
+                (0.0, a(P.canvas, 0.0)),
                 (0.5, a(P.canvas, veil::FAINT)),
                 (0.74, a(P.canvas, veil::GLASS)),
                 (0.9, a(P.canvas, veil::SCRIM)),
                 (1.0, c(P.canvas)),
             ],
         ))
+        .child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h(HEADER_H * 3.)
+                .linear_gradient(PI, [(0., a(P.canvas, veil::SCRIM)), (1., a(P.canvas, 0.))]),
+        )
 }
 
 fn header_bar(s: &DesktopState) -> El {
@@ -317,9 +325,9 @@ fn header_bar(s: &DesktopState) -> El {
         .gap(space::XS)
         .padding(space::XS)
         .radius(PILL)
-        .fill(a(P.canvas, veil::TRACK))
+        .fill(a(P.canvas, veil::GLASS))
         .backdrop_blur(space::XL)
-        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .border(space::LINE, a(P.text_primary, veil::RAISED))
         .children(
             home.into_iter()
                 .map(|i| (i, "Home", "home"))
@@ -351,7 +359,7 @@ fn header_bar(s: &DesktopState) -> El {
                                 .color(if active {
                                     c(P.text_primary)
                                 } else {
-                                    c(P.text_tertiary)
+                                    c(P.text_secondary)
                                 }),
                         );
                     if active {
@@ -419,9 +427,9 @@ fn header_bar(s: &DesktopState) -> El {
         .pr(space::LG)
         .py(space::XS + space::XS / 2.0)
         .radius(PILL)
-        .fill(a(P.canvas, veil::TRACK))
+        .fill(a(P.canvas, veil::GLASS))
         .backdrop_blur(space::XL)
-        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .border(space::LINE, a(P.text_primary, veil::RAISED))
         .child(avatars)
         .child(
             col()
@@ -449,17 +457,27 @@ fn header_bar(s: &DesktopState) -> El {
                             if in_room {
                                 P.sync_active
                             } else {
-                                P.text_tertiary
+                                P.text_secondary
                             },
                         ))),
                 ),
         );
 
     let brand = if s.is_live() && s.server_name.is_some() {
+        let hint = if cfg!(target_os = "macos") {
+            "Search  ⌘K"
+        } else {
+            "Search  /"
+        };
         let label = s
             .search_text()
-            .map_or_else(|| "Search  /".into(), |q| format!("{q}_"));
-        brand.child(action("search", label, DesktopState::begin_search).max_w(VIEW_W / 7.))
+            .map_or_else(|| hint.into(), |q| format!("{q}_"));
+        brand.child(
+            action("search", label, DesktopState::begin_search)
+                .backdrop_blur(space::XL)
+                .border(space::LINE, a(P.text_primary, veil::TRACK))
+                .max_w(VIEW_W / 7.),
+        )
     } else {
         brand
     };
@@ -485,6 +503,54 @@ fn header_bar(s: &DesktopState) -> El {
                 .flex_basis(0.0)
                 .justify_end()
                 .child(presence),
+        )
+}
+
+fn media_headings(item: &MediaItem) -> (String, String) {
+    match item {
+        MediaItem::Tv(ep) => (
+            ep.series_title.clone(),
+            format!(
+                "S{:02}E{:02} · {}",
+                ep.season_index, ep.episode_index, ep.title
+            ),
+        ),
+        MediaItem::Movie(movie) if movie.duration_ms > 0 => {
+            let minutes = movie.duration_ms.div_ceil(60_000);
+            let runtime = match (minutes / 60, minutes % 60) {
+                (0, m) => format!("{m}m"),
+                (h, 0) => format!("{h}h"),
+                (h, m) => format!("{h}h {m}m"),
+            };
+            let meta = match movie.year {
+                Some(year) => format!("{year} · {runtime}"),
+                None => runtime,
+            };
+            (movie.title.clone(), meta)
+        }
+        _ => (media_item_title(item), media_item_subtitle(item)),
+    }
+}
+
+fn utility(
+    key: &'static str,
+    label: &'static str,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .on_press(press)
+        .focusable(true)
+        .px(space::SM)
+        .py(space::SM)
+        .radius(tokens::tile_radius())
+        .hover(a(P.text_primary, veil::RAISED))
+        .child(
+            text(label)
+                .font(font(TypeRole::Overline, 200.))
+                .color(c(P.text_primary))
+                .text_shadow(0., space::LINE, space::SM, a(P.canvas, veil::SCRIM)),
         )
 }
 
@@ -518,11 +584,7 @@ fn hero_section(s: &DesktopState) -> El {
         .hover_scale(focus::HOVER_SCALE)
         .shadow(space::SM, space::XL, a(P.canvas, veil::GLASS))
         .on_press(|state: &mut DesktopState| state.play_selected())
-        .child(
-            text("\u{25B6}")
-                .font(font(TypeRole::Overline, 0.0))
-                .color(c(P.on_accent)),
-        )
+        .child(icon(&ICON_PLAY, space::LG).color(c(P.on_accent)))
         .child(
             text(cta_label)
                 .font(font(TypeRole::Caption, 300.0))
@@ -539,17 +601,22 @@ fn hero_section(s: &DesktopState) -> El {
             .shadow(0.0, tokens::focus_glow_radius() * 2.0, c(focus::GLOW_COLOR));
     }
 
-    let room_button = el()
+    let room_button = row()
         .key("hero-room")
         .role("button")
         .label("Toggle Watch Together Room")
         .on_press(DesktopState::toggle_room_panel)
-        .px(space::XL)
+        .focusable(true)
+        .items_center()
+        .gap(space::SM)
+        .px(space::LG)
         .py(space::SM + space::XS / 2.0)
         .radius(PILL)
-        .fill(a(P.text_primary, veil::RAISED))
+        .fill(a(P.surface2, veil::GLASS))
         .backdrop_blur(space::XL)
-        .border(space::LINE, a(P.text_primary, veil::SOFT))
+        .border(space::LINE, a(P.text_primary, veil::TRACK))
+        .hover(c(P.surface3))
+        .child(icon(&ICON_USERS, space::LG).color(c(P.text_primary)))
         .child(
             text(if s.show_room_panel {
                 "Hide Room"
@@ -565,18 +632,22 @@ fn hero_section(s: &DesktopState) -> El {
         _ => None,
     };
 
+    let (title, meta) = match featured {
+        Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => media_headings(item),
+        _ => (s.active_title.clone(), s.active_subtitle.clone()),
+    };
     let mut copy = col()
         .gap(space::XS + space::XS / 2.0)
         .max_w(VIEW_W * primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.0 * 1.4)
         .child(
-            text(s.active_title.as_str())
+            text(title)
                 .truncate()
                 .font(font(TypeRole::Display, 400.0))
                 .color(c(P.text_primary))
                 .text_shadow(0.0, space::XS / 2.0, space::LG, a(P.canvas, veil::GLASS)),
         )
         .child(
-            text(s.active_subtitle.as_str())
+            text(meta)
                 .truncate()
                 .font(font(TypeRole::Caption, 100.0))
                 .color(c(P.text_secondary)),
@@ -595,15 +666,32 @@ fn hero_section(s: &DesktopState) -> El {
 
     let mut actions = row()
         .items_center()
-        .gap(space::MD)
+        .gap(space::LG)
         .child(cta)
         .child(room_button);
     if s.is_live()
         && let Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) = featured
     {
+        let mut tools = row().items_center().gap(space::XS);
+        if let MediaItem::Tv(ep) = item
+            && !ep.series_rating_key.is_empty()
+        {
+            let id = ep.series_rating_key.clone();
+            let title = ep.series_title.clone();
+            tools = tools.child(utility("episodes", "Episodes", move |s| {
+                s.send(Command::Children(id.clone(), title.clone()))
+            }));
+        }
+        if !s.show_room_panel {
+            tools = tools.child(utility("download", "Download", |s| {
+                if let Some(item) = s.featured_item() {
+                    s.send(Command::Download(Box::new(item.clone())));
+                }
+            }));
+        }
         let key = item.key().to_owned();
         let watched = s.watched.contains(&key);
-        actions = actions.child(action(
+        actions = actions.child(tools.child(utility(
             "watched",
             if watched {
                 "Mark unwatched"
@@ -611,30 +699,14 @@ fn hero_section(s: &DesktopState) -> El {
                 "Mark watched"
             },
             move |s| s.send(Command::Watched(key.clone(), !watched)),
-        ));
-        if !s.show_room_panel {
-            actions = actions.child(action("download", "Download", |s| {
-                if let Some(item) = s.featured_item() {
-                    s.send(Command::Download(Box::new(item.clone())));
-                }
-            }));
-        }
-        if let MediaItem::Tv(ep) = item
-            && !ep.series_rating_key.is_empty()
-        {
-            let id = ep.series_rating_key.clone();
-            let title = ep.series_title.clone();
-            actions = actions.child(action("episodes", "Episodes", move |s| {
-                s.send(Command::Children(id.clone(), title.clone()))
-            }));
-        }
+        )));
     }
     col()
         .key("multiplex-hero")
         .role("region")
         .label("Featured Hero")
         .w_full()
-        .gap(space::MD)
+        .gap(space::LG)
         .child(copy)
         .child(actions)
 }
@@ -668,7 +740,10 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
         .gap(space::MD)
         .children(visible.into_iter().map(|(shelf_idx, shelf)| {
             let is_poster = matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv);
-            let count = if s.show_room_panel {
+            let slot = ArtSlot::for_shelf(shelf);
+            let count = if slot == ArtSlot::Still {
+                if s.show_room_panel { 3 } else { 5 }
+            } else if s.show_room_panel {
                 4
             } else if is_poster {
                 7
@@ -699,7 +774,11 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
             let art_w = ((width + space::LG) / count as f32 - space::LG)
                 .floor()
                 .max(space::XL);
-            let aspect = Artwork::tile_aspect(shelf.kind);
+            let aspect = if slot == ArtSlot::Still {
+                primitive::TILE_STILL
+            } else {
+                Artwork::tile_aspect(shelf.kind)
+            };
             let row_h = art_w * aspect.h as f32 / aspect.w as f32;
             col()
                 .key(format!("shelf-{}", shelf.shelf_id))
@@ -720,7 +799,7 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
                         .gap(space::LG)
                         .children(display_items.into_iter().skip(start).take(count).map(
                             |(tile_idx, item)| {
-                                tile_card(s, shelf_idx, tile_idx, item, art_w, row_h)
+                                tile_card(s, shelf_idx, tile_idx, item, slot, art_w, row_h)
                             },
                         )),
                 )
@@ -736,6 +815,7 @@ fn tile_card(
     shelf_idx: usize,
     tile_idx: usize,
     tile: Tile<'_>,
+    slot: ArtSlot,
     art_w: f32,
     row_h: f32,
 ) -> El {
@@ -753,16 +833,7 @@ fn tile_card(
             0,
         ),
         Tile::Item(item) => {
-            let (title, subtitle) = match item {
-                MediaItem::Tv(ep) => (
-                    ep.series_title.clone(),
-                    format!(
-                        "S{:02}E{:02} · {}",
-                        ep.season_index, ep.episode_index, ep.title
-                    ),
-                ),
-                _ => (media_item_title(item), media_item_subtitle(item)),
-            };
+            let (title, subtitle) = media_headings(item);
             (
                 item.key(),
                 item.media_kind(),
@@ -778,7 +849,7 @@ fn tile_card(
         .label(format!("{title} artwork"))
         .size(art_w, row_h)
         .radius(tokens::tile_radius())
-        .pixels_fit(&s.art.by_key(id, kind, ArtSlot::Tile), SurfaceFit::Fill)
+        .pixels_fit(&s.art.by_key(id, kind, slot), SurfaceFit::Fill)
         .clip_rounded(tokens::tile_radius())
         .border(space::LINE, a(P.text_primary, veil::FAINT))
         .motion(tokens::lift_spring())
@@ -815,7 +886,7 @@ fn tile_card(
                 )
                 .child(
                     el().pin(Some(space::SM), None, Some(space::SM), Some(space::SM))
-                        .h(space::XS - space::LINE)
+                        .h(space::XS)
                         .radius(PILL)
                         .fill(a(P.text_primary, veil::TRACK))
                         .child(
@@ -990,6 +1061,33 @@ fn room_panel(s: &DesktopState) -> El {
         ("WAITING FOR SEATS", P.warning)
     };
 
+    let mut title = row().w_full().items_center().gap(space::SM).child(
+        text(s.room.room_title.as_str())
+            .grow(1.)
+            .min_w(0.)
+            .truncate()
+            .font(font(TypeRole::Title, 300.0))
+            .color(c(P.text_primary)),
+    );
+    if !s.room.room_id.is_empty() {
+        title = title.child(
+            el().key("copy-invite")
+                .role("button")
+                .label("Copy invite link")
+                .focusable(true)
+                .on_press(crate::overlays::Overlays::copy_invite)
+                .px(space::MD)
+                .py(space::SM)
+                .radius(PILL)
+                .fill(a(P.text_primary, veil::SOFT))
+                .hover(a(P.text_primary, veil::RAISED))
+                .child(
+                    text("Copy link")
+                        .font(font(TypeRole::Overline, 200.))
+                        .color(c(P.text_primary)),
+                ),
+        );
+    }
     let header = col()
         .w_full()
         .gap(space::XS)
@@ -1005,12 +1103,7 @@ fn room_panel(s: &DesktopState) -> El {
                 )
                 .child(status_pill(lobby_status, lobby_tint)),
         )
-        .child(
-            text(s.room.room_title.as_str())
-                .truncate()
-                .font(font(TypeRole::Title, 300.0))
-                .color(c(P.text_primary)),
-        );
+        .child(title);
 
     let header = if s.is_live() && s.room.room_id.is_empty() && !s.is_offline() {
         header.child(action("invite-friends", "Invite a friend", |s| {
@@ -1644,7 +1737,7 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscree
         chrome = chrome.child(transport_overlay(s));
     }
     root = root.child(chrome);
-    panel(s, root)
+    s.overlays.draw(panel(s, root))
 }
 
 fn settings(s: &DesktopState, mut list: El) -> El {

@@ -372,6 +372,7 @@ pub struct DesktopState {
     wake: Option<rune::Waker>,
     mcp: Option<crate::mcp::Control>,
     pub(crate) panel: Panel,
+    pub(crate) overlays: crate::overlays::Overlays,
     pub(crate) cinema: Cinema,
     pub(crate) shows: Vec<crate::catalog::Show>,
     picked: Option<Box<MediaItem>>,
@@ -415,6 +416,7 @@ impl DesktopState {
             mcp: None,
             wake: None,
             panel: Panel::Closed,
+            overlays: Default::default(),
             cinema: Cinema::default(),
             shows: vec![],
             picked: None,
@@ -851,7 +853,8 @@ impl DesktopState {
                     }
                     self.set_offset(&key, 0);
                 }
-                Update::Recent(shelf) => {
+                Update::Recent(shelf, art) => {
+                    self.art.extend(art);
                     self.shelves.truncate(crate::catalog::TABS.len());
                     if let Some(shelf) = shelf {
                         for item in &shelf.items {
@@ -1309,7 +1312,7 @@ impl DesktopState {
                     self.toggle_playback();
                     return true;
                 }
-                Key::Text(t) if matches!(t.as_str(), "1" | "2" | "3" | "4" | "5" | "/") => {
+                Key::Text(t) if matches!(t.as_str(), "1" | "2" | "3" | "4" | "5") => {
                     return true;
                 }
                 _ => {}
@@ -1349,7 +1352,6 @@ impl DesktopState {
                 }
                 "f" | "g" if in_room => self.react("CLAP"),
                 "l" if in_room => self.send(Command::Leave),
-                "/" => self.begin_search(),
                 "a" | "s" if self.player.is_some() => self.panel = Panel::Settings,
                 "1" | "2" | "3" | "4" | "5" => self.browse(usize::from(t.as_bytes()[0] - b'1'), 0),
                 " " if self.player.is_none() => self.play_selected(),
@@ -1514,6 +1516,10 @@ impl DesktopState {
         if self.muted { 0 } else { self.volume }
     }
 
+    fn toggle_mute(&mut self) {
+        self.set_volume(if self.muted { self.volume } else { 0 });
+    }
+
     /// Keep the last audible level when the slider reaches silence.
     pub fn set_volume(&mut self, percent: u8) {
         if self.audible_volume() == percent {
@@ -1553,9 +1559,7 @@ impl DesktopState {
                 TransportControl::PlayPause => self.toggle_playback(),
                 TransportControl::SeekBack => self.seek_relative_ms(-15_000),
                 TransportControl::SeekForward => self.seek_relative_ms(15_000),
-                TransportControl::ToggleMute => {
-                    self.set_volume(if self.muted { self.volume } else { 0 })
-                }
+                TransportControl::ToggleMute => self.toggle_mute(),
                 TransportControl::ToggleRoom => self.toggle_room_panel(),
             },
         }
@@ -1563,6 +1567,24 @@ impl DesktopState {
 
     /// Handles scripted and live keyboard / D-pad navigation. Returns `true` when consumed.
     pub fn handle_key(&mut self, key: &Key) -> bool {
+        let help = matches!(key, Key::Text(t) if t == "?");
+        if self.overlays.shortcuts {
+            if help || *key == Key::Escape {
+                self.overlays.shortcuts = false;
+            }
+            return true;
+        }
+        if matches!(self.input, Input::Browse) {
+            if help {
+                self.overlays.shortcuts = true;
+                return true;
+            }
+            let search = *key == Key::Command('k') || matches!(key, Key::Text(t) if t == "/");
+            if search && self.player.is_none() && self.server_name.is_some() {
+                self.begin_search();
+                return true;
+            }
+        }
         self.reveal_controls();
         if self.is_live() && self.live_key(key) {
             self.key_events_handled += 1;
@@ -1596,6 +1618,10 @@ impl DesktopState {
             Key::Text(txt) => match txt.as_str() {
                 " " => {
                     self.toggle_playback();
+                    true
+                }
+                "m" | "M" => {
+                    self.toggle_mute();
                     true
                 }
                 "r" | "R" => {
@@ -1994,6 +2020,46 @@ fn demo_shelves() -> Vec<LibraryShelf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_shortcuts_respect_text_entry_and_help_captures_keys() {
+        use rune::{KeyEvent, Mods};
+        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+        rt.state.mode = Mode::Snapshot;
+        rt.state.server_name = Some("Plex".into());
+        rt.frame(0.);
+        for (key, mods) in [
+            (Key::Command('k'), Mods::CMD),
+            (Key::Text("k".into()), Mods::CTRL),
+            (Key::Text("/".into()), Mods::NONE),
+        ] {
+            rt.key(KeyEvent { key, mods });
+            rt.frame(0.);
+            assert_eq!(rt.state.search_text(), Some(""));
+            rt.state.handle_key(&Key::Text("?".into()));
+            assert_eq!(rt.state.search_text(), Some("?"));
+            rt.state.handle_key(&Key::Escape);
+        }
+        let help = Key::Text("?".into());
+        for dismiss in [Key::Escape, help.clone()] {
+            rt.key(KeyEvent {
+                key: help.clone(),
+                mods: Mods::SHIFT,
+            });
+            rt.frame(0.);
+            assert!(rt.find("keyboard-shortcuts").is_some());
+            rt.state.handle_key(&Key::Text("m".into()));
+            assert!(!rt.state.muted);
+            rt.key(KeyEvent {
+                key: dismiss,
+                mods: Mods::NONE,
+            });
+            rt.frame(0.);
+            assert!(rt.find("keyboard-shortcuts").is_none());
+        }
+        rt.state.handle_key(&Key::Text("m".into()));
+        assert!(rt.state.muted);
+    }
+
     #[test]
     fn offline_controls_switch_embedded_tracks_and_poll_captions()
     -> Result<(), Box<dyn std::error::Error>> {

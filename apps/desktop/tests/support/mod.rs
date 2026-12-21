@@ -224,7 +224,18 @@ pub fn serve_with_requests(
                     json!({"MediaContainer":{"Metadata":[]}})
                 } else {
                     let mut page = playable("101", "movie", "First Light", "/movie.m3u8");
-                    page["MediaContainer"]["Metadata"][0]["viewOffset"] = json!(offset);
+                    let items = page["MediaContainer"]["Metadata"]
+                        .as_array_mut()
+                        .ok_or("metadata")?;
+                    items[0]["viewOffset"] = json!(offset);
+                    items[0]["thumb"] = json!("/thumb/0");
+                    items[0]["art"] = json!("/art/0");
+                    items.push(json!({
+                        "ratingKey":"203","type":"episode","title":"Orbit",
+                        "grandparentTitle":"Launch","grandparentRatingKey":"show-120",
+                        "index":2,"parentIndex":1,"thumb":"/still/2","grandparentThumb":"/poster",
+                        "grandparentArt":"/art/0","Media":[{"Part":[{"key":"/tv.m3u8"}]}]
+                    }));
                     page
                 }
             }
@@ -371,6 +382,8 @@ pub fn serve_with_requests(
             ("GET", "/photo/:/transcode") => {
                 let (width, height) = match query {
                     "width=1024&height=576&minSize=1&upscale=1&url=%2Fart%2F0" => (16, 9),
+                    "width=512&height=288&minSize=1&upscale=1&url=%2Fart%2F0" => (32, 18),
+                    "width=512&height=288&minSize=1&upscale=1&url=%2Fstill%2F2" => (48, 27),
                     "width=256&height=384&minSize=1&upscale=1&url=%2Fthumb%2F0" => (2, 3),
                     "width=256&height=384&minSize=1&upscale=1&url=%2Fthumb%2F1" => {
                         write!(

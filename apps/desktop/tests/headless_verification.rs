@@ -128,6 +128,26 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
 }
 
 #[test]
+fn copying_a_room_invite_shows_temporary_feedback() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.frame(0.);
+    rt.click("copy-invite");
+    rt.frame(0.);
+    assert_eq!(
+        board.content(),
+        Some(rune::ClipboardContent::new(format!(
+            "https://multiplex.gg/r/{}",
+            rt.state.room.room_id
+        )))
+    );
+    assert!(rt.find_by_role("status", "Invite link copied").is_ok());
+    rt.frame(3.);
+    assert!(rt.find_by_role("status", "Invite link copied").is_err());
+}
+
+#[test]
 fn transport_dock_centers_playback_and_keeps_audio_local() -> Result<(), String> {
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
     rt.frame(0.0);

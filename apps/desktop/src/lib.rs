@@ -11,6 +11,7 @@ pub mod in_window;
 mod live;
 mod mcp;
 pub mod net;
+mod overlays;
 pub mod playback;
 pub mod quality;
 pub mod state;
@@ -30,7 +31,14 @@ pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (
 );
 
 fn on_key(state: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if state.fullscreen_key(&ev.key) {
+    if (ev.mods.ctrl || ev.mods.cmd)
+        && !ev.mods.alt
+        && !ev.mods.shift
+        && matches!(&ev.key, rune::Key::Text(t) if t.eq_ignore_ascii_case("k"))
+    {
+        return state.handle_key(&rune::Key::Command('k'));
+    }
+    if !state.overlays.shortcuts && state.fullscreen_key(&ev.key) {
         state.reveal_controls();
         tx.toggle_full_screen();
         return true;
@@ -48,7 +56,7 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
     AppSpec {
         on_key: Some(on_key),
         setup: Some(DesktopState::setup),
-        poll: Some(|state, _, _| state.poll_live()),
+        poll: Some(|state, now, _| state.poll_live() | state.overlays.poll(now)),
         scenes: &[
             ("home", |s: &mut DesktopState| {
                 s.show_room_panel = false;

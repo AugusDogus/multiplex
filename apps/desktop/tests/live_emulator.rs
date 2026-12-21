@@ -299,6 +299,54 @@ fn emulator_hls_in_window() -> TestResult {
 }
 
 #[test]
+fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = std::thread::spawn(move || support::serve(listener));
+    let session = sign_in(&origin)?;
+    session.timeline("101", "paused", 25200, 120000)?;
+    let catalog = session.catalog()?;
+    prefetch_artwork(&session, &catalog);
+    session.delete("room-1")?;
+    server
+        .join()
+        .map_err(|_| "fixture thread")?
+        .map_err(|e| e.to_string())?;
+
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state
+        .hydrate(catalog, mpx_desktop::state::WatchTogetherState::demo());
+    let tab = rt.state.selection.0;
+    let shelf = &rt.state.shelves[tab];
+    assert_eq!(shelf.shelf_id, "recent");
+    assert_eq!(
+        rt.state.art.pixels(&shelf.items[0], ArtSlot::Tile).size(),
+        (2, 3)
+    );
+    assert_eq!(
+        rt.state.art.pixels(&shelf.items[0], ArtSlot::Still).size(),
+        (32, 18)
+    );
+    assert_eq!(
+        rt.state.art.pixels(&shelf.items[1], ArtSlot::Still).size(),
+        (48, 27)
+    );
+    rt.state.browse(tab, 1);
+    rt.frame(0.);
+    let key = format!("tile-art-{tab}-0");
+    let [_, _, w, h] = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_ref() == Some(&key))
+        .ok_or("missing still")?
+        .rect;
+    assert!((w / h - 16. / 9.).abs() < 0.02);
+    let tree = accessibility_json_string(&rt);
+    assert!(tree.contains("S01E02 · Orbit"));
+    Ok(())
+}
+
+#[test]
 fn verified_server_search_children_streams_and_playback_history() -> TestResult {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
