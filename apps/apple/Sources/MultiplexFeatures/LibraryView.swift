@@ -59,6 +59,9 @@ public struct LibraryView: View {
             LibraryDestinationContent(destination: current, reveal: { open($0) })
                 .id(current)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                #if os(iOS)
+                .multiplexTabBarEdgeProtection()
+                #endif
                 .safeAreaInset(edge: .top, spacing: 0) {
                     header(available: available, current: current)
                 }
@@ -103,6 +106,8 @@ public struct LibraryView: View {
                 ServerSwitcherMenu(floatingPill: true)
             }
             .padding(.horizontal, theme.edgeInset)
+            // Trailing margin clears the right-edge fade so the last section never crowds the edge.
+            let fadeWidth = theme.gap * 1.5
             ScrollView(.horizontal) {
                 HStack(spacing: theme.gap) {
                     ForEach(available, id: \.self) { destination in
@@ -111,7 +116,19 @@ public struct LibraryView: View {
                 }
             }
             .scrollIndicators(.hidden)
-            .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
+            .contentMargins(.leading, theme.edgeInset, for: .scrollContent)
+            .contentMargins(.trailing, theme.edgeInset + fadeWidth, for: .scrollContent)
+            .mask {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(
+                        colors: [theme.palette.canvas.color, theme.palette.canvas.color.opacity(0)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: fadeWidth)
+                }
+            }
         }
         .padding(.top, theme.gap / 2)
         .background(theme.palette.canvas.color.ignoresSafeArea(edges: .top))
@@ -185,9 +202,11 @@ struct LibraryDestinationContent: View {
 
 /// Poster grid for every library of one kind: three crisp posters across on compact iPhones,
 /// adaptive poster columns on iPad and Apple TV. Multiple libraries get quiet section headers.
+/// A compact item count and sort menu (Recently Added by default, like Web and Desktop) lead.
 struct LibraryGrid: View {
     let kind: MediaKind
     let reveal: (MediaItem) -> Void
+    @State private var sort = LibrarySort.recentlyAdded
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
@@ -215,6 +234,9 @@ struct LibraryGrid: View {
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: theme.gap) {
+                if !libraries.isEmpty {
+                    sortBar(itemCount: libraries.reduce(0) { $0 + $1.items.count })
+                }
                 ForEach(libraries) { library in
                     VStack(alignment: .leading, spacing: theme.gap / 2) {
                         if libraries.count > 1 {
@@ -224,7 +246,7 @@ struct LibraryGrid: View {
                                 .accessibilityAddTraits(.isHeader)
                         }
                         LazyVGrid(columns: columns, alignment: .leading, spacing: theme.gap * 0.75) {
-                            ForEach(library.items) { item in
+                            ForEach(sort.sorted(library.items)) { item in
                                 ItemTile(item: item, shape: shape, width: isCompact ? tileWidth : nil) {
                                     reveal(item)
                                 }
@@ -243,6 +265,32 @@ struct LibraryGrid: View {
         }
         .refreshable { await app.refresh() }
         .navigationTitle(kind.label)
+    }
+
+    private func sortBar(itemCount: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: theme.gap / 2) {
+            Text(itemCount == 1 ? "1 item" : "\(itemCount.formatted()) items")
+                .font(theme.font(.caption).monospacedDigit())
+                .foregroundStyle(theme.palette.textSecondary.color)
+            Spacer(minLength: 0)
+            Menu {
+                Picker("Sort", selection: $sort) {
+                    ForEach(LibrarySort.allCases, id: \.self) { option in
+                        Text(option.label).tag(option)
+                    }
+                }
+            } label: {
+                HStack(spacing: theme.gap / 4) {
+                    Text(sort.label)
+                    Image(systemName: "chevron.down")
+                        .font(theme.font(.overline).weight(.semibold))
+                }
+                .font(theme.font(.caption).weight(.semibold))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Sort by \(sort.label)")
+        }
     }
 }
 #endif

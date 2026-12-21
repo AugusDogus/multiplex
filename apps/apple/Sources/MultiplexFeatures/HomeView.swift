@@ -104,7 +104,7 @@ public struct HomeView: View {
                         }
 
                         ForEach(quickMediaKinds, id: \.self) { kind in
-                            let items = app.libraries(of: kind).flatMap(\.items)
+                            let items = recentlyAdded(kind)
                             if !items.isEmpty {
                                 MultiplexShelf(
                                     kind.label,
@@ -135,6 +135,9 @@ public struct HomeView: View {
                 FloatingHeroHeader(title: "Home", elevated: isHeaderElevated)
                 #endif
             }
+            #if os(iOS)
+            .multiplexTabBarEdgeProtection()
+            #endif
             // Pure canvas behind every shelf so the hero's bottom fade lands on the exact page
             // color instead of the navigation container's system background (no seam).
             .background(theme.palette.canvas.color.ignoresSafeArea())
@@ -161,9 +164,15 @@ public struct HomeView: View {
         [.movies, .tv, .music, .photos]
     }
 
+    /// Home shelves surface fresh additions first, like Web, Desktop and Plex; the Library tab
+    /// keeps the full sortable grid.
+    private func recentlyAdded(_ kind: MediaKind) -> [MediaItem] {
+        LibrarySort.recentlyAdded.sorted(app.libraries(of: kind).flatMap(\.items))
+    }
+
     private var featuredItem: MediaItem? {
-        let movies = app.libraries(of: .movies).flatMap(\.items)
-        let shows = app.libraries(of: .tv).flatMap(\.items)
+        let movies = recentlyAdded(.movies)
+        let shows = recentlyAdded(.tv)
         if app.continueWatching.count == 1, let onlyResume = app.continueWatching.first {
             let distinctCandidates = (movies + shows).filter {
                 $0.ratingKey != onlyResume.ratingKey && $0.ratingKey != onlyResume.grandparentRatingKey

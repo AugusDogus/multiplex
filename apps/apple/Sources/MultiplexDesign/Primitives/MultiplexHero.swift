@@ -95,7 +95,7 @@ public struct MultiplexHero<Actions: View>: View {
             VStack(alignment: .leading, spacing: isCompact ? theme.gap / 3 : theme.gap / 2) {
                 if let overline, !overline.isEmpty {
                     Text(overline)
-                        .font(theme.font(.caption).weight(.medium))
+                        .font(theme.font(.caption).weight(.semibold))
                         .foregroundStyle(theme.palette.textSecondary.color)
                         .lineLimit(1)
                 }

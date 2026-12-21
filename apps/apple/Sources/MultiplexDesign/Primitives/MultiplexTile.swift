@@ -82,15 +82,20 @@ public struct MultiplexTile: View {
             VStack(alignment: .leading, spacing: isCompact ? theme.gap / 6 : theme.gap / 3) {
                 art
                     .padding(.bottom, isCompact ? theme.gap / 6 : 0)
+                // Full-width, tail-truncated captions so long titles end in one clean `…`.
                 Text(title)
                     .font(isCompact ? theme.font(.overline).weight(.medium) : theme.font(.caption))
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if let subtitle {
                     Text(subtitle)
                         .font(isCompact ? theme.fineFont : theme.font(.overline))
                         .foregroundStyle(theme.palette.textSecondary.color)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .frame(width: width ?? Self.width(for: shape, theme: theme, isCompact: isCompact), alignment: .leading)
@@ -135,28 +140,31 @@ public struct MultiplexTile: View {
             }
     }
 
-    /// Rounded progress bar inset at the bottom of the artwork over a soft canvas gradient so it
-    /// reads on bright posters without a hard band.
+    /// Crisp 4pt monochrome progress pill (solid `textPrimary` fill on a translucent track) inset
+    /// over an eased canvas vignette deep enough to read on the brightest posters.
     private func progressOverlay(_ fraction: CGFloat) -> some View {
         let barHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
         let inset = theme.gap / 3
+        let canvas = theme.palette.canvas.color
+        let scrim = MultiplexTokens.Primitive.heroScrimOpacity
         return ZStack(alignment: .bottom) {
             LinearGradient(
-                colors: [
-                    theme.palette.canvas.color.opacity(0),
-                    theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                stops: [
+                    .init(color: canvas.opacity(0), location: 0),
+                    .init(color: canvas.opacity(scrim * 0.6), location: 0.5),
+                    .init(color: canvas.opacity(scrim), location: 1),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: barHeight + inset * 4)
+            .frame(height: barHeight + inset * 8)
             Capsule()
                 .fill(theme.palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha))
                 .frame(height: barHeight)
                 .overlay(alignment: .leading) {
                     GeometryReader { proxy in
                         Capsule()
-                            .fill(theme.palette.accent.color)
+                            .fill(theme.palette.textPrimary.color)
                             .frame(width: max(barHeight, proxy.size.width * fraction))
                     }
                 }

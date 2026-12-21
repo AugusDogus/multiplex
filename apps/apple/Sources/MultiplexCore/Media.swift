@@ -1455,6 +1455,8 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let viewOffset: Double?
     public let viewCount: Int?
     public let lastViewedAt: Int?
+    /// Unix seconds the item was added to its library; drives Recently Added ordering.
+    public let addedAt: Int?
     public let parentTitle: String?
     public let grandparentTitle: String?
     public let parentRatingKey: String?
@@ -1470,7 +1472,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case ratingKey, key, type, title, summary, thumb, art, year, index, parentIndex, duration, viewOffset
-        case viewCount, lastViewedAt
+        case viewCount, lastViewedAt, addedAt
         case parentTitle, grandparentTitle, parentRatingKey, grandparentRatingKey
         case grandparentThumb, grandparentArt, leafCount, viewedLeafCount
         case media = "Media"

@@ -280,4 +280,50 @@ extension View {
         #endif
     }
 }
+
+#if os(iOS)
+extension View {
+    /// Bottom scroll-edge protection under the floating Liquid Glass tab bar: the system soft
+    /// edge effect plus a non-interactive canvas fade, so bright artwork darkens as it slides
+    /// under the bar instead of tinting the selected pill or colliding with captions.
+    public func multiplexTabBarEdgeProtection() -> some View {
+        modifier(TabBarEdgeProtection())
+    }
+}
+
+private struct TabBarEdgeProtection: ViewModifier {
+    @State private var bottomInset: CGFloat = 0
+    @Environment(\.multiplexTheme) private var theme
+
+    func body(content: Content) -> some View {
+        // The fade starts `lead` above the bar's top edge and deepens through the bar inset.
+        let lead = theme.gap * 2
+        let height = lead + bottomInset
+        let scrim = MultiplexTokens.Primitive.sheetScrimOpacity
+        let canvas = theme.palette.canvas.color
+        content
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    stops: [
+                        .init(color: canvas.opacity(0), location: 0),
+                        .init(color: canvas.opacity(scrim * 0.75), location: lead / height),
+                        .init(color: canvas.opacity(scrim), location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: height)
+                .offset(y: bottomInset)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.safeAreaInsets.bottom
+            } action: { inset in
+                bottomInset = max(0, inset)
+            }
+    }
+}
+#endif
 #endif

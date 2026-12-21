@@ -209,11 +209,16 @@ struct FeaturedHero: View {
         let effectiveWidth = containerWidth > 0 ? containerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
         let pixelHeight = Int((heroHeight * displayScale).rounded())
+        // Episodes headline their show (show art) with `S1 E1 · Episode · 45 min left` as the
+        // eyebrow, matching Web and Desktop; movies headline the title over `Year · Runtime`.
+        let backdropPath = item.type == "episode"
+            ? (item.grandparentArt ?? item.art ?? item.thumb)
+            : (item.art ?? item.grandparentArt ?? item.thumb)
         MultiplexHero(
-            title: item.title,
-            overline: isCompact ? item.compactHeroEyebrow : item.heroMetadataLine,
+            title: item.heroHeadline,
+            overline: item.heroEyebrow,
             summary: item.summary,
-            backdrop: app.artwork(item.art ?? item.grandparentArt ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
+            backdrop: app.artwork(backdropPath, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
             bleedTop: bleedTop,
             summaryWhenCompact: summaryWhenCompact
         ) {

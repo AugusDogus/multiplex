@@ -314,17 +314,5 @@ extension MediaItem {
         default: return nil
         }
     }
-
-    /// Quiet compact hero eyebrow, e.g. `Silo · S1 E1`; falls back to `heroMetadataLine`.
-    var compactHeroEyebrow: String? {
-        guard type == "episode" else { return heroMetadataLine }
-        let code: String? = switch (parentIndex, index) {
-        case let (season?, episode?): "S\(season) E\(episode)"
-        case (nil, let episode?): "E\(episode)"
-        default: nil
-        }
-        let parts = [grandparentTitle, code].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? heroMetadataLine : parts.joined(separator: " · ")
-    }
 }
 #endif

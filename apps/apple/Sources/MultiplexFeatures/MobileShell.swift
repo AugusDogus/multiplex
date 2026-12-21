@@ -20,7 +20,7 @@ public struct MultiplexMobileShell: View {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
                 HomeView().musicAccessory()
             }
-            Tab("Library", systemImage: "rectangle.stack.fill", value: AppTab.library) {
+            Tab("Library", systemImage: "square.grid.2x2.fill", value: AppTab.library) {
                 LibraryView().musicAccessory()
             }
             Tab("Rooms", systemImage: "person.2.fill", value: AppTab.rooms) {
