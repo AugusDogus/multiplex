@@ -58,16 +58,22 @@ struct LinkCodeView: View {
     let link: URL
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(spacing: theme.gap) {
             Text("Go to \(link.host() ?? "plex.tv")\(link.path()) and enter")
                 .font(theme.font(.title))
+                .multilineTextAlignment(.center)
             codeLabel
-            ProgressView("Waiting for plex.tv")
+            ProgressView()
+                .accessibilityLabel("Waiting for plex.tv")
             HStack(spacing: theme.gap) {
                 #if os(iOS)
-                Link("Open plex.tv/link", destination: link)
+                Button("Open plex.tv/link") {
+                    UIPasteboard.general.string = code
+                    openURL(link)
+                }
                 #endif
                 Button("Cancel", role: .cancel) { app.cancelSignIn() }
             }

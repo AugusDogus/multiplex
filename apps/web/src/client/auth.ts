@@ -31,34 +31,47 @@ const isExpired = (pin: Pin, nowMs: number) =>
   pin.expiresAt !== undefined && Date.parse(pin.expiresAt) <= nowMs;
 
 export const Auth = {
-  /** `POST /api/v2/pins`. A non-strong PIN yields the short code users type at plex.tv/link. */
-  createPin: (ctx: PlexContext) => {
+  /** `POST /api/v2/pins`. Strong PINs authorize via 1-click Plex OAuth; non-strong yield a 4-char code. */
+  createPin: (ctx: PlexContext, options?: { readonly strong?: boolean }) => {
     const url = new URL("/api/v2/pins", ctx.endpoints.plexTv);
-    url.searchParams.set("strong", "false");
+    url.searchParams.set("strong", options?.strong ? "true" : "false");
     return requestJson("Create Plex PIN", url, Pin, { identity: ctx.identity, method: "POST" });
   },
 
-  /** `GET /api/v2/pins/:id`. */
-  checkPin: (ctx: PlexContext, pinId: number) =>
-    requestJson("Check Plex PIN", new URL(`/api/v2/pins/${pinId}`, ctx.endpoints.plexTv), Pin, {
-      identity: ctx.identity,
-    }),
+  /** Official Plex Web OAuth URL for a strong PIN: opens 1-click sign-in with no manual code entry. */
+  oauthUrl: (ctx: PlexContext, pin: Pick<Pin, "code">, forwardUrl?: string) => {
+    const params = new URLSearchParams({
+      clientID: ctx.identity.clientIdentifier,
+      code: pin.code,
+      "context[device][product]": ctx.identity.product,
+    });
+    if (forwardUrl !== undefined) params.set("forwardUrl", forwardUrl);
+    return `https://app.plex.tv/auth#?${params.toString()}`;
+  },
+
+  /** `GET /api/v2/pins/:id`. Strong PIN checks include `code`. */
+  checkPin: (ctx: PlexContext, pinId: number, code?: string) => {
+    const url = new URL(`/api/v2/pins/${pinId}`, ctx.endpoints.plexTv);
+    if (code !== undefined) url.searchParams.set("code", code);
+    return requestJson("Check Plex PIN", url, Pin, { identity: ctx.identity });
+  },
 
   /** Poll until the PIN is linked, it expires, or `timeoutMs` passes. */
   waitForToken: (
     ctx: PlexContext,
     pinId: number,
-    options: { readonly intervalMs: number; readonly timeoutMs: number },
+    options: { readonly intervalMs: number; readonly timeoutMs: number; readonly code?: string },
   ) =>
     Effect.gen(function* () {
       const deadline = Date.now() + options.timeoutMs;
       for (;;) {
-        const pin = yield* Auth.checkPin(ctx, pinId);
+        const pin = yield* Auth.checkPin(ctx, pinId, options.code);
         if (pin.authToken) return pin.authToken;
         if (isExpired(pin, Date.now()) || Date.now() >= deadline)
           return yield* new PinExpired({
             pinId,
-            message: `PIN ${pin.code} was not linked before it expired. Nothing was saved; request a new PIN and enter it at plex.tv/link.`,
+            message:
+              "Plex sign-in expired before it was completed. Nothing was saved; try signing in again.",
           });
         yield* Effect.sleep(options.intervalMs);
       }

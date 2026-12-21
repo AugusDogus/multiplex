@@ -79,12 +79,17 @@ export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
 const decodeTheme = S.decodeUnknownResult(S.Literals(Theme.all));
 const decodeCatalog = S.decodeUnknownResult(S.fromJsonString(CachedCatalog));
+const PendingAuth = S.Struct({ id: S.Int, code: S.String });
+export type PendingAuth = typeof PendingAuth.Type;
+const decodePendingAuth = S.decodeUnknownResult(S.fromJsonString(PendingAuth));
+
 const keys = {
   clientId: "mpx.clientId",
   session: "mpx.session",
   server: "mpx.server",
   catalog: "mpx.catalog",
   theme: "mpx.theme",
+  pendingAuth: "mpx.pendingAuth",
 } as const;
 
 function read(key: string) {
@@ -183,6 +188,24 @@ export const Storage = {
   /** Sign-out, a rejected token or a profile switch: the snapshot no longer describes the truth. */
   clearCachedCatalog: () => write(keys.catalog, null),
   /** Sign-out: the sign-in, its server choice and its catalog snapshot all go together. */
+  pendingAuth: (): PendingAuth | undefined => {
+    try {
+      const raw = sessionStorage.getItem(keys.pendingAuth);
+      if (!raw) return undefined;
+      const decoded = decodePendingAuth(raw);
+      return Result.isSuccess(decoded) ? decoded.success : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  savePendingAuth: (pending: PendingAuth | null) => {
+    try {
+      if (pending === null) sessionStorage.removeItem(keys.pendingAuth);
+      else sessionStorage.setItem(keys.pendingAuth, JSON.stringify(pending));
+    } catch {
+      // Private mode or blocked sessionStorage: popup flow still works without it.
+    }
+  },
   forget: () => {
     write(keys.session, null);
     write(keys.server, null);

@@ -31,9 +31,20 @@ import { Watchlist } from "./watchlist";
 export function createWebClient(ctx: PlexContext) {
   return {
     ctx,
-    createPin: () => Auth.createPin(ctx),
-    waitForToken: (pinId: number, options = { intervalMs: 1000, timeoutMs: 15 * 60_000 }) =>
-      Auth.waitForToken(ctx, pinId, options),
+    createPin: (options?: { readonly strong?: boolean }) => Auth.createPin(ctx, options),
+    waitForToken: (
+      pinId: number,
+      options: {
+        readonly intervalMs?: number;
+        readonly timeoutMs?: number;
+        readonly code?: string;
+      } = {},
+    ) =>
+      Auth.waitForToken(ctx, pinId, {
+        intervalMs: options.intervalMs ?? 1000,
+        timeoutMs: options.timeoutMs ?? 15 * 60_000,
+        ...(options.code === undefined ? {} : { code: options.code }),
+      }),
     signIn: (token: string) => Auth.signIn(ctx, token),
     discover: (session: Session) => Discovery.firstServer(ctx, session.token),
     servers: (session: Session) => Discovery.allServers(ctx, session.token),

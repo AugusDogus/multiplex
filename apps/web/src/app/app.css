@@ -705,6 +705,11 @@ code {
 .web-signin__cta {
   min-inline-size: calc(var(--mpx-poster-width) * 1.35);
 }
+.web-signin__actions {
+  display: grid;
+  justify-items: center;
+  gap: var(--web-space-2);
+}
 .web-card {
   display: grid;
   gap: var(--web-space-3);
@@ -769,12 +774,22 @@ code {
   z-index: 1;
   pointer-events: auto;
 }
+.web-pin-button {
+  background: transparent;
+  border: 0;
+  padding: var(--web-space-1) var(--web-space-2);
+  border-radius: var(--mpx-tile-radius);
+  cursor: pointer;
+}
 .web-pin {
+  display: block;
   margin: 0;
+  padding-inline-start: 0.3em;
   font-family: var(--mpx-font-display);
   font-size: var(--mpx-font-size-display);
   font-weight: 800;
   letter-spacing: 0.3em;
+  text-align: center;
   font-variant-numeric: tabular-nums;
   color: var(--mpx-color-accent);
 }

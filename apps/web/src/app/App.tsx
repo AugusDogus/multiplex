@@ -28,7 +28,12 @@ import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession 
 
 type Screen =
   | { readonly kind: "Connect"; readonly error: string | null }
-  | { readonly kind: "Linking"; readonly client: WebClient; readonly pin: Pin }
+  | {
+      readonly kind: "Linking";
+      readonly client: WebClient;
+      readonly pin: Pin;
+      readonly authUrl?: string | undefined;
+    }
   /** A verified sign-in with no catalog snapshot yet: the neutral Home skeleton. */
   | { readonly kind: "Loading"; readonly label: string }
   /** `Cached` paints the last snapshot while the live catalog loads; `Live` is what Plex said. */
@@ -188,6 +193,18 @@ const freshEnough = (pin: Pin, requestedAt: number) => {
   if (pin.expiresAt !== undefined && Date.parse(pin.expiresAt) - now <= 60_000) return false;
   return true;
 };
+
+function openPlexAuthPopup(url: string): Window | null {
+  const width = 620;
+  const height = 740;
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+  return window.open(
+    url,
+    "multiplex-plex-auth",
+    `popup=yes,width=${width},height=${height},left=${left},top=${top}`,
+  );
+}
 
 const currentRoute = () => Route.parse(window.location.href);
 
@@ -354,7 +371,7 @@ export function App() {
     const existing = prefetchedPin.current;
     if (existing && Date.now() - existing.requestedAt < 5 * 60 * 1000) return;
     const client = makeClient(Endpoints.live());
-    const promise = runResult(client.createPin());
+    const promise = runResult(client.createPin({ strong: true }));
     const entry: {
       readonly client: WebClient;
       readonly promise: Promise<
@@ -414,6 +431,30 @@ export function App() {
       `Could not refresh from Plex: ${result.failure.message} You are seeing what was here last time; reload to try again.`,
     );
   }, []);
+
+  // Finish a same-tab Plex OAuth redirect if popup sign-in was blocked.
+  const resumedAuth = useRef(false);
+  useEffect(() => {
+    if (resumedAuth.current) return;
+    resumedAuth.current = true;
+    const pending = Storage.pendingAuth();
+    if (pending === undefined || Storage.session() !== undefined) return;
+    Storage.savePendingAuth(null);
+    const client = makeClient(Endpoints.live());
+    const pin: Pin = { id: pending.id, code: pending.code, authToken: null };
+    const authUrl = Auth.oauthUrl(client.ctx, pin, window.location.href);
+    const abort = new AbortController();
+    setLinkAbort(abort);
+    setScreen({ kind: "Linking", client, pin, authUrl });
+    void runCancellable(client.waitForToken(pin.id, { code: pin.code }), abort.signal).then(
+      async (token) => {
+        setLinkAbort(null);
+        if (token === undefined) return;
+        if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
+        else await finish(client, token.success);
+      },
+    );
+  }, [finish]);
 
   useEffect(() => {
     const saved = Storage.session();
@@ -509,9 +550,10 @@ export function App() {
       }
     }
 
+    const isLive = endpoints.kind === "Live";
     if (readyPin === undefined) {
       setSigningIn(true);
-      const pin = await runResult(client.createPin());
+      const pin = await runResult(client.createPin({ strong: isLive }));
       setSigningIn(false);
       if (Result.isFailure(pin)) {
         setScreen({ kind: "Connect", error: describe(pin.failure) });
@@ -520,11 +562,27 @@ export function App() {
       readyPin = pin.success;
     }
 
+    let authUrl: string | undefined;
+    let popup: Window | null = null;
+    if (isLive) {
+      authUrl = Auth.oauthUrl(client.ctx, readyPin);
+      popup = openPlexAuthPopup(authUrl);
+      if (popup === null) {
+        Storage.savePendingAuth({ id: readyPin.id, code: readyPin.code });
+        window.location.assign(Auth.oauthUrl(client.ctx, readyPin, window.location.href));
+        return;
+      }
+    }
+
     const abort = new AbortController();
     setLinkAbort(abort);
-    setScreen({ kind: "Linking", client, pin: readyPin });
-    const token = await runCancellable(client.waitForToken(readyPin.id), abort.signal);
+    setScreen({ kind: "Linking", client, pin: readyPin, authUrl });
+    const token = await runCancellable(
+      client.waitForToken(readyPin.id, isLive ? { code: readyPin.code } : undefined),
+      abort.signal,
+    );
     setLinkAbort(null);
+    if (popup && !popup.closed) popup.close();
     if (token === undefined) return;
     if (Result.isFailure(token)) setScreen({ kind: "Connect", error: describe(token.failure) });
     else await finish(client, token.success);
@@ -606,59 +664,93 @@ export function App() {
     );
 
   if (screen.kind === "Linking") {
-    const { client, pin } = screen;
+    const { client, pin, authUrl } = screen;
     const endpoints = client.ctx.endpoints;
     return (
-      <main className="web-center">
-        <section className="web-card">
-          <p className="web-overline">Link this browser</p>
-          <p className="web-pin" aria-label={`PIN ${pin.code.split("").join(" ")}`}>
-            {pin.code}
-          </p>
-          {endpoints.kind === "Live" ? (
-            <p className="web-muted">
-              Go to{" "}
-              <a href={endpoints.linkUrl} target="_blank" rel="noreferrer">
-                plex.tv/link
-              </a>{" "}
-              and enter this code. This page continues on its own.
-            </p>
+      <main className="web-center" data-screen="linking">
+        <section className="web-signin">
+          <span className="web-signin__mark" aria-hidden="true">
+            <MultiplexLogo className="web-hero-logo" label="Multiplex" />
+          </span>
+          {endpoints.kind === "Live" && authUrl !== undefined ? (
+            <>
+              <h1 className="web-signin__title">Finish signing in on Plex</h1>
+              <Spinner label="Waiting for Plex sign-in" />
+              <div className="web-signin__actions">
+                <button
+                  type="button"
+                  className="mpx-button web-signin__cta"
+                  data-variant="primary"
+                  onClick={() => {
+                    const reopened = openPlexAuthPopup(authUrl);
+                    if (reopened === null) {
+                      Storage.savePendingAuth({ id: pin.id, code: pin.code });
+                      window.location.assign(Auth.oauthUrl(client.ctx, pin, window.location.href));
+                    }
+                  }}
+                >
+                  Open Plex sign-in
+                </button>
+                <button
+                  type="button"
+                  className="mpx-button"
+                  data-variant="ghost"
+                  onClick={() => {
+                    linkAbort?.abort();
+                    Storage.savePendingAuth(null);
+                    setNotice(null);
+                    setScreen({ kind: "Connect", error: null });
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </>
           ) : (
             <>
-              <p className="web-muted">
-                Local emulator: approve the PIN to stand in for plex.tv/link.
-              </p>
+              <p className="web-overline">Link this browser</p>
+              <button
+                type="button"
+                className="web-pin-button"
+                aria-label={`Copy PIN ${pin.code.split("").join(" ")}`}
+                onClick={() => void navigator.clipboard?.writeText(pin.code)}
+              >
+                <span className="web-pin">{pin.code}</span>
+              </button>
+              {endpoints.kind === "Emulator" ? (
+                <button
+                  type="button"
+                  className="mpx-button web-signin__cta"
+                  data-variant="primary"
+                  onClick={async () => {
+                    const result = await runResult(
+                      Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
+                    );
+                    if (Result.isFailure(result)) setNotice(describe(result.failure));
+                  }}
+                >
+                  Approve PIN
+                </button>
+              ) : null}
+              {notice ? (
+                <p className="web-notice" role="alert">
+                  {notice}
+                </p>
+              ) : null}
               <button
                 type="button"
                 className="mpx-button"
-                data-variant="primary"
-                onClick={async () => {
-                  const result = await runResult(
-                    Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
-                  );
-                  if (Result.isFailure(result)) setNotice(describe(result.failure));
+                data-variant="ghost"
+                onClick={() => {
+                  linkAbort?.abort();
+                  setNotice(null);
+                  setScreen({ kind: "Connect", error: null });
                 }}
               >
-                Approve PIN
+                Cancel
               </button>
             </>
           )}
-          {notice ? (
-            <p className="web-notice" role="alert">
-              {notice}
-            </p>
-          ) : null}
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="ghost"
-            onClick={() => {
-              linkAbort?.abort();
-              setScreen({ kind: "Connect", error: null });
-            }}
-          >
-            Cancel
-          </button>
         </section>
       </main>
     );

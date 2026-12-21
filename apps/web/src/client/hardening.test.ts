@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Effect, Result } from "effect";
+import { Auth } from "./auth";
 import { ClientIdentity, Endpoints } from "./config";
 import { candidates, Discovery, type Resource, type VerifiedServer } from "./discovery";
 import { PlaybackUnsupported, UnsafeServerPath } from "./errors";
@@ -185,5 +186,17 @@ describe("Watch Together wire format", () => {
       }),
     );
     expect(Result.isSuccess(frame)).toBe(true);
+  });
+});
+
+describe("Plex Web OAuth URL", () => {
+  test("builds the official app.plex.tv/auth#? URL with clientID, strong code, and optional forwardUrl", () => {
+    const url = Auth.oauthUrl(ctx, { code: "strong-secret-code" }, "https://multiplex.gg/");
+    expect(url.startsWith("https://app.plex.tv/auth#?")).toBe(true);
+    const params = new URLSearchParams(url.slice("https://app.plex.tv/auth#?".length));
+    expect(params.get("clientID")).toBe("hardening-test");
+    expect(params.get("code")).toBe("strong-secret-code");
+    expect(params.get("context[device][product]")).toBe("Multiplex");
+    expect(params.get("forwardUrl")).toBe("https://multiplex.gg/");
   });
 });

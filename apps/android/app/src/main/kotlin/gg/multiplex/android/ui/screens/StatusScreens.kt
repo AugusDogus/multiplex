@@ -15,6 +15,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.MultiplexLogo
@@ -49,9 +53,18 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit) = Centered {
         }
         SignInStep.Requesting -> ContainedLoadingIndicator()
         is SignInStep.Code -> {
-            Text(linkPrompt(step.linkUrl), style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary)
+            val context = LocalContext.current
+            val uriHandler = LocalUriHandler.current
+            Text(linkPrompt(step.linkUrl), style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
             Text(step.code, style = MaterialTheme.typography.displayLarge, color = palette.accent)
-            Text("Waiting for Plex to confirm…", style = MaterialTheme.typography.bodyMedium, color = palette.textTertiary)
+            Button(onClick = {
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("Plex link code", step.code))
+                uriHandler.openUri(step.linkUrl)
+            }) {
+                Text("Copy code & open plex.tv/link")
+            }
+            ContainedLoadingIndicator()
         }
     }
 }
