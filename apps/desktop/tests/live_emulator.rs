@@ -5,6 +5,7 @@ use mpx_desktop::{
     headless::{accessibility_json_string, render_headless_png},
     headless_runtime,
     net::{Client, Error, Session},
+    state::{LibraryTab, Screen},
     syncplay_ws::Syncplay,
 };
 use mpx_protocol::MediaKind;
@@ -343,6 +344,58 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
     assert!((w / h - 16. / 9.).abs() < 0.02);
     let tree = accessibility_json_string(&rt);
     assert!(tree.contains("S01E02 · Orbit"));
+
+    // Home keeps only Resume/Watch Together (+ Details); item actions wait for the detail state.
+    assert!(rt.find("hero-info").is_some());
+    assert!(rt.find("download").is_none() && rt.find("watched").is_none());
+
+    // Library tabs list only kinds this server has, in mobile/Web order, never Continue Watching.
+    let tabs: Vec<&str> = rt
+        .state
+        .library_shelves()
+        .into_iter()
+        .map(|i| rt.state.shelves[i].title.as_str())
+        .collect();
+    assert_eq!(tabs, ["Movies", "TV Shows", "Music", "Live TV", "Photos"]);
+
+    // A Home shelf heading drills into Library with that kind selected.
+    let movies = rt
+        .state
+        .shelves
+        .iter()
+        .position(|s| s.kind == MediaKind::Movie)
+        .ok_or("missing Movies shelf")?;
+    rt.click(&format!("shelf-open-{movies}"));
+    rt.frame(0.);
+    assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
+    assert_eq!(rt.state.selection.0, movies);
+    assert!(rt.find(&format!("library-grid-{movies}")).is_some());
+    assert!(rt.find("library-tab-downloads").is_some());
+    assert!(rt.find("multiplex-hero").is_none());
+    // Web parity: `Library` heading, server item count, and a sort picker over the grid.
+    assert!(rt.find("library-heading").is_some());
+    let count = rt.state.library_count(movies);
+    assert!(count >= rt.state.shelves[movies].items.len());
+    let tree = accessibility_json_string(&rt);
+    assert!(
+        tree.contains(&format!("{count} item")),
+        "{count} items label"
+    );
+    assert!(tree.contains("Sort by: Recently Added"));
+    rt.click("library-sort");
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.library_sort,
+        mpx_desktop::state::LibrarySort::TitleAz
+    );
+    assert!(accessibility_json_string(&rt).contains("Sort by: Title A-Z"));
+    rt.click("library-tab-downloads");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Downloads));
+    rt.click("nav-home");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen, Screen::Home);
+    assert_eq!(rt.state.shelves[rt.state.selection.0].shelf_id, "recent");
     Ok(())
 }
 
@@ -599,7 +652,11 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
         }
     };
     let mut rt = launch()?;
-    wait(&mut rt, |rt| rt.find("download").is_some())?;
+    // Secondary item actions live behind the hero's Details button, not on the Home hero.
+    wait(&mut rt, |rt| rt.find("hero-info").is_some())?;
+    assert!(rt.find("download").is_none());
+    rt.click("hero-info");
+    rt.frame(0.);
     rt.click("download");
     wait(&mut rt, |rt| rt.find("play-download-0").is_some())?;
     drop(rt);

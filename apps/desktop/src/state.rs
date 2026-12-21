@@ -72,6 +72,69 @@ pub enum FocusTarget {
     Transport(TransportControl),
 }
 
+/// Top-level destination in the centered navigation pill, shared with iOS, Android, and Web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Home,
+    Library(LibraryTab),
+    Rooms,
+}
+
+/// Underline tab inside [`Screen::Library`]. `Catalog` shows the shelf at `selection.0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryTab {
+    Catalog,
+    Downloads,
+}
+
+/// Library grid ordering over the items loaded for a shelf, mirroring Web's sort picker.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibrarySort {
+    /// Server order (`addedAt:desc`).
+    #[default]
+    RecentlyAdded,
+    TitleAz,
+    /// Newest release year first; items without a year keep server order at the end.
+    Year,
+}
+
+impl LibrarySort {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "Recently Added",
+            Self::TitleAz => "Title A-Z",
+            Self::Year => "Year",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::RecentlyAdded => Self::TitleAz,
+            Self::TitleAz => Self::Year,
+            Self::Year => Self::RecentlyAdded,
+        }
+    }
+}
+
+/// Title used for A-Z ordering: the series for episodes, otherwise the item title.
+fn sort_title(item: &MediaItem) -> String {
+    match item {
+        MediaItem::Tv(ep) => ep.series_title.to_lowercase(),
+        _ => media_item_title(item).to_lowercase(),
+    }
+}
+
+/// Library tab order shared with the mobile and Web clients.
+const LIBRARY_ORDER: [MediaKind; 5] = [
+    MediaKind::Movie,
+    MediaKind::Tv,
+    MediaKind::Music,
+    MediaKind::LiveTv,
+    MediaKind::Photo,
+];
+
 /// Live Watch Together session state backed by `mpx-core-rs` state machines.
 #[derive(Clone)]
 pub struct WatchTogetherState {
@@ -392,6 +455,13 @@ pub struct DesktopState {
     pub room: WatchTogetherState,
     pub video: MockVideoSurface,
     pub focus: FocusTarget,
+    /// Whether the focus ring is drawn. Off at launch; the first arrow or Tab key turns it on,
+    /// so pointer users never see a ring the keyboard did not put there.
+    pub focus_visible: bool,
+    /// Server-reported item counts per `catalog::TABS` shelf; zero means unknown.
+    pub(crate) library_totals: [usize; crate::catalog::TABS.len()],
+    pub library_sort: LibrarySort,
+    pub screen: Screen,
     pub show_room_panel: bool,
     pub show_transport_overlay: bool,
     pub active_title: String,
@@ -436,6 +506,10 @@ impl DesktopState {
             room,
             video,
             focus: FocusTarget::HeroCta,
+            focus_visible: false,
+            library_totals: [0; crate::catalog::TABS.len()],
+            library_sort: LibrarySort::RecentlyAdded,
+            screen: Screen::Home,
             show_room_panel: true,
             show_transport_overlay: true,
             active_title: String::from("Blade Runner 2049"),
@@ -946,6 +1020,8 @@ impl DesktopState {
         self.user_name = catalog.user_name;
         self.shelves = catalog.shelves;
         self.guide = catalog.guide;
+        self.library_totals = catalog.totals;
+        self.screen = Screen::Home;
         self.status.clear();
         let first = self
             .shelves
@@ -1200,6 +1276,131 @@ impl DesktopState {
             self.active_subtitle = "No playable items on this server".into();
         }
     }
+    /// Item count for a Library shelf: the server total when known, else what is loaded.
+    #[must_use]
+    pub fn library_count(&self, shelf_idx: usize) -> usize {
+        let loaded = if shelf_idx == 1 && !self.shows.is_empty() {
+            self.shows.len()
+        } else {
+            self.shelves.get(shelf_idx).map_or(0, |s| s.items.len())
+        };
+        self.library_totals
+            .get(shelf_idx)
+            .copied()
+            .unwrap_or_default()
+            .max(loaded)
+    }
+
+    /// Tile indices of `shelf_idx` in display order. The Library grid applies
+    /// [`Self::library_sort`]; Home shelves keep server order.
+    #[must_use]
+    pub fn tile_order(&self, shelf_idx: usize) -> Vec<usize> {
+        let sorted = self.screen == Screen::Library(LibraryTab::Catalog);
+        if shelf_idx == 1 && !self.shows.is_empty() {
+            let mut order: Vec<usize> = (0..self.shows.len()).collect();
+            if sorted && self.library_sort == LibrarySort::TitleAz {
+                order.sort_by_cached_key(|&i| self.shows[i].title.to_lowercase());
+            }
+            return order;
+        }
+        let Some(shelf) = self.shelves.get(shelf_idx) else {
+            return vec![];
+        };
+        let mut items = crate::catalog::shelf_display_items(shelf);
+        if sorted {
+            match self.library_sort {
+                LibrarySort::RecentlyAdded => {}
+                LibrarySort::TitleAz => items.sort_by_cached_key(|(_, item)| sort_title(item)),
+                LibrarySort::Year => items.sort_by_key(|(_, item)| match item {
+                    MediaItem::Movie(m) => std::cmp::Reverse(m.year),
+                    _ => std::cmp::Reverse(None),
+                }),
+            }
+        }
+        items.into_iter().map(|(i, _)| i).collect()
+    }
+
+    /// Cycles the Library sort and keeps the selection on the first tile of the new order.
+    pub fn cycle_library_sort(&mut self) {
+        self.library_sort = self.library_sort.next();
+        let (tab, _) = self.selection;
+        if let Some(&first) = self.tile_order(tab).first() {
+            self.browse(tab, first);
+        }
+    }
+
+    /// Shelf indices shown as Library tabs: kinds this server actually has, in mobile/Web order.
+    #[must_use]
+    pub fn library_shelves(&self) -> Vec<usize> {
+        let mut tabs: Vec<usize> = (0..self.shelves.len())
+            .filter(|&i| {
+                let shelf = &self.shelves[i];
+                shelf.shelf_id != "recent"
+                    && (!shelf.items.is_empty()
+                        || (i == 1 && shelf.kind == MediaKind::Tv && !self.shows.is_empty()))
+            })
+            .collect();
+        tabs.sort_by_key(|&i| {
+            LIBRARY_ORDER
+                .iter()
+                .position(|kind| *kind == self.shelves[i].kind)
+        });
+        tabs
+    }
+
+    /// Home destination: returns the hero to Continue Watching when the server has one.
+    pub fn open_home(&mut self) {
+        self.screen = Screen::Home;
+        self.panel = Panel::Closed;
+        match self.shelves.iter().position(|s| s.shelf_id == "recent") {
+            Some(recent) => self.browse(recent, 0),
+            None => self.details = false,
+        }
+    }
+
+    /// Library destination on `shelf`, the current library shelf, or the first one available.
+    pub fn open_library(&mut self, shelf: Option<usize>) {
+        let tabs = self.library_shelves();
+        let current = Some(self.selection.0).filter(|i| tabs.contains(i));
+        match shelf
+            .filter(|i| tabs.contains(i))
+            .or(current)
+            .or(tabs.first().copied())
+        {
+            Some(tab) => {
+                self.screen = Screen::Library(LibraryTab::Catalog);
+                let first = self.tile_order(tab).first().copied().unwrap_or(0);
+                self.browse(tab, first);
+                self.details = false;
+            }
+            None => self.screen = Screen::Library(LibraryTab::Downloads),
+        }
+        self.panel = Panel::Closed;
+    }
+
+    pub fn open_downloads(&mut self) {
+        self.screen = Screen::Library(LibraryTab::Downloads);
+        self.panel = Panel::Closed;
+    }
+
+    pub fn open_rooms(&mut self) {
+        self.screen = Screen::Rooms;
+        self.panel = Panel::Closed;
+        self.details = false;
+    }
+
+    /// Next Library tab in `dir` from `tab`, staying put at either end.
+    fn library_step(&self, tab: usize, forward: bool) -> usize {
+        let tabs = self.library_shelves();
+        let pos = tabs.iter().position(|&i| i == tab);
+        let next = match (pos, forward) {
+            (None, _) => tabs.first(),
+            (Some(p), true) => tabs.get(p + 1).or(tabs.get(p)),
+            (Some(p), false) => tabs.get(p.saturating_sub(1)),
+        };
+        next.copied().unwrap_or(tab)
+    }
+
     pub fn react(&mut self, emoji: &str) {
         if self.is_live() {
             self.send(Command::React(emoji.into()))
@@ -1380,34 +1581,26 @@ impl DesktopState {
                     FocusTarget::ShelfTile { .. } | FocusTarget::HeroCta
                 ) =>
             {
-                self.browse(
-                    if *key == Key::Up {
-                        tab.saturating_sub(1)
-                    } else {
-                        (tab + 1).min(self.shelves.len().saturating_sub(1))
-                    },
-                    0,
-                )
+                let next = if self.screen == Screen::Library(LibraryTab::Catalog) {
+                    self.library_step(tab, *key == Key::Down)
+                } else if *key == Key::Up {
+                    tab.saturating_sub(1)
+                } else {
+                    (tab + 1).min(self.shelves.len().saturating_sub(1))
+                };
+                let first = self.tile_order(next).first().copied().unwrap_or(0);
+                self.browse(next, first)
             }
             Key::Left | Key::Right if matches!(self.focus, FocusTarget::ShelfTile { .. }) => {
-                if tab == 1 && !self.shows.is_empty() {
-                    let next = if *key == Key::Left {
-                        index.saturating_sub(1)
-                    } else {
-                        (index + 1).min(self.shows.len() - 1)
-                    };
-                    self.browse(tab, next);
-                } else if let Some(shelf) = self.shelves.get(tab) {
-                    let items = crate::catalog::shelf_display_items(shelf);
-                    let pos = items.iter().position(|(i, _)| *i == index).unwrap_or(0);
-                    let next = if *key == Key::Left {
-                        pos.saturating_sub(1)
-                    } else {
-                        pos + 1
-                    };
-                    if let Some(&(i, _)) = items.get(next) {
-                        self.browse(tab, i);
-                    }
+                let order = self.tile_order(tab);
+                let pos = order.iter().position(|i| *i == index).unwrap_or(0);
+                let next = if *key == Key::Left {
+                    pos.saturating_sub(1)
+                } else {
+                    pos + 1
+                };
+                if let Some(&i) = order.get(next) {
+                    self.browse(tab, i);
                 }
             }
             _ => return false,
@@ -1584,6 +1777,9 @@ impl DesktopState {
                 self.begin_search();
                 return true;
             }
+        }
+        if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Tab) {
+            self.focus_visible = true;
         }
         self.reveal_controls();
         if self.is_live() && self.live_key(key) {

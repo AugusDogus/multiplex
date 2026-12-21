@@ -15,7 +15,7 @@ use mpx_desktop::playback::{
     MockVideoSurface, MpvHwdecMode, MpvPlaybackBackend, MpvRenderContextConfig, PlaybackBackend,
     PlaybackError, TransportState, VideoSurface, ZeroCopyInteropHandle,
 };
-use mpx_desktop::state::{FocusTarget, TransportControl};
+use mpx_desktop::state::{FocusTarget, LibraryTab, Screen, TransportControl};
 use mpx_desktop::{DEFAULT_WINDOW_SIZE, headless_runtime};
 use mpx_protocol::MediaKind;
 use rune::{Key, KeyEvent, Mods};
@@ -125,6 +125,51 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
 
     let _ = std::fs::remove_file(&png_path);
     Ok(())
+}
+
+#[test]
+fn header_nav_switches_between_home_library_and_rooms() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.0);
+    rt.frame(0.);
+    let tabs: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("nav-") || k.starts_with("kind-pill-"))
+        .collect();
+    assert_eq!(tabs, ["nav-home", "nav-library", "nav-rooms"]);
+
+    rt.click("nav-library");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
+    assert!(rt.find("library-tabs").is_some());
+    assert!(rt.find("library-grid-0").is_some());
+    assert!(rt.find("multiplex-hero").is_none());
+    rt.click("library-tab-1");
+    rt.frame(0.);
+    assert_eq!(rt.state.selection.0, 1);
+    assert!(rt.find("library-grid-1").is_some());
+
+    rt.click("nav-rooms");
+    // Let the side drawer finish its exit transition before counting room surfaces.
+    rt.frame(1.);
+    rt.frame(1.);
+    assert_eq!(rt.state.screen, Screen::Rooms);
+    assert!(rt.find("multiplex-rooms").is_some());
+    let rooms = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref() == Some("multiplex-room"))
+        .count();
+    assert_eq!(
+        rooms, 1,
+        "Rooms screen must replace, not duplicate, the room drawer"
+    );
+
+    rt.click("nav-home");
+    rt.frame(0.);
+    assert_eq!(rt.state.screen, Screen::Home);
+    assert!(rt.find("multiplex-hero").is_some());
 }
 
 #[test]
@@ -388,4 +433,62 @@ fn idle_home_and_solo_player_only_show_relevant_controls() {
     rt.frame(0.);
     assert!(rt.find("quality-original").is_some());
     assert!(rt.accessibility_json().to_string().contains("✓   Original"));
+}
+
+fn rect_of(rt: &rune::Runtime<mpx_desktop::state::DesktopState>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map_or([0.; 4], |e| e.rect)
+}
+
+#[test]
+fn keyboard_focus_ring_appears_only_after_navigation_and_keeps_card_boxes() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state.room = mpx_desktop::state::WatchTogetherState::empty("", &[]);
+    rt.state.show_room_panel = false;
+    rt.state.focus = FocusTarget::ShelfTile {
+        shelf_idx: 0,
+        tile_idx: 0,
+    };
+    rt.frame(0.);
+    assert!(rt.find("tile-focus-0-0").is_none(), "no ring before keys");
+    let at_rest = [rect_of(&rt, "tile-0-0"), rect_of(&rt, "tile-0-1")];
+    assert!(
+        at_rest.iter().all(|r| r[2] > 0. && r[3] > 0.),
+        "tiles laid out"
+    );
+
+    send_key(&mut rt, Key::Right);
+    send_key(&mut rt, Key::Left);
+    assert!(rt.find("tile-focus-0-0").is_some(), "ring after arrow keys");
+    let focused = rect_of(&rt, "tile-0-0");
+    let neighbor = rect_of(&rt, "tile-0-1");
+    assert_eq!(
+        focused, at_rest[0],
+        "focus must not move or resize the card"
+    );
+    assert_eq!(neighbor, at_rest[1]);
+    assert_eq!(focused[1], neighbor[1]);
+    assert_eq!(
+        focused[2..],
+        neighbor[2..],
+        "same box, same caption baseline"
+    );
+}
+
+#[test]
+fn home_shelves_scroll_to_the_window_bottom_edge() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state.room = mpx_desktop::state::WatchTogetherState::empty("", &[]);
+    rt.state.show_room_panel = false;
+    rt.state.show_transport_overlay = false;
+    rt.frame(0.);
+    let [_, y, _, h] = rect_of(&rt, "multiplex-shelves");
+    assert!(
+        (y + h - DEFAULT_WINDOW_SIZE.1).abs() < 0.5,
+        "shelves end at {} instead of the window bottom {}",
+        y + h,
+        DEFAULT_WINDOW_SIZE.1
+    );
 }

@@ -175,6 +175,19 @@ impl Artwork {
         Pixels::from_rgba(width, height, self.paint_rgba(width, height))
     }
 
+    /// Pixel dimensions requested from the PMS photo transcoder. Hero backdrops span the full
+    /// window, so they fetch 1920x1080 while procedural fallbacks keep the cheaper paint size.
+    #[must_use]
+    pub const fn fetch_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
+        match slot {
+            ArtSlot::Backdrop => (
+                primitive::HERO_BACKDROP.w * 120,
+                primitive::HERO_BACKDROP.h * 120,
+            ),
+            _ => Self::slot_size(slot, kind),
+        }
+    }
+
     /// Pixel dimensions generated for a slot and media kind.
     #[must_use]
     pub const fn slot_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
@@ -687,9 +700,12 @@ fn references(item: &MediaItem) -> &ArtworkRef {
     }
 }
 
+/// Posters fetched per shelf up front: two full 7-across Library rows at the default window.
+const PREFETCH_TILES: usize = 16;
+
 pub fn prefetch_artwork(session: &Session, catalog: &Catalog) {
     let mut requests = Vec::new();
-    for (i, show) in catalog.shows.iter().take(10).enumerate() {
+    for (i, show) in catalog.shows.iter().take(PREFETCH_TILES).enumerate() {
         if let Some(path) = &show.thumb {
             requests.push((show.key.as_str(), MediaKind::Tv, ArtSlot::Tile, path));
         }
@@ -715,7 +731,7 @@ fn shelf_requests(shelf: &LibraryShelf) -> Vec<(&str, MediaKind, ArtSlot, &Strin
         }
     }
     let slot = ArtSlot::for_shelf(shelf);
-    for (_, item) in display.into_iter().take(10) {
+    for (_, item) in display.into_iter().take(PREFETCH_TILES) {
         if let Some(path) = slot.shelf_path(item) {
             requests.push((item.key(), item.media_kind(), slot, path));
         }
@@ -748,7 +764,7 @@ fn fetch_batch(session: &Session, requests: &[(&str, MediaKind, ArtSlot, &String
             let downloads: Vec<_> = batch
                 .iter()
                 .map(|&(item, kind, slot, path)| {
-                    let (w, h) = Artwork::slot_size(slot, kind);
+                    let (w, h) = Artwork::fetch_size(slot, kind);
                     (
                         item,
                         slot,
@@ -925,6 +941,14 @@ mod tests {
         assert_eq!(
             Artwork::slot_size(ArtSlot::Backdrop, MediaKind::Movie),
             (1024, 576)
+        );
+        assert_eq!(
+            Artwork::fetch_size(ArtSlot::Backdrop, MediaKind::Tv),
+            (1920, 1080)
+        );
+        assert_eq!(
+            Artwork::fetch_size(ArtSlot::Tile, MediaKind::Movie),
+            (256, 384)
         );
     }
 }

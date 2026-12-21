@@ -340,6 +340,9 @@ pub struct Catalog {
     pub shows: Vec<Show>,
     pub guide: Vec<EpgAiring>,
     pub watched: HashSet<String>,
+    /// Server-reported item count per `TABS` shelf (PMS `totalSize`), which can exceed the
+    /// items loaded into the shelf.
+    pub totals: [usize; TABS.len()],
     channels: HashMap<String, String>,
 }
 
@@ -380,6 +383,7 @@ impl Session {
         let mut shows = Vec::new();
         let mut channels = HashMap::new();
         let mut watched = HashSet::new();
+        let mut totals = [0; TABS.len()];
         for section in sections {
             let (slot, filter) = match section.kind.as_str() {
                 "movie" => (0, 1),
@@ -415,6 +419,9 @@ impl Session {
                     || !seen.insert(first.rating_key.clone())
                 {
                     return Err(Error::Invalid(path));
+                }
+                if start == 0 {
+                    totals[slot] += page.total_size.unwrap_or(count);
                 }
                 for item in
                     page.metadata
@@ -557,6 +564,7 @@ impl Session {
         }
         Ok(Catalog {
             watched,
+            totals,
             shows,
             server_name: Some(self.endpoint.server_name.clone()),
             user_name: Some(self.user.name().to_owned()),
