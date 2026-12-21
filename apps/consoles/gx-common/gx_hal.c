@@ -62,7 +62,49 @@ static GXTexObj g_yuv_tex[3];
 _Alignas(32) static uint16_t g_scanout[2][640 * 576];
 static void *g_xfb[2] = {NULL, NULL};
 static uint8_t g_xfb_idx = 0u;
+static GXRModeObj g_rmode_storage;
 static GXRModeObj *g_rmode = NULL;
+static bool g_widescreen = false;
+enum { GX_WIDE_W = 854, GX_WIDE_PAD = 107 };
+
+static MpxRect gx_full_bleed_rect(const MpxGxContext *ctx,
+                                  const MpxDrawCmd *cmd) {
+  MpxRect r = cmd->rect;
+  if (!g_widescreen || (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u ||
+      r.x != 0) {
+    return r;
+  }
+  r.x = (int16_t)-GX_WIDE_PAD;
+  r.w = (r.w >= (int16_t)ctx->fb_width) ? (int16_t)GX_WIDE_W
+                                        : (int16_t)(r.w + GX_WIDE_PAD);
+  return r;
+}
+
+static void gx_set_scissor_logical(MpxRect r) {
+  int32_t sx0 = r.x;
+  int32_t sx1 = (int32_t)r.x + (int32_t)r.w;
+  if (g_widescreen) {
+    sx0 = ((sx0 + GX_WIDE_PAD) * (int32_t)g_rmode->fbWidth) / GX_WIDE_W;
+    sx1 = ((sx1 + GX_WIDE_PAD) * (int32_t)g_rmode->fbWidth + GX_WIDE_W - 1) /
+          GX_WIDE_W;
+  }
+  if (sx0 < 0) {
+    sx0 = 0;
+  }
+  if (sx1 > (int32_t)g_rmode->fbWidth) {
+    sx1 = (int32_t)g_rmode->fbWidth;
+  }
+  int32_t sy0 = r.y < 0 ? 0 : r.y;
+  int32_t sy1 = (int32_t)r.y + (int32_t)r.h;
+  if (sy1 > (int32_t)g_rmode->efbHeight) {
+    sy1 = (int32_t)g_rmode->efbHeight;
+  }
+  if (sx1 <= sx0 || sy1 <= sy0) {
+    GX_SetScissor(0u, 0u, 0u, 0u);
+    return;
+  }
+  GX_SetScissor((u32)sx0, (u32)sy0, (u32)(sx1 - sx0), (u32)(sy1 - sy0));
+}
 
 static void gx_i8_set_pixel(uint8_t *tiled, uint32_t w, uint32_t x, uint32_t y,
                             uint8_t val) {
@@ -437,7 +479,7 @@ static void gx_emit_shadow(const MpxDrawCmd *cmd) {
 }
 
 static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
-                                        const MpxDrawCmd *cmd) {
+                                        const MpxDrawCmd *cmd, MpxRect rect) {
   GxPaint paint = gx_solid(cmd->color);
   uint16_t tw = 0u, th = 0u;
   paint.image =
@@ -459,9 +501,9 @@ static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
   }
   float cov_u0 = 0.0f, cov_u1 = 1.0f;
   float cov_v0 = 0.0f, cov_v1 = 1.0f;
-  if (tw > 0u && th > 0u && cmd->rect.w > 0 && cmd->rect.h > 0) {
-    float full_w = (float)cmd->rect.w / (clip_u1 - clip_u0);
-    float full_h = (float)cmd->rect.h / (clip_v1 - clip_v0);
+  if (tw > 0u && th > 0u && rect.w > 0 && rect.h > 0) {
+    float full_w = (float)rect.w / (clip_u1 - clip_u0);
+    float full_h = (float)rect.h / (clip_v1 - clip_v0);
     float tex_aspect = (float)tw / (float)th;
     float box_aspect = full_w / full_h;
     if (tex_aspect > box_aspect) {
@@ -479,7 +521,7 @@ static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
   paint.u1 = cov_u0 + (cov_u1 - cov_u0) * clip_u1;
   paint.v0 = cov_v0 + (cov_v1 - cov_v0) * clip_v0;
   paint.v1 = cov_v0 + (cov_v1 - cov_v0) * clip_v1;
-  gx_emit_surface(cmd->rect, paint, cmd->data.texture_quad.radius_px,
+  gx_emit_surface(rect, paint, cmd->data.texture_quad.radius_px,
                   cmd->data.texture_quad.corner_mask, 0);
 }
 
@@ -514,7 +556,7 @@ static void gx_emit_glyph_run(const MpxDrawList *list, const MpxDrawCmd *cmd) {
       (cmd->rect.h * 256 + face->cap_height * scale_q8 + 256) / 512;
   int32_t max_x = cmd->rect.x + cmd->rect.w;
   int32_t max_y = cmd->rect.y + cmd->rect.h;
-  uint8_t filter = scale_q8 == 256u ? GX_NEAR : GX_LINEAR;
+  uint8_t filter = (scale_q8 == 256u && !g_widescreen) ? GX_NEAR : GX_LINEAR;
   GX_InitTexObjFilterMode(&g_font_tex, filter, filter);
   gx_bind_alpha_mask(&g_font_tex);
 
@@ -748,9 +790,10 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
 #if defined(__GAMECUBE__) || defined(__WII__)
   MpxRect clip_stack[MPX_MAX_CLIP_DEPTH + 1];
   int clip_top = 0;
-  clip_stack[0].x = 0;
+  clip_stack[0].x = g_widescreen ? (int16_t)-GX_WIDE_PAD : 0;
   clip_stack[0].y = 0;
-  clip_stack[0].w = (int16_t)g_rmode->fbWidth;
+  clip_stack[0].w =
+      g_widescreen ? (int16_t)GX_WIDE_W : (int16_t)g_rmode->fbWidth;
   clip_stack[0].h = (int16_t)g_rmode->efbHeight;
 #endif
 
@@ -763,8 +806,9 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
       switch ((MpxDrawCmdType)c->type) {
       case MPX_DRAW_FILL_RECT:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_rect_with_border(
-            c->rect, c->color, c->data.fill_rect.border_color, c->stroke_px, 0);
+        gx_emit_rect_with_border(gx_full_bleed_rect(ctx, c), c->color,
+                                 c->data.fill_rect.border_color, c->stroke_px,
+                                 0);
 #endif
         ctx->submitted_quads += 1u;
         break;
@@ -784,7 +828,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_GRADIENT_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_surface(c->rect,
+        gx_emit_surface(gx_full_bleed_rect(ctx, c),
                         (GxPaint){.tl = c->data.gradient_quad.color_tl,
                                   .tr = c->data.gradient_quad.color_tr,
                                   .bl = c->data.gradient_quad.color_bl,
@@ -796,7 +840,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_TEXTURE_QUAD:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_cinema_texture_quad(ctx, c);
+        gx_emit_cinema_texture_quad(ctx, c, gx_full_bleed_rect(ctx, c));
 #endif
         ctx->submitted_quads += 1u;
         break;
@@ -808,7 +852,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
         break;
       case MPX_DRAW_VIDEO_PLANE:
 #if defined(__GAMECUBE__) || defined(__WII__)
-        gx_emit_video_quad(ctx, c->rect);
+        gx_emit_video_quad(ctx, gx_full_bleed_rect(ctx, c));
 #endif
         ctx->submitted_video_planes += 1u;
         ctx->submitted_quads += 1u;
@@ -817,8 +861,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
 #if defined(__GAMECUBE__) || defined(__WII__)
         if (clip_top < MPX_MAX_CLIP_DEPTH) {
           clip_stack[++clip_top] = c->rect;
-          GX_SetScissor((u32)c->rect.x, (u32)c->rect.y, (u32)c->rect.w,
-                        (u32)c->rect.h);
+          gx_set_scissor_logical(c->rect);
         }
 #endif
         break;
@@ -826,8 +869,7 @@ static MpxStatus gx_submit_drawlist(void *vctx, const MpxDrawList *list) {
 #if defined(__GAMECUBE__) || defined(__WII__)
         if (clip_top > 0) {
           clip_top--;
-          MpxRect cr = clip_stack[clip_top];
-          GX_SetScissor((u32)cr.x, (u32)cr.y, (u32)cr.w, (u32)cr.h);
+          gx_set_scissor_logical(clip_stack[clip_top]);
         }
 #endif
         break;
@@ -1323,7 +1365,16 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
 #if defined(__WII__)
   WPAD_Init();
 #endif
-  g_rmode = VIDEO_GetPreferredMode(NULL);
+  g_rmode_storage = *VIDEO_GetPreferredMode(NULL);
+  g_rmode = &g_rmode_storage;
+  g_widescreen = false;
+#if defined(__WII__)
+  if (CONF_GetAspectRatio() == CONF_ASPECT_16_9) {
+    g_widescreen = true;
+    g_rmode->viWidth = 678u;
+    g_rmode->viXOrigin = (VI_MAX_WIDTH_NTSC - 678u) / 2u;
+  }
+#endif
   ctx->progressive_480p = (g_rmode->viTVMode & VI_PROGRESSIVE) != 0;
   if (VIDEO_GetFrameBufferSize(g_rmode) > sizeof(g_scanout[0])) {
     return MPX_ERR_CAPACITY;
@@ -1384,8 +1435,13 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
   GX_SetCurrentMtx(GX_PNMTX0);
 
   Mtx44 ortho;
-  guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f, (f32)ctx->fb_width, -1.0f,
-          1.0f);
+  if (g_widescreen) {
+    guOrtho(ortho, 0.0f, (f32)ctx->fb_height, -(f32)GX_WIDE_PAD,
+            (f32)(ctx->fb_width + GX_WIDE_PAD), -1.0f, 1.0f);
+  } else {
+    guOrtho(ortho, 0.0f, (f32)ctx->fb_height, 0.0f, (f32)ctx->fb_width, -1.0f,
+            1.0f);
+  }
   GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
 
   MpxStatus font_status = gx_init_font_atlas();
