@@ -1247,13 +1247,7 @@ export function Connect(props: {
         <span className="web-signin__mark" aria-hidden="true">
           <MultiplexLogo className="web-hero-logo" label="Multiplex" />
         </span>
-        <div className="web-signin__copy">
-          <p className="web-signin__brand">Multiplex</p>
-          <h1 className="web-signin__title">Your Plex library, watched together.</h1>
-          <p className="web-signin__subtitle">
-            Direct playback from your Plex server with synced Watch Together rooms.
-          </p>
-        </div>
+        <h1 className="web-signin__title">Multiplex</h1>
         {props.error ? (
           <p className="web-notice" role="alert">
             {props.error}
