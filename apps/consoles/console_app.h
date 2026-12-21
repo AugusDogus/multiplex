@@ -246,6 +246,13 @@ static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
   MpxStatus st = mpx_plex_fetch_catalog(&s->plex, &s->app);
   printf("MPX_PLEX catalog=%d\n", (int)st);
   if (st == MPX_OK) {
+    MpxStatus hub = mpx_plex_load_continue_watching(&s->plex, &s->app);
+    if (hub != MPX_OK)
+      printf("MPX_PLEX continue_watching=%d\n", (int)hub);
+    if (hub == MPX_ERR_UNAUTHORIZED)
+      st = hub;
+  }
+  if (st == MPX_OK) {
     s->link = MPX_CONSOLE_LINK_ONLINE;
     mpx_artwork_begin(&s->artwork, &s->app);
   } else if (st == MPX_ERR_UNAUTHORIZED) {
@@ -400,6 +407,8 @@ static inline MpxStatus mpx_console_stop_media(MpxConsoleAppState *s,
            "queued; the PMS must reap that session on its idle timeout\n",
            (int)MPX_PLAYER_MAX_PENDING_STOPS);
   }
+  if (s->app.scrobble == MPX_SCROBBLE_DONE)
+    mpx_app_apply_history(&s->app, s->playing_key, MPX_HISTORY_WATCHED);
   s->playing_key[0] = '\0';
   s->next_stop_retry_ms = s->now_ms + MPX_CONSOLE_STOP_RETRY_MS;
   return tl;
@@ -515,6 +524,13 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
     if (s->playing_key[0] != '\0' && mpx_console_end_media(s, media)) {
       return;
     }
+    MpxStatus markers = mpx_plex_prepare_playback(&s->plex, &s->app, item);
+    if (markers != MPX_OK)
+      printf("MPX_PLEX markers=%d\n", (int)markers);
+    if (markers == MPX_ERR_UNAUTHORIZED) {
+      mpx_console_handle_unauthorized(s);
+      return;
+    }
     st = mpx_plex_start_playback(&s->plex, media, item->rating_key, item->kind,
                                  s->app.player_pos_ms);
     printf("MPX_MEDIA open=%d key=%s\n", (int)st, item->rating_key);
@@ -526,7 +542,8 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
     s->playing_dur_ms = item->duration_ms != 0u ? item->duration_ms : 1u;
     s->next_timeline_ms = s->now_ms;
   } else if (s->app.screen == MPX_SCREEN_PLAYER &&
-             (pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
+             (s->app.marker_seek ||
+              (pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)))) {
     st = mpx_console_seek(s, media, s->app.player_pos_ms);
   } else if (s->app.screen == MPX_SCREEN_ROOM &&
              (pressed & (MPX_BTN_L1 | MPX_BTN_R1)) != 0u) {
@@ -560,6 +577,13 @@ static inline void mpx_console_update_media(MpxConsoleAppState *s,
   }
   if (st == MPX_OK) {
     st = media->get_position_ms(media->ctx, &s->app.player_pos_ms);
+  }
+  if (st == MPX_OK) {
+    MpxStatus mark = mpx_plex_auto_scrobble(&s->plex, &s->app, item);
+    if (mark != MPX_OK)
+      printf("MPX_PLEX scrobble=%d\n", (int)mark);
+    if (mark == MPX_ERR_UNAUTHORIZED)
+      st = mark;
   }
   if (st == MPX_OK && player->state != MPX_PLAYER_ENDED &&
       s->now_ms >= s->next_timeline_ms) {
@@ -853,7 +877,12 @@ static inline void mpx_console_tick(MpxConsoleAppState *s,
                                     MpxInputState input) {
   if (s->link != MPX_CONSOLE_LINK_PIN) {
     (void)mpx_app_tick(&s->app, &input, s->now_ms);
-    if (s->link == MPX_CONSOLE_LINK_ONLINE && s->app.library_pin_requested) {
+    if (s->link == MPX_CONSOLE_LINK_ONLINE && s->app.history_request) {
+      MpxStatus st = mpx_plex_apply_detail_history(&s->plex, &s->app);
+      if (st == MPX_ERR_UNAUTHORIZED)
+        mpx_console_handle_unauthorized(s);
+    } else if (s->link == MPX_CONSOLE_LINK_ONLINE &&
+               s->app.library_pin_requested) {
       s->app.library_pin_status = mpx_plex_toggle_detail_pin(&s->plex, &s->app);
       if (s->app.library_pin_status == MPX_OK)
         (void)mpx_console_load_catalog(s);

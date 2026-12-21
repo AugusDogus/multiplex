@@ -15,13 +15,19 @@ public struct Endpoints: Sendable, Equatable {
     public let syncPlay: URL
     /// Where the user types the PIN code.
     public let link: URL
+    /// Plex Discover metadata provider (account Watchlist).
+    public let discover: URL
+    /// Plex Community GraphQL endpoint (friends directory).
+    public let community: URL
 
     public static let live = Endpoints(
         kind: .live,
         plexTV: builtIn("https://plex.tv"),
         together: builtIn("https://together.plex.tv"),
         syncPlay: builtIn("wss://syncplay.plex.tv/ws"),
-        link: builtIn("https://plex.tv/link")
+        link: builtIn("https://plex.tv/link"),
+        discover: builtIn("https://discover.provider.plex.tv"),
+        community: builtIn("https://community.plex.tv/api")
     )
 
     /// One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together and SyncPlay.
@@ -32,10 +38,21 @@ public struct Endpoints: Sendable, Equatable {
         socket.scheme = scheme == "https" ? "wss" : "ws"
         socket.path = "/ws"
         socket.query = nil
-        guard let syncPlay = socket.url, let link = URL(string: "/link", relativeTo: origin)?.absoluteURL else {
+        guard let syncPlay = socket.url,
+              let link = URL(string: "/link", relativeTo: origin)?.absoluteURL,
+              let community = URL(string: "/community/api", relativeTo: origin)?.absoluteURL
+        else {
             throw .invalidURL(operation: "Configure emulator endpoints", value: origin.absoluteString)
         }
-        return Endpoints(kind: .emulator(origin: origin), plexTV: origin, together: origin, syncPlay: syncPlay, link: link)
+        return Endpoints(
+            kind: .emulator(origin: origin),
+            plexTV: origin,
+            together: origin,
+            syncPlay: syncPlay,
+            link: link,
+            discover: origin,
+            community: community
+        )
     }
 
     public var isEmulator: Bool {

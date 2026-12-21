@@ -497,6 +497,8 @@ const screens: readonly Screen[] = [
     element: (
       <Home
         catalog={catalog()}
+        watchlist={{ kind: "Unknown" }}
+        onSelectWatchlist={noop}
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}
@@ -538,6 +540,9 @@ const screens: readonly Screen[] = [
         onPlay={noop}
         onWatchTogether={noop}
         onChanged={noop}
+        watchlist={{ kind: "Unknown" }}
+        onSetWatchlist={() => Promise.resolve(true)}
+        onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
     controls: ["Play", "Watch Together", "Mark Watched", "Download", "2005 · 2h 1m"],
@@ -553,6 +558,9 @@ const screens: readonly Screen[] = [
         onPlay={noop}
         onWatchTogether={noop}
         onChanged={noop}
+        watchlist={{ kind: "Unknown" }}
+        onSetWatchlist={() => Promise.resolve(true)}
+        onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
     controls: ["Mark Watched", "Loading seasons"],

@@ -1,10 +1,13 @@
 //! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
 
 use crate::{
-    catalog::{Catalog, Entry, PlaybackDetails},
+    catalog::{
+        Catalog, Collection, Entry, PlaybackDetails, Playlist, PlaylistType, SectionHub,
+        WatchlistItem,
+    },
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
-    live::{Command, Controller, Update},
+    live::{Command, Controller, LibraryCommand, SectionContent, Update},
     net::{Client, PinnedSource},
     playback::PlaybackTelemetry,
 };
@@ -310,6 +313,7 @@ enum Input {
     Join(String),
     Pin(String, String),
     Search(String),
+    Playlist(String, PlaylistType, String),
 }
 
 #[derive(Default)]
@@ -319,6 +323,10 @@ pub(crate) enum Panel {
     Downloads,
     Servers,
     Profiles(Vec<crate::net::Profile>),
+    AddToPlaylist(String, PlaylistType, Vec<Playlist>),
+    Playlist(Playlist),
+    ConfirmDelete(Playlist),
+    Watchlist(WatchlistItem),
     Friends {
         users: Vec<crate::net::User>,
         selected: std::collections::BTreeSet<u64>,
@@ -412,6 +420,15 @@ pub(crate) struct Downloads {
     pub verifying: Option<std::sync::mpsc::Receiver<(Saved, crate::net::Result<url::Url>)>>,
 }
 
+#[derive(Default)]
+pub(crate) struct SectionBrowse {
+    index: Option<usize>,
+    request: Arc<()>,
+    pub hubs: Vec<SectionHub>,
+    pub collections: Vec<Collection>,
+    pub playlists: Vec<Playlist>,
+}
+
 /// Desktop application state and Rune input routing.
 pub struct DesktopState {
     mode: Mode,
@@ -425,6 +442,11 @@ pub struct DesktopState {
     pub(crate) cinema: Cinema,
     shows: HashMap<String, Vec<crate::catalog::Show>>,
     sections: HashMap<String, Arc<PinnedSource>>,
+    catalog_id: uuid::Uuid,
+    pub(crate) section_browse: SectionBrowse,
+    discover_ids: HashMap<String, String>,
+    watchlist_request: Arc<()>,
+    pub(crate) watchlist: Vec<WatchlistItem>,
     pinned_sources: Vec<PinnedSource>,
     pub(crate) pending_pin: Option<Arc<PinnedSource>>,
     pub(crate) synopses: crate::catalog::Synopses,
@@ -483,6 +505,11 @@ impl DesktopState {
             cinema: Cinema::default(),
             shows: HashMap::new(),
             sections: HashMap::new(),
+            catalog_id: uuid::Uuid::nil(),
+            section_browse: Default::default(),
+            discover_ids: HashMap::new(),
+            watchlist_request: Arc::new(()),
+            watchlist: vec![],
             pinned_sources: vec![],
             pending_pin: None,
             synopses: Default::default(),
@@ -885,6 +912,7 @@ impl DesktopState {
                     self.servers = servers;
                     let downloads = matches!(self.panel, Panel::Downloads);
                     self.install(*catalog, art);
+                    self.load_watchlist();
                     if downloads {
                         self.panel = Panel::Downloads;
                     }
@@ -892,6 +920,55 @@ impl DesktopState {
                     if let Some(id) = self.pending_room.take() {
                         self.show_room_panel = true;
                         self.send(Command::Join(id));
+                    }
+                }
+                Update::Section(request, result) => {
+                    if request.upgrade().is_none() {
+                        continue;
+                    }
+                    match result {
+                        Ok(SectionContent::Hubs(mut hubs)) => {
+                            hubs.retain(|hub| !hub.entries.is_empty());
+                            self.section_browse.hubs = hubs;
+                        }
+                        Ok(SectionContent::Collections(lists)) => {
+                            self.section_browse.collections = lists
+                        }
+                        Ok(SectionContent::Playlists(lists)) => {
+                            self.section_browse.playlists = lists
+                        }
+                        Err(crate::net::Error::Status(_, 403 | 404)) => {}
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+                Update::ChoosePlaylist(key, kind, lists) => {
+                    if self.featured_item().is_some_and(|item| item.key() == key) {
+                        self.panel = Panel::AddToPlaylist(key, kind, lists);
+                    }
+                }
+                Update::PlaylistsChanged(message) => {
+                    self.status = message;
+                    self.load_section();
+                }
+                Update::Watchlist(request, result) => {
+                    // Discover is optional. Keep Home usable if it is offline.
+                    if request.upgrade().is_some()
+                        && let Ok(items) = result
+                    {
+                        self.watchlist = items;
+                    }
+                }
+                Update::WatchlistChanged => self.load_watchlist(),
+                Update::RemovedRecent(key) => {
+                    self.set_offset(&key, 0);
+                    if let Some(i) = self.shelves.iter().position(|s| s.shelf_id == "recent") {
+                        self.shelves[i].items.retain(|item| item.key() != key);
+                        if self.shelves[i].items.is_empty() {
+                            self.shelves.remove(i);
+                        }
+                        if self.selection.0 == i {
+                            self.browse(if i < self.shelves.len() { i } else { 0 }, 0);
+                        }
                     }
                 }
                 Update::PinnedSources(source, result) => {
@@ -919,6 +996,10 @@ impl DesktopState {
                     self.servers.clear();
                     self.shows.clear();
                     self.sections.clear();
+                    self.section_browse = Default::default();
+                    self.discover_ids.clear();
+                    self.watchlist.clear();
+                    self.watchlist_request = Arc::new(());
                     self.pinned_sources.clear();
                     self.pending_pin = None;
                     self.library_totals.clear();
@@ -967,6 +1048,8 @@ impl DesktopState {
                     self.set_offset(&key, 0);
                 }
                 Update::Recent(shelf, synopses, art) => {
+                    // Section hubs also carry playback offsets and Continue Watching rows.
+                    self.load_section();
                     self.art.extend(art);
                     self.synopses = synopses;
                     self.shelves.truncate(self.library_totals.len());
@@ -1070,7 +1153,11 @@ impl DesktopState {
                 .or_default()
                 .push(show);
         }
+        self.catalog_id = catalog.id;
         self.sections = catalog.sections;
+        self.discover_ids = catalog.discover_ids;
+        self.section_browse = Default::default();
+        self.watchlist.clear();
         self.pinned_sources = catalog.pinned_sources;
         self.pending_pin = None;
         self.synopses = catalog.synopses;
@@ -1133,6 +1220,7 @@ impl DesktopState {
 
     pub fn prompt(&self) -> String {
         match &self.input {
+            Input::Playlist(_, _, title) => format!("New playlist  {title}_    Enter to create"),
             Input::Search(q) => format!("Search  {q}_    Enter to search"),
             Input::Pin(_, pin) => format!(
                 "Plex Home PIN   {}_    Enter to switch",
@@ -1151,6 +1239,7 @@ impl DesktopState {
             .shelves
             .iter_mut()
             .flat_map(|s| &mut s.items)
+            .chain(self.picked.as_deref_mut())
             .filter(|i| i.key() == key)
         {
             match item {
@@ -1417,6 +1506,11 @@ impl DesktopState {
             self.active_title = shelf.title.clone();
             self.active_subtitle = "No playable items on this server".into();
         }
+        if self.screen == Screen::Library(LibraryTab::Catalog)
+            && self.section_browse.index != Some(tab)
+        {
+            self.load_section();
+        }
     }
     /// Item count for a Library shelf: the server total when known, else what is loaded.
     #[must_use]
@@ -1495,6 +1589,75 @@ impl DesktopState {
         })
     }
 
+    pub(crate) fn library_command(&mut self, command: LibraryCommand) {
+        self.send(Command::Library(self.catalog_id, command));
+    }
+
+    fn load_watchlist(&mut self) {
+        self.watchlist_request = Arc::new(());
+        self.send_online(Command::Watchlist(Arc::downgrade(&self.watchlist_request)));
+    }
+
+    pub(crate) fn discover_key(&self) -> Option<&str> {
+        let key = match self.featured_item() {
+            Some(MediaItem::Movie(movie)) => &movie.rating_key,
+            Some(MediaItem::Tv(episode)) => &episode.series_rating_key,
+            None => &self.featured_show()?.key,
+            _ => return None,
+        };
+        self.discover_ids.get(key).map(String::as_str)
+    }
+
+    pub(crate) fn open_watchlist_item(&mut self, index: usize) {
+        let Some(item) = self.watchlist.get(index) else {
+            return;
+        };
+        let matches = |key: &str| self.discover_ids.get(key) == Some(&item.rating_key);
+        for (tab, shelf) in self.shelves.iter().enumerate() {
+            let index = self
+                .shelf_shows(tab)
+                .iter()
+                .position(|show| matches(&show.key))
+                .or_else(|| shelf.items.iter().position(|media| matches(media.key())));
+            if let Some(index) = index {
+                self.browse(tab, index);
+                self.details = true;
+                return;
+            }
+        }
+        self.panel = Panel::Watchlist(item.clone());
+    }
+
+    fn load_section(&mut self) {
+        self.section_browse = Default::default();
+        if self.screen == Screen::Library(LibraryTab::Catalog)
+            && let Some(source) = self.section(self.selection.0).cloned()
+        {
+            self.section_browse.index = Some(self.selection.0);
+            self.send_online(Command::Section(
+                source,
+                Arc::downgrade(&self.section_browse.request),
+            ));
+        }
+    }
+
+    pub(crate) fn open_hub(&mut self, index: usize) {
+        if let Some(hub) = self.section_browse.hubs.get(index) {
+            self.panel = Panel::List {
+                title: hub.title.clone(),
+                entries: hub.entries.clone(),
+                thumbnails: Default::default(),
+                cursor: 0,
+            };
+        }
+    }
+
+    pub(crate) fn new_playlist(&mut self) {
+        if let Panel::AddToPlaylist(key, kind, _) = std::mem::take(&mut self.panel) {
+            self.input = Input::Playlist(key, kind, String::new());
+        }
+    }
+
     fn section(&self, index: usize) -> Option<&Arc<PinnedSource>> {
         self.sections.get(&self.shelves.get(index)?.shelf_id)
     }
@@ -1570,6 +1733,7 @@ impl DesktopState {
     /// Home destination: returns the hero to Continue Watching when the server has one.
     pub fn open_home(&mut self) {
         self.screen = Screen::Home;
+        self.section_browse = Default::default();
         self.panel = Panel::Closed;
         match self.shelves.iter().position(|s| s.shelf_id == "recent") {
             Some(recent) => self.browse(recent, 0),
@@ -1697,6 +1861,9 @@ impl DesktopState {
             match key {
                 Key::Escape => self.input = Input::Browse,
                 Key::Enter => match std::mem::take(&mut self.input) {
+                    Input::Playlist(key, kind, title) if !title.trim().is_empty() => {
+                        self.library_command(LibraryCommand::CreatePlaylist(key, kind, title))
+                    }
                     Input::Pin(uuid, pin) => self.send(Command::Profile(uuid, Some(pin))),
                     Input::Search(query) if !query.trim().is_empty() => {
                         self.send(Command::Search(query))
@@ -1720,7 +1887,10 @@ impl DesktopState {
                             }
                             _ => {}
                         }
-                    } else if let Input::Search(text) | Input::Join(text) = &mut self.input {
+                    } else if let Input::Search(text)
+                    | Input::Join(text)
+                    | Input::Playlist(_, _, text) = &mut self.input
+                    {
                         match key {
                             Key::Backspace => {
                                 text.pop();
@@ -2506,6 +2676,90 @@ fn demo_shelves() -> Vec<LibraryShelf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn removal_clears_resume_without_changing_watched_or_losing_focus()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+        let (controller, commands, updates) = Controller::test_channels();
+        let state = &mut rt.state;
+        state.mode = Mode::Online(controller);
+        state.show_room_panel = false;
+        state.library_totals = state.shelves.iter().map(|s| s.items.len()).collect();
+        let movie = state.shelves[0].items[0].clone();
+        let key = movie.key().to_owned();
+        state.watched.insert(key.clone());
+        state.shelves.push(LibraryShelf {
+            shelf_id: "recent".into(),
+            title: "Continue Watching".into(),
+            kind: MediaKind::Movie,
+            items: vec![movie],
+        });
+        state.select_tile(state.shelves.len() - 1, 0);
+        rt.frame(0.);
+        rt.click("remove-recent");
+        assert!(
+            matches!(commands.try_recv()?, Command::Library(_, LibraryCommand::RemoveRecent(k)) if k == key)
+        );
+        assert!(crate::catalog::resume_ms(rt.state.featured_item().ok_or("missing movie")?) > 0);
+        updates
+            .send(Update::RemovedRecent(key.clone()))
+            .map_err(|_| "remove")?;
+        rt.state.poll_live();
+        assert!(rt.state.watched.contains(&key));
+        assert!(rt.state.shelves.iter().all(|s| s.shelf_id != "recent"));
+        assert_eq!(rt.state.selection, (0, 0));
+        assert_eq!(
+            crate::catalog::resume_ms(rt.state.featured_item().ok_or("missing selection")?),
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = DesktopState::new()?;
+        let (controller, commands, updates) = Controller::test_channels();
+        state.mode = Mode::Online(controller);
+        let old = Arc::downgrade(&state.section_browse.request);
+        state.load_section();
+        let old_watchlist = Arc::downgrade(&state.watchlist_request);
+        state.load_watchlist();
+        let Command::Watchlist(current) = commands.try_recv()? else {
+            return Err("watchlist request".into());
+        };
+        let items = |key: &str| {
+            vec![WatchlistItem {
+                rating_key: key.into(),
+                kind: "movie".into(),
+                title: "Orbit".into(),
+                year: None,
+            }]
+        };
+        updates
+            .send(Update::Watchlist(current, Ok(items("current"))))
+            .map_err(|_| "watchlist")?;
+        updates
+            .send(Update::Watchlist(old_watchlist, Ok(items("old"))))
+            .map_err(|_| "stale watchlist")?;
+        updates
+            .send(Update::Section(
+                old,
+                Ok(SectionContent::Collections(vec![Collection {
+                    rating_key: "901".into(),
+                    title: "Old collection".into(),
+                    child_count: Some(1),
+                }])),
+            ))
+            .map_err(|_| "stale collections")?;
+        state.poll_live();
+        assert!(state.section_browse.collections.is_empty());
+        assert_eq!(state.watchlist[0].rating_key, "current");
+        state.open_watchlist_item(0);
+        assert!(matches!(state.panel, Panel::Watchlist(_)));
+        Ok(())
+    }
+
     #[test]
     fn room_navigation_and_lobby_controls_use_the_selected_seat()
     -> Result<(), Box<dyn std::error::Error>> {

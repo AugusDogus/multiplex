@@ -10,7 +10,8 @@ import {
   UnsafeServerPath,
 } from "./errors";
 import { Format } from "./format";
-import { redact, requestBlob, requestJson, requestVoid } from "./http";
+import { redact, requestBlob, requestJson } from "./http";
+import { pms, pmsVoid, query, resolve } from "./pms";
 import { ServerPath } from "./serverPath";
 
 export type MediaKind = "movies" | "tv" | "liveTv" | "music" | "photos";
@@ -92,6 +93,8 @@ const Media = S.Struct({
 export const MediaItem = S.Struct({
   ratingKey: S.String,
   key: S.String,
+  /** Plex agent GUID; `plex://movie/<id>` names the title on Plex Discover too. */
+  guid: S.optionalKey(S.String),
   type: S.String,
   title: S.String,
   summary: S.optionalKey(S.String),
@@ -142,10 +145,14 @@ const Hubs = S.Struct({
 });
 const decodeItem = S.decodeUnknownResult(MediaItem);
 function hubItems(response: typeof Hubs.Type): readonly MediaItem[] {
-  const raw = [
+  return decodeItems([
     ...(response.MediaContainer.Hub ?? []).flatMap((hub) => hub.Metadata ?? []),
     ...(response.MediaContainer.Metadata ?? []),
-  ];
+  ]);
+}
+
+/** Items decoded one by one, first of each rating key kept; entries that do not fit are skipped. */
+function decodeItems(raw: readonly unknown[]): readonly MediaItem[] {
   const seen = new Set<string>();
   return raw.flatMap((entry) => {
     const decoded = decodeItem(entry);
@@ -154,6 +161,60 @@ function hubItems(response: typeof Hubs.Type): readonly MediaItem[] {
     return [decoded.success];
   });
 }
+
+/** `/hubs/sections/{key}`: a section's own hubs (Continue Watching, Recently Added, ...). */
+const SectionHubs = S.Struct({
+  MediaContainer: S.Struct({ Hub: S.optionalKey(S.Array(S.Unknown)) }),
+});
+const decodeHub = S.decodeUnknownResult(
+  S.Struct({
+    hubIdentifier: S.optionalKey(S.String),
+    title: S.String,
+    Metadata: S.optionalKey(S.Array(S.Unknown)),
+  }),
+);
+
+/** One hub of a library section, with the items Multiplex can show. */
+export type SectionHub = {
+  readonly id: string;
+  readonly title: string;
+  readonly items: readonly MediaItem[];
+};
+
+/** Plex JSON sends some counts as numbers and others as numeric strings. */
+export const PlexCount = S.Union([S.Finite, S.FiniteFromString]);
+
+/** A collection in a library section (`/library/sections/{key}/collections`). */
+const Collection = S.Struct({
+  ratingKey: S.String,
+  key: S.String,
+  title: S.String,
+  summary: S.optionalKey(S.String),
+  thumb: S.optionalKey(S.String),
+  childCount: S.optionalKey(PlexCount),
+});
+export type Collection = typeof Collection.Type;
+const decodeCollection = S.decodeUnknownResult(Collection);
+
+/** A list endpoint whose entries are decoded one by one (collections, playlists, their items). */
+export const Listing = S.Struct({
+  MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(S.Unknown)) }),
+});
+
+/** Entries of a listing that decode; one odd entry never hides the rest. */
+export function decodeEach<A>(
+  decode: (entry: unknown) => Result.Result<A, unknown>,
+  listing: typeof Listing.Type,
+): readonly A[] {
+  return (listing.MediaContainer.Metadata ?? []).flatMap((entry) => {
+    const decoded = decode(entry);
+    return Result.isSuccess(decoded) ? [decoded.success] : [];
+  });
+}
+
+/** Items of a listing Multiplex can show, one per rating key. */
+export const listingItems = (listing: typeof Listing.Type) =>
+  decodeItems(listing.MediaContainer.Metadata ?? []);
 
 const RawChannel = S.Struct({
   id: S.optionalKey(S.String),
@@ -340,52 +401,6 @@ const searchGroups: readonly {
 const libraryIdentifier = "com.plexapp.plugins.library";
 const downloadTimeoutMs = 6 * 60 * 60_000;
 
-function resolve(server: VerifiedServer, op: string, path: string) {
-  return Effect.fromResult(ServerPath.resolve(server.uri, path)).pipe(
-    Effect.mapError(
-      (why) =>
-        new UnsafeServerPath({
-          key: path,
-          message: `${op} was refused: ${why}, so the server token was not sent. Pick another item; if this keeps happening, the server returned unexpected metadata.`,
-        }),
-    ),
-  );
-}
-
-function pms<A>(
-  ctx: PlexContext,
-  server: VerifiedServer,
-  op: string,
-  path: string,
-  schema: S.Decoder<A>,
-) {
-  return resolve(server, op, path).pipe(
-    Effect.flatMap((url) =>
-      requestJson(op, url, schema, { identity: ctx.identity, token: server.accessToken }),
-    ),
-  );
-}
-
-/** A same-origin PMS call whose response body is irrelevant (timeline, scrobble, stream choice). */
-function pmsVoid(
-  ctx: PlexContext,
-  server: VerifiedServer,
-  op: string,
-  path: string,
-  method: "GET" | "PUT" = "GET",
-) {
-  return resolve(server, op, path).pipe(
-    Effect.flatMap((url) =>
-      requestVoid(op, url, { identity: ctx.identity, token: server.accessToken, method }),
-    ),
-  );
-}
-
-const query = (params: Record<string, string | number>) =>
-  new URLSearchParams(
-    Object.entries(params).map(([name, value]): [string, string] => [name, String(value)]),
-  ).toString();
-
 const playableTypes = new Set(["movie", "episode", "track", "photo", "channel", "clip"]);
 const leafTypes = new Set(["movie", "episode", "track", "clip"]);
 
@@ -522,6 +537,68 @@ export const Library = {
       ),
       Effect.map(hubItems),
     ),
+
+  /**
+   * `PUT /actions/removeFromContinueWatching`: hide an item from Continue Watching. Its watch
+   * history stays on the server.
+   */
+  removeFromContinueWatching: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
+    pmsVoid(
+      ctx,
+      server,
+      `Remove ${ratingKey} from Continue Watching`,
+      `/actions/removeFromContinueWatching?${query({ ratingKey })}`,
+      "PUT",
+    ),
+
+  /**
+   * A section's own hubs, each with the items Multiplex can show; hubs left empty are dropped.
+   * Servers without section hubs answer 404, which is no hubs rather than a failure.
+   */
+  sectionHubs: (ctx: PlexContext, server: VerifiedServer, sectionKey: string, count = 12) =>
+    pms(
+      ctx,
+      server,
+      `Load hubs for library section ${sectionKey}`,
+      `/hubs/sections/${encodeURIComponent(sectionKey)}?${query({ count })}`,
+      SectionHubs,
+    ).pipe(
+      Effect.map((r): readonly SectionHub[] =>
+        (r.MediaContainer.Hub ?? []).flatMap((raw) => {
+          const hub = decodeHub(raw);
+          if (Result.isFailure(hub)) return [];
+          const { hubIdentifier, title } = hub.success;
+          const items = decodeItems(hub.success.Metadata ?? []);
+          return items.length === 0 ? [] : [{ id: hubIdentifier ?? title, title, items }];
+        }),
+      ),
+      Effect.catchTag("HttpStatusError", (error) =>
+        error.status === 404 ? Effect.succeed<readonly SectionHub[]>([]) : Effect.fail(error),
+      ),
+    ),
+
+  /** The first page of a section's collections. */
+  collections: (ctx: PlexContext, server: VerifiedServer, sectionKey: string) =>
+    pms(
+      ctx,
+      server,
+      `List collections in library section ${sectionKey}`,
+      `/library/sections/${encodeURIComponent(sectionKey)}/collections?${query({
+        "X-Plex-Container-Start": 0,
+        "X-Plex-Container-Size": 50,
+      })}`,
+      Listing,
+    ).pipe(Effect.map((r) => decodeEach(decodeCollection, r))),
+
+  /** The items in one collection. */
+  collectionItems: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
+    pms(
+      ctx,
+      server,
+      `List items in collection ${ratingKey}`,
+      `/library/collections/${encodeURIComponent(ratingKey)}/children`,
+      Listing,
+    ).pipe(Effect.map(listingItems)),
 
   /** Global search across every library on the server, grouped by what the results are. */
   search: (ctx: PlexContext, server: VerifiedServer, text: string) =>

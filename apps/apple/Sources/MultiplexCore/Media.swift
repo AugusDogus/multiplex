@@ -731,7 +731,7 @@ public struct MediaMarker: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     func decodeFlexibleBool(forKey key: Key) throws -> Bool {
         if let value = try? decodeIfPresent(Bool.self, forKey: key) { return value }
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return value != 0 }
@@ -1443,6 +1443,8 @@ public struct MediaInfo: Codable, Sendable, Hashable {
 public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let ratingKey: String
     public let key: String
+    /// Agent GUID such as `plex://movie/5d776...`; links the item to its Discover entry.
+    public let guid: String?
     public let type: String
     public let title: String
     public let summary: String?
@@ -1471,7 +1473,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public var id: String { ratingKey }
 
     enum CodingKeys: String, CodingKey {
-        case ratingKey, key, type, title, summary, thumb, art, year, index, parentIndex, duration, viewOffset
+        case ratingKey, key, guid, type, title, summary, thumb, art, year, index, parentIndex, duration, viewOffset
         case viewCount, lastViewedAt, addedAt
         case parentTitle, grandparentTitle, parentRatingKey, grandparentRatingKey
         case grandparentThumb, grandparentArt, leafCount, viewedLeafCount
@@ -2026,6 +2028,40 @@ public enum LibraryClient {
             return direct
         }
         return container.Hub?.flatMap(\.items) ?? []
+    }
+
+    /// Clears an item's resume point so it leaves Continue Watching
+    /// (`PUT /actions/removeFromContinueWatching?ratingKey=...`). Watched state is unchanged.
+    public static func removeFromContinueWatching(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        ratingKey: String
+    ) async throws(PlexError) {
+        let op = "Remove \(ratingKey) from Continue Watching"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/actions/removeFromContinueWatching",
+            items: [("ratingKey", ratingKey)],
+            operation: op
+        )
+        _ = try await ctx.send(op, .put, url: url, token: server.accessToken)
+    }
+
+    /// Curated hubs for one library section (`GET /hubs/sections/{key}?count=n`), such as
+    /// Continue Watching and Recently Added in that library. Empty hubs are dropped.
+    public static func sectionHubs(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        sectionKey: String,
+        count: Int = 12
+    ) async throws(PlexError) -> [SearchHub] {
+        let hubs = try await get(
+            ctx, server, "Load hubs for library section \(sectionKey)",
+            path: "/hubs/sections/\(PlexURL.encodePathSegment(sectionKey))",
+            query: [("count", String(max(1, count)))],
+            as: HubMetadata.self
+        ).MediaContainer.Hub ?? []
+        return hubs.filter { !$0.items.isEmpty }
     }
 
     /// Global search across all library hubs (`/hubs/search?query=...`).

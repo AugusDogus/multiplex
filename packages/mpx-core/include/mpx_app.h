@@ -11,20 +11,24 @@ extern "C" {
 
 /* ============================================================================
  * Deterministic Zero-Malloc Console Application Controller (MpxApp)
- * Drives PIN Auth, Home (5 media shelves + focus memory), Detail Sheet,
+ * Drives PIN Auth, Home (libraries + Continue Watching), Detail Sheet,
  * Media Player Transport (VOD / Live TV / Music / Photo), and Watch Together
  * Room (SyncPlay v1.6.4 + roster + pause / leave controls).
- * ============================================================================ */
+ * ============================================================================
+ */
 
 enum {
-  MPX_APP_SHELF_COUNT = 5,
+  MPX_APP_LIBRARY_COUNT = 5,
+  MPX_APP_CONTINUE_SHELF = MPX_APP_LIBRARY_COUNT,
+  MPX_APP_SHELF_COUNT = MPX_APP_LIBRARY_COUNT + 1,
+  MPX_APP_MAX_MARKERS = 8,
   MPX_APP_MAX_ITEMS_PER_SHELF = 6,
   MPX_APP_TITLE_MAX = 48,
   MPX_APP_SUBTITLE_MAX = 48,
   MPX_APP_META_MAX = 72,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_DETAIL_OPTIONS = 4
+  MPX_APP_DETAIL_OPTIONS = 6
 };
 
 typedef enum MpxScreen {
@@ -46,6 +50,18 @@ typedef enum MpxRoomFocusZone {
   MPX_ROOM_FOCUS_LEAVE = 1
 } MpxRoomFocusZone;
 
+typedef enum MpxHistoryAction {
+  MPX_HISTORY_NONE,
+  MPX_HISTORY_WATCHED,
+  MPX_HISTORY_UNWATCHED,
+  MPX_HISTORY_REMOVE
+} MpxHistoryAction;
+
+typedef struct MpxMarker {
+  enum { MPX_MARKER_INTRO, MPX_MARKER_CREDITS } type;
+  uint32_t start_ms, end_ms;
+} MpxMarker;
+
 typedef struct MpxCatalogItem {
   MpxMediaKind kind;
   union {
@@ -53,8 +69,9 @@ typedef struct MpxCatalogItem {
     uint32_t poster_texture_id;
   };
   uint32_t backdrop_texture_id;
-  uint32_t duration_ms;
+  uint32_t duration_ms, view_offset_ms;
   uint8_t progress_pct;
+  bool watched;
   uint16_t channel_number;
   char title[MPX_APP_TITLE_MAX];
   char subtitle[MPX_APP_SUBTITLE_MAX];
@@ -100,7 +117,7 @@ typedef struct MpxApp {
   uint8_t pin_focus_idx;
   bool authenticated;
 
-  /* One shelf per library, in sidebar order. */
+  /* Libraries in sidebar order, then the optional Continue Watching shelf. */
   MpxCatalogShelf shelves[MPX_APP_SHELF_COUNT];
 
   /* Home D-pad focus graph + per-shelf focus memory */
@@ -117,6 +134,7 @@ typedef struct MpxApp {
   uint8_t detail_option_idx;
   bool library_pin_requested;
   MpxStatus library_pin_status;
+  MpxHistoryAction history_request, history_failed;
 
   /* True ONLY when populated via mpx_app_seed_demo (offline fallback / visual oracle). */
   bool is_demo_mode;
@@ -129,6 +147,14 @@ typedef struct MpxApp {
   uint64_t player_dur_ms;
   bool player_paused;
   bool player_in_room;
+  bool marker_seek;
+  enum {
+    MPX_SCROBBLE_PENDING,
+    MPX_SCROBBLE_FAILED,
+    MPX_SCROBBLE_DONE
+  } scrobble;
+  MpxMarker markers[MPX_APP_MAX_MARKERS];
+  size_t marker_count;
   MpxHlsSegmentRing hls_ring;
 
   /* Watch Together Room (SyncPlay v1.6.4) */
@@ -173,6 +199,11 @@ MpxStatus mpx_app_format_perf_json(const MpxApp *app, char *out_buf,
 
 /* Returns the currently focused catalog item on Home. */
 const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app);
+
+/* Update duplicate catalog entries and repair focus after a successful write.
+ */
+void mpx_app_apply_history(MpxApp *app, const char *key,
+                           MpxHistoryAction action);
 
 /* Cross-client formatting helpers (spec/conformance/parity.contract.json). */
 size_t mpx_format_episode_code(uint32_t season, uint32_t episode, char *out,

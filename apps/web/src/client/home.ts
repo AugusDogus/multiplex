@@ -103,6 +103,48 @@ export const Friend = S.Struct({
 export type Friend = typeof Friend.Type;
 
 const decodeFriend = S.decodeUnknownResult(Friend);
+/** `guest="1"` marks the Plex Home Guest profile, who is never a friend to invite. */
+const decodeGuestFlag = S.decodeUnknownResult(S.Struct({ guest: S.Literals(["1", "true"]) }));
+
+/** One `allFriendsV2` entry from the plex.tv Community GraphQL API. */
+const CommunityFriend = S.Struct({
+  user: S.Struct({
+    /** The numeric plex.tv account id, the same one `/api/users` lists. */
+    idRaw: S.Union([S.Int, S.FiniteFromString.check(S.isInt())]),
+    displayName: S.optionalKey(S.NullOr(S.String)),
+    username: S.optionalKey(S.NullOr(S.String)),
+    avatar: S.optionalKey(S.NullOr(S.String)),
+    guest: S.optionalKey(S.Boolean),
+  }),
+});
+const decodeCommunityFriend = S.decodeUnknownResult(CommunityFriend);
+const CommunityFriends = S.Struct({
+  data: S.Struct({ allFriendsV2: S.Array(S.Unknown) }),
+});
+const allFriendsQuery =
+  "query GetAllFriends { allFriendsV2 { user { avatar displayName id username idRaw } createdAt } }";
+
+const present = (value: string | null | undefined) =>
+  value === undefined || value === null || value === "" ? undefined : value;
+
+/** A Community friend as a Friend, unless it has no name to show or is the Home Guest. */
+function fromCommunity(entry: unknown): readonly Friend[] {
+  const decoded = decodeCommunityFriend(entry);
+  if (Result.isFailure(decoded) || decoded.success.user.guest === true) return [];
+  const { idRaw, displayName, username, avatar } = decoded.success.user;
+  const title = present(displayName) ?? present(username);
+  if (title === undefined) return [];
+  const name = present(username);
+  const thumb = present(avatar);
+  return [
+    {
+      id: idRaw,
+      title,
+      ...(name === undefined ? {} : { username: name }),
+      ...(thumb === undefined ? {} : { thumb }),
+    },
+  ];
+}
 
 /** Plex account avatars come from plex.tv's CDN; anything that is not https is never loaded. */
 export const Avatar = {
@@ -111,23 +153,75 @@ export const Avatar = {
 } as const;
 
 export const Friends = {
-  /** Friends from plex.tv XML; entries missing an id or title are skipped, never guessed. */
+  /**
+   * Friends from plex.tv XML; entries missing an id or title are skipped, never guessed, and the
+   * Plex Home Guest is left out.
+   */
   parse: (xml: string): Result.Result<readonly Friend[], string> =>
     Result.map(Xml.elements(xml, "User"), (users) =>
       users.flatMap((attributes) => {
+        if (Result.isSuccess(decodeGuestFlag(attributes))) return [];
         const decoded = decodeFriend(attributes);
         return Result.isSuccess(decoded) ? [decoded.success] : [];
       }),
     ),
 
+  /** Both lists as one, by numeric account id; the first list's entry wins a duplicate. */
+  merge: (first: readonly Friend[], second: readonly Friend[]): readonly Friend[] => {
+    const seen = new Set<number>();
+    return [...first, ...second].filter((friend) => {
+      if (seen.has(friend.id)) return false;
+      seen.add(friend.id);
+      return true;
+    });
+  },
+
   /** Avatar URL, only when it is https (plex.tv serves avatars from its CDN). */
   avatar: (friend: Friend) => Avatar.httpsOnly(friend.thumb),
+
+  /**
+   * Friends from `GET https://plex.tv/api/users` and the Community API's `allFriendsV2`,
+   * merged by account id without the Plex Home Guest. Either source alone is enough: only when
+   * both fail does this fail, with the plex.tv error.
+   */
+  list: (ctx: PlexContext, token: string) =>
+    Effect.all(
+      [Effect.result(Friends.plexTv(ctx, token)), Effect.result(Friends.community(ctx, token))],
+      {
+        concurrency: 2,
+      },
+    ).pipe(
+      Effect.flatMap(([plexTv, community]) =>
+        Result.isSuccess(plexTv)
+          ? Effect.succeed(
+              Friends.merge(
+                plexTv.success,
+                Result.getOrElse(community, () => []),
+              ),
+            )
+          : Result.isSuccess(community)
+            ? Effect.succeed(community.success)
+            : Effect.fail(plexTv.failure),
+      ),
+    ),
+
+  /**
+   * `POST https://community.plex.tv/api` (`<emulator>/community/api`): the account's friends
+   * through GraphQL, with the account token.
+   */
+  community: (ctx: PlexContext, token: string) =>
+    requestJson("List Plex Community friends", new URL(ctx.endpoints.community), CommunityFriends, {
+      identity: ctx.identity,
+      token,
+      method: "POST",
+      body: { query: allFriendsQuery, operationName: "GetAllFriends" },
+    }).pipe(Effect.map((r): readonly Friend[] => r.data.allFriendsV2.flatMap(fromCommunity))),
 
   /**
    * `GET https://plex.tv/api/users`. The local emulator has no friends API; there a 404 is an
    * empty list so room creation still works.
    */
-  list: (ctx: PlexContext, token: string) => {
+  plexTv: (ctx: PlexContext, token: string) => {
     const op = "List Plex friends";
     return requestText(op, new URL("/api/users", ctx.endpoints.plexTv), {
       identity: ctx.identity,

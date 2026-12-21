@@ -277,11 +277,14 @@ struct DetailView: View {
     @State private var detailedItem: MediaItem?
     @State private var children: [MediaItem] = []
     @State private var isWatchedOverride: Bool?
+    @State private var resumeCleared = false
+    @State private var isClearingResume = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     private var activeItem: MediaItem { detailedItem ?? item }
     private var isWatched: Bool { isWatchedOverride ?? activeItem.isWatched }
+    private var hasResumePoint: Bool { !resumeCleared && (activeItem.viewOffset ?? 0) > 0 }
 
     var body: some View {
         if item.type == "show" {
@@ -293,6 +296,7 @@ struct DetailView: View {
                     FeaturedHero(item: activeItem, reveal: nil)
                     if activeItem.playable == .video {
                         metadataBar
+                        secondaryActions
                     }
                     if children.contains(where: { $0.type == "track" }) {
                         TrackList(tracks: children)
@@ -358,6 +362,41 @@ struct DetailView: View {
             .multiplexGlassButton()
         }
         .padding(.horizontal, theme.edgeInset)
+    }
+
+    /// Continue Watching, Watchlist and playlist actions, scrolling sideways when they do not fit.
+    private var secondaryActions: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: theme.gap / 2) {
+                if hasResumePoint {
+                    Button("Remove from Continue Watching", systemImage: "xmark.circle") {
+                        Task { await clearResumePoint() }
+                    }
+                    .multiplexGlassButton()
+                    .disabled(isClearingResume)
+                }
+                WatchlistToggleButton(item: activeItem)
+                PlaylistMenu(item: activeItem)
+            }
+            .font(theme.font(.caption))
+            .padding(.vertical, theme.gap / 4)
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
+        .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+
+    private func clearResumePoint() async {
+        isClearingResume = true
+        defer { isClearingResume = false }
+        guard await app.removeFromContinueWatching(activeItem) else { return }
+        resumeCleared = true
+        if let refreshed = await app.metadata(for: activeItem.ratingKey) {
+            detailedItem = refreshed
+        }
     }
 
     private var childTitle: String {

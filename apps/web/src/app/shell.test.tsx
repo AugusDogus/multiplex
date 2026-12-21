@@ -448,6 +448,8 @@ describe("Home", () => {
     const html = renderToStaticMarkup(
       <Home
         catalog={catalog({ continueWatching: full })}
+        watchlist={{ kind: "Unknown" }}
+        onSelectWatchlist={noop}
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}
@@ -464,6 +466,8 @@ describe("Home", () => {
     const html = renderToStaticMarkup(
       <Home
         catalog={catalog({ libraries: [library("1", "movies", [movie("m1")])] })}
+        watchlist={{ kind: "Unknown" }}
+        onSelectWatchlist={noop}
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}

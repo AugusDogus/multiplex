@@ -61,8 +61,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
+import gg.multiplex.android.Remote
+import gg.multiplex.android.SectionExtras
+import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.HeroGlassButton
@@ -74,10 +78,13 @@ import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Playlist
+import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.core.media.Section
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
@@ -144,6 +151,19 @@ fun resumeShelf(continueWatching: List<MediaItem>, featured: MediaItem?): List<M
     if (featured == null || continueWatching.size < FULL_RESUME_ROW) continueWatching
     else continueWatching.filter { it.ratingKey != featured.ratingKey }
 
+/** The Watchlist shelf's entries: what Discover holds plus taps still saving; nothing until it loads. */
+fun watchlistShelf(watchlist: Remote<Watchlist>): List<WatchlistItem> = (watchlist as? Remote.Loaded)?.value?.visible.orEmpty()
+
+/** Shown when a Watchlist title is not in any library on the current server. */
+fun watchlistMissing(entry: WatchlistItem, serverName: String): String =
+    "${entry.title} is on your Watchlist but not in the libraries on $serverName."
+
+/** The playlists shown with a library of [kind]: Movies and TV show video playlists, Music audio, Photos photo. */
+fun sectionPlaylists(kind: MediaKind, playlists: Remote<List<Playlist>>): List<Playlist> {
+    val type = PlaylistType.forKind(kind) ?: return emptyList()
+    return (playlists as? Remote.Loaded)?.value.orEmpty().filter { it.type == type }
+}
+
 /**
  * Home: a full-bleed featured hero behind the status bar and floating top chrome, the libraries
  * pinned in Plex's synced sidebar as quick-access chips, unified Continue Watching across Movies
@@ -164,6 +184,8 @@ fun HomeScreen(
 ) {
     val downloads = LocalDownloads.current
     val offline = downloads.values.filterIsInstance<DownloadState.Done>().map { it.item }
+    val watchlistState by viewModel.watchlist.collectAsStateWithLifecycle()
+    val watchlist = watchlistShelf(watchlistState)
     val shelves = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv || it.kind == MediaKind.Music }
     val hasLiveTv = home.liveTv?.channels?.isNotEmpty() == true
     val hasPhotos = home.libraries.any { it.kind == MediaKind.Photos && it.items.isNotEmpty() }
@@ -194,7 +216,22 @@ fun HomeScreen(
             }
         }
         if (resume.isNotEmpty()) {
-            item(key = "continue") { ContinueWatchingShelf(resume, posterOnly = !expanded, onResume = { viewModel.open(it); onPlay() }) }
+            item(key = "continue") { ContinueWatchingShelf(resume, posterOnly = !expanded, onResume = { viewModel.open(it); onPlay() }, onRemove = viewModel::removeFromContinueWatching) }
+        }
+        if (watchlist.isNotEmpty()) {
+            item(key = "watchlist") {
+                val width = posterWidth()
+                MultiplexShelf("Watchlist", watchlist, key = { it.ratingKey }) { entry ->
+                    MultiplexTile(
+                        entry.title,
+                        entry.thumb,
+                        MultiplexTokens.Primitive.TilePoster,
+                        width,
+                        onClick = { Watchlist.match(entry, home.libraries)?.let(onOpen) ?: viewModel.notify(watchlistMissing(entry, home.server.name)) },
+                        subtitle = entry.year?.toString(),
+                    )
+                }
+            }
         }
         if (offline.isNotEmpty()) {
             item(key = "downloads") {
@@ -317,6 +354,8 @@ fun LibraryScreen(
     onPlay: () -> Unit,
     onOpen: (MediaItem) -> Unit,
     pin: LibraryPin? = null,
+    extras: SectionExtras = SectionExtras.Empty,
+    playlists: List<Playlist> = emptyList(),
 ) {
     val ofKind = libraries.filter { it.kind == kind }
     val aspect = aspectFor(kind)
@@ -330,8 +369,9 @@ fun LibraryScreen(
         return
     }
 
+    val curation = CurationShelves(kind, extras, playlists)
     if (!Multiplex.viewport.isExpanded) {
-        PhoneLibraryGrid(kind, ofKind, resume, viewModel, onPlay, onOpen, pin)
+        PhoneLibraryGrid(kind, ofKind, resume, viewModel, onPlay, onOpen, pin, curation)
         return
     }
 
@@ -374,9 +414,10 @@ fun LibraryScreen(
                     ContinueWatchingShelf(resume, onResume = { item ->
                         viewModel.open(item)
                         onPlay()
-                    })
+                    }, onRemove = viewModel::removeFromContinueWatching)
                 }
             }
+            if (!curation.isEmpty) item(key = "curation") { curation.Shelves(onOpen) }
             items(ofKind, key = { it.section.key }) { library -> LibraryShelf(library, onOpen) }
         }
     }
@@ -408,6 +449,7 @@ private fun PhoneLibraryGrid(
     onPlay: () -> Unit,
     onOpen: (MediaItem) -> Unit,
     pin: LibraryPin?,
+    curation: CurationShelves,
 ) {
     val spacing = Multiplex.spacing
     val aspect = aspectFor(kind)
@@ -436,8 +478,13 @@ private fun PhoneLibraryGrid(
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 // The shelf scrolls edge to edge and pads itself, so it bleeds out of the grid's gutters.
                 Box(Modifier.bleed(spacing.gutter).padding(bottom = spacing.half)) {
-                    ContinueWatchingShelf(resume, posterOnly = true, onResume = { viewModel.open(it); onPlay() })
+                    ContinueWatchingShelf(resume, posterOnly = true, onResume = { viewModel.open(it); onPlay() }, onRemove = viewModel::removeFromContinueWatching)
                 }
+            }
+        }
+        if (!curation.isEmpty) {
+            item(key = "curation", span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.bleed(spacing.gutter).padding(bottom = spacing.half)) { curation.Shelves(onOpen) }
             }
         }
         sorted.forEach { (library, items) ->
@@ -547,7 +594,7 @@ private fun Modifier.bleed(amount: Dp): Modifier = layout { measurable, constrai
 
 /** Continue Watching: crisp 2:3 posters on compact phones (3 across), 16:9 stills on expanded screens. */
 @Composable
-private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) -> Unit, posterOnly: Boolean = false) {
+private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) -> Unit, onRemove: (MediaItem) -> Unit, posterOnly: Boolean = false) {
     val aspect = if (posterOnly) MultiplexTokens.Primitive.TilePoster else MultiplexTokens.Primitive.TileStill
     val width = if (posterOnly) posterWidth(MultiplexTokens.Primitive.TilePoster) else posterWidth() * 2
     MultiplexShelf("Continue Watching", items, key = { it.ratingKey }) { item ->
@@ -561,15 +608,83 @@ private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) 
         } else {
             episodeNumber(item)?.let { "$it · ${item.title}" } ?: item.year?.toString()
         }
-        MultiplexTile(
-            title = item.grandparentTitle ?: item.title,
-            imagePath = art,
-            aspect = aspect,
-            width = width,
-            onClick = { onResume(item) },
-            subtitle = sub,
-            progress = item.progress,
-        )
+        // Long press offers Remove from Continue Watching, as Plex's own apps do.
+        var menu by remember(item.ratingKey) { mutableStateOf(false) }
+        Box {
+            MultiplexTile(
+                title = item.grandparentTitle ?: item.title,
+                imagePath = art,
+                aspect = aspect,
+                width = width,
+                onClick = { onResume(item) },
+                subtitle = sub,
+                progress = item.progress,
+                onLongClick = { menu = true },
+                onLongClickLabel = REMOVE_FROM_CONTINUE_WATCHING,
+            )
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text(REMOVE_FROM_CONTINUE_WATCHING) }, onClick = { menu = false; onRemove(item) })
+            }
+        }
+    }
+}
+
+/**
+ * A library's own shelves beside its items: the section's hubs, its collections, then the
+ * playlists of its media type. Each shelf shows only when it has something in it.
+ */
+data class CurationShelves(val kind: MediaKind, val extras: SectionExtras, val playlists: List<Playlist>) {
+    val isEmpty: Boolean get() = extras.hubs.isEmpty() && extras.collections.isEmpty() && playlists.isEmpty()
+
+    /** Shelf titles in display order, for the shelves that render. */
+    val titles: List<String>
+        get() = extras.hubs.map { it.title } +
+            listOfNotNull(COLLECTIONS.takeIf { extras.collections.isNotEmpty() }, PLAYLISTS.takeIf { playlists.isNotEmpty() })
+
+    @Composable
+    fun Shelves(onOpen: (MediaItem) -> Unit) {
+        val aspect = aspectFor(kind)
+        val width = posterWidth(aspect)
+        Column(verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter)) {
+            extras.hubs.forEach { hub ->
+                MultiplexShelf(hub.title, hub.items, key = { it.ratingKey }) { item ->
+                    MultiplexTile(
+                        item.grandparentTitle ?: item.title,
+                        if (item.type == "episode") item.grandparentThumb ?: item.thumb else item.thumb,
+                        aspect,
+                        width,
+                        onClick = { onOpen(item) },
+                        subtitle = episodeNumber(item) ?: item.year?.toString() ?: item.parentTitle,
+                    )
+                }
+            }
+            MultiplexShelf(COLLECTIONS, extras.collections, key = { it.ratingKey }) { collection ->
+                MultiplexTile(
+                    collection.title,
+                    collection.thumb,
+                    aspect,
+                    width,
+                    onClick = { onOpen(collection.asItem()) },
+                    subtitle = collection.childCount?.let(MediaFormat::itemCount),
+                )
+            }
+            val square = posterWidth(MultiplexTokens.Primitive.TileAlbum)
+            MultiplexShelf(PLAYLISTS, playlists, key = { it.ratingKey }) { playlist ->
+                MultiplexTile(
+                    playlist.title,
+                    playlist.composite ?: playlist.thumb,
+                    MultiplexTokens.Primitive.TileAlbum,
+                    square,
+                    onClick = { onOpen(playlist.asItem()) },
+                    subtitle = playlist.leafCount?.let(MediaFormat::itemCount),
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val COLLECTIONS = "Collections"
+        const val PLAYLISTS = "Playlists"
     }
 }
 

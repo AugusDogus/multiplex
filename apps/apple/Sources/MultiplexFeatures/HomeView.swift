@@ -73,7 +73,17 @@ public struct HomeView: View {
                                     Button("Mark Watched", systemImage: "checkmark") {
                                         Task { await app.setWatched(true, for: item) }
                                     }
+                                    Button("Remove from Continue Watching", systemImage: "xmark.circle") {
+                                        Task { await app.removeFromContinueWatching(item) }
+                                    }
                                 }
+                            }
+                        }
+
+                        // Discover loads beside Home and never holds it up; the shelf appears once it answers.
+                        if !app.watchlist.isEmpty {
+                            MultiplexShelf("Watchlist", items: app.watchlist) { entry in
+                                WatchlistTile(entry: entry) { open($0) }
                             }
                         }
 

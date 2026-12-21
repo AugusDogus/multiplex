@@ -23,7 +23,9 @@ static inline void mpx_artwork_begin(MpxConsoleArtwork *art, MpxApp *app) {
   art->count = art->next = art->loaded = art->failed = 0;
   art->pending = true;
   art->hero = &app->shelves[app->active_shelf].items[0];
-  for (size_t s = 0; s < MPX_APP_SHELF_COUNT; ++s) {
+  /* Reserve room in the existing poster budget for resumable titles. */
+  for (size_t row = 0; row < MPX_APP_SHELF_COUNT; ++row) {
+    size_t s = row ? row - 1 : MPX_APP_CONTINUE_SHELF;
     MpxCatalogShelf *shelf = &app->shelves[s];
     for (size_t i = 0; i < shelf->item_count && art->count < MPX_ART_POSTERS;
          ++i)

@@ -12,6 +12,10 @@ sealed interface Endpoints {
     val clients: String
     /** Where the user enters the sign-in PIN. */
     val linkUrl: String
+    /** `discover.provider.plex.tv`: the account's Discover Watchlist. */
+    val discover: String
+    /** `community.plex.tv` GraphQL endpoint (full URL), for the account's friends. */
+    val communityApi: String
 
     data object Live : Endpoints {
         override val plexTv = "https://plex.tv"
@@ -19,9 +23,11 @@ sealed interface Endpoints {
         override val syncplay = "wss://syncplay.plex.tv/ws"
         override val clients = "https://clients.plex.tv"
         override val linkUrl = "https://plex.tv/link"
+        override val discover = "https://discover.provider.plex.tv"
+        override val communityApi = "https://community.plex.tv/api"
     }
 
-    /** One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together and SyncPlay. */
+    /** One local `@multiplex/emulate` origin serves plex.tv, PMS, Discover, community, Watch Together and SyncPlay. */
     data class Emulator(val origin: String) : Endpoints {
         private val base = origin.trimEnd('/')
         override val plexTv = base
@@ -29,6 +35,8 @@ sealed interface Endpoints {
         override val syncplay = base.replaceFirst(Regex("^http"), "ws") + "/ws"
         override val clients = base
         override val linkUrl = "$base/link"
+        override val discover = base
+        override val communityApi = "$base/community/api"
     }
 
     val allowsPlainHttpServers: Boolean get() = this is Emulator

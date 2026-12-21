@@ -17,7 +17,11 @@ use crate::state::{
     media_item_subtitle, media_item_title, media_kind_badge,
 };
 use crate::tokens::{self, space, veil};
-use crate::{in_window::Setting, live::Command, state::Panel};
+use crate::{
+    in_window::Setting,
+    live::{Command, LibraryCommand},
+    state::Panel,
+};
 
 pub(crate) const P: Palette = tokens::desktop_palette(false);
 const VIEW_W: f32 = crate::DEFAULT_WINDOW_SIZE.0;
@@ -876,7 +880,9 @@ fn hero_section(s: &DesktopState) -> El {
         .gap(space::LG)
         .child(cta)
         .child(room_button);
-    let detailed = matches!(featured, Some(MediaItem::Movie(_) | MediaItem::Tv(_)));
+    let detailed = featured
+        .is_some_and(|item| crate::catalog::PlaylistType::for_item(item).is_some())
+        || s.discover_key().is_some();
     if s.is_live() && detailed && !s.details {
         actions = actions.child(
             el().key("hero-info")
@@ -928,6 +934,39 @@ fn hero_section(s: &DesktopState) -> El {
             move |s| s.send(Command::Watched(key.clone(), !watched)),
         )));
     }
+    if s.is_live() && s.details {
+        actions = actions.w_full().flex_wrap();
+        if let Some(item) = featured
+            && let Some(kind) = crate::catalog::PlaylistType::for_item(item)
+        {
+            let key = item.key().to_owned();
+            actions = actions.child(utility("add-playlist", "Add to Playlist", move |s| {
+                s.library_command(LibraryCommand::ChoosePlaylist(key.clone(), kind));
+            }));
+            if crate::catalog::resume_ms(item) > 0 {
+                let key = item.key().to_owned();
+                actions = actions.child(utility(
+                    "remove-recent",
+                    "Remove from Continue Watching",
+                    move |s| {
+                        s.library_command(LibraryCommand::RemoveRecent(key.clone()));
+                    },
+                ));
+            }
+        }
+        if let Some(key) = s.discover_key() {
+            let add = !s.watchlist.iter().any(|entry| entry.rating_key == key);
+            let label = if add {
+                "Add to Watchlist"
+            } else {
+                "Remove from Watchlist"
+            };
+            let key = key.to_owned();
+            actions = actions.child(utility("toggle-watchlist", label, move |s| {
+                s.library_command(LibraryCommand::SetWatchlist(key.clone(), add));
+            }));
+        }
+    }
     col()
         .key("multiplex-hero")
         .role("region")
@@ -956,7 +995,7 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
         s.shelves.iter().enumerate().collect()
     };
 
-    col()
+    let mut shelves = col()
         .key("multiplex-shelves")
         .role("region")
         .label("Library Shelves")
@@ -964,7 +1003,39 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(space::XL)
+        .gap(space::XL);
+    if !s.watchlist.is_empty() {
+        shelves = shelves.child(
+            col()
+                .key("watchlist")
+                .role("group")
+                .label("Watchlist")
+                .w_full()
+                .gap(space::MD)
+                .child(
+                    text("Watchlist")
+                        .font(font(TypeRole::Body, 300.))
+                        .color(c(P.text_primary)),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .scroll_x()
+                        .scroll_x_wheel(true)
+                        .gap(space::SM)
+                        .children(s.watchlist.iter().enumerate().map(|(i, item)| {
+                            let title = match item.year {
+                                Some(year) => format!("{} · {year}", item.title),
+                                None => item.title.clone(),
+                            };
+                            action(format!("watchlist-{i}"), title, move |s| {
+                                s.open_watchlist_item(i)
+                            })
+                        })),
+                ),
+        );
+    }
+    shelves
         .children(visible.into_iter().map(|(shelf_idx, shelf)| {
             let layout = TileLayout::new(s, shelf, width);
             let mut display_items = shelf_tiles(s, shelf_idx, shelf);
@@ -1148,6 +1219,46 @@ fn underline_tab(
         )
 }
 
+fn library_groups(s: &DesktopState) -> Option<El> {
+    let browse = &s.section_browse;
+    if browse.hubs.is_empty() && browse.collections.is_empty() && browse.playlists.is_empty() {
+        return None;
+    }
+    let mut groups = row()
+        .w_full()
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .gap(space::SM);
+
+    for (i, hub) in browse.hubs.iter().enumerate() {
+        groups = groups.child(action(format!("hub-{i}"), hub.title.clone(), move |s| {
+            s.open_hub(i)
+        }));
+    }
+    for collection in &browse.collections {
+        let key = collection.rating_key.clone();
+        let title = collection.title.clone();
+        groups = groups.child(action(
+            format!("collection-{key}"),
+            format!("Collection · {title}"),
+            move |s| {
+                s.library_command(LibraryCommand::Collection(key.clone(), title.clone()));
+            },
+        ));
+    }
+    for list in &browse.playlists {
+        let list = list.clone();
+        groups = groups.child(action(
+            format!("playlist-{}", list.rating_key),
+            format!("Playlist · {}", list.title),
+            move |s| {
+                s.panel = Panel::Playlist(list.clone());
+            },
+        ));
+    }
+    Some(groups)
+}
+
 /// Library screen: underline switcher over server sections (+ Downloads), then a wrapping grid.
 fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
     let shelves = s.library_shelves();
@@ -1194,16 +1305,17 @@ fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
                         .children(shelf_tiles(s, shelf_idx, shelf).into_iter().map(
                             |(tile_idx, tile)| tile_card(s, shelf_idx, tile_idx, tile, layout),
                         ));
-                col()
-                    .w_full()
-                    .gap(space::MD)
-                    .child(
-                        text(item_count(count))
-                            .key("library-count")
-                            .font(font(TypeRole::Caption, 0.0))
-                            .color(c(P.text_tertiary)),
-                    )
-                    .child(grid)
+                let mut body = col().w_full().gap(space::MD);
+                if let Some(groups) = library_groups(s) {
+                    body = body.child(groups);
+                }
+                body.child(
+                    text(item_count(count))
+                        .key("library-count")
+                        .font(font(TypeRole::Caption, 0.0))
+                        .color(c(P.text_tertiary)),
+                )
+                .child(grid)
             }
             _ => col().child(
                 text("No libraries on this server yet.")
@@ -2389,6 +2501,75 @@ fn panel(s: &DesktopState, root: El) -> El {
         Panel::Downloads => {
             list = downloads_list(s, list);
             "Downloads"
+        }
+        Panel::Watchlist(item) => {
+            let key = item.rating_key.clone();
+            list = list
+                .child(
+                    text("Unavailable on this server.")
+                        .font(font(TypeRole::Caption, 100.))
+                        .color(c(P.text_secondary)),
+                )
+                .child(action(
+                    "remove-watchlist",
+                    "Remove from Watchlist",
+                    move |s| {
+                        s.panel = Panel::Closed;
+                        s.library_command(LibraryCommand::SetWatchlist(key.clone(), false));
+                    },
+                ));
+            &item.title
+        }
+        Panel::AddToPlaylist(key, _, playlists) => {
+            list = list
+                .child(action("new-playlist", "New Playlist", DesktopState::new_playlist).w_full());
+            for playlist in playlists {
+                let key = key.clone();
+                let id = playlist.rating_key.clone();
+                list = list.child(
+                    action(format!("add-to-{id}"), playlist.title.clone(), move |s| {
+                        s.panel = Panel::Closed;
+                        s.library_command(LibraryCommand::AddToPlaylist(id.clone(), key.clone()));
+                    })
+                    .w_full(),
+                );
+            }
+            "Add to Playlist"
+        }
+        Panel::Playlist(playlist) => {
+            let open = playlist.clone();
+            let delete = playlist.clone();
+            list = list
+                .child(
+                    action("playlist-items", "View items", move |s| {
+                        s.library_command(LibraryCommand::Playlist(open.clone()));
+                    })
+                    .w_full(),
+                )
+                .child(
+                    action("delete-playlist", "Delete Playlist", move |s| {
+                        s.panel = Panel::ConfirmDelete(delete.clone());
+                    })
+                    .w_full(),
+                );
+            &playlist.title
+        }
+        Panel::ConfirmDelete(playlist) => {
+            let key = playlist.rating_key.clone();
+            list = list
+                .child(
+                    action(
+                        "confirm-delete-playlist",
+                        format!("Delete {}", playlist.title),
+                        move |s| {
+                            s.panel = Panel::Closed;
+                            s.library_command(LibraryCommand::DeletePlaylist(key.clone()));
+                        },
+                    )
+                    .w_full(),
+                )
+                .child(action("cancel-delete", "Cancel", |s| s.panel = Panel::Closed).w_full());
+            "Delete Playlist?"
         }
         Panel::Speed => {
             for rate in crate::quality::Speed::RATES {

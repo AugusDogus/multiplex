@@ -436,7 +436,7 @@ enum {
   LIVE_BUNDLE_PATH_MAX = 512,
   LIVE_BUNDLE_LINE_MAX = 1024,
   LIVE_BUNDLE_MAX_TEX_DIM = 4096,
-  LIVE_BUNDLE_MAX_LINKS = MPX_APP_SHELF_COUNT * MPX_APP_MAX_ITEMS_PER_SHELF
+  LIVE_BUNDLE_MAX_LINKS = MPX_APP_LIBRARY_COUNT * MPX_APP_MAX_ITEMS_PER_SHELF
 };
 
 typedef struct LiveBackdropLink {
@@ -457,11 +457,12 @@ typedef struct LiveBundle {
   MpxRoomSeat room_seats[8];
   size_t room_seat_count;
 
-  char shelf_headings[MPX_APP_SHELF_COUNT][32];
-  bool shelf_heading_set[MPX_APP_SHELF_COUNT];
-  MpxCatalogItem items[MPX_APP_SHELF_COUNT][MPX_APP_MAX_ITEMS_PER_SHELF];
-  uint32_t item_backdrop_ids[MPX_APP_SHELF_COUNT][MPX_APP_MAX_ITEMS_PER_SHELF];
-  size_t item_counts[MPX_APP_SHELF_COUNT];
+  char shelf_headings[MPX_APP_LIBRARY_COUNT][32];
+  bool shelf_heading_set[MPX_APP_LIBRARY_COUNT];
+  MpxCatalogItem items[MPX_APP_LIBRARY_COUNT][MPX_APP_MAX_ITEMS_PER_SHELF];
+  uint32_t item_backdrop_ids[MPX_APP_LIBRARY_COUNT]
+                            [MPX_APP_MAX_ITEMS_PER_SHELF];
+  size_t item_counts[MPX_APP_LIBRARY_COUNT];
 
   LiveBackdropLink backdrop_links[LIVE_BUNDLE_MAX_LINKS];
   size_t backdrop_link_count;
@@ -573,7 +574,7 @@ static uint16_t parse_channel_tenths(const char *text, uint16_t fallback) {
 }
 
 static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
-  static const MpxMediaKind k_shelf_kinds[MPX_APP_SHELF_COUNT] = {
+  static const MpxMediaKind k_shelf_kinds[MPX_APP_LIBRARY_COUNT] = {
       MPX_MEDIA_MOVIE, MPX_MEDIA_TV, MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
       MPX_MEDIA_PHOTO};
 
@@ -636,7 +637,7 @@ static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
     } else if (strcmp(cols[0], "SHELF") == 0) {
       uint32_t sidx = 0u;
       if (ncols >= 3u && parse_u32_strict(cols[1], &sidx) &&
-          sidx < MPX_APP_SHELF_COUNT) {
+          sidx < MPX_APP_LIBRARY_COUNT) {
         copy_str_bounded(b->shelf_headings[sidx],
                          sizeof(b->shelf_headings[sidx]), cols[2]);
         b->shelf_heading_set[sidx] = true;
@@ -647,7 +648,7 @@ static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
       uint32_t poster_id = 0u;
       uint32_t backdrop_id = 0u;
       if (ncols < 9u || !parse_u32_strict(cols[1], &sidx) ||
-          sidx >= MPX_APP_SHELF_COUNT) {
+          sidx >= MPX_APP_LIBRARY_COUNT) {
         continue;
       }
       if (!parse_u32_strict(cols[6], &progress) ||
@@ -728,7 +729,7 @@ static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
   /* Pick featured backdrop texture ID (prefer ROOM title match, else first populated item) */
   bool room_matched = false;
   if (b->has_room && b->room_title[0] != '\0') {
-    for (size_t s = 0u; s < MPX_APP_SHELF_COUNT && !room_matched; ++s) {
+    for (size_t s = 0u; s < MPX_APP_LIBRARY_COUNT && !room_matched; ++s) {
       for (size_t i = 0u; i < b->item_counts[s]; ++i) {
         if (strcmp(b->items[s][i].title, b->room_title) == 0) {
           b->featured_backdrop_tex_id = b->item_backdrop_ids[s][i] > 0u
@@ -741,7 +742,7 @@ static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
     }
   }
   if (!room_matched) {
-    for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
+    for (size_t s = 0u; s < MPX_APP_LIBRARY_COUNT; ++s) {
       if (b->item_counts[s] > 0u) {
         b->featured_backdrop_tex_id = b->item_backdrop_ids[s][0] > 0u
                                           ? b->item_backdrop_ids[s][0]
@@ -756,7 +757,7 @@ static bool live_bundle_load(LiveBundle *b, const char *bundle_dir) {
 
 static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
                                      const char *local_dev) {
-  static const MpxMediaKind k_shelf_kinds[MPX_APP_SHELF_COUNT] = {
+  static const MpxMediaKind k_shelf_kinds[MPX_APP_LIBRARY_COUNT] = {
       MPX_MEDIA_MOVIE, MPX_MEDIA_TV, MPX_MEDIA_LIVE_TV, MPX_MEDIA_MUSIC,
       MPX_MEDIA_PHOTO};
 
@@ -769,7 +770,7 @@ static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
 
   uint8_t first_populated = 0u;
   bool found_populated = false;
-  for (size_t s = 0u; s < MPX_APP_SHELF_COUNT; ++s) {
+  for (size_t s = 0u; s < MPX_APP_LIBRARY_COUNT; ++s) {
     app->shelves[s].kind = k_shelf_kinds[s];
     if (b->shelf_heading_set[s] && b->shelf_headings[s][0] != '\0') {
       copy_str_bounded(app->shelves[s].heading, sizeof(app->shelves[s].heading),
@@ -794,7 +795,7 @@ static void apply_live_bundle_to_app(MpxApp *app, const LiveBundle *b,
   uint8_t room_col = 0u;
   if (b->has_room && b->room_title[0] != '\0') {
     bool matched = false;
-    for (size_t s = 0u; s < MPX_APP_SHELF_COUNT && !matched; ++s) {
+    for (size_t s = 0u; s < MPX_APP_LIBRARY_COUNT && !matched; ++s) {
       for (size_t i = 0u; i < app->shelves[s].item_count; ++i) {
         if (strcmp(app->shelves[s].items[i].title, b->room_title) == 0) {
           room_shelf = (uint8_t)s;
@@ -1975,7 +1976,7 @@ static void format_live_duration(uint32_t duration_ms, char *out, size_t cap) {
 
 static void enrich_live_server_app(MpxApp *app, const LiveServerSession *ls,
                                    const char *local_dev) {
-  static const char *const k_kind_labels[MPX_APP_SHELF_COUNT] = {
+  static const char *const k_kind_labels[MPX_MEDIA_PHOTO + 1] = {
       "Movie", "Series", "Live TV", "Music", "Photo"};
 
   memcpy(app->shelves, ls->shelves, sizeof(app->shelves));
@@ -2004,14 +2005,14 @@ static void enrich_live_server_app(MpxApp *app, const LiveServerSession *ls,
         char dur_buf[24];
         format_live_duration(it->duration_ms, dur_buf, sizeof(dur_buf));
         snprintf(it->subtitle, sizeof(it->subtitle), "%s \xC2\xB7 %s",
-                 k_kind_labels[s], dur_buf);
+                 k_kind_labels[it->kind], dur_buf);
       }
       if (it->metadata[0] == '\0') {
         char dur_buf[24];
         format_live_duration(it->duration_ms, dur_buf, sizeof(dur_buf));
         snprintf(it->metadata, sizeof(it->metadata),
                  "Live Server \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 HLS",
-                 k_kind_labels[s], dur_buf);
+                 k_kind_labels[it->kind], dur_buf);
       }
     }
   }
@@ -2580,6 +2581,34 @@ int main(int argc, char **argv) {
   if (!render_scene(&app, &list, &r_t4, use_live_server ? path_buf : NULL,
                     true, "tier4-player")) {
     all_ok = false;
+  }
+  if (app.is_demo_mode) {
+    app.marker_count = 1;
+    app.markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0, 1500000};
+    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-intro"))
+      all_ok = false;
+    app.markers[0].type = MPX_MARKER_CREDITS;
+    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-credits"))
+      all_ok = false;
+
+    /* Exercise a full six-tab Home and the longest live Detail menu. */
+    app.is_demo_mode = false;
+    strcpy(app.shelves[0].section_key, "1");
+    strcpy(app.shelves[0].items[0].rating_key, "101");
+    app.shelves[0].items[0].view_offset_ms = (uint32_t)app.player_pos_ms;
+    app.shelves[MPX_APP_CONTINUE_SHELF] = app.shelves[0];
+    strcpy(app.shelves[MPX_APP_CONTINUE_SHELF].heading, "Continue Watching");
+    app.shelves[MPX_APP_CONTINUE_SHELF].section_key[0] = 0;
+    app.shelves[MPX_APP_CONTINUE_SHELF].pinned = false;
+    app.active_shelf = MPX_APP_CONTINUE_SHELF;
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-continue"))
+      all_ok = false;
+    app.active_shelf = 0;
+    app.detail_option_idx = 4;
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_DETAIL);
+    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-history"))
+      all_ok = false;
   }
   sim_free(&r_t4);
 

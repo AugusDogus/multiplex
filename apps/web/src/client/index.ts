@@ -18,9 +18,11 @@ import {
   type TranscodeSession,
 } from "./playback";
 import { type PinAction, type PinnedSource, SidebarPins } from "./pinnedSources";
+import { type Playlist, Playlists } from "./playlists";
 import { type SubtitlePlan, Subtitles } from "./subtitles";
 import { connectSyncPlay } from "./syncplay/session";
 import { type Room, type RoomInput, Together } from "./together";
+import { Watchlist } from "./watchlist";
 
 /**
  * One browser's view of Plex: every call goes straight to plex.tv, the media server,
@@ -46,6 +48,30 @@ export function createWebClient(ctx: PlexContext) {
     children: (server: VerifiedServer, ratingKey: string) =>
       Library.children(ctx, server, ratingKey),
     continueWatching: (server: VerifiedServer) => Library.continueWatching(ctx, server),
+    removeFromContinueWatching: (server: VerifiedServer, ratingKey: string) =>
+      Library.removeFromContinueWatching(ctx, server, ratingKey),
+    sectionHubs: (server: VerifiedServer, sectionKey: string, count?: number) =>
+      Library.sectionHubs(ctx, server, sectionKey, count),
+    collections: (server: VerifiedServer, sectionKey: string) =>
+      Library.collections(ctx, server, sectionKey),
+    collectionItems: (server: VerifiedServer, ratingKey: string) =>
+      Library.collectionItems(ctx, server, ratingKey),
+    playlists: (server: VerifiedServer, sectionId?: string) =>
+      Playlists.list(ctx, server, sectionId),
+    playlistItems: (server: VerifiedServer, ratingKey: string) =>
+      Playlists.items(ctx, server, ratingKey),
+    createPlaylist: (server: VerifiedServer, title: string, item: MediaItem) =>
+      Playlists.create(ctx, server, title, item),
+    addToPlaylist: (server: VerifiedServer, playlist: Playlist, item: MediaItem) =>
+      Playlists.add(ctx, server, playlist, item),
+    deletePlaylist: (server: VerifiedServer, playlist: Playlist) =>
+      Playlists.remove(ctx, server, playlist),
+    /** The account's Plex Discover watchlist; keys are Discover rating keys. */
+    watchlist: (session: Session) => Watchlist.list(ctx, session.token),
+    addToWatchlist: (session: Session, discoverKey: string) =>
+      Watchlist.set(ctx, session.token, discoverKey, true),
+    removeFromWatchlist: (session: Session, discoverKey: string) =>
+      Watchlist.set(ctx, session.token, discoverKey, false),
     search: (server: VerifiedServer, query: string) => Library.search(ctx, server, query),
     image: (server: VerifiedServer, href: string) => Library.image(ctx, server, href),
     download: (server: VerifiedServer, item: MediaItem) => Library.download(ctx, server, item),

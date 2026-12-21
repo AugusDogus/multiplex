@@ -356,6 +356,9 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   app->pin_expires_sec = 295u;
   app->authenticated = true;
   app->is_demo_mode = true;
+  app->marker_count = 0;
+  app->marker_seek = false;
+  app->scrobble = MPX_SCROBBLE_PENDING;
 
   app->home_zone = MPX_HOME_FOCUS_SHELF;
   app->active_shelf = 0u;
@@ -449,7 +452,13 @@ static void start_playback(MpxApp *app, uint8_t shelf_idx, uint8_t col_idx,
   app->player_shelf = shelf_idx;
   app->player_col = col_idx;
   app->player_dur_ms = it->duration_ms;
-  app->player_pos_ms = ((uint64_t)it->duration_ms * it->progress_pct) / 100u;
+  app->player_pos_ms =
+      it->view_offset_ms
+          ? it->view_offset_ms
+          : ((uint64_t)it->duration_ms * it->progress_pct) / 100u;
+  if (app->player_dur_ms && app->player_pos_ms > app->player_dur_ms)
+    app->player_pos_ms = app->player_dur_ms;
+  app->marker_count = 0;
   app->player_paused = false;
   app->player_in_room = in_room;
   app->prev_screen = app->screen;
@@ -550,17 +559,104 @@ static void tick_home(MpxApp *app, uint32_t pressed, uint64_t now_ms) {
       app->detail_col = app->shelf_focus_col[app->active_shelf];
       app->detail_option_idx = 0u;
       app->library_pin_status = MPX_OK;
+      app->history_failed = MPX_HISTORY_NONE;
       app->prev_screen = MPX_SCREEN_HOME;
       app->screen = MPX_SCREEN_DETAIL;
     }
   }
 }
 
-static unsigned detail_options(const MpxApp *app) {
-  return app->detail_shelf < MPX_APP_SHELF_COUNT &&
-                 app->shelves[app->detail_shelf].section_key[0]
-             ? MPX_APP_DETAIL_OPTIONS
-             : MPX_APP_DETAIL_OPTIONS - 1;
+static size_t continue_index(const MpxApp *app, const char *key) {
+  const MpxCatalogShelf *sh = &app->shelves[MPX_APP_CONTINUE_SHELF];
+  for (size_t i = 0; i < sh->item_count; ++i)
+    if (!strcmp(sh->items[i].rating_key, key))
+      return i;
+  return sh->item_count;
+}
+
+void mpx_app_apply_history(MpxApp *app, const char *key,
+                           MpxHistoryAction action) {
+  if (!app || !key || !key[0] || action == MPX_HISTORY_NONE)
+    return;
+  for (size_t s = 0; s < MPX_APP_LIBRARY_COUNT; ++s) {
+    MpxCatalogShelf *sh = &app->shelves[s];
+    for (size_t i = 0; i < sh->item_count; ++i) {
+      MpxCatalogItem *item = &sh->items[i];
+      if (strcmp(item->rating_key, key))
+        continue;
+      if (action != MPX_HISTORY_REMOVE)
+        item->watched = action == MPX_HISTORY_WATCHED;
+      if (item->view_offset_ms)
+        copy_cstr(item->metadata, sizeof(item->metadata), item->subtitle);
+      item->view_offset_ms = item->progress_pct = 0;
+    }
+  }
+  /* key may point into the shelf. Compact only after updating the libraries. */
+  MpxCatalogShelf *sh = &app->shelves[MPX_APP_CONTINUE_SHELF];
+  size_t index = continue_index(app, key);
+  if (index == sh->item_count)
+    return;
+  --sh->item_count;
+  memmove(&sh->items[index], &sh->items[index + 1],
+          (sh->item_count - index) * sizeof(*sh->items));
+  memset(&sh->items[sh->item_count], 0, sizeof(*sh->items));
+  uint8_t *col = &app->shelf_focus_col[MPX_APP_CONTINUE_SHELF];
+  if (*col && (*col > index || *col >= sh->item_count))
+    --*col;
+  update_shelf_scroll_target(app, MPX_APP_CONTINUE_SHELF, app->now_ms);
+  if (sh->item_count)
+    sh->kind = sh->items[0].kind;
+  else if (app->active_shelf == MPX_APP_CONTINUE_SHELF) {
+    int next = adjacent_shelf(app, 1, true);
+    app->active_shelf = next >= 0 ? (uint8_t)next : 0;
+  }
+}
+
+typedef enum {
+  DETAIL_PLAY,
+  DETAIL_ROOM,
+  DETAIL_PIN,
+  DETAIL_HISTORY,
+  DETAIL_BACK
+} DetailAction;
+typedef struct {
+  const char *label;
+  DetailAction action;
+  MpxHistoryAction history;
+} DetailOption;
+
+static size_t detail_options(const MpxApp *app, DetailOption *opts) {
+  const MpxCatalogShelf *sh =
+      &app->shelves[app->detail_shelf < MPX_APP_SHELF_COUNT ? app->detail_shelf
+                                                            : 0];
+  const MpxCatalogItem *it =
+      app->detail_col < sh->item_count ? &sh->items[app->detail_col] : NULL;
+  size_t n = 0;
+  bool resume = it && (it->view_offset_ms || it->progress_pct);
+  opts[n++] = (DetailOption){resume ? "Resume" : "Play Now", DETAIL_PLAY,
+                             MPX_HISTORY_NONE};
+  opts[n++] =
+      (DetailOption){"Start Watch Together", DETAIL_ROOM, MPX_HISTORY_NONE};
+  if (sh->section_key[0]) {
+    const char *label = app->library_pin_status != MPX_OK
+                            ? "Pin update failed. Retry"
+                        : sh->pinned ? "Unpin Library"
+                                     : "Pin Library";
+    opts[n++] = (DetailOption){label, DETAIL_PIN, MPX_HISTORY_NONE};
+  }
+  if (it && it->rating_key[0] && !app->is_demo_mode) {
+    if (it->kind == MPX_MEDIA_MOVIE || it->kind == MPX_MEDIA_TV)
+      opts[n++] = (DetailOption){
+          it->watched ? "Mark Unwatched" : "Mark Watched", DETAIL_HISTORY,
+          it->watched ? MPX_HISTORY_UNWATCHED : MPX_HISTORY_WATCHED};
+    if (it->view_offset_ms ||
+        continue_index(app, it->rating_key) <
+            app->shelves[MPX_APP_CONTINUE_SHELF].item_count)
+      opts[n++] = (DetailOption){"Remove from Continue", DETAIL_HISTORY,
+                                 MPX_HISTORY_REMOVE};
+  }
+  opts[n++] = (DetailOption){"Back to Library", DETAIL_BACK, MPX_HISTORY_NONE};
+  return n;
 }
 
 static void tick_detail(MpxApp *app, uint32_t pressed) {
@@ -568,30 +664,44 @@ static void tick_detail(MpxApp *app, uint32_t pressed) {
     app->screen = MPX_SCREEN_HOME;
     return;
   }
+  DetailOption opts[MPX_APP_DETAIL_OPTIONS];
+  size_t count = detail_options(app, opts);
   if ((pressed & MPX_BTN_UP) != 0u && app->detail_option_idx > 0u) {
     app->detail_option_idx--;
   } else if ((pressed & MPX_BTN_DOWN) != 0u &&
-             app->detail_option_idx + 1u < detail_options(app)) {
+             app->detail_option_idx + 1u < count) {
     app->detail_option_idx++;
-  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-    switch (app->detail_option_idx) {
-    case 0u:
-      start_playback(app, app->detail_shelf, app->detail_col, false);
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u &&
+             app->detail_option_idx < count) {
+    DetailOption opt = opts[app->detail_option_idx];
+    switch (opt.action) {
+    case DETAIL_PLAY:
+    case DETAIL_ROOM:
+      start_playback(app, app->detail_shelf, app->detail_col,
+                     opt.action == DETAIL_ROOM);
       break;
-    case 1u:
-      start_playback(app, app->detail_shelf, app->detail_col, true);
+    case DETAIL_PIN:
+      app->library_pin_requested = true;
       break;
-    case 2u:
-      if (detail_options(app) == MPX_APP_DETAIL_OPTIONS) {
-        app->library_pin_requested = true;
-        break;
-      }
-      /* fall through */
-    default:
+    case DETAIL_HISTORY:
+      app->history_request = opt.history;
+      break;
+    case DETAIL_BACK:
       app->screen = MPX_SCREEN_HOME;
       break;
     }
   }
+}
+
+static const MpxMarker *active_marker(const MpxApp *app) {
+  for (size_t i = 0; i < app->marker_count; ++i) {
+    const MpxMarker *marker = &app->markers[i];
+    if (marker->start_ms <= app->player_pos_ms &&
+        app->player_pos_ms < marker->end_ms &&
+        (!app->player_dur_ms || marker->end_ms <= app->player_dur_ms))
+      return marker;
+  }
+  return NULL;
 }
 
 static void tick_player(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
@@ -603,6 +713,12 @@ static void tick_player(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
     app->prev_screen = MPX_SCREEN_PLAYER;
     app->player_in_room = true;
     app->screen = MPX_SCREEN_ROOM;
+    return;
+  }
+  const MpxMarker *marker = active_marker(app);
+  if (marker && (pressed & MPX_BTN_ACCEPT)) {
+    app->player_pos_ms = marker->end_ms;
+    app->marker_seek = true;
     return;
   }
   if ((pressed & (MPX_BTN_PLAY_PAUSE | MPX_BTN_ACCEPT)) != 0u) {
@@ -706,6 +822,7 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   }
   uint64_t delta_ms = now_ms > app->now_ms ? (now_ms - app->now_ms) : 0u;
   app->now_ms = now_ms;
+  app->marker_seek = false;
   uint32_t pressed = input != NULL ? input->buttons_pressed : 0u;
 
   switch (app->screen) {
@@ -1069,7 +1186,8 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
   int count = 0;
   for (uint8_t i = 0; i < MPX_APP_SHELF_COUNT; ++i) {
     const MpxCatalogShelf *sh = &app->shelves[i];
-    if (!sh->item_count || !sh->heading[0] || (pinned && !sh->pinned))
+    if (!sh->item_count || !sh->heading[0] ||
+        (pinned && !sh->pinned && i != MPX_APP_CONTINUE_SHELF))
       continue;
     tabs[count] = i;
     widths[count] =
@@ -1121,10 +1239,12 @@ static MpxStatus render_home_nav(MpxApp *app, MpxDrawList *list) {
     bool active = tabs[i] == app->active_shelf;
     MpxRect tr = {(int16_t)tab_x, pill_y, widths[i], pill_h};
     if (active) {
-      /* Clean elevated inner pill with its own hairline */
+      /* At 480i a second bright border can leave a single dark scanline
+       * between the active tab and the outer capsule at the curved edge. */
       st = mpx_draw_round_rect(
           list, tr, MPX_COLOR_SURFACE4_RGBA8,
-          mpx_with_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, 0x30u),
+          is_t4 ? MPX_COLOR_SURFACE4_RGBA8
+                : mpx_with_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, 0x30u),
           list->layout.min_stroke_px, (uint16_t)(pill_h / 2), 4u, 5u);
       if (st != MPX_OK) {
         return st;
@@ -1785,11 +1905,11 @@ static MpxStatus render_home(MpxApp *app, MpxDrawList *list) {
   if (st != MPX_OK) {
     return st;
   }
-  st = mpx_draw_glyph_run(list, b1,
-                          feat->progress_pct > 0u ? "\xE2\x96\xB6  Resume"
-                                                  : "\xE2\x96\xB6  Play",
-                          MPX_COLOR_ON_ACCENT_RGBA8, ts.body, MPX_ALIGN_CENTER,
-                          6u);
+  st = mpx_draw_glyph_run(
+      list, b1,
+      (feat->view_offset_ms || feat->progress_pct) ? "\xE2\x96\xB6  Resume"
+                                                   : "\xE2\x96\xB6  Play",
+      MPX_COLOR_ON_ACCENT_RGBA8, ts.body, MPX_ALIGN_CENTER, 6u);
   if (st != MPX_OK) {
     return st;
   }
@@ -1876,20 +1996,20 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
       (sh->item_count > 0u && app->detail_col < sh->item_count)
           ? &sh->items[app->detail_col]
           : NULL;
-  const char *pin_label = app->library_pin_status != MPX_OK
-                              ? "Pin update failed. Retry"
-                          : sh->pinned ? "Unpin Library"
-                                       : "Pin Library";
-  const char *opts[MPX_APP_DETAIL_OPTIONS] = {
-      (it != NULL && it->progress_pct > 0u) ? "Resume" : "Play Now",
-      "Start Watch Together",
-      sh->section_key[0] ? pin_label : "Back to Library", "Back to Library"};
+  DetailOption opts[MPX_APP_DETAIL_OPTIONS];
+  size_t count = detail_options(app, opts);
 
   const MpxRect safe = list->layout.safe_rect;
   const bool is_t4 = app->tier == MPX_TIER_4;
   const MpxTypeScale ts = type_scale_for_tier(app->tier);
   int16_t sheet_w = even_i16((safe.w * 64) / 100);
+  int16_t row_h = is_t4 ? 34 : 54;
+  int16_t row_gap = is_t4 ? 6 : 10;
   int16_t sheet_h = even_i16((safe.h * 68) / 100);
+  int16_t needed = even_i16(16 + (is_t4 ? 26 + 12 : 40 + 20) +
+                            (int)count * (row_h + row_gap) - row_gap + 12);
+  if (sheet_h < needed)
+    sheet_h = needed;
   MpxRect panel = {(int16_t)(safe.x + (safe.w - sheet_w) / 2),
                    even_i16(safe.y + (safe.h - sheet_h) / 2), sheet_w, sheet_h};
 
@@ -1925,10 +2045,8 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  int16_t row_h = is_t4 ? 34 : 54;
-  int16_t row_gap = is_t4 ? 6 : 10;
   int16_t ry = even_i16(title_r.y + title_r.h + (is_t4 ? 12 : 20));
-  for (size_t i = 0u; i < detail_options(app); ++i) {
+  for (size_t i = 0u; i < count; ++i) {
     if (ry + row_h > panel.y + panel.h - 12) {
       break;
     }
@@ -1944,7 +2062,11 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
     }
     MpxRect tr = {(int16_t)(rr.x + 12), rr.y, (int16_t)(rr.w - 24), rr.h};
     st = mpx_draw_glyph_run_ellipsized(
-        list, tr, opts[i],
+        list, tr,
+        opts[i].action == DETAIL_HISTORY &&
+                opts[i].history == app->history_failed
+            ? "Update failed. Retry"
+            : opts[i].label,
         sel ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.body,
         MPX_ALIGN_LEFT, 26u);
     if (st != MPX_OK) {
@@ -2024,6 +2146,24 @@ static MpxStatus render_player(MpxApp *app, MpxDrawList *list) {
 
   int16_t hud_h = is_t4 ? 80 : 120;
   MpxRect hud = {safe.x, even_i16(safe.y + safe.h - hud_h), safe.w, hud_h};
+  const MpxMarker *marker = active_marker(app);
+  if (marker) {
+    const char *label =
+        marker->type == MPX_MARKER_INTRO ? "Skip Intro" : "Skip Credits";
+    int16_t w =
+        even_i16(mpx_measure_text_px(app->tier, label, ts.body) + 2 * pb_pad);
+    MpxRect pill = {(int16_t)(safe.x + safe.w - pb_pad - w),
+                    even_i16(hud.y - pb_h), w, pb_h};
+    st = mpx_draw_round_rect(list, pill, MPX_COLOR_ACCENT_RGBA8,
+                             MPX_COLOR_ACCENT_RGBA8, 0u, (uint16_t)(pb_h / 2),
+                             list->layout.min_stroke_px, 2u);
+    if (st != MPX_OK)
+      return st;
+    st = mpx_draw_glyph_run(list, pill, label, MPX_COLOR_ON_ACCENT_RGBA8,
+                            ts.body, MPX_ALIGN_CENTER, 3u);
+    if (st != MPX_OK)
+      return st;
+  }
   st = mpx_draw_gradient_quad(
       list, hud, mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0x00u),
       mpx_with_alpha(MPX_COLOR_CANVAS_RGBA8, 0x00u),

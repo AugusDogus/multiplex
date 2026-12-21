@@ -3,6 +3,7 @@ package gg.multiplex.android.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -19,15 +23,22 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,13 +48,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.Remote
+import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.primitives.HeroGlassButton
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.Playlist
+import gg.multiplex.core.media.PlaylistType
 
 /**
  * Details in a native sheet. Containers (season, artist, album, photo album) drill down through
@@ -85,6 +103,7 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
                     Text(failed.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.warning)
                 }
             }
+            SecondaryActions(item, viewModel, onDismiss)
         }
         val list = children.orEmpty()
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = spacing.half)) {
@@ -120,6 +139,124 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
         }
         Spacer(Modifier.height(spacing.gutter))
     }
+}
+
+/**
+ * Curation under the main actions: drop from Continue Watching, the Watchlist toggle, Add to
+ * playlist, and Delete for an open playlist. Each shows only when it applies to [item].
+ */
+@Composable
+private fun SecondaryActions(item: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit) {
+    val spacing = Multiplex.spacing
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    var removed by remember(item.ratingKey) { mutableStateOf(false) }
+    val targets = playlistTargets(item, playlists)
+    val openPlaylist = (playlists as? Remote.Loaded)?.value?.firstOrNull { item.type == Playlist.TYPE && it.ratingKey == item.ratingKey }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+        if (canRemoveFromContinueWatching(item) && !removed) {
+            OutlinedButton(onClick = { viewModel.removeFromContinueWatching(item); removed = true }) {
+                Icon(Icons.Default.VisibilityOff, null)
+                Text(REMOVE_FROM_CONTINUE_WATCHING)
+            }
+        }
+        WatchlistButton(item, viewModel)
+        if (targets != null) AddToPlaylist(item, targets, viewModel)
+        if (openPlaylist != null) DeletePlaylist(openPlaylist, onDelete = { viewModel.deletePlaylist(openPlaylist); onDismiss() })
+    }
+}
+
+const val REMOVE_FROM_CONTINUE_WATCHING = "Remove from Continue Watching"
+
+/** Add to Watchlist / Remove from Watchlist for a movie or show Discover knows; disabled while saving. */
+@Composable
+fun WatchlistButton(item: MediaItem, viewModel: AppViewModel) {
+    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
+    val toggle = WatchlistToggle.of(item, watchlist) ?: return
+    OutlinedButton(onClick = { viewModel.toggleWatchlist(toggle.entry) }, enabled = !toggle.saving) {
+        Icon(if (toggle.onList) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd, null)
+        Text(toggle.label)
+    }
+}
+
+/** The same toggle as a glass hero pill, for the Show screen. Taps while a save is pending are ignored. */
+@Composable
+fun HeroWatchlistButton(item: MediaItem, viewModel: AppViewModel) {
+    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
+    val toggle = WatchlistToggle.of(item, watchlist) ?: return
+    HeroGlassButton(toggle.label, if (toggle.onList) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd) {
+        if (!toggle.saving) viewModel.toggleWatchlist(toggle.entry)
+    }
+}
+
+/** A menu of the playlists that can hold [item], plus New playlist, which asks for a name. */
+@Composable
+private fun AddToPlaylist(item: MediaItem, targets: List<Playlist>, viewModel: AppViewModel) {
+    var menu by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { menu = true }) {
+            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null)
+            Text("Add to playlist")
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            targets.forEach { playlist ->
+                DropdownMenuItem(text = { Text(playlist.title) }, onClick = { viewModel.addToPlaylist(playlist, item); menu = false })
+            }
+            DropdownMenuItem(text = { Text("New playlist") }, onClick = { menu = false; naming = true })
+        }
+    }
+    if (naming) {
+        var title by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("New playlist") },
+            text = { OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true, label = { Text("Name") }) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.createPlaylist(title, item); naming = false }, enabled = title.isNotBlank()) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Delete asks for a second tap, as deleting a download does. */
+@Composable
+private fun DeletePlaylist(playlist: Playlist, onDelete: () -> Unit) {
+    var confirm by remember(playlist.ratingKey) { mutableStateOf(false) }
+    OutlinedButton(onClick = { if (confirm) onDelete() else confirm = true }) {
+        Icon(Icons.Default.Delete, null, tint = if (confirm) Multiplex.palette.warning else Multiplex.palette.textPrimary)
+        Text(deletePlaylistLabel(confirm))
+    }
+}
+
+fun deletePlaylistLabel(confirming: Boolean): String = if (confirming) "Tap again to delete" else "Delete playlist"
+
+/** Only an item with a resume point is on Continue Watching. */
+fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L
+
+/** The Watchlist toggle for an item: whether it is on the list, and whether a tap on it is saving. */
+data class WatchlistToggle(val entry: WatchlistItem, val onList: Boolean, val saving: Boolean) {
+    val label: String get() = label(onList)
+
+    companion object {
+        fun label(onList: Boolean): String = if (onList) "Remove from Watchlist" else "Add to Watchlist"
+
+        /** Null when Discover cannot hold [item] or the Watchlist has not loaded, so no toggle shows. */
+        fun of(item: MediaItem, watchlist: Remote<Watchlist>): WatchlistToggle? {
+            val list = (watchlist as? Remote.Loaded)?.value ?: return null
+            val entry = WatchlistItem.of(item) ?: return null
+            return WatchlistToggle(entry, list.contains(entry.ratingKey), list.isSaving(entry.ratingKey))
+        }
+    }
+}
+
+/**
+ * The regular playlists [item] can join, matching its type; smart playlists fill themselves.
+ * Null when the item cannot go in any playlist, so no Add to playlist action shows.
+ */
+fun playlistTargets(item: MediaItem, playlists: Remote<List<Playlist>>): List<Playlist>? {
+    val type = PlaylistType.forItem(item) ?: return null
+    return (playlists as? Remote.Loaded)?.value.orEmpty().filter { it.type == type && !it.smart }
 }
 
 /** Item types whose original file can be kept offline. */

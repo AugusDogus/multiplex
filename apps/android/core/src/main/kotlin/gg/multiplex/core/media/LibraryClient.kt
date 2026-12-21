@@ -9,6 +9,7 @@ import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.net.map
 import gg.multiplex.core.net.resolveUrl
 import gg.multiplex.core.net.valueOrNull
+import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -38,6 +39,12 @@ private data class HubsBody(
     @SerialName("Hub") val hubs: List<Hub> = emptyList(),
     @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
 )
+
+@Serializable
+private data class CollectionsBody(@SerialName("Metadata") val metadata: List<MediaCollection> = emptyList())
+
+@Serializable
+private data class PlaylistsBody(@SerialName("Metadata") val metadata: List<RawPlaylist> = emptyList())
 
 @Serializable
 private data class SectionsBody(@SerialName("Directory") val directory: List<Section> = emptyList())
@@ -107,8 +114,8 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun sections(server: VerifiedServer): PlexResult<List<Section>> =
         pms(server, "List library sections", "/library/sections", SectionsBody.serializer()).map { it.directory }
 
-    private suspend fun pmsAction(server: VerifiedServer, operation: String, path: String): PlexResult<Unit> =
-        resolveUrl(operation, server.uri, path).flatMap { url -> http.empty(operation, url, token = server.accessToken, method = HttpMethod.GET) }
+    private suspend fun pmsAction(server: VerifiedServer, operation: String, path: String, method: HttpMethod = HttpMethod.GET): PlexResult<Unit> =
+        resolveUrl(operation, server.uri, path).flatMap { url -> http.empty(operation, url, token = server.accessToken, method = method) }
 
     suspend fun items(server: VerifiedServer, sectionKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all", MetadataBody.serializer()).map { it.metadata }
@@ -132,6 +139,76 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun continueWatching(server: VerifiedServer): PlexResult<List<MediaItem>> =
         pms(server, "Load Continue Watching", "/hubs/continueWatching", HubsBody.serializer())
             .map { body -> (body.hubs.flatMap { it.items } + body.metadata).distinctBy { it.ratingKey } }
+
+    /**
+     * Drops [ratingKey] from Continue Watching (`PUT /actions/removeFromContinueWatching`). Its
+     * watched state and play count are kept; only the resume point is cleared.
+     */
+    suspend fun removeFromContinueWatching(server: VerifiedServer, ratingKey: String): PlexResult<Unit> =
+        pmsAction(
+            server,
+            "Remove $ratingKey from Continue Watching",
+            "/actions/removeFromContinueWatching?ratingKey=${encode(ratingKey)}",
+            HttpMethod.PUT,
+        )
+
+    /** One library's own hubs (`/hubs/sections/{key}`), such as Recently Added in it; empty hubs are dropped. */
+    suspend fun sectionHubs(server: VerifiedServer, sectionKey: String, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
+        pms(server, "Load hubs for library section $sectionKey", "/hubs/sections/${encode(sectionKey)}?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
+            .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
+
+    /** The collections of one library section. */
+    suspend fun collections(server: VerifiedServer, sectionKey: String): PlexResult<List<MediaCollection>> =
+        pms(server, "List collections in library section $sectionKey", "/library/sections/${encode(sectionKey)}/collections", CollectionsBody.serializer())
+            .map { it.metadata }
+
+    /** The items of one collection, in the collection's order. */
+    suspend fun collectionItems(server: VerifiedServer, collectionRatingKey: String): PlexResult<List<MediaItem>> =
+        pms(server, "List collection $collectionRatingKey", "/library/collections/${encode(collectionRatingKey)}/children", MetadataBody.serializer())
+            .map { it.metadata }
+
+    /** Every playlist on the server, or only those of library section [sectionId]. */
+    suspend fun playlists(server: VerifiedServer, sectionId: String? = null): PlexResult<List<Playlist>> {
+        val query = sectionId?.let { "?sectionID=${encode(it)}" } ?: ""
+        return pms(server, "List playlists on ${server.name}", "/playlists$query", PlaylistsBody.serializer())
+            .map { body -> body.metadata.mapNotNull { it.toPlaylist() } }
+    }
+
+    /** The items of one playlist, in playlist order. */
+    suspend fun playlistItems(server: VerifiedServer, playlistRatingKey: String): PlexResult<List<MediaItem>> =
+        pms(server, "List playlist $playlistRatingKey", "/playlists/${encode(playlistRatingKey)}/items", MetadataBody.serializer())
+            .map { it.metadata }
+
+    /** Creates a regular playlist named [title] holding [item]. Items a playlist cannot hold are refused before anything is sent. */
+    suspend fun createPlaylist(server: VerifiedServer, title: PlaylistTitle, item: MediaItem): PlexResult<Playlist> {
+        val operation = "Create playlist ${title.value}"
+        val type = playlistTypeOf(item) ?: return notPlaylistable(item)
+        val query = "type=${type.wire}&title=${encode(title.value)}&smart=0&uri=${encode(itemUri(server, item))}"
+        return playlistMutation(server, operation, "/playlists?$query", HttpMethod.POST)
+    }
+
+    /** Appends [item] to [playlist]; a playlist of another type is refused before anything is sent. */
+    suspend fun addToPlaylist(server: VerifiedServer, playlist: Playlist, item: MediaItem): PlexResult<Playlist> {
+        val operation = "Add ${item.title} to ${playlist.title}"
+        if (playlistTypeOf(item) != playlist.type) return notPlaylistable(item, playlist)
+        val path = "/playlists/${encode(playlist.ratingKey)}/items?uri=${encode(itemUri(server, item))}"
+        return playlistMutation(server, operation, path, HttpMethod.PUT)
+    }
+
+    /** Deletes [playlist] from the server. Its items stay in their libraries. */
+    suspend fun deletePlaylist(server: VerifiedServer, playlist: Playlist): PlexResult<Unit> =
+        pmsAction(server, "Delete playlist ${playlist.title}", "/playlists/${encode(playlist.ratingKey)}", HttpMethod.DELETE)
+
+    private suspend fun playlistMutation(server: VerifiedServer, operation: String, path: String, method: HttpMethod): PlexResult<Playlist> =
+        pms(server, operation, path, PlaylistsBody.serializer(), method).flatMap { body ->
+            body.metadata.firstNotNullOfOrNull { it.toPlaylist() }?.let { PlexResult.ok(it) } ?: PlexResult.err(
+                PlexError.Decode(
+                    operation,
+                    server.uri,
+                    "$operation succeeded on ${server.name} but it returned no playlist. Reload playlists to see the change.",
+                ),
+            )
+        }
 
     /** Global search; each non-empty hub is one result type (movies, shows, episodes, artists, photos...). */
     suspend fun search(server: VerifiedServer, query: String): PlexResult<List<Hub>> =
@@ -255,7 +332,26 @@ class LibraryClient(private val http: PlexHttp) {
     companion object {
         private const val LIBRARY_IDENTIFIER = "com.plexapp.plugins.library"
         private const val SEARCH_LIMIT = 20
+        private const val SECTION_HUB_COUNT = 12
         private const val HTTP_NOT_FOUND = 404
+
+        /** A playable leaf only; Plex playlists hold movies, episodes, tracks and photos, never their containers. */
+        private fun playlistTypeOf(item: MediaItem): PlaylistType? = PlaylistType.forItem(item)
+
+        /** `server://<machine>/com.plexapp.plugins.library/library/metadata/<ratingKey>`, as PMS names playlist entries. */
+        private fun itemUri(server: VerifiedServer, item: MediaItem): String =
+            SourceUri(server.machineIdentifier, "/library/metadata/${item.ratingKey}").toString()
+
+        private fun notPlaylistable(item: MediaItem, playlist: Playlist? = null): PlexResult<Nothing> = PlexResult.err(
+            PlexError.NotPlaylistable(
+                item.ratingKey,
+                if (playlist == null) {
+                    "\"${item.title}\" cannot go in a playlist. Nothing was created; pick a movie, episode, track or photo."
+                } else {
+                    "\"${item.title}\" cannot go in the ${playlist.type.wire} playlist ${playlist.title}. It is unchanged; pick a ${playlist.type.wire} playlist."
+                },
+            ),
+        )
 
         private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
 

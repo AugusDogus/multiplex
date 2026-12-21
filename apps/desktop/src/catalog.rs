@@ -30,6 +30,11 @@ struct Container {
 }
 #[derive(Deserialize)]
 struct Hub {
+    #[serde(rename = "hubIdentifier")]
+    identifier: Option<String>,
+    title: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
     #[serde(default, rename = "Metadata")]
     metadata: Vec<Item>,
 }
@@ -63,6 +68,7 @@ struct Channel {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Item {
+    guid: Option<String>,
     rating_key: String,
     #[serde(rename = "type")]
     kind: String,
@@ -116,15 +122,15 @@ struct Part {
 pub struct Stream {
     pub id: u64,
     pub stream_type: u8,
-    #[serde(default, deserialize_with = "stream_flag")]
+    #[serde(default, deserialize_with = "plex_flag")]
     pub selected: bool,
-    #[serde(default, deserialize_with = "stream_flag")]
+    #[serde(default, deserialize_with = "plex_flag")]
     pub default: bool,
-    #[serde(default, deserialize_with = "stream_flag")]
+    #[serde(default, deserialize_with = "plex_flag")]
     forced: bool,
-    #[serde(default, deserialize_with = "stream_flag")]
+    #[serde(default, deserialize_with = "plex_flag")]
     hearing_impaired: bool,
-    #[serde(default, deserialize_with = "stream_flag")]
+    #[serde(default, deserialize_with = "plex_flag")]
     sdh: bool,
     pub extended_display_title: Option<String>,
     pub display_title: Option<String>,
@@ -132,12 +138,12 @@ pub struct Stream {
     pub codec: Option<String>,
     pub key: Option<String>,
 }
-fn stream_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+fn plex_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
     match serde_json::Value::deserialize(d)? {
         serde_json::Value::Bool(b) => Ok(b),
         v if v == 1 || v == "1" => Ok(true),
         v if v == 0 || v == "0" => Ok(false),
-        _ => Err(serde::de::Error::custom("expected a Plex stream flag")),
+        _ => Err(serde::de::Error::custom("expected a Plex flag")),
     }
 }
 
@@ -297,6 +303,11 @@ impl Entry {
 }
 
 pub(crate) fn metadata_path(key: &str) -> Result<String> {
+    validate_key(key)?;
+    Ok(format!("/library/metadata/{key}"))
+}
+
+pub(crate) fn validate_key(key: &str) -> Result<()> {
     if key.is_empty()
         || !key
             .bytes()
@@ -304,7 +315,7 @@ pub(crate) fn metadata_path(key: &str) -> Result<String> {
     {
         return Err(Error::Media);
     }
-    Ok(format!("/library/metadata/{key}"))
+    Ok(())
 }
 
 pub fn resume_ms(item: &MediaItem) -> u64 {
@@ -338,16 +349,108 @@ pub struct Show {
     pub summary: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct MetadataList<T> {
+    #[serde(rename = "MediaContainer")]
+    data: Metadata<T>,
+}
+
+#[derive(Deserialize)]
+struct Metadata<T> {
+    #[serde(rename = "Metadata")]
+    items: Option<Vec<T>>,
+}
+
+impl<T> MetadataList<T> {
+    pub(crate) fn items(self) -> Vec<T> {
+        self.data.items.unwrap_or_default()
+    }
+}
+
+pub struct SectionHub {
+    pub hub_identifier: String,
+    pub title: String,
+    pub kind: String,
+    pub entries: Arc<Vec<Entry>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub rating_key: String,
+    pub title: String,
+    pub child_count: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaylistType {
+    Video,
+    Audio,
+    Photo,
+}
+
+impl PlaylistType {
+    pub fn for_item(item: &MediaItem) -> Option<Self> {
+        match item {
+            MediaItem::Movie(_) | MediaItem::Tv(_) => Some(Self::Video),
+            MediaItem::Music(_) => Some(Self::Audio),
+            MediaItem::Photo(_) => Some(Self::Photo),
+            MediaItem::LiveTv(_) => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Photo => "photo",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub rating_key: String,
+    pub title: String,
+    pub playlist_type: PlaylistType,
+    #[serde(default, deserialize_with = "plex_flag")]
+    pub smart: bool,
+    pub leaf_count: Option<usize>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchlistItem {
+    pub rating_key: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<u16>,
+}
+
+fn discover_id(guid: &str) -> Option<&str> {
+    let key = guid
+        .strip_prefix("plex://movie/")
+        .or_else(|| guid.strip_prefix("plex://show/"))?;
+    validate_key(key).ok()?;
+    Some(key)
+}
+
 /// Episode synopses from Continue Watching, keyed by rating key. `TvEpisode` carries no
 /// summary, so the hero reads the episode's own copy here before falling back to the series.
 pub type Synopses = HashMap<String, String>;
 
 #[derive(Clone)]
 pub struct Catalog {
+    /// Identifies one loaded server/profile, shared by the UI and its worker.
+    pub(crate) id: uuid::Uuid,
     pub server_name: Option<String>,
     pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
     pub shows: Vec<Show>,
+    pub(crate) discover_ids: HashMap<String, String>,
     pub(crate) sections: HashMap<String, Arc<PinnedSource>>,
     pub pinned_sources: Vec<PinnedSource>,
     pub synopses: Synopses,
@@ -404,6 +507,7 @@ impl Session {
             .collect();
         let directories = self.pms::<Response>("/library/sections")?.data.directory;
         let mut sections = HashMap::new();
+        let mut discover_ids = HashMap::new();
         let machine = &self.endpoint.machine_identifier;
         let mut shows = Vec::new();
         let mut channels = HashMap::new();
@@ -472,6 +576,9 @@ impl Session {
                     totals[slot] += page.total_size.unwrap_or(count);
                 }
                 for item in page.metadata {
+                    if let Some(id) = item.guid.as_deref().and_then(discover_id) {
+                        discover_ids.insert(item.rating_key.clone(), id.to_owned());
+                    }
                     if item.view_count.unwrap_or_default() > 0 {
                         watched.insert(item.rating_key.clone());
                     }
@@ -612,6 +719,8 @@ impl Session {
         let (recent, synopses) = self.continue_watching()?;
         shelves.extend(recent);
         Ok(Catalog {
+            id: uuid::Uuid::new_v4(),
+            discover_ids,
             sections,
             pinned_sources: vec![],
             watched,
@@ -643,10 +752,16 @@ impl Session {
 
     fn entries(&self, path: &str) -> Result<Vec<Entry>> {
         let response = self.pms::<Response>(path)?.data;
-        Ok(response
-            .metadata
-            .into_iter()
-            .chain(response.hub.into_iter().flat_map(|h| h.metadata))
+        Ok(self.media_entries(
+            response
+                .metadata
+                .into_iter()
+                .chain(response.hub.into_iter().flat_map(|h| h.metadata)),
+        ))
+    }
+
+    fn media_entries(&self, items: impl Iterator<Item = Item>) -> Vec<Entry> {
+        items
             .filter_map(|i| {
                 if matches!(
                     i.kind.as_str(),
@@ -664,8 +779,93 @@ impl Session {
                 i.playable(&self.endpoint.machine_identifier)
                     .map(|item| Entry::Playable(Box::new(item), info))
             })
-            .collect())
+            .collect()
     }
+
+    pub fn section_hubs(&self, section: &str, count: usize) -> Result<Vec<SectionHub>> {
+        validate_key(section)?;
+        let path = format!("/hubs/sections/{section}?count={count}");
+        self.pms::<Response>(&path)?
+            .data
+            .hub
+            .into_iter()
+            .map(|hub| {
+                let invalid = || Error::Invalid(path.clone());
+                Ok(SectionHub {
+                    hub_identifier: hub.identifier.ok_or_else(invalid)?,
+                    title: hub.title.ok_or_else(invalid)?,
+                    kind: hub.kind.ok_or_else(invalid)?,
+                    entries: Arc::new(self.media_entries(hub.metadata.into_iter())),
+                })
+            })
+            .collect()
+    }
+
+    pub fn collections(&self, section: &str) -> Result<Vec<Collection>> {
+        validate_key(section)?;
+        let path = format!("/library/sections/{section}/collections");
+        Ok(self.pms::<MetadataList<Collection>>(&path)?.items())
+    }
+
+    pub fn collection_children(&self, key: &str) -> Result<Vec<Entry>> {
+        validate_key(key)?;
+        self.entries(&format!("/library/collections/{key}/children"))
+    }
+
+    pub fn playlists(&self, section: Option<&str>) -> Result<Vec<Playlist>> {
+        let path = match section {
+            Some(id) => {
+                validate_key(id)?;
+                format!("/playlists?sectionID={id}")
+            }
+            None => "/playlists".into(),
+        };
+        Ok(self.pms::<MetadataList<Playlist>>(&path)?.items())
+    }
+
+    pub fn playlist_items(&self, key: &str) -> Result<Vec<Entry>> {
+        validate_key(key)?;
+        self.entries(&format!("/playlists/{key}/items"))
+    }
+
+    pub fn create_playlist(
+        &self,
+        kind: PlaylistType,
+        title: &str,
+        item_key: &str,
+    ) -> Result<Playlist> {
+        validate_key(item_key)?;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("type", kind.as_str())
+            .append_pair("title", title.trim())
+            .append_pair("smart", "0")
+            .append_pair("uri", &self.source(item_key))
+            .finish();
+        self.pms_request("POST", &format!("/playlists?{query}"))?
+            .read_json::<MetadataList<Playlist>>()
+            .map_err(|_| Error::Invalid("playlist creation".into()))?
+            .items()
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Invalid("playlist creation".into()))
+    }
+
+    pub fn add_to_playlist(&self, key: &str, item_key: &str) -> Result<()> {
+        validate_key(key)?;
+        validate_key(item_key)?;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("uri", &self.source(item_key))
+            .finish();
+        self.pms_request("PUT", &format!("/playlists/{key}/items?{query}"))?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, key: &str) -> Result<()> {
+        validate_key(key)?;
+        self.pms_request("DELETE", &format!("/playlists/{key}"))?;
+        Ok(())
+    }
+
     pub fn search(&self, query: &str) -> Result<Vec<Entry>> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("query", query.trim())
@@ -992,5 +1192,56 @@ impl PlaybackDetails {
                 .saturating_sub(t.position_ms)
                 .div_ceil(1000),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn section_metadata_preserves_folders_and_empty_lists() -> serde_json::Result<()> {
+        let response: Response = serde_json::from_value(json!({"MediaContainer":{"Hub":[
+            {"hubIdentifier":"show.recentlyadded.2","title":"Recent","type":"show",
+             "Metadata":[{"ratingKey":"201","type":"show","title":"Orbit"}]}
+        ]}}))?;
+        let hub = &response.data.hub[0];
+        assert_eq!(hub.identifier.as_deref(), Some("show.recentlyadded.2"));
+        assert_eq!(hub.metadata[0].rating_key, "201");
+        let empty: MetadataList<Collection> =
+            serde_json::from_value(json!({"MediaContainer":{"size":0}}))?;
+        assert!(empty.items().is_empty());
+        let collections: MetadataList<Collection> =
+            serde_json::from_value(json!({"MediaContainer":{"Metadata":[
+                {"ratingKey":"42","title":"Films","childCount":2}
+            ]}}))?;
+        assert_eq!(collections.items()[0].child_count, Some(2));
+        Ok(())
+    }
+
+    #[test]
+    fn playlists_decode_plex_flags_and_reject_unknown_types() -> serde_json::Result<()> {
+        let mut value = json!({"ratingKey":"27","title":"Mix","playlistType":"audio","smart":1});
+        let playlist: Playlist = serde_json::from_value(value.clone())?;
+        assert_eq!(playlist.playlist_type, PlaylistType::Audio);
+        assert!(playlist.smart);
+        value["playlistType"] = json!("unknown");
+        assert!(serde_json::from_value::<Playlist>(value).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn discover_keys_use_plex_movie_and_series_guids() {
+        assert_eq!(discover_id("plex://movie/a123"), Some("a123"));
+        assert_eq!(discover_id("plex://show/b234"), Some("b234"));
+        for guid in [
+            "plex://episode/c",
+            "plex://movie/../a",
+            "plex://show/",
+            "imdb://tt123",
+        ] {
+            assert_eq!(discover_id(guid), None);
+        }
     }
 }

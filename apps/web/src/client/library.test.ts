@@ -730,3 +730,112 @@ describe("live TV guide fallbacks", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("section extras and Continue Watching removal", () => {
+  test("remove from Continue Watching is a PUT with the rating key and server token", async () => {
+    const calls = stub(() => new Response(null, { status: 200 }));
+    expect(Result.isSuccess(await run(Library.removeFromContinueWatching(ctx, server, "9")))).toBe(
+      true,
+    );
+    const [call] = calls;
+    expect(call?.init?.method).toBe("PUT");
+    expect(call?.url.origin).toBe(server.uri);
+    expect(call?.url.pathname).toBe("/actions/removeFromContinueWatching");
+    expect(call?.url.searchParams.get("ratingKey")).toBe("9");
+    expect(headers(call).get("X-Plex-Token")).toBe("server-token");
+  });
+
+  test("a refused removal is an HttpStatusError, not success", async () => {
+    stub(() => new Response("", { status: 404 }));
+    const result = await run(Library.removeFromContinueWatching(ctx, server, "9"));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
+  });
+
+  test("section hubs keep titled hubs with drawable items, skipping odd entries", async () => {
+    const calls = stub(() =>
+      Response.json({
+        MediaContainer: {
+          size: 4,
+          Hub: [
+            {
+              hubIdentifier: "movie.inprogress.1",
+              type: "movie",
+              title: "Continue Watching",
+              size: 2,
+              Metadata: [movie("1"), { title: "no rating key" }],
+            },
+            { hubIdentifier: "movie.empty.1", title: "Nothing Here", size: 0 },
+            { title: "Untagged", Metadata: [movie("2")] },
+            { hubIdentifier: "broken" },
+          ],
+        },
+      }),
+    );
+    const hubs = Result.getOrThrow(await run(Library.sectionHubs(ctx, server, "1", 5)));
+    expect(calls[0]?.url.pathname).toBe("/hubs/sections/1");
+    expect(calls[0]?.url.searchParams.get("count")).toBe("5");
+    expect(hubs.map((h) => [h.id, h.title, h.items.map((i) => i.ratingKey)])).toEqual([
+      ["movie.inprogress.1", "Continue Watching", ["1"]],
+      ["Untagged", "Untagged", ["2"]],
+    ]);
+  });
+
+  test("a server without section hubs (404) has none; other failures surface", async () => {
+    stub(() => new Response("", { status: 404 }));
+    expect(Result.getOrThrow(await run(Library.sectionHubs(ctx, server, "1")))).toEqual([]);
+    restore?.();
+    stub(() => new Response("", { status: 500 }));
+    const result = await run(Library.sectionHubs(ctx, server, "1"));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
+  });
+
+  test("collections page the section and accept counts as numbers or numeric strings", async () => {
+    const calls = stub(() =>
+      Response.json({
+        MediaContainer: {
+          Metadata: [
+            {
+              ratingKey: "901",
+              key: "/library/collections/901/children",
+              title: "A",
+              childCount: 2,
+            },
+            {
+              ratingKey: "902",
+              key: "/library/collections/902/children",
+              title: "B",
+              childCount: "7",
+            },
+            { key: "/library/collections/903/children", title: "no rating key" },
+          ],
+        },
+      }),
+    );
+    const collections = Result.getOrThrow(await run(Library.collections(ctx, server, "1")));
+    expect(calls[0]?.url.pathname).toBe("/library/sections/1/collections");
+    expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({
+      "X-Plex-Container-Start": "0",
+      "X-Plex-Container-Size": "50",
+    });
+    expect(collections.map((c) => [c.ratingKey, c.childCount])).toEqual([
+      ["901", 2],
+      ["902", 7],
+    ]);
+  });
+
+  test("collection items come from the collection's children", async () => {
+    const calls = stub(() =>
+      Response.json({ MediaContainer: { Metadata: [movie("101"), movie("102"), movie("101")] } }),
+    );
+    const items = Result.getOrThrow(await run(Library.collectionItems(ctx, server, "901")));
+    expect(calls[0]?.url.pathname).toBe("/library/collections/901/children");
+    expect(items.map((i) => i.ratingKey)).toEqual(["101", "102"]);
+  });
+
+  test("a hostile section key never leaves the verified server", async () => {
+    const calls = stub(() => Response.json({ MediaContainer: {} }));
+    await run(Library.collections(ctx, server, "../../evil.example/x"));
+    expect(calls.every((c) => c.url.origin === server.uri)).toBe(true);
+    expect(calls[0]?.url.pathname).toBe("/library/sections/..%2F..%2Fevil.example%2Fx/collections");
+  });
+});

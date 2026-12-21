@@ -160,6 +160,61 @@ export function library() {
   const parts = items.flatMap((entry) =>
     "Media" in entry ? entry.Media.flatMap((media) => media.Part) : [],
   );
+  const collections = [
+    {
+      ratingKey: "901",
+      key: "/library/collections/901/children",
+      type: "collection",
+      title: "Sci-Fi Classics",
+      sectionId: "1",
+      thumb,
+      childCount: 2,
+      itemKeys: ["101", "102"],
+    },
+  ];
+  interface StoredPlaylist {
+    ratingKey: string;
+    title: string;
+    playlistType: "video" | "audio" | "photo";
+    smart: boolean;
+    itemKeys: string[];
+  }
+  let nextPlaylistId = 802;
+  const playlists: StoredPlaylist[] = [
+    {
+      ratingKey: "801",
+      title: "Friday Night",
+      playlistType: "video",
+      smart: false,
+      itemKeys: ["101", "102"],
+    },
+  ];
+
+  function parseUriRatingKeys(uri: string | null): string[] {
+    if (!uri) return [];
+    const match = /\/library\/metadata\/([0-9,]+)/.exec(uri);
+    if (!match?.[1]) return [];
+    return match[1].split(",").filter((key) => items.some((entry) => entry.ratingKey === key));
+  }
+
+  function serializePlaylist(pl: StoredPlaylist) {
+    const entries = pl.itemKeys.flatMap((k) => items.filter((i) => i.ratingKey === k));
+    const duration = entries.reduce((sum, e) => sum + ("duration" in e ? e.duration : 0), 0);
+    return {
+      ratingKey: pl.ratingKey,
+      key: `/playlists/${pl.ratingKey}/items`,
+      guid: `com.plexapp.agents.none://${pl.ratingKey}`,
+      type: "playlist",
+      title: pl.title,
+      playlistType: pl.playlistType,
+      smart: pl.smart,
+      leafCount: entries.length,
+      duration,
+      composite: thumb,
+      thumb,
+      addedAt: 1700000000,
+    };
+  }
 
   function selectStreams(partId: number, q: URLSearchParams) {
     const part = parts.find((p) => p.id === partId);
@@ -190,8 +245,52 @@ export function library() {
   return (req: Request, url: URL) => {
     const { pathname: path, searchParams: q } = url;
     if (req.method === "PUT") {
+      if (path === "/actions/removeFromContinueWatching") {
+        const key = q.get("ratingKey");
+        if (!key) return Response.json({ error: "Supply a ratingKey to remove." }, { status: 400 });
+        return history.removeFromContinueWatching(key);
+      }
       const partId = unsigned(/^\/library\/parts\/(\d+)$/.exec(path)?.[1] ?? null);
       if (partId !== undefined) return selectStreams(partId, q);
+      const plAdd = /^\/playlists\/(\d+)\/items$/.exec(path)?.[1];
+      if (plAdd) {
+        const pl = playlists.find((entry) => entry.ratingKey === plAdd);
+        if (!pl) return Response.json({ error: "Unknown playlist." }, { status: 404 });
+        const keys = parseUriRatingKeys(q.get("uri"));
+        if (keys.length === 0)
+          return Response.json({ error: "Supply a valid library metadata uri." }, { status: 400 });
+        for (const k of keys) {
+          if (!pl.itemKeys.includes(k)) pl.itemKeys.push(k);
+        }
+        return metadata([serializePlaylist(pl)]);
+      }
+    }
+    if (req.method === "POST" && path === "/playlists") {
+      const title = q.get("title")?.trim();
+      const rawType = q.get("type") ?? "video";
+      if (!title || (rawType !== "video" && rawType !== "audio" && rawType !== "photo"))
+        return Response.json(
+          { error: "Supply a playlist title and video, audio, or photo type." },
+          { status: 400 },
+        );
+      const created: StoredPlaylist = {
+        ratingKey: String(nextPlaylistId++),
+        title,
+        playlistType: rawType,
+        smart: q.get("smart") === "1",
+        itemKeys: parseUriRatingKeys(q.get("uri")),
+      };
+      playlists.push(created);
+      return metadata([serializePlaylist(created)]);
+    }
+    if (req.method === "DELETE") {
+      const plDel = /^\/playlists\/(\d+)$/.exec(path)?.[1];
+      if (plDel) {
+        const idx = playlists.findIndex((entry) => entry.ratingKey === plDel);
+        if (idx < 0) return Response.json({ error: "Unknown playlist." }, { status: 404 });
+        playlists.splice(idx, 1);
+        return new Response(null, { status: 200 });
+      }
     }
     if (req.method === "GET" || req.method === "POST") {
       const result = history.update(req, url);
@@ -213,6 +312,91 @@ export function library() {
       return metadata(
         history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
       );
+    const sectionHub = /^\/hubs\/sections\/(\d+)$/.exec(path)?.[1];
+    if (sectionHub) {
+      const sec = sections.find((s) => s.key === sectionHub);
+      if (!sec) return Response.json({ error: "Unknown library section." }, { status: 404 });
+      const count = unsigned(q.get("count") ?? "12") ?? 12;
+      const secItems = items.filter((i) => i.ratingKey.startsWith(sectionHub)).map(decorate);
+      const cwItems = history
+        .recent()
+        .filter((k) => k.startsWith(sectionHub))
+        .flatMap((k) => secItems.filter((i) => i.ratingKey === k))
+        .slice(0, count);
+      const recentItems = secItems.toSorted((a, b) => b.addedAt - a.addedAt).slice(0, count);
+      const Hub = [
+        ...(cwItems.length > 0
+          ? [
+              {
+                hubIdentifier: `${sec.type}.inprogress.${sectionHub}`,
+                type: sec.type,
+                title: "Continue Watching",
+                size: cwItems.length,
+                Metadata: cwItems,
+              },
+            ]
+          : []),
+        ...(recentItems.length > 0
+          ? [
+              {
+                hubIdentifier: `${sec.type}.recentlyadded.${sectionHub}`,
+                type: sec.type,
+                title: `Recently Added in ${sec.title}`,
+                size: recentItems.length,
+                Metadata: recentItems,
+              },
+            ]
+          : []),
+      ];
+      return Response.json({ MediaContainer: { size: Hub.length, Hub } });
+    }
+    const colSection = /^\/library\/sections\/(\d+)\/collections$/.exec(path)?.[1];
+    if (colSection && sections.some((s) => s.key === colSection)) {
+      const entries = collections
+        .filter((c) => c.sectionId === colSection)
+        .map(({ itemKeys: _keys, sectionId: _sec, ...rest }) => rest);
+      return Response.json({
+        MediaContainer: {
+          totalSize: entries.length,
+          offset: 0,
+          size: entries.length,
+          Metadata: entries,
+        },
+      });
+    }
+    const colChildren = /^\/library\/collections\/(\d+)\/children$/.exec(path)?.[1];
+    if (colChildren) {
+      const col = collections.find((c) => c.ratingKey === colChildren);
+      if (!col) return Response.json({ error: "Unknown collection." }, { status: 404 });
+      return metadata(
+        col.itemKeys.flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
+      );
+    }
+    if (path === "/playlists") {
+      const secId = q.get("sectionID");
+      const sec = secId ? sections.find((s) => s.key === secId) : undefined;
+      const wantedType =
+        sec?.type === "artist" ? "audio" : sec?.type === "photo" ? "photo" : sec ? "video" : null;
+      const entries = playlists
+        .filter((pl) => !wantedType || pl.playlistType === wantedType)
+        .map(serializePlaylist);
+      return Response.json({
+        MediaContainer: {
+          totalSize: entries.length,
+          offset: 0,
+          size: entries.length,
+          Metadata: entries,
+        },
+      });
+    }
+    const plItems = /^\/playlists\/(\d+)\/items$/.exec(path)?.[1];
+    if (plItems) {
+      const pl = playlists.find((entry) => entry.ratingKey === plItems);
+      if (!pl) return Response.json({ error: "Unknown playlist." }, { status: 404 });
+      return metadata(
+        pl.itemKeys.flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
+      );
+    }
     if (path === "/hubs/search") {
       const query = q.get("query")?.trim().toLowerCase();
       if (!query) return Response.json({ error: "Supply a search query." }, { status: 400 });

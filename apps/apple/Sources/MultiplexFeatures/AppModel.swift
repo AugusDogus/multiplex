@@ -46,6 +46,13 @@ public final class AppModel {
     public private(set) var guide: [EpgAiring] = []
     public private(set) var homeUsers: [HomeUser] = []
     public private(set) var friends: [PlexFriend] = []
+    /// The account's Plex Discover Watchlist. Loads beside Home and never blocks it; stays
+    /// empty when Discover cannot be reached.
+    public private(set) var watchlist: [WatchlistItem] = []
+    /// The Discover key whose Watchlist change is being saved.
+    public private(set) var watchlistChangeInFlight: String?
+    /// Playlists on the current server.
+    public private(set) var playlists: [PlexPlaylist] = []
     public private(set) var pendingDeepLink: MultiplexDeepLink?
     public var requestedTab: AppTab?
     /// Non-fatal problem worth showing once (the app keeps working). Always sanitized.
@@ -58,6 +65,7 @@ public final class AppModel {
     public let downloads: DownloadsManager
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
+    @ObservationIgnored private var watchlistTask: Task<Void, Never>?
     @ObservationIgnored private let startupError: PlexError?
     #if DEBUG
     @ObservationIgnored private let debugToken: String?
@@ -219,6 +227,9 @@ public final class AppModel {
         guide = []
         homeUsers = []
         friends = []
+        watchlistTask?.cancel()
+        watchlist = []
+        playlists = []
         phase = .signedOut
     }
 
@@ -274,7 +285,11 @@ public final class AppModel {
             guard let selected = discovered.first(where: { $0.machineIdentifier == preferredID }) ?? discovered.first else {
                 throw .noServerFound
             }
-            if self.session?.token != session.token { sidebarPins = nil }
+            if self.session?.token != session.token {
+                sidebarPins = nil
+                watchlistTask?.cancel()
+                watchlist = []
+            }
             self.session = session
             self.servers = discovered
             self.server = selected
@@ -289,6 +304,7 @@ public final class AppModel {
             await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: discovered)
             try await reload()
             phase = .ready
+            refreshWatchlistInBackground()
             await refreshAccountExtras()
             await consumePendingDeepLink()
         } catch {
@@ -342,6 +358,7 @@ public final class AppModel {
         room.server = next
         continueWatching = []
         libraries = []
+        playlists = []
         dvr = nil
         channels = []
         guide = []
@@ -355,8 +372,10 @@ public final class AppModel {
         guard let server else { return }
         let token = session?.token
         async let pins = Self.loadSidebarPins(context, token: token)
+        async let loadedPlaylists = Self.loadPlaylists(context, server)
         libraries = try await LibraryClient.all(context, server)
         applyLoadedSidebarPins(await pins, token: token)
+        applyLoadedPlaylists(await loadedPlaylists, server: server)
         await refreshContinueWatching()
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
         dvr = nil
@@ -380,6 +399,7 @@ public final class AppModel {
         if let profileUUID = session?.user.uuid, !servers.isEmpty {
             await flushPendingOfflineProgress(profileUUID: profileUUID, servers: servers)
         }
+        refreshWatchlistInBackground()
         do throws(PlexError) {
             try await reload()
         } catch {
@@ -395,6 +415,22 @@ public final class AppModel {
             continueWatching = []
         } catch {
             presentNotice(error.userFacingMessage)
+        }
+    }
+
+    /// Clears `item`'s resume point on the server so it leaves Continue Watching. Watched state
+    /// is unchanged.
+    @discardableResult
+    public func removeFromContinueWatching(_ item: MediaItem) async -> Bool {
+        guard let server else { return false }
+        do throws(PlexError) {
+            try await LibraryClient.removeFromContinueWatching(context, server, ratingKey: item.ratingKey)
+            continueWatching.removeAll { $0.ratingKey == item.ratingKey }
+            await refreshContinueWatching()
+            return true
+        } catch {
+            presentNotice("\"\(item.title)\" is still in Continue Watching. \(error.userFacingMessage)")
+            return false
         }
     }
 
@@ -485,6 +521,204 @@ public final class AppModel {
             sidebarPins = pins
         case let .failure(error):
             Self.log.error("Pinned libraries unavailable: \(error.description, privacy: .public)")
+        }
+    }
+
+    // MARK: Watchlist (Plex Discover)
+
+    /// Reloads the Watchlist without blocking the caller. A failure keeps the last known list
+    /// and is only logged: Home never waits on Discover.
+    public func refreshWatchlistInBackground() {
+        guard let token = session?.token else { return }
+        watchlistTask?.cancel()
+        watchlistTask = Task { [context] in
+            let result = await Self.loadWatchlist(context, token: token)
+            guard !Task.isCancelled, self.session?.token == token else { return }
+            switch result {
+            case let .success(items):
+                self.watchlist = items
+            case let .failure(error):
+                Self.log.error("Watchlist unavailable: \(error.description, privacy: .public)")
+            }
+        }
+    }
+
+    nonisolated private static func loadWatchlist(_ context: PlexContext, token: String) async -> Result<[WatchlistItem], PlexError> {
+        do throws(PlexError) {
+            return .success(try await WatchlistClient.list(context, token: token))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Whether `item` can be watchlisted (a movie or show with a Plex agent GUID).
+    public func canWatchlist(_ item: MediaItem) -> Bool {
+        WatchlistClient.discoverRatingKey(for: item) != nil
+    }
+
+    public func isOnWatchlist(_ item: MediaItem) -> Bool {
+        guard let key = WatchlistClient.discoverRatingKey(for: item) else { return false }
+        return watchlist.contains { $0.ratingKey == key || ($0.guid != nil && $0.guid == item.guid) }
+    }
+
+    /// The library item on the current server for a Watchlist entry, matched by GUID.
+    public func libraryItem(for entry: WatchlistItem) -> MediaItem? {
+        guard let guid = entry.guid else { return nil }
+        for library in libraries {
+            if let match = library.items.first(where: { $0.guid == guid }) { return match }
+        }
+        return nil
+    }
+
+    /// Adds or removes `item` on the Watchlist. The change shows at once and is rolled back,
+    /// with a notice, if Discover does not save it.
+    public func toggleWatchlist(_ item: MediaItem) async {
+        guard let key = WatchlistClient.discoverRatingKey(for: item) else { return }
+        let entry = WatchlistItem(ratingKey: key, guid: item.guid, type: item.type, title: item.title, year: item.year, thumb: item.thumb, art: item.art)
+        await setWatchlisted(!isOnWatchlist(item), entry: entry)
+    }
+
+    /// Removes a Watchlist entry shown on Home.
+    public func removeFromWatchlist(_ entry: WatchlistItem) async {
+        await setWatchlisted(false, entry: entry)
+    }
+
+    private func setWatchlisted(_ add: Bool, entry: WatchlistItem) async {
+        guard let session, watchlistChangeInFlight == nil else { return }
+        let before = watchlist
+        watchlistChangeInFlight = entry.ratingKey
+        defer { watchlistChangeInFlight = nil }
+        watchlist = add
+            ? [entry] + before.filter { $0.ratingKey != entry.ratingKey }
+            : before.filter { $0.ratingKey != entry.ratingKey && ($0.guid == nil || $0.guid != entry.guid) }
+        do throws(PlexError) {
+            if add {
+                try await WatchlistClient.add(context, token: session.token, ratingKey: entry.ratingKey)
+            } else {
+                try await WatchlistClient.remove(context, token: session.token, ratingKey: entry.ratingKey)
+            }
+        } catch {
+            guard self.session?.token == session.token else { return }
+            watchlist = before
+            let outcome = add
+                ? "Could not add \"\(entry.title)\" to your Watchlist."
+                : "Could not remove \"\(entry.title)\" from your Watchlist, so it is still there."
+            presentNotice("\(outcome) \(error.userFacingMessage)")
+        }
+    }
+
+    // MARK: Section hubs, collections and playlists
+
+    /// Curated hubs for one library section; empty when the server has none.
+    public func sectionHubs(for section: LibrarySection) async -> [SearchHub] {
+        guard let server else { return [] }
+        do throws(PlexError) {
+            return try await LibraryClient.sectionHubs(context, server, sectionKey: section.key)
+        } catch {
+            Self.log.error("Hubs for section \(section.key, privacy: .public) unavailable: \(error.description, privacy: .public)")
+            return []
+        }
+    }
+
+    /// Collections in one library section; empty when the server has none.
+    public func collections(in section: LibrarySection) async -> [PlexCollection] {
+        guard let server else { return [] }
+        do throws(PlexError) {
+            return try await LibraryClient.collections(context, server, sectionKey: section.key)
+        } catch {
+            Self.log.error("Collections for section \(section.key, privacy: .public) unavailable: \(error.description, privacy: .public)")
+            return []
+        }
+    }
+
+    public func items(in collection: PlexCollection) async -> [MediaItem] {
+        guard let server else { return [] }
+        do throws(PlexError) {
+            return try await LibraryClient.collectionItems(context, server, collection: collection.ratingKey)
+        } catch {
+            presentNotice(error.userFacingMessage)
+            return []
+        }
+    }
+
+    /// Playlists holding `kind` on the current server.
+    public func playlists(of kind: PlexPlaylist.Kind) -> [PlexPlaylist] {
+        playlists.filter { $0.kind == kind }
+    }
+
+    public func items(in playlist: PlexPlaylist) async -> [MediaItem] {
+        guard let server else { return [] }
+        do throws(PlexError) {
+            return try await PlaylistClient.items(context, server, playlist: playlist.ratingKey)
+        } catch {
+            presentNotice(error.userFacingMessage)
+            return []
+        }
+    }
+
+    public func refreshPlaylists() async {
+        guard let server else { return }
+        applyLoadedPlaylists(await Self.loadPlaylists(context, server), server: server)
+    }
+
+    /// Creates a playlist named `title` holding `item`.
+    @discardableResult
+    public func createPlaylist(titled title: String, with item: MediaItem) async -> Bool {
+        guard let server, let kind = PlexPlaylist.kind(for: item) else { return false }
+        do throws(PlexError) {
+            let created = try await PlaylistClient.create(context, server, title: title, kind: kind, ratingKeys: [item.ratingKey])
+            playlists.append(created)
+            await refreshPlaylists()
+            return true
+        } catch {
+            presentNotice("No playlist was created. \(error.userFacingMessage)")
+            return false
+        }
+    }
+
+    @discardableResult
+    public func add(_ item: MediaItem, to playlist: PlexPlaylist) async -> Bool {
+        guard let server else { return false }
+        do throws(PlexError) {
+            try await PlaylistClient.add(context, server, playlist: playlist.ratingKey, ratingKeys: [item.ratingKey])
+            await refreshPlaylists()
+            return true
+        } catch {
+            presentNotice("\"\(item.title)\" was not added to \"\(playlist.title)\". \(error.userFacingMessage)")
+            return false
+        }
+    }
+
+    /// Deletes a playlist. Its library items are untouched.
+    @discardableResult
+    public func delete(_ playlist: PlexPlaylist) async -> Bool {
+        guard let server else { return false }
+        do throws(PlexError) {
+            try await PlaylistClient.delete(context, server, playlist: playlist.ratingKey)
+            playlists.removeAll { $0.ratingKey == playlist.ratingKey }
+            return true
+        } catch {
+            presentNotice("\"\(playlist.title)\" was not deleted. \(error.userFacingMessage)")
+            return false
+        }
+    }
+
+    nonisolated private static func loadPlaylists(_ context: PlexContext, _ server: VerifiedServer) async -> Result<[PlexPlaylist], PlexError> {
+        do throws(PlexError) {
+            return .success(try await PlaylistClient.list(context, server))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Playlists are optional: a server that cannot list them still browses normally.
+    private func applyLoadedPlaylists(_ result: Result<[PlexPlaylist], PlexError>, server loadedFrom: VerifiedServer) {
+        guard server?.machineIdentifier == loadedFrom.machineIdentifier else { return }
+        switch result {
+        case let .success(loaded):
+            playlists = loaded
+        case let .failure(error):
+            Self.log.error("Playlists unavailable: \(error.description, privacy: .public)")
         }
     }
 

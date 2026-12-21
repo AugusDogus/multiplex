@@ -53,6 +53,9 @@ sealed interface PlexError {
     /** A Plex key was not a server-relative path, so no authenticated request was made for it. */
     data class UnsafeServerPath(val key: String, override val message: String) : PlexError
     data class PlaybackUnsupported(val ratingKey: String, override val message: String) : PlexError
+
+    /** The item cannot go in that playlist (a container, or another media type); nothing was sent. */
+    data class NotPlaylistable(val ratingKey: String, override val message: String) : PlexError
     data class SyncPlay(val reason: SyncPlayFailure, override val message: String) : PlexError
 
     /** plex.tv refused the PIN for a protected Plex Home profile; the current profile is unchanged. */

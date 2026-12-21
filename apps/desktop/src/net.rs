@@ -138,7 +138,67 @@ pub struct Profile {
     pub protected: bool,
 }
 
-fn friends_xml(xml: &str) -> Result<Vec<User>> {
+#[derive(Deserialize)]
+struct Friend {
+    #[serde(rename = "idRaw")]
+    id: u64,
+    #[serde(rename = "id")]
+    uuid: Option<String>,
+    #[serde(rename = "displayName")]
+    title: Option<String>,
+    username: Option<String>,
+    #[serde(default)]
+    guest: bool,
+}
+
+#[derive(Deserialize)]
+struct HomeIdentity {
+    id: u64,
+    uuid: Option<String>,
+    #[serde(default)]
+    guest: bool,
+}
+
+fn merge_friends(
+    xml: Result<Vec<Friend>>,
+    community: Result<Vec<Friend>>,
+    home: &[HomeIdentity],
+) -> Result<Vec<User>> {
+    let friends = match (xml, community) {
+        (Ok(mut xml), Ok(community)) => {
+            xml.extend(community);
+            xml
+        }
+        (Ok(friends), Err(_)) | (Err(_), Ok(friends)) => friends,
+        (Err(error), Err(_)) => return Err(error),
+    };
+    // A Home guest can also appear in Community without the guest flag.
+    let mut excluded: std::collections::HashSet<_> =
+        friends.iter().filter(|f| f.guest).map(|f| f.id).collect();
+    for guest in home.iter().filter(|p| p.guest) {
+        excluded.insert(guest.id);
+        if let Some(uuid) = &guest.uuid {
+            excluded.extend(
+                friends
+                    .iter()
+                    .filter(|f| f.uuid.as_ref() == Some(uuid))
+                    .map(|f| f.id),
+            );
+        }
+    }
+    Ok(friends
+        .into_iter()
+        .filter(|f| f.id > 0 && excluded.insert(f.id))
+        .map(|f| User {
+            id: f.id,
+            uuid: f.uuid,
+            title: f.title.filter(|s| !s.is_empty()),
+            username: f.username,
+        })
+        .collect())
+}
+
+fn friends_xml(xml: &str) -> Result<Vec<Friend>> {
     let invalid = || Error::Invalid("friends list".into());
     let doc = roxmltree::Document::parse(xml).map_err(|_| invalid())?;
     if !doc.root_element().has_tag_name("MediaContainer") {
@@ -148,7 +208,8 @@ fn friends_xml(xml: &str) -> Result<Vec<User>> {
         .children()
         .filter(|n| n.has_tag_name("User"))
         .map(|n| {
-            Ok(User {
+            Ok(Friend {
+                guest: matches!(n.attribute("guest"), Some("1" | "true")),
                 uuid: n.attribute("uuid").map(str::to_owned),
                 id: n
                     .attribute("id")
@@ -605,6 +666,11 @@ impl Client {
     }
 }
 
+fn rating_action(action: &str, key: &str) -> Result<String> {
+    crate::catalog::validate_key(key)?;
+    Ok(format!("/actions/{action}?ratingKey={key}"))
+}
+
 fn syncplay_host_allowed(host: &str) -> bool {
     (host.ends_with(".plex.tv") || host.ends_with(".syncplay.plex.services"))
         && host
@@ -714,11 +780,15 @@ impl Session {
     }
 
     pub fn profiles(&self) -> Result<Vec<Profile>> {
+        self.home_users()
+    }
+
+    fn home_users<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
         #[derive(Deserialize)]
         #[serde(untagged)]
-        enum Profiles {
-            Home { users: Vec<Profile> },
-            List(Vec<Profile>),
+        enum Profiles<T> {
+            Home { users: Vec<T> },
+            List(Vec<T>),
         }
         let (Profiles::Home { users } | Profiles::List(users)) = self.client.get(
             self.client.base("https://plex.tv"),
@@ -767,6 +837,60 @@ impl Session {
     }
 
     pub fn friends(&self) -> Result<Vec<User>> {
+        std::thread::scope(|scope| {
+            let community = scope.spawn(|| self.community_friends());
+            let home = scope.spawn(|| self.home_users::<HomeIdentity>());
+            let xml = self.plex_friends();
+            merge_friends(
+                xml,
+                community
+                    .join()
+                    .unwrap_or_else(|_| Err(Error::Invalid("Community friends".into()))),
+                &home.join().ok().and_then(Result::ok).unwrap_or_default(),
+            )
+        })
+    }
+
+    fn community_friends(&self) -> Result<Vec<Friend>> {
+        #[derive(Deserialize)]
+        struct Response {
+            data: Data,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(rename = "allFriendsV2")]
+            friends: Vec<Connection>,
+        }
+        #[derive(Deserialize)]
+        struct Connection {
+            user: Friend,
+        }
+        let path = if self.client.is_emulator() {
+            "/community/api"
+        } else {
+            "/api"
+        };
+        let query = "query GetAllFriends { allFriendsV2 { user { avatar displayName id username idRaw } createdAt } }";
+        let response = self
+            .client
+            .request(
+                "POST",
+                self.client.base("https://community.plex.tv"),
+                path,
+                Some(&self.account_token),
+                Some(json!({ "query": query })),
+            )?
+            .read_json::<Response>()
+            .map_err(|_| Error::Invalid("Community friends".into()))?;
+        Ok(response
+            .data
+            .friends
+            .into_iter()
+            .map(|edge| edge.user)
+            .collect())
+    }
+
+    fn plex_friends(&self) -> Result<Vec<Friend>> {
         let body = self
             .client
             .request(
@@ -928,6 +1052,47 @@ impl Session {
         )
     }
 
+    pub(crate) fn pms_request(&self, method: &str, path: &str) -> Result<ureq::Body> {
+        self.client.request(
+            method,
+            &self.endpoint.connection.uri,
+            path,
+            Some(&self.server_token),
+            None,
+        )
+    }
+
+    pub fn remove_from_continue_watching(&self, key: &str) -> Result<()> {
+        let path = rating_action("removeFromContinueWatching", key)?;
+        self.pms_request("PUT", &path)?;
+        Ok(())
+    }
+
+    pub fn watchlist(&self) -> Result<Vec<crate::catalog::WatchlistItem>> {
+        let response: crate::catalog::MetadataList<_> = self.client.get(
+            self.client.base("https://discover.provider.plex.tv"),
+            "/library/sections/watchlist/all?X-Plex-Container-Start=0&X-Plex-Container-Size=50",
+            Some(&self.account_token),
+        )?;
+        Ok(response.items())
+    }
+
+    pub fn set_watchlist(&self, key: &str, add: bool) -> Result<()> {
+        let action = if add {
+            "addToWatchlist"
+        } else {
+            "removeFromWatchlist"
+        };
+        self.client.request(
+            "PUT",
+            self.client.base("https://discover.provider.plex.tv"),
+            &rating_action(action, key)?,
+            Some(&self.account_token),
+            None,
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn pms<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.client.get(
             &self.endpoint.connection.uri,
@@ -1074,7 +1239,7 @@ impl Session {
             .read_json()
             .map_err(|_| Error::Invalid("room".into()))
     }
-    fn source(&self, key: &str) -> String {
+    pub(crate) fn source(&self, key: &str) -> String {
         format!(
             "server://{}/{LIBRARY_PROVIDER}/library/metadata/{key}",
             self.endpoint.machine_identifier
@@ -1197,14 +1362,46 @@ mod tests {
         ] {
             assert!(room_url_id(url).is_err());
         }
-        let friends = friends_xml(
-            r#"<MediaContainer><User id="7" title="A &amp; B"/><User id="8" username="test"/></MediaContainer>"#,
+        let friends = merge_friends(
+            friends_xml(
+                r#"<MediaContainer><User id="7" title="A &amp; B"/><User id="8" username="test"/></MediaContainer>"#,
+            ),
+            Ok(vec![]),
+            &[],
         )?;
         assert_eq!(friends[0].name(), "A & B");
         assert_eq!(friends[1].name(), "test");
         assert!(friends_xml(r#"<MediaContainer><User id="bad"/></MediaContainer>"#).is_err());
         Ok(())
     }
+    #[test]
+    fn invitees_exclude_guests_across_sources_and_survive_one_failure()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let xml = || {
+            friends_xml(
+                r#"<MediaContainer><User id="1" guest="1"/><User id="2" title="Lee"/><User id="3" uuid="guest"/></MediaContainer>"#,
+            )
+        };
+        let community = || {
+            serde_json::from_value::<Vec<Friend>>(json!([
+                {"idRaw":1}, {"idRaw":2}, {"idRaw":4,"displayName":"Sam"}, {"idRaw":5}
+            ]))
+        };
+        let home = serde_json::from_value::<Vec<HomeIdentity>>(json!([
+            {"id":5,"guest":true,"uuid":"guest"}, {"id":2,"guest":false}
+        ]))?;
+        let ids = |users: Vec<User>| users.into_iter().map(|u| u.id).collect::<Vec<_>>();
+        assert_eq!(ids(merge_friends(xml(), Ok(community()?), &home)?), [2, 4]);
+        let failed = || Err(Error::Transport("unavailable".into()));
+        assert_eq!(ids(merge_friends(xml(), failed(), &home)?), [2]);
+        assert_eq!(
+            ids(merge_friends(failed(), Ok(community()?), &home)?),
+            [1, 2, 4]
+        );
+        assert!(merge_friends(failed(), failed(), &home).is_err());
+        Ok(())
+    }
+
     #[test]
     fn syncplay_only_accepts_plex_hosts() {
         assert!(syncplay_host_allowed("pop-atl00.syncplay.plex.services"));

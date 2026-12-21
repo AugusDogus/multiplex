@@ -8,11 +8,12 @@ import { type Channel, type Library, MediaKind, type MediaItem } from "../client
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
+import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import { MultiplexLogo, Sheet } from "../components/ui";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
 import { connectionLabel, type Destination, Header, type NavCurrent } from "./Header";
-import { type Catalog, Feature, Home, HomeSkeleton } from "./Home";
+import { type Catalog, Feature, Home, HomeSkeleton, type WatchlistState } from "./Home";
 import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import type { PaletteAction } from "./palette";
@@ -74,6 +75,7 @@ const defaultEmulator = "http://127.0.0.1:32401";
 const home: View = { kind: "Home" };
 const idle: Stage = { kind: "None" };
 const closed: Modal = { kind: "None" };
+const unknownWatchlist: WatchlistState = { kind: "Unknown" };
 
 function makeClient(endpoints: Endpoints) {
   return createWebClient({ endpoints, identity: ClientIdentity.make(Storage.clientIdentifier()) });
@@ -238,6 +240,7 @@ export function App() {
       : null,
   );
   const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
+  const [watchlist, setWatchlist] = useState<WatchlistState>(unknownWatchlist);
   /** Latest stage for teardown during navigation, and a counter that drops stale resolutions. */
   const stageRef = useRef(stage);
   stageRef.current = stage;
@@ -273,6 +276,25 @@ export function App() {
     routed.current = true;
     onRoute.current(route, "replace");
   }, [screen]);
+
+  // The Discover watchlist loads on its own once signed in, so an unreachable Discover never
+  // holds up Home; it then just has no Watchlist shelf or toggles.
+  const signedIn = screen.kind === "Ready" ? screen.ready : undefined;
+  const watchlistClient = signedIn?.client;
+  const watchlistSession = signedIn?.session;
+  useEffect(() => {
+    setWatchlist(unknownWatchlist);
+    if (watchlistClient === undefined || watchlistSession === undefined) return;
+    let cancelled = false;
+    void runResult(watchlistClient.watchlist(watchlistSession)).then((result) => {
+      if (!cancelled && Result.isSuccess(result))
+        setWatchlist({ kind: "Known", entries: result.success });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // One load per account: a revalidated session with the same token keeps what was loaded.
+  }, [watchlistClient, watchlistSession?.token]);
 
   // Every catalog Plex confirms becomes the next reload's first frame.
   useEffect(() => {
@@ -629,6 +651,87 @@ export function App() {
     go(view, { kind: "Details", item });
   }
 
+  /**
+   * A watchlist title opens as the server's own item: one this tab has seen, else a search of the
+   * server by title matched on the Discover id. Titles the server does not have say so.
+   */
+  async function openWatchlisted(entry: WatchlistEntry) {
+    const { server } = catalog;
+    const seen = Watchlist.match(entry, [
+      ...known.current.values(),
+      ...catalog.continueWatching,
+      ...catalog.libraries.flatMap((l) => l.items),
+    ]);
+    if (seen) return openDetails(seen);
+    const seq = ++navSeq.current;
+    setStatus(`Looking for ${entry.title} on ${server.name}…`);
+    const result = await runResult(client.search(server, entry.title));
+    if (seq !== navSeq.current) return;
+    setStatus(null);
+    if (Result.isFailure(result))
+      return setNotice(
+        `Could not look for ${entry.title} on ${server.name}: ${describe(result.failure)} It is still on your watchlist.`,
+      );
+    const found = Watchlist.match(
+      entry,
+      result.success.flatMap((group) => group.items),
+    );
+    if (found) return openDetails(found);
+    setNotice(
+      `${entry.title} is on your Plex watchlist, but ${server.name} does not have it. Add it to a library in Plex to watch it here.`,
+    );
+  }
+
+  /**
+   * Add or remove an item on the Plex watchlist. The shelf and toggle change at once; a refused
+   * change puts the watchlist back and says so.
+   */
+  async function setOnWatchlist(item: MediaItem, on: boolean) {
+    const key = Watchlist.keyOf(item);
+    if (key === undefined || watchlist.kind !== "Known") return false;
+    const before = watchlist.entries;
+    setWatchlist({ kind: "Known", entries: Watchlist.toggled(before, item, key, on) });
+    const result = await runResult(
+      on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
+    );
+    if (Result.isSuccess(result)) return true;
+    setWatchlist({ kind: "Known", entries: before });
+    setNotice(
+      `${describe(result.failure)} ${item.title} is ${on ? "still not" : "still"} on your Plex watchlist.`,
+    );
+    return false;
+  }
+
+  /** Swap in a Continue Watching row, only while the same server is shown. */
+  function setContinueWatching(server: VerifiedServer, continueWatching: readonly MediaItem[]) {
+    setScreen((now) =>
+      now.kind === "Ready" &&
+      now.ready.catalog.server.machineIdentifier === server.machineIdentifier
+        ? { ...now, ready: { ...now.ready, catalog: { ...now.ready.catalog, continueWatching } } }
+        : now,
+    );
+  }
+
+  /**
+   * Hide an item from Continue Watching. The row drops it at once; a refused removal puts the
+   * row back and says so.
+   */
+  async function removeFromContinueWatching(item: MediaItem) {
+    const { server } = catalog;
+    const before = catalog.continueWatching;
+    setContinueWatching(
+      server,
+      before.filter((i) => i.ratingKey !== item.ratingKey),
+    );
+    const result = await runResult(client.removeFromContinueWatching(server, item.ratingKey));
+    if (Result.isSuccess(result)) return true;
+    setContinueWatching(server, before);
+    setNotice(
+      `${describe(result.failure)} ${item.title} was not removed from Continue Watching; its progress is unchanged.`,
+    );
+    return false;
+  }
+
   /** Open a top-level destination from the header, palette or a shelf, at the top of the page. */
   function open(next: View) {
     go(next, idle);
@@ -958,7 +1061,9 @@ export function App() {
         ) : (
           <Home
             catalog={catalog}
+            watchlist={watchlist}
             onSelect={openDetails}
+            onSelectWatchlist={(entry) => void openWatchlisted(entry)}
             onPlay={play}
             onWatchTogether={(item) => setModal({ kind: "Invite", item })}
             onTune={tune}
@@ -977,10 +1082,13 @@ export function App() {
               client={client}
               catalog={catalog}
               item={stage.item}
+              watchlist={watchlist}
               onSelect={openDetails}
               onPlay={play}
               onWatchTogether={(item) => setModal({ kind: "Invite", item })}
               onChanged={refresh}
+              onSetWatchlist={setOnWatchlist}
+              onRemoveFromContinueWatching={removeFromContinueWatching}
             />
           ) : null}
         </Sheet>

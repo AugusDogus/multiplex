@@ -188,7 +188,18 @@ pub fn serve_catalog(
         let mut body = vec![0; header("content-length:").unwrap_or("0").parse()?];
         reader.read_exact(&mut body)?;
         assert!(header("x-plex-client-identifier:").is_some());
+        if path == "/library/sections/watchlist/all" {
+            assert_eq!(header("x-plex-token:"), Some("account"));
+            assert_eq!(query, "X-Plex-Container-Start=0&X-Plex-Container-Size=50");
+            // Discover may be down even while the local server works.
+            write!(
+                stream,
+                "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            continue;
+        }
         if path.starts_with("/library/")
+            || path == "/playlists"
             || path.starts_with("/hubs/")
             || path.starts_with("/:/")
             || path.starts_with("/livetv/")
@@ -311,6 +322,13 @@ pub fn serve_catalog(
             ("GET", "/identity") => {
                 assert!(header("x-plex-token:").is_none());
                 json!({"MediaContainer":{"machineIdentifier":"multiplex-local-pms"}})
+            }
+            ("GET", path) if path.starts_with("/hubs/sections/") => {
+                assert_eq!(query, "count=12");
+                json!({"MediaContainer":{"Hub":[]}})
+            }
+            ("GET", path) if path.ends_with("/collections") || path == "/playlists" => {
+                json!({"MediaContainer":{"size":0}})
             }
             ("GET", "/hubs/continueWatching") => {
                 if offset == 0 {

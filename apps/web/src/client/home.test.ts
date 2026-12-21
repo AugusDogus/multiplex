@@ -151,3 +151,103 @@ describe("Plex friends", () => {
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(XmlMalformed);
   });
 });
+
+describe("Plex friends from both sources", () => {
+  const usersXml = `<MediaContainer size="3">
+  <User id="81" title="Sam &amp; Jo" username="samjo" thumb="https://plex.tv/users/81/avatar" />
+  <User id="82" title="Alex" username="alex" />
+  <User id="99" title="Guest" username="guest" guest="1" />
+</MediaContainer>`;
+  const community = {
+    data: {
+      allFriendsV2: [
+        {
+          user: {
+            id: "uuid-81",
+            idRaw: 81,
+            username: "samjo",
+            displayName: "Sam (community)",
+            avatar: "https://plex.tv/users/81/other",
+          },
+          createdAt: "2024-01-01T00:00:00Z",
+        },
+        {
+          user: { id: "uuid-83", idRaw: "83", username: "jordan", displayName: "Jordan" },
+          createdAt: "2024-01-02T00:00:00Z",
+        },
+        { user: { id: "uuid-84", idRaw: 84, username: "home-guest", guest: true } },
+        { user: { id: "uuid-85", username: "no numeric id" } },
+        { user: { id: "uuid-86", idRaw: 86, displayName: "", username: null } },
+      ],
+    },
+  };
+  const both = (url: URL) =>
+    url.pathname === "/api/users"
+      ? new Response(usersXml, { headers: { "content-type": "application/xml" } })
+      : Response.json(community);
+
+  test("merges plex.tv and Community friends by account id, without the Home Guest", async () => {
+    const calls = stub(both);
+    const friends = Result.getOrThrow(await run(Friends.list(live, "account-token")));
+    expect(friends).toEqual([
+      { id: 81, title: "Sam & Jo", username: "samjo", thumb: "https://plex.tv/users/81/avatar" },
+      { id: 82, title: "Alex", username: "alex" },
+      { id: 83, title: "Jordan", username: "jordan" },
+    ]);
+    const graphql = calls.find((c) => c.url.href === "https://community.plex.tv/api");
+    expect(graphql?.init?.method).toBe("POST");
+    expect(new Headers(graphql?.init?.headers).get("X-Plex-Token")).toBe("account-token");
+    expect(new Headers(graphql?.init?.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(String(graphql?.init?.body))).toEqual({
+      query:
+        "query GetAllFriends { allFriendsV2 { user { avatar displayName id username idRaw } createdAt } }",
+      operationName: "GetAllFriends",
+    });
+  });
+
+  test("the emulator's Community API lives at <origin>/community/api", async () => {
+    const calls = stub(both);
+    await run(Friends.list(emulator, "t"));
+    expect(calls.map((c) => c.url.href).toSorted()).toEqual([
+      "http://127.0.0.1:32401/api/users",
+      "http://127.0.0.1:32401/community/api",
+    ]);
+  });
+
+  test("when Community fails, plex.tv friends still come back", async () => {
+    stub((url) => (url.pathname === "/api/users" ? both(url) : new Response("", { status: 502 })));
+    const friends = Result.getOrThrow(await run(Friends.list(live, "t")));
+    expect(friends.map((f) => f.id)).toEqual([81, 82]);
+  });
+
+  test("when plex.tv fails, Community friends still come back", async () => {
+    stub((url) => (url.pathname === "/api/users" ? new Response("", { status: 503 }) : both(url)));
+    const friends = Result.getOrThrow(await run(Friends.list(live, "t")));
+    expect(friends.map((f) => [f.id, f.title])).toEqual([
+      [81, "Sam (community)"],
+      [83, "Jordan"],
+    ]);
+  });
+
+  test("when both fail, the plex.tv failure is reported", async () => {
+    stub(() => new Response("", { status: 500 }));
+    const result = await run(Friends.list(live, "t"));
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HttpStatusError);
+    expect(Result.isFailure(result) && result.failure.message).toContain("List Plex friends");
+  });
+
+  test("merge keeps the first entry of a duplicated id", () => {
+    expect(
+      Friends.merge(
+        [{ id: 1, title: "A" }],
+        [
+          { id: 1, title: "B" },
+          { id: 2, title: "C" },
+        ],
+      ),
+    ).toEqual([
+      { id: 1, title: "A" },
+      { id: 2, title: "C" },
+    ]);
+  });
+});

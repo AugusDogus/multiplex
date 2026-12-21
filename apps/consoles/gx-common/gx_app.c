@@ -88,6 +88,11 @@ static MpxStatus fetch_catalog(void) {
   MpxStatus st = mpx_plex_fetch_catalog(&g_plex, &g_app);
   printf("MPX_PLEX catalog=%d\n", st);
   if (st == MPX_OK) {
+    MpxStatus hub = mpx_plex_load_continue_watching(&g_plex, &g_app);
+    if (hub != MPX_OK)
+      printf("MPX_PLEX continue_watching=%d\n", hub);
+    if (hub == MPX_ERR_UNAUTHORIZED)
+      return hub;
     g_live = true;
     mpx_artwork_begin(&g_artwork, &g_app);
   }
@@ -241,6 +246,8 @@ static MpxStatus close_media(const MpxCatalogItem *item) {
     report = mpx_plex_report_timeline(&g_plex, item->rating_key, "stopped",
                                       position, item->duration_ms);
   MpxStatus st = media->close(media->ctx);
+  if (g_app.scrobble == MPX_SCROBBLE_DONE)
+    mpx_app_apply_history(&g_app, item->rating_key, MPX_HISTORY_WATCHED);
   mpx_gx_media_reset(&g_codec);
   printf("MPX_MEDIA timeline_stop=%d close=%d stop_pending=%d\n", report, st,
          has_pending_stop(&g_gx.media_ctx));
@@ -324,6 +331,13 @@ static void update_media(const MpxCatalogItem *previous, bool seek,
     aac_underruns = 0;
 #endif
     mpx_gx_media_reset(&g_codec);
+    MpxStatus markers = mpx_plex_prepare_playback(&g_plex, &g_app, item);
+    if (markers != MPX_OK)
+      printf("MPX_PLEX markers=%d\n", markers);
+    if (markers == MPX_ERR_UNAUTHORIZED) {
+      renew_pin();
+      return;
+    }
     st = mpx_plex_start_playback(&g_plex, media, item->rating_key, item->kind,
                                  g_app.player_pos_ms);
   } else if (seek) {
@@ -344,6 +358,13 @@ static void update_media(const MpxCatalogItem *previous, bool seek,
   }
   if (st == MPX_OK) {
     st = media->get_position_ms(media->ctx, &g_app.player_pos_ms);
+  }
+  if (st == MPX_OK) {
+    MpxStatus mark = mpx_plex_auto_scrobble(&g_plex, &g_app, item);
+    if (mark != MPX_OK)
+      printf("MPX_PLEX scrobble=%d\n", mark);
+    if (mark == MPX_ERR_UNAUTHORIZED)
+      st = mark;
   }
   if (st == MPX_OK && item->duration_ms &&
       g_gx.media_ctx.state != MPX_PLAYER_ENDED &&
@@ -603,7 +624,11 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
     }
   } else {
     mpx_app_tick(&g_app, &input, frame_ms);
-    if (g_live && g_app.library_pin_requested) {
+    if (g_live && g_app.history_request) {
+      if (mpx_plex_apply_detail_history(&g_plex, &g_app) ==
+          MPX_ERR_UNAUTHORIZED)
+        renew_pin();
+    } else if (g_live && g_app.library_pin_requested) {
       g_app.library_pin_status = mpx_plex_toggle_detail_pin(&g_plex, &g_app);
       if (g_app.library_pin_status == MPX_OK &&
           fetch_catalog() == MPX_ERR_UNAUTHORIZED)
@@ -619,7 +644,7 @@ static void tick(MpxInputState input, uint64_t frame_ms, uint32_t delta_ms) {
   /* Both the room UI and the controller can issue a play/pause claim. */
   if (g_app.sync.command_id != previous_command)
     g_ws_do_seek = seek;
-  update_media(previous, seek, frame_ms, delta_ms);
+  update_media(previous, seek || g_app.marker_seek, frame_ms, delta_ms);
   update_room(frame_ms);
   MpxMediaPlayer *player = &g_gx.media_ctx;
   if (!has_pending_stop(player)) {

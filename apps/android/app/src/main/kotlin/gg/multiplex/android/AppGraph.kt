@@ -9,6 +9,7 @@ import gg.multiplex.core.account.FriendsClient
 import gg.multiplex.core.account.PlexHomeClient
 import gg.multiplex.core.account.PlexSidebarPinsClient
 import gg.multiplex.core.auth.PlexAuth
+import gg.multiplex.core.discover.WatchlistClient
 import gg.multiplex.core.discovery.Discovery
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.net.ClientIdentity
@@ -91,6 +92,7 @@ class AppGraph(context: Context) {
     val together = TogetherClient(plex, http)
     val plexHome = PlexHomeClient(plex, http)
     val friends = FriendsClient(plex, http)
+    val watchlist = WatchlistClient(plex, http)
     val sidebarPins = PlexSidebarPinsClient(plex, http)
     val syncPlayTransport = OkHttpSyncPlayTransport(okHttp)
 

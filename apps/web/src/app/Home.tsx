@@ -2,6 +2,7 @@ import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
+import type { WatchlistEntry } from "../client/watchlist";
 import { Hero, Shelf, type ShelfTileNav, Tile, type TileShape } from "../components/ui";
 
 export type Catalog = {
@@ -12,6 +13,14 @@ export type Catalog = {
   /** The account's synced sidebar pins, across every server, in the account's order. */
   readonly pinned: readonly PinnedSource[];
 };
+
+/**
+ * The account's Plex Discover watchlist as this browser knows it. It loads after the catalog and
+ * stays `Unknown` when Discover cannot be reached, so watchlist controls only show real state.
+ */
+export type WatchlistState =
+  | { readonly kind: "Unknown" }
+  | { readonly kind: "Known"; readonly entries: readonly WatchlistEntry[] };
 
 /** Which item types a kind's shelf shows; containers (seasons, albums) open from their parent. */
 export const shelfTypes: Record<MediaKind, readonly string[]> = {
@@ -171,9 +180,31 @@ function ResumeTile(props: {
   );
 }
 
+/** A watchlist title: a poster with its year, which may or may not be on this server. */
+function WatchlistTile(props: {
+  readonly server: VerifiedServer;
+  readonly entry: WatchlistEntry;
+  readonly onSelect: (entry: WatchlistEntry) => void;
+  readonly nav: ShelfTileNav;
+}) {
+  const { entry, server } = props;
+  return (
+    <Tile
+      shape={{ kind: "poster" }}
+      title={entry.title}
+      {...(entry.year === undefined ? {} : { subtitle: String(entry.year) })}
+      {...(entry.thumb ? { imageUrl: Library.imageUrl(server, entry.thumb, 400, 600) } : {})}
+      onSelect={() => props.onSelect(entry)}
+      {...props.nav}
+    />
+  );
+}
+
 export function Home(props: {
   readonly catalog: Catalog;
+  readonly watchlist: WatchlistState;
   readonly onSelect: (item: MediaItem) => void;
+  readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
   readonly onPlay: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onTune: (channel: Channel) => void;
@@ -182,6 +213,7 @@ export function Home(props: {
   const { server, libraries, channels, continueWatching } = props.catalog;
   const feature = Feature.of(props.catalog);
   const resume = Feature.resumeShelf(continueWatching, feature);
+  const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
   return (
     <main className="web-home">
       {feature ? (
@@ -207,6 +239,23 @@ export function Home(props: {
           itemKey={(i) => i.ratingKey}
           renderTile={(item, nav) => (
             <ResumeTile server={server} item={item} onSelect={props.onSelect} nav={nav} />
+          )}
+        />
+      ) : null}
+      {watchlist.length > 0 ? (
+        <Shelf
+          id="shelf-watchlist"
+          title="Watchlist"
+          subtitle="Plex Discover"
+          items={watchlist}
+          itemKey={(entry) => entry.ratingKey}
+          renderTile={(entry, nav) => (
+            <WatchlistTile
+              server={server}
+              entry={entry}
+              onSelect={props.onSelectWatchlist}
+              nav={nav}
+            />
           )}
         />
       ) : null}

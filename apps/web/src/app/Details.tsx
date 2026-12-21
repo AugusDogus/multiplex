@@ -1,11 +1,13 @@
 import { Result } from "effect";
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
+import { type Playlist, Playlists } from "../client/playlists";
+import { Watchlist } from "../client/watchlist";
 import { Img, PlayerIcon, Shelf } from "../components/ui";
-import { type Catalog, canWatchTogether, ItemTile } from "./Home";
+import { type Catalog, canWatchTogether, ItemTile, type WatchlistState } from "./Home";
 import { describe, runResult } from "./run";
 
 type Load<A> =
@@ -48,8 +50,13 @@ export function Details(
     readonly client: WebClient;
     readonly catalog: Catalog;
     readonly item: MediaItem;
+    readonly watchlist: WatchlistState;
     /** Watched state changed on the server; refresh anything showing progress. */
     readonly onChanged: () => void;
+    /** Adds or removes the item on the Plex watchlist; resolves whether Plex accepted it. */
+    readonly onSetWatchlist: (item: MediaItem, on: boolean) => Promise<boolean>;
+    /** Hides the item from Continue Watching; resolves whether the server accepted it. */
+    readonly onRemoveFromContinueWatching: (item: MediaItem) => Promise<boolean>;
   },
 ) {
   const { client, catalog, item } = props;
@@ -101,8 +108,15 @@ export function Details(
             onChanged={props.onChanged}
           />
         ) : null}
+        <RemoveFromContinueWatching
+          item={item}
+          listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
+          onRemove={props.onRemoveFromContinueWatching}
+        />
+        <WatchlistToggle watchlist={props.watchlist} item={item} onSet={props.onSetWatchlist} />
         <DownloadButton client={client} server={catalog.server} item={item} />
       </div>
+      <AddToPlaylist client={client} server={catalog.server} item={item} />
       {item.type === "show" ? (
         <Seasons client={client} catalog={catalog} show={item} {...actions} />
       ) : item.type === "season" ? (
@@ -215,6 +229,229 @@ function WatchedToggle(props: {
       {state.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           {state.message}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+type Pending =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Saving" }
+  /** The server accepted the change; the control stays hidden even if the item still has progress. */
+  | { readonly kind: "Done" };
+
+/**
+ * Shown for an item in Continue Watching or with a resume point. The parent updates Continue
+ * Watching at once and puts it back (with a notice) if the server refuses.
+ */
+function RemoveFromContinueWatching(props: {
+  readonly item: MediaItem;
+  readonly listed: boolean;
+  readonly onRemove: (item: MediaItem) => Promise<boolean>;
+}) {
+  const { item } = props;
+  const [state, setState] = useState<Pending>({ kind: "Idle" });
+  if (state.kind === "Done" || (!props.listed && Library.progress(item) === undefined)) return null;
+  async function remove() {
+    setState({ kind: "Saving" });
+    setState({ kind: (await props.onRemove(item)) ? "Done" : "Idle" });
+  }
+  return (
+    <button
+      type="button"
+      className="mpx-button"
+      data-variant="secondary"
+      disabled={state.kind === "Saving"}
+      onClick={remove}
+    >
+      Remove from Continue Watching
+    </button>
+  );
+}
+
+/** Discover watchlists hold films and shows. */
+const watchlistTypes = new Set(["movie", "show"]);
+
+/**
+ * Add to / Remove from the Plex watchlist, for titles Discover knows (a `plex://` GUID) once the
+ * watchlist has loaded. The parent changes the watchlist at once and reverts it on failure.
+ */
+function WatchlistToggle(props: {
+  readonly watchlist: WatchlistState;
+  readonly item: MediaItem;
+  readonly onSet: (item: MediaItem, on: boolean) => Promise<boolean>;
+}) {
+  const { item, watchlist } = props;
+  const [saving, setSaving] = useState(false);
+  const key = Watchlist.keyOf(item);
+  if (watchlist.kind !== "Known" || key === undefined || !watchlistTypes.has(item.type))
+    return null;
+  const on = Watchlist.has(watchlist.entries, key);
+  async function toggle() {
+    setSaving(true);
+    await props.onSet(item, !on);
+    setSaving(false);
+  }
+  return (
+    <button
+      type="button"
+      className="mpx-button"
+      data-variant="secondary"
+      aria-pressed={on}
+      disabled={saving}
+      onClick={toggle}
+    >
+      {on ? "Remove from Watchlist" : "Add to Watchlist"}
+    </button>
+  );
+}
+
+/** The select value that starts a new playlist instead of adding to an existing one. */
+const newPlaylist = "new";
+
+type Adding =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Saving" }
+  | { readonly kind: "Added"; readonly title: string }
+  | { readonly kind: "Failed"; readonly message: string };
+
+/**
+ * Add the item to one of the server's playlists of its type, or to a new one. Hidden for things
+ * no playlist holds, and when the server's playlists cannot be listed.
+ */
+function AddToPlaylist(props: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly item: MediaItem;
+}) {
+  const { client, server, item } = props;
+  const type = Playlists.typeOf(item);
+  const [playlists, setPlaylists] = useState<Load<readonly Playlist[]>>({ kind: "Loading" });
+  useEffect(() => {
+    if (type === undefined) return;
+    let cancelled = false;
+    runResult(client.playlists(server)).then((result) => {
+      if (cancelled) return;
+      setPlaylists(
+        Result.isSuccess(result)
+          ? { kind: "Loaded", value: result.success }
+          : { kind: "Failed", message: describe(result.failure) },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, server, type]);
+  if (type === undefined || playlists.kind !== "Loaded") return null;
+  return (
+    <PlaylistForm
+      client={client}
+      server={server}
+      item={item}
+      playlists={playlists.value}
+      onCreated={(created) =>
+        setPlaylists((now) =>
+          now.kind === "Loaded" ? { kind: "Loaded", value: [...now.value, created] } : now,
+        )
+      }
+    />
+  );
+}
+
+/** The playlist picker once the server's playlists are known: an existing one, or a new one. */
+export function PlaylistForm(props: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly item: MediaItem;
+  readonly playlists: readonly Playlist[];
+  readonly onCreated: (playlist: Playlist) => void;
+}) {
+  const { client, server, item } = props;
+  const [choice, setChoice] = useState<string | undefined>(undefined);
+  const [title, setTitle] = useState("");
+  const [state, setState] = useState<Adding>({ kind: "Idle" });
+  const accepting = Playlists.accepting(props.playlists, item);
+  const selected = choice ?? accepting[0]?.ratingKey ?? newPlaylist;
+  const target = accepting.find((p) => p.ratingKey === selected);
+  const name = title.trim();
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (target === undefined && name === "") return;
+    setState({ kind: "Saving" });
+    if (target !== undefined) {
+      const result = await runResult(client.addToPlaylist(server, target, item));
+      return setState(
+        Result.isSuccess(result)
+          ? { kind: "Added", title: target.title }
+          : { kind: "Failed", message: describe(result.failure) },
+      );
+    }
+    const result = await runResult(client.createPlaylist(server, name, item));
+    if (Result.isFailure(result))
+      return setState({ kind: "Failed", message: describe(result.failure) });
+    const created = result.success;
+    props.onCreated(created);
+    setChoice(created.ratingKey);
+    setTitle("");
+    setState({ kind: "Added", title: created.title });
+  }
+
+  return (
+    <>
+      <form
+        className="web-actions"
+        aria-label={`Add ${item.title} to a playlist`}
+        onSubmit={submit}
+      >
+        <label className="web-sort">
+          <span className="mpx-visually-hidden">Playlist</span>
+          <select
+            className="mpx-input"
+            value={selected}
+            onChange={(e) => {
+              setChoice(e.target.value);
+              setState({ kind: "Idle" });
+            }}
+          >
+            {accepting.map((p) => (
+              <option key={p.ratingKey} value={p.ratingKey}>
+                {p.title}
+              </option>
+            ))}
+            <option value={newPlaylist}>New playlist…</option>
+          </select>
+          <span className="web-sort__chevron" aria-hidden="true">
+            <PlayerIcon name="chevronDown" small />
+          </span>
+        </label>
+        {target === undefined ? (
+          <input
+            className="mpx-input"
+            aria-label="New playlist name"
+            placeholder="New playlist name"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        ) : null}
+        <button
+          type="submit"
+          className="mpx-button"
+          data-variant="secondary"
+          disabled={state.kind === "Saving" || (target === undefined && name === "")}
+        >
+          Add to playlist
+        </button>
+      </form>
+      {state.kind === "Added" ? (
+        <p className="web-muted" role="status">
+          Added to {state.title}.
+        </p>
+      ) : null}
+      {state.kind === "Failed" ? (
+        <p className="web-notice" role="alert">
+          {state.message} {item.title} was not added; try again.
         </p>
       ) : null}
     </>

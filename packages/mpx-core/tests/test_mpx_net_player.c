@@ -1877,6 +1877,208 @@ static void test_live_pms_quirks(void) {
   assert(state.decision_hits == 1 && state.start_hits == 1);
 }
 
+typedef struct {
+  const char *method, *path, *response;
+  unsigned calls;
+  uint16_t status;
+} PmsFixture;
+
+static MpxStatus pms_request(void *ctx, const char *method, const char *url,
+                             const char *headers, const uint8_t *body,
+                             size_t len, uint8_t *buf, size_t cap,
+                             MpxHttpResponse *resp) {
+  PmsFixture *f = ctx;
+  const char base[] = "https://pms.test";
+  assert(!strcmp(method, f->method) && !strncmp(url, base, sizeof(base) - 1));
+  assert(!strcmp(url + sizeof(base) - 1, f->path));
+  assert(strstr(headers, "X-Plex-Token: test-server\r\n") && !body && !len);
+  ++f->calls;
+  size_t n = strlen(f->response);
+  assert(n <= cap);
+  memcpy(buf, f->response, n);
+  *resp = (MpxHttpResponse){f->status, n};
+  return MPX_OK;
+}
+
+static void press_button(MpxApp *app, uint32_t button) {
+  MpxInputState input = {.buttons_pressed = button};
+  OK(mpx_app_tick(app, &input, app->now_ms + 16));
+}
+
+static bool has_label(MpxApp *app, const char *label) {
+  MpxDrawList list;
+  OK(mpx_app_render(app, &list, 16667));
+  OK(mpx_drawlist_validate_safe_area(&list));
+  for (size_t i = 0; i < list.cmd_count; ++i) {
+    MpxDrawCmd *cmd = &list.cmds[i];
+    if (cmd->type == MPX_DRAW_GLYPH_RUN &&
+        !strcmp(list.text_arena + cmd->data.glyph_run.text_offset, label))
+      return true;
+  }
+  return false;
+}
+
+static void test_pms_history(void) {
+  PmsFixture f = {.method = "GET",
+                  .path = "/hubs/continueWatching",
+                  .response = "{\"MediaContainer\":{\"size\":0}}",
+                  .status = 200};
+  MpxNetHal net = {.ctx = &f, .http_request = pms_request};
+  uint8_t io[4096];
+  MpxPlexClient c;
+  OK(mpx_plex_init(&c, net, (MpxStorageHal){0}, "https://pms.test", "client",
+                   io, sizeof(io)));
+  strcpy(c.token, "test-server");
+  MpxApp app;
+  OK(mpx_app_init(&app, NULL, 0));
+  OK(mpx_app_set_screen(&app, MPX_SCREEN_HOME));
+  MpxCatalogShelf *hub = &app.shelves[MPX_APP_CONTINUE_SHELF];
+  OK(mpx_plex_load_continue_watching(&c, &app));
+  assert(!hub->item_count && !has_label(&app, "Continue Watching"));
+  f.response =
+      "{\"MediaContainer\":{\"Hub\":[{\"Metadata\":["
+      "{\"ratingKey\":\"7\",\"type\":\"movie\",\"title\":\"First\"}]},"
+      "{\"Metadata\":[{\"ratingKey\":\"7\",\"type\":\"movie\",\"title\":"
+      "\"Repeat\"},"
+      "{\"ratingKey\":\"8\",\"type\":\"episode\",\"title\":\"Next\"}]}]}}";
+  OK(mpx_plex_load_continue_watching(&c, &app));
+  assert(hub->item_count == 2 && !strcmp(hub->items[0].title, "First") &&
+         !strcmp(hub->items[1].title, "Next"));
+  f.response = "{\"MediaContainer\":{\"Metadata\":["
+               "{\"ratingKey\":\"42\",\"type\":\"movie\",\"title\":\"Film\","
+               "\"duration\":120000,\"viewOffset\":5123,\"thumb\":\"/p\","
+               "\"art\":\"/a\",\"year\":2025},"
+               "{\"ratingKey\":\"43\",\"type\":\"episode\",\"title\":\"Pilot\","
+               "\"viewCount\":1}]}}";
+  OK(mpx_plex_load_continue_watching(&c, &app));
+  MpxCatalogItem *movie = &hub->items[0];
+  assert(hub->item_count == 2 && movie->kind == MPX_MEDIA_MOVIE &&
+         movie->view_offset_ms == 5123 && movie->progress_pct == 4 &&
+         !strcmp(movie->thumb, "/p") && !strcmp(movie->art, "/a") &&
+         strstr(movie->subtitle, "2025") &&
+         hub->items[1].kind == MPX_MEDIA_TV && hub->items[1].watched);
+  MpxCatalogShelf *library = &app.shelves[0];
+  strcpy(library->heading, "Movies");
+  strcpy(library->section_key, "1");
+  library->items[0] = *movie;
+  library->item_count = 1;
+  library->pinned = true;
+  press_button(&app, MPX_BTN_L1);
+  assert(app.active_shelf == MPX_APP_CONTINUE_SHELF &&
+         has_label(&app, "Continue Watching"));
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Resume") && has_label(&app, "Remove from Continue"));
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms == 5123);
+
+  f.path = "/library/metadata/42?includeMarkers=1";
+  f.response =
+      "{\"MediaContainer\":{\"Metadata\":[{\"Marker\":["
+      "{\"type\":\"ad\",\"startTimeOffset\":0,\"endTimeOffset\":100},"
+      "{\"type\":\"intro\",\"startTimeOffset\":3,\"endTimeOffset\":2},"
+      "{\"type\":\"credits\",\"startTimeOffset\":0,\"endTimeOffset\":"
+      "4294967296},"
+      "{\"type\":\"intro\",\"startTimeOffset\":5000,\"endTimeOffset\":45000},"
+      "{\"type\":\"credits\",\"startTimeOffset\":100000,\"endTimeOffset\":"
+      "120000}"
+      "]}]}}";
+  OK(mpx_plex_prepare_playback(&c, &app, movie));
+  assert(app.marker_count == 2 && has_label(&app, "Skip Intro"));
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(app.marker_seek && !app.player_paused && app.player_pos_ms == 45000 &&
+         !has_label(&app, "Skip Intro"));
+  app.player_pos_ms = 100000;
+  assert(has_label(&app, "Skip Credits"));
+  press_button(&app, MPX_BTN_PLAY_PAUSE);
+  assert(!app.marker_seek && app.player_paused);
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(app.player_paused && app.marker_seek && app.player_pos_ms == 120000 &&
+         !has_label(&app, "Skip Credits"));
+
+  f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
+  f.response = "";
+  f.calls = 0;
+  app.player_pos_ms = 107999;
+  OK(mpx_plex_auto_scrobble(&c, &app, movie));
+  assert(!f.calls);
+  app.player_pos_ms++;
+  OK(mpx_plex_auto_scrobble(&c, &app, movie));
+  OK(mpx_plex_auto_scrobble(&c, &app, movie));
+  assert(f.calls == 1 && app.scrobble == MPX_SCROBBLE_DONE);
+  f.path = "/library/metadata/42?includeMarkers=1";
+  f.response = "{\"MediaContainer\":{\"Metadata\":[{}]}}";
+  OK(mpx_plex_prepare_playback(&c, &app, movie));
+  assert(!app.marker_count && app.scrobble == MPX_SCROBBLE_PENDING);
+  f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
+  f.status = 503;
+  assert(mpx_plex_auto_scrobble(&c, &app, movie) == MPX_ERR_PROTOCOL);
+  OK(mpx_plex_auto_scrobble(&c, &app, movie));
+  assert(f.calls == 3 && app.scrobble == MPX_SCROBBLE_FAILED);
+
+  press_button(&app, MPX_BTN_BACK);
+  press_button(&app, MPX_BTN_RIGHT);
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Mark Unwatched") &&
+         has_label(&app, "Remove from Continue"));
+  press_button(&app, MPX_BTN_DOWN);
+  press_button(&app, MPX_BTN_DOWN);
+  press_button(&app, MPX_BTN_DOWN);
+  f.method = "PUT";
+  f.path = "/actions/removeFromContinueWatching?ratingKey=43";
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(mpx_plex_apply_detail_history(&c, &app) == MPX_ERR_PROTOCOL &&
+         hub->item_count == 2 && app.screen == MPX_SCREEN_DETAIL);
+  f.status = 200;
+  press_button(&app, MPX_BTN_ACCEPT);
+  OK(mpx_plex_apply_detail_history(&c, &app));
+  assert(hub->item_count == 1 && mpx_app_focused_item(&app) == movie);
+  press_button(&app, MPX_BTN_ACCEPT);
+  press_button(&app, MPX_BTN_DOWN);
+  press_button(&app, MPX_BTN_DOWN);
+  f.method = "GET";
+  f.path = "/:/scrobble?identifier=com.plexapp.plugins.library&key=42";
+  press_button(&app, MPX_BTN_ACCEPT);
+  OK(mpx_plex_apply_detail_history(&c, &app));
+  assert(!hub->item_count && app.active_shelf == 0 &&
+         library->items[0].watched && !library->items[0].view_offset_ms &&
+         !library->items[0].progress_pct);
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Mark Unwatched") &&
+         !has_label(&app, "Remove from Continue"));
+  for (unsigned i = 0; i < 3; ++i)
+    press_button(&app, MPX_BTN_DOWN);
+  f.path = "/:/unscrobble?identifier=com.plexapp.plugins.library&key=42";
+  press_button(&app, MPX_BTN_ACCEPT);
+  OK(mpx_plex_apply_detail_history(&c, &app));
+  assert(!library->items[0].watched);
+
+  MpxPlexListItem rows[1];
+  size_t count = 0;
+  f.path = "/library/sections/1/collections";
+  f.response = "{\"MediaContainer\":{\"Metadata\":["
+               "{\"ratingKey\":\"901\",\"title\":\"Sci-Fi\",\"childCount\":2},"
+               "{\"ratingKey\":\"902\",\"title\":\"Drama\"}]}}";
+  OK(mpx_plex_load_collections(&c, "1", rows, 1, &count));
+  assert(count == 1 && !strcmp(rows[0].rating_key, "901") &&
+         !strcmp(rows[0].title, "Sci-Fi") && rows[0].item_count == 2);
+  f.path = "/playlists";
+  f.response = "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"801\","
+               "\"title\":\"Friday Night\",\"leafCount\":3}]}}";
+  OK(mpx_plex_load_playlists(&c, rows, 1, &count));
+  assert(count == 1 && !strcmp(rows[0].rating_key, "801") &&
+         !strcmp(rows[0].title, "Friday Night") && rows[0].item_count == 3);
+  f.response =
+      "{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"1234567890123456\","
+      "\"title\":\"Oversized key\"}]}}";
+  assert(mpx_plex_load_playlists(&c, rows, 1, &count) ==
+             MPX_ERR_BUFFER_TOO_SMALL &&
+         !count);
+  assert(mpx_plex_load_collections(&c, "..", rows, 1, &count) ==
+         MPX_ERR_INVALID_ARG);
+  assert(mpx_plex_scrobble(&c, "1&key=2") == MPX_ERR_INVALID_ARG);
+  puts("PASS: PMS history, markers, collections and playlists");
+}
+
 int main(int argc, char **argv) {
 #ifdef MPX_ENABLE_TLS
   assert(argc == 5);
@@ -1895,6 +2097,7 @@ int main(int argc, char **argv) {
   test_sync_endpoints();
   test_rooms();
   test_live_pms_quirks();
+  test_pms_history();
   test_storage(NULL);
   char dir[] = "mpx-kv-XXXXXX";
   assert(mkdtemp(dir));

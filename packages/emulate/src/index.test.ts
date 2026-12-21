@@ -806,3 +806,94 @@ test("the host invites Plex friends into an existing room; SyncPlay takes List a
   expect(await guest.next("List")).toMatchObject({ [room.id]: { guest: { isReady: null } } });
   guest.socket.close();
 });
+
+test("removeFromContinueWatching, section hubs, collections, playlists, watchlist, and community friends", async () => {
+  const token = await approve();
+
+  // Remove from Continue Watching
+  const cwBefore = await (await request("/hubs/continueWatching", token)).json();
+  expect(cwBefore).toMatchObject({ MediaContainer: { Metadata: [{ ratingKey: "101" }] } });
+  expect(
+    (await request("/actions/removeFromContinueWatching?ratingKey=101", token, "PUT")).status,
+  ).toBe(200);
+  const cwAfter = await (await request("/hubs/continueWatching", token)).json();
+  expect(cwAfter).toMatchObject({ MediaContainer: { size: 0, Metadata: [] } });
+
+  // Section hubs
+  const hubsRes = await request("/hubs/sections/1?count=5", token);
+  expect(hubsRes.status).toBe(200);
+  expect(await hubsRes.json()).toMatchObject({
+    MediaContainer: { Hub: [{ hubIdentifier: "movie.recentlyadded.1" }] },
+  });
+
+  // Collections + children
+  const colsRes = await request("/library/sections/1/collections", token);
+  expect(colsRes.status).toBe(200);
+  expect(await colsRes.json()).toMatchObject({
+    MediaContainer: { Metadata: [{ ratingKey: "901", title: "Sci-Fi Classics" }] },
+  });
+  const colChildren = await request("/library/collections/901/children", token);
+  expect(colChildren.status).toBe(200);
+  expect(await colChildren.json()).toMatchObject({
+    MediaContainer: { size: 2, Metadata: [{ ratingKey: "101" }, { ratingKey: "102" }] },
+  });
+
+  // Playlists list, create, add, items, delete
+  const plList = await request("/playlists", token);
+  expect(plList.status).toBe(200);
+  expect(await plList.json()).toMatchObject({
+    MediaContainer: { Metadata: [{ ratingKey: "801", title: "Friday Night" }] },
+  });
+  const created = await (
+    await request(
+      "/playlists?type=video&title=Weekend&smart=0&uri=server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/101",
+      token,
+      "POST",
+    )
+  ).json();
+  const createdSchema = S.Struct({
+    MediaContainer: S.Struct({ Metadata: S.Array(S.Struct({ ratingKey: S.String })) }),
+  });
+  const newPlKey =
+    S.decodeUnknownSync(createdSchema)(created).MediaContainer.Metadata[0]?.ratingKey;
+  expect(newPlKey).toBeDefined();
+  expect(
+    (
+      await request(
+        `/playlists/${newPlKey}/items?uri=server://multiplex-local-pms/com.plexapp.plugins.library/library/metadata/102`,
+        token,
+        "PUT",
+      )
+    ).status,
+  ).toBe(200);
+  expect(await (await request(`/playlists/${newPlKey}/items`, token)).json()).toMatchObject({
+    MediaContainer: { size: 2 },
+  });
+  expect((await request(`/playlists/${newPlKey}`, token, "DELETE")).status).toBe(200);
+
+  // Discover Watchlist
+  expect(await (await request("/library/sections/watchlist/all", token)).json()).toMatchObject({
+    MediaContainer: { librarySectionID: "watchlist", Metadata: [{ ratingKey: "102" }] },
+  });
+  expect((await request("/actions/addToWatchlist?ratingKey=101", token, "PUT")).status).toBe(200);
+  expect(await (await request("/library/sections/watchlist/all", token)).json()).toMatchObject({
+    MediaContainer: { size: 2 },
+  });
+  expect((await request("/actions/removeFromWatchlist?ratingKey=101", token, "PUT")).status).toBe(
+    200,
+  );
+  expect(await (await request("/library/sections/watchlist/all", token)).json()).toMatchObject({
+    MediaContainer: { size: 1 },
+  });
+
+  // Community Friends GraphQL
+  const gqlRes = await request("/community/api", token, "POST", {
+    query: "query GetAllFriends { allFriendsV2 { user { idRaw } } }",
+  });
+  expect(gqlRes.status).toBe(200);
+  expect(await gqlRes.json()).toMatchObject({
+    data: {
+      allFriendsV2: [{ user: { idRaw: 81 } }, { user: { idRaw: 83, displayName: "Jordan" } }],
+    },
+  });
+});

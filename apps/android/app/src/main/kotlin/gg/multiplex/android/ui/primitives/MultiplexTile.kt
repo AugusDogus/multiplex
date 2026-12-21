@@ -3,7 +3,7 @@ package gg.multiplex.android.ui.primitives
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -61,6 +61,9 @@ fun MultiplexTile(
     subtitle: String? = null,
     progress: Float? = null,
     badge: (@Composable () -> Unit)? = null,
+    /** A secondary action on long press, such as a tile's context menu; [onLongClickLabel] names it for accessibility. */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -99,7 +102,13 @@ fun MultiplexTile(
                 )
                 .clip(shape)
                 .hoverable(interaction)
-                .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onLongClickLabel = onLongClickLabel,
+                    onLongClick = onLongClick,
+                    onClick = onClick,
+                ),
         ) {
             Surface(color = Multiplex.palette.surface3, modifier = Modifier.matchParentSize()) {}
             if (url != null) {

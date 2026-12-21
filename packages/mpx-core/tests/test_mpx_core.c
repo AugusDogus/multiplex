@@ -2150,7 +2150,7 @@ static void run_sidebar_tests(void) {
     strcpy(app.shelves[i].heading, "A very long library collection");
   }
   app.seat_count = 3;
-  check_tabs(&app, NULL, 5);
+  check_tabs(&app, NULL, MPX_APP_SHELF_COUNT);
   http.user = NULL;
   EXPECT(mpx_plex_fetch_catalog(&client, &app) == MPX_OK &&
              app.active_shelf == 1 && !app.shelves[1].pinned &&

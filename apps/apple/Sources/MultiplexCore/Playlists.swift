@@ -1,0 +1,189 @@
+import Foundation
+
+/// A Plex Media Server playlist (`type="playlist"`).
+public struct PlexPlaylist: Codable, Sendable, Hashable, Identifiable {
+    /// What a playlist holds; Plex playlists never mix kinds.
+    public enum Kind: String, Codable, Sendable, Hashable, CaseIterable {
+        case video
+        case audio
+        case photo
+    }
+
+    public let ratingKey: String
+    public let key: String
+    public let title: String
+    public let kind: Kind
+    public let smart: Bool
+    public let leafCount: Int?
+    /// Total runtime in milliseconds.
+    public let duration: Double?
+    public let thumb: String?
+    public let composite: String?
+
+    public var id: String { ratingKey }
+
+    enum CodingKeys: String, CodingKey {
+        case ratingKey, key, title, smart, leafCount, duration, thumb, composite
+        case kind = "playlistType"
+    }
+
+    public init(
+        ratingKey: String,
+        key: String,
+        title: String,
+        kind: Kind,
+        smart: Bool = false,
+        leafCount: Int? = nil,
+        duration: Double? = nil,
+        thumb: String? = nil,
+        composite: String? = nil
+    ) {
+        self.ratingKey = ratingKey
+        self.key = key
+        self.title = title
+        self.kind = kind
+        self.smart = smart
+        self.leafCount = leafCount
+        self.duration = duration
+        self.thumb = thumb
+        self.composite = composite
+    }
+
+    /// PMS sends `smart` as a bool or `0`/`1`, and `leafCount` as a number or numeric string.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ratingKey = try c.decode(String.self, forKey: .ratingKey)
+        key = try c.decode(String.self, forKey: .key)
+        title = try c.decode(String.self, forKey: .title)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        smart = try c.decodeFlexibleBool(forKey: .smart)
+        leafCount = c.decodeOptionalFlexibleInt(forKey: .leafCount)
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration)
+        thumb = try c.decodeIfPresent(String.self, forKey: .thumb)
+        composite = try c.decodeIfPresent(String.self, forKey: .composite)
+    }
+
+    /// The playlist kind that holds `item`, or `nil` for containers (shows, albums) and Live TV.
+    public static func kind(for item: MediaItem) -> Kind? {
+        switch item.playable {
+        case .video: .video
+        case .audio: .audio
+        case .image: .photo
+        case .live, nil: nil
+        }
+    }
+}
+
+/// Plex Media Server playlists over a verified endpoint (`/playlists`).
+public enum PlaylistClient {
+    private struct Playlists: Decodable {
+        struct Container: Decodable { let Metadata: [PlexPlaylist]? }
+        let MediaContainer: Container
+    }
+
+    private struct Items: Decodable {
+        struct Container: Decodable { let Metadata: [MediaItem]? }
+        let MediaContainer: Container
+    }
+
+    /// The `server://` URI Plex playlist writes use to name library items on `server`.
+    public static func itemURI(_ server: VerifiedServer, ratingKeys: [String]) -> String {
+        let keys = ratingKeys.map(PlexURL.encodePathSegment).joined(separator: ",")
+        return "server://\(server.machineIdentifier)/\(LibraryClient.libraryIdentifier)/library/metadata/\(keys)"
+    }
+
+    /// Playlists on the server (`GET /playlists`), optionally only those matching one library
+    /// section's media kind (`sectionID`).
+    public static func list(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        sectionID: String? = nil
+    ) async throws(PlexError) -> [PlexPlaylist] {
+        let op = "List playlists on \(server.name)"
+        let query: [(String, String)] = sectionID.map { [("sectionID", $0)] } ?? []
+        let url = try PlexURL.server(server.uri, key: "/playlists", items: query, operation: op)
+        return try await ctx.json(op, url: url, as: Playlists.self, token: server.accessToken)
+            .MediaContainer.Metadata ?? []
+    }
+
+    /// Items in one playlist, in playlist order (`GET /playlists/{ratingKey}/items`).
+    public static func items(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        playlist ratingKey: String
+    ) async throws(PlexError) -> [MediaItem] {
+        let op = "List items in playlist \(ratingKey)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/playlists/\(PlexURL.encodePathSegment(ratingKey))/items",
+            operation: op
+        )
+        return try await ctx.json(op, url: url, as: Items.self, token: server.accessToken)
+            .MediaContainer.Metadata ?? []
+    }
+
+    /// Creates a regular (non-smart) playlist holding `ratingKeys`
+    /// (`POST /playlists?type=...&title=...&smart=0&uri=server://...`).
+    public static func create(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        title: String,
+        kind: PlexPlaylist.Kind,
+        ratingKeys: [String]
+    ) async throws(PlexError) -> PlexPlaylist {
+        let op = "Create playlist"
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw .encoding(operation: op, reason: "a playlist needs a title") }
+        guard !ratingKeys.isEmpty else { throw .encoding(operation: op, reason: "a playlist needs at least one item") }
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/playlists",
+            items: [
+                ("type", kind.rawValue),
+                ("title", trimmed),
+                ("smart", "0"),
+                ("uri", itemURI(server, ratingKeys: ratingKeys)),
+            ],
+            operation: op
+        )
+        let created = try await ctx.json(op, .post, url: url, as: Playlists.self, token: server.accessToken)
+            .MediaContainer.Metadata?.first
+        guard let created else {
+            throw .decoding(operation: op, url: url.absoluteString, reason: "the response named no created playlist")
+        }
+        return created
+    }
+
+    /// Appends `ratingKeys` to a playlist (`PUT /playlists/{ratingKey}/items?uri=server://...`).
+    public static func add(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        playlist ratingKey: String,
+        ratingKeys: [String]
+    ) async throws(PlexError) {
+        let op = "Add to playlist \(ratingKey)"
+        guard !ratingKeys.isEmpty else { throw .encoding(operation: op, reason: "no items were chosen") }
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/playlists/\(PlexURL.encodePathSegment(ratingKey))/items",
+            items: [("uri", itemURI(server, ratingKeys: ratingKeys))],
+            operation: op
+        )
+        _ = try await ctx.send(op, .put, url: url, token: server.accessToken)
+    }
+
+    /// Deletes a playlist (`DELETE /playlists/{ratingKey}`). Library items are untouched.
+    public static func delete(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        playlist ratingKey: String
+    ) async throws(PlexError) {
+        let op = "Delete playlist \(ratingKey)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/playlists/\(PlexURL.encodePathSegment(ratingKey))",
+            operation: op
+        )
+        _ = try await ctx.send(op, .delete, url: url, token: server.accessToken)
+    }
+}

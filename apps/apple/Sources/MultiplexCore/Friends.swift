@@ -21,21 +21,101 @@ public struct PlexFriend: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-/// Client-direct Plex friends directory (`GET https://plex.tv/api/users`, XML).
+/// Client-direct Plex friends directory for Watch Together invites: shared-server users from
+/// `GET https://plex.tv/api/users` (XML) merged with Plex Community friends
+/// (`POST https://community.plex.tv/api`, GraphQL `allFriendsV2`).
 public enum FriendsClient {
-    /// Fetches and parses `<User id="..." title="..." username="..." thumb="..." />` entries.
+    static let communityQuery =
+        "query GetAllFriends { allFriendsV2 { user { avatar displayName id username idRaw } createdAt } }"
+
+    /// Every friend from both directories, deduplicated by numeric Plex user ID, without Plex
+    /// Home Guest users. Either directory may fail on its own; the other still answers. Only
+    /// when both fail is the shared-users error thrown.
     public static func list(_ ctx: PlexContext, token: String) async throws(PlexError) -> [PlexFriend] {
+        // Sequential on purpose: requests stay in a deterministic order (shared users first).
+        let sharedResult = await capture { () async throws(PlexError) in try await sharedUsers(ctx, token: token) }
+        let communityResult = await capture { () async throws(PlexError) in try await communityFriends(ctx, token: token) }
+        switch (sharedResult, communityResult) {
+        case let (.success(users), .success(friends)):
+            return merge(users.friends, friends, excludingIDs: users.guestIDs)
+        case let (.success(users), .failure(error)):
+            if case .cancelled = error { throw error }
+            return users.friends
+        case let (.failure(error), .success(friends)):
+            if case .cancelled = error { throw error }
+            return merge([], friends, excludingIDs: [])
+        case let (.failure(error), .failure):
+            throw error
+        }
+    }
+
+    /// Shared-server users (`GET /api/users`, XML), plus the IDs of Plex Home Guest users that
+    /// were left out so the merge can drop them from every source.
+    static func sharedUsers(_ ctx: PlexContext, token: String) async throws(PlexError) -> (friends: [PlexFriend], guestIDs: Set<Int>) {
         let op = "List Plex friends"
         let url = try PlexURL.make(ctx.endpoints.plexTV, path: "/api/users", operation: op)
         let response = try await ctx.send(op, .get, url: url, token: token, accept: "application/xml, text/xml")
-        let xml = String(decoding: response.body, as: UTF8.self)
-        return parseUsersXML(xml)
+        return parseUsers(String(decoding: response.body, as: UTF8.self))
+    }
+
+    /// Plex Community friends (`allFriendsV2`). Entries without a numeric `idRaw` cannot be
+    /// matched to a Plex account and are skipped.
+    public static func communityFriends(_ ctx: PlexContext, token: String) async throws(PlexError) -> [PlexFriend] {
+        let op = "List Plex Community friends"
+        let body: Data
+        do {
+            body = try JSONEncoder().encode(CommunityRequest(query: communityQuery, operationName: "GetAllFriends"))
+        } catch {
+            throw .encoding(operation: op, reason: String(describing: error))
+        }
+        let url = ctx.endpoints.community
+        let response = try await ctx.json(op, .post, url: url, as: CommunityResponse.self, token: token, body: body)
+        guard let entries = response.data?.allFriendsV2 else {
+            let reason = response.errors?.compactMap(\.message).first ?? "no allFriendsV2 data"
+            throw .decoding(operation: op, url: url.absoluteString, reason: reason)
+        }
+        let friends = entries.compactMap { entry -> PlexFriend? in
+            guard let user = entry.user, let id = user.idRaw, user.guest != true else { return nil }
+            return PlexFriend(
+                id: id,
+                title: user.displayName ?? "",
+                username: user.username.flatMap { $0.isEmpty ? nil : $0 },
+                thumb: user.avatar.flatMap { $0.isEmpty ? nil : $0 }
+            )
+        }
+        return sorted(dedupe(friends))
+    }
+
+    /// Merges both directories by numeric user ID. Shared-server entries win; Community entries
+    /// fill a missing title, username or avatar. IDs in `excludingIDs` (Home Guests) are dropped.
+    public static func merge(_ shared: [PlexFriend], _ community: [PlexFriend], excludingIDs: Set<Int>) -> [PlexFriend] {
+        var byID: [Int: PlexFriend] = [:]
+        var order: [Int] = []
+        for friend in shared + community where !excludingIDs.contains(friend.id) {
+            if let existing = byID[friend.id] {
+                byID[friend.id] = PlexFriend(
+                    id: existing.id,
+                    title: existing.title.isEmpty ? friend.title : existing.title,
+                    username: existing.username ?? friend.username,
+                    thumb: existing.thumb ?? friend.thumb
+                )
+            } else {
+                byID[friend.id] = friend
+                order.append(friend.id)
+            }
+        }
+        return sorted(order.compactMap { byID[$0] })
     }
 
     /// Deterministic pure-Swift XML parser for Plex `/api/users` `<User ... />` elements.
+    /// Plex Home Guest users (`guest="1"`) are left out.
     public static func parseUsersXML(_ xml: String) -> [PlexFriend] {
+        parseUsers(xml).friends
+    }
+
+    static func parseUsers(_ xml: String) -> (friends: [PlexFriend], guestIDs: Set<Int>) {
         var friends: [PlexFriend] = []
-        var seenIDs: Set<Int> = []
+        var guestIDs: Set<Int> = []
         var searchStart = xml.startIndex
 
         while searchStart < xml.endIndex,
@@ -50,17 +130,79 @@ public enum FriendsClient {
             guard let tagEnd = findTagEnd(in: xml, from: afterName) else { break }
             let attrSlice = String(xml[afterName..<tagEnd])
             let attrs = parseAttributes(attrSlice)
-            if let rawID = attrs["id"], let id = Int(rawID), !seenIDs.contains(id) {
-                seenIDs.insert(id)
-                let title = attrs["title"] ?? ""
-                let username = attrs["username"].flatMap { $0.isEmpty ? nil : $0 }
-                let thumb = attrs["thumb"].flatMap { $0.isEmpty ? nil : $0 }
-                friends.append(PlexFriend(id: id, title: title, username: username, thumb: thumb))
+            if let rawID = attrs["id"], let id = Int(rawID) {
+                if isTrue(attrs["guest"]) {
+                    guestIDs.insert(id)
+                } else {
+                    let title = attrs["title"] ?? ""
+                    let username = attrs["username"].flatMap { $0.isEmpty ? nil : $0 }
+                    let thumb = attrs["thumb"].flatMap { $0.isEmpty ? nil : $0 }
+                    friends.append(PlexFriend(id: id, title: title, username: username, thumb: thumb))
+                }
             }
             searchStart = xml.index(after: tagEnd)
         }
 
-        return friends.sorted { lhs, rhs in
+        return (sorted(dedupe(friends).filter { !guestIDs.contains($0.id) }), guestIDs)
+    }
+
+    private struct CommunityRequest: Encodable {
+        let query: String
+        let operationName: String
+    }
+
+    private struct CommunityResponse: Decodable {
+        struct Payload: Decodable { let allFriendsV2: [Entry]? }
+        struct Entry: Decodable {
+            let user: User?
+            let createdAt: String?
+        }
+        struct User: Decodable {
+            let idRaw: Int?
+            let displayName: String?
+            let username: String?
+            let avatar: String?
+            let guest: Bool?
+
+            enum CodingKeys: String, CodingKey { case idRaw, displayName, username, avatar, guest }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                idRaw = c.decodeOptionalFlexibleInt(forKey: .idRaw)
+                displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+                username = try c.decodeIfPresent(String.self, forKey: .username)
+                avatar = try c.decodeIfPresent(String.self, forKey: .avatar)
+                guest = try c.decodeIfPresent(Bool.self, forKey: .guest)
+            }
+        }
+        struct GraphQLError: Decodable { let message: String? }
+        let data: Payload?
+        let errors: [GraphQLError]?
+    }
+
+    private static func capture<T: Sendable>(
+        _ work: () async throws(PlexError) -> T
+    ) async -> Result<T, PlexError> {
+        do throws(PlexError) {
+            return .success(try await work())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private static func isTrue(_ value: String?) -> Bool {
+        guard let value = value?.lowercased() else { return false }
+        return value == "1" || value == "true"
+    }
+
+    /// Keeps the first entry for each user ID.
+    private static func dedupe(_ friends: [PlexFriend]) -> [PlexFriend] {
+        var seen: Set<Int> = []
+        return friends.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func sorted(_ friends: [PlexFriend]) -> [PlexFriend] {
+        friends.sorted { lhs, rhs in
             let order = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }

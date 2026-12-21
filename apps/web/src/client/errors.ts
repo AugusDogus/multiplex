@@ -81,6 +81,12 @@ export class SubtitleUnavailable extends S.TaggedError<SubtitleUnavailable>()(
   },
 ) {}
 
+/** The item is of a kind no Plex playlist can hold (a Live TV channel, a folder). */
+export class PlaylistUnsupported extends S.TaggedError<PlaylistUnsupported>()(
+  "PlaylistUnsupported",
+  { ratingKey: S.String, message: S.String },
+) {}
+
 /** plex.tv refused to switch Plex Home profile, almost always because the PIN was wrong. */
 export class HomePinRejected extends S.TaggedError<HomePinRejected>()("HomePinRejected", {
   uuid: S.String,

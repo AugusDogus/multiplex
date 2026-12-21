@@ -130,6 +130,7 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
                             Text(listOfNotNull(if (episode.progress != null) "Resume" else "Play", episodeNumber(episode)).joinToString(" "))
                         }
                     }
+                    HeroWatchlistButton(show, viewModel)
                 }
             }
             if (current is ShowLayout.Seasons) {

@@ -1323,6 +1323,52 @@ int main(int argc, char **argv) {
   }
   printf("PASS: HTTPS sidebar unpin and re-pin from the detail menu\n");
 
+  /* Resume through the actual Home shelf and seek the paused HLS player. */
+  MpxPlexClient *plex = &g_a.s->plex;
+  CHECK(mpx_plex_report_timeline(plex, "101", "paused", 7654, 120000) ==
+                MPX_OK &&
+            mpx_console_load_catalog(g_a.s) == MPX_OK,
+        "load Continue Watching over HTTPS");
+  press(&g_a, MPX_BTN_L1);
+  const MpxCatalogItem *resume = mpx_app_focused_item(app);
+  CHECK(app->active_shelf == MPX_APP_CONTINUE_SHELF && resume &&
+            !strcmp(resume->rating_key, "101") &&
+            resume->view_offset_ms == 7654,
+        "most recent title and exact resume point");
+  play_solo(&g_a);
+  CHECK(g_a.player->origin_ms == 7654 && app->marker_count == 2,
+        "PMS resume offset and markers");
+  press(&g_a, MPX_BTN_PLAY_PAUSE);
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(g_a.player->state == MPX_PLAYER_PAUSED && pos(&g_a) == 45000,
+        "Skip Intro seeks the paused player to 45 s");
+  CHECK(mpx_console_seek(g_a.s, &g_a.hal.media, 101000) == MPX_OK,
+        "seek into credits");
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(app->scrobble == MPX_SCROBBLE_DONE && app->player_pos_ms == 120000,
+        "Skip Credits seeks to the end and scrobbles");
+  if (app->screen == MPX_SCREEN_PLAYER)
+    press(&g_a, MPX_BTN_BACK);
+  CHECK(app->screen == MPX_SCREEN_HOME && app->shelves[1].items[0].watched,
+        "watched state reflected in Movies");
+  CHECK(mpx_plex_unscrobble(plex, "101") == MPX_OK &&
+            mpx_plex_report_timeline(plex, "101", "paused", 20000, 120000) ==
+                MPX_OK &&
+            mpx_console_load_catalog(g_a.s) == MPX_OK,
+        "restore a partial play after marking unwatched");
+  press(&g_a, MPX_BTN_L1);
+  size_t before = app->shelves[MPX_APP_CONTINUE_SHELF].item_count;
+  press(&g_a, MPX_BTN_ACCEPT);
+  for (unsigned i = 0; i < 3; ++i)
+    press(&g_a, MPX_BTN_DOWN);
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(app->screen == MPX_SCREEN_HOME &&
+            app->shelves[MPX_APP_CONTINUE_SHELF].item_count + 1 == before &&
+            mpx_plex_load_continue_watching(plex, app) == MPX_OK &&
+            app->shelves[MPX_APP_CONTINUE_SHELF].item_count + 1 == before,
+        "Remove from Continue updates Home and PMS");
+  printf("PASS: HTTPS Continue Watching, marker seeks and watch history\n");
+
   mpx_console_app_finish(g_a.s, &g_a.hal);
   mpx_console_app_finish(g_b.s, &g_b.hal);
   (void)mpx_ps4_hal_shutdown(&g_ps4);

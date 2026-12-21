@@ -9,6 +9,10 @@ export type Endpoints =
       readonly plexTv: string;
       readonly together: string;
       readonly syncplay: string;
+      /** Plex Discover (watchlist). */
+      readonly discover: string;
+      /** plex.tv Community GraphQL (friends). */
+      readonly community: string;
       readonly linkUrl: string;
     }
   | {
@@ -16,6 +20,8 @@ export type Endpoints =
       readonly plexTv: string;
       readonly together: string;
       readonly syncplay: string;
+      readonly discover: string;
+      readonly community: string;
       readonly origin: string;
     };
 
@@ -27,9 +33,14 @@ export const Endpoints = {
     plexTv: "https://plex.tv",
     together: "https://together.plex.tv",
     syncplay: "wss://syncplay.plex.tv/ws",
+    discover: "https://discover.provider.plex.tv",
+    community: "https://community.plex.tv/api",
     linkUrl: "https://plex.tv/link",
   }),
-  /** One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together and SyncPlay. */
+  /**
+   * One local `@multiplex/emulate` origin serves plex.tv, PMS, Watch Together, SyncPlay, Discover
+   * and the Community API.
+   */
   emulator: (origin: string): EmulatorEndpoints => {
     const base = new URL(origin);
     const ws = new URL("/ws", base);
@@ -39,6 +50,8 @@ export const Endpoints = {
       plexTv: base.origin,
       together: base.origin,
       syncplay: ws.href,
+      discover: base.origin,
+      community: new URL("/community/api", base).href,
       origin: base.origin,
     };
   },

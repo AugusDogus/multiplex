@@ -20,6 +20,7 @@ import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.auth.PinStatus
 import gg.multiplex.core.auth.Session
+import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.Dvr
@@ -28,9 +29,12 @@ import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
+import gg.multiplex.core.media.Playlist
+import gg.multiplex.core.media.PlaylistTitle
 import gg.multiplex.core.media.Section
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.Endpoints
@@ -221,6 +225,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val pinnedLibraries: StateFlow<PinnedLibraries> = _pinnedLibraries.asStateFlow()
     private val pinWrites = Mutex()
 
+    /** The account's Discover Watchlist; loaded beside Home and never blocking it. */
+    private val _watchlist = MutableStateFlow<Remote<Watchlist>>(Remote.Idle)
+    val watchlist: StateFlow<Remote<Watchlist>> = _watchlist.asStateFlow()
+    private var watchlistJob: Job? = null
+
+    /** Playlists on the current server, loaded after its libraries. */
+    private val _playlists = MutableStateFlow<Remote<List<Playlist>>>(Remote.Idle)
+    val playlists: StateFlow<Remote<List<Playlist>>> = _playlists.asStateFlow()
+
     /** Friends invited to the next room this device starts; cleared once that room is created. */
     private val _invitees = MutableStateFlow<Set<Long>>(emptySet())
     val invitees: StateFlow<Set<Long>> = _invitees.asStateFlow()
@@ -346,6 +359,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _friends.value = Remote.Idle
         _invitees.value = emptySet()
         _pinnedLibraries.value = PinnedLibraries.None
+        watchlistJob?.cancel()
+        _watchlist.value = Remote.Idle
+        _playlists.value = Remote.Idle
     }
 
     private fun fail(error: PlexError, retry: Retry) {
@@ -374,6 +390,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadServer(session: Session, servers: List<VerifiedServer>, server: VerifiedServer) {
         _phase.value = Phase.Connecting("Loading ${server.name}")
+        _playlists.value = Remote.Idle
+        loadWatchlist(session)
         // Pins belong to the account, not the server; they load next to the libraries they order.
         val (loadedLibraries, loadedPins) = coroutineScope {
             val pins = async { graph.sidebarPins.read(session) }
@@ -398,10 +416,133 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, loadLiveTv(server)))
+        refreshPlaylists()
         pendingRoomId?.let { id ->
             pendingRoomId = null
             joinRoomById(id)
         }
+    }
+
+    // Discover Watchlist
+
+    /** Loads the Watchlist on its own job: Discover being down never holds up Home. */
+    private fun loadWatchlist(session: Session) {
+        watchlistJob?.cancel()
+        // A server switch keeps the account's list on screen while it refreshes.
+        if (_watchlist.value !is Remote.Loaded) _watchlist.value = Remote.Loading
+        watchlistJob = viewModelScope.launch {
+            _watchlist.value = when (val loaded = graph.watchlist.watchlist(session)) {
+                is PlexResult.Ok -> Remote.Loaded(Watchlist(loaded.value.items))
+                is PlexResult.Err -> Remote.Failed(loaded.error)
+            }
+        }
+    }
+
+    /**
+     * Adds [entry] to the Watchlist or removes it. The toggle flips at once; if Discover refuses,
+     * it flips back and the reason is shown.
+     */
+    fun toggleWatchlist(entry: WatchlistItem) {
+        val h = home ?: return
+        val key = entry.discoverKey ?: return
+        val list = (_watchlist.value as? Remote.Loaded)?.value ?: return
+        val change = list.toggle(entry) ?: return
+        _watchlist.value = Remote.Loaded(list.request(change))
+        viewModelScope.launch {
+            val saved = if (change.add) graph.watchlist.add(h.session, key) else graph.watchlist.remove(h.session, key)
+            if (home?.session?.user?.uuid != h.session.user.uuid) return@launch
+            val current = (_watchlist.value as? Remote.Loaded)?.value ?: return@launch
+            _watchlist.value = Remote.Loaded(
+                when (saved) {
+                    is PlexResult.Ok -> current.confirm(change)
+                    is PlexResult.Err -> {
+                        val verb = if (change.add) "added to" else "removed from"
+                        notify("${entry.title} was not $verb your Watchlist: ${saved.error.message} Your Watchlist is unchanged.")
+                        current.fail(change)
+                    }
+                },
+            )
+        }
+    }
+
+    // Playlists
+
+    private fun refreshPlaylists() {
+        val h = home ?: return
+        if (_playlists.value !is Remote.Loaded) _playlists.value = Remote.Loading
+        viewModelScope.launch {
+            val loaded = graph.library.playlists(h.server)
+            if (home?.scope != h.scope) return@launch
+            _playlists.value = when (loaded) {
+                is PlexResult.Ok -> Remote.Loaded(loaded.value)
+                is PlexResult.Err -> Remote.Failed(loaded.error)
+            }
+        }
+    }
+
+    /** Creates a playlist named [rawTitle] with [item] in it. */
+    fun createPlaylist(rawTitle: String, item: MediaItem) {
+        val h = home ?: return
+        val title = PlaylistTitle.parse(rawTitle) ?: return notify("Name the playlist first. Nothing was created.")
+        viewModelScope.launch {
+            val created = graph.library.createPlaylist(h.server, title, item)
+            if (home?.scope != h.scope) return@launch
+            when (created) {
+                is PlexResult.Ok -> {
+                    val playlists = (_playlists.value as? Remote.Loaded)?.value.orEmpty()
+                    _playlists.value = Remote.Loaded(playlists.filterNot { it.ratingKey == created.value.ratingKey } + created.value)
+                    notify("Added ${item.title} to ${created.value.title}.")
+                }
+                is PlexResult.Err -> notify(created.error.message)
+            }
+        }
+    }
+
+    fun addToPlaylist(playlist: Playlist, item: MediaItem) {
+        val h = home ?: return
+        viewModelScope.launch {
+            val updated = graph.library.addToPlaylist(h.server, playlist, item)
+            if (home?.scope != h.scope) return@launch
+            when (updated) {
+                is PlexResult.Ok -> {
+                    val playlists = (_playlists.value as? Remote.Loaded)?.value.orEmpty()
+                    _playlists.value = Remote.Loaded(playlists.map { if (it.ratingKey == updated.value.ratingKey) updated.value else it })
+                    notify("Added ${item.title} to ${playlist.title}.")
+                }
+                is PlexResult.Err -> notify(updated.error.message)
+            }
+        }
+    }
+
+    /** Deletes [playlist]; it leaves the shelves at once and returns if the server refuses. */
+    fun deletePlaylist(playlist: Playlist) {
+        val h = home ?: return
+        val playlists = (_playlists.value as? Remote.Loaded)?.value ?: return
+        val (remaining, removal) = Removal.take(playlists) { it.ratingKey == playlist.ratingKey } ?: return
+        _playlists.value = Remote.Loaded(remaining)
+        viewModelScope.launch {
+            val deleted = graph.library.deletePlaylist(h.server, playlist)
+            if (home?.scope != h.scope) return@launch
+            if (deleted is PlexResult.Err) {
+                val current = (_playlists.value as? Remote.Loaded)?.value.orEmpty()
+                _playlists.value = Remote.Loaded(removal.restore(current) { a, b -> a.ratingKey == b.ratingKey })
+                notify("${playlist.title} was not deleted: ${deleted.error.message} The playlist is unchanged.")
+            }
+        }
+    }
+
+    // Library sections
+
+    /** A section's own hubs and collections, loaded together; a failing source leaves its shelf out. */
+    suspend fun sectionExtras(section: Section): SectionExtras {
+        val h = home ?: return SectionExtras.Empty
+        val extras = coroutineScope {
+            val hubs = async { graph.library.sectionHubs(h.server, section.key) }
+            val collections = async { graph.library.collections(h.server, section.key) }
+            SectionExtras.of(hubs.await(), collections.await())
+        }
+        extras.failures.firstOrNull()?.let { notify("Some ${section.title} shelves are unavailable: ${it.message}") }
+        return extras
     }
 
     // Deep links
@@ -576,9 +717,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val home: Home? get() = (_phase.value as? Phase.Ready)?.home
 
+    /** What a container holds: a show's seasons, an album's tracks, a collection's or a playlist's items. */
     suspend fun children(item: MediaItem): List<MediaItem> {
         val h = home ?: return emptyList()
-        return when (val loaded = graph.library.children(h.server, item.ratingKey)) {
+        val loaded = when (item.type) {
+            MediaCollection.TYPE -> graph.library.collectionItems(h.server, item.ratingKey)
+            Playlist.TYPE -> graph.library.playlistItems(h.server, item.ratingKey)
+            else -> graph.library.children(h.server, item.ratingKey)
+        }
+        return when (loaded) {
             is PlexResult.Ok -> loaded.value
             is PlexResult.Err -> {
                 _notice.value = loaded.error.message
@@ -599,6 +746,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is PlexResult.Err -> {
                 _notice.value = result.error.message
                 false
+            }
+        }
+    }
+
+    /**
+     * Drops [item] from Continue Watching on the server. The shelf updates at once; if the server
+     * refuses, the item returns to its place and the reason is shown.
+     */
+    fun removeFromContinueWatching(item: MediaItem) {
+        val h = home ?: return
+        val taken = Removal.take(h.continueWatching) { it.ratingKey == item.ratingKey }
+        taken?.let { (remaining, _) -> _phase.value = Phase.Ready(h.copy(continueWatching = remaining)) }
+        viewModelScope.launch {
+            val removed = graph.library.removeFromContinueWatching(h.server, item.ratingKey)
+            val current = home ?: return@launch
+            if (current.scope != h.scope) return@launch
+            when (removed) {
+                is PlexResult.Ok -> refreshContinueWatching()
+                is PlexResult.Err -> {
+                    taken?.let { (_, removal) ->
+                        _phase.value = Phase.Ready(current.copy(continueWatching = removal.restore(current.continueWatching) { a, b -> a.ratingKey == b.ratingKey }))
+                    }
+                    notify("${item.title} was not removed from Continue Watching: ${removed.error.message} Its resume point is kept.")
+                }
             }
         }
     }

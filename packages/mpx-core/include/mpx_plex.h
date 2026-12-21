@@ -25,6 +25,11 @@ typedef struct MpxPlexClient {
 
 enum { MPX_PLEX_MAX_ROOM_USERS = 8, MPX_PLEX_MAX_PINNED_SOURCES = 16 };
 
+typedef struct MpxPlexListItem {
+  char rating_key[16], title[MPX_APP_TITLE_MAX];
+  uint32_t item_count;
+} MpxPlexListItem;
+
 typedef struct MpxPlexPinnedSource {
   char machine_id[64], provider_id[48], directory_id[16];
   char title[32], source_type[16], key[64];
@@ -71,6 +76,24 @@ MpxStatus mpx_plex_fetch_section_page(MpxPlexClient *client,
                                       size_t max_items, size_t *out_count,
                                       uint32_t *out_total);
 MpxStatus mpx_plex_fetch_catalog(MpxPlexClient *client, MpxApp *app);
+MpxStatus mpx_plex_load_continue_watching(MpxPlexClient *client, MpxApp *app);
+MpxStatus mpx_plex_remove_from_continue_watching(MpxPlexClient *client,
+                                                 const char *rating_key);
+MpxStatus mpx_plex_scrobble(MpxPlexClient *client, const char *rating_key);
+MpxStatus mpx_plex_unscrobble(MpxPlexClient *client, const char *rating_key);
+MpxStatus mpx_plex_apply_detail_history(MpxPlexClient *client, MpxApp *app);
+MpxStatus mpx_plex_load_markers(MpxPlexClient *client, const char *rating_key,
+                                MpxMarker *markers, size_t capacity,
+                                size_t *out_count);
+MpxStatus mpx_plex_prepare_playback(MpxPlexClient *client, MpxApp *app,
+                                    const MpxCatalogItem *item);
+MpxStatus mpx_plex_auto_scrobble(MpxPlexClient *client, MpxApp *app,
+                                 const MpxCatalogItem *item);
+MpxStatus mpx_plex_load_collections(MpxPlexClient *client, const char *section,
+                                    MpxPlexListItem *items, size_t capacity,
+                                    size_t *out_count);
+MpxStatus mpx_plex_load_playlists(MpxPlexClient *client, MpxPlexListItem *items,
+                                  size_t capacity, size_t *out_count);
 MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
                                         MpxPlexPinnedSource *sources,
                                         size_t capacity, size_t *out_count);

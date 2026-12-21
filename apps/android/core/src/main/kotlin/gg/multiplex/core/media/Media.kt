@@ -129,6 +129,8 @@ data class MediaItem(
     val key: String,
     val type: String,
     val title: String,
+    /** Plex's agent id; `plex://movie/<id>` names the same title on Discover. */
+    val guid: String? = null,
     val summary: String? = null,
     val thumb: String? = null,
     val art: String? = null,
@@ -193,6 +195,24 @@ data class Hub(
     val size: Int? = null,
     @SerialName("Metadata") val items: List<MediaItem> = emptyList(),
 )
+
+/** A Plex collection from `/library/sections/{key}/collections`; its items are at `/library/collections/{ratingKey}/children`. */
+@Serializable
+data class MediaCollection(
+    val ratingKey: String,
+    val key: String,
+    val title: String,
+    val thumb: String? = null,
+    val summary: String? = null,
+    val childCount: Int? = null,
+) {
+    /** The collection as a browsable container, so the details sheet can drill into it. */
+    fun asItem(): MediaItem = MediaItem(ratingKey = ratingKey, key = key, type = TYPE, title = title, thumb = thumb, summary = summary, leafCount = childCount)
+
+    companion object {
+        const val TYPE = "collection"
+    }
+}
 
 /** `X-Plex-Container-Start` / `X-Plex-Container-Size` window over a section listing. */
 data class Page(val start: Int, val size: Int) {

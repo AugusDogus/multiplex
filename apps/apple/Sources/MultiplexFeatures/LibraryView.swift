@@ -69,7 +69,7 @@ public struct LibraryView: View {
         let available = availableDestinations
         let current = resolvedDestination(in: available)
         NavigationStack(path: $path) {
-            LibraryDestinationContent(destination: current, reveal: { open($0) })
+            LibraryDestinationContent(destination: current, reveal: { open($0) }, browse: { path.append($0) })
                 .id(current)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 #if os(iOS)
@@ -82,6 +82,9 @@ public struct LibraryView: View {
                 .navigationTitle("Library")
                 .navigationDestination(for: MediaItem.self) { item in
                     DetailView(item: item, reveal: { open($0) })
+                }
+                .navigationDestination(for: CuratedList.self) { list in
+                    CuratedListView(list: list, reveal: { open($0) })
                 }
                 #if os(iOS)
                 .toolbar(.hidden, for: .navigationBar)
@@ -234,9 +237,11 @@ public struct LibraryView: View {
 }
 
 /// Content for one library destination; shared by the Library tab and Home shelf drill-ins.
+/// With `browse`, a single library also shows its section hubs, collections and playlists.
 struct LibraryDestinationContent: View {
     let destination: LibraryDestination
     let reveal: (MediaItem) -> Void
+    var browse: ((CuratedList) -> Void)? = nil
 
     var body: some View {
         switch destination {
@@ -245,7 +250,7 @@ struct LibraryDestinationContent: View {
                 if kind == .photos {
                     PhotosView(embedded: true, sectionKey: section.key, onOpenAlbum: reveal)
                 } else {
-                    LibraryGrid(kind: kind, section: section, reveal: reveal)
+                    LibraryGrid(kind: kind, section: section, reveal: reveal, browse: browse)
                 }
             }
         case .movies:
@@ -272,7 +277,9 @@ struct LibraryGrid: View {
     let kind: MediaKind
     var section: LibrarySection?
     let reveal: (MediaItem) -> Void
+    var browse: ((CuratedList) -> Void)? = nil
     @State private var sort = LibrarySort.recentlyAdded
+    @State private var curation = SectionCuration()
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
@@ -300,37 +307,57 @@ struct LibraryGrid: View {
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: theme.gap) {
-                if !libraries.isEmpty {
-                    sortBar(itemCount: libraries.reduce(0) { $0 + $1.items.count })
+                if let browse, section != nil {
+                    SectionCurationShelves(
+                        curation: curation,
+                        playlists: kind.playlistKind.map { app.playlists(of: $0) } ?? [],
+                        reveal: reveal,
+                        browse: browse
+                    )
                 }
-                ForEach(libraries) { library in
-                    VStack(alignment: .leading, spacing: theme.gap / 2) {
-                        if libraries.count > 1 {
-                            Text(library.section.title)
-                                .font(theme.font(.body).weight(.bold))
-                                .foregroundStyle(theme.palette.textPrimary.color)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: theme.gap * 0.75) {
-                            ForEach(sort.sorted(library.items)) { item in
-                                ItemTile(item: item, shape: shape, width: isCompact ? tileWidth : nil) {
-                                    reveal(item)
+                Group {
+                    if !libraries.isEmpty {
+                        sortBar(itemCount: libraries.reduce(0) { $0 + $1.items.count })
+                    }
+                    ForEach(libraries) { library in
+                        VStack(alignment: .leading, spacing: theme.gap / 2) {
+                            if libraries.count > 1 {
+                                Text(library.section.title)
+                                    .font(theme.font(.body).weight(.bold))
+                                    .foregroundStyle(theme.palette.textPrimary.color)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: theme.gap * 0.75) {
+                                ForEach(sort.sorted(library.items)) { item in
+                                    ItemTile(item: item, shape: shape, width: isCompact ? tileWidth : nil) {
+                                        reveal(item)
+                                    }
                                 }
                             }
                         }
                     }
+                    if libraries.isEmpty {
+                        Text(emptyMessage)
+                            .font(theme.font(.body))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
                 }
-                if libraries.isEmpty {
-                    Text(emptyMessage)
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                }
+                // Group applies the inset to each row; shelves above bring their own.
+                .padding(.horizontal, theme.edgeInset)
             }
-            .padding(.horizontal, theme.edgeInset)
             .padding(.vertical, theme.gap / 2)
         }
         .refreshable { await app.refresh() }
         .navigationTitle(section?.title ?? kind.label)
+        .task(id: section?.key) { await loadCuration() }
+    }
+
+    /// Section hubs and collections are optional extras: a server without them shows the grid alone.
+    private func loadCuration() async {
+        guard browse != nil, let section else { return }
+        let hubs = await app.sectionHubs(for: section)
+        let collections = await app.collections(in: section)
+        curation = SectionCuration(hubs: hubs, collections: collections)
     }
 
     private var emptyMessage: String {

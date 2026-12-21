@@ -522,7 +522,9 @@ fn profiles_friends_and_season_boundary() -> TestResult {
     let switched = session.switch_profile(&profile.uuid, Some("1234"))?;
     assert_eq!(switched.user.name(), profile.title);
     let users = switched.friends()?;
+    assert_eq!(users.iter().map(|u| u.id).collect::<Vec<_>>(), [81, 82, 83]);
     assert_eq!(users[0].name(), "Sam & Jo");
+    assert_eq!(users[2].name(), "Jordan");
     let episodes = switched.children("202")?;
     let mpx_desktop::catalog::Entry::Playable(item, _) = &episodes[1] else {
         return Err("episode expected".into());
@@ -857,5 +859,146 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
         .join()
         .map_err(|_| "fixture thread panicked")?
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+fn section_hubs_collections_playlists_and_history() -> TestResult {
+    use mpx_desktop::catalog::{Entry, PlaylistType};
+    let session = sign_in(&std::env::var("MPX_TEST_EMULATOR")?)?;
+    // Keep history independent of the concurrent movie playback tests.
+    session.timeline("204", "paused", 25_200, 120_000)?;
+    let recent = || -> TestResult<bool> {
+        Ok(session
+            .continue_watching()?
+            .0
+            .is_some_and(|s| s.items.iter().any(|i| i.key() == "204")))
+    };
+    assert!(recent()?);
+    assert!(
+        session
+            .section_hubs("2", 12)?
+            .iter()
+            .any(|hub| hub.hub_identifier == "show.inprogress.2"
+                && hub.entries.iter().any(|e| e.key() == "204"))
+    );
+    session.remove_from_continue_watching("204")?;
+    assert!(!recent()?);
+    let hubs = session.section_hubs("1", 1)?;
+    let added = hubs
+        .iter()
+        .find(|hub| hub.hub_identifier == "movie.recentlyadded.1")
+        .ok_or("missing movie hub")?;
+    assert_eq!(added.title, "Recently Added in Movies");
+    assert_eq!(added.kind, "movie");
+    assert_eq!(added.entries.len(), 1);
+    assert_eq!(added.entries[0].key(), "101");
+    let collections = session.collections("1")?;
+    assert_eq!(collections[0].title, "Sci-Fi Classics");
+    assert_eq!(collections[0].child_count, Some(2));
+    assert!(session.collections("2")?.is_empty());
+    let keys = |items: Vec<Entry>| items.iter().map(|e| e.key().to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        keys(session.collection_children(&collections[0].rating_key)?),
+        ["101", "102"]
+    );
+
+    let playlist = session.create_playlist(PlaylistType::Video, "A & B + 雪", "101")?;
+    assert_eq!(playlist.title, "A & B + 雪");
+    assert!(!playlist.smart);
+    assert_eq!(playlist.leaf_count, Some(1));
+    let key = &playlist.rating_key;
+    let listed = |section| -> TestResult<bool> {
+        Ok(session
+            .playlists(section)?
+            .iter()
+            .any(|list| &list.rating_key == key))
+    };
+    assert!(listed(None)? && listed(Some("1"))? && !listed(Some("4"))?);
+    session.add_to_playlist(key, "102")?;
+    assert_eq!(keys(session.playlist_items(key)?), ["101", "102"]);
+    session.delete_playlist(key)?;
+    assert!(!listed(None)?);
+    assert!(matches!(
+        session.playlist_items(key),
+        Err(Error::Status(_, 404))
+    ));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
+fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
+    use mpx_desktop::{build_app_spec, state::DesktopState};
+    let origin = std::env::var("MPX_TEST_EMULATOR")?;
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state = DesktopState::interactive(Client::new(Some(&origin))?);
+    build_app_spec().setup.ok_or("setup")?(&mut rt.state, std::sync::Arc::new(|| {}));
+    let wait = |rt: &mut rune::Runtime<DesktopState>, key: &str, present: bool| -> TestResult {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            rt.update(|s, _| {
+                s.poll_live();
+            });
+            rt.frame(0.);
+            if rt.find(key).is_some() == present {
+                return Ok(());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {key}: {}",
+                rt.state.status
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&mut rt, "watchlist-0", true)?;
+    rt.click("watchlist-0");
+    rt.frame(0.);
+    assert_eq!(rt.state.active_title, "Afterglow");
+    assert!(rt.find_by_role("button", "Remove from Watchlist").is_ok());
+    rt.click("toggle-watchlist");
+    wait(&mut rt, "watchlist", false)?;
+    assert!(rt.find_by_role("button", "Add to Watchlist").is_ok());
+    rt.click("toggle-watchlist");
+    wait(&mut rt, "watchlist-0", true)?;
+    rt.click("shelf-open-0");
+    wait(&mut rt, "playlist-801", true)?;
+    assert!(rt.find("hub-0").is_some());
+    rt.click("collection-901");
+    wait(&mut rt, "result-1", true)?;
+    rt.click("result-0");
+    rt.frame(0.);
+    assert_eq!(rt.state.active_title, "First Light");
+    rt.click("add-playlist");
+    wait(&mut rt, "add-to-801", true)?;
+    rt.click("new-playlist");
+    rt.state.handle_key(&rune::Key::Text("Weekend".into()));
+    rt.state.handle_key(&rune::Key::Enter);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let id = loop {
+        rt.update(|s, _| {
+            s.poll_live();
+        });
+        rt.frame(0.);
+        if let Ok(row) = rt.find_by_role("button", "Playlist · Weekend") {
+            break row.key.ok_or("playlist key")?;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "creating playlist: {}",
+            rt.state.status
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    rt.click(&id);
+    rt.frame(0.);
+    rt.click("delete-playlist");
+    rt.frame(0.);
+    rt.click("confirm-delete-playlist");
+    wait(&mut rt, &id, false)?;
+    wait(&mut rt, "playlist-801", true)?;
+    assert!(rt.find(&id).is_none());
     Ok(())
 }

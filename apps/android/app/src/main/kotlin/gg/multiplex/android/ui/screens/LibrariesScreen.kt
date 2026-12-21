@@ -27,7 +27,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -40,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
+import gg.multiplex.android.SectionExtras
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.primitives.LocalChromePadding
@@ -149,7 +152,20 @@ fun LibrariesScreen(
                 saving = pins.isSaving(source.identity),
                 onToggle = { viewModel.togglePinnedLibrary(tab.section) },
             )
-            LibraryScreen(tab.kind, listOfNotNull(library), home.continueWatching, viewModel, onPlay = onPlay, onOpen = onOpen, pin = pin)
+            var extras by remember { mutableStateOf(SectionExtras.Empty) }
+            LaunchedEffect(home.scope) { extras = viewModel.sectionExtras(tab.section) }
+            val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+            LibraryScreen(
+                tab.kind,
+                listOfNotNull(library),
+                home.continueWatching,
+                viewModel,
+                onPlay = onPlay,
+                onOpen = onOpen,
+                pin = pin,
+                extras = extras,
+                playlists = sectionPlaylists(tab.kind, playlists),
+            )
         }
         LibraryTab.LiveTv -> LiveTvScreen(home.liveTv, onTune)
         LibraryTab.Downloads -> DownloadsGrid(viewModel, onPlay)

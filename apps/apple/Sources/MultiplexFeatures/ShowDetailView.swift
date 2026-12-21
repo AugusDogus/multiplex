@@ -97,6 +97,7 @@ public struct ShowDetailView: View {
                 }
                 .multiplexGlassButton()
             }
+            WatchlistToggleButton(item: show)
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width

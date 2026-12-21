@@ -29,8 +29,10 @@ import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.Viewport
 import kotlinx.coroutines.test.runTest
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -305,11 +307,16 @@ class AccountQualityTest {
     fun `friends are fetched as xml with the account token`() = runTest {
         MockWebServer().use { plexTv ->
             plexTv.start()
-            plexTv.enqueue(MockResponse.Builder().body(friendsXml).addHeader("Content-Type", "application/xml").build())
+            // Community friends are queried alongside; this test only covers the shared-users XML.
+            plexTv.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/api/users" -> MockResponse.Builder().body(friendsXml).addHeader("Content-Type", "application/xml").build()
+                    else -> MockResponse.Builder().code(404).build()
+                }
+            }
             val client = FriendsClient(PlexContext(Endpoints.Emulator(plexTv.url("/").toString()), identity), PlexHttp(OkHttpClient(), identity))
             assertEquals(2, ok(client.friends(session)).size)
-            val request = plexTv.takeRequest()
-            assertEquals("/api/users", request.url.encodedPath)
+            val request = listOf(plexTv.takeRequest(), plexTv.takeRequest()).single { it.url.encodedPath == "/api/users" }
             assertEquals("application/xml", request.headers["Accept"])
             assertEquals("owner-token", request.headers["X-Plex-Token"])
         }

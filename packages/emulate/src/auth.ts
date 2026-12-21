@@ -9,8 +9,37 @@ const SettingEntry = S.Struct({
   updatedAt: S.optionalKey(S.Number),
 });
 const SettingsEnvelope = S.Struct({ value: S.String });
+const GraphqlRequest = S.Struct({
+  query: S.String,
+  operationName: S.optionalKey(S.String),
+});
 const parseEnvelope = S.decodeUnknownResult(S.fromJsonString(SettingsEnvelope));
 const parseEntries = S.decodeUnknownResult(S.fromJsonString(S.Array(SettingEntry)));
+const parseGraphql = S.decodeUnknownResult(S.fromJsonString(GraphqlRequest));
+
+interface StoredWatchlistItem {
+  ratingKey: string;
+  guid: string;
+  type: string;
+  title: string;
+  year?: number;
+  thumb: string;
+  art: string;
+}
+
+function defaultWatchlist(): StoredWatchlistItem[] {
+  return [
+    {
+      ratingKey: "102",
+      guid: "plex://movie/102",
+      type: "movie",
+      title: "Afterglow",
+      year: 2025,
+      thumb: "/fixtures/still.png",
+      art: "/fixtures/still.png",
+    },
+  ];
+}
 
 interface StoredSetting {
   id: string;
@@ -188,11 +217,20 @@ export function auth() {
   // Keep each approved account's managed profile separate from other PIN sign-ins.
   const homes = new Map<number, number>();
   const userSettings = new Map<number, StoredSetting[]>();
+  const userWatchlists = new Map<number, StoredWatchlistItem[]>();
   function settingsFor(id: number): StoredSetting[] {
     let existing = userSettings.get(id);
     if (!existing) {
       existing = defaultSettings();
       userSettings.set(id, existing);
+    }
+    return existing;
+  }
+  function watchlistFor(id: number): StoredWatchlistItem[] {
+    let existing = userWatchlists.get(id);
+    if (!existing) {
+      existing = defaultWatchlist();
+      userWatchlists.set(id, existing);
     }
     return existing;
   }
@@ -207,6 +245,80 @@ export function auth() {
           '<MediaContainer size="2"><User id="81" title="Sam &amp; Jo" username="samjo" thumb="/fixtures/still.png" /><User id="82" title="Alex" username="alex" thumb="/fixtures/still.png" /></MediaContainer>',
           { headers: { "Content-Type": "application/xml; charset=utf-8" } },
         );
+      if (path === "/library/sections/watchlist/all") {
+        const list = watchlistFor(id);
+        return Response.json({
+          MediaContainer: {
+            librarySectionID: "watchlist",
+            librarySectionTitle: "Watchlist",
+            identifier: "tv.plex.provider.discover",
+            offset: 0,
+            totalSize: list.length,
+            size: list.length,
+            Metadata: list,
+          },
+        });
+      }
+    }
+    if (
+      req.method === "PUT" &&
+      (path === "/actions/addToWatchlist" || path === "/actions/removeFromWatchlist")
+    ) {
+      const ratingKey = url.searchParams.get("ratingKey")?.trim();
+      if (!ratingKey)
+        return Response.json({ error: "Supply a Discover ratingKey." }, { status: 400 });
+      const list = watchlistFor(id);
+      if (path === "/actions/addToWatchlist") {
+        if (!list.some((entry) => entry.ratingKey === ratingKey)) {
+          list.unshift({
+            ratingKey,
+            guid: `plex://movie/${ratingKey}`,
+            type: "movie",
+            title: ratingKey === "101" ? "First Light" : `Title ${ratingKey}`,
+            year: 2024,
+            thumb: "/fixtures/still.png",
+            art: "/fixtures/still.png",
+          });
+        }
+      } else {
+        const idx = list.findIndex((entry) => entry.ratingKey === ratingKey);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      return new Response(null, { status: 200 });
+    }
+    if (req.method === "POST" && path === "/community/api") {
+      const gql = parseGraphql(await req.text());
+      if (Result.isFailure(gql) || !gql.success.query.includes("allFriendsV2"))
+        return Response.json(
+          { errors: [{ message: "Unsupported GraphQL operation." }] },
+          { status: 400 },
+        );
+      return Response.json({
+        data: {
+          allFriendsV2: [
+            {
+              user: {
+                id: "friend-81",
+                idRaw: 81,
+                username: "samjo",
+                displayName: "Sam & Jo",
+                avatar: "/fixtures/still.png",
+              },
+              createdAt: "2024-01-01T00:00:00Z",
+            },
+            {
+              user: {
+                id: "friend-83",
+                idRaw: 83,
+                username: "jordan",
+                displayName: "Jordan",
+                avatar: "/fixtures/still.png",
+              },
+              createdAt: "2024-01-02T00:00:00Z",
+            },
+          ],
+        },
+      });
     }
     if (req.method === "POST" && path === "/api/v2/user/settings") {
       const envelope = parseEnvelope(await req.text());

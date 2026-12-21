@@ -106,6 +106,14 @@ export function playbackHistory() {
     return ok;
   }
 
+  function removeFromContinueWatching(key: string) {
+    if (!items.some((item) => item.ratingKey === key))
+      return Response.json({ error: "Unknown library item." }, { status: 404 });
+    const prev = history.get(key);
+    if (prev) history.set(key, { ...prev, viewOffset: 0 });
+    return new Response(null, { status: 200 });
+  }
+
   function recent() {
     return Array.from(history)
       .toReversed()
@@ -115,6 +123,7 @@ export function playbackHistory() {
   }
   return {
     update,
+    removeFromContinueWatching,
     recent,
     get: (key: string) => history.get(key) ?? { viewCount: 0, viewOffset: 0, lastViewedAt: 0 },
   };

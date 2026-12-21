@@ -2,7 +2,10 @@
 //! consumes snapshots and sends intent, including while a PIN is being linked.
 use crate::{
     artwork::{ArtworkCache, prefetch_artwork, take_staged},
-    catalog::{Catalog, Entry, PlaybackDetails, resume_ms},
+    catalog::{
+        Catalog, Collection, Entry, PlaybackDetails, Playlist, PlaylistType, SectionHub,
+        WatchlistItem, resume_ms,
+    },
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
     net::{
@@ -26,6 +29,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) enum SectionContent {
+    Hubs(Vec<SectionHub>),
+    Collections(Vec<Collection>),
+    Playlists(Vec<Playlist>),
+}
+
+pub(crate) enum LibraryCommand {
+    Collection(String, String),
+    Playlist(Playlist),
+    ChoosePlaylist(String, PlaylistType),
+    CreatePlaylist(String, PlaylistType, String),
+    AddToPlaylist(String, String),
+    DeletePlaylist(String),
+    SetWatchlist(String, bool),
+    RemoveRecent(String),
+}
+
 pub(crate) enum Command {
     Play(Box<MediaItem>),
     Next,
@@ -40,6 +60,9 @@ pub(crate) enum Command {
     Sync(Vec<Saved>),
     Create(Box<MediaItem>, Vec<u64>),
     Search(String),
+    Section(Arc<PinnedSource>, Weak<()>),
+    Library(uuid::Uuid, LibraryCommand),
+    Watchlist(Weak<()>),
     Children(String, String),
     Switch(usize),
     SetPinned(Arc<PinnedSource>, bool),
@@ -71,6 +94,12 @@ pub(crate) enum Update {
     Library(Box<Catalog>, ArtworkCache, Vec<String>),
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
+    Section(Weak<()>, Result<SectionContent>),
+    ChoosePlaylist(String, PlaylistType, Vec<Playlist>),
+    PlaylistsChanged(String),
+    Watchlist(Weak<()>, Result<Vec<WatchlistItem>>),
+    WatchlistChanged,
+    RemovedRecent(String),
     Entries(String, Arc<Vec<Entry>>),
     Thumbnails(Weak<Vec<Entry>>, ArtworkCache),
     Recent(Option<LibraryShelf>, crate::catalog::Synopses, ArtworkCache),
@@ -1177,8 +1206,53 @@ impl Worker {
             cancel.store(true, std::sync::atomic::Ordering::Release);
         }
     }
+    fn library_command(&mut self, command: LibraryCommand) -> Result<()> {
+        match command {
+            LibraryCommand::Collection(key, title) => {
+                self.entries(title, self.session.collection_children(&key)?)
+            }
+            LibraryCommand::Playlist(list) => {
+                self.entries(list.title, self.session.playlist_items(&list.rating_key)?)
+            }
+            LibraryCommand::ChoosePlaylist(key, kind) => {
+                let mut lists = self.session.playlists(None)?;
+                lists.retain(|list| !list.smart && list.playlist_type == kind);
+                (self.send)(Update::ChoosePlaylist(key, kind, lists));
+            }
+            LibraryCommand::CreatePlaylist(key, kind, title) => {
+                let list = self.session.create_playlist(kind, &title, &key)?;
+                (self.send)(Update::PlaylistsChanged(format!("Created {}.", list.title)));
+            }
+            LibraryCommand::AddToPlaylist(list, key) => {
+                self.session.add_to_playlist(&list, &key)?;
+                (self.send)(Update::PlaylistsChanged("Added to playlist.".into()));
+            }
+            LibraryCommand::DeletePlaylist(key) => {
+                self.session.delete_playlist(&key)?;
+                (self.send)(Update::PlaylistsChanged("Playlist deleted.".into()));
+            }
+            LibraryCommand::SetWatchlist(key, add) => {
+                self.session.set_watchlist(&key, add)?;
+                (self.send)(Update::WatchlistChanged);
+            }
+            LibraryCommand::RemoveRecent(key) => {
+                self.session.remove_from_continue_watching(&key)?;
+                (self.send)(Update::RemovedRecent(key));
+                self.refresh_recent()?;
+            }
+        }
+        Ok(())
+    }
+
     fn handle(&mut self, cmd: Command) -> Result<()> {
-        if !matches!(cmd, Command::Sync(_) | Command::Rooms | Command::Ready(_)) {
+        if !matches!(
+            cmd,
+            Command::Sync(_)
+                | Command::Rooms
+                | Command::Ready(_)
+                | Command::Section(..)
+                | Command::Watchlist(_)
+        ) {
             (self.send)(Update::Status(String::new()));
         }
         match cmd {
@@ -1275,6 +1349,42 @@ impl Worker {
                         send(Update::Downloaded(scope, result));
                     });
                 }
+            }
+            Command::Section(source, request) => {
+                if !self
+                    .catalog
+                    .sections
+                    .get(&source.directory_id)
+                    .is_some_and(|s| Arc::ptr_eq(s, &source))
+                {
+                    return Ok(());
+                }
+                let session = self.session.clone();
+                let send = self.send.clone();
+                thread::spawn(move || {
+                    let key = &source.directory_id;
+                    let publish = |result| send(Update::Section(request.clone(), result));
+                    if request.strong_count() > 0 {
+                        publish(session.section_hubs(key, 12).map(SectionContent::Hubs));
+                    }
+                    if request.strong_count() > 0 {
+                        publish(session.collections(key).map(SectionContent::Collections));
+                    }
+                    if request.strong_count() > 0 {
+                        publish(session.playlists(Some(key)).map(SectionContent::Playlists));
+                    }
+                });
+            }
+            Command::Library(id, command) => {
+                // Rating keys can name unrelated items after a profile or server switch.
+                if id == self.catalog.id {
+                    self.library_command(command)?;
+                }
+            }
+            Command::Watchlist(request) => {
+                let session = self.session.clone();
+                let send = self.send.clone();
+                thread::spawn(move || send(Update::Watchlist(request, session.watchlist())));
             }
             Command::Search(query) => {
                 self.entries(format!("Results for {query}"), self.session.search(&query)?)
@@ -1498,6 +1608,24 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn queued_playlist_deletion_cannot_cross_catalogs() -> TestResult {
+        with_fixture(|worker, fixture| {
+            let old = uuid::Uuid::new_v4();
+            worker.handle(Command::Library(
+                old,
+                LibraryCommand::DeletePlaylist("801".into()),
+            ))?;
+            assert!(
+                !fixture
+                    .updates
+                    .try_iter()
+                    .any(|update| matches!(update, Update::PlaylistsChanged(_)))
+            );
+            Ok(())
+        })
     }
 
     #[test]

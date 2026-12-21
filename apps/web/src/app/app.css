@@ -977,6 +977,21 @@ a.mpx-button {
   display: flex;
   justify-content: center;
 }
+/* A section's hubs, collections and playlists, stacked over its grid. */
+.web-library__shelves {
+  display: grid;
+  gap: var(--web-space-4);
+}
+/* An opened collection or playlist: back, its title and count, then its own actions. */
+.web-library__list-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--web-space-3);
+}
+.web-library__list-header .web-subtitle {
+  margin: 0;
+}
 @media (max-width: 40em) {
   .web-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1,16 +1,20 @@
-import { Result } from "effect";
+import { Effect, Result } from "effect";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Format } from "../client/format";
+import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import {
   type Channel,
-  type Library,
+  type Collection,
+  Library,
   LibrarySort,
   MediaKind,
   type MediaItem,
+  type SectionHub,
 } from "../client/library";
 import { type PinAction, SidebarPins } from "../client/pinnedSources";
-import { PlayerIcon } from "../components/ui";
+import type { Playlist } from "../client/playlists";
+import { PlayerIcon, Shelf, type ShelfTileNav, Tile } from "../components/ui";
 import { type Catalog, ChannelTile, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { Route } from "./router";
@@ -22,7 +26,8 @@ const pageSize = 60;
 const tabOrder: readonly MediaKind[] = ["movies", "tv", "music", "liveTv", "photos"];
 
 /** Grid cell shape per kind: posters for film and TV, squares for albums, cards otherwise. */
-const gridShape: Record<MediaKind, "poster" | "square" | "channel" | "photo"> = {
+type GridShape = "poster" | "square" | "channel" | "photo";
+const gridShape: Record<MediaKind, GridShape> = {
   movies: "poster",
   tv: "poster",
   music: "square",
@@ -205,8 +210,8 @@ export function LibraryView(props: {
           ))}
         </ul>
       ) : (
-        <SectionGrid
-          key={`${catalog.server.machineIdentifier}-${current.library.section.key}-${sort}`}
+        <SectionBrowser
+          key={`${catalog.server.machineIdentifier}-${current.library.section.key}`}
           client={props.client}
           catalog={catalog}
           library={current.library}
@@ -215,6 +220,362 @@ export function LibraryView(props: {
         />
       )}
     </main>
+  );
+}
+
+/** What else a section offers besides its grid: its hubs, collections and playlists. */
+export type SectionExtras = {
+  readonly hubs: readonly SectionHub[];
+  readonly collections: readonly Collection[];
+  readonly playlists: readonly Playlist[];
+};
+
+const noExtras: SectionExtras = { hubs: [], collections: [], playlists: [] };
+
+/** A collection or playlist opened from a section's shelves, shown in place of the grid. */
+export type OpenList =
+  | { readonly kind: "Collection"; readonly collection: Collection }
+  | { readonly kind: "Playlist"; readonly playlist: Playlist };
+
+/** A list whose failure is an empty list. */
+const soft = <A,>(effect: Effect.Effect<readonly A[], unknown>) =>
+  Effect.result(effect).pipe(Effect.map((r) => Result.getOrElse(r, (): readonly A[] => [])));
+
+/**
+ * Hubs, collections and playlists are extras: each loads on its own and any that fail or come
+ * back empty simply do not show, so the section grid is never held up or replaced by an error.
+ */
+function loadExtras(client: WebClient, server: VerifiedServer, sectionKey: string) {
+  return Effect.all(
+    {
+      hubs: soft(client.sectionHubs(server, sectionKey)),
+      collections: soft(client.collections(server, sectionKey)),
+      playlists: soft(client.playlists(server, sectionKey)),
+    },
+    { concurrency: 3 },
+  );
+}
+
+/** One section: its extras over the full grid, or one opened collection or playlist. */
+function SectionBrowser(props: {
+  readonly client: WebClient;
+  readonly catalog: Catalog;
+  readonly library: Library;
+  readonly sort: LibrarySort;
+  readonly onSelect: (item: MediaItem) => void;
+}) {
+  const { client, catalog, library, sort } = props;
+  const [extras, setExtras] = useState<SectionExtras>(noExtras);
+  const [open, setOpen] = useState<OpenList | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Effect.runPromise(loadExtras(client, catalog.server, library.section.key)).then(
+      (loaded) => {
+        if (!cancelled) setExtras(loaded);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, catalog.server, library.section.key]);
+
+  if (open !== null)
+    return (
+      <ListView
+        client={client}
+        catalog={catalog}
+        list={open}
+        shape={listShape(open, library)}
+        onBack={() => setOpen(null)}
+        onDeleted={(deleted) => {
+          setExtras((now) => ({
+            ...now,
+            playlists: now.playlists.filter((p) => p.ratingKey !== deleted.ratingKey),
+          }));
+          setOpen(null);
+        }}
+        onSelect={props.onSelect}
+      />
+    );
+  return (
+    <>
+      <SectionShelves
+        catalog={catalog}
+        extras={extras}
+        onSelect={props.onSelect}
+        onOpen={setOpen}
+      />
+      <SectionGrid
+        key={sort}
+        client={client}
+        catalog={catalog}
+        library={library}
+        sort={sort}
+        onSelect={props.onSelect}
+      />
+    </>
+  );
+}
+
+const listTitle = (list: OpenList) =>
+  list.kind === "Collection" ? list.collection.title : list.playlist.title;
+
+/** Grid cells for an opened list: a collection takes its section's shape, a playlist its type's. */
+const listShape = (list: OpenList, library: Library) =>
+  list.kind === "Collection"
+    ? gridShape[library.kind]
+    : ({ video: "poster", audio: "square", photo: "photo" } as const)[list.playlist.playlistType];
+
+/** Collection and playlist tiles: their own artwork, and how many items they hold. */
+function ListTile(props: {
+  readonly server: VerifiedServer;
+  readonly title: string;
+  readonly count: number | undefined;
+  readonly image: string | undefined;
+  readonly onSelect: () => void;
+  readonly nav: ShelfTileNav;
+}) {
+  return (
+    <Tile
+      shape={{ kind: "poster" }}
+      title={props.title}
+      {...(props.count === undefined ? {} : { subtitle: Format.itemCount(props.count) })}
+      {...(props.image ? { imageUrl: Library.imageUrl(props.server, props.image, 400, 600) } : {})}
+      onSelect={props.onSelect}
+      {...props.nav}
+    />
+  );
+}
+
+/** A section's hubs, then its collections and playlists, each as a shelf when it has anything. */
+export function SectionShelves(props: {
+  readonly catalog: Catalog;
+  readonly extras: SectionExtras;
+  readonly onSelect: (item: MediaItem) => void;
+  readonly onOpen: (list: OpenList) => void;
+}) {
+  const { catalog, extras } = props;
+  const { server } = catalog;
+  if (extras.hubs.length + extras.collections.length + extras.playlists.length === 0) return null;
+  return (
+    <div className="web-library__shelves">
+      {extras.hubs.map((hub) => (
+        <Shelf
+          key={hub.id}
+          id={`hub-${hub.id}`}
+          title={hub.title}
+          items={hub.items}
+          itemKey={(i) => i.ratingKey}
+          renderTile={(item, nav) => (
+            <ItemTile
+              server={server}
+              item={item}
+              channels={catalog.channels}
+              onSelect={props.onSelect}
+              nav={nav}
+            />
+          )}
+        />
+      ))}
+      {extras.collections.length > 0 ? (
+        <Shelf
+          id="shelf-collections"
+          title="Collections"
+          items={extras.collections}
+          itemKey={(c) => c.ratingKey}
+          renderTile={(collection, nav) => (
+            <ListTile
+              server={server}
+              title={collection.title}
+              count={collection.childCount}
+              image={collection.thumb}
+              onSelect={() => props.onOpen({ kind: "Collection", collection })}
+              nav={nav}
+            />
+          )}
+        />
+      ) : null}
+      {extras.playlists.length > 0 ? (
+        <Shelf
+          id="shelf-playlists"
+          title="Playlists"
+          items={extras.playlists}
+          itemKey={(p) => p.ratingKey}
+          renderTile={(playlist, nav) => (
+            <ListTile
+              server={server}
+              title={playlist.title}
+              count={playlist.leafCount}
+              image={playlist.composite ?? playlist.thumb}
+              onSelect={() => props.onOpen({ kind: "Playlist", playlist })}
+              nav={nav}
+            />
+          )}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+type ListItems =
+  | { readonly kind: "Loading" }
+  | { readonly kind: "Failed"; readonly message: string }
+  | { readonly kind: "Loaded"; readonly items: readonly MediaItem[] };
+
+type Deleting =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Confirming" }
+  | { readonly kind: "Deleting" }
+  | { readonly kind: "Failed"; readonly message: string };
+
+/** One collection's or playlist's items as a grid; playlists can be deleted from here. */
+function ListView(props: {
+  readonly client: WebClient;
+  readonly catalog: Catalog;
+  readonly list: OpenList;
+  readonly shape: GridShape;
+  readonly onBack: () => void;
+  readonly onDeleted: (playlist: Playlist) => void;
+  readonly onSelect: (item: MediaItem) => void;
+}) {
+  const { client, catalog, list } = props;
+  const [items, setItems] = useState<ListItems>({ kind: "Loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [deleting, setDeleting] = useState<Deleting>({ kind: "Idle" });
+  const ratingKey =
+    list.kind === "Collection" ? list.collection.ratingKey : list.playlist.ratingKey;
+
+  useEffect(() => {
+    let cancelled = false;
+    setItems({ kind: "Loading" });
+    runResult(
+      list.kind === "Collection"
+        ? client.collectionItems(catalog.server, ratingKey)
+        : client.playlistItems(catalog.server, ratingKey),
+    ).then((result) => {
+      if (cancelled) return;
+      setItems(
+        Result.isSuccess(result)
+          ? { kind: "Loaded", items: result.success }
+          : { kind: "Failed", message: describe(result.failure) },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, catalog.server, list.kind, ratingKey, attempt]);
+
+  async function remove(playlist: Playlist) {
+    setDeleting({ kind: "Deleting" });
+    const result = await runResult(client.deletePlaylist(catalog.server, playlist));
+    if (Result.isSuccess(result)) return props.onDeleted(playlist);
+    setDeleting({
+      kind: "Failed",
+      message: `${describe(result.failure)} "${playlist.title}" is still on ${catalog.server.name}.`,
+    });
+  }
+
+  return (
+    <ListBody
+      catalog={catalog}
+      list={list}
+      shape={props.shape}
+      items={items}
+      deleting={deleting}
+      onBack={props.onBack}
+      onRetry={() => setAttempt((a) => a + 1)}
+      onDelete={(playlist) =>
+        deleting.kind === "Confirming" ? void remove(playlist) : setDeleting({ kind: "Confirming" })
+      }
+      onCancelDelete={() => setDeleting({ kind: "Idle" })}
+      onSelect={props.onSelect}
+    />
+  );
+}
+
+/** What an opened collection or playlist shows for its load and delete state. */
+export function ListBody(props: {
+  readonly catalog: Catalog;
+  readonly list: OpenList;
+  readonly shape: GridShape;
+  readonly items: ListItems;
+  readonly deleting: Deleting;
+  readonly onBack: () => void;
+  readonly onRetry: () => void;
+  readonly onDelete: (playlist: Playlist) => void;
+  readonly onCancelDelete: () => void;
+  readonly onSelect: (item: MediaItem) => void;
+}) {
+  const { catalog, list, items, deleting } = props;
+  const title = listTitle(list);
+  return (
+    <section className="web-library__section" aria-label={title}>
+      <div className="web-library__list-header">
+        <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onBack}>
+          ‹ All items
+        </button>
+        <h2 className="web-subtitle">{title}</h2>
+        {items.kind === "Loaded" ? (
+          <span className="web-library__count">{Format.itemCount(items.items.length)}</span>
+        ) : null}
+        {list.kind === "Playlist" ? (
+          <span className="web-actions">
+            <button
+              type="button"
+              className="mpx-button"
+              data-variant={deleting.kind === "Confirming" ? "primary" : "ghost"}
+              disabled={deleting.kind === "Deleting"}
+              onClick={() => props.onDelete(list.playlist)}
+            >
+              {deleting.kind === "Confirming" ? `Delete "${title}"` : "Delete playlist"}
+            </button>
+            {deleting.kind === "Confirming" ? (
+              <button
+                type="button"
+                className="mpx-button"
+                data-variant="ghost"
+                onClick={props.onCancelDelete}
+              >
+                Keep
+              </button>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      {deleting.kind === "Failed" ? (
+        <p className="web-notice" role="alert">
+          {deleting.message}
+        </p>
+      ) : null}
+      {items.kind === "Loading" ? (
+        <p className="web-muted" role="status">
+          Loading {title}…
+        </p>
+      ) : items.kind === "Failed" ? (
+        <p className="web-notice" role="alert">
+          Could not load {title}: {items.message}{" "}
+          <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onRetry}>
+            Retry
+          </button>
+        </p>
+      ) : items.items.length === 0 ? (
+        <p className="web-muted">{title} is empty.</p>
+      ) : (
+        <ul className="web-grid" data-shape={props.shape} aria-label={`${title} items`}>
+          {items.items.map((item) => (
+            <li key={item.ratingKey}>
+              <ItemTile
+                server={catalog.server}
+                item={item}
+                channels={catalog.channels}
+                onSelect={props.onSelect}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
