@@ -8,17 +8,21 @@ public struct MultiplexTheme: Sendable, Equatable {
     public let tier: MultiplexTier
     public let palette: MultiplexPalette
     public let viewportHeight: Double
+    /// Live viewport width in points; `0` until the first layout pass reports it.
+    public let viewportWidth: Double
     public let topSafeAreaInset: CGFloat
 
     public init(
         tier: MultiplexTier,
         prefersLight: Bool,
         viewportHeight: Double,
+        viewportWidth: Double = 0,
         topSafeAreaInset: CGFloat = 0
     ) {
         self.tier = tier
         palette = MultiplexTokens.palette(for: tier, prefersLight: prefersLight)
         self.viewportHeight = viewportHeight
+        self.viewportWidth = max(0, viewportWidth)
         self.topSafeAreaInset = max(0, topSafeAreaInset)
     }
 
@@ -29,14 +33,64 @@ public struct MultiplexTheme: Sendable, Equatable {
 
     public func vh(_ percent: Double) -> CGFloat { CGFloat(percent * viewportHeight / 100) }
 
-    /// Hero height: full `heroHeightVh` on wide/TV displays, tightened (~46vh) on compact portrait
-    /// iPhones so a complete Continue Watching card sits above the floating Liquid Glass tab bar.
+    /// Compact iPhone hero as a fraction of `heroHeightVh` (~41vh plus the status-bar bleed, about
+    /// 44% of the physical screen) so a full poster row and the next shelf header clear the tab bar.
+    private static let compactHeroFraction = 0.66
+
+    /// Hero height: full `heroHeightVh` on wide/TV displays, restrained on compact portrait iPhones.
     public func heroHeight(isCompact: Bool) -> CGFloat {
-        let pct = isCompact ? MultiplexTokens.Primitive.heroHeightVh * 0.74 : MultiplexTokens.Primitive.heroHeightVh
+        let pct = isCompact
+            ? MultiplexTokens.Primitive.heroHeightVh * Self.compactHeroFraction
+            : MultiplexTokens.Primitive.heroHeightVh
         return vh(pct)
     }
 
     public var gap: CGFloat { CGFloat(capabilities.posterGapPx) * scale }
+
+    /// Tighter inter-tile gap for compact iPhone shelves and grids (half the tier poster gap).
+    public var compactGap: CGFloat { gap / 2 }
+
+    /// Full posters per compact iPhone shelf row and library grid row; shelves let the next
+    /// poster peek by half of `shelfPeekFraction` so the row reads as scrollable without crowding.
+    public static let compactPostersPerRow = 3
+
+    /// True when the viewport is a portrait phone canvas where poster rows size to width.
+    private var isPortraitViewport: Bool {
+        viewportWidth > 0 && viewportWidth < viewportHeight
+    }
+
+    /// Compact iPhone shelf poster width: three full posters plus a quiet peek of the fourth.
+    /// Falls back to `posterWidth` until width is known or in landscape.
+    public var compactPosterWidth: CGFloat {
+        guard isPortraitViewport else { return posterWidth }
+        let columns = CGFloat(Self.compactPostersPerRow)
+        let peek = CGFloat(MultiplexTokens.Primitive.shelfPeekFraction) / 2
+        let available = CGFloat(viewportWidth) - edgeInset - compactGap * columns
+        return max(0, available / (columns + peek))
+    }
+
+    /// Compact iPhone library grid column width: three posters edge to edge between insets.
+    public var compactGridPosterWidth: CGFloat {
+        compactGridWidth(columns: Self.compactPostersPerRow)
+    }
+
+    /// Compact iPhone grid column width for `columns` fixed columns between `edgeInset`s with
+    /// `compactGap` gutters. Falls back to `posterWidth` until width is known or in landscape.
+    public func compactGridWidth(columns: Int) -> CGFloat {
+        guard isPortraitViewport, columns > 0 else { return posterWidth }
+        let count = CGFloat(columns)
+        let gutters = compactGap * (count - 1)
+        return max(0, (CGFloat(viewportWidth) - edgeInset * 2 - gutters) / count)
+    }
+
+    /// One-hairline stroke (half the tier minimum stroke) for quiet artwork borders.
+    public var hairline: CGFloat { CGFloat(capabilities.minStrokePx) / 2 }
+
+    /// Quiet hairline tint shared by tile borders and glass header dividers.
+    public var hairlineColor: Color {
+        palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha / 4)
+    }
+
     public var tileRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.tileRadiusPx) }
     public var sheetRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.sheetRadiusPx) }
     public var posterWidth: CGFloat { CGFloat(capabilities.posterWidth) * scale }
@@ -73,6 +127,13 @@ public struct MultiplexTheme: Sendable, Equatable {
         return Font.custom(families.first ?? "", size: size(role), relativeTo: textStyle).weight(emphasis)
     }
 
+    /// Smallest legible text for the tier (`minTextPx`), for dense secondary metadata under tiles.
+    public var fineFont: Font {
+        let family = MultiplexTokens.Typography.textFamilies.first ?? ""
+        let size = CGFloat(MultiplexTokens.Typography.minTextPx(for: tier))
+        return Font.custom(family, size: size, relativeTo: .caption2).weight(weight)
+    }
+
     public static let fallback = MultiplexTheme(
         tier: .tier1,
         prefersLight: false,
@@ -86,13 +147,14 @@ extension EnvironmentValues {
 
 private struct ViewportMetrics: Equatable, Sendable {
     let height: Double
+    let width: Double
     let topSafeAreaInset: CGFloat
 }
 
 private struct ThemeRoot: ViewModifier {
     let tier: MultiplexTier
     @Environment(\.colorScheme) private var colorScheme
-    @State private var metrics = ViewportMetrics(height: 0, topSafeAreaInset: 0)
+    @State private var metrics = ViewportMetrics(height: 0, width: 0, topSafeAreaInset: 0)
 
     func body(content: Content) -> some View {
         let fallbackHeight = Double(MultiplexTokens.capabilities(for: tier).logicalHeight)
@@ -101,6 +163,7 @@ private struct ThemeRoot: ViewModifier {
             tier: tier,
             prefersLight: colorScheme == .light,
             viewportHeight: resolvedHeight,
+            viewportWidth: metrics.width,
             topSafeAreaInset: metrics.topSafeAreaInset
         )
         content
@@ -112,6 +175,7 @@ private struct ThemeRoot: ViewModifier {
             .onGeometryChange(for: ViewportMetrics.self) { proxy in
                 ViewportMetrics(
                     height: Double(proxy.size.height),
+                    width: Double(proxy.size.width),
                     topSafeAreaInset: proxy.safeAreaInsets.top
                 )
             } action: { newMetrics in

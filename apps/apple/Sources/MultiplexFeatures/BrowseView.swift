@@ -173,6 +173,7 @@ private struct BrowseNavigationChrome: ViewModifier {
 struct FeaturedHero: View {
     let item: MediaItem
     let bleedTop: Bool
+    let summaryWhenCompact: Bool
     let reveal: (MediaItem) -> Void
     @State private var containerWidth: CGFloat = 0
     @State private var inviteSheetVisible = false
@@ -183,9 +184,15 @@ struct FeaturedHero: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    init(item: MediaItem, bleedTop: Bool = false, reveal: @escaping (MediaItem) -> Void) {
+    init(
+        item: MediaItem,
+        bleedTop: Bool = false,
+        summaryWhenCompact: Bool = true,
+        reveal: @escaping (MediaItem) -> Void
+    ) {
         self.item = item
         self.bleedTop = bleedTop
+        self.summaryWhenCompact = summaryWhenCompact
         self.reveal = reveal
     }
 
@@ -204,10 +211,11 @@ struct FeaturedHero: View {
         let pixelHeight = Int((heroHeight * displayScale).rounded())
         MultiplexHero(
             title: item.title,
-            overline: item.heroMetadataLine,
+            overline: isCompact ? item.compactHeroEyebrow : item.heroMetadataLine,
             summary: item.summary,
             backdrop: app.artwork(item.art ?? item.grandparentArt ?? item.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
-            bleedTop: bleedTop
+            bleedTop: bleedTop,
+            summaryWhenCompact: summaryWhenCompact
         ) {
             if item.playable != nil {
                 Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {

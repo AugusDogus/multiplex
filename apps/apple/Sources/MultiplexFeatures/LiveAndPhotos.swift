@@ -183,16 +183,37 @@ private struct AlbumGrid: View {
     }
 }
 
+/// Photo grid: two fixed columns on compact iPhones, fixed-width adaptive columns elsewhere, with
+/// every tile sized to its column so 4:3 thumbnails never overlap neighbours.
 private struct PhotoGrid: View {
     let items: [MediaItem]
     let reveal: (MediaItem) -> Void
     @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    private static let compactColumns = 2
 
     var body: some View {
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let tileWidth = isCompact
+            ? theme.compactGridWidth(columns: Self.compactColumns)
+            : MultiplexTile.width(for: .photo, theme: theme) / 2
+        let spacing = isCompact ? theme.compactGap : theme.gap
+        let columns: [GridItem] = isCompact
+            ? Array(repeating: GridItem(.fixed(tileWidth), spacing: spacing), count: Self.compactColumns)
+            : [GridItem(.adaptive(minimum: tileWidth, maximum: tileWidth), spacing: spacing)]
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: MultiplexTile.width(for: .photo, theme: theme) / 2), spacing: theme.gap)], spacing: theme.gap) {
+            LazyVGrid(columns: columns, spacing: spacing) {
                 ForEach(items) { item in
-                    ItemTile(item: item, shape: .photo) { reveal(item) }
+                    ItemTile(item: item, shape: .photo, width: tileWidth) { reveal(item) }
                 }
             }
             .padding(theme.edgeInset)

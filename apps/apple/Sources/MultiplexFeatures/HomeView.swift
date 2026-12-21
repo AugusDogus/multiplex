@@ -5,31 +5,18 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-private enum HomeSubRoute: Hashable {
-    case liveTV
-    case music
-    case photos
-    case downloads
-}
-
-private struct HorizontalScrollEdges: Equatable, Sendable {
-    var leading = false
-    var trailing = false
-}
-
-/// Home tab: Continue Watching, sharp Retina full-bleed featured hero behind status bar and
-/// floating header, 1-tap access to Live TV, Music, Photos, and Offline Downloads, plus quick
-/// shelves across every media kind.
+/// Home tab: a restrained full-bleed featured hero behind the status bar and floating header,
+/// then calm curated shelves (Continue Watching, Live TV On Now, Downloaded, and one per media
+/// kind). Compact iPhones show crisp 2:3 posters three across; shelf header chevrons drill into
+/// the full library section. Every library also lives in the Library tab, never in a chip bar.
 public struct HomeView: View {
     @State private var path = NavigationPath()
     @State private var lightbox: MediaItem?
     #if os(iOS)
     @State private var isHeaderElevated = false
     #endif
-    @State private var quickStripEdges = HorizontalScrollEdges()
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -38,8 +25,15 @@ public struct HomeView: View {
 
     public var body: some View {
         let featured = featuredItem
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let serverName = app.server?.name
         #if os(iOS)
-        let isCompact = horizontalSizeClass == .compact
         let elevationThreshold: CGFloat = featured != nil
             ? max(theme.gap, theme.heroHeight(isCompact: isCompact) * 0.62)
             : theme.gap * 0.5
@@ -50,7 +44,7 @@ public struct HomeView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: theme.gap) {
                         if let featured {
-                            FeaturedHero(item: featured, bleedTop: true, reveal: { open($0) })
+                            FeaturedHero(item: featured, bleedTop: true, summaryWhenCompact: false, reveal: { open($0) })
                         } else {
                             #if os(iOS)
                             Color.clear
@@ -58,12 +52,10 @@ public struct HomeView: View {
                             #endif
                         }
 
-                        quickAccessBar
-
                         let resumeItems = continueWatchingShelfItems(excluding: featured)
                         if !resumeItems.isEmpty {
                             MultiplexShelf("Continue Watching", items: resumeItems) { item in
-                                ItemTile(item: item, shape: .still) {
+                                ItemTile(item: item, shape: isCompact ? .poster : .still) {
                                     if item.playable != nil {
                                         app.play(item)
                                     } else {
@@ -86,7 +78,12 @@ public struct HomeView: View {
 
                         let onNowAirings = app.guide.filter(\.onAir)
                         if !onNowAirings.isEmpty {
-                            MultiplexShelf("Live TV On Now", items: Array(onNowAirings.prefix(12))) { airing in
+                            MultiplexShelf(
+                                "Live TV On Now",
+                                subtitle: serverName,
+                                items: Array(onNowAirings.prefix(12)),
+                                onSeeAll: { path.append(LibraryDestination.liveTV) }
+                            ) { airing in
                                 ItemTile(item: airing.item, shape: .channel) {
                                     app.play(airing.item)
                                 }
@@ -95,8 +92,12 @@ public struct HomeView: View {
 
                         let downloaded = app.downloads.completedEntries(forServer: app.server?.machineIdentifier)
                         if !downloaded.isEmpty {
-                            MultiplexShelf("Downloaded", items: downloaded) { entry in
-                                ItemTile(item: entry.item, shape: entry.item.type == "episode" ? .still : .poster) {
+                            MultiplexShelf(
+                                "Downloaded",
+                                items: downloaded,
+                                onSeeAll: { path.append(LibraryDestination.downloads) }
+                            ) { entry in
+                                ItemTile(item: entry.item, shape: entry.item.type == "episode" && !isCompact ? .still : .poster) {
                                     app.playDownloaded(entry)
                                 }
                             }
@@ -105,7 +106,12 @@ public struct HomeView: View {
                         ForEach(quickMediaKinds, id: \.self) { kind in
                             let items = app.libraries(of: kind).flatMap(\.items)
                             if !items.isEmpty {
-                                MultiplexShelf(kind.label, items: Array(items.prefix(16))) { item in
+                                MultiplexShelf(
+                                    kind.label,
+                                    subtitle: serverName,
+                                    items: Array(items.prefix(16)),
+                                    onSeeAll: { path.append(LibraryDestination(kind: kind)) }
+                                ) { item in
                                     ItemTile(item: item, shape: ItemTile.shape(for: kind)) {
                                         open(item)
                                     }
@@ -113,6 +119,7 @@ public struct HomeView: View {
                             }
                         }
                     }
+                    .padding(.bottom, theme.gap)
                 }
                 .ignoresSafeArea(edges: .top)
                 .refreshable { await app.refresh() }
@@ -128,21 +135,16 @@ public struct HomeView: View {
                 FloatingHeroHeader(title: "Home", elevated: isHeaderElevated)
                 #endif
             }
+            // Pure canvas behind every shelf so the hero's bottom fade lands on the exact page
+            // color instead of the navigation container's system background (no seam).
+            .background(theme.palette.canvas.color.ignoresSafeArea())
             .navigationTitle("Home")
             .navigationDestination(for: MediaItem.self) { item in
                 DetailView(item: item, reveal: { open($0) })
             }
-            .navigationDestination(for: HomeSubRoute.self) { route in
-                switch route {
-                case .liveTV:
-                    LiveTVView(embedded: true)
-                case .music:
-                    BrowseView(kind: .music, embedded: true, onReveal: { open($0) })
-                case .photos:
-                    PhotosView(embedded: true, onOpenAlbum: { open($0) })
-                case .downloads:
-                    DownloadsView(embedded: true)
-                }
+            .navigationDestination(for: LibraryDestination.self) { destination in
+                LibraryDestinationContent(destination: destination, reveal: { open($0) })
+                    .navigationTitle(destination.title)
             }
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
@@ -183,82 +185,6 @@ public struct HomeView: View {
         guard let featured else { return app.continueWatching }
         let filtered = app.continueWatching.filter { $0.ratingKey != featured.ratingKey }
         return filtered.isEmpty ? app.continueWatching : filtered
-    }
-
-    private var quickAccessBar: some View {
-        let fadeWidth = theme.edgeInset * 1.25
-        let scrollThreshold = CGFloat(theme.capabilities.minStrokePx) * 2
-        return ScrollView(.horizontal) {
-            HStack(spacing: theme.gap / 2) {
-                quickPill(title: MediaKind.liveTV.label, systemImage: MediaKind.liveTV.systemImage, route: .liveTV)
-                quickPill(title: MediaKind.music.label, systemImage: MediaKind.music.systemImage, route: .music)
-                quickPill(title: MediaKind.photos.label, systemImage: MediaKind.photos.systemImage, route: .photos)
-            }
-            .padding(.vertical, theme.gap / 4)
-            .scrollTargetLayout()
-        }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.viewAligned)
-        .contentMargins(.leading, theme.edgeInset, for: .scrollContent)
-        .contentMargins(.trailing, theme.edgeInset * 1.5, for: .scrollContent)
-        .onScrollGeometryChange(for: HorizontalScrollEdges.self) { geometry in
-            let leadingOffset = geometry.contentOffset.x + geometry.contentInsets.leading
-            let maxScrollX = max(
-                0,
-                geometry.contentSize.width
-                    + geometry.contentInsets.leading
-                    + geometry.contentInsets.trailing
-                    - geometry.containerSize.width
-            )
-            return HorizontalScrollEdges(
-                leading: leadingOffset > scrollThreshold,
-                trailing: maxScrollX > scrollThreshold && leadingOffset < maxScrollX - scrollThreshold
-            )
-        } action: { _, edges in
-            quickStripEdges = edges
-        }
-        .mask {
-            let opaque = theme.palette.canvas.color
-            let clear = theme.palette.canvas.color.opacity(0)
-            HStack(spacing: 0) {
-                if quickStripEdges.leading {
-                    LinearGradient(
-                        colors: [clear, opaque],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: fadeWidth)
-                }
-                Rectangle().fill(opaque)
-                if quickStripEdges.trailing {
-                    LinearGradient(
-                        colors: [opaque, clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: fadeWidth)
-                }
-            }
-        }
-        .animation(
-            reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
-            value: quickStripEdges
-        )
-    }
-
-    private func quickPill(title: String, systemImage: String, route: HomeSubRoute) -> some View {
-        Button {
-            path.append(route)
-        } label: {
-            Label(title, systemImage: systemImage)
-                .font(theme.font(.caption).weight(.medium))
-                .foregroundStyle(theme.palette.textPrimary.color)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, theme.gap * 0.85)
-                .padding(.vertical, theme.gap * 0.45)
-                .multiplexGlass(in: Capsule(), interactive: true)
-        }
-        .multiplexPressStyle()
     }
 
     private func open(_ item: MediaItem) {

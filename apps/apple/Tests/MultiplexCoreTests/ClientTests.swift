@@ -1069,6 +1069,19 @@ struct DailyDriverLibraryTests {
         #expect(urls.last?.contains("/tv.plex.providers.epg.xmltv:73/hubs/onnow/all") == true)
     }
 
+    @Test func guideReturnsEmptyWhenOnNowFallbackIsEmptyOrForbidden() async throws {
+        let dvr = DVR(key: "73", epgIdentifier: "tv.plex.providers.epg.xmltv:73", lineup: "lineup://test", devices: nil)
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/tv.plex.providers.epg.xmltv:73/grid": FakeHTTP.json("", status: 404),
+            "10-0-0-2.abc.plex.direct/tv.plex.providers.epg.xmltv:73/hubs/onnow/all": FakeHTTP.json("", status: 200),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let start = Date(timeIntervalSince1970: 1_800)
+        let end = Date(timeIntervalSince1970: 3_600)
+        let airings = try await LibraryClient.guide(ctx, Fixtures.server, dvr: dvr, from: start, to: end)
+        #expect(airings.isEmpty)
+    }
+
     @Test func streamLabelDisambiguationAndSidecarSubtitleParsing() {
         let streams = [
             MediaStream(id: 10, streamType: 3, key: "/library/streams/10", codec: "srt", language: "English", displayTitle: "English"),

@@ -59,18 +59,17 @@ public struct ServerSwitcherMenu: View {
             }
         } label: {
             if floatingPill {
-                HStack(spacing: theme.gap / 3) {
-                    Image(systemName: "server.rack")
+                HStack(spacing: theme.gap / 4) {
                     Text(app.server?.name ?? "Server")
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(theme.font(.overline).weight(.semibold))
                         .foregroundStyle(theme.palette.textSecondary.color)
                 }
-                .font(theme.font(.caption).weight(.medium))
+                .font(theme.font(.overline).weight(.semibold))
                 .foregroundStyle(theme.palette.textPrimary.color)
-                .padding(.horizontal, theme.gap * 0.75)
-                .padding(.vertical, theme.gap * 0.4)
+                .padding(.horizontal, theme.gap * 0.6)
+                .padding(.vertical, theme.gap * 0.35)
                 .multiplexGlass(in: Capsule(), interactive: true)
             } else {
                 HStack(spacing: theme.gap / 3) {
@@ -275,9 +274,9 @@ private struct HomePinSheet: View {
 }
 
 #if os(iOS)
-/// Minimal floating header overlay for full-bleed hero screens: completely transparent over the
-/// hero artwork (logo + floating Liquid Glass server switcher pill), smoothly transitioning
-/// into a subtle Liquid Glass bar with the section title once scrolled past the hero.
+/// Whisper-quiet floating header overlay for full-bleed hero screens: Multiplex mark and a compact
+/// Liquid Glass server pill over a soft top-down canvas scrim behind the Dynamic Island, smoothly
+/// cross-fading into a subtle Liquid Glass bar with the section title once scrolled past the hero.
 struct FloatingHeroHeader: View {
     let title: String
     let elevated: Bool
@@ -287,10 +286,10 @@ struct FloatingHeroHeader: View {
     var body: some View {
         HStack(spacing: theme.gap / 2) {
             HStack(spacing: theme.gap / 2) {
-                MultiplexLogo(size: theme.size(.title))
+                MultiplexLogo(size: theme.size(.body))
                     .foregroundStyle(theme.palette.textPrimary.color)
                 Text(title)
-                    .font(theme.font(.title).weight(.semibold))
+                    .font(theme.font(.body).weight(.semibold))
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(1)
                     .opacity(elevated ? 1 : 0)
@@ -308,16 +307,32 @@ struct FloatingHeroHeader: View {
         .padding(.horizontal, theme.edgeInset)
         .padding(.vertical, theme.gap * 0.45)
         .background {
-            Rectangle()
-                .fill(.clear)
-                .multiplexGlass(in: Rectangle())
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(theme.palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha * 0.25))
-                        .frame(height: CGFloat(theme.capabilities.minStrokePx))
-                }
-                .ignoresSafeArea(edges: .top)
-                .opacity(elevated ? 1 : 0)
+            ZStack {
+                // Soft top-down scrim so the status bar, mark and pill stay legible over bright
+                // artwork or shelves scrolling beneath, without a hard header band.
+                LinearGradient(
+                    colors: [
+                        theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity / 2),
+                        theme.palette.canvas.color.opacity(0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .padding(.bottom, -theme.gap)
+                .opacity(elevated ? 0 : 1)
+
+                Rectangle()
+                    .fill(.clear)
+                    .multiplexGlass(in: Rectangle())
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(theme.hairlineColor)
+                            .frame(height: CGFloat(theme.capabilities.minStrokePx))
+                    }
+                    .opacity(elevated ? 1 : 0)
+            }
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
         }
         .animation(
             reduceMotion

@@ -7,11 +7,10 @@ import Observation
 import os
 import Security
 
-/// Primary navigation tabs on iPhone/iPad (4 primary tabs + 1 detached Search tab).
+/// Primary navigation tabs on iPhone/iPad (3 primary tabs + 1 detached Search tab).
 public enum AppTab: Hashable, Sendable {
     case home
-    case movies
-    case tv
+    case library
     case rooms
     case search
 }

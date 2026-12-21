@@ -2204,7 +2204,7 @@ public enum LibraryClient {
                 as: Metadata.self
             ).MediaContainer.Metadata ?? []
             gridAirings = items.compactMap(EpgAiring.init(gridItem:))
-        } catch let .httpStatus(_, _, status) where status == 404 {
+        } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             gridAirings = []
         } catch {
             throw error
@@ -2212,14 +2212,22 @@ public enum LibraryClient {
         if !gridAirings.isEmpty {
             return gridAirings
         }
-        let onNow = try await get(
-            ctx, server, "Load On Now guide for DVR \(dvr.key)",
-            path: "/\(provider)/hubs/onnow/all",
-            as: HubMetadata.self
-        ).MediaContainer
-        let fallbackItems = onNow.Metadata ?? onNow.Hub?.flatMap(\.items) ?? []
-        return fallbackItems.compactMap {
-            EpgAiring(onNowItem: $0, fallbackStart: start, fallbackEnd: end)
+        do throws(PlexError) {
+            let onNow = try await get(
+                ctx, server, "Load On Now guide for DVR \(dvr.key)",
+                path: "/\(provider)/hubs/onnow/all",
+                as: HubMetadata.self
+            ).MediaContainer
+            let fallbackItems = onNow.Metadata ?? onNow.Hub?.flatMap(\.items) ?? []
+            return fallbackItems.compactMap {
+                EpgAiring(onNowItem: $0, fallbackStart: start, fallbackEnd: end)
+            }
+        } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
+            return []
+        } catch .decoding {
+            return []
+        } catch {
+            throw error
         }
     }
 

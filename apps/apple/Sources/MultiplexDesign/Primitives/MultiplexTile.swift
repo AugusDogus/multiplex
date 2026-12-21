@@ -33,12 +33,14 @@ public struct MultiplexTile: View {
     let shape: Shape
     let progress: Double?
     let badge: Badge?
+    let width: CGFloat?
     let action: () -> Void
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
+    /// - Parameter width: Explicit tile width (library grids); `nil` uses the shelf width for `shape`.
     public init(
         title: String,
         subtitle: String? = nil,
@@ -46,6 +48,7 @@ public struct MultiplexTile: View {
         shape: Shape,
         progress: Double? = nil,
         badge: Badge? = nil,
+        width: CGFloat? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -54,18 +57,17 @@ public struct MultiplexTile: View {
         self.shape = shape
         self.progress = progress
         self.badge = badge
+        self.width = width
         self.action = action
     }
 
-    /// Wide shapes (stills, channels) span two poster columns plus the gap on wide/TV displays,
-    /// and a tighter proportion on compact portrait iPhones so a complete card and peek fit above
-    /// the floating Liquid Glass tab bar.
+    /// Shelf tile width. Wide shapes (stills, channels) span two poster columns plus the gap.
+    /// Compact portrait iPhones size posters so three fit across with a quiet peek of the fourth.
     public static func width(for shape: Shape, theme: MultiplexTheme, isCompact: Bool = false) -> CGFloat {
-        guard shape.aspect.ratio > 1 else { return theme.posterWidth }
-        if isCompact {
-            return theme.posterWidth * 1.55
-        }
-        return theme.posterWidth * 2 + theme.gap
+        let poster = isCompact ? theme.compactPosterWidth : theme.posterWidth
+        let gap = isCompact ? theme.compactGap : theme.gap
+        guard shape.aspect.ratio > 1 else { return poster }
+        return poster * 2 + gap
     }
 
     public var body: some View {
@@ -77,26 +79,29 @@ public struct MultiplexTile: View {
             #endif
         }()
         Button(action: action) {
-            VStack(alignment: .leading, spacing: theme.gap / 3) {
+            VStack(alignment: .leading, spacing: isCompact ? theme.gap / 6 : theme.gap / 3) {
                 art
+                    .padding(.bottom, isCompact ? theme.gap / 6 : 0)
                 Text(title)
-                    .font(theme.font(.caption))
+                    .font(isCompact ? theme.font(.overline).weight(.medium) : theme.font(.caption))
+                    .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(1)
                 if let subtitle {
                     Text(subtitle)
-                        .font(theme.font(.overline))
+                        .font(isCompact ? theme.fineFont : theme.font(.overline))
                         .foregroundStyle(theme.palette.textSecondary.color)
                         .lineLimit(1)
                 }
             }
-            .frame(width: Self.width(for: shape, theme: theme, isCompact: isCompact), alignment: .leading)
+            .frame(width: width ?? Self.width(for: shape, theme: theme, isCompact: isCompact), alignment: .leading)
         }
         .multiplexTileStyle()
         .accessibilityLabel(subtitle.map { "\(title), \($0)" } ?? title)
     }
 
     private var art: some View {
-        RoundedRectangle(cornerRadius: theme.tileRadius)
+        let radius = theme.tileRadius
+        return RoundedRectangle(cornerRadius: radius)
             .fill(theme.palette.surface3.color)
             .aspectRatio(CGFloat(shape.aspect.ratio), contentMode: .fit)
             .overlay {
@@ -110,12 +115,7 @@ public struct MultiplexTile: View {
             }
             .overlay(alignment: .bottom) {
                 if let progress, progress > 0 {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(theme.palette.accent.color)
-                            .frame(width: proxy.size.width * CGFloat(min(progress, 1)))
-                    }
-                    .frame(height: CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx))
+                    progressOverlay(CGFloat(min(progress, 1)))
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -128,7 +128,43 @@ public struct MultiplexTile: View {
                         .padding(theme.gap / 3)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(theme.hairlineColor, lineWidth: theme.hairline)
+            }
+    }
+
+    /// Rounded progress bar inset at the bottom of the artwork over a soft canvas gradient so it
+    /// reads on bright posters without a hard band.
+    private func progressOverlay(_ fraction: CGFloat) -> some View {
+        let barHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
+        let inset = theme.gap / 3
+        return ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: [
+                    theme.palette.canvas.color.opacity(0),
+                    theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: barHeight + inset * 4)
+            Capsule()
+                .fill(theme.palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha))
+                .frame(height: barHeight)
+                .overlay(alignment: .leading) {
+                    GeometryReader { proxy in
+                        Capsule()
+                            .fill(theme.palette.accent.color)
+                            .frame(width: max(barHeight, proxy.size.width * fraction))
+                    }
+                }
+                .padding(.horizontal, inset)
+                .padding(.bottom, inset)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 #endif

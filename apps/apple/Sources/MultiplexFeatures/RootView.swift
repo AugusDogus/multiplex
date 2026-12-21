@@ -213,10 +213,13 @@ struct NoticeBanner: View {
     }
 }
 
-/// Tile for any Plex item, sized and requested at the tile's pixel width.
+/// Tile for any Plex item, sized and requested at the tile's pixel width. Episodes shown as
+/// posters (compact Continue Watching) present the show poster, show title and `S1 · E1`.
 struct ItemTile: View {
     let item: MediaItem
     let shape: MultiplexTile.Shape
+    /// Explicit tile width for library grids; `nil` uses the shelf width for `shape`.
+    var width: CGFloat? = nil
     let action: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -233,10 +236,12 @@ struct ItemTile: View {
             return false
             #endif
         }()
-        let width = MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
+        let tileWidth = width ?? MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
         let artPath: String? = switch shape {
         case .poster, .album:
-            item.thumb ?? item.grandparentThumb
+            presentsAsShowPoster
+                ? (item.grandparentThumb ?? item.thumb)
+                : (item.thumb ?? item.grandparentThumb)
         case .still:
             item.type == "episode"
                 ? (item.thumb ?? item.art ?? item.grandparentArt ?? item.grandparentThumb)
@@ -245,19 +250,27 @@ struct ItemTile: View {
             item.art ?? item.thumb ?? item.grandparentArt ?? item.grandparentThumb
         }
         MultiplexTile(
-            title: item.title,
+            title: presentsAsShowPoster ? (item.grandparentTitle ?? item.title) : item.title,
             subtitle: subtitle,
-            artwork: app.artwork(artPath, width: width * displayScale, aspect: shape.aspect),
+            artwork: app.artwork(artPath, width: tileWidth * displayScale, aspect: shape.aspect),
             shape: shape,
             progress: progress,
             badge: item.playable == .live ? .live : nil,
+            width: width,
             action: action
         )
+    }
+
+    private var presentsAsShowPoster: Bool {
+        shape == .poster && item.type == "episode"
     }
 
     private var subtitle: String? {
         switch item.type {
         case "episode":
+            if presentsAsShowPoster {
+                return item.shortEpisodeCode ?? item.title
+            }
             return item.heroMetadataLine ?? item.grandparentTitle
         case "album", "track": return item.parentTitle ?? item.grandparentTitle
         default: return item.year.map(String.init)
@@ -288,6 +301,30 @@ extension MediaKind {
         case .music: "music.note"
         case .photos: "photo.on.rectangle"
         }
+    }
+}
+
+extension MediaItem {
+    /// Compact episode code for poster tiles, e.g. `S1 · E1`; `nil` for non-episodes.
+    var shortEpisodeCode: String? {
+        guard type == "episode" else { return nil }
+        switch (parentIndex, index) {
+        case let (season?, episode?): return "S\(season) · E\(episode)"
+        case (nil, let episode?): return "E\(episode)"
+        default: return nil
+        }
+    }
+
+    /// Quiet compact hero eyebrow, e.g. `Silo · S1 E1`; falls back to `heroMetadataLine`.
+    var compactHeroEyebrow: String? {
+        guard type == "episode" else { return heroMetadataLine }
+        let code: String? = switch (parentIndex, index) {
+        case let (season?, episode?): "S\(season) E\(episode)"
+        case (nil, let episode?): "E\(episode)"
+        default: nil
+        }
+        let parts = [grandparentTitle, code].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? heroMetadataLine : parts.joined(separator: " · ")
     }
 }
 #endif
