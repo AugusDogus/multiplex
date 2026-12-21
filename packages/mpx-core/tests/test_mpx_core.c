@@ -719,11 +719,18 @@ static void run_drawlist_and_layout_tests(void) {
   EXPECT(t4.viewport.w == (int16_t)mpx_tier4_caps.logical.w &&
              t4.viewport.h == (int16_t)mpx_tier4_caps.logical.h,
          "Tier 4 viewport from mpx_tokens.h");
-  EXPECT(t4.safe_rect.x == (int16_t)mpx_tier4_caps.safe.x &&
-             t4.safe_rect.y == (int16_t)mpx_tier4_caps.safe.y &&
-             t4.safe_rect.w == (int16_t)mpx_tier4_caps.safe.w &&
-             t4.safe_rect.h == (int16_t)mpx_tier4_caps.safe.h,
-         "Tier 4 7.5%% title-safe rect 592x444");
+  EXPECT(t4.safe_rect.x == 32 && t4.safe_rect.y == 24 &&
+             t4.safe_rect.w == 576 && t4.safe_rect.h == 432,
+         "Tier 4 5%% CRT action-safe rect 576x432 at (32,24)");
+  EXPECT(t4.safe_rect.x >= (int16_t)mpx_tier4_caps.safe.x &&
+             t4.safe_rect.y >= (int16_t)mpx_tier4_caps.safe.y &&
+             t4.safe_rect.x + t4.safe_rect.w <=
+                 (int16_t)(mpx_tier4_caps.safe.x + mpx_tier4_caps.safe.w) &&
+             t4.safe_rect.y + t4.safe_rect.h <=
+                 (int16_t)(mpx_tier4_caps.safe.y + mpx_tier4_caps.safe.h) &&
+             t4.safe_rect.x * 2 + t4.safe_rect.w == t4.viewport.w &&
+             t4.safe_rect.y * 2 + t4.safe_rect.h == t4.viewport.h,
+         "Tier 4 action-safe rect centered inside token title-safe rect");
   EXPECT(t4.poster_w == (int16_t)mpx_tier4_caps.poster_w &&
              t4.poster_h == (int16_t)mpx_tier4_caps.poster_h &&
              t4.poster_gap == (int16_t)mpx_tier4_caps.poster_gap,
@@ -830,7 +837,7 @@ static void run_drawlist_and_layout_tests(void) {
       EXPECT(mpx_drawlist_validate_safe_area(&list) == MPX_OK,
              "drawlist safe area / stroke / even scanline validation");
 
-      /* Explicitly assert every UI command in Tier 4 is strictly inside 592x444 safe rect */
+      /* Explicitly assert every UI command in Tier 4 is strictly inside the 576x432 action-safe rect */
       if (tiers[ti] == MPX_TIER_4) {
         for (size_t ci = 0; ci < list.cmd_count; ++ci) {
           const MpxDrawCmd *c = &list.cmds[ci];
@@ -846,13 +853,15 @@ static void run_drawlist_and_layout_tests(void) {
                        (c->rect.y + c->rect.h) <= (int16_t)MPX_TIER4_LOGICAL_H,
                    "Tier 4 full-bleed cmd %zu out of 640x480 viewport", ci);
           } else {
-            EXPECT(c->rect.x >= (int16_t)MPX_TIER4_SAFE_X &&
-                       c->rect.y >= (int16_t)MPX_TIER4_SAFE_Y &&
+            EXPECT(c->rect.x >= (int16_t)MPX_TIER4_ACTION_SAFE_X &&
+                       c->rect.y >= (int16_t)MPX_TIER4_ACTION_SAFE_Y &&
                        (c->rect.x + c->rect.w) <=
-                           (int16_t)(MPX_TIER4_SAFE_X + MPX_TIER4_SAFE_W) &&
+                           (int16_t)(MPX_TIER4_ACTION_SAFE_X +
+                                     MPX_TIER4_ACTION_SAFE_W) &&
                        (c->rect.y + c->rect.h) <=
-                           (int16_t)(MPX_TIER4_SAFE_Y + MPX_TIER4_SAFE_H),
-                   "Tier 4 cmd %zu out of 592x444 safe rect: (%d,%d,%d,%d)", ci,
+                           (int16_t)(MPX_TIER4_ACTION_SAFE_Y +
+                                     MPX_TIER4_ACTION_SAFE_H),
+                   "Tier 4 cmd %zu out of 576x432 action-safe rect: (%d,%d,%d,%d)", ci,
                    c->rect.x, c->rect.y, c->rect.w, c->rect.h);
           }
           if (c->stroke_px > 0u) {

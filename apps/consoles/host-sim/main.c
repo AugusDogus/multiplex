@@ -1465,9 +1465,12 @@ static void draw_shadow_rect_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
       double d = sdf_rounded_rect(px, py, inner_w, inner_h, rad, MPX_CORNER_ALL);
       double t = 1.0 - clamp01(d / spread);
       double falloff = t * t * (3.0 - 2.0 * t);
-      uint32_t a = (uint32_t)(base_a * falloff + 0.5);
-      if (a > 0u) {
-        put_pixel_clipped(r, x, y, rgb | a, true);
+      double a = base_a * falloff;
+      if (a > 0.25) {
+        /* Float alpha + 4x4 Bayer output dither: no stepped shadow contours */
+        put_pixel_clipped_dither(r, x, y, (double)((rgb >> 24) & 0xFFu),
+                                 (double)((rgb >> 16) & 0xFFu),
+                                 (double)((rgb >> 8) & 0xFFu), a, true);
       }
     }
   }
@@ -1504,14 +1507,6 @@ static RgbF sample_bilinear_f(const SimTexture *tex, double u, double v) {
   return out;
 }
 
-static uint32_t sample_bilinear(const SimTexture *tex, double u, double v) {
-  RgbF c = sample_bilinear_f(tex, u, v);
-  uint32_t r = (uint32_t)(c.r + 0.5);
-  uint32_t g = (uint32_t)(c.g + 0.5);
-  uint32_t b = (uint32_t)(c.b + 0.5);
-  return (r << 24) | (g << 16) | (b << 8) | 0xFFu;
-}
-
 static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
                                    bool is_video, uint16_t u0_q12,
                                    uint16_t v0_q12, uint16_t u1_q12,
@@ -1545,16 +1540,10 @@ static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
         }
       }
       double u = u0 + (u1 - u0) * (px / (double)rc.w);
-      if (!mark_ui) {
-        RgbF cf = sample_bilinear_f(tex, u, v);
-        put_pixel_clipped_dither(r, x, y, cf.r, cf.g, cf.b, cov * 255.0, false);
-      } else {
-        uint32_t col = sample_bilinear(tex, u, v);
-        if (cov < 0.998) {
-          col = scale_alpha(col, (uint32_t)(cov * 255.0 + 0.5));
-        }
-        put_pixel_clipped(r, x, y, col, true);
-      }
+      /* Float bilinear sample + 4x4 Bayer output dither on every textured
+       * quad (backdrops AND posters) so upscaled gradients never band. */
+      RgbF cf = sample_bilinear_f(tex, u, v);
+      put_pixel_clipped_dither(r, x, y, cf.r, cf.g, cf.b, cov * 255.0, mark_ui);
     }
   }
 }
@@ -1807,17 +1796,19 @@ static GateReport run_tier4_480i_gate(const SimRaster *r, const char *label) {
   rep.contrast_failures = r->contrast_failures;
 
   /*
-   * 1. Title-safe UI rect audit: x in [24, 616), y in [18, 462) -> 592x444.
-   *    Full-bleed blurred backdrop & scrims intentionally bleed edge-to-edge,
-   *    while 100% of interactive UI chrome, text, buttons, shadows & cards
-   *    MUST stay strictly inside 592x444 (overscan_ui_px == 0).
+   * 1. CRT action-safe UI rect audit: x in [32, 608), y in [24, 456) ->
+   *    576x432 (5% per edge). Full-bleed blurred backdrop & scrims
+   *    intentionally bleed edge-to-edge, while 100% of interactive UI chrome,
+   *    text, buttons, shadows & cards MUST stay strictly inside 576x432
+   *    (overscan_ui_px == 0).
    */
   for (uint32_t y = 0u; y < r->h; ++y) {
     for (uint32_t x = 0u; x < r->w; ++x) {
-      bool outside = (x < MPX_TIER4_SAFE_X ||
-                      x >= MPX_TIER4_SAFE_X + MPX_TIER4_SAFE_W ||
-                      y < MPX_TIER4_SAFE_Y ||
-                      y >= MPX_TIER4_SAFE_Y + MPX_TIER4_SAFE_H);
+      bool outside =
+          (x < (uint32_t)MPX_TIER4_ACTION_SAFE_X ||
+           x >= (uint32_t)(MPX_TIER4_ACTION_SAFE_X + MPX_TIER4_ACTION_SAFE_W) ||
+           y < (uint32_t)MPX_TIER4_ACTION_SAFE_Y ||
+           y >= (uint32_t)(MPX_TIER4_ACTION_SAFE_Y + MPX_TIER4_ACTION_SAFE_H));
       if (outside && r->ui_mask[(size_t)y * r->w + x] != 0u) {
         rep.overscan_ui_violations++;
       }

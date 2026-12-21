@@ -116,7 +116,7 @@ MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
 
   switch (tier) {
   case MPX_TIER_4:
-    /* SD 480i/480p (GameCube, Wii, PS2, Original Xbox) - 7.5% title-safe */
+    /* SD 480i/480p (GameCube, Wii, PS2, Original Xbox) - 5% CRT action-safe */
     caps = &mpx_tier4_caps;
     title_px = (uint8_t)MPX_TIER4_FONT_PX_TITLE;
     body_px = (uint8_t)MPX_TIER4_FONT_PX_BODY;
@@ -142,6 +142,12 @@ MpxLayoutMetrics mpx_layout_for_tier(MpxTier tier) {
 
   m.viewport = mpx_rect_from_token(caps->logical);
   m.safe_rect = mpx_rect_from_token(caps->safe);
+  if (tier == MPX_TIER_4) {
+    m.safe_rect.x = (int16_t)MPX_TIER4_ACTION_SAFE_X;
+    m.safe_rect.y = (int16_t)MPX_TIER4_ACTION_SAFE_Y;
+    m.safe_rect.w = (int16_t)MPX_TIER4_ACTION_SAFE_W;
+    m.safe_rect.h = (int16_t)MPX_TIER4_ACTION_SAFE_H;
+  }
   m.poster_w = (int16_t)caps->poster_w;
   m.poster_h = (int16_t)caps->poster_h;
   m.poster_gap = (int16_t)caps->poster_gap;

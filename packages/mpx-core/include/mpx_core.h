@@ -246,6 +246,16 @@ typedef struct MpxRect {
   int16_t h;
 } MpxRect;
 
+/* Tier 4 CRT action-safe rect on the 640x480 canvas: 5% horizontal (32px)
+ * and 5% vertical (24px). Tighter than the token title-safe rect so consumer
+ * CRT overscan never crops interactive UI. Must stay centered. */
+enum {
+  MPX_TIER4_ACTION_SAFE_X = 32,
+  MPX_TIER4_ACTION_SAFE_Y = 24,
+  MPX_TIER4_ACTION_SAFE_W = 576,
+  MPX_TIER4_ACTION_SAFE_H = 432
+};
+
 typedef struct MpxLayoutMetrics {
   MpxTier tier;
   MpxRect viewport;

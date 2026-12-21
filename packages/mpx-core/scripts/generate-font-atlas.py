@@ -4,7 +4,7 @@ Generate packages/mpx-core/include/mpx_font_atlas.h from system Inter fonts.
 
 Rasterizes Inter Display / Inter into compact 8-bit alpha (I8) tight-packed
 bitmaps with proportional glyph metrics, clean baselines, and descenders.
-Fits easily in GameCube's 24 MiB MEM1 (~120 KiB total in .rodata).
+Fits easily in GameCube's 24 MiB MEM1 (~140 KiB total in .rodata).
 
 Usage:
   python3 packages/mpx-core/scripts/generate-font-atlas.py
@@ -29,9 +29,10 @@ FONT_TTC_PATH = "/usr/share/fonts/inter/Inter.ttc"
 #   30: Inter Display SemiBold
 #   32: Inter Display Bold
 FACES: List[Tuple[str, int, int, bool]] = [
-    ("inter_13_sb", 12, 13, True),   # Tier 4 Caption / Metadata / Badges (crisp open counters)
+    ("inter_14_sb", 12, 14, True),   # Tier 4 Caption / Metadata / Badges (>= 14px on interlaced CRT)
     ("inter_14_md", 10, 14, True),   # Tier 4 Body / Tabs / Buttons / Card Titles
-    ("inter_18_sb", 30, 18, True),   # Tier 4 Section Headings / Wordmark / Tier 2 Caption
+    ("inter_18_sb", 30, 18, True),   # Tier 4 Section Headings / Wordmark / Tier 3 Body
+    ("inter_20_sb", 12, 20, False),  # Tier 2 Caption / Metadata (couch-distance 1080p)
     ("inter_24_md", 10, 24, False),  # Tier 2/3 Body / Tabs / Buttons / Card Titles
     ("inter_28_bd", 32, 28, True),   # Tier 4 Hero Display / Tier 2 Section Headings
     ("inter_40_bd", 32, 40, False),  # Tier 3 Hero Display / Tier 2 Hero Display (1.45x)
@@ -44,7 +45,8 @@ FACES: List[Tuple[str, int, int, bool]] = [
 #   97    : U+2022 bullet '•'
 #   98    : U+25B6 geometric play triangle '▶' (synthesized cleanly at supersample)
 #   99    : U+2318 Multiplex Command logo '⌘' (Lucide Command path, supersampled SDF)
-SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6, 0x2318]
+#   100   : U+203A single right-pointing angle quote '›' (shelf header chevron)
+SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6, 0x2318, 0x203A]
 GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS)
 
 
@@ -264,6 +266,53 @@ def rasterize_multiplex_logo(
     return (w, h, bearing_x, bearing_y, advance, bytes(data))
 
 
+def rasterize_glyph_480i_tittle(
+    font: ImageFont.FreeTypeFont, codepoint: int, px_size: int, ascent: int
+) -> Tuple[int, int, int, int, int, bytes]:
+    """
+    Small 480i faces: Inter's tittle sits 1 scanline above the stem, and the
+    interlace relaxation fills that 1-row valley, fusing 'i' into 'l'. Rebuild
+    i/j from the dotless forms (U+0131 / U+0237) plus a synthesized 2-scanline
+    dot that copies the stem's horizontal profile, separated by a hard 2-row
+    gap. Two-row features are never single-scanline peaks or valleys, so the
+    deflicker pass keeps the gap open.
+    """
+    dotless = "\u0131" if codepoint == ord("i") else "\u0237"
+    advance = int(round(font.getlength(chr(codepoint))))
+    margin = max(8, px_size // 2)
+    cw = px_size * 3 + margin * 2
+    ch_px = px_size * 3 + margin * 2
+    base_x = margin + px_size // 2
+    base_y = margin + ascent + px_size // 2
+
+    img = Image.new("L", (cw, ch_px), 0)
+    ImageDraw.Draw(img).text((base_x, base_y), dotless, fill=255, font=font, anchor="ls")
+    bbox = img.getbbox()
+    assert bbox is not None, f"dotless glyph for U+{codepoint:04X} has no ink"
+    x0, y0, x1, y1 = bbox
+    rows = [[img.getpixel((x, y)) for x in range(x0, x1)] for y in range(y0, y1)]
+
+    # First fully inked stem row (skip the antialiased x-height edge) gives the
+    # horizontal profile the dot reuses, so dot and stem share one width.
+    profile = next(r for r in rows if max(r) >= 240)
+    dot_h = 2
+    gap_h = 2
+    dot = [profile[:] for _ in range(dot_h)]
+    gap = [[0] * len(profile) for _ in range(gap_h)]
+    rows = dot + gap + rows
+    top = y0 - dot_h - gap_h
+
+    w = len(profile)
+    h = len(rows)
+    data = bytearray()
+    for r in rows:
+        data.extend(r)
+    bearing_x = x0 - base_x
+    bearing_y = top - base_y
+    advance = max(advance, bearing_x + w)
+    return (w, h, bearing_x, bearing_y, max(1, advance), bytes(data))
+
+
 def rasterize_glyph(
     font: ImageFont.FreeTypeFont,
     codepoint: int,
@@ -276,6 +325,9 @@ def rasterize_glyph(
         return rasterize_play_triangle(px_size, deflicker)
     if codepoint == 0x2318:
         return rasterize_multiplex_logo(px_size, cap_height, deflicker)
+
+    if deflicker and px_size <= 16 and codepoint in (ord("i"), ord("j")):
+        return rasterize_glyph_480i_tittle(font, codepoint, px_size, ascent)
 
     ch = chr(codepoint)
     advance = int(round(font.getlength(ch)))
@@ -502,6 +554,9 @@ def main() -> int:
   if (codepoint == 0x2318u) {
     return 99u;
   }
+  if (codepoint == 0x203Au) {
+    return 100u;
+  }
   return (size_t)('?' - 32);
 }
 
@@ -537,30 +592,32 @@ const MpxFontFace *mpx_font_atlas_select(uint8_t requested_px,
 
   if (is_tier4) {
     if (requested_px <= 13u) {
-      idx = 0u; /* 13px SemiBold */
+      idx = 0u; /* 14px SemiBold caption */
     } else if (requested_px <= 15u) {
       idx = 1u; /* 14px Medium */
     } else if (requested_px <= 22u) {
       idx = 2u; /* 18px Display SemiBold */
     } else {
-      idx = 4u; /* 28px Display Bold */
+      idx = 5u; /* 28px Display Bold */
     }
   } else {
     if (requested_px <= 13u) {
-      idx = 0u; /* 13px */
+      idx = 0u; /* 14px SemiBold */
     } else if (requested_px <= 16u) {
       idx = 1u; /* 14px */
-    } else if (requested_px <= 20u) {
+    } else if (requested_px <= 19u) {
       idx = 2u; /* 18px */
+    } else if (requested_px <= 21u) {
+      idx = 3u; /* 20px SemiBold */
     } else if (requested_px <= 26u) {
-      idx = 3u; /* 24px Medium */
+      idx = 4u; /* 24px Medium */
     } else if (requested_px <= 33u) {
-      idx = 4u; /* 28px Display Bold */
+      idx = 5u; /* 28px Display Bold */
       if (requested_px >= 31u) {
         scale_q8 = (uint16_t)(((uint32_t)requested_px * 256u) / 28u);
       }
     } else {
-      idx = 5u; /* 40px Display Bold */
+      idx = 6u; /* 40px Display Bold */
       if (requested_px > 42u) {
         scale_q8 = (uint16_t)(((uint32_t)requested_px * 256u) / 40u);
       }
