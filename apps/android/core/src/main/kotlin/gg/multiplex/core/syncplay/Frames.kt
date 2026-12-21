@@ -184,6 +184,9 @@ object Frames {
 
     fun pong(value: JsonElement): String = buildJsonObject { put("Pong", value) }.toString()
 
+    /** Liveness probe; the server answers with `{"Pong": value}`, and any reply proves the link is alive. */
+    fun ping(value: Long): String = buildJsonObject { put("Ping", value) }.toString()
+
     /**
      * Reply to a counter-only heartbeat or server change: echoes the server counter (0 for a plain
      * tick) and the server's ping plus our latency stamp, as Plex clients do.

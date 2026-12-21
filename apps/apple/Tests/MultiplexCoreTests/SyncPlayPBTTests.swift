@@ -138,6 +138,7 @@ private enum OutboundFrameCase: Sendable {
     case hello(username: String, room: String)
     case state(commandID: UInt64, paused: Bool, positionMs: UInt64, doSeek: Bool, nowMs: UInt64)
     case serverAck(server: UInt64, paused: Bool, positionMs: UInt64, ping: [String: JSONValue]?, nowMs: UInt64)
+    case ping(JSONValue)
     case pong(JSONValue)
     case list
     case chat(id: String, body: String, nowMs: UInt64)
@@ -190,6 +191,7 @@ private enum OutboundFrameCase: Sendable {
                 nowMs: try d.draw(.uint64(in: 0...86_400_000))
             )
         },
+        jsonValueGen.map(OutboundFrameCase.ping),
         jsonValueGen.map(OutboundFrameCase.pong),
         Gen.constant(OutboundFrameCase.list),
         Gen.record { d in
@@ -336,6 +338,57 @@ private struct AudioMatchInput: Sendable {
     }
 }
 
+private enum WatchdogStep: Sendable {
+    case tick(deltaMs: UInt64)
+    case inbound(deltaMs: UInt64)
+    case blackhole(idleExtraMs: UInt64, pongExtraMs: UInt64)
+}
+
+private struct WatchdogScheduleInput: Sendable {
+    let idlePingMs: UInt64
+    let pongTimeoutMs: UInt64
+    let startedAtMs: UInt64
+    let timelySteps: [WatchdogStep]
+    let mixedSteps: [WatchdogStep]
+    let blackholeIdleExtraMs: UInt64
+    let blackholePongExtraMs: UInt64
+
+    static let gen: Gen<WatchdogScheduleInput> = Gen.record { d in
+        let idlePingMs = try d.draw(.uint64(in: 50...30_000))
+        let pongTimeoutMs = try d.draw(.uint64(in: 20...15_000))
+        let startedAtMs = try d.draw(.uint64(in: 0...100_000))
+
+        let timelyStepGen: Gen<WatchdogStep> = Gen.frequency([
+            (weight: 5, gen: Gen.uint64(in: 0...max(1, idlePingMs / 2)).map(WatchdogStep.tick)),
+            (weight: 3, gen: Gen.uint64(in: 0...max(1, idlePingMs / 3)).map(WatchdogStep.inbound)),
+        ])
+
+        let mixedStepGen: Gen<WatchdogStep> = Gen.frequency([
+            (weight: 4, gen: Gen.uint64(in: 0...(idlePingMs + pongTimeoutMs + 5_000)).map(WatchdogStep.tick)),
+            (weight: 4, gen: Gen.uint64(in: 0...(idlePingMs + pongTimeoutMs)).map(WatchdogStep.inbound)),
+            (
+                weight: 1,
+                gen: Gen.record { s in
+                    WatchdogStep.blackhole(
+                        idleExtraMs: try s.draw(.uint64(in: 0...10_000)),
+                        pongExtraMs: try s.draw(.uint64(in: 0...10_000))
+                    )
+                }
+            ),
+        ])
+
+        return WatchdogScheduleInput(
+            idlePingMs: idlePingMs,
+            pongTimeoutMs: pongTimeoutMs,
+            startedAtMs: startedAtMs,
+            timelySteps: try d.draw(.array(timelyStepGen, minLength: 2, maxLength: 32)),
+            mixedSteps: try d.draw(.array(mixedStepGen, minLength: 1, maxLength: 32)),
+            blackholeIdleExtraMs: try d.draw(.uint64(in: 0...20_000)),
+            blackholePongExtraMs: try d.draw(.uint64(in: 0...20_000))
+        )
+    }
+}
+
 // MARK: - Properties
 
 @Suite("MultiplexCore TearPBT properties")
@@ -360,8 +413,16 @@ struct SyncPlayPBTTests {
                 case .abandonClaim:
                     machine.abandonClaim()
                     try cx.assert(machine.authority == .confirmed, "abandonClaim must confirm authority")
-                    try cx.assert(machine.commandID == before.commandID, "abandonClaim must preserve commandID")
-                    cx.collect("abandon_claim")
+                    if before.authority == .claimed, let confirmed = before.lastConfirmed {
+                        try cx.assert(machine.commandID == confirmed.commandID, "abandonClaim must roll back commandID to last confirmed")
+                        try cx.assert(machine.paused == confirmed.paused, "abandonClaim must roll back paused to last confirmed")
+                        try cx.assert(machine.positionMs == confirmed.positionMs, "abandonClaim must roll back positionMs to last confirmed")
+                        try cx.assert(machine.lastUpdateMs == confirmed.lastUpdateMs, "abandonClaim must roll back lastUpdateMs to last confirmed")
+                        cx.collect("abandon_claim_rollback")
+                    } else {
+                        try cx.assert(machine.commandID == before.commandID, "abandonClaim without prior confirmed state must preserve commandID")
+                        cx.collect("abandon_claim_noop")
+                    }
 
                 case let .localPlay(deltaMs, pos):
                     nowMs += deltaMs
@@ -580,6 +641,12 @@ struct SyncPlayPBTTests {
                     try cx.assert(state.ping?[k] == v, "ping key \(k) lost in serverAck round-trip")
                 }
 
+            case let .ping(payload):
+                cx.collect("ping")
+                let wire = try SyncPlayFrames.ping(payload)
+                let decoded = try SyncPlayFrames.decode(wire)
+                try cx.assert(decoded == .ping(payload), "ping payload mismatch: \(decoded) != \(payload)")
+
             case let .pong(payload):
                 cx.collect("pong")
                 let wire = try SyncPlayFrames.pong(payload)
@@ -733,6 +800,145 @@ struct SyncPlayPBTTests {
             } else {
                 cx.collect("partial_matched")
             }
+        }
+    }
+
+    @Test(.tearProperty())
+    func livenessWatchdogTimelyInboundPingOrderingAndBlackholeTimeout() throws {
+        try checkProperty(WatchdogScheduleInput.gen) { cx, input in
+            let budget = input.idlePingMs + input.pongTimeoutMs
+
+            // 1. Timely inbound schedule: while inbound frames arrive strictly within
+            //    `idlePingMs + pongTimeoutMs`, the watchdog NEVER times out.
+            var timely = SyncPlayLivenessWatchdog(
+                idlePingMs: input.idlePingMs,
+                pongTimeoutMs: input.pongTimeoutMs,
+                startedAtMs: input.startedAtMs
+            )
+            var timelyNow = input.startedAtMs
+            var timelyLastInbound = input.startedAtMs
+            for step in input.timelySteps {
+                switch step {
+                case let .tick(deltaMs):
+                    let candidate = timelyNow + deltaMs
+                    if candidate - timelyLastInbound >= budget {
+                        let refreshAt = timelyLastInbound + budget - 1
+                        timelyNow = max(timelyNow, refreshAt)
+                        timely.recordInbound(nowMs: timelyNow)
+                        timelyLastInbound = timelyNow
+                    } else {
+                        timelyNow = candidate
+                    }
+                    let action = timely.poll(nowMs: timelyNow)
+                    try cx.assert(action != .timedOut, "watchdog timed out despite timely inbound within \(budget)ms")
+                    if action == .sendPing {
+                        try cx.assert(timelyNow - timelyLastInbound >= input.idlePingMs, "sendPing fired before idlePingMs")
+                        cx.collect("timely_ping")
+                    }
+                case let .inbound(deltaMs):
+                    let candidate = timelyNow + deltaMs
+                    timelyNow = min(candidate, timelyLastInbound + budget - 1)
+                    timely.recordInbound(nowMs: timelyNow)
+                    timelyLastInbound = timelyNow
+                    try cx.assert(timely.state == .healthy(lastInboundMs: timelyNow))
+                case .blackhole:
+                    break
+                }
+            }
+            // Boundary check: ping at idlePingMs, survive pongTimeoutMs - 1, then recover on inbound.
+            timelyNow = max(timelyNow, timelyLastInbound + input.idlePingMs)
+            let boundaryPing = timely.poll(nowMs: timelyNow)
+            if case .awaitingPong(let pingSentAt) = timely.state {
+                let beforeDeadline = pingSentAt + input.pongTimeoutMs - 1
+                timelyNow = max(timelyNow, beforeDeadline)
+                try cx.assert(timely.poll(nowMs: timelyNow) == .none, "timed out 1ms before pongTimeoutMs")
+                timely.recordInbound(nowMs: timelyNow)
+                try cx.assert(timely.state == .healthy(lastInboundMs: timelyNow), "inbound before deadline must restore healthy")
+            } else {
+                try cx.fail("expected awaitingPong after idlePingMs, got \(boundaryPing) / \(timely.state)")
+            }
+
+            // 2. Arbitrary mixed schedule: `.sendPing` ALWAYS precedes `.timedOut`, pings are
+            //    never spammed while awaiting pong, and timeout never fires before full budget.
+            var mixed = SyncPlayLivenessWatchdog(
+                idlePingMs: input.idlePingMs,
+                pongTimeoutMs: input.pongTimeoutMs,
+                startedAtMs: input.startedAtMs
+            )
+            var nowMs = input.startedAtMs
+            var lastInboundMs = input.startedAtMs
+            var pingSentAtMs: UInt64?
+            var hasTimedOut = false
+
+            for step in input.mixedSteps {
+                switch step {
+                case let .tick(deltaMs):
+                    nowMs += deltaMs
+                    let action = mixed.poll(nowMs: nowMs)
+                    switch action {
+                    case .none:
+                        try cx.assert(!hasTimedOut, "timed-out watchdog must not return .none")
+                        if let pingAt = pingSentAtMs {
+                            try cx.assert(nowMs - pingAt < input.pongTimeoutMs, "failed to time out once pongTimeoutMs elapsed")
+                        } else {
+                            try cx.assert(nowMs - lastInboundMs < input.idlePingMs, "failed to send ping once idlePingMs elapsed")
+                        }
+                    case .sendPing:
+                        try cx.assert(!hasTimedOut, "timed-out watchdog must not emit .sendPing")
+                        try cx.assert(pingSentAtMs == nil, "watchdog emitted duplicate .sendPing while already awaiting pong")
+                        try cx.assert(nowMs - lastInboundMs >= input.idlePingMs, ".sendPing fired before idlePingMs elapsed")
+                        pingSentAtMs = nowMs
+                        cx.collect("mixed_send_ping")
+                    case .timedOut:
+                        if !hasTimedOut {
+                            guard let pingAt = pingSentAtMs else {
+                                try cx.fail(".timedOut emitted without a preceding .sendPing")
+                            }
+                            try cx.assert(nowMs - pingAt >= input.pongTimeoutMs, ".timedOut fired before pongTimeoutMs elapsed")
+                            try cx.assert(nowMs - lastInboundMs >= budget, ".timedOut fired before idlePingMs + pongTimeoutMs")
+                            hasTimedOut = true
+                            cx.collect("mixed_timed_out")
+                        }
+                    }
+
+                case let .inbound(deltaMs):
+                    nowMs += deltaMs
+                    mixed.recordInbound(nowMs: nowMs)
+                    if !hasTimedOut {
+                        lastInboundMs = nowMs
+                        pingSentAtMs = nil
+                        try cx.assert(mixed.state == .healthy(lastInboundMs: nowMs))
+                        cx.collect("mixed_inbound_reset")
+                    } else {
+                        try cx.assert(mixed.state == .timedOut, "recordInbound must not revive a timed-out watchdog")
+                    }
+
+                case let .blackhole(idleExtraMs, pongExtraMs):
+                    if !hasTimedOut {
+                        if pingSentAtMs == nil {
+                            nowMs = max(nowMs, lastInboundMs + input.idlePingMs) + idleExtraMs
+                            let pingAction = mixed.poll(nowMs: nowMs)
+                            try cx.assert(pingAction == .sendPing, "prolonged silence must emit .sendPing before .timedOut")
+                            pingSentAtMs = nowMs
+                        }
+                        nowMs = max(nowMs, (pingSentAtMs ?? nowMs) + input.pongTimeoutMs) + pongExtraMs
+                        let timeoutAction = mixed.poll(nowMs: nowMs)
+                        try cx.assert(timeoutAction == .timedOut, "prolonged silence after ping must trigger .timedOut")
+                        hasTimedOut = true
+                        cx.collect("mixed_blackhole_timeout")
+                    }
+                }
+            }
+
+            // 3. Prolonged silence after reset ALWAYS emits `.sendPing` first (even on a single
+            //    giant clock jump past `idlePingMs + pongTimeoutMs`), then `.timedOut`.
+            mixed.reset(nowMs: nowMs)
+            try cx.assert(mixed.state == .healthy(lastInboundMs: nowMs))
+            nowMs += input.idlePingMs + input.blackholeIdleExtraMs
+            try cx.assert(mixed.poll(nowMs: nowMs) == .sendPing, "first poll after prolonged silence must emit .sendPing")
+            nowMs += input.pongTimeoutMs + input.blackholePongExtraMs
+            try cx.assert(mixed.poll(nowMs: nowMs) == .timedOut, "second poll after pongTimeoutMs must emit .timedOut")
+            try cx.assert(mixed.nextDeadlineMs() == nil)
         }
     }
 }

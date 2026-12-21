@@ -109,6 +109,8 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   if (sink.received != response.body_len)
     return MPX_ERR_INCOMPLETE;
   if (sink.kind == TRANSPORT_STREAM) {
+    if (p->ts.used)
+      return MPX_ERR_INCOMPLETE;
     /* A segment may continue a PES without starting another one. */
     if (p->ts.video_pes_count <= prev_v_pes &&
         p->ts.audio_pes_count <= prev_a_pes &&
@@ -148,6 +150,26 @@ static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
   return MPX_OK;
 }
 
+static MpxStatus fetch_media(MpxMediaPlayer *p, const char *url, BodyKind kind,
+                             bool discontinuity) {
+  /* Streaming delivers PES slices before the HTTP transfer is complete.
+   * Keep only the demuxer checkpoint, never a second copy of the segment. */
+  MpxTsDemuxer before = p->ts;
+  if (discontinuity) {
+    p->ts.used = 0;
+    p->ts.video.active = p->ts.audio.active = false;
+  }
+  MpxStatus st = fetch(p, url, kind);
+  if (st != MPX_OK) {
+    bool delivered = p->ts.video_bytes != before.video_bytes ||
+                     p->ts.audio_bytes != before.audio_bytes;
+    p->ts = before;
+    if (delivered && p->on_seek)
+      p->on_seek(p->on_seek_ctx, p->segment_end_ms);
+  }
+  return st;
+}
+
 static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
   /* Skip complete segments when seeking. Fetch only the one covering target. */
   for (;;) {
@@ -171,11 +193,8 @@ static MpxStatus next_segment(MpxMediaPlayer *p, uint64_t target) {
       mpx_hls_ring_pop(&p->hls, NULL);
       continue;
     }
-    if (seg->discontinuity) {
-      p->ts.used = 0;
-      p->ts.video.active = p->ts.audio.active = false;
-    }
-    MpxStatus st = fetch(p, seg->uri, TRANSPORT_STREAM);
+    MpxStatus st =
+        fetch_media(p, seg->uri, TRANSPORT_STREAM, seg->discontinuity);
     if (st != MPX_OK)
       return st;
     p->segment_start_ms = p->segment_end_ms;
@@ -193,7 +212,7 @@ static MpxStatus direct_media(MpxMediaPlayer *p) {
   size_t n = strcspn(p->url, "?");
   bool ts = (n >= 3 && !memcmp(p->url + n - 3, ".ts", 3)) ||
             (n >= 7 && !memcmp(p->url + n - 7, ".mpegts", 7));
-  MpxStatus st = fetch(p, p->url, ts ? TRANSPORT_STREAM : DIRECT);
+  MpxStatus st = fetch_media(p, p->url, ts ? TRANSPORT_STREAM : DIRECT, false);
   if (st != MPX_OK || p->segments_fetched)
     return st;
   const uint8_t *b = p->net_buf;

@@ -50,6 +50,13 @@ void mpx_sync_set_authority(MpxSyncState *state, MpxSyncAuthority authority) {
   if (state == NULL) {
     return;
   }
+  if (authority == MPX_AUTH_CLAIMED && state->authority == MPX_AUTH_CONFIRMED) {
+    state->confirmed_command_id = state->command_id;
+    state->confirmed_position_ms = state->position_ms;
+    state->confirmed_update_ms = state->last_update_ms;
+    state->confirmed_playback_rate = state->playback_rate;
+    state->confirmed_paused = state->paused;
+  }
   state->authority = authority;
 }
 
@@ -58,6 +65,18 @@ static int32_t rate_to_milli(double rate) {
     return 0;
   }
   return (int32_t)(rate * 1000.0 + 0.5);
+}
+
+void mpx_sync_rollback_unacked(MpxSyncState *state) {
+  if (!state || state->authority != MPX_AUTH_CLAIMED)
+    return;
+  state->command_id = state->confirmed_command_id;
+  state->position_ms = state->confirmed_position_ms;
+  state->last_update_ms = state->confirmed_update_ms;
+  state->playback_rate = state->confirmed_playback_rate;
+  state->rate_milli = rate_to_milli(state->playback_rate);
+  state->paused = state->confirmed_paused;
+  state->authority = MPX_AUTH_CONFIRMED;
 }
 
 uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
@@ -203,10 +222,10 @@ MpxSyncOutcome mpx_sync_apply(MpxSyncState *state, const MpxSyncEvent *event) {
   }
 
   /* Local seek / pause / play increments command counter monotonically & claims authority */
+  mpx_sync_set_authority(state, MPX_AUTH_CLAIMED);
   if (state->command_id < UINT64_MAX) {
     state->command_id += 1u;
   }
-  state->authority = MPX_AUTH_CLAIMED;
   if (event->kind == MPX_SYNC_EVT_LOCAL_PAUSE) {
     state->paused = true;
   } else if (event->kind == MPX_SYNC_EVT_LOCAL_PLAY) {

@@ -13,6 +13,9 @@ import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
+import gg.multiplex.core.playback.TrackSwitchCoordinator
+import gg.multiplex.core.playback.TrackSwitchCoordinator.ServerSelection
+import gg.multiplex.core.playback.TrackSwitchCoordinator.Ticket
 import gg.multiplex.core.playback.Viewport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -51,7 +54,8 @@ data class VideoPlayback(
  * server (`PUT /library/parts/{id}`); the player switches in place when it can, otherwise the
  * stream is re-planned at the current position with a fresh transcode session. Saves and the
  * re-plans that follow them run one at a time under [saving], so a transcode never starts before
- * the selection it reads is persisted. A monotonic ticket lets only the newest pick re-plan.
+ * the selection it reads is persisted. [TrackSwitchCoordinator]'s monotonic tickets let only the
+ * newest pick re-plan.
  * Main-thread confined, like [TranscodeSessions].
  */
 class TrackSwitcher(
@@ -70,15 +74,7 @@ class TrackSwitcher(
     private val _video = MutableStateFlow<VideoPlayback?>(null)
     val video: StateFlow<VideoPlayback?> = _video.asStateFlow()
 
-    private sealed interface ServerSelection {
-        data class Confirmed(val selection: StreamSelection) : ServerSelection
-        data object Unknown : ServerSelection
-    }
-
-    private var ticket = 0L
-    private var latestPick = 0L
-    private var sessionId = 0L
-    private var serverSelection: ServerSelection? = null
+    private val order = TrackSwitchCoordinator()
     private var applyJob: Job? = null
     private val saving = Mutex()
 
@@ -95,9 +91,7 @@ class TrackSwitcher(
 
     /** Tracks [playback], which was just loaded (null when no on-demand video plays). Picks in flight go stale. */
     fun track(playback: VideoPlayback?) {
-        sessionId++
-        latestPick = ++ticket
-        serverSelection = playback?.selection?.let { ServerSelection.Confirmed(it) }
+        order.track(playback?.selection)
         burnRequired = emptySet()
         audioTranscodeRequired = emptySet()
         loaded(playback)
@@ -109,10 +103,9 @@ class TrackSwitcher(
             playerOnly(request)
             return null
         }
-        val mine = ++ticket
-        latestPick = mine
+        val mine = order.pick()
         return saving.withLock {
-            if (mine != ticket) return@withLock null
+            if (!order.isCurrent(mine)) return@withLock null
             val current = _video.value ?: return@withLock null
             val part = current.item.firstPart
             val server = current.server
@@ -123,8 +116,8 @@ class TrackSwitcher(
             val next = TrackSwitching.selection(request, current.selection) ?: return@withLock null
             // A quality barrier waits for an in-place pick already saving. A newer track pick
             // always replaces it, and only the newest operation may start a new stream.
-            fun stale() = mine != latestPick || (mine != ticket && decision !is TrackSwitch.Native)
-            val previousServerSelection = serverSelection
+            fun stale() = order.isStale(mine, inPlace = decision is TrackSwitch.Native)
+            val previousServerSelection = order.server
             val saveError = if (canSave && decision !is TrackSwitch.Unavailable) persist(server, partId, next) else null
             if (stale()) return@withLock null
             // Media3 may have refreshed the track groups while PMS was saving.
@@ -139,7 +132,7 @@ class TrackSwitcher(
             if (failure == null || stale()) return@withLock null
             // Restore a confirmed change (including a superseded pick) immediately. A lost
             // response alone can wait until the next operation that needs Plex.
-            val confirmed = if (saveError == null) serverSelection else previousServerSelection
+            val confirmed = if (saveError == null) order.server else previousServerSelection
             val restore = confirmed is ServerSelection.Confirmed && confirmed.selection != current.selection
             val warning = if (canSave && restore) reconcile(current) else null
             when {
@@ -150,7 +143,7 @@ class TrackSwitcher(
         }
     }
 
-    private suspend fun applySelection(proposed: VideoPlayback, decision: TrackSwitch, mine: Long): String? =
+    private suspend fun applySelection(proposed: VideoPlayback, decision: TrackSwitch, mine: Ticket): String? =
         when (decision) {
             is TrackSwitch.Native -> {
                 val failure = applyToPlayer { perform(decision.action) }
@@ -169,12 +162,12 @@ class TrackSwitcher(
         val current = _video.value ?: return null
         if (current.entry.nowPlaying.local) return null
         if (!online || current.server == null) return TrackSwitching.NEEDS_SERVER
-        val mine = ++ticket
+        val mine = order.barrier()
         return saving.withLock {
-            if (mine != ticket) return@withLock null
+            if (!order.isCurrent(mine)) return@withLock null
             val now = _video.value ?: return@withLock null
             val warning = reconcile(now)
-            if (mine != ticket) return@withLock null
+            if (!order.isCurrent(mine)) return@withLock null
             if (warning != null) return@withLock "Quality is unchanged. $warning"
             // At Original a transcode only burns a subtitle the player could not render itself.
             val subtitle = now.selection.subtitleStreamId
@@ -183,7 +176,7 @@ class TrackSwitcher(
     }
 
     /** Plan off the player thread. Only a current plan can replace the playing session. */
-    private suspend fun reload(playback: VideoPlayback, burnSubtitles: Boolean, mine: Long): String? {
+    private suspend fun reload(playback: VideoPlayback, burnSubtitles: Boolean, mine: Ticket): String? {
         val server = playback.server ?: return TrackSwitching.NEEDS_SERVER
         val transcodeAudio = playback.selection.audioStreamId in audioTranscodeRequired
         val planned = withContext(planDispatcher) {
@@ -192,7 +185,7 @@ class TrackSwitcher(
                 burnSubtitles = burnSubtitles, transcodeAudio = transcodeAudio, newSession = newSession,
             )
         }
-        if (mine != ticket) return null
+        if (!order.isCurrent(mine)) return null
         val intent = when (planned) {
             is PlexResult.Err -> return "${planned.error.message} The current stream keeps playing."
             is PlexResult.Ok -> planned.value
@@ -232,22 +225,17 @@ class TrackSwitcher(
 
     /** Drain an issued PUT even when its caller is cancelled, before releasing the FIFO mutex. */
     private suspend fun persist(server: VerifiedServer, partId: Long, selection: StreamSelection): PlexError? {
-        val session = sessionId
+        val session = order.session()
         val saved = withContext(NonCancellable) { library.selectStreams(server, partId, selection) }
-        if (session == sessionId) {
-            serverSelection = when (saved) {
-                is PlexResult.Ok -> ServerSelection.Confirmed(selection)
-                // Plex may have applied the PUT before the connection failed.
-                is PlexResult.Err -> ServerSelection.Unknown
-            }
-        }
+        // Plex may have applied a failed PUT before the connection dropped, so a failure is unknown.
+        order.recordSave(session, selection, saved = saved is PlexResult.Ok)
         currentCoroutineContext().ensureActive()
         return saved.errorOrNull()
     }
 
     private suspend fun reconcile(current: VideoPlayback): String? {
         val committed = current.selection
-        if (serverSelection == ServerSelection.Confirmed(committed)) return null
+        if (order.isConfirmed(committed)) return null
         val server = current.server ?: return TrackSwitching.NEEDS_SERVER
         val partId = current.item.firstPart?.id ?: return TrackSwitching.NEEDS_SERVER
         val failure = persist(server, partId, committed) ?: return null
@@ -260,9 +248,9 @@ class TrackSwitcher(
         val loaded = _video.value ?: return
         applyJob = scope.launch {
             engine.tracks.first { it.audio.isNotEmpty() || it.subtitles.isNotEmpty() }
-            val mine = ticket
+            val mine = order.current()
             saving.withLock {
-                if (mine != ticket) return@launch
+                if (!order.isCurrent(mine)) return@launch
                 val now = _video.value?.takeIf { it.entry == loaded.entry } ?: return@launch
                 val plan = TrackSwitching.onLoad(now.transport, now.item.firstPart, engine.tracks.value)
                 val audio = plan.audioTranscodeRequired?.takeUnless { it in audioTranscodeRequired }
@@ -277,9 +265,9 @@ class TrackSwitcher(
                 } else {
                     reconcile(now)
                 }
-                if (mine != ticket) return@launch
+                if (!order.isCurrent(mine)) return@launch
                 val failure = warning ?: reload(now, burnSubtitles = burn != null, mine) ?: return@launch
-                if (mine == ticket) fallbackFailed(now, plan, failure)
+                if (order.isCurrent(mine)) fallbackFailed(now, plan, failure)
             }
         }
     }

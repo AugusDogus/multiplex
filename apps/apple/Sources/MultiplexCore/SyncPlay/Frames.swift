@@ -230,6 +230,14 @@ public enum SyncPlayFrames {
         ])]))
     }
 
+    public static func ping(_ value: JSONValue) throws(PlexError) -> String {
+        try encode(.object(["Ping": value]))
+    }
+
+    public static func ping(nowMs: UInt64) throws(PlexError) -> String {
+        try ping(.integer(Int64(clamping: nowMs)))
+    }
+
     public static func pong(_ value: JSONValue) throws(PlexError) -> String {
         try encode(.object(["Pong": value]))
     }

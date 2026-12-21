@@ -27,11 +27,61 @@ export type SyncPlayOptions = {
   readonly now?: () => number;
   /** Measured player position, so heartbeats correct real drift rather than modelled drift. */
   readonly localPositionMs?: () => number | undefined;
+  /** Silent-link detection; defaults to {@link Liveness.live}. `"off"` disables it. */
+  readonly liveness?: Liveness | "off";
 };
+
+/**
+ * How long an open link may stay silent. After `idlePingMs` with no inbound frame the peer sends
+ * a `Ping`; if nothing at all arrives within `pongTimeoutMs` after that, the link is dead even
+ * though no FIN or RST ever came (a NAT or proxy blackhole), and the session closes it.
+ */
+export type Liveness = { readonly idlePingMs: number; readonly pongTimeoutMs: number };
+
+export const Liveness = {
+  live: { idlePingMs: 15_000, pongTimeoutMs: 5_000 },
+} as const satisfies Record<string, Liveness>;
+
+/** Close code and reason for a link the watchdog declared dead. */
+const heartbeatTimeout = { code: 4000, reason: "Heartbeat timeout" } as const;
+
+/**
+ * Timers for one socket's liveness: `alive` on every inbound frame restarts the idle window;
+ * when it lapses `probe` runs and a deadline starts, and if that lapses too `expire` runs.
+ */
+function watchdog(
+  config: Liveness | "off",
+  handlers: { readonly probe: () => void; readonly expire: () => void },
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+  const arm = (ms: number, then: () => void) => {
+    stop();
+    timer = setTimeout(then, ms);
+  };
+  return {
+    alive() {
+      if (config === "off") return;
+      const { idlePingMs, pongTimeoutMs } = config;
+      arm(idlePingMs, () => {
+        handlers.probe();
+        arm(pongTimeoutMs, () => {
+          timer = undefined;
+          handlers.expire();
+        });
+      });
+    },
+    stop,
+  };
+}
+type Watchdog = ReturnType<typeof watchdog>;
 
 type Link =
   | { readonly kind: "Idle" }
-  | { readonly kind: "Open"; readonly socket: WebSocket }
+  | { readonly kind: "Open"; readonly socket: WebSocket; readonly watchdog: Watchdog }
   | { readonly kind: "Closed" };
 
 const recentReactions = 32;
@@ -43,6 +93,7 @@ const recentReactions = 32;
 export function connectSyncPlay(options: SyncPlayOptions) {
   const now = options.now ?? Date.now;
   const timeoutMs = options.timeoutMs ?? 8000;
+  const liveness = options.liveness ?? Liveness.live;
   let link: Link = { kind: "Idle" };
   let state: ArbiterState = Arbiter.initial(options.username, now());
   let confirmed: ArbiterState = state;
@@ -94,6 +145,15 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         : undefined;
     if (current.authority.kind === "Claimed") return undefined;
     return { ...base, fromDeviceId: setBy, commandId: current.commandId };
+  }
+
+  /** Drop to `Closed`; claims the dropped socket never had acknowledged are rolled back. */
+  function unlink() {
+    if (link.kind === "Open") link.watchdog.stop();
+    link = { kind: "Closed" };
+    // Unacknowledged claims belong to the dropped socket; roll back so the room's
+    // replayed state on reconnect is never rejected as stale.
+    if (state.authority.kind === "Claimed") state = confirmed;
   }
 
   function receive(frame: Inbound, reply: (frame: string) => void) {
@@ -182,6 +242,21 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     const socket = new WebSocket(url.href);
     let welcomed = false;
     let settled = false;
+    /** Set when the watchdog gave up on this socket: its late close event is not news. */
+    let abandoned = false;
+    const dog = watchdog(liveness, {
+      probe: () => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(Frames.ping(now()));
+      },
+      expire: () => {
+        if (link.kind !== "Open" || link.socket !== socket) return;
+        abandoned = true;
+        // No close handshake will come back through a blackhole; stop waiting for one.
+        socket.close(heartbeatTimeout.code, heartbeatTimeout.reason);
+        unlink();
+        emit({ kind: "Closed", ...heartbeatTimeout });
+      },
+    });
     const settle = (effect: Effect.Effect<void, SyncPlayError>) => {
       if (settled) return;
       settled = true;
@@ -192,6 +267,10 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       socket.send(Frames.list());
     });
     socket.addEventListener("message", (message) => {
+      // The room has moved on from a socket the watchdog gave up on; a late frame is stale.
+      if (abandoned) return;
+      // Any inbound frame, even an undecodable one, proves the link is alive.
+      if (link.kind === "Open" && link.socket === socket) dog.alive();
       if (typeof message.data !== "string") return;
       const decoded = Frames.decode(message.data);
       if (Result.isFailure(decoded)) {
@@ -203,18 +282,15 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       });
       if ("Hello" in decoded.success) welcomed = true;
       // The server answers Hello with the room's current State; then we are in sync.
-      if (welcomed && "State" in decoded.success) {
-        link = { kind: "Open", socket };
+      if (welcomed && "State" in decoded.success && !settled) {
+        link = { kind: "Open", socket, watchdog: dog };
+        dog.alive();
         settle(Effect.void);
       }
     });
     socket.addEventListener("close", (event) => {
-      if (link.kind === "Open" && link.socket === socket) {
-        link = { kind: "Closed" };
-        // Unacknowledged claims belong to the dropped socket; roll back so the room's
-        // replayed state on reconnect is never rejected as stale.
-        if (state.authority.kind === "Claimed") state = confirmed;
-      }
+      dog.stop();
+      if (link.kind === "Open" && link.socket === socket) unlink();
       settle(
         Effect.fail(
           new SyncPlayError({
@@ -223,7 +299,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
           }),
         ),
       );
-      emit({ kind: "Closed", code: event.code, reason: event.reason });
+      if (!abandoned) emit({ kind: "Closed", code: event.code, reason: event.reason });
     });
     return Effect.sync(() => {
       if (!settled) socket.close(1000, "Connect interrupted");
@@ -272,8 +348,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
 
   function disconnect(reason: string) {
     if (link.kind === "Open") link.socket.close(1000, reason);
-    link = { kind: "Closed" };
-    if (state.authority.kind === "Claimed") state = confirmed;
+    unlink();
   }
 
   const session = {

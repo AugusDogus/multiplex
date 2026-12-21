@@ -1576,5 +1576,366 @@ struct SyncPlayTests {
         await #expect(throws: PlexError.syncPlay(.notConnected(room: "room-1"))) {
             try await session.sendChat("hello")
         }
+        await #expect(throws: PlexError.syncPlay(.notConnected(room: "room-1"))) {
+            try await session.seek(to: 42_000)
+        }
+        // Refused seek while disconnected must never leave a phantom claim on the arbiter.
+        #expect(await session.machine.commandID == 0)
+        #expect(await session.machine.authority == .confirmed)
+    }
+
+    @Test func silentBlackholeSendsPingClosesDeadSocketRollsBackClaimAndConvergesOnReconnect() async throws {
+        let clock = TestClock(10_000)
+        let transport = ScriptedSocketTransport { index in
+            FakeSocket(onSend: { frame in
+                guard frame.contains("\"Hello\"") else { return [] }
+                if index == 0 {
+                    return [
+                        #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                        #"{"State":{"commandId":4,"playstate":{"paused":false,"position":30,"setBy":"sam"}}}"#,
+                    ]
+                }
+                // Reconnect: server replays room state at commandId 4 (unacknowledged claim 5 was lost on blackhole).
+                return [
+                    #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                    #"{"State":{"commandId":4,"playstate":{"paused":false,"position":52,"setBy":"sam"}}}"#,
+                ]
+            })
+        }
+
+        let session = SyncPlaySession(
+            options: .init(
+                url: builtIn("wss://syncplay.plex.tv/ws"),
+                token: "tok",
+                room: "room-1",
+                username: "augie",
+                maxMessages: 4,
+                maxReactions: 4,
+                timeout: .seconds(2),
+                liveness: .init(idlePingMs: 15_000, pongTimeoutMs: 5_000)
+            ),
+            transport: transport,
+            now: { clock.now() }
+        )
+
+        try await session.connect()
+        #expect(await session.machine.commandID == 4)
+        #expect(await session.machine.positionMs == 30_000)
+        #expect(await session.machine.authority == .confirmed)
+
+        // Issue an unacknowledged local seek that disappears into the silent blackhole.
+        try await session.seek(to: 90_000)
+        #expect(await session.machine.commandID == 5)
+        #expect(await session.machine.positionMs == 90_000)
+        #expect(await session.machine.authority == .claimed)
+
+        let socket0 = try #require(await transport.connections.first)
+
+        // 1ms before idle ping threshold: still healthy, no Ping sent.
+        clock.advance(by: 14_999)
+        #expect(await session.pollLiveness() == .none)
+        #expect(await !socket0.sent.contains(where: { $0.contains("\"Ping\"") }))
+        #expect(await session.isOpen)
+
+        // Reach idlePingMs (15_000ms): watchdog sends Ping and waits for Pong.
+        clock.advance(by: 1)
+        #expect(await session.pollLiveness() == .sendPing)
+        #expect(await socket0.sent.contains(#"{"Ping":25000}"#))
+        #expect(await session.isOpen)
+
+        // 1ms before pong timeout: still open, no duplicate Ping.
+        clock.advance(by: 4_999)
+        #expect(await session.pollLiveness() == .none)
+        #expect(await socket0.sent.filter { $0.contains("\"Ping\"") }.count == 1)
+        #expect(await session.isOpen)
+
+        // Reach pongTimeoutMs (5_000ms after Ping): blackhole declared dead, socket closed, claim rolled back.
+        clock.advance(by: 1)
+        #expect(await session.pollLiveness() == .timedOut)
+        #expect(await socket0.isClosed)
+        #expect(await !session.isOpen)
+        #expect(await session.machine.commandID == 4)
+        #expect(await session.machine.positionMs == 30_000)
+        #expect(await session.machine.paused == false)
+        #expect(await session.machine.authority == .confirmed)
+
+        var closedReason: String?
+        for await event in session.events {
+            if case let .closed(reason) = event {
+                closedReason = reason
+                break
+            }
+        }
+        #expect(closedReason?.contains("timed out") == true)
+
+        // Reconnect: replayed room state at commandId 4 is accepted (never rejected as stale) and converges to 52_000ms.
+        clock.advance(by: 2_000)
+        try await session.reconnect()
+        #expect(await transport.connections.count == 2)
+        #expect(await session.isOpen)
+        #expect(await session.machine.commandID == 4)
+        #expect(await session.machine.positionMs == 52_000)
+        #expect(await session.machine.paused == false)
+        #expect(await session.machine.authority == .confirmed)
+
+        await session.close()
+    }
+
+    @Test func silentBlackholeBackgroundWatchdogClosesAndRollsBackAutomatically() async throws {
+        let socket = FakeSocket(onSend: { frame in
+            guard frame.contains("\"Hello\"") else { return [] }
+            return [
+                #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                #"{"State":{"commandId":4,"playstate":{"paused":false,"position":30,"setBy":"sam"}}}"#,
+            ]
+        })
+        let session = SyncPlaySession(
+            options: .init(
+                url: builtIn("wss://syncplay.plex.tv/ws"),
+                token: "tok",
+                room: "room-1",
+                username: "augie",
+                maxMessages: 4,
+                maxReactions: 4,
+                timeout: .seconds(2),
+                liveness: .init(idlePingMs: 30, pongTimeoutMs: 30)
+            ),
+            transport: socket
+        )
+
+        try await session.connect()
+        try await session.setPaused(true, at: 77_000)
+        #expect(await session.machine.commandID == 5)
+        #expect(await session.machine.authority == .claimed)
+
+        var closedReason: String?
+        for await event in session.events {
+            if case let .closed(reason) = event {
+                closedReason = reason
+                break
+            }
+        }
+
+        #expect(closedReason?.contains("timed out") == true)
+        #expect(await socket.sent.contains(where: { $0.contains("\"Ping\"") }))
+        #expect(await socket.isClosed)
+        #expect(await !session.isOpen)
+        #expect(await session.machine.commandID == 4)
+        #expect(await session.machine.paused == false)
+        #expect(await session.machine.positionMs == 30_000)
+        #expect(await session.machine.authority == .confirmed)
+
+        await session.close()
+    }
+
+    @Test func inboundPongAfterLivenessPingKeepsSessionAlive() async throws {
+        let clock = TestClock(10_000)
+        let socket = FakeSocket(onSend: Self.serverReplies)
+        let session = SyncPlaySession(
+            options: .init(
+                url: builtIn("wss://syncplay.plex.tv/ws"),
+                token: "tok",
+                room: "room-1",
+                username: "augie",
+                maxMessages: 4,
+                maxReactions: 4,
+                timeout: .seconds(2),
+                liveness: .init(idlePingMs: 15_000, pongTimeoutMs: 5_000)
+            ),
+            transport: socket,
+            now: { clock.now() }
+        )
+
+        try await session.connect()
+        // Wait for the initial List reply from `serverReplies` to be processed at t = 10_000
+        // before advancing the clock.
+        for await event in session.events {
+            if case .seats = event { break }
+        }
+        clock.advance(by: 15_000)
+        #expect(await session.pollLiveness() == .sendPing)
+        #expect(await socket.sent.contains(#"{"Ping":25000}"#))
+
+        // Server answers with Pong before pongTimeoutMs elapses.
+        clock.advance(by: 2_000)
+        await socket.deliver(#"{"Pong":25000}"#)
+        await socket.deliver(#"{"Reaction":{"id":"r-alive","username":"sam","emoji":"fire","sentAtMs":27000}}"#)
+        for await event in session.events {
+            if case .reaction = event { break }
+        }
+
+        // Advance past the original pong timeout (30_000ms) while staying within 15_000ms of the Pong (27_000ms).
+        clock.advance(by: 10_000)
+        #expect(await session.pollLiveness() == .none)
+        #expect(await session.isOpen)
+        #expect(await !socket.isClosed)
+
+        await session.close()
+    }
+
+    @Test func unexpectedSocketDropRollsBackMultipleUnacknowledgedClaimsForReconnect() async throws {
+        let transport = ScriptedSocketTransport { index in
+            FakeSocket(onSend: { frame in
+                guard frame.contains("\"Hello\"") else { return [] }
+                return [
+                    #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                    #"{"State":{"commandId":3,"playstate":{"paused":true,"position":15,"setBy":"sam"}}}"#,
+                ]
+            })
+        }
+        let session = SyncPlaySession(
+            options: .init(
+                url: builtIn("wss://syncplay.plex.tv/ws"),
+                token: "tok",
+                room: "room-1",
+                username: "augie",
+                maxMessages: 4,
+                maxReactions: 4,
+                timeout: .seconds(2)
+            ),
+            transport: transport,
+            now: { 10_000 }
+        )
+
+        try await session.connect()
+        #expect(await session.machine.commandID == 3)
+        #expect(await session.machine.positionMs == 15_000)
+        #expect(await session.machine.paused == true)
+
+        // Two stacked unacknowledged local commands before the socket unexpectedly closes.
+        try await session.seek(to: 45_000)
+        try await session.setPaused(false, at: 46_000)
+        #expect(await session.machine.commandID == 5)
+        #expect(await session.machine.authority == .claimed)
+
+        let socket0 = try #require(await transport.connections.first)
+        await socket0.close()
+
+        for await event in session.events {
+            if case .closed = event { break }
+        }
+
+        // Must roll back all the way to the last server-confirmed state (commandId 3, paused at 15s).
+        #expect(await session.machine.commandID == 3)
+        #expect(await session.machine.positionMs == 15_000)
+        #expect(await session.machine.paused == true)
+        #expect(await session.machine.authority == .confirmed)
+
+        // Reconnect: replayed commandId 3 state is accepted cleanly.
+        try await session.reconnect()
+        #expect(await transport.connections.count == 2)
+        #expect(await session.machine.commandID == 3)
+        #expect(await session.machine.positionMs == 15_000)
+        #expect(await session.machine.paused == true)
+        #expect(await session.machine.authority == .confirmed)
+
+        await session.close()
+    }
+
+    @Test func stallAndRebufferDriftTriggersSoftNudgeAndHardSeek() async throws {
+        let clock = TestClock(10_000)
+        let measured = TestPositionBox(30_000)
+        let socket = FakeSocket(onSend: { frame in
+            guard frame.contains("\"Hello\"") else { return [] }
+            return [
+                #"{"Hello":{"version":"1.6.4","username":"augie","room":{"name":"room-1"}}}"#,
+                #"{"State":{"commandId":1,"playstate":{"paused":false,"position":30,"setBy":"sam"}}}"#,
+            ]
+        })
+        let session = SyncPlaySession(
+            options: .init(
+                url: builtIn("wss://syncplay.plex.tv/ws"),
+                token: "tok",
+                room: "room-1",
+                username: "augie",
+                maxMessages: 4,
+                maxReactions: 4,
+                timeout: .seconds(2),
+                localPositionMs: { measured.get() }
+            ),
+            transport: socket,
+            now: { clock.now() }
+        )
+
+        try await session.connect()
+        // Drain handshake playback event.
+        for await event in session.events {
+            if case .playback = event { break }
+        }
+
+        // 1. Short micro-stall: local player lagged 160ms behind room -> soft_nudge faster.
+        clock.advance(by: 2_000)
+        measured.set(31_840)
+        await socket.deliver(#"{"State":{"commandId":2,"playstate":{"paused":false,"position":32,"setBy":"sam"}}}"#)
+        var softAheadOutcome: SyncplayOutcome?
+        for await event in session.events {
+            if case let .playback(outcome, _) = event {
+                softAheadOutcome = outcome
+                break
+            }
+        }
+        let nudgeFast = try #require(softAheadOutcome)
+        #expect(nudgeFast.accepted)
+        guard case let .softNudge(fastRate, fastDrift) = nudgeFast.action else {
+            Issue.record("expected softNudge for 160ms stall drift, got \(nudgeFast.action)")
+            await session.close()
+            return
+        }
+        #expect(fastDrift == 160)
+        #expect(fastRate > 1.0 && fastRate <= DriftConfig.standard.maxRate)
+
+        // 2. Slight overshoot: local player is 120ms ahead -> soft_nudge slower.
+        clock.advance(by: 2_000)
+        measured.set(34_120)
+        await socket.deliver(#"{"State":{"commandId":3,"playstate":{"paused":false,"position":34,"setBy":"sam"}}}"#)
+        var softBehindOutcome: SyncplayOutcome?
+        for await event in session.events {
+            if case let .playback(outcome, _) = event {
+                softBehindOutcome = outcome
+                break
+            }
+        }
+        let nudgeSlow = try #require(softBehindOutcome)
+        guard case let .softNudge(slowRate, slowDrift) = nudgeSlow.action else {
+            Issue.record("expected softNudge for -120ms drift, got \(nudgeSlow.action)")
+            await session.close()
+            return
+        }
+        #expect(slowDrift == -120)
+        #expect(slowRate < 1.0 && slowRate >= DriftConfig.standard.minRate)
+
+        // 3. Prolonged rebuffer stall: local player froze 2_500ms behind -> hard_seek to room position at 1.0x.
+        clock.advance(by: 3_000)
+        measured.set(34_500)
+        await socket.deliver(#"{"State":{"commandId":4,"playstate":{"paused":false,"position":37,"setBy":"sam"}}}"#)
+        var rebufferOutcome: SyncplayOutcome?
+        for await event in session.events {
+            if case let .playback(outcome, _) = event {
+                rebufferOutcome = outcome
+                break
+            }
+        }
+        let hardSeek = try #require(rebufferOutcome)
+        #expect(hardSeek.accepted)
+        #expect(hardSeek.action == .hardSeek(targetPositionMs: 37_000, paused: false))
+        #expect(hardSeek.playbackRate == 1.0)
+
+        // 4. Within deadzone (25ms): no seek and no rate nudge.
+        clock.advance(by: 2_000)
+        measured.set(38_975)
+        await socket.deliver(#"{"State":{"commandId":5,"playstate":{"paused":false,"position":39,"setBy":"sam"}}}"#)
+        var deadzoneOutcome: SyncplayOutcome?
+        for await event in session.events {
+            if case let .playback(outcome, _) = event {
+                deadzoneOutcome = outcome
+                break
+            }
+        }
+        let steady = try #require(deadzoneOutcome)
+        #expect(steady.accepted)
+        #expect(steady.action == .none)
+        #expect(steady.playbackRate == 1.0)
+
+        await session.close()
     }
 }

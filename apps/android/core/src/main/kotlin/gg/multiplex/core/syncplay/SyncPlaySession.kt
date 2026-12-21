@@ -25,6 +25,12 @@ import java.util.concurrent.atomic.AtomicReference
 interface SyncPlaySocket {
     fun send(text: String): Boolean
     fun close(code: Int, reason: String)
+
+    /**
+     * Drops the connection at once, without a closing handshake. A silent blackhole never answers
+     * a close frame, so a graceful close would hold the dead socket until the OS gives up.
+     */
+    fun cancel() = close(LivenessWatchdog.HEARTBEAT_TIMEOUT_CODE, "Heartbeat timeout")
 }
 
 interface SyncPlaySocketListener {
@@ -61,6 +67,8 @@ class OkHttpSyncPlayTransport(client: OkHttpClient) : SyncPlayTransport {
             override fun close(code: Int, reason: String) {
                 socket.close(code, reason)
             }
+
+            override fun cancel() = socket.cancel()
         }
     }
 }
@@ -75,7 +83,27 @@ data class RoomSnapshot(
     val seats: Map<String, Seat>,
     val social: SocialLog,
     val link: LinkState,
-)
+    /** The last arbiter state the server confirmed; a dropped claim rolls [machine] back to it. */
+    val confirmed: SyncplayMachine = machine,
+) {
+    /** Advances the arbiter, remembering every server-confirmed state. */
+    fun withMachine(next: SyncplayMachine): RoomSnapshot =
+        copy(machine = next, confirmed = if (next.authority == Authority.Confirmed) next else confirmed)
+
+    /**
+     * Rolls an unacknowledged local claim back to the last server-confirmed state. The claim
+     * belonged to a socket that is gone, so the room's replayed State on reconnect (which never
+     * saw it) must not be rejected as stale.
+     */
+    fun droppingClaims(): RoomSnapshot = if (machine.authority == Authority.Claimed) copy(machine = confirmed) else this
+}
+
+/**
+ * How a session settles local claims when its socket goes away. Only [RollBack] is correct;
+ * [KeepStale] is the pre-watchdog behaviour (confirm the claim locally and keep its commandId),
+ * which Tear plants as `stale-claim-survives-blackhole` to prove its model catches it.
+ */
+internal enum class ClaimRecovery { RollBack, KeepStale }
 
 sealed interface SyncPlayEvent {
     data class Welcome(val username: String) : SyncPlayEvent
@@ -96,11 +124,17 @@ data class SyncPlayOptions(
     val chatMax: Int,
     val reactionMax: Int,
     val drift: DriftConfig = DriftConfig(),
+    val liveness: LivenessConfig = LivenessConfig(),
 )
 
 /**
  * Direct SyncPlay 1.6.4 peer over a WebSocket. Every inbound frame is decoded at the boundary and
  * reduced into [state]; the playback engine reacts to [SyncPlayEvent.Playback] actions.
+ *
+ * While the link is open a [LivenessWatchdog] watches for a silent blackhole (a peer that stops
+ * sending without FIN or RST): after [LivenessConfig.idlePingMs] of silence it probes with `Ping`,
+ * and when that goes unanswered it cancels the socket, rolls back unacknowledged claims and emits
+ * [SyncPlayEvent.Closed] with [LivenessWatchdog.HEARTBEAT_TIMEOUT_CODE] so the caller reconnects.
  */
 class SyncPlaySession(
     private val options: SyncPlayOptions,
@@ -108,6 +142,7 @@ class SyncPlaySession(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Measured player position, so heartbeats correct real drift rather than modelled drift. */
     private val localPositionMs: () -> Long? = { null },
+    private val scheduler: LivenessScheduler = LivenessScheduler.Daemon,
 ) {
     private val _state = MutableStateFlow(
         RoomSnapshot(
@@ -122,9 +157,19 @@ class SyncPlaySession(
     private val _events = MutableSharedFlow<SyncPlayEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<SyncPlayEvent> = _events.asSharedFlow()
 
-    private val socket = AtomicReference<SyncPlaySocket?>(null)
+    /** One socket generation. Callbacks from an older generation are ignored. */
+    private class Link(val generation: Long, val socket: SyncPlaySocket)
+
+    private val lock = Any()
+    private val generation = AtomicLong(0)
+    private val link = AtomicReference<Link?>(null)
     private val pending = AtomicReference<CompletableDeferred<PlexResult<Unit>>?>(null)
     private val counter = AtomicLong(0)
+    private val liveness = AtomicReference<LivenessWatchdog?>(null)
+    private val wakeup = AtomicReference<LivenessWakeup?>(null)
+
+    /** Test seam for Tear's planted `stale-claim-survives-blackhole`; production always rolls back. */
+    @Volatile internal var claimRecovery: ClaimRecovery = ClaimRecovery.RollBack
 
     @Volatile private var authoritative = false
 
@@ -137,19 +182,33 @@ class SyncPlaySession(
     /** Connects and resolves once the server answered Hello and sent the room's current State. */
     suspend fun connect(timeoutMs: Long = 8_000): PlexResult<Unit> {
         val ready = CompletableDeferred<PlexResult<Unit>>()
-        pending.set(ready)
-        _state.update {
-            it.copy(
-                machine = if (it.machine.authority == Authority.Claimed) it.machine.copy(authority = Authority.Confirmed) else it.machine,
-                link = LinkState.Connecting,
-            )
+        val mine = synchronized(lock) {
+            val next = generation.incrementAndGet()
+            disarm()
+            pending.set(ready)
+            link.getAndSet(null)?.socket?.close(1000, "Reconnecting")
+            _state.update { recover(it).copy(link = LinkState.Connecting) }
+            next
         }
         val separator = if ('?' in options.url) '&' else '?'
         val url = options.token?.let { "${options.url}${separator}X-Plex-Token=${URLEncoder.encode(it, Charsets.UTF_8)}" } ?: options.url
-        socket.getAndSet(transport.open(url, Listener()))?.close(1000, "Reconnecting")
+        val listener = Listener(mine)
+        val opened = transport.open(url, listener)
+        val current = synchronized(lock) { (generation.get() == mine).also { if (it) link.set(Link(mine, opened)) } }
+        if (!current) {
+            opened.close(1000, "Superseded")
+            return notJoined(1000, "superseded by a newer connect")
+        }
+        listener.attach(opened)
         return withTimeoutOrNull(timeoutMs) { ready.await() } ?: run {
-            socket.getAndSet(null)?.close(1000, "Connect timed out")
-            _state.update { it.copy(link = LinkState.Closed) }
+            synchronized(lock) {
+                if (generation.get() == mine) {
+                    generation.incrementAndGet()
+                    link.getAndSet(null)?.socket?.close(1000, "Connect timed out")
+                    pending.compareAndSet(ready, null)
+                    _state.update { recover(it).copy(link = LinkState.Closed) }
+                }
+            }
             PlexResult.err(
                 PlexError.SyncPlay(
                     SyncPlayFailure.Timeout,
@@ -172,15 +231,101 @@ class SyncPlaySession(
 
     fun react(emoji: String): PlexResult<Unit> = send(Frames.reaction(nextId(), emoji, clock()))
 
+    /** Leaves the room. No [SyncPlayEvent.Closed] follows: the caller asked for it. */
     fun close() {
-        socket.getAndSet(null)?.close(1000, "Left room")
-        _state.update { it.copy(link = LinkState.Closed) }
+        synchronized(lock) {
+            generation.incrementAndGet()
+            disarm()
+            link.getAndSet(null)?.socket?.close(1000, "Left room")
+            _state.update { recover(it).copy(link = LinkState.Closed) }
+        }
     }
 
     private fun nextId() = "${options.username}-${clock()}-${counter.incrementAndGet()}"
 
+    private fun recover(snapshot: RoomSnapshot): RoomSnapshot = when (claimRecovery) {
+        ClaimRecovery.RollBack -> snapshot.droppingClaims()
+        ClaimRecovery.KeepStale ->
+            if (snapshot.machine.authority == Authority.Claimed) snapshot.copy(machine = snapshot.machine.copy(authority = Authority.Confirmed)) else snapshot
+    }
+
+    private fun notJoined(code: Int, reason: String): PlexResult<Unit> = PlexResult.err(
+        PlexError.SyncPlay(
+            SyncPlayFailure.ConnectFailed,
+            "SyncPlay closed before joining room ${options.room} (code $code${if (reason.isEmpty()) "" else ": $reason"}). " +
+                "Join the room over Watch Together first, then retry.",
+        ),
+    )
+
+    private fun socketOf(mine: Long): SyncPlaySocket? = link.get()?.takeIf { it.generation == mine }?.socket
+
+    /** Starts watching an open link; the first probe is due after [LivenessConfig.idlePingMs]. */
+    private fun arm(mine: Long) {
+        synchronized(lock) {
+            if (generation.get() != mine || liveness.get() != null) return
+            liveness.set(LivenessWatchdog.start(options.liveness, clock()))
+            schedule(mine, options.liveness.idlePingMs)
+        }
+    }
+
+    private fun disarm() {
+        liveness.set(null)
+        wakeup.getAndSet(null)?.cancel()
+    }
+
+    private fun schedule(mine: Long, delayMs: Long) {
+        wakeup.getAndSet(scheduler.schedule(delayMs) { wake(mine) })?.cancel()
+    }
+
+    private fun wake(mine: Long) {
+        val expired = synchronized(lock) { pollLiveness(mine) } ?: return
+        teardown(
+            mine,
+            LivenessWatchdog.HEARTBEAT_TIMEOUT_CODE,
+            "Heartbeat timeout: no SyncPlay frame for ${expired.silentMs}ms, including the answer to a Ping probe. " +
+                "The connection was dropped; reconnect to rejoin room ${options.room}.",
+            cancelSocket = true,
+        )
+    }
+
+    /** Advances the watchdog of generation [mine]; returns its expiry, else schedules the next wake. Holds [lock]. */
+    private fun pollLiveness(mine: Long): LivenessVerdict.Expired? {
+        if (generation.get() != mine) return null
+        val now = clock()
+        while (true) {
+            val current = liveness.get() ?: return null
+            val step = current.poll(now)
+            // An inbound frame may reset the watchdog concurrently; never overwrite that reset.
+            if (!liveness.compareAndSet(current, step.watchdog)) continue
+            when (val verdict = step.verdict) {
+                LivenessVerdict.Alive -> Unit
+                LivenessVerdict.Probe -> socketOf(mine)?.send(Frames.ping(now))
+                is LivenessVerdict.Expired -> return verdict
+            }
+            schedule(mine, step.watchdog.deadlineMs - now)
+            return null
+        }
+    }
+
+    /**
+     * Ends socket generation [mine] once: unacknowledged claims roll back to the last confirmed
+     * state, a pending connect fails, and listeners hear [SyncPlayEvent.Closed].
+     */
+    private fun teardown(mine: Long, code: Int, reason: String, cancelSocket: Boolean) {
+        synchronized(lock) {
+            if (generation.get() != mine) return
+            generation.incrementAndGet()
+            disarm()
+            val dropped = link.getAndSet(null)
+            if (cancelSocket) dropped?.socket?.cancel()
+            _state.update { recover(it).copy(link = LinkState.Closed) }
+            pending.getAndSet(null)?.complete(notJoined(code, reason))
+        }
+        _events.tryEmit(SyncPlayEvent.Closed(code, reason))
+    }
+
     private fun send(frame: String): PlexResult<Unit> {
-        val open = socket.get()
+        val open = link.get()?.socket
         if (open == null || _state.value.link != LinkState.Open || !open.send(frame)) {
             return PlexResult.err(
                 PlexError.SyncPlay(
@@ -202,7 +347,7 @@ class SyncPlaySession(
         var step: SyncplayStep? = null
         _state.update { snapshot ->
             step = null
-            snapshot.machine.step(event).also { step = it }.let { snapshot.copy(machine = it.machine) }
+            snapshot.machine.step(event).also { step = it }.let { snapshot.withMachine(it.machine) }
         }
         val applied = step ?: return PlexResult.err(PlexError.SyncPlay(SyncPlayFailure.NotConnected, "Local command was not applied."))
         _events.tryEmit(SyncPlayEvent.Playback(applied, options.username))
@@ -219,7 +364,7 @@ class SyncPlaySession(
                 val now = clock()
                 // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
                 if (frame.commandId == null || frame.serverAck > 0) {
-                    socket.get()?.send(Frames.serverAck(frame.serverAck, frame.paused, frame.positionMs, frame.ping, now))
+                    link.get()?.socket?.send(Frames.serverAck(frame.serverAck, frame.paused, frame.positionMs, frame.ping, now))
                 }
                 val started = frame.commandId?.let { it > 0 } ?: (!frame.paused || frame.positionMs > 0)
                 if (started) authoritative = true
@@ -230,7 +375,7 @@ class SyncPlaySession(
                     val event = remoteEvent(snapshot.machine, frame, now) ?: return@update snapshot
                     val next = snapshot.machine.step(event)
                     step = next
-                    snapshot.copy(machine = next.machine)
+                    snapshot.withMachine(next.machine)
                 }
                 val applied = step ?: return
                 _events.tryEmit(SyncPlayEvent.Playback(applied, frame.setBy))
@@ -264,7 +409,7 @@ class SyncPlaySession(
             }
             is InboundFrame.ServerError -> _events.tryEmit(SyncPlayEvent.ProtocolError("Server rejected a frame: ${frame.detail}"))
             is InboundFrame.Malformed -> _events.tryEmit(SyncPlayEvent.ProtocolError(frame.detail))
-            is InboundFrame.Ping -> socket.get()?.send(Frames.pong(frame.value))
+            is InboundFrame.Ping -> link.get()?.socket?.send(Frames.pong(frame.value))
             InboundFrame.Pong -> Unit
         }
     }
@@ -286,43 +431,51 @@ class SyncPlaySession(
         return SyncplayEvent.RemoteState(now, from, commandId, frame.paused, frame.positionMs, measured)
     }
 
-    private inner class Listener : SyncPlaySocketListener {
+    /** Callbacks of socket generation [mine]; once a newer generation exists they do nothing. */
+    private inner class Listener(private val mine: Long) : SyncPlaySocketListener {
         @Volatile private var welcomed = false
+        private var opened = false
+        private var socket: SyncPlaySocket? = null
 
-        override fun onOpen() {
-            socket.get()?.let {
-                it.send(Frames.hello(options.username, options.room))
-                it.send(Frames.list())
+        private fun current() = generation.get() == mine
+
+        /** Greets exactly once, whether the transport opens before or after [connect] stores it. */
+        fun attach(open: SyncPlaySocket) {
+            synchronized(this) {
+                socket = open
+                if (opened) greet(open)
             }
         }
 
+        override fun onOpen() {
+            synchronized(this) {
+                opened = true
+                socket?.let(::greet)
+            }
+        }
+
+        private fun greet(open: SyncPlaySocket) {
+            if (!current()) return
+            open.send(Frames.hello(options.username, options.room))
+            open.send(Frames.list())
+        }
+
         override fun onMessage(text: String) {
+            if (!current()) return
+            liveness.updateAndGet { it?.onInbound(clock()) }
             val frame = Frames.decode(text, clock())
             receive(frame)
             if (frame is InboundFrame.Hello) welcomed = true
             // The server answers Hello with the room's current State; then we are in sync.
-            if (welcomed && frame is InboundFrame.State) {
+            if (welcomed && frame is InboundFrame.State && current()) {
                 _state.update { it.copy(link = LinkState.Open) }
                 pending.getAndSet(null)?.complete(PlexResult.ok(Unit))
+                arm(mine)
             }
         }
 
-        override fun onClosed(code: Int, reason: String) = finish(code, reason)
+        override fun onClosed(code: Int, reason: String) = teardown(mine, code, reason, cancelSocket = false)
 
-        override fun onFailure(message: String) = finish(1006, message)
-
-        private fun finish(code: Int, reason: String) {
-            _state.update { it.copy(link = LinkState.Closed) }
-            pending.getAndSet(null)?.complete(
-                PlexResult.err(
-                    PlexError.SyncPlay(
-                        SyncPlayFailure.ConnectFailed,
-                        "SyncPlay closed before joining room ${options.room} (code $code${if (reason.isEmpty()) "" else ": $reason"}). " +
-                            "Join the room over Watch Together first, then retry.",
-                    ),
-                ),
-            )
-            _events.tryEmit(SyncPlayEvent.Closed(code, reason))
-        }
+        override fun onFailure(message: String) = teardown(mine, 1006, message, cancelSocket = false)
     }
 }

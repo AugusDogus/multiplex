@@ -32,7 +32,7 @@ actor FakeSocket: WebSocketConnection, WebSocketTransport {
     private var waiters: [CheckedContinuation<String?, Never>] = []
     private(set) var sent: [String] = []
     private(set) var connectedURL: URL?
-    private var closed = false
+    private(set) var isClosed = false
     private let onSend: @Sendable (String) -> [String]
 
     /// `onSend` returns frames the fake server answers with.
@@ -56,7 +56,7 @@ actor FakeSocket: WebSocketConnection, WebSocketTransport {
 
     func receive() async throws(PlexError) -> WebSocketMessage {
         if !inbox.isEmpty { return .text(inbox.removeFirst()) }
-        if closed { throw .transport(operation: "Receive", url: "fake", reason: "closed") }
+        if isClosed { throw .transport(operation: "Receive", url: "fake", reason: "closed") }
         let next = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             waiters.append(continuation)
         }
@@ -65,9 +65,71 @@ actor FakeSocket: WebSocketConnection, WebSocketTransport {
     }
 
     func close() async {
-        closed = true
+        isClosed = true
         for waiter in waiters { waiter.resume(returning: nil) }
         waiters.removeAll()
+    }
+}
+
+/// Multi-connection WebSocket transport for reconnect and blackhole tests: hands out a fresh
+/// `FakeSocket` on every `connect()` call and records every opened connection.
+actor ScriptedSocketTransport: WebSocketTransport {
+    private let makeSocket: @Sendable (Int) -> FakeSocket
+    private(set) var connections: [FakeSocket] = []
+
+    init(makeSocket: @escaping @Sendable (Int) -> FakeSocket) {
+        self.makeSocket = makeSocket
+    }
+
+    func connect(url: URL, headers: [String: String]) async throws(PlexError) -> any WebSocketConnection {
+        let index = connections.count
+        let socket = makeSocket(index)
+        connections.append(socket)
+        return try await socket.connect(url: url, headers: headers)
+    }
+}
+
+/// Thread-safe manual clock for deterministic SyncPlay tests.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentMs: UInt64
+
+    init(_ startMs: UInt64 = 10_000) {
+        self.currentMs = startMs
+    }
+
+    func now() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentMs
+    }
+
+    func advance(by deltaMs: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        currentMs += deltaMs
+    }
+}
+
+/// Thread-safe mutable box for injecting measured player positions in tests.
+final class TestPositionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64?
+
+    init(_ initial: UInt64? = nil) {
+        self.value = initial
+    }
+
+    func get() -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ positionMs: UInt64?) {
+        lock.lock()
+        defer { lock.unlock() }
+        value = positionMs
     }
 }
 

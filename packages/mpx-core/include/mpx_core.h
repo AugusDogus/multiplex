@@ -116,6 +116,10 @@ typedef struct MpxSyncState {
   double playback_rate;
   bool paused;
   MpxDriftConfig drift;
+  /* Saved once for a chain of outstanding local commands. */
+  uint64_t confirmed_command_id, confirmed_position_ms, confirmed_update_ms;
+  double confirmed_playback_rate;
+  bool confirmed_paused;
 } MpxSyncState;
 
 typedef struct MpxSyncOutcome {
@@ -145,6 +149,7 @@ MpxStatus mpx_sync_init(MpxSyncState *state, const char *local_device_id,
                         uint64_t last_update_ms, MpxDriftConfig drift);
 
 void mpx_sync_set_authority(MpxSyncState *state, MpxSyncAuthority authority);
+void mpx_sync_rollback_unacked(MpxSyncState *state);
 
 uint64_t mpx_sync_projected_position_ms(const MpxSyncState *state,
                                         uint64_t now_ms);

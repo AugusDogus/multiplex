@@ -236,6 +236,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     ));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
     let mut retry = Instant::now();
+    let mut last_reconnect: Option<Instant> = None;
     let mut last = Instant::now();
     loop {
         if retry.elapsed() >= Duration::from_secs(20) {
@@ -286,6 +287,19 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 }
                 Ok(None) => {}
                 Err(e) => {
+                    // Try once on transport loss. A peer that repeatedly closes
+                    // during the handshake must not trap the worker in a retry loop.
+                    let e = if matches!(e, Error::Socket)
+                        && last_reconnect.is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+                    {
+                        last_reconnect = Some(Instant::now());
+                        match worker.reconnect_room() {
+                            Ok(()) => continue,
+                            Err(error) => error,
+                        }
+                    } else {
+                        e
+                    };
                     worker.room = None;
                     send(Update::Room(Box::new(WatchTogetherState::empty("", &[]))));
                     send(Update::Status(e.to_string()));
@@ -995,6 +1009,25 @@ impl Worker {
         let room = Syncplay::connect(&self.session, room)?;
         self.load(&item, true)?;
         self.room = Some(room);
+        Ok(())
+    }
+    fn reconnect_room(&mut self) -> Result<()> {
+        let previous = self.room.as_mut().ok_or(Error::Socket)?;
+        let room = self.session.join(&previous.state.room_id)?;
+        if room_rating_key(&room.source_uri, &self.session.endpoint.machine_identifier)?
+            != self.playing_key
+        {
+            return Err(Error::Media);
+        }
+        let mut fresh = Syncplay::connect(&self.session, room)?;
+        // Match the fresh machine's paused state until the first room replay.
+        if let Some(player) = &mut self.player {
+            player.pause()?;
+            player.set_rate(1.0)?;
+        }
+        self.reset_rate = None;
+        std::mem::swap(&mut previous.state.social, &mut fresh.state.social);
+        self.room = Some(fresh);
         Ok(())
     }
     fn entries(&self, title: String, entries: Vec<Entry>) {

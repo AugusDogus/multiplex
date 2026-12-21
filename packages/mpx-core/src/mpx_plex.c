@@ -160,6 +160,7 @@ MpxStatus mpx_plex_init(MpxPlexClient *c, MpxNetHal net, MpxStorageHal storage,
   c->storage = storage;
   c->io_buf = buf;
   c->io_cap = cap;
+  mpx_plex_ws_set_liveness(c, 15000, 5000);
   return mpx_plex_set_endpoints(c, base, base, base);
 }
 
@@ -934,11 +935,21 @@ MpxStatus mpx_plex_create_room(MpxPlexClient *c, const char *together,
   return mpx_plex_create_room_for_media(c, together, NULL, NULL, room);
 }
 
+void mpx_plex_ws_set_liveness(MpxPlexClient *c, uint32_t idle_ping_ms,
+                              uint32_t pong_timeout_ms) {
+  if (!c)
+    return;
+  c->ws_idle_ping_ms = idle_ping_ms;
+  c->ws_pong_timeout_ms = pong_timeout_ms;
+  c->ws_ping_sent_ms = 0;
+}
+
 MpxStatus mpx_plex_ws_close(MpxPlexClient *c) {
   if (!c || !c->ws_connected || !c->net.ws_close)
     return MPX_ERR_INVALID_ARG;
   MpxStatus st = c->net.ws_close(c->net.ctx, c->ws_handle);
   c->ws_connected = false;
+  c->ws_ping_sent_ms = 0;
   return st;
 }
 
@@ -980,6 +991,8 @@ MpxStatus mpx_plex_ws_connect(MpxPlexClient *c, const char *room) {
     return st;
   c->ws_connected = true;
   c->ws_last_command = 0;
+  c->ws_clock_started = false;
+  c->ws_last_rx_ms = c->ws_ping_sent_ms = 0;
   return send_json(c, hello, (size_t)n);
 }
 
@@ -1137,22 +1150,11 @@ static MpxStatus map_command(MpxPlexClient *c, const MpxSyncState *sync,
   return MPX_OK;
 }
 
-MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *c, const MpxSyncState *sync,
-                                uint64_t now, MpxSyncEvent *out) {
-  if (!c || !c->ws_connected || !out)
-    return MPX_ERR_INVALID_ARG;
-  size_t n = 0;
-  MpxStatus st =
-      c->net.ws_poll(c->net.ctx, c->ws_handle, c->io_buf, c->io_cap, &n);
-  if (st != MPX_OK) {
-    if (st != MPX_ERR_INCOMPLETE && st != MPX_ERR_BUFFER_TOO_SMALL)
-      mpx_plex_ws_close(c);
-    return st;
-  }
-  if (n > c->io_cap)
-    return MPX_ERR_CAPACITY;
-  MpxStrSlice frame = {(const char *)c->io_buf, n}, state, playstate, pos;
-  st = mpx_json_find_value(frame, "State", &state);
+static MpxStatus decode_frame(MpxPlexClient *c, const MpxSyncState *sync,
+                              uint64_t now, MpxStrSlice frame,
+                              MpxSyncEvent *out) {
+  MpxStrSlice state, playstate, pos;
+  MpxStatus st = mpx_json_find_value(frame, "State", &state);
   if (st == MPX_ERR_NOT_FOUND) {
     MpxStrSlice error;
     return mpx_json_find_value(frame, "Error", &error) == MPX_OK
@@ -1181,6 +1183,54 @@ MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *c, const MpxSyncState *sync,
     c->ws_last_command = event.command_id;
   *out = event;
   return MPX_OK;
+}
+
+static MpxStatus check_liveness(MpxPlexClient *c, uint64_t now) {
+  if (c->ws_ping_sent_ms) {
+    if (now >= c->ws_ping_sent_ms &&
+        now - c->ws_ping_sent_ms >= c->ws_pong_timeout_ms) {
+      mpx_plex_ws_close(c);
+      return MPX_ERR_TIMEOUT;
+    }
+  } else if (c->ws_idle_ping_ms && now >= c->ws_last_rx_ms &&
+             now - c->ws_last_rx_ms >= c->ws_idle_ping_ms) {
+    char json[40];
+    int n = snprintf(json, sizeof(json), "{\"Ping\":%" PRIu64 "}", now);
+    if (n < 0 || (size_t)n >= sizeof(json))
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    MpxStatus st = send_json(c, json, (size_t)n);
+    if (st != MPX_OK)
+      return st;
+    c->ws_ping_sent_ms = now;
+  }
+  return MPX_ERR_INCOMPLETE;
+}
+
+MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *c, MpxSyncState *sync,
+                                uint64_t now, MpxSyncEvent *out) {
+  if (!c || !c->ws_connected || !out)
+    return MPX_ERR_INVALID_ARG;
+  size_t n = 0;
+  MpxStatus st =
+      c->net.ws_poll(c->net.ctx, c->ws_handle, c->io_buf, c->io_cap, &n);
+  if (!c->ws_clock_started || st == MPX_OK) {
+    c->ws_clock_started = true;
+    c->ws_last_rx_ms = now;
+    c->ws_ping_sent_ms = 0;
+  }
+  if (st == MPX_ERR_INCOMPLETE) {
+    st = check_liveness(c, now);
+  } else if (st == MPX_OK) {
+    if (n > c->io_cap)
+      return MPX_ERR_CAPACITY;
+    MpxStrSlice frame = {(const char *)c->io_buf, n};
+    st = decode_frame(c, sync, now, frame, out);
+  } else if (st != MPX_ERR_BUFFER_TOO_SMALL) {
+    mpx_plex_ws_close(c);
+  }
+  if (!c->ws_connected)
+    mpx_sync_rollback_unacked(sync);
+  return st;
 }
 
 MpxStatus mpx_plex_ws_poll(MpxPlexClient *c, uint64_t now, MpxSyncEvent *out) {

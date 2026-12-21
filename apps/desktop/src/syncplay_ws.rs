@@ -139,11 +139,56 @@ fn resolve_revision(
     Some((current, sender.unwrap_or_else(|| "server".into())))
 }
 
+enum Liveness {
+    Waiting,
+    Probe,
+    Expired,
+}
+
+struct LivenessWatchdog {
+    idle_ping: Duration,
+    pong_timeout: Duration,
+    last_rx: Instant,
+    probe_sent: Option<Instant>,
+}
+
+impl LivenessWatchdog {
+    fn new(idle_ping_ms: u64, pong_timeout_ms: u64) -> Self {
+        Self {
+            idle_ping: Duration::from_millis(idle_ping_ms),
+            pong_timeout: Duration::from_millis(pong_timeout_ms),
+            last_rx: Instant::now(),
+            probe_sent: None,
+        }
+    }
+
+    fn received(&mut self) {
+        self.last_rx = Instant::now();
+        self.probe_sent = None;
+    }
+
+    // Only probe after an empty read. A busy worker may already have a reply queued.
+    fn on_idle(&mut self) -> Liveness {
+        let now = Instant::now();
+        if let Some(sent) = self.probe_sent {
+            if now.duration_since(sent) >= self.pong_timeout {
+                return Liveness::Expired;
+            }
+        } else if now.duration_since(self.last_rx) >= self.idle_ping {
+            self.probe_sent = Some(now);
+            return Liveness::Probe;
+        }
+        Liveness::Waiting
+    }
+}
+
 pub struct Syncplay {
-    ws: WebSocket<MaybeTlsStream<TcpStream>>,
+    ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
     pub state: WatchTogetherState,
     user: User,
-    last_ping: Instant,
+    is_emulator: bool,
+    watchdog: LivenessWatchdog,
+    before_claim: Option<SyncplayMachine>,
     pub last_pong: Option<u64>,
 }
 
@@ -260,20 +305,43 @@ impl Syncplay {
         state.room_title = room.title;
         let username=json!({"userID":session.user.id.to_string(),"deviceIdentifier":device,"deviceName":"Multiplex Desktop"}).to_string();
         let mut this = Self {
-            ws,
+            ws: Some(ws),
             state,
             user: session.user.clone(),
-            last_ping: Instant::now(),
+            is_emulator: session.emulator_origin().is_some(),
+            watchdog: LivenessWatchdog::new(15_000, 5_000),
+            before_claim: None,
             last_pong: None,
         };
         this.send(json!({"Hello":{"version":"1.6.4","room":{"name":this.state.room_id},"username":username}}))?;
         Ok(this)
     }
 
-    fn send(&mut self, frame: Value) -> Result<()> {
+    #[must_use]
+    pub fn with_liveness(mut self, idle_ping_ms: u64, pong_timeout_ms: u64) -> Self {
+        self.watchdog = LivenessWatchdog::new(idle_ping_ms, pong_timeout_ms);
+        self
+    }
+
+    fn disconnect(&mut self) -> Error {
+        // Drop the transport immediately, without waiting for a close handshake.
+        self.ws = None;
+        if let Some(confirmed) = self.before_claim.take() {
+            self.state.syncplay = confirmed;
+        }
+        Error::Socket
+    }
+
+    fn send_message(&mut self, message: Message) -> Result<()> {
         self.ws
-            .send(Message::text(frame.to_string()))
-            .map_err(|_| Error::Socket)
+            .as_mut()
+            .ok_or(Error::Socket)?
+            .send(message)
+            .map_err(|_| self.disconnect())
+    }
+
+    fn send(&mut self, frame: Value) -> Result<()> {
+        self.send_message(Message::text(frame.to_string()))
     }
     pub fn ready(&mut self, value: bool) -> Result<()> {
         self.send(json!({"Set":{"ready":{"isReady":value}}}))
@@ -288,6 +356,11 @@ impl Syncplay {
         self.send(json!({"Reaction":{"id":Uuid::new_v4().to_string(),"emoji":emoji,"userId":self.user.id,"sentAtMs":now_ms()}}))
     }
     pub fn control(&mut self, position_ms: u64, paused: Option<bool>) -> Result<SyncplayOutcome> {
+        if self.ws.is_none() {
+            return Err(Error::Socket);
+        }
+        self.before_claim
+            .get_or_insert_with(|| self.state.syncplay.clone());
         let now_ms = now_ms();
         let outcome = self.state.syncplay.apply(match paused {
             None => SyncplayEvent::LocalSeek {
@@ -314,7 +387,8 @@ impl Syncplay {
         self.poll_with_position(|| None)
     }
 
-    pub(crate) fn poll_with_position(
+    /// Sample the player only when a room state needs drift correction.
+    pub fn poll_with_position(
         &mut self,
         sample: impl FnOnce() -> Option<u64>,
     ) -> Result<Option<SyncplayOutcome>> {
@@ -322,24 +396,30 @@ impl Syncplay {
         self.state
             .social
             .prune_expired_reactions(self.state.clock_ms);
-        if self.last_ping.elapsed() >= Duration::from_secs(10) {
-            self.send(json!({"Ping":self.state.clock_ms}))?;
-            self.last_ping = Instant::now();
-        }
-        let msg = match self.ws.read() {
-            Ok(Message::Text(text)) => text,
-            Ok(Message::Close(_)) => return Err(Error::Socket),
-            Ok(Message::Ping(_)) => {
-                self.ws.flush().map_err(|_| Error::Socket)?;
-                return Ok(None);
-            }
-            Ok(_) => return Ok(None),
+        let ws = self.ws.as_mut().ok_or(Error::Socket)?;
+        let message = match ws.read() {
+            Ok(message) => message,
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
             {
+                match self.watchdog.on_idle() {
+                    Liveness::Waiting => {}
+                    Liveness::Probe => self.send_message(Message::Ping(Default::default()))?,
+                    Liveness::Expired => return Err(self.disconnect()),
+                }
                 return Ok(None);
             }
-            Err(_) => return Err(Error::Socket),
+            Err(_) => return Err(self.disconnect()),
+        };
+        self.watchdog.received();
+        let msg = match message {
+            Message::Text(text) => text,
+            Message::Close(_) => return Err(self.disconnect()),
+            Message::Ping(_) => {
+                ws.flush().map_err(|_| self.disconnect())?;
+                return Ok(None);
+            }
+            _ => return Ok(None),
         };
         let now = self.state.clock_ms;
         match serde_json::from_str(&msg).map_err(|_| Error::Frame)? {
@@ -349,7 +429,11 @@ impl Syncplay {
                 }
                 self.send(json!({"List":{}}))?;
                 self.ready(true)?;
-                self.send(json!({"Ping":now}))?;
+                // Live syncplay.plex.services rejects top-level {"Ping": ...} with
+                // "Unknown command"; only emulator peers expect that handshake ping.
+                if self.is_emulator {
+                    self.send(json!({"Ping":now}))?;
+                }
             }
             Frame::Ping(value) => self.send(json!({"Pong":value}))?,
             Frame::Pong(value) => self.last_pong = value.as_u64(),
@@ -446,6 +530,10 @@ impl Syncplay {
                     paused: playstate.paused,
                     position_ms,
                 });
+                // A self-echo confirms the claim even though it needs no correction.
+                if self.state.syncplay.authority() == Authority::Confirmed {
+                    self.before_claim = None;
+                }
                 if outcome.accepted {
                     self.state.last_drift_ms =
                         (position_ms as i64).saturating_sub(projected as i64);
@@ -472,7 +560,9 @@ impl Syncplay {
 }
 impl Drop for Syncplay {
     fn drop(&mut self) {
-        let _ = self.ws.close(None);
+        if let Some(ws) = &mut self.ws {
+            let _ = ws.close(None);
+        }
     }
 }
 

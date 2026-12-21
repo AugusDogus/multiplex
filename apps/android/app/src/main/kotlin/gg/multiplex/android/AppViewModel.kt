@@ -47,6 +47,7 @@ import gg.multiplex.core.playback.ProgressAction
 import gg.multiplex.core.playback.ProgressSample
 import gg.multiplex.core.playback.ProgressTracker
 import gg.multiplex.core.playback.Viewport
+import gg.multiplex.core.syncplay.LivenessWatchdog
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncPlayOptions
@@ -1013,6 +1014,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is SyncPlayEvent.ProtocolError -> _notice.value = event.message
+                    is SyncPlayEvent.Closed -> if (event.code == LivenessWatchdog.HEARTBEAT_TIMEOUT_CODE) rejoin(inRoom, item)
                     else -> Unit
                 }
             }
@@ -1025,6 +1027,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (val connected = session.connect()) {
             is PlexResult.Err -> _notice.value = connected.error.message
             is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
+        }
+    }
+
+    /**
+     * The liveness watchdog dropped a silent socket and rolled back unacknowledged claims, so the
+     * room's replayed state is accepted on reconnect. One attempt; a failure is shown, not retried.
+     */
+    private fun rejoin(inRoom: TogetherState.InRoom, item: MediaItem?) {
+        viewModelScope.launch {
+            if (_together.value !== inRoom) return@launch
+            _notice.value = "Lost the Watch Together connection. Reconnecting to the room."
+            when (val connected = inRoom.session.connect()) {
+                is PlexResult.Err -> if (_together.value === inRoom) _notice.value = connected.error.message
+                is PlexResult.Ok -> if (item != null && _together.value === inRoom) applyRoomSnapshot(inRoom.session)
+            }
         }
     }
 

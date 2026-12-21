@@ -284,6 +284,31 @@ static void websocket(int fd, const char *request) {
     assert(read_frame(fd, payload, sizeof(payload)).opcode == MPX_WS_CLOSE);
     return;
   }
+  if (strstr(request, "GET /ws?X-Plex-Token=silent ")) {
+    static bool reconnect;
+    write_all(fd, header, (size_t)n);
+    uint8_t data[512], frame[512];
+    assert(read_frame(fd, data, sizeof(data)).opcode == MPX_WS_TEXT);
+    assert(strstr((char *)data, "\"Hello\""));
+    send_text(fd, "\x81\x0c{\"Hello\":{}}");
+    if (!reconnect) {
+      reconnect = true;
+      assert(read_frame(fd, data, sizeof(data)).opcode == MPX_WS_TEXT);
+      assert(strstr((char *)data, "\"commandId\":9"));
+      /* Read silently until the watchdog closes the connection. */
+      assert(read_frame(fd, data, sizeof(data)).opcode == MPX_WS_TEXT);
+      assert(!strcmp((char *)data, "{\"Ping\":1100}"));
+    } else {
+      const char replay[] = "{\"State\":{\"commandId\":7,\"playstate\":{"
+                            "\"paused\":false,\"position\":12.5}}}";
+      size_t len;
+      OK(mpx_ws_encode_frame(MPX_WS_TEXT, false, 0, (const uint8_t *)replay,
+                             sizeof(replay) - 1, frame, sizeof(frame), &len));
+      write_all(fd, frame, len);
+    }
+    assert(read_frame(fd, data, sizeof(data)).opcode == MPX_WS_CLOSE);
+    return;
+  }
   /* Include a complete Ping in the same TCP write as the upgrade. */
   memcpy(header + n, "\x89\x02hi", 4);
   write_all(fd, header, (size_t)n + 4);
@@ -459,6 +484,29 @@ static bool handle_request(int fd) {
   } else if (strstr(req, "GET /later-null.m3u8 ")) {
     respond(fd, "#EXTM3U\n#EXTINF:2,\n/video/segments/0.ts\n"
                 "#EXTINF:2,\n/null.ts\n#EXT-X-ENDLIST\n");
+  } else if (strstr(req, "GET /retry.m3u8 ")) {
+    respond(fd, "#EXTM3U\n#EXTINF:2,\n/video/segments/0.ts\n"
+                "#EXTINF:2,\n/retry.ts\n#EXT-X-ENDLIST\n");
+  } else if (strstr(req, "GET /retry.ts ")) {
+    static unsigned attempt;
+    ++attempt;
+    if (attempt <= 2) {
+      char header[128];
+      snprintf(header, sizeof(header),
+               "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n", clip_len);
+      send_text(fd, header);
+      write_all(fd, clip, clip_len - 1);
+      if (attempt == 2) {
+        /* Stall until the client times out and closes its descriptor. */
+        char byte;
+        assert(read_peer(fd, &byte, 1) == 0);
+      }
+    } else if (attempt == 3) {
+      /* HTTP is complete, but the last transport packet is short. */
+      response(fd, clip, clip_len - 1);
+    } else {
+      response(fd, clip, clip_len);
+    }
   } else if (strstr(req, "GET /continuation.m3u8 ")) {
     respond(fd, "#EXTM3U\n#EXTINF:2,\n/video/segments/0.ts\n"
                 "#EXTINF:2,\n/continuation.ts\n#EXT-X-ENDLIST\n");
@@ -495,7 +543,8 @@ static bool handle_request(int fd) {
   } else if (strstr(req, "GET /ws?X-Plex-Token=test-token ")) {
     assert(strstr(host, "Host: sync.test:"));
     websocket(fd, req);
-  } else if (strstr(req, "GET /masked ") || strstr(req, "GET /ws ")) {
+  } else if (strstr(req, "GET /masked ") || strstr(req, "GET /ws ") ||
+             strstr(req, "GET /ws?X-Plex-Token=silent ")) {
     websocket(fd, req);
   } else if (strstr(req, "GET /truncated ")) {
     send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx");
@@ -739,6 +788,51 @@ static void test_two_pending_stops(void) {
   assert(origins.attempts[0] == 2 && origins.attempts[1] == 2);
 }
 
+static void test_segment_retry(MpxNetHal net, MpxSockNetContext *ctx,
+                               const char *base) {
+  static MpxMediaPlayer player;
+  uint8_t buf[1024];
+  MpxMediaHal media;
+  Counts counts = {0};
+  OK(mpx_player_init(&player, net, NULL, buf, sizeof(buf), &media));
+  player.ts.on_pes = payload;
+  player.ts.ctx = &counts;
+  player.on_seek = reset_decoder;
+  player.on_seek_ctx = &counts;
+  char url[128];
+  snprintf(url, sizeof(url), "%s/retry.m3u8", base);
+  OK(media.open_stream(&player, MPX_MEDIA_MOVIE, url, 0));
+  OK(media.play(&player));
+  MpxTsDemuxer before = player.ts;
+  uint64_t bytes = player.bytes_downloaded;
+  uint32_t timeout = ctx->timeout_ms;
+  const MpxStatus errors[] = {MPX_ERR_INCOMPLETE, MPX_ERR_TIMEOUT,
+                              MPX_ERR_INCOMPLETE};
+  for (size_t i = 0; i < 3; ++i) {
+    ctx->timeout_ms = i == 1 ? 100 : timeout;
+    assert(mpx_player_step(&player, i == 0 ? 2000 : 0) == errors[i]);
+    assert(player.state == MPX_PLAYER_PLAYING && player.position_ms == 2000 &&
+           player.segment_end_ms == 2000 && player.hls.count == 1 &&
+           player.segments_fetched == 1 && player.bytes_downloaded == bytes);
+    assert(!player.ts.used &&
+           player.ts.packets_parsed == before.packets_parsed &&
+           player.ts.video_bytes == before.video_bytes &&
+           player.ts.audio_bytes == before.audio_bytes);
+    assert(counts.seeks == i + 1 && counts.target == 2000 && !counts.video &&
+           !counts.audio);
+  }
+  OK(mpx_player_step(&player, 25));
+  assert(player.position_ms == 2025 && player.segment_end_ms == 4000 &&
+         !player.hls.count && player.segments_fetched == 2 &&
+         player.bytes_downloaded == bytes + clip_len &&
+         player.ts.packets_parsed == 2 * before.packets_parsed &&
+         counts.video == before.video_bytes &&
+         counts.audio == before.audio_bytes);
+  OK(media.seek_ms(&player, 0));
+  assert(!player.position_ms && player.segment_end_ms == 2000);
+  OK(media.close(&player));
+}
+
 static void test_playback(MpxPlexClient *c, const char *base) {
   static MpxMediaPlayer player;
   static MpxPlayerBuffer work;
@@ -892,6 +986,8 @@ typedef struct LiveSync {
 static MpxStatus live_poll(void *ctx, uint32_t handle, uint8_t *buf, size_t cap,
                            size_t *len) {
   LiveSync *live = ctx;
+  if (!live->frame)
+    return MPX_ERR_INCOMPLETE;
   assert(handle == 1 && strlen(live->frame) <= cap);
   *len = strlen(live->frame);
   memcpy(buf, live->frame, *len);
@@ -919,6 +1015,39 @@ static MpxStatus live_connect(void *ctx, const char *url, uint32_t *handle) {
 static MpxStatus live_close(void *ctx, uint32_t handle) {
   assert(ctx && handle == 1);
   return MPX_OK;
+}
+
+static void test_liveness(void) {
+  LiveSync live = {0};
+  uint8_t buf[128];
+  MpxPlexClient c = {.ws_connected = true,
+                     .ws_handle = 1,
+                     .net = {.ctx = &live,
+                             .ws_poll = live_poll,
+                             .ws_send = live_send,
+                             .ws_close = live_close},
+                     .io_buf = buf,
+                     .io_cap = sizeof(buf)};
+  MpxSyncEvent event;
+  mpx_plex_ws_set_liveness(&c, 100, 50);
+  assert(mpx_plex_ws_poll(&c, 0, &event) == MPX_ERR_INCOMPLETE);
+  assert(mpx_plex_ws_poll(&c, 100, &event) == MPX_ERR_INCOMPLETE);
+  assert(!strcmp(live.sent, "{\"Ping\":100}"));
+  /* A message already queued at the deadline wins over the timeout. */
+  live.frame = "{\"Pong\":100}";
+  assert(mpx_plex_ws_poll(&c, 150, &event) == MPX_ERR_INCOMPLETE);
+  assert(c.ws_last_rx_ms == 150 && !c.ws_ping_sent_ms);
+  live.frame = NULL;
+  assert(mpx_plex_ws_poll(&c, 250, &event) == MPX_ERR_INCOMPLETE);
+  assert(!strcmp(live.sent, "{\"Ping\":250}"));
+  live.frame = "{\"Hello\":{}}";
+  assert(mpx_plex_ws_poll(&c, 295, &event) == MPX_ERR_INCOMPLETE);
+  assert(c.ws_last_rx_ms == 295 && !c.ws_ping_sent_ms);
+  mpx_plex_ws_set_liveness(&c, 0, 50);
+  live.frame = NULL;
+  assert(mpx_plex_ws_poll(&c, 30000, &event) == MPX_ERR_INCOMPLETE);
+  assert(!live.sent[0] && c.ws_connected);
+  OK(mpx_plex_ws_close(&c));
 }
 
 static void test_sync_endpoints(void) {
@@ -1289,6 +1418,61 @@ static void test_sync(MpxPlexClient *c) {
   assert(!c->ws_connected);
 }
 
+static void test_blackhole(MpxNetHal net, MpxSockNetContext *ctx,
+                           const char *base) {
+  uint8_t buf[512];
+  MpxPlexClient c;
+  OK(mpx_plex_init(&c, net, (MpxStorageHal){0}, base, "local", buf,
+                   sizeof(buf)));
+  assert(c.ws_idle_ping_ms == 15000 && c.ws_pong_timeout_ms == 5000);
+  mpx_plex_ws_set_liveness(&c, 100, 50);
+  strcpy(c.token, "silent");
+  MpxSyncState sync;
+  OK(mpx_sync_init(&sync, "local", 7, false, 12000, 900,
+                   mpx_drift_config_default()));
+  OK(mpx_plex_ws_connect(&c, "room-1"));
+  MpxSyncEvent event;
+  const struct timespec tick = {0, 1000000};
+  buf[0] = 0;
+  for (int i = 0; i < 2000 && !buf[0]; ++i) {
+    assert(mpx_plex_ws_poll_sync(&c, &sync, 1000, &event) ==
+           MPX_ERR_INCOMPLETE);
+    if (!buf[0])
+      nanosleep(&tick, NULL);
+  }
+  assert(buf[0] == '{' && c.ws_last_rx_ms == 1000);
+  event = (MpxSyncEvent){
+      .kind = MPX_SYNC_EVT_LOCAL_PAUSE, .now_ms = 1010, .position_ms = 12110};
+  assert(mpx_sync_apply(&sync, &event).accepted);
+  event.kind = MPX_SYNC_EVT_LOCAL_SEEK;
+  event.position_ms = 90000;
+  assert(mpx_sync_apply(&sync, &event).accepted);
+  OK(mpx_plex_ws_send_state(&c, sync.command_id, sync.position_ms,
+                            sync.paused));
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 1099, &event) == MPX_ERR_INCOMPLETE);
+  assert(!c.ws_ping_sent_ms);
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 1100, &event) == MPX_ERR_INCOMPLETE);
+  assert(c.ws_ping_sent_ms == 1100);
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 1149, &event) == MPX_ERR_INCOMPLETE);
+  assert(c.ws_ping_sent_ms == 1100 && sync.authority == MPX_AUTH_CLAIMED);
+  assert(mpx_plex_ws_poll_sync(&c, &sync, 1150, &event) == MPX_ERR_TIMEOUT);
+  assert(!ctx->connected && !c.ws_connected && !c.ws_ping_sent_ms);
+  assert(sync.authority == MPX_AUTH_CONFIRMED && sync.command_id == 7 &&
+         sync.position_ms == 12000 && !sync.paused &&
+         sync.last_update_ms == 900);
+  OK(mpx_plex_ws_connect(&c, "room-1"));
+  MpxStatus st = MPX_ERR_INCOMPLETE;
+  for (int i = 0; i < 2000 && st == MPX_ERR_INCOMPLETE; ++i) {
+    st = mpx_plex_ws_poll_sync(&c, &sync, 30000, &event);
+    if (st == MPX_ERR_INCOMPLETE)
+      nanosleep(&tick, NULL);
+  }
+  OK(st);
+  assert(mpx_sync_apply(&sync, &event).accepted);
+  assert(sync.command_id == 7 && sync.position_ms == 12500 && !sync.paused);
+  OK(mpx_plex_ws_close(&c));
+}
+
 static MpxStatus loopback_host(const char *host, uint8_t out[4]) {
   assert(!strcmp(host, "auth.test") || !strcmp(host, "sync.test") ||
          !strcmp(host, "other.test") || !strcmp(host, "wrong.test"));
@@ -1422,11 +1606,13 @@ static void test_loopback(void) {
   assert(app.shelves[MPX_MEDIA_MOVIE].item_count == 6 &&
          !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[5].rating_key, "106"));
   test_sync(&client);
+  test_blackhole(net, &ctx, base);
   OK(mpx_plex_clear_token(&client));
   assert(!client.token[0] && !client.account_token[0]);
   assert(storage.read_blob(storage.ctx, "acc_5fbd238b548723b4", buf,
                            sizeof(buf), &stored) == MPX_ERR_NOT_FOUND);
   strcpy(client.token, "pms-token");
+  test_segment_retry(net, &ctx, base);
   test_playback(&client, base);
   const char *expired[] = {"stale", "expired-page"};
   for (size_t i = 0; i < 2; ++i) {
@@ -1676,6 +1862,7 @@ int main(int argc, char **argv) {
   test_pending_stop_and_catchup();
   test_two_pending_stops();
   test_live_sync();
+  test_liveness();
   test_live_claim();
   test_sync_endpoints();
   test_rooms();

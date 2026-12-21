@@ -31,6 +31,7 @@ public actor SyncPlaySession {
         public let maxReactions: Int
         public let drift: DriftConfig
         public let timeout: Duration
+        public let liveness: SyncPlayLivenessConfig
         /// Measured player position, so heartbeats correct real drift rather than modelled drift.
         public let localPositionMs: (@Sendable () async -> UInt64?)?
 
@@ -43,7 +44,8 @@ public actor SyncPlaySession {
             maxReactions: Int,
             drift: DriftConfig = .standard,
             timeout: Duration = .seconds(8),
-            localPositionMs: (@Sendable () async -> UInt64?)? = nil
+            localPositionMs: (@Sendable () async -> UInt64?)? = nil,
+            liveness: SyncPlayLivenessConfig = .standard
         ) {
             self.url = url
             self.token = token
@@ -53,13 +55,14 @@ public actor SyncPlaySession {
             self.maxReactions = maxReactions
             self.drift = drift
             self.timeout = timeout
+            self.liveness = liveness
             self.localPositionMs = localPositionMs
         }
     }
 
     private enum Link {
         case idle
-        case open(any WebSocketConnection)
+        case open(any WebSocketConnection, id: UInt64)
         case closed
     }
 
@@ -77,9 +80,12 @@ public actor SyncPlaySession {
 
     public private(set) var machine: SyncplayMachine
     public private(set) var social: SocialLog
+    public private(set) var watchdog: SyncPlayLivenessWatchdog
     private var seatsByName: [String: Seat] = [:]
     private var link: Link = .idle
+    private var connectionID: UInt64 = 0
     private var receiveTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
     private var counter: UInt64 = 0
     private var authoritative = false
 
@@ -96,8 +102,10 @@ public actor SyncPlaySession {
         self.options = options
         self.transport = transport
         self.now = now
-        machine = SyncplayMachine(localDeviceID: options.username, lastUpdateMs: now(), drift: options.drift)
+        let startedMs = now()
+        machine = SyncplayMachine(localDeviceID: options.username, lastUpdateMs: startedMs, drift: options.drift)
         social = SocialLog(maxMessages: options.maxMessages, maxReactions: options.maxReactions)
+        watchdog = SyncPlayLivenessWatchdog(config: options.liveness, startedAtMs: startedMs)
     }
 
     public static func wallClockMs() -> UInt64 {
@@ -112,6 +120,9 @@ public actor SyncPlaySession {
     /// Opens the socket, says Hello, and resolves once the server answers Hello and the room's
     /// current State (then this peer is in sync).
     public func connect() async throws(PlexError) {
+        if case .open = link {
+            await disconnect()
+        }
         let url = try PlexURL.make(
             options.url,
             path: options.url.path.isEmpty ? "/" : options.url.path,
@@ -133,14 +144,20 @@ public actor SyncPlaySession {
         }
         switch result {
         case .joined:
-            link = .open(connection)
-            receiveTask = Task { await self.receiveLoop(connection) }
+            connectionID += 1
+            let activeID = connectionID
+            watchdog.reset(nowMs: now())
+            link = .open(connection, id: activeID)
+            receiveTask = Task { await self.receiveLoop(connection, connectionID: activeID) }
+            watchdogTask = Task { await self.watchdogLoop(connection, connectionID: activeID) }
         case let .failed(error):
             link = .closed
+            _ = machine.rollbackUnacknowledgedClaim()
             await connection.close()
             throw error
         case .timedOut:
             link = .closed
+            _ = machine.rollbackUnacknowledgedClaim()
             let ms = UInt64(clamping: timeout.components.seconds) * 1000
                 + UInt64(clamping: timeout.components.attoseconds / 1_000_000_000_000_000)
             throw .syncPlay(.timeout(room: options.room, waitedMs: ms))
@@ -164,16 +181,83 @@ public actor SyncPlaySession {
         }
     }
 
-    private func receiveLoop(_ connection: any WebSocketConnection) async {
+    private func receiveLoop(_ connection: any WebSocketConnection, connectionID: UInt64) async {
         while !Task.isCancelled {
             do throws(PlexError) {
                 if let frame = try await nextFrame(connection) { await receive(frame, on: connection) }
             } catch {
-                if case .open = link { link = .closed }
-                continuation.yield(.closed(reason: error.description))
+                await handleTransportDrop(connectionID: connectionID, connection: connection, reason: error.description)
                 return
             }
         }
+    }
+
+    private func watchdogLoop(_ connection: any WebSocketConnection, connectionID: UInt64) async {
+        while !Task.isCancelled {
+            guard case let .open(_, activeID) = link, activeID == connectionID else { return }
+            let currentMs = now()
+            guard let deadlineMs = watchdog.nextDeadlineMs() else { return }
+            if currentMs < deadlineMs {
+                let waitMs = min(deadlineMs - currentMs, 60_000)
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                continue
+            }
+            let action = await stepLiveness(connection, connectionID: connectionID)
+            if action == .timedOut { return }
+        }
+    }
+
+    /// Evaluates the liveness watchdog once at `now()` and performs any resulting action
+    /// (`Ping` probe or blackhole disconnect + unacknowledged-claim rollback).
+    @discardableResult
+    public func pollLiveness() async -> SyncPlayLivenessWatchdog.Action {
+        guard case let .open(connection, activeID) = link else { return .none }
+        return await stepLiveness(connection, connectionID: activeID)
+    }
+
+    private func stepLiveness(
+        _ connection: any WebSocketConnection,
+        connectionID: UInt64
+    ) async -> SyncPlayLivenessWatchdog.Action {
+        guard case let .open(_, activeID) = link, activeID == connectionID else { return .none }
+        let currentMs = now()
+        let action = watchdog.poll(nowMs: currentMs)
+        switch action {
+        case .none:
+            return .none
+        case .sendPing:
+            do throws(PlexError) {
+                try await connection.send(text: try SyncPlayFrames.ping(nowMs: currentMs))
+            } catch {
+                await handleTransportDrop(connectionID: connectionID, connection: connection, reason: error.description)
+            }
+            return .sendPing
+        case .timedOut:
+            await handleTransportDrop(
+                connectionID: connectionID,
+                connection: connection,
+                reason: "SyncPlay connection timed out after \(watchdog.totalTimeoutMs)ms without inbound frames"
+            )
+            return .timedOut
+        }
+    }
+
+    private func handleTransportDrop(
+        connectionID: UInt64,
+        connection: any WebSocketConnection,
+        reason: String
+    ) async {
+        guard case let .open(_, activeID) = link, activeID == connectionID else { return }
+        link = .closed
+        receiveTask?.cancel()
+        receiveTask = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        // Unacknowledged claims belong to the dropped socket; roll back to the last
+        // server-confirmed state so replayed room state on reconnect is never rejected as stale.
+        _ = machine.rollbackUnacknowledgedClaim()
+        await connection.close()
+        continuation.yield(.closed(reason: reason))
     }
 
     /// Reads one message; undecodable frames are reported and skipped rather than fatal.
@@ -183,6 +267,7 @@ public actor SyncPlaySession {
         case let .text(value): text = value
         case let .data(data): text = String(decoding: data, as: UTF8.self)
         }
+        watchdog.recordInbound(nowMs: now())
         do throws(PlexError) {
             return try SyncPlayFrames.decode(text)
         } catch {
@@ -191,7 +276,8 @@ public actor SyncPlaySession {
         }
     }
 
-    /// Drops the socket and rejoins. Playback state is kept; the server replays state and chat.
+    /// Drops the socket and rejoins. Confirmed playback state is kept while any unacknowledged
+    /// local claim rolls back so the server's replayed room state applies cleanly.
     public func reconnect() async throws(PlexError) {
         await disconnect()
         try await connect()
@@ -204,11 +290,21 @@ public actor SyncPlaySession {
     }
 
     private func disconnect() async {
+        let activeConnection: (any WebSocketConnection)?
+        if case let .open(connection, _) = link {
+            activeConnection = connection
+        } else {
+            activeConnection = nil
+        }
+        link = .closed
         receiveTask?.cancel()
         receiveTask = nil
-        machine.abandonClaim()
-        if case let .open(connection) = link { await connection.close() }
-        link = .closed
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        _ = machine.rollbackUnacknowledgedClaim()
+        if let activeConnection {
+            await activeConnection.close()
+        }
     }
 
     // MARK: Inbound
@@ -322,15 +418,32 @@ public actor SyncPlaySession {
     // MARK: Outbound
 
     private func send(_ frame: String) async throws(PlexError) {
-        guard case let .open(connection) = link else { throw .syncPlay(.notConnected(room: options.room)) }
+        guard case let .open(connection, _) = link else { throw .syncPlay(.notConnected(room: options.room)) }
         try await connection.send(text: frame)
     }
 
     private func command(_ event: SyncplayEvent) async throws(PlexError) {
+        guard case let .open(connection, activeID) = link else {
+            throw .syncPlay(.notConnected(room: options.room))
+        }
         let outcome = machine.apply(event)
         continuation.yield(.playback(outcome, setBy: options.username))
         if case let .broadcast(commandID, paused, positionMs) = outcome.action {
-            try await send(SyncPlayFrames.state(commandID: commandID, paused: paused, positionMs: positionMs, doSeek: true, nowMs: now()))
+            do throws(PlexError) {
+                let frame = try SyncPlayFrames.state(
+                    commandID: commandID,
+                    paused: paused,
+                    positionMs: positionMs,
+                    doSeek: true,
+                    nowMs: now()
+                )
+                try await connection.send(text: frame)
+            } catch {
+                if case let .open(_, currentID) = link, currentID == activeID {
+                    _ = machine.rollbackUnacknowledgedClaim()
+                }
+                throw error
+            }
         }
     }
 

@@ -11,8 +11,10 @@ typedef struct MpxPlexClient {
   char machine_id[128], server_version[64], pin_code[MPX_APP_PIN_CODE_MAX];
   uint64_t pin_id;
   uint64_t ws_last_command;
+  uint64_t ws_last_rx_ms, ws_ping_sent_ms;
+  uint32_t ws_idle_ping_ms, ws_pong_timeout_ms;
   uint32_t ws_handle;
-  bool ws_connected;
+  bool ws_connected, ws_clock_started;
   MpxNetHal net;
   MpxStorageHal storage;
   uint8_t *io_buf;
@@ -89,9 +91,13 @@ MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *client,
 /* Connect sends the SyncPlay Hello for an existing room. Poll returns
  * MPX_ERR_INCOMPLETE until a State arrives. Times in the API are ms. */
 MpxStatus mpx_plex_ws_connect(MpxPlexClient *client, const char *room);
+/* Idle timing starts at the first poll. Zero idle disables probing. */
+void mpx_plex_ws_set_liveness(MpxPlexClient *client, uint32_t idle_ping_ms,
+                              uint32_t pong_timeout_ms);
 MpxStatus mpx_plex_ws_poll(MpxPlexClient *client, uint64_t now_ms,
                            MpxSyncEvent *event);
-MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *client, const MpxSyncState *sync,
+/* A disconnect during poll rolls back outstanding local claims in sync. */
+MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *client, MpxSyncState *sync,
                                 uint64_t now_ms, MpxSyncEvent *event);
 MpxStatus mpx_plex_ws_send_state(MpxPlexClient *client, uint64_t command_id,
                                  uint64_t position_ms, bool paused);

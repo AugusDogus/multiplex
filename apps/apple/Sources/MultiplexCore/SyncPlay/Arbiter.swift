@@ -89,6 +89,33 @@ public struct SyncplayOutcome: Sendable, Equatable {
 /// or a peer winning the claim race (adopt theirs). An equal id while `confirmed` is a server
 /// heartbeat: re-anchor and correct measured drift.
 public struct SyncplayMachine: Sendable, Equatable {
+    /// Snapshot of the last server-confirmed state, used to roll back unacknowledged local
+    /// claims on disconnect or blackhole timeout so replayed room state is never rejected as stale.
+    public struct ConfirmedState: Sendable, Equatable {
+        public let commandID: UInt64
+        public let paused: Bool
+        public let positionMs: UInt64
+        public let lastUpdateMs: UInt64
+        public let playbackRate: Double
+        public let lastSenderDeviceID: String?
+
+        public init(
+            commandID: UInt64,
+            paused: Bool,
+            positionMs: UInt64,
+            lastUpdateMs: UInt64,
+            playbackRate: Double,
+            lastSenderDeviceID: String?
+        ) {
+            self.commandID = commandID
+            self.paused = paused
+            self.positionMs = positionMs
+            self.lastUpdateMs = lastUpdateMs
+            self.playbackRate = playbackRate
+            self.lastSenderDeviceID = lastSenderDeviceID
+        }
+    }
+
     public let localDeviceID: String
     public private(set) var commandID: UInt64
     public private(set) var paused: Bool
@@ -97,6 +124,7 @@ public struct SyncplayMachine: Sendable, Equatable {
     public private(set) var playbackRate: Double = 1.0
     public private(set) var authority: Authority
     public private(set) var lastSenderDeviceID: String?
+    public private(set) var lastConfirmed: ConfirmedState?
     public let drift: DriftConfig
 
     public init(
@@ -117,6 +145,16 @@ public struct SyncplayMachine: Sendable, Equatable {
         self.playbackRate = playbackRate
         self.authority = authority
         self.drift = drift
+        self.lastConfirmed = authority == .confirmed
+            ? ConfirmedState(
+                commandID: commandID,
+                paused: paused,
+                positionMs: positionMs,
+                lastUpdateMs: lastUpdateMs,
+                playbackRate: playbackRate,
+                lastSenderDeviceID: nil
+            )
+            : nil
     }
 
     /// Shared timeline position at `nowMs`, without mutating state.
@@ -126,9 +164,27 @@ public struct SyncplayMachine: Sendable, Equatable {
         return positionMs.addingReportingOverflow(elapsed).overflow ? .max : positionMs + elapsed
     }
 
-    /// Clears an unacknowledged local claim when a socket drops so reconnect adopts server state.
+    /// Rolls back an unacknowledged local `.claimed` state to the last server-confirmed state
+    /// when a socket drops or times out, so replayed room state on reconnect is never rejected
+    /// as stale. Returns `true` if a pending claim was rolled back.
+    @discardableResult
+    public mutating func rollbackUnacknowledgedClaim() -> Bool {
+        guard authority == .claimed else { return false }
+        if let confirmed = lastConfirmed {
+            commandID = confirmed.commandID
+            paused = confirmed.paused
+            positionMs = confirmed.positionMs
+            lastUpdateMs = confirmed.lastUpdateMs
+            playbackRate = confirmed.playbackRate
+            lastSenderDeviceID = confirmed.lastSenderDeviceID
+        }
+        authority = .confirmed
+        return true
+    }
+
+    /// Clears and rolls back an unacknowledged local claim when a socket drops so reconnect adopts server state.
     public mutating func abandonClaim() {
-        if authority == .claimed { authority = .confirmed }
+        _ = rollbackUnacknowledgedClaim()
     }
 
     public mutating func apply(_ event: SyncplayEvent) -> SyncplayOutcome {
@@ -155,6 +211,7 @@ public struct SyncplayMachine: Sendable, Equatable {
         if incoming < commandID { return rejected(.staleCommand) }
         if incoming == commandID, authority == .claimed, from == localDeviceID {
             authority = .confirmed
+            recordConfirmedSnapshot()
             return rejected(.selfEcho)
         }
 
@@ -185,7 +242,19 @@ public struct SyncplayMachine: Sendable, Equatable {
         playbackRate = nextRate
         authority = .confirmed
         lastSenderDeviceID = from
+        recordConfirmedSnapshot()
         return outcome(accepted: true, reject: nil, action: action)
+    }
+
+    private mutating func recordConfirmedSnapshot() {
+        lastConfirmed = ConfirmedState(
+            commandID: commandID,
+            paused: paused,
+            positionMs: positionMs,
+            lastUpdateMs: lastUpdateMs,
+            playbackRate: playbackRate,
+            lastSenderDeviceID: lastSenderDeviceID
+        )
     }
 
     private mutating func applyLocal(nowMs: UInt64, paused nextPaused: Bool, positionMs next: UInt64) -> SyncplayOutcome {
