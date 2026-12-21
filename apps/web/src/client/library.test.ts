@@ -325,6 +325,9 @@ const stream = (id: number, fields: Record<string, unknown>) => ({
   ...fields,
 });
 
+const audio = (id: number, fields: Record<string, unknown>) =>
+  stream(id, { streamType: 2, ...fields });
+
 /** A movie whose only part carries `streams`. */
 const withStreams = (streams: readonly Record<string, unknown>[]): MediaItem => ({
   ratingKey: "9",
@@ -452,6 +455,64 @@ describe("track labels", () => {
     expect(
       Streams.label(stream(14, { extendedDisplayTitle: "(MOV_TEXT)", language: "Polski" })),
     ).toBe("Polski");
+  });
+
+  test("same-language audio is told apart by codec and channel layout before any position", () => {
+    const labels = Streams.choices([
+      audio(1, { displayTitle: "English", codec: "eac3", channels: 6 }),
+      audio(2, { displayTitle: "English", codec: "aac", channels: 2 }),
+      audio(3, { displayTitle: "French (AAC)", codec: "aac", channels: 6 }),
+      audio(4, { displayTitle: "French (AAC)", codec: "aac", channels: 2 }),
+      audio(5, { displayTitle: "German (AC3 5.1)", codec: "ac3", channels: 6 }),
+      audio(6, {
+        displayTitle: "German (AC3 5.1)",
+        codec: "ac3",
+        channels: 6,
+        title: "Commentary",
+      }),
+      audio(7, { displayTitle: "Italian", codec: "opus", channels: 8 }),
+      audio(8, { displayTitle: "Italian", codec: "opus", channels: 3 }),
+      audio(9, { displayTitle: "Dutch", codec: "aac", channels: 10 }),
+      audio(10, { displayTitle: "Dutch", codec: "aac", channels: 1 }),
+    ]).map((c) => c.label);
+    expect(labels).toEqual([
+      "English · EAC3 · 5.1",
+      "English · AAC · Stereo",
+      "French (AAC) · 5.1",
+      "French (AAC) · Stereo",
+      "German (AC3 5.1)",
+      "German (AC3 5.1) · Commentary",
+      "Italian · Opus · 7.1",
+      "Italian · Opus · 2.1",
+      "Dutch · AAC · 10 ch",
+      "Dutch · AAC · Mono",
+    ]);
+    expect(labels.join(" ")).not.toMatch(/#\d/);
+  });
+
+  test("a layout shared by every twin, or on a subtitle, is never added", () => {
+    const labels = Streams.choices([
+      stream(1, { streamType: 2, displayTitle: "English", channels: 2, forced: true }),
+      stream(2, { streamType: 2, displayTitle: "English", channels: 2 }),
+      stream(3, { displayTitle: "English (SRT)", channels: 2, hearingImpaired: true }),
+      stream(4, { displayTitle: "English (SRT)", channels: 6 }),
+    ]).map((c) => c.label);
+    expect(labels).toEqual(["English · Forced", "English", "English (SRT) · SDH", "English (SRT)"]);
+  });
+
+  test("otherwise-identical twins prefer Plex's default flag over a position", () => {
+    const labels = Streams.choices([
+      stream(1, { displayTitle: "English (SRT)", codec: "srt" }),
+      stream(2, { displayTitle: "English (SRT)", codec: "srt", default: true }),
+      stream(3, { displayTitle: "Spanish (SRT)", codec: "srt", default: true }),
+      stream(4, { displayTitle: "Spanish (SRT)", codec: "srt", default: true }),
+    ]).map((c) => c.label);
+    expect(labels).toEqual([
+      "English (SRT)",
+      "English (SRT) · Default",
+      "Spanish (SRT) #1",
+      "Spanish (SRT) #2",
+    ]);
   });
 });
 

@@ -12,6 +12,7 @@ import { type SubtitlePlan, Subtitles } from "../client/subtitles";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import {
+  type CopyOutcome,
   type PlaybackSample,
   Room,
   type SettingsGroup,
@@ -24,6 +25,7 @@ import {
   type UpNextPrompt,
 } from "../components/ui";
 import { onPageExit } from "./pageExit";
+import { Route } from "./router";
 import { describe, runResult } from "./run";
 import type { TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
@@ -115,6 +117,16 @@ function skips(item: MediaItem): readonly SkipPrompt[] {
     startMs: m.startMs,
     endMs: m.endMs,
   }));
+}
+
+/** Puts `url` on the clipboard; insecure origins and refused permissions report `Failed`. */
+function copyText(url: string): Promise<CopyOutcome> {
+  if (!window.isSecureContext || navigator.clipboard === undefined)
+    return Promise.resolve("Failed");
+  return navigator.clipboard.writeText(url).then(
+    (): CopyOutcome => "Copied",
+    (): CopyOutcome => "Failed",
+  );
 }
 
 /**
@@ -699,6 +711,7 @@ export function TogetherSession(props: {
     </p>
   ) : null;
 
+  const inviteUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
   if (!live || !planned)
     return (
       <Sheet open title="Watch Together" placement="bottom" onClose={leave}>
@@ -718,6 +731,7 @@ export function TogetherSession(props: {
           onSend={(body) => act(sync.sendChat(body))}
           onBurstDone={view.removeBurst}
           onLeave={leave}
+          invite={{ url: inviteUrl, copy: () => copyText(inviteUrl) }}
         />
         {live && !planned ? <p className="web-muted">Preparing playback…</p> : null}
       </Sheet>

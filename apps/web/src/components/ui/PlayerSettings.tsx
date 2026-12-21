@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PlayerIcon } from "./PlayerIcon";
 
 type SettingsChoice = { readonly id: string; readonly label: string };
 
@@ -71,6 +72,9 @@ export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[
                   onClick={() => active.onSelect(choice.id)}
                 >
                   {choice.label}
+                  <span className="mpx-settings__check" aria-hidden="true">
+                    <PlayerIcon name="check" small />
+                  </span>
                 </button>
               ))}
             </div>

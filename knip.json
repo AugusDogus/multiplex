@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignore": [".agents/**"],
-  "ignoreDependencies": ["@total-typescript/shoehorn"],
   "workspaces": {
     ".": {
       "entry": [

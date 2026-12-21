@@ -80,6 +80,333 @@ code {
 .web-spacer {
   flex: 1;
 }
+/* The brand doubles as the Home link. */
+button.web-brand {
+  padding: 0;
+  border: 0;
+  border-radius: var(--web-radius-control);
+  background: none;
+  cursor: pointer;
+}
+
+/* Header search trigger: a quiet pill that teaches the palette chord. */
+.web-search-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-2);
+  padding: var(--web-space-1) var(--web-space-3);
+  font: inherit;
+  font-size: var(--mpx-font-size-caption);
+  font-weight: 600;
+  color: var(--mpx-color-text-secondary);
+  background: var(--mpx-color-surface2);
+  border: var(--web-hairline);
+  border-radius: var(--web-radius-pill);
+  cursor: pointer;
+  transition:
+    transform var(--web-duration-press) var(--mpx-ease),
+    background-color var(--mpx-duration-lift) var(--mpx-ease),
+    color var(--mpx-duration-lift) var(--mpx-ease);
+  -webkit-tap-highlight-color: transparent;
+}
+.web-search-trigger:active {
+  transform: scale(var(--web-press-scale));
+}
+.web-search-trigger:focus-visible {
+  outline: var(--web-focus-ring);
+  outline-offset: var(--mpx-min-stroke);
+}
+.web-search-trigger .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.75);
+  block-size: calc(var(--mpx-poster-gap) * 0.75);
+}
+@media (hover: hover) and (pointer: fine) {
+  .web-search-trigger:hover {
+    background: var(--mpx-color-surface3);
+    color: var(--mpx-color-text-primary);
+  }
+}
+@media (max-width: 40em) {
+  .web-search-trigger {
+    padding: var(--web-space-2);
+  }
+  .web-search-trigger__label,
+  .web-search-trigger .web-keys {
+    display: none;
+  }
+}
+
+/* Key caps for shortcut hints. */
+.web-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--web-space-1) / 2);
+}
+.web-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: calc(var(--mpx-poster-gap) * 0.9);
+  padding: 0 var(--web-space-1);
+  font-family: var(--mpx-font-text);
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--mpx-color-text-tertiary);
+  background: var(--mpx-color-surface3);
+  border: var(--web-hairline);
+  border-block-end-width: calc(var(--mpx-min-stroke) * 2);
+  border-radius: calc(var(--mpx-tile-radius) * 0.75);
+}
+
+/*
+ * Command palette and shortcuts sheet. Summoned by keyboard many times a day, so they open and
+ * close with no animation at all, and the active row moves without a transition.
+ */
+.web-palette {
+  inline-size: min(calc(100vw - var(--web-gutter) * 2), calc(var(--mpx-poster-width) * 3.4));
+  margin: 12dvh auto auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mpx-color-text-primary);
+  overflow: visible;
+}
+/* With no field to focus (the shortcuts sheet), focus lands on the dialog; the panel shows it. */
+.web-palette:focus-visible {
+  outline: none;
+}
+.web-palette::backdrop {
+  background: var(--web-scrim);
+}
+.web-palette__panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-block-size: 70dvh;
+  overflow: hidden;
+  background: var(--mpx-color-surface1);
+  border: var(--web-hairline);
+  border-radius: var(--mpx-sheet-radius);
+  box-shadow: var(--web-glow);
+}
+.web-palette__field {
+  display: flex;
+  align-items: center;
+  gap: var(--web-space-3);
+  padding: var(--web-space-3) var(--web-space-4);
+  border-block-end: var(--web-hairline);
+  color: var(--mpx-color-text-tertiary);
+}
+.web-palette__field .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.85);
+  block-size: calc(var(--mpx-poster-gap) * 0.85);
+  flex: none;
+}
+.web-palette__input {
+  flex: 1;
+  min-inline-size: 0;
+  padding: var(--web-space-1) 0;
+  font: inherit;
+  font-size: var(--mpx-font-size-body);
+  color: var(--mpx-color-text-primary);
+  background: transparent;
+  border: 0;
+}
+/* The field itself is the focus indicator: it is the only control and always has the caret. */
+.web-palette__input:focus-visible {
+  outline: none;
+}
+.web-palette__input::placeholder {
+  color: var(--mpx-color-text-tertiary);
+}
+.web-palette__results {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--web-space-2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--web-scrollbar-thumb) transparent;
+}
+.web-palette__group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.web-palette__group + .web-palette__group {
+  margin-block-start: var(--web-space-2);
+}
+.web-palette__heading {
+  margin: 0;
+  padding: var(--web-space-2) var(--web-space-3) var(--web-space-1);
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 700;
+  color: var(--mpx-color-text-tertiary);
+}
+.web-palette__row {
+  display: flex;
+  align-items: center;
+  gap: var(--web-space-3);
+  padding: var(--web-space-2) var(--web-space-3);
+  border-radius: var(--web-radius-control);
+  font-size: var(--mpx-font-size-caption);
+  color: var(--mpx-color-text-secondary);
+  cursor: pointer;
+}
+.web-palette__row[aria-selected="true"] {
+  background: var(--mpx-color-surface3);
+  color: var(--mpx-color-text-primary);
+}
+.web-palette__glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: calc(var(--mpx-poster-gap) * 1.25);
+  aspect-ratio: 1;
+  border-radius: var(--mpx-tile-radius);
+  background: var(--mpx-color-surface2);
+}
+.web-palette__glyph .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.7);
+  block-size: calc(var(--mpx-poster-gap) * 0.7);
+}
+.web-palette__thumb {
+  flex: none;
+  inline-size: calc(var(--mpx-poster-gap) * 1.25);
+  aspect-ratio: var(--mpx-tile-poster-aspect);
+  overflow: hidden;
+  border-radius: calc(var(--mpx-tile-radius) * 0.5);
+  background: var(--mpx-color-surface3);
+}
+.web-palette__thumb img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+.web-palette__label {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.web-palette__meta {
+  font-size: var(--mpx-font-size-overline);
+  color: var(--mpx-color-text-tertiary);
+}
+.web-palette__status {
+  display: flex;
+  align-items: center;
+  gap: var(--web-space-3);
+  padding: var(--web-space-2) var(--web-space-4);
+  border-block-start: var(--web-hairline);
+  font-size: var(--mpx-font-size-overline);
+  color: var(--mpx-color-text-tertiary);
+}
+.web-palette__hints {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-2);
+}
+.web-palette__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--web-space-3);
+  padding: var(--web-space-3) var(--web-space-4);
+  border-block-end: var(--web-hairline);
+}
+.web-palette__title {
+  margin: 0;
+  font-family: var(--mpx-font-display);
+  font-size: var(--mpx-font-size-title);
+}
+.web-shortcuts {
+  display: grid;
+  gap: var(--web-space-3);
+  overflow-y: auto;
+  padding: var(--web-space-2) var(--web-space-4) var(--web-space-4);
+}
+.web-shortcuts__group .web-palette__heading {
+  padding-inline: 0;
+}
+.web-shortcuts__list {
+  display: grid;
+  margin: 0;
+}
+.web-shortcuts__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--web-space-3);
+  padding: var(--web-space-2) 0;
+  border-block-end: var(--web-hairline);
+  font-size: var(--mpx-font-size-caption);
+}
+.web-shortcuts__row:last-child {
+  border-block-end: 0;
+}
+.web-shortcuts__row dt {
+  color: var(--mpx-color-text-secondary);
+}
+.web-shortcuts__row dd {
+  margin: 0;
+}
+
+/*
+ * First-load skeleton: hero and shelf proportions only, in flat surface tones. It never
+ * promises text or controls, so it is honest whatever the server turns out to hold.
+ */
+.web-skeleton {
+  pointer-events: none;
+}
+.web-skeleton__hero {
+  display: grid;
+  align-content: end;
+  gap: var(--web-space-3);
+  min-block-size: calc(var(--mpx-hero-height-vh) * 0.85vh);
+  padding: var(--web-space-5) var(--web-gutter);
+  background: var(--mpx-color-surface1);
+}
+.web-skeleton__line {
+  display: block;
+  block-size: var(--mpx-font-size-caption);
+  inline-size: min(60%, calc(var(--mpx-poster-width) * 2.5));
+  border-radius: var(--web-radius-pill);
+  background: var(--mpx-color-surface3);
+}
+.web-skeleton__line[data-size="title"] {
+  block-size: var(--mpx-font-size-display);
+  inline-size: min(80%, calc(var(--mpx-poster-width) * 2));
+}
+.web-skeleton__line[data-size="short"] {
+  inline-size: min(40%, var(--mpx-poster-width));
+}
+.web-skeleton__line[data-size="heading"] {
+  block-size: var(--mpx-font-size-title);
+  inline-size: var(--mpx-poster-width);
+  margin-inline: var(--web-gutter);
+  background: var(--mpx-color-surface2);
+}
+.web-skeleton__shelf {
+  display: grid;
+  gap: var(--web-space-3);
+  padding-block: var(--web-space-3);
+}
+.web-skeleton__row {
+  display: flex;
+  gap: var(--mpx-poster-gap);
+  padding-inline: var(--web-gutter);
+  overflow: hidden;
+}
+.web-skeleton__tile {
+  flex: none;
+  inline-size: var(--mpx-poster-width);
+  aspect-ratio: var(--mpx-tile-poster-aspect);
+  border-radius: var(--mpx-tile-radius);
+  background: var(--mpx-color-surface2);
+}
+.web-skeleton__tile[data-shape="still"] {
+  inline-size: calc(var(--mpx-poster-width) * 1.6);
+  aspect-ratio: var(--mpx-tile-still-aspect);
+}
 
 .web-center {
   min-block-size: 100dvh;
@@ -319,21 +646,6 @@ a.mpx-button {
 .web-library__more {
   display: flex;
   justify-content: center;
-}
-
-/* Search. */
-.web-search {
-  display: grid;
-  gap: var(--web-space-3);
-}
-.web-search__input {
-  font-size: var(--mpx-font-size-body);
-  padding: var(--web-space-3) var(--web-space-4);
-  border-radius: var(--web-radius-pill);
-}
-.web-search .mpx-shelf__title,
-.web-search .mpx-shelf__row {
-  padding-inline: 0;
 }
 
 /* Show page: season tabs and an episode list. */

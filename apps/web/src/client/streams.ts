@@ -32,6 +32,8 @@ const codecNames: ReadonlyMap<string, string> = new Map([
   ["vtt", "WebVTT"],
   ["dca", "DTS"],
   ["truehd", "TrueHD"],
+  ["opus", "Opus"],
+  ["vorbis", "Vorbis"],
 ]);
 
 /** A codec as a disambiguating tag; plain-text formats read `Text` rather than vanishing. */
@@ -53,10 +55,28 @@ const readable = (title: string) =>
     })
     .trim();
 
+/** An audio layout as viewers name it: `Stereo`, `5.1`, `7.1`. */
+const layoutNames: ReadonlyMap<number, string> = new Map([
+  [1, "Mono"],
+  [2, "Stereo"],
+  [3, "2.1"],
+  [6, "5.1"],
+  [7, "6.1"],
+  [8, "7.1"],
+]);
+const layoutTag = (stream: Stream) =>
+  stream.streamType !== 2 || stream.channels === undefined || stream.channels < 1
+    ? undefined
+    : (layoutNames.get(stream.channels) ?? `${stream.channels} ch`);
+
 /** Facts that tell two same-language tracks apart, in the order a viewer cares about them. */
 function distinctions(stream: Stream, label: string, peers: readonly Stream[]): readonly string[] {
   const title = present(stream.title);
   const tag = stream.codec === undefined ? undefined : codecTag(stream.codec);
+  const layout = layoutTag(stream);
+  // A layout only earns a place when a same-named peer has a different one.
+  const laidOut =
+    layout !== undefined && !mentions(label, layout) && peers.some((p) => layoutTag(p) !== layout);
   // `Text` only earns a place when a same-named peer is in another format.
   const tagged =
     tag !== undefined &&
@@ -68,7 +88,25 @@ function distinctions(stream: Stream, label: string, peers: readonly Stream[]): 
     ...(stream.hearingImpaired === true && !mentions(label, "sdh") ? ["SDH"] : []),
     ...(stream.key !== undefined && !mentions(label, "external") ? ["External"] : []),
     ...(tagged ? [tag] : []),
+    ...(laidOut ? [layout] : []),
   ];
+}
+
+/**
+ * The last fact before falling back to a position: of tracks still sharing a label, the one
+ * Plex marks as the default says so.
+ */
+function markDefault(streams: readonly Stream[], labels: readonly string[]): readonly string[] {
+  return labels.map((label, i) => {
+    const twins = labels.flatMap((l, j) => (j !== i && l === label ? [streams[j]] : []));
+    const own = streams[i]?.default === true;
+    return twins.length > 0 &&
+      own &&
+      twins.every((t) => t?.default !== true) &&
+      !mentions(label, "default")
+      ? `${label} · Default`
+      : label;
+  });
 }
 
 const count = (label: string, labels: readonly string[]) =>
@@ -143,11 +181,12 @@ export const Streams = {
   },
   /**
    * Picker labels that never repeat: tracks sharing a label (two "Chinese (SRT)" files, say) gain
-   * their title, Forced, SDH, External or codec, and finally a position if still identical.
+   * their title, Forced, SDH, External, codec or channel layout, then Default, and finally a
+   * position only if still identical.
    */
   choices: (streams: readonly Stream[]): readonly StreamChoice[] => {
     const base = streams.map((stream) => Streams.label(stream));
-    const refined = streams.map((stream, i) => {
+    const distinct = streams.map((stream, i) => {
       const label = base[i] ?? Streams.label(stream);
       if (count(label, base) < 2) return label;
       const extra = distinctions(
@@ -157,6 +196,7 @@ export const Streams = {
       );
       return extra.length > 0 ? `${label} · ${extra.join(" · ")}` : label;
     });
+    const refined = markDefault(streams, distinct);
     return streams.map((stream, i) => {
       const label = refined[i] ?? Streams.label(stream);
       if (count(label, refined) < 2) return { stream, label };

@@ -4,6 +4,7 @@ export {
   ReactionBursts,
   Room,
   type Burst,
+  type CopyOutcome,
   type RoomPhase,
   type RoomProps,
   type SeatView,

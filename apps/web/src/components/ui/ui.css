@@ -935,9 +935,10 @@
     transform var(--mpx-duration-lift) var(--mpx-ease),
     opacity var(--mpx-duration-lift) var(--mpx-ease);
 }
+/* Grows out of the gear it hangs from, never from nothing: press-scale up to 1 in under 200ms. */
 @starting-style {
   .mpx-settings {
-    transform: scale(0.95);
+    transform: scale(var(--web-press-scale));
     opacity: 0;
   }
 }
@@ -997,8 +998,9 @@
 .mpx-settings__choice {
   display: flex;
   align-items: center;
-  gap: var(--web-space-2);
-  padding: var(--web-space-1) var(--web-space-2);
+  justify-content: space-between;
+  gap: var(--web-space-3);
+  padding: var(--web-space-2) var(--web-space-2) var(--web-space-2) var(--web-space-3);
   border: 0;
   border-radius: var(--web-radius-control);
   background: transparent;
@@ -1008,21 +1010,24 @@
   text-align: start;
   cursor: pointer;
 }
-.mpx-settings__choice::before {
-  content: "";
+/* A trailing checkmark marks the choice; the slot is always laid out so rows never shift. */
+.mpx-settings__check {
+  display: inline-grid;
   flex: none;
-  inline-size: var(--web-space-2);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 var(--mpx-min-stroke) var(--mpx-color-text-tertiary);
+  color: var(--mpx-color-text-primary);
+  opacity: 0;
+}
+.mpx-settings__check .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.75);
+  block-size: calc(var(--mpx-poster-gap) * 0.75);
 }
 .mpx-settings__choice[aria-checked="true"] {
   color: var(--mpx-color-text-primary);
   font-weight: 600;
+  background: color-mix(in srgb, var(--mpx-color-text-primary) 10%, transparent);
 }
-.mpx-settings__choice[aria-checked="true"]::before {
-  background: var(--mpx-color-accent);
-  box-shadow: none;
+.mpx-settings__choice[aria-checked="true"] .mpx-settings__check {
+  opacity: 1;
 }
 .mpx-settings__choice:focus-visible {
   outline: var(--web-focus-ring);
@@ -1171,6 +1176,85 @@
   color: var(--mpx-color-text-tertiary);
   font-variant-numeric: tabular-nums;
 }
+.mpx-room__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--web-space-3);
+}
+
+/* Copy invite: icon plus two stacked labels in one cell, so Copied never resizes the button. */
+.mpx-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-2);
+}
+.mpx-copy .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.75);
+  block-size: calc(var(--mpx-poster-gap) * 0.75);
+}
+/* The swap is instant: two different words crossfading in one cell read as a smear. */
+.mpx-copy__labels {
+  display: inline-grid;
+  justify-items: center;
+}
+.mpx-copy__labels > span {
+  grid-area: 1 / 1;
+}
+.mpx-copy__labels > [aria-hidden="true"] {
+  visibility: hidden;
+}
+.mpx-copy[data-state="Copied"] {
+  color: var(--mpx-color-sync-active);
+}
+
+/*
+ * Toast: a non-blocking confirmation pinned to the top centre so it never covers the player
+ * transport bar or chat input. It drops a few pixels as it fades in and never takes focus;
+ * screen readers hear it through role="status".
+ */
+.mpx-toast {
+  position: fixed;
+  inset-block-start: max(var(--web-space-4), var(--mpx-safe-inset-y));
+  inset-inline-start: 50%;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--web-space-2);
+  max-inline-size: min(calc(100vw - var(--web-gutter) * 2), calc(var(--mpx-poster-width) * 3));
+  margin: 0;
+  padding: var(--web-space-2) var(--web-space-4);
+  border: var(--web-hairline);
+  border-radius: var(--web-radius-pill);
+  background: var(--mpx-color-surface3);
+  color: var(--mpx-color-text-primary);
+  box-shadow: var(--web-glow);
+  font-size: var(--mpx-font-size-caption);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition:
+    transform var(--mpx-duration-sheet) var(--mpx-ease),
+    opacity var(--mpx-duration-sheet) var(--mpx-ease);
+}
+.mpx-toast[data-tone="Failed"] {
+  border-radius: var(--web-radius-control);
+  background: color-mix(in srgb, var(--mpx-color-warning) 16%, var(--mpx-color-surface3));
+  pointer-events: auto;
+}
+.mpx-toast .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 0.75);
+  block-size: calc(var(--mpx-poster-gap) * 0.75);
+  color: var(--mpx-color-sync-active);
+}
+@starting-style {
+  .mpx-toast {
+    opacity: 0;
+    transform: translate(-50%, -40%);
+  }
+}
 .mpx-room__title {
   margin: 0;
   font-family: var(--mpx-font-display);
@@ -1318,6 +1402,7 @@
   .mpx-sheet__panel,
   .mpx-reaction-picker,
   .mpx-settings,
+  .mpx-toast,
   .mpx-shelf__more,
   .mpx-seat__avatar,
   .mpx-transport__chrome,
@@ -1338,8 +1423,12 @@
     transform: none;
   }
   @starting-style {
-    .mpx-sheet[open] .mpx-sheet__panel {
+    .mpx-sheet[open] .mpx-sheet__panel,
+    .mpx-settings {
       transform: none;
+    }
+    .mpx-toast {
+      transform: translateX(-50%);
     }
   }
   .mpx-burst__particle {

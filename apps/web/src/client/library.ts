@@ -46,6 +46,8 @@ const Stream = S.Struct({
   id: S.Int,
   streamType: S.Int,
   codec: S.optionalKey(S.String),
+  /** Audio channel count: 2 is stereo, 6 is 5.1. */
+  channels: S.optionalKey(S.Int),
   displayTitle: S.optionalKey(S.String),
   extendedDisplayTitle: S.optionalKey(S.String),
   title: S.optionalKey(S.String),

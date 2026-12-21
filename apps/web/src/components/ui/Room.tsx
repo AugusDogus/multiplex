@@ -1,5 +1,6 @@
-import { type CSSProperties, type FormEvent, useState } from "react";
+import { type CSSProperties, type FormEvent, useEffect, useState } from "react";
 import type { ChatMessage, Reaction } from "../../client/syncplay/social";
+import { PlayerIcon } from "./PlayerIcon";
 import { MultiplexLimits } from "./tokens";
 
 export type SeatView = {
@@ -175,6 +176,73 @@ function ChatDrawer(props: {
   );
 }
 
+export type CopyOutcome = "Copied" | "Failed";
+
+/** The room's shareable link and how to put it on the clipboard. */
+type RoomInvite = {
+  readonly url: string;
+  readonly copy: () => Promise<CopyOutcome>;
+};
+
+/** How long `Copied` (and its toast) stays up; a failure toast stays three times as long. */
+const copiedMs = 2000;
+
+type CopyState =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Copied"; readonly at: number }
+  | { readonly kind: "Failed"; readonly at: number };
+
+/**
+ * One-click invite: the button itself flips to `Copied` and a toast confirms it, without
+ * blocking anything. Both labels share one grid cell so the button never changes width.
+ */
+function InviteButton(props: { readonly invite: RoomInvite }) {
+  const [state, setState] = useState<CopyState>({ kind: "Idle" });
+  useEffect(() => {
+    if (state.kind === "Idle") return;
+    const timer = setTimeout(
+      () => setState({ kind: "Idle" }),
+      state.kind === "Copied" ? copiedMs : copiedMs * 3,
+    );
+    return () => clearTimeout(timer);
+  }, [state]);
+  const copied = state.kind === "Copied";
+  return (
+    <>
+      <button
+        type="button"
+        className="mpx-button mpx-copy"
+        data-variant="secondary"
+        data-state={state.kind}
+        onClick={async () => {
+          const outcome = await props.invite.copy();
+          setState({ kind: outcome, at: Date.now() });
+        }}
+      >
+        <PlayerIcon name={copied ? "check" : "link"} small />
+        <span className="mpx-copy__labels">
+          <span aria-hidden={copied}>Copy invite link</span>
+          <span aria-hidden={!copied}>Copied</span>
+        </span>
+      </button>
+      {state.kind === "Idle" ? null : (
+        <p key={state.at} className="mpx-toast" role="status" data-tone={state.kind}>
+          {state.kind === "Copied" ? (
+            <>
+              <PlayerIcon name="check" small />
+              Invite link copied
+            </>
+          ) : (
+            <>
+              The browser blocked copying. Share this link: <code>{props.invite.url}</code>
+            </>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
+
 export type RoomPhase = "lobby" | "live";
 
 export type RoomProps = {
@@ -192,6 +260,8 @@ export type RoomProps = {
   readonly onSend: (body: string) => void;
   readonly onBurstDone: (key: string) => void;
   readonly onLeave: () => void;
+  /** Offered in the lobby so the host can share the room in one click. */
+  readonly invite?: RoomInvite;
 };
 
 /**
@@ -204,7 +274,10 @@ export function Room(props: RoomProps) {
   if (props.phase === "lobby")
     return (
       <div className="mpx-room" data-phase="lobby">
-        <p className="mpx-room__overline">Room {props.roomId}</p>
+        <div className="mpx-room__head">
+          <p className="mpx-room__overline">Room {props.roomId}</p>
+          {props.invite ? <InviteButton invite={props.invite} /> : null}
+        </div>
         <h3 className="mpx-room__title">{props.title}</h3>
         <SeatRow seats={props.seats} />
         <div className="mpx-room__actions">

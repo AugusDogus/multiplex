@@ -213,6 +213,20 @@ const Player = {
   countdownTickMs: 250,
 } as const;
 
+/**
+ * Subtitles on and off from the keyboard (`C`). Turning them off remembers the track, so the
+ * next press brings the same one back; with nothing remembered the first track is used.
+ * Returns the choice to select, or `undefined` when there are no subtitles to toggle.
+ */
+export const Captions = {
+  toggle: (group: SettingsGroup | undefined, remembered: string | undefined) => {
+    if (group === undefined) return undefined;
+    if (group.selected !== "off") return "off";
+    const tracks = group.choices.filter((c) => c.id !== "off");
+    return (tracks.find((c) => c.id === remembered) ?? tracks[0])?.id;
+  },
+} as const;
+
 function bufferedEnd(el: HTMLMediaElement) {
   const t = el.currentTime;
   for (let i = 0; i < el.buffered.length; i++)
@@ -232,6 +246,7 @@ export function Transport(props: TransportProps) {
   const [waiting, setWaiting] = useState(true);
   const [picker, setPicker] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const lastSubtitle = useRef<string | undefined>(undefined);
   const [rate, setRate] = useState(1);
   const [upNextDismissed, setUpNextDismissed] = useState(false);
   const [ended, setEnded] = useState(false);
@@ -551,6 +566,15 @@ export function Transport(props: TransportProps) {
       case "F":
         toggleFullscreen();
         break;
+      case "c":
+      case "C": {
+        const subtitles = settingsGroups.find((g) => g.id === "subtitles");
+        const next = Captions.toggle(subtitles, lastSubtitle.current);
+        if (subtitles === undefined || next === undefined) return;
+        if (subtitles.selected !== "off") lastSubtitle.current = subtitles.selected;
+        subtitles.onSelect(next);
+        break;
+      }
       case "Escape":
         if (settingsOpen) setSettingsOpen(false);
         else if (picker) setPicker(false);

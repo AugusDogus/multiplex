@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
 import { FocusMemory, ShelfNav } from "./focus";
 import { activeGroup, type SettingsGroup } from "./PlayerSettings";
-import { ScrollLock, StreamStart } from "./Transport";
+import { Captions, ScrollLock, StreamStart } from "./Transport";
 import {
   DriftStatus,
   Hero,
@@ -571,5 +571,84 @@ describe("token discipline", () => {
   test("motion respects prefers-reduced-motion", async () => {
     const css = await Bun.file(new URL("./ui.css", import.meta.url)).text();
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+});
+
+describe("settings popover polish", () => {
+  const subtitles: SettingsGroup = {
+    id: "subtitles",
+    label: "Subtitles",
+    choices: [
+      { id: "off", label: "Off" },
+      { id: "4", label: "English (SRT)" },
+      { id: "5", label: "Spanish (SRT)" },
+    ],
+    selected: "4",
+    onSelect: noop,
+  };
+
+  test("choices carry an SVG checkmark slot, shown only on the selected row", () => {
+    const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
+    expect(html).not.toMatch(/[○•]/);
+    expect(html.match(/class="mpx-settings__check"/g)).toHaveLength(3);
+    expect(html).toMatch(
+      /aria-checked="true"[^>]*>English \(SRT\)<span class="mpx-settings__check" aria-hidden="true"><svg class="mpx-player-icon"/,
+    );
+  });
+
+  test("the popover grows from its trigger corner, never from nothing", async () => {
+    const css = await Bun.file(new URL("./ui.css", import.meta.url)).text();
+    const popover = css.slice(css.indexOf(".mpx-settings {"), css.indexOf(".mpx-settings__group"));
+    expect(popover).toContain("transform-origin: bottom right");
+    expect(popover).toContain("transform: scale(var(--web-press-scale))");
+    expect(popover).toContain("var(--mpx-duration-lift) var(--mpx-ease)");
+    expect(popover).not.toContain("scale(0)");
+  });
+
+  test("C turns subtitles off, then back on to the same track", () => {
+    expect(Captions.toggle(subtitles, undefined)).toBe("off");
+    const off = { ...subtitles, selected: "off" };
+    expect(Captions.toggle(off, "5")).toBe("5");
+    expect(Captions.toggle(off, undefined)).toBe("4");
+    expect(Captions.toggle(off, "gone")).toBe("4");
+    expect(
+      Captions.toggle({ ...off, choices: [{ id: "off", label: "Off" }] }, "4"),
+    ).toBeUndefined();
+    expect(Captions.toggle(undefined, "4")).toBeUndefined();
+  });
+});
+
+describe("Watch Together invite", () => {
+  const lobby: RoomProps = {
+    title: "Movie Night",
+    roomId: "room-1",
+    phase: "lobby",
+    seats,
+    you: "alice",
+    isHost: true,
+    messages: [],
+    bursts: [],
+    chatOpen: true,
+    onReady: noop,
+    onStart: noop,
+    onSend: noop,
+    onBurstDone: noop,
+    onLeave: noop,
+  };
+
+  test("the lobby offers a one-click copy whose labels share one cell", () => {
+    const html = renderToStaticMarkup(
+      <Room
+        {...lobby}
+        invite={{ url: "https://app.multiplex.gg/room/room-1", copy: async () => "Copied" }}
+      />,
+    );
+    expect(html).toContain('class="mpx-button mpx-copy"');
+    expect(html).toContain('data-state="Idle"');
+    expect(html).toMatch(
+      /<span aria-hidden="false">Copy invite link<\/span><span aria-hidden="true">Copied<\/span>/,
+    );
+    expect(html).not.toContain("mpx-toast");
+    expect(renderToStaticMarkup(<Room {...lobby} />)).not.toContain("mpx-copy");
   });
 });

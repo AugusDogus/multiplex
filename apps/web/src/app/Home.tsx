@@ -198,3 +198,33 @@ export function Home(props: {
     </main>
   );
 }
+
+/**
+ * Neutral stand-in for Home while a verified sign-in loads its first catalog: the hero and shelf
+ * proportions only, no text or controls, so it is correct whatever the server turns out to hold.
+ */
+export function HomeSkeleton(props: { readonly label: string }) {
+  const tiles = Array.from({ length: 8 }, (_, i) => i);
+  return (
+    <main className="web-home web-skeleton" aria-busy="true">
+      <p className="mpx-visually-hidden" role="status">
+        {props.label}
+      </p>
+      <div className="web-skeleton__hero" aria-hidden="true">
+        <span className="web-skeleton__line" data-size="title" />
+        <span className="web-skeleton__line" />
+        <span className="web-skeleton__line" data-size="short" />
+      </div>
+      {["poster", "still"].map((shape) => (
+        <div key={shape} className="web-skeleton__shelf" aria-hidden="true">
+          <span className="web-skeleton__line" data-size="heading" />
+          <div className="web-skeleton__row">
+            {tiles.map((i) => (
+              <span key={i} className="web-skeleton__tile" data-shape={shape} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </main>
+  );
+}

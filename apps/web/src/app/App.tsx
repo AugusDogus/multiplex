@@ -4,35 +4,31 @@ import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
 import { createWebClient, type WebClient } from "../client/index";
-import type { Channel, Library, MediaItem } from "../client/library";
+import { type Channel, MediaKind, type MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
 import { MultiplexLimits, MultiplexLogo, PlayerIcon, Sheet } from "../components/ui";
-import { DeepLink } from "./deepLink";
+import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
-import { type Catalog, Home } from "./Home";
+import { type Catalog, Home, HomeSkeleton } from "./Home";
 import { LibraryView } from "./LibraryView";
+import { CommandPalette, Keys, paletteKeys, ShortcutsDialog } from "./CommandPalette";
+import type { PaletteAction } from "./palette";
 import { Invite, Profiles } from "./People";
+import { Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
-import { Search } from "./Search";
-import { Storage } from "./storage";
+import { CatalogScope, type SavedSession, Storage } from "./storage";
 import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession } from "./Watch";
-
-type Ready = {
-  readonly client: WebClient;
-  readonly session: Session;
-  /** Every verified server, owned first; `catalog.server` is the one being browsed. */
-  readonly servers: readonly VerifiedServer[];
-  readonly catalog: Catalog;
-};
-
-type View = { readonly kind: "Home" } | { readonly kind: "Library"; readonly library: Library };
 
 type Screen =
   | { readonly kind: "Connect"; readonly error: string | null }
   | { readonly kind: "Linking"; readonly client: WebClient; readonly pin: Pin }
+  /** Signed out and waiting on plex.tv (a PIN request): a plain status, no app shell. */
+  | { readonly kind: "Pending"; readonly label: string }
+  /** A verified sign-in with no catalog snapshot yet: the neutral Home skeleton. */
   | { readonly kind: "Loading"; readonly label: string }
-  | { readonly kind: "Ready"; readonly ready: Ready };
+  /** `Cached` paints the last snapshot while the live catalog loads; `Live` is what Plex said. */
+  | { readonly kind: "Ready"; readonly ready: Ready; readonly freshness: "Cached" | "Live" };
 
 type Joined = {
   readonly room: RoomData;
@@ -43,23 +39,39 @@ type Joined = {
   readonly server: VerifiedServer;
 };
 
-type Overlay =
+/** The page under any sheet: Home or one library section. */
+type View = { readonly kind: "Home" } | { readonly kind: "Library"; readonly sectionKey: string };
+
+/** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
+type Stage =
   | { readonly kind: "None" }
   | { readonly kind: "Details"; readonly item: MediaItem }
-  | { readonly kind: "Invite"; readonly item: MediaItem }
-  | { readonly kind: "Rooms" }
-  | { readonly kind: "Search" }
-  | { readonly kind: "Settings" }
   | { readonly kind: "Playing"; readonly planned: Planned }
   | { readonly kind: "Together"; readonly joined: Joined };
 
+/** Panels without an address: they open over whatever page is showing. */
+type Modal =
+  | { readonly kind: "None" }
+  | { readonly kind: "Palette" }
+  | { readonly kind: "Shortcuts" }
+  | { readonly kind: "Invite"; readonly item: MediaItem }
+  | { readonly kind: "Rooms" }
+  | { readonly kind: "Settings" };
+
+/** Why a sign-in could not be loaded; only `Rejected` means the token itself is no good. */
+type LoadFailure = { readonly kind: "Rejected" | "Unavailable"; readonly message: string };
+
 const defaultEmulator = "http://127.0.0.1:32401";
-const none: Overlay = { kind: "None" };
 const home: View = { kind: "Home" };
+const idle: Stage = { kind: "None" };
+const closed: Modal = { kind: "None" };
 
 function makeClient(endpoints: Endpoints) {
   return createWebClient({ endpoints, identity: ClientIdentity.make(Storage.clientIdentifier()) });
 }
+
+const endpointsOf = (saved: SavedSession) =>
+  saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
 
 /** Libraries are required; Live TV and Continue Watching are optional on a server. */
 function loadCatalog(client: WebClient, server: VerifiedServer) {
@@ -92,17 +104,39 @@ function loadCatalog(client: WebClient, server: VerifiedServer) {
   );
 }
 
+const unavailable = (error: { readonly message: string }): LoadFailure => ({
+  kind: "Unavailable",
+  message: describe(error),
+});
+
 function load(client: WebClient, token: string) {
-  return Effect.gen(function* () {
-    const session = yield* client.signIn(token);
-    const servers = yield* client.servers(session);
-    const saved = Storage.server();
-    const server = servers.find((s) => s.machineIdentifier === saved) ?? servers[0];
-    const { catalog, notice } = yield* loadCatalog(client, server);
-    const ready: Ready = { client, session, servers, catalog };
-    return { ready, notice };
-  });
+  return client.signIn(token).pipe(
+    // Only plex.tv refusing the token itself (401) means the saved sign-in is dead.
+    Effect.catchTag("HttpStatusError", (error) =>
+      Effect.fail<LoadFailure>({
+        kind: error.status === 401 ? "Rejected" : "Unavailable",
+        message: describe(error),
+      }),
+    ),
+    Effect.catchTags({
+      NetworkError: (e) => Effect.fail(unavailable(e)),
+      DecodeError: (e) => Effect.fail(unavailable(e)),
+    }),
+    Effect.flatMap((session) =>
+      Effect.gen(function* () {
+        const servers = yield* client.servers(session);
+        const saved = Storage.server();
+        const server = servers.find((s) => s.machineIdentifier === saved) ?? servers[0];
+        const { catalog, notice } = yield* loadCatalog(client, server);
+        const ready: Ready = { client, session, servers, catalog };
+        return { ready, notice };
+      }).pipe(Effect.mapError(unavailable)),
+    ),
+  );
 }
+
+const rejectedMessage = (failure: LoadFailure) =>
+  `Plex no longer accepts this browser's saved sign-in (${failure.message}). You were signed out here; nothing on your server changed. Sign in again to continue.`;
 
 function save(endpoints: Endpoints, token: string) {
   Storage.saveSession(
@@ -112,64 +146,200 @@ function save(endpoints: Endpoints, token: string) {
   );
 }
 
-export function App() {
-  const [screen, setScreen] = useState<Screen>({ kind: "Connect", error: null });
-  const [overlay, setOverlay] = useState<Overlay>(none);
-  const [view, setView] = useState<View>(home);
-  const [switching, setSwitching] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
-  /** A room link (`/?roomId=`, `/r/<id>`) waiting for sign-in to finish; kept across reloads. */
-  const [pendingRoom, setPendingRoom] = useState<string | undefined>(
-    () => DeepLink.parse(window.location.href)?.roomId ?? Storage.pendingRoom(),
-  );
-  const handledRoom = useRef<string | undefined>(undefined);
+/**
+ * The first frame, decided synchronously from storage so a signed-in reload never paints the
+ * Connect screen: the cached catalog when there is one, else the neutral skeleton.
+ */
+function boot(): Screen {
+  const saved = Storage.session();
+  if (saved === undefined) return { kind: "Connect", error: null };
+  const snapshot = Storage.cachedCatalog(CatalogScope.of(saved));
+  if (snapshot === undefined)
+    return { kind: "Loading", label: "Signing in and finding your server…" };
+  const ready = CatalogCache.restore(makeClient(endpointsOf(saved)), saved, snapshot);
+  return { kind: "Ready", ready, freshness: "Cached" };
+}
 
-  // Capture an incoming room link once, then take it out of the address bar.
+const currentRoute = () => Route.parse(window.location.href);
+
+/** The view a route is drawn over: its own library, else Home. */
+const viewOf = (route: Route | undefined): View =>
+  route?.kind === "Library" ? { kind: "Library", sectionKey: route.sectionKey } : home;
+
+function routeOf(view: View, stage: Stage): Route {
+  switch (stage.kind) {
+    case "Details":
+      return { kind: "Item", ratingKey: stage.item.ratingKey };
+    case "Playing":
+      return { kind: "Watch", ratingKey: stage.planned.item.ratingKey };
+    case "Together":
+      return { kind: "Room", roomId: stage.joined.room.id };
+    case "None":
+      return view.kind === "Home" ? Route.home : { kind: "Library", sectionKey: view.sectionKey };
+  }
+}
+
+/**
+ * Record a route in the address bar. `push` adds a Back step (skipped when already there),
+ * `replace` rewrites the current one. Routes whose keys cannot round-trip are not written.
+ */
+function write(route: Route, mode: "push" | "replace") {
+  const path = Route.format(route);
+  if (Route.parse(new URL(path, window.location.origin).href) === undefined) return;
+  const depth = Route.depth(window.history.state);
+  if (mode === "replace") window.history.replaceState(Route.state(depth), "", path);
+  else if (`${window.location.pathname}${window.location.search}` !== path)
+    window.history.pushState(Route.state(depth + 1), "", path);
+}
+
+const typing = (event: KeyboardEvent) =>
+  event.target instanceof Element &&
+  event.target.closest("input, textarea, select, [contenteditable]") !== null;
+
+export function App() {
+  const [screen, setScreen] = useState<Screen>(boot);
+  const [view, setView] = useState<View>(() => viewOf(currentRoute()));
+  const [stage, setStage] = useState<Stage>(idle);
+  const [modal, setModal] = useState<Modal>(closed);
+  const [status, setStatus] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(() =>
+    currentRoute() === undefined
+      ? `Nothing lives at ${window.location.pathname}, so you are on Home instead.`
+      : null,
+  );
+  const [linkAbort, setLinkAbort] = useState<AbortController | null>(null);
+  /** Latest stage for teardown during navigation, and a counter that drops stale resolutions. */
+  const stageRef = useRef(stage);
+  stageRef.current = stage;
+  const navSeq = useRef(0);
+  /** Items seen this session by rating key, so Back/Forward reopen them without a fetch. */
+  const known = useRef(new Map<string, MediaItem>());
+  /** Applies an address to the Ready app; set during render so it always sees the latest state. */
+  const onRoute = useRef<(route: Route | undefined, mode: "replace" | "none") => void>(() => {});
+  const routed = useRef(false);
+  const booted = useRef(false);
+  onRoute.current = () => {};
+
+  // An unknown address falls back to Home instead of rendering a page that does not exist.
   useEffect(() => {
-    if (!DeepLink.parse(window.location.href)) return;
-    if (pendingRoom !== undefined) Storage.savePendingRoom(pendingRoom);
-    window.history.replaceState(window.history.state, "", DeepLink.strip(window.location.href));
-    // Runs on first mount only: later state changes never re-read the URL.
+    if (currentRoute() === undefined) write(Route.home, "replace");
   }, []);
+
+  useEffect(() => {
+    const listener = () => onRoute.current(currentRoute(), "none");
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []);
+
+  // Restore the address once per sign-in, on the first frame the app can draw it. A room waits
+  // for the live server list, since it may play from a server the snapshot does not know.
+  useEffect(() => {
+    if (screen.kind !== "Ready" || routed.current) return;
+    const route = currentRoute();
+    if (route?.kind === "Room" && screen.freshness === "Cached") return;
+    routed.current = true;
+    onRoute.current(route, "replace");
+  }, [screen]);
+
+  // Every catalog Plex confirms becomes the next reload's first frame.
+  useEffect(() => {
+    if (screen.kind === "Ready" && screen.freshness === "Live") CatalogCache.save(screen.ready);
+  }, [screen]);
 
   const finish = useCallback(async (client: WebClient, token: string) => {
     setScreen({ kind: "Loading", label: "Signing in and finding your server…" });
     const result = await runResult(load(client, token));
     if (Result.isFailure(result)) {
-      setScreen({ kind: "Connect", error: describe(result.failure) });
+      if (result.failure.kind === "Rejected") Storage.forget();
+      setScreen({
+        kind: "Connect",
+        error:
+          result.failure.kind === "Rejected"
+            ? rejectedMessage(result.failure)
+            : result.failure.message,
+      });
       return;
     }
     save(client.ctx.endpoints, token);
     setNotice(result.success.notice);
-    setScreen({ kind: "Ready", ready: result.success.ready });
+    setScreen({ kind: "Ready", ready: result.success.ready, freshness: "Live" });
+  }, []);
+
+  /** Behind a cached first frame: load the live catalog silently and swap it in. */
+  const revalidate = useCallback(async (client: WebClient, token: string) => {
+    const result = await runResult(load(client, token));
+    if (Result.isSuccess(result)) {
+      setNotice(result.success.notice);
+      setScreen((current) =>
+        current.kind === "Ready"
+          ? { kind: "Ready", ready: result.success.ready, freshness: "Live" }
+          : current,
+      );
+      return;
+    }
+    if (result.failure.kind === "Rejected") {
+      Storage.forget();
+      routed.current = false;
+      setStage(idle);
+      setModal(closed);
+      setScreen({ kind: "Connect", error: rejectedMessage(result.failure) });
+      return;
+    }
+    setNotice(
+      `Could not refresh from Plex: ${result.failure.message} You are seeing what was here last time; reload to try again.`,
+    );
   }, []);
 
   useEffect(() => {
     const saved = Storage.session();
-    if (!saved) return;
-    const endpoints = saved.mode === "Live" ? Endpoints.live() : Endpoints.emulator(saved.origin);
-    finish(makeClient(endpoints), saved.token);
-  }, [finish]);
+    if (!saved || booted.current) return;
+    booted.current = true;
+    const client = screen.kind === "Ready" ? screen.ready.client : makeClient(endpointsOf(saved));
+    if (screen.kind === "Ready") void revalidate(client, saved.token);
+    else void finish(client, saved.token);
+    // Boot only: later screens never re-read the saved session.
+  }, []);
 
-  // `/` opens search from anywhere on the home screens.
-  const searchable = screen.kind === "Ready" && overlay.kind === "None";
+  // A section the live catalog does not have (removed, or another server's) falls back to Home.
+  const missingLibrary =
+    screen.kind === "Ready" &&
+    screen.freshness === "Live" &&
+    view.kind === "Library" &&
+    !screen.ready.catalog.libraries.some((l) => l.section.key === view.sectionKey);
   useEffect(() => {
-    if (!searchable) return;
+    if (!missingLibrary) return;
+    setNotice("That library is not on this server, so you are on Home.");
+    setView(home);
+    if (stageRef.current.kind === "None") write(Route.home, "replace");
+  }, [missingLibrary]);
+
+  // ⌘K / Ctrl K toggles the palette anywhere; `/` opens it and `?` lists shortcuts when not typing.
+  const ready = screen.kind === "Ready";
+  useEffect(() => {
+    if (!ready) return;
     const listener = (event: KeyboardEvent) => {
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("input, textarea, select, [contenteditable]")) return;
-      event.preventDefault();
-      setOverlay({ kind: "Search" });
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setModal((m) => (m.kind === "Palette" ? closed : { kind: "Palette" }));
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || typing(event))
+        return;
+      if (event.key === "/") {
+        event.preventDefault();
+        setModal({ kind: "Palette" });
+      } else if (event.key === "?") {
+        event.preventDefault();
+        setModal({ kind: "Shortcuts" });
+      }
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [searchable]);
+  }, [ready]);
 
   async function link(endpoints: Endpoints) {
     const client = makeClient(endpoints);
-    setScreen({ kind: "Loading", label: "Requesting a PIN from Plex…" });
+    setScreen({ kind: "Pending", label: "Requesting a PIN from Plex…" });
     const pin = await runResult(client.createPin());
     if (Result.isFailure(pin)) {
       setScreen({ kind: "Connect", error: describe(pin.failure) });
@@ -185,13 +355,31 @@ export function App() {
     else await finish(client, token.success);
   }
 
+  /** Leave whatever the stage held that outlives a re-render: a room's socket and seat. */
+  function teardown(previous: Stage, next: Stage, session: Session, client: WebClient) {
+    if (previous.kind !== "Together") return;
+    if (next.kind === "Together" && next.joined.room.id === previous.joined.room.id) return;
+    const { joined } = previous;
+    joined.sync.close();
+    const isHost = joined.room.users[0]?.id === session.user.id;
+    void runResult(
+      isHost
+        ? client.rooms.remove(session, joined.room.id)
+        : client.rooms.leave(session, joined.room.id),
+    ).then((result) => {
+      if (Result.isFailure(result)) setNotice(describe(result.failure));
+    });
+  }
+
   function signOut() {
-    if (overlay.kind === "Together") overlay.joined.sync.close();
-    Storage.saveSession(null);
-    Storage.saveServer(null);
-    Storage.savePendingRoom(null);
-    setPendingRoom(undefined);
-    setOverlay(none);
+    const current = stageRef.current;
+    if (current.kind === "Together") current.joined.sync.close();
+    Storage.forget();
+    write(Route.home, "replace");
+    routed.current = false;
+    known.current.clear();
+    setStage(idle);
+    setModal(closed);
     setView(home);
     setNotice(null);
     setScreen({ kind: "Connect", error: null });
@@ -199,79 +387,51 @@ export function App() {
 
   /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
   function switchProfile(client: WebClient, token: string) {
-    if (overlay.kind === "Together") overlay.joined.sync.close();
+    const current = stageRef.current;
+    if (current.kind === "Together") current.joined.sync.close();
     Storage.saveServer(null);
-    setOverlay(none);
+    Storage.clearCachedCatalog();
+    write(Route.home, "replace");
+    known.current.clear();
+    setStage(idle);
+    setModal(closed);
     setView(home);
     setNotice(null);
     void finish(client, token);
   }
 
-  async function enterRoom(
-    ready: Ready,
-    room: RoomData,
-    item: MediaItem,
-    server: VerifiedServer = ready.catalog.server,
-  ) {
-    const probe: PositionProbe = { current: () => undefined };
-    const sync = await runResult(
-      ready.client.syncplay(ready.session, room, {
-        chatMax: MultiplexLimits.chatMaxMessages,
-        localPositionMs: () => probe.current(),
-      }),
-    );
-    if (Result.isFailure(sync)) setNotice(describe(sync.failure));
-    else
-      setOverlay({ kind: "Together", joined: { room, sync: sync.success, item, probe, server } });
-  }
-
-  async function joinRoom(ready: Ready, id: string) {
-    const { client, session, servers } = ready;
-    const room = await runResult(client.rooms.join(session, id));
-    if (Result.isFailure(room)) return setNotice(describe(room.failure));
-    const source = room.success.sourceUri
-      ? Together.parseSourceUri(room.success.sourceUri)
-      : undefined;
-    const server = source
-      ? servers.find((s) => s.machineIdentifier === source.machineIdentifier)
-      : undefined;
-    if (!source || !server)
-      return setNotice(
-        `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
-      );
-    const item = await runResult(client.item(server, source.key));
-    if (Result.isFailure(item)) return setNotice(describe(item.failure));
-    await enterRoom(ready, room.success, item.success, server);
-  }
-
-  // A room link opens the room as soon as this browser is signed in (now or after linking).
-  useEffect(() => {
-    if (screen.kind !== "Ready" || pendingRoom === undefined) return;
-    setPendingRoom(undefined);
-    Storage.savePendingRoom(null);
-    // Effects may re-run (React dev double-invoke); a room link is acted on once.
-    if (handledRoom.current === pendingRoom) return;
-    handledRoom.current = pendingRoom;
-    void joinRoom(screen.ready, pendingRoom);
-  }, [screen, pendingRoom]);
-
-  if (screen.kind === "Connect")
+  if (screen.kind === "Connect") {
+    const wanted = currentRoute();
     return (
       <Connect
         error={screen.error}
-        pendingRoom={pendingRoom}
+        pendingRoom={wanted?.kind === "Room" ? wanted.roomId : undefined}
         onLive={() => link(Endpoints.live())}
         onEmulator={(o) => link(Endpoints.emulator(o))}
       />
     );
+  }
 
-  if (screen.kind === "Loading")
+  if (screen.kind === "Pending")
     return (
       <main className="web-center">
         <p className="web-muted" role="status">
           {screen.label}
         </p>
       </main>
+    );
+
+  if (screen.kind === "Loading")
+    return (
+      <div className="web-shell">
+        <header className="web-header">
+          <span className="web-brand">
+            <MultiplexLogo />
+            Multiplex
+          </span>
+        </header>
+        <HomeSkeleton label={screen.label} />
+      </div>
     );
 
   if (screen.kind === "Linking") {
@@ -333,24 +493,191 @@ export function App() {
     );
   }
 
-  const { ready } = screen;
-  const { client, session, catalog, servers } = ready;
+  const { ready: current } = screen;
+  const { client, session, catalog, servers } = current;
 
-  async function play(item: MediaItem) {
-    const result = await runResult(prepare(client, catalog.server, item));
-    if (Result.isFailure(result)) setNotice(describe(result.failure));
-    else setOverlay({ kind: "Playing", planned: result.success });
+  /** Move to a view and stage together, ending whatever the old stage held open. */
+  function settle(nextView: View, next: Stage) {
+    teardown(stageRef.current, next, session, client);
+    stageRef.current = next;
+    setView(nextView);
+    setStage(next);
+    setModal(closed);
+    setStatus(null);
   }
 
+  /** In-app navigation: one Back step per page. */
+  function go(nextView: View, next: Stage, mode: "push" | "replace" = "push") {
+    navSeq.current += 1;
+    settle(nextView, next);
+    write(routeOf(nextView, next), mode);
+  }
+
+  /** Close the top page: step Back when this tab came from one, else land on the view. */
+  function back(fallback: View = view) {
+    if (Route.depth(window.history.state) > 0) window.history.back();
+    else go(fallback, idle, "replace");
+  }
+
+  const lookup = (ratingKey: string) =>
+    known.current.get(ratingKey) ??
+    [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)].find(
+      (i) => i.ratingKey === ratingKey,
+    );
+
+  function remember(item: MediaItem) {
+    known.current.set(item.ratingKey, item);
+  }
+
+  /** An item for an address: from what this tab has seen, else from the server. */
+  async function resolveItem(ratingKey: string) {
+    const seen = lookup(ratingKey);
+    if (seen) return Result.succeed(seen);
+    setStatus("Opening…");
+    const result = await runResult(client.details(catalog.server, ratingKey));
+    if (Result.isSuccess(result)) remember(result.success);
+    return result;
+  }
+
+  async function playItem(item: MediaItem, mode: "push" | "replace") {
+    remember(item);
+    const seq = ++navSeq.current;
+    setStatus(`Starting ${item.title}…`);
+    const result = await runResult(prepare(client, catalog.server, item));
+    if (seq !== navSeq.current) return;
+    setStatus(null);
+    if (Result.isFailure(result)) return setNotice(describe(result.failure));
+    go(view, { kind: "Playing", planned: result.success }, mode);
+  }
+
+  const play = (item: MediaItem) => playItem(item, "push");
+
   async function tune(channel: Channel) {
+    const seq = ++navSeq.current;
     const result = await runResult(
       client
         .liveStream(catalog.server, channel)
         .pipe(Effect.flatMap((item) => prepare(client, catalog.server, item))),
     );
+    if (seq !== navSeq.current) return;
     if (Result.isFailure(result)) setNotice(describe(result.failure));
-    else setOverlay({ kind: "Playing", planned: result.success });
+    else go(view, { kind: "Playing", planned: result.success });
   }
+
+  function openDetails(item: MediaItem) {
+    remember(item);
+    go(view, { kind: "Details", item });
+  }
+
+  function openLibrary(sectionKey: string) {
+    go({ kind: "Library", sectionKey }, idle);
+    window.scrollTo({ top: 0 });
+  }
+
+  async function enterRoom(
+    room: RoomData,
+    item: MediaItem,
+    server: VerifiedServer,
+    mode: "push" | "replace",
+    seq: number,
+  ) {
+    const probe: PositionProbe = { current: () => undefined };
+    const sync = await runResult(
+      client.syncplay(session, room, {
+        chatMax: MultiplexLimits.chatMaxMessages,
+        localPositionMs: () => probe.current(),
+      }),
+    );
+    if (Result.isFailure(sync)) {
+      setNotice(describe(sync.failure));
+      return false;
+    }
+    if (seq !== navSeq.current) {
+      sync.success.close();
+      return false;
+    }
+    go(view, { kind: "Together", joined: { room, sync: sync.success, item, probe, server } }, mode);
+    return true;
+  }
+
+  /** Join by ID; any failure says why and leaves the page as it was. */
+  async function joinRoom(id: string, mode: "push" | "replace", seq = ++navSeq.current) {
+    setStatus(`Joining room ${id}…`);
+    const fail = (message: string) => {
+      if (seq !== navSeq.current) return false;
+      setStatus(null);
+      setNotice(message);
+      return false;
+    };
+    const room = await runResult(client.rooms.join(session, id));
+    if (Result.isFailure(room)) return fail(describe(room.failure));
+    const source = room.success.sourceUri
+      ? Together.parseSourceUri(room.success.sourceUri)
+      : undefined;
+    const server = source
+      ? servers.find((s) => s.machineIdentifier === source.machineIdentifier)
+      : undefined;
+    if (!source || !server)
+      return fail(
+        `Room ${id} plays from a server this browser is not connected to. Ask the host which server it is on.`,
+      );
+    const item = await runResult(client.item(server, source.key));
+    if (Result.isFailure(item)) return fail(describe(item.failure));
+    if (seq !== navSeq.current) return false;
+    return enterRoom(room.success, item.success, server, mode, seq);
+  }
+
+  /**
+   * Draw what an address names. Back/Forward pass `none` (the browser already moved); the boot
+   * pass uses `replace` so the address ends up canonical. Anything that cannot be opened falls
+   * back to the view with a notice, never to a broken page.
+   */
+  onRoute.current = (route, mode) => {
+    const seq = ++navSeq.current;
+    // Pages draw over the current view; Home, a library or an unknown address replace it.
+    const backdrop =
+      route === undefined || route.kind === "Home" || route.kind === "Library"
+        ? viewOf(route)
+        : view;
+    const fallBack = (message: string) => {
+      if (seq !== navSeq.current) return;
+      setNotice(message);
+      settle(backdrop, idle);
+      write(routeOf(backdrop, idle), "replace");
+    };
+    if (route === undefined) return fallBack("That address has no page here, so you are on Home.");
+    if (mode === "replace") write(route, "replace");
+    switch (route.kind) {
+      case "Home":
+      case "Library":
+        return settle(backdrop, idle);
+      case "Item":
+        return void resolveItem(route.ratingKey).then((result) => {
+          if (seq !== navSeq.current) return;
+          if (Result.isFailure(result)) return fallBack(describe(result.failure));
+          settle(backdrop, { kind: "Details", item: result.success });
+        });
+      case "Watch":
+        return void resolveItem(route.ratingKey).then(async (result) => {
+          if (seq !== navSeq.current) return;
+          if (Result.isFailure(result)) return fallBack(describe(result.failure));
+          setStatus(`Starting ${result.success.title}…`);
+          const planned = await runResult(prepare(client, catalog.server, result.success));
+          if (seq !== navSeq.current) return;
+          if (Result.isFailure(planned)) return fallBack(describe(planned.failure));
+          settle(backdrop, { kind: "Playing", planned: planned.success });
+        });
+      case "Room":
+        if (
+          stageRef.current.kind === "Together" &&
+          stageRef.current.joined.room.id === route.roomId
+        )
+          return;
+        return void joinRoom(route.roomId, "replace", seq).then((joined) => {
+          if (!joined && seq === navSeq.current) write(routeOf(view, stageRef.current), "replace");
+        });
+    }
+  };
 
   /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
   async function refresh() {
@@ -363,44 +690,37 @@ export function App() {
         `Could not refresh ${server.name}: ${describe(result.failure)} What you see may be out of date.`,
       );
     const [libraries, continueWatching] = result.success;
-    setScreen((current) =>
-      current.kind === "Ready" &&
-      current.ready.catalog.server.machineIdentifier === server.machineIdentifier
+    setScreen((now) =>
+      now.kind === "Ready" &&
+      now.ready.catalog.server.machineIdentifier === server.machineIdentifier
         ? {
             kind: "Ready",
-            ready: {
-              ...current.ready,
-              catalog: { ...current.ready.catalog, libraries, continueWatching },
-            },
+            ready: { ...now.ready, catalog: { ...now.ready.catalog, libraries, continueWatching } },
+            freshness: now.freshness,
           }
-        : current,
+        : now,
     );
   }
 
   async function switchServer(machineIdentifier: string) {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
-    setSwitching(server.name);
+    setStatus(`Opening ${server.name}…`);
     const result = await runResult(loadCatalog(client, server));
-    setSwitching(null);
+    setStatus(null);
     if (Result.isFailure(result))
       return setNotice(
         `Could not open ${server.name}: ${describe(result.failure)} You are still browsing ${catalog.server.name}.`,
       );
     Storage.saveServer(server.machineIdentifier);
+    known.current.clear();
     setNotice(result.success.notice);
-    setView(home);
-    setOverlay(none);
-    setScreen({ kind: "Ready", ready: { ...ready, catalog: result.success.catalog } });
-  }
-
-  async function enter(room: RoomData, item: MediaItem, server: VerifiedServer = catalog.server) {
-    await enterRoom(ready, room, item, server);
-  }
-
-  /** Watch Together starts by picking friends to invite; the room is created from there. */
-  function watchTogether(item: MediaItem) {
-    setOverlay({ kind: "Invite", item });
+    go(home, idle, "replace");
+    setScreen({
+      kind: "Ready",
+      ready: { ...current, catalog: result.success.catalog },
+      freshness: "Live",
+    });
   }
 
   async function startRoom(item: MediaItem, users: readonly number[]) {
@@ -411,57 +731,111 @@ export function App() {
         ...(users.length > 0 ? { users } : {}),
       }),
     );
-    if (Result.isFailure(room)) setNotice(describe(room.failure));
-    else await enter(room.success, item);
+    if (Result.isFailure(room)) return setNotice(describe(room.failure));
+    const seq = ++navSeq.current;
+    await enterRoom(room.success, item, catalog.server, "push", seq);
   }
 
-  const join = (id: string) => joinRoom(ready, id);
+  const library =
+    view.kind === "Library"
+      ? catalog.libraries.find((l) => l.section.key === view.sectionKey)
+      : undefined;
 
-  async function leave(joined: Joined) {
-    joined.sync.close();
-    setOverlay(none);
-    const isHost = joined.room.users[0]?.id === session.user.id;
-    const result = await runResult(
-      isHost
-        ? client.rooms.remove(session, joined.room.id)
-        : client.rooms.leave(session, joined.room.id),
-    );
-    if (Result.isFailure(result)) setNotice(describe(result.failure));
-  }
+  const actions: readonly PaletteAction[] = [
+    { id: "home", label: "Home", group: "Go to", icon: "home", run: () => go(home, idle) },
+    ...catalog.libraries
+      .filter((l) => l.kind !== "liveTv")
+      .map((l): PaletteAction => ({
+        id: `library-${l.section.key}`,
+        label: l.section.title || MediaKind.label(l.kind),
+        group: "Go to",
+        icon: "library",
+        keywords: ["library", MediaKind.label(l.kind)],
+        run: () => openLibrary(l.section.key),
+      })),
+    {
+      id: "rooms",
+      label: "Watch Together rooms",
+      group: "Go to",
+      icon: "users",
+      keywords: ["open", "join", "party"],
+      run: () => setModal({ kind: "Rooms" }),
+    },
+    ...servers
+      .filter((s) => s.machineIdentifier !== catalog.server.machineIdentifier)
+      .map((s): PaletteAction => ({
+        id: `server-${s.machineIdentifier}`,
+        label: `Switch server to ${s.name}`,
+        group: "Actions",
+        icon: "server",
+        run: () => {
+          setModal(closed);
+          void switchServer(s.machineIdentifier);
+        },
+      })),
+    {
+      id: "profile",
+      label: "Switch profile",
+      group: "Actions",
+      icon: "user",
+      keywords: ["plex", "home", "user", "account"],
+      run: () => setModal({ kind: "Settings" }),
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      group: "Actions",
+      icon: "settings",
+      keywords: ["account", "theme", "appearance", "dark", "light", "sign", "out", "server"],
+      run: () => setModal({ kind: "Settings" }),
+    },
+    {
+      id: "shortcuts",
+      label: "Keyboard shortcuts",
+      group: "Actions",
+      icon: "keyboard",
+      keywords: ["keys", "help", "hotkeys"],
+      keys: ["?"],
+      run: () => setModal({ kind: "Shortcuts" }),
+    },
+  ];
+
+  const closeModal = () => setModal(closed);
 
   return (
     <div className="web-shell">
       <header className="web-header">
-        <span className="web-brand">
+        <button type="button" className="web-brand" onClick={() => go(home, idle)}>
           <MultiplexLogo />
           Multiplex
-        </span>
+        </button>
         {servers.length > 1 ? (
           <ServerSwitcher servers={servers} current={catalog.server} onSwitch={switchServer} />
         ) : (
           <span className="web-muted">{catalog.server.name}</span>
         )}
-        {switching ? (
+        {status ? (
           <span className="web-muted" role="status">
-            Opening {switching}…
+            {status}
           </span>
         ) : null}
         <span className="web-spacer" />
         <button
           type="button"
-          className="mpx-icon-button"
-          aria-label="Search"
-          aria-keyshortcuts="/"
-          title="Search (/)"
-          onClick={() => setOverlay({ kind: "Search" })}
+          className="web-search-trigger"
+          aria-label="Search or jump to"
+          aria-keyshortcuts="Meta+K Control+K /"
+          onClick={() => setModal({ kind: "Palette" })}
         >
           <PlayerIcon name="search" small />
+          <span className="web-search-trigger__label">Search</span>
+          <Keys keys={paletteKeys} />
         </button>
         <button
           type="button"
           className="mpx-button"
           data-variant="secondary"
-          onClick={() => setOverlay({ kind: "Rooms" })}
+          onClick={() => setModal({ kind: "Rooms" })}
         >
           Rooms
         </button>
@@ -469,7 +843,7 @@ export function App() {
           type="button"
           className="mpx-button"
           data-variant="ghost"
-          onClick={() => setOverlay({ kind: "Settings" })}
+          onClick={() => setModal({ kind: "Settings" })}
         >
           {session.user.title}
         </button>
@@ -487,127 +861,129 @@ export function App() {
           </button>
         </p>
       ) : null}
-      {view.kind === "Library" ? (
+      {view.kind === "Library" && library ? (
         <LibraryView
-          key={`${catalog.server.machineIdentifier}-${view.library.section.key}`}
+          key={`${catalog.server.machineIdentifier}-${library.section.key}`}
           client={client}
           catalog={catalog}
-          library={view.library}
-          onSelect={(item) => setOverlay({ kind: "Details", item })}
-          onBack={() => setView(home)}
+          library={library}
+          onSelect={openDetails}
+          onBack={() => back(home)}
         />
+      ) : view.kind === "Library" ? (
+        <HomeSkeleton label="Opening library…" />
       ) : (
         <Home
           catalog={catalog}
-          onSelect={(item) => setOverlay({ kind: "Details", item })}
+          onSelect={openDetails}
           onPlay={play}
-          onWatchTogether={watchTogether}
+          onWatchTogether={(item) => setModal({ kind: "Invite", item })}
           onTune={tune}
-          onSeeAll={(library) => {
-            setView({ kind: "Library", library });
-            window.scrollTo({ top: 0 });
-          }}
+          onSeeAll={(l) => openLibrary(l.section.key)}
         />
       )}
       <Sheet
-        open={overlay.kind === "Search"}
-        title="Search"
+        open={stage.kind === "Details"}
+        title={stage.kind === "Details" ? stage.item.title : ""}
         placement="bottom"
-        onClose={() => setOverlay(none)}
+        onClose={() => back()}
       >
-        {overlay.kind === "Search" ? (
-          <Search
-            client={client}
-            catalog={catalog}
-            onSelect={(item) => setOverlay({ kind: "Details", item })}
-          />
-        ) : null}
-      </Sheet>
-      <Sheet
-        open={overlay.kind === "Details"}
-        title={overlay.kind === "Details" ? overlay.item.title : ""}
-        placement="bottom"
-        onClose={() => setOverlay(none)}
-      >
-        {overlay.kind === "Details" ? (
+        {stage.kind === "Details" ? (
           <Details
-            key={overlay.item.ratingKey}
+            key={stage.item.ratingKey}
             client={client}
             catalog={catalog}
-            item={overlay.item}
-            onSelect={(item) => setOverlay({ kind: "Details", item })}
+            item={stage.item}
+            onSelect={openDetails}
             onPlay={play}
-            onWatchTogether={watchTogether}
+            onWatchTogether={(item) => setModal({ kind: "Invite", item })}
             onChanged={refresh}
           />
         ) : null}
       </Sheet>
       <Sheet
-        open={overlay.kind === "Invite"}
-        title={overlay.kind === "Invite" ? `Watch Together · ${overlay.item.title}` : ""}
+        open={modal.kind === "Invite"}
+        title={modal.kind === "Invite" ? `Watch Together · ${modal.item.title}` : ""}
         placement="bottom"
-        onClose={() => setOverlay(none)}
+        onClose={closeModal}
       >
-        {overlay.kind === "Invite" ? (
+        {modal.kind === "Invite" ? (
           <Invite
-            key={overlay.item.ratingKey}
+            key={modal.item.ratingKey}
             client={client}
             session={session}
-            item={overlay.item}
-            onStart={(users) => startRoom(overlay.item, users)}
+            item={modal.item}
+            onStart={(users) => startRoom(modal.item, users)}
           />
         ) : null}
       </Sheet>
       <Sheet
-        open={overlay.kind === "Rooms"}
+        open={modal.kind === "Rooms"}
         title="Watch Together rooms"
         placement="side"
-        onClose={() => setOverlay(none)}
+        onClose={closeModal}
       >
-        {overlay.kind === "Rooms" ? (
-          <Rooms client={client} session={session} onJoin={join} />
+        {modal.kind === "Rooms" ? (
+          <Rooms
+            client={client}
+            session={session}
+            onJoin={(id) => {
+              closeModal();
+              void joinRoom(id, "push");
+            }}
+          />
         ) : null}
       </Sheet>
       <Sheet
-        open={overlay.kind === "Settings"}
+        open={modal.kind === "Settings"}
         title="Settings"
         placement="side"
-        onClose={() => setOverlay(none)}
+        onClose={closeModal}
       >
-        {overlay.kind === "Settings" ? (
+        {modal.kind === "Settings" ? (
           <Settings
-            ready={ready}
+            ready={current}
             onSwitch={switchServer}
             onSwitchProfile={(token) => switchProfile(client, token)}
             onSignOut={signOut}
           />
         ) : null}
       </Sheet>
-      {overlay.kind === "Playing" ? (
+      {stage.kind === "Playing" ? (
         <SoloPlayer
-          key={overlay.planned.item.ratingKey}
+          key={stage.planned.item.ratingKey}
           client={client}
           server={catalog.server}
-          planned={overlay.planned}
-          onClose={() => setOverlay(none)}
-          onPlayNext={play}
+          planned={stage.planned}
+          onClose={() => back()}
+          onPlayNext={(item) => playItem(item, "replace")}
           onProgressSaved={refresh}
         />
       ) : null}
-      {overlay.kind === "Together" ? (
+      {stage.kind === "Together" ? (
         <TogetherSession
-          key={overlay.joined.room.id}
+          key={stage.joined.room.id}
           client={client}
-          server={overlay.joined.server}
+          server={stage.joined.server}
           session={session}
-          room={overlay.joined.room}
-          sync={overlay.joined.sync}
-          item={overlay.joined.item}
-          probe={overlay.joined.probe}
-          onLeave={() => leave(overlay.joined)}
+          room={stage.joined.room}
+          sync={stage.joined.sync}
+          item={stage.joined.item}
+          probe={stage.joined.probe}
+          onLeave={() => back()}
           onProgressSaved={refresh}
         />
       ) : null}
+      {modal.kind === "Palette" ? (
+        <CommandPalette
+          client={client}
+          catalog={catalog}
+          actions={actions}
+          onSelectItem={openDetails}
+          onClose={closeModal}
+        />
+      ) : null}
+      {modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={closeModal} /> : null}
     </div>
   );
 }
