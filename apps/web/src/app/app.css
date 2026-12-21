@@ -621,8 +621,56 @@ code {
   min-block-size: 100dvh;
   display: grid;
   place-content: center;
+  justify-items: center;
   gap: var(--web-space-4);
-  padding: var(--web-space-4) var(--web-gutter);
+  padding: var(--web-space-5) var(--web-gutter);
+}
+.web-signin {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: var(--web-space-4);
+  inline-size: min(100%, calc(var(--mpx-poster-width) * 2.6));
+}
+.web-signin__mark {
+  display: grid;
+  place-items: center;
+  inline-size: calc(var(--mpx-font-size-display) * 1.65);
+  block-size: calc(var(--mpx-font-size-display) * 1.65);
+  border-radius: var(--mpx-sheet-radius);
+  background: var(--mpx-color-surface1);
+  border: var(--web-hairline);
+}
+.web-signin__copy {
+  display: grid;
+  gap: var(--web-space-2);
+}
+.web-signin__brand {
+  margin: 0;
+  font-family: var(--mpx-font-display);
+  font-size: var(--mpx-font-size-overline);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--mpx-color-text-secondary);
+}
+.web-signin__title {
+  margin: 0;
+  font-family: var(--mpx-font-display);
+  font-size: var(--mpx-font-size-display);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.web-signin__subtitle {
+  margin: 0;
+  color: var(--mpx-color-text-secondary);
+  font-size: var(--mpx-font-size-body);
+  line-height: 1.45;
+  text-wrap: balance;
+}
+.web-signin__cta {
+  min-inline-size: calc(var(--mpx-poster-width) * 1.35);
 }
 .web-card {
   display: grid;

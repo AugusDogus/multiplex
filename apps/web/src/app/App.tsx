@@ -513,10 +513,12 @@ export function App() {
 
   if (screen.kind === "Connect") {
     const wanted = currentRoute();
+    const emulatorParam = new URLSearchParams(window.location.search).get("emulator");
     return (
       <Connect
         error={screen.error}
         pendingRoom={wanted?.kind === "Room" ? wanted.roomId : undefined}
+        emulatorOrigin={emulatorParam !== null ? emulatorParam || defaultEmulator : undefined}
         onLive={() => link(Endpoints.live())}
         onEmulator={(o) => link(Endpoints.emulator(o))}
       />
@@ -1226,10 +1228,11 @@ export function App() {
 export function Connect(props: {
   readonly error: string | null;
   readonly pendingRoom: string | undefined;
+  readonly emulatorOrigin?: string | undefined;
   readonly onLive: () => void;
   readonly onEmulator: (origin: string) => void;
 }) {
-  const [origin, setOrigin] = useState(defaultEmulator);
+  const [origin, setOrigin] = useState(props.emulatorOrigin || defaultEmulator);
   const [invalid, setInvalid] = useState<string | null>(null);
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -1239,14 +1242,18 @@ export function Connect(props: {
     props.onEmulator(origin);
   }
   return (
-    <main className="web-center">
-      <section className="web-card">
-        <MultiplexLogo className="web-hero-logo" label="Multiplex" />
-        <h1 className="web-title">Watch together, straight from Plex.</h1>
-        <p className="web-muted">
-          This browser talks to plex.tv, your media server and Watch Together directly. No Multiplex
-          account or backend is involved.
-        </p>
+    <main className="web-center" data-screen="connect">
+      <section className="web-signin">
+        <span className="web-signin__mark" aria-hidden="true">
+          <MultiplexLogo className="web-hero-logo" label="Multiplex" />
+        </span>
+        <div className="web-signin__copy">
+          <p className="web-signin__brand">Multiplex</p>
+          <h1 className="web-signin__title">Your Plex library, watched together.</h1>
+          <p className="web-signin__subtitle">
+            Direct playback from your Plex server with synced Watch Together rooms.
+          </p>
+        </div>
         {props.error ? (
           <p className="web-notice" role="alert">
             {props.error}
@@ -1258,34 +1265,37 @@ export function Connect(props: {
             as you are in.
           </p>
         ) : null}
-        <button type="button" className="mpx-button" data-variant="primary" onClick={props.onLive}>
+        <button
+          type="button"
+          className="mpx-button web-signin__cta"
+          data-variant="primary"
+          onClick={props.onLive}
+        >
           Sign in with Plex
         </button>
       </section>
-      <form className="web-card" onSubmit={submit}>
-        <p className="web-overline">Developer</p>
-        <h2 className="web-subtitle">Connect to Local Emulator</h2>
-        <p className="web-muted">
-          Run <code>bun run emulate</code>, then connect. Same code paths, synthetic data.
-        </p>
-        <label className="web-field">
-          <span>Emulator origin</span>
-          <input
-            className="mpx-input"
-            value={origin}
-            onChange={(e) => setOrigin(e.target.value)}
-            inputMode="url"
-          />
-        </label>
-        {invalid ? (
-          <p className="web-notice" role="alert">
-            {invalid}
-          </p>
-        ) : null}
-        <button type="submit" className="mpx-button" data-variant="secondary">
-          Connect to Local Emulator
-        </button>
-      </form>
+      {props.emulatorOrigin !== undefined ? (
+        <form className="web-card" data-emulator-form="true" onSubmit={submit}>
+          <p className="web-overline">Local Emulator</p>
+          <label className="web-field">
+            <span>Emulator origin</span>
+            <input
+              className="mpx-input"
+              value={origin}
+              onChange={(e) => setOrigin(e.target.value)}
+              inputMode="url"
+            />
+          </label>
+          {invalid ? (
+            <p className="web-notice" role="alert">
+              {invalid}
+            </p>
+          ) : null}
+          <button type="submit" className="mpx-button" data-variant="secondary">
+            Connect to Local Emulator
+          </button>
+        </form>
+      ) : null}
     </main>
   );
 }

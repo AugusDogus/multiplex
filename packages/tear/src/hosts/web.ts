@@ -323,6 +323,7 @@ function bridgeMedia() {
 export const webHost = browser<void, WebAction, WebSnapshot>({
   dir: webDist,
   spa: true,
+  url: (ctx) => `/?emulator=${encodeURIComponent(ctx.urls["emulator"] ?? "")}`,
   initScript: (ctx) => `${bridgeImages(Object.values(ctx.urls))}\n${bridgeMedia()}`,
   viewport: { width: 1024, height: 720 },
   act: async (page, action, ctx) => {
@@ -332,8 +333,8 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
         // off-thread ES module compilation against tear's `observe()` quiet check.
         if (hlsChunk) await page.evaluate((path) => import(path).then(() => undefined), hlsChunk);
         const origin = ctx.urls["emulator"] ?? "";
-        await page.fill("form.web-card input", origin);
-        await page.click("form.web-card button[type=submit]");
+        await page.fill("form[data-emulator-form] input", origin);
+        await page.click("form[data-emulator-form] button[type=submit]");
         return { done: true };
       }
       case "approve":
@@ -359,7 +360,7 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
         ? "linking"
         : document.querySelector(".web-shell")
           ? "ready"
-          : document.querySelector("form.web-card")
+          : document.querySelector("[data-screen='connect']")
             ? "connect"
             : "loading";
       return {

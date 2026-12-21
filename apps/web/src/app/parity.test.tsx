@@ -490,7 +490,7 @@ const screens: readonly Screen[] = [
   {
     name: "connect",
     element: <Connect error={null} pendingRoom={liveRoom.id} onLive={noop} onEmulator={noop} />,
-    controls: ["Sign in with Plex", "Connect to Local Emulator", "Sign in to open Watch Together"],
+    controls: ["Multiplex", "Sign in with Plex", "Sign in to open Watch Together"],
   },
   {
     name: "home",
