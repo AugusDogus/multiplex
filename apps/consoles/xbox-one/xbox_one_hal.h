@@ -3,6 +3,7 @@
 
 #include "mpx_console_io.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
@@ -17,6 +18,11 @@ extern "C" {
  *  - Runtime hardware model detection (Durango 1080p60 vs Scorpio 4K60 HDR10)
  *  - DX12 GPU-quad instanced root-signature pipeline + MediaFoundation D3D11VA
  *  - Note: Xbox One / One X can also run the Rune desktop app directly on wgpu DX12
+ *  - Win32/GDK build (_WIN32): every DrawList renders through mpx_fb_render into
+ *    a 1920x1080 top-down BGRA8 DIB presented with StretchDIBits, XInput +
+ *    keyboard input, waveOut 48 kHz stereo S16LE audio, and %LOCALAPPDATA%
+ *    persistent storage. One live context per process (the framebuffer,
+ *    texture pool and window are static).
  * ============================================================================ */
 
 typedef enum MpxXboxOneModel {
@@ -26,7 +32,10 @@ typedef enum MpxXboxOneModel {
 } MpxXboxOneModel;
 
 enum {
-  MPX_XBOX_ONE_MAX_QUADS = 1024
+  MPX_XBOX_ONE_MAX_QUADS = 1024,
+  MPX_XBOX_ONE_FB_W = 1920,
+  MPX_XBOX_ONE_FB_H = 1080,
+  MPX_XBOX_ONE_TEX_POOL_BYTES = 1024 * 1024
 };
 
 typedef struct MpxXboxOneMediaFoundationHook {
@@ -60,6 +69,18 @@ typedef struct MpxXboxOneContext {
   MpxMediaPlayer media_ctx;
   MpxMediaHal media_hal;
   MpxAudioHal audio_hal;
+  /* Software framebuffer: MPX_FB_PIX_ARGB8888 words, i.e. top-down BI_RGB
+   * BGRA8 DIB bytes on x86-64. fb_pixels stays valid until shutdown. */
+  MpxFbRenderer fb_renderer;
+  uint32_t *fb_pixels;
+  uint32_t fb_width;
+  uint32_t fb_height;
+  uint32_t fb_stride_px;
+  uint32_t input_prev_buttons;
+  bool window_open;        /* Win32 window created (false when headless) */
+  bool audio_open;         /* waveOut device opened */
+  bool storage_persistent; /* %LOCALAPPDATA%\Multiplex, else RAM */
+  bool quit_requested;     /* WM_CLOSE / WM_QUIT observed */
 } MpxXboxOneContext;
 
 /* Detects Xbox One vs Xbox One S vs Xbox One X at runtime (or uses override). */

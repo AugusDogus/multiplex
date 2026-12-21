@@ -1,6 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 /*
- * PlayStation 5 ps5-payload-dev/sdk + FreeBSD POSIX + libSceVideodec2 HAL
+ * PlayStation 5 ps5-payload-dev/sdk HAL
+ *  - Real libSceVideoOut double-buffered 1920x1080 linear BGRA8 direct-memory
+ *    scanout rendered by the pure-C11 zero-malloc MpxFbRenderer
+ *  - Real DualSense input via libSceUserService + libScePad
+ *  - Real 48 kHz stereo S16LE PCM audio via libSceAudioOut
+ *  - Persistent /data/multiplex storage with RAM fallback
  * Clean-room MIT C11 implementation (zero malloc).
  */
 #include "ps5_hal.h"
@@ -8,16 +13,190 @@
 
 #include <string.h>
 
-#if defined(__PROSPERO__)
+#if defined(__PROSPERO__) && !defined(MPX_HOST_CONTRACT_CHECK)
+#define MPX_PS5_TARGET 1
+#endif
+
+#if defined(MPX_PS5_TARGET)
 #include <errno.h>
 #include <ps5/kernel.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+
+/* ============================================================================
+ * Verified Prospero C ABI declarations for libkernel_web, libSceVideoOut,
+ * libSceUserService, libScePad, and libSceAudioOut (symbols verified via nm -D
+ * against /opt/ps5-payload-sdk/target/lib/libSce*.so and libkernel_web.so).
+ * ============================================================================ */
+
+enum {
+  PS5_KERNEL_WC_GARLIC = 0x3,
+  PS5_KERNEL_PROT_CPU_RW = 0x03,
+  PS5_KERNEL_PROT_GPU_ALL = 0x30,
+
+  PS5_VIDEO_USER_MAIN = 0xFF,
+  PS5_VIDEO_OUT_BUS_MAIN = 0,
+  PS5_VIDEO_OUT_FLIP_VSYNC = 1,
+  PS5_VIDEO_OUT_FLIP_60HZ = 0,
+  PS5_VIDEO_OUT_TILING_LINEAR = 1,
+  PS5_VIDEO_OUT_ASPECT_16_9 = 0,
+
+  PS5_USER_SERVICE_USER_ID_SYSTEM = 0xFF,
+  PS5_USER_SERVICE_USER_ID_INVALID = -1,
+  PS5_KERNEL_PRIO_FIFO_NORMAL = 0x2BC,
+
+  PS5_PAD_PORT_TYPE_STANDARD = 0,
+  PS5_PAD_BUTTON_OPTIONS = 0x0008,
+  PS5_PAD_BUTTON_UP = 0x0010,
+  PS5_PAD_BUTTON_RIGHT = 0x0020,
+  PS5_PAD_BUTTON_DOWN = 0x0040,
+  PS5_PAD_BUTTON_LEFT = 0x0080,
+  PS5_PAD_BUTTON_L1 = 0x0400,
+  PS5_PAD_BUTTON_R1 = 0x0800,
+  PS5_PAD_BUTTON_TRIANGLE = 0x1000,
+  PS5_PAD_BUTTON_CIRCLE = 0x2000,
+  PS5_PAD_BUTTON_CROSS = 0x4000,
+  PS5_PAD_BUTTON_SQUARE = 0x8000,
+  PS5_PAD_BUTTON_TOUCH_PAD = 0x100000,
+
+  PS5_AUDIO_OUT_PORT_TYPE_MAIN = 0,
+  PS5_AUDIO_OUT_PARAM_FORMAT_S16_STEREO = 1
+};
+
+typedef uint64_t Ps5KernelEqueue;
+
+typedef struct Ps5KernelEvent {
+  uintptr_t ident;
+  short filter;
+  uint16_t flags;
+  uint32_t fflags;
+  intptr_t data;
+  void *udata;
+  uint64_t ext[4];
+} Ps5KernelEvent;
+
+typedef struct Ps5VideoOutBufferAttribute {
+  int32_t format;
+  int32_t tmode;
+  int32_t aspect;
+  uint32_t width;
+  uint32_t height;
+  uint32_t pixel_pitch;
+  uint64_t reserved[4];
+} Ps5VideoOutBufferAttribute;
+
+typedef struct Ps5VideoOutFlipStatus {
+  uint64_t num;
+  uint64_t ptime;
+  uint64_t stime;
+  int64_t flip_arg;
+  uint64_t reserved[2];
+  int32_t num_gpu_flip_pending;
+  int32_t num_flip_pending;
+  int32_t current_buffer;
+  uint32_t reserved1;
+} Ps5VideoOutFlipStatus;
+
+typedef struct Ps5UserServiceInitParams {
+  uint32_t priority;
+} Ps5UserServiceInitParams;
+
+typedef struct Ps5PadData {
+  uint32_t buttons;
+  uint8_t left_stick_x;
+  uint8_t left_stick_y;
+  uint8_t right_stick_x;
+  uint8_t right_stick_y;
+  uint8_t analog_l2;
+  uint8_t analog_r2;
+  uint16_t padding;
+  float quat[4];
+  float vel[3];
+  float accel[3];
+  uint8_t touch_data[24];
+  uint8_t connected;
+  uint64_t timestamp;
+  uint8_t ext[16];
+  uint8_t count;
+  uint8_t reserved[31];
+} Ps5PadData;
+
+/* libkernel_web */
+size_t sceKernelGetDirectMemorySize(void);
+int32_t sceKernelAllocateDirectMemory(off_t search_start, off_t search_end,
+                                      size_t len, size_t alignment,
+                                      int32_t mem_type, off_t *phys_addr_out);
+int32_t sceKernelMapDirectMemory(void **addr, size_t len, int32_t prot,
+                                 int32_t flags, off_t direct_memory_start,
+                                 size_t alignment);
+int32_t sceKernelMunmap(void *addr, size_t len);
+int32_t sceKernelReleaseDirectMemory(off_t start, size_t len);
+int32_t sceKernelCreateEqueue(Ps5KernelEqueue *eq, const char *name);
+int32_t sceKernelDeleteEqueue(Ps5KernelEqueue eq);
+int32_t sceKernelWaitEqueue(Ps5KernelEqueue eq, Ps5KernelEvent *ev, int32_t num,
+                            int32_t *out, uint32_t *timeout);
+int32_t sceKernelUsleep(uint32_t microseconds);
+
+/* libSceVideoOut */
+int32_t sceVideoOutOpen(int32_t user_id, int32_t bus_type, int32_t index,
+                        const void *param);
+int32_t sceVideoOutClose(int32_t handle);
+void sceVideoOutSetBufferAttribute(Ps5VideoOutBufferAttribute *attr,
+                                   uint32_t pixel_format, uint32_t tiling_mode,
+                                   uint32_t aspect_ratio, uint32_t width,
+                                   uint32_t height, uint32_t pitch_in_pixel);
+int32_t sceVideoOutRegisterBuffers(int32_t handle, int32_t start_index,
+                                   void *const *addresses, int32_t buffer_num,
+                                   const Ps5VideoOutBufferAttribute *attr);
+int32_t sceVideoOutUnregisterBuffers(int32_t handle, int32_t attr_index);
+int32_t sceVideoOutSetFlipRate(int32_t handle, int32_t flip_rate);
+int32_t sceVideoOutAddFlipEvent(Ps5KernelEqueue eq, int32_t handle,
+                                void *udata);
+int32_t sceVideoOutSubmitFlip(int32_t handle, int32_t buffer_index,
+                              uint32_t flip_mode, int64_t flip_arg);
+int32_t sceVideoOutGetFlipStatus(int32_t handle,
+                                 Ps5VideoOutFlipStatus *status);
+
+/* libSceUserService */
+int32_t sceUserServiceInitialize(const Ps5UserServiceInitParams *params);
+int32_t sceUserServiceGetInitialUser(int32_t *user_id);
+int32_t sceUserServiceTerminate(void);
+
+/* libScePad */
+int32_t scePadInit(void);
+int32_t scePadOpen(int32_t user_id, int32_t type, int32_t index,
+                   const void *param);
+int32_t scePadClose(int32_t handle);
+int32_t scePadReadState(int32_t handle, Ps5PadData *data);
+
+/* libSceAudioOut */
+int32_t sceAudioOutInit(void);
+int32_t sceAudioOutOpen(int32_t user_id, int32_t type, int32_t index,
+                        uint32_t len, uint32_t freq, uint32_t param);
+int32_t sceAudioOutOutput(int32_t handle, const void *ptr);
+int32_t sceAudioOutClose(int32_t handle);
 #endif
 
-static MpxPlayerBuffer g_ps5_media_buf;
+#define MPX_PS5_PIXEL_FORMAT_BGRA8_SRGB UINT32_C(0x80000000)
 
-#if defined(__PROSPERO__)
+enum {
+  MPX_PS5_TEX_POOL_BYTES = 512u * 1024u,
+  MPX_PS5_AUDIO_GRAIN_FRAMES = 256u,
+  MPX_PS5_AUDIO_MAX_CHUNKS_PER_FRAME = 4u,
+  MPX_PS5_DMEM_ALIGN = 0x200000u
+};
+
+static MpxPlayerBuffer g_ps5_media_buf;
+static uint8_t g_ps5_tex_pool[MPX_PS5_TEX_POOL_BYTES];
+
+#if defined(MPX_PS5_TARGET)
+static int16_t g_ps5_audio_chunk[MPX_PS5_AUDIO_GRAIN_FRAMES * 2u];
+#else
+static uint32_t g_ps5_host_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
+#endif
+
+#if defined(MPX_PS5_TARGET)
 /* Payload processes cannot rely on /dev/urandom.
  * splitmix64 over the TSC. Only feeds WebSocket nonces and masks; TLS
  * draws from its own entropy source. */
@@ -39,17 +218,235 @@ static MpxStatus ps5_random_bytes(uint8_t *out, size_t len) {
   }
   return MPX_OK;
 }
-#endif
 
-#if defined(__PROSPERO__)
 #define MPX_PS5_STORAGE_DIR "/data/multiplex"
+
+static bool ps5_ensure_dir(const char *path) {
+  struct stat info;
+  return mkdir(path, 0700) == 0 ||
+         (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
+}
+
+static void ps5_video_shutdown(MpxPs5Context *ctx) {
+  if (ctx->buffers_registered && ctx->video_handle >= 0) {
+    (void)sceVideoOutUnregisterBuffers(ctx->video_handle, 0);
+    ctx->buffers_registered = false;
+  }
+  if (ctx->flip_queue_ready) {
+    (void)sceKernelDeleteEqueue((Ps5KernelEqueue)ctx->flip_queue);
+    ctx->flip_queue = 0u;
+    ctx->flip_queue_ready = false;
+  }
+  if (ctx->video_handle >= 0) {
+    (void)sceVideoOutClose(ctx->video_handle);
+    ctx->video_handle = -1;
+  }
+  if (ctx->dmem_addr != NULL && ctx->dmem_size > 0u) {
+    (void)sceKernelMunmap(ctx->dmem_addr, ctx->dmem_size);
+    ctx->dmem_addr = NULL;
+  }
+  if (ctx->dmem_size > 0u) {
+    (void)sceKernelReleaseDirectMemory((off_t)ctx->dmem_offset, ctx->dmem_size);
+    ctx->dmem_offset = 0;
+    ctx->dmem_size = 0u;
+  }
+  ctx->video_buffers[0] = NULL;
+  ctx->video_buffers[1] = NULL;
+  ctx->fb_pixels = NULL;
+}
+
+static MpxStatus ps5_video_init(MpxPs5Context *ctx) {
+  const size_t fb_bytes =
+      (size_t)ctx->fb_width * (size_t)ctx->fb_height * sizeof(uint32_t);
+  const size_t total_bytes = fb_bytes * (size_t)MPX_PS5_FB_COUNT;
+  const size_t alloc_size = ((total_bytes + MPX_PS5_DMEM_ALIGN - 1u) /
+                             MPX_PS5_DMEM_ALIGN) *
+                            MPX_PS5_DMEM_ALIGN;
+
+  ctx->video_handle =
+      sceVideoOutOpen(PS5_VIDEO_USER_MAIN, PS5_VIDEO_OUT_BUS_MAIN, 0, NULL);
+  if (ctx->video_handle < 0) {
+    return MPX_ERR_IO;
+  }
+
+  Ps5KernelEqueue eq = 0u;
+  if (sceKernelCreateEqueue(&eq, "mpx_ps5_flip") >= 0) {
+    ctx->flip_queue = (uint64_t)eq;
+    ctx->flip_queue_ready = true;
+    (void)sceVideoOutAddFlipEvent(eq, ctx->video_handle, NULL);
+  }
+
+  off_t dmem_off = 0;
+  size_t max_dmem = sceKernelGetDirectMemorySize();
+  if (sceKernelAllocateDirectMemory(0, (off_t)max_dmem, alloc_size,
+                                    MPX_PS5_DMEM_ALIGN, PS5_KERNEL_WC_GARLIC,
+                                    &dmem_off) < 0) {
+    ps5_video_shutdown(ctx);
+    return MPX_ERR_IO;
+  }
+  ctx->dmem_offset = (int64_t)dmem_off;
+  ctx->dmem_size = alloc_size;
+
+  void *mapped = NULL;
+  if (sceKernelMapDirectMemory(
+          &mapped, alloc_size,
+          PS5_KERNEL_PROT_CPU_RW | PS5_KERNEL_PROT_GPU_ALL, 0, dmem_off,
+          MPX_PS5_DMEM_ALIGN) < 0 ||
+      mapped == NULL) {
+    ps5_video_shutdown(ctx);
+    return MPX_ERR_IO;
+  }
+  ctx->dmem_addr = mapped;
+
+  uint8_t *base = (uint8_t *)mapped;
+  ctx->video_buffers[0] = (uint32_t *)(void *)base;
+  ctx->video_buffers[1] = (uint32_t *)(void *)(base + fb_bytes);
+
+  Ps5VideoOutBufferAttribute attr;
+  memset(&attr, 0, sizeof(attr));
+  sceVideoOutSetBufferAttribute(&attr, MPX_PS5_PIXEL_FORMAT_BGRA8_SRGB,
+                                PS5_VIDEO_OUT_TILING_LINEAR,
+                                PS5_VIDEO_OUT_ASPECT_16_9, ctx->fb_width,
+                                ctx->fb_height, ctx->fb_width);
+
+  void *buf_ptrs[MPX_PS5_FB_COUNT] = {ctx->video_buffers[0],
+                                      ctx->video_buffers[1]};
+  if (sceVideoOutRegisterBuffers(ctx->video_handle, 0, buf_ptrs,
+                                 MPX_PS5_FB_COUNT, &attr) < 0) {
+    ps5_video_shutdown(ctx);
+    return MPX_ERR_IO;
+  }
+  ctx->buffers_registered = true;
+  (void)sceVideoOutSetFlipRate(ctx->video_handle, PS5_VIDEO_OUT_FLIP_60HZ);
+
+  ctx->active_fb = 0;
+  ctx->flip_arg = 0;
+  ctx->fb_pixels = ctx->video_buffers[0];
+  ctx->fb_stride_px = ctx->fb_width;
+  return MPX_OK;
+}
+
+static void ps5_user_pad_audio_init(MpxPs5Context *ctx) {
+  Ps5UserServiceInitParams user_params = {PS5_KERNEL_PRIO_FIFO_NORMAL};
+  if (sceUserServiceInitialize(&user_params) >= 0) {
+    ctx->user_service_ready = true;
+  }
+
+  ctx->user_id = PS5_USER_SERVICE_USER_ID_INVALID;
+  if (sceUserServiceGetInitialUser(&ctx->user_id) < 0) {
+    ctx->user_id = PS5_USER_SERVICE_USER_ID_SYSTEM;
+  }
+
+  ctx->pad_handle = -1;
+  if (scePadInit() >= 0 && ctx->user_id != PS5_USER_SERVICE_USER_ID_INVALID) {
+    ctx->pad_handle =
+        scePadOpen(ctx->user_id, PS5_PAD_PORT_TYPE_STANDARD, 0, NULL);
+  }
+
+  ctx->audio_handle = -1;
+  if (sceAudioOutInit() >= 0) {
+    int32_t handle = sceAudioOutOpen(
+        ctx->user_id, PS5_AUDIO_OUT_PORT_TYPE_MAIN, 0,
+        MPX_PS5_AUDIO_GRAIN_FRAMES, 48000u,
+        PS5_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+    if (handle >= 0) {
+      ctx->audio_handle = handle;
+      ctx->audio_out_ready = true;
+    }
+  }
+}
+
+static void ps5_user_pad_audio_shutdown(MpxPs5Context *ctx) {
+  if (ctx->audio_handle >= 0) {
+    (void)sceAudioOutClose(ctx->audio_handle);
+    ctx->audio_handle = -1;
+  }
+  ctx->audio_out_ready = false;
+  if (ctx->pad_handle >= 0) {
+    (void)scePadClose(ctx->pad_handle);
+    ctx->pad_handle = -1;
+  }
+  if (ctx->user_service_ready) {
+    (void)sceUserServiceTerminate();
+    ctx->user_service_ready = false;
+  }
+}
+
+static void ps5_drain_audio(MpxPs5Context *ctx) {
+  if (!ctx->audio_ctx.open || !ctx->audio_out_ready || ctx->audio_handle < 0) {
+    return;
+  }
+  for (uint32_t chunk = 0u; chunk < MPX_PS5_AUDIO_MAX_CHUNKS_PER_FRAME;
+       ++chunk) {
+    unsigned rpos =
+        atomic_load_explicit(&ctx->audio_ctx.read_pos, memory_order_relaxed);
+    unsigned wpos =
+        atomic_load_explicit(&ctx->audio_ctx.write_pos, memory_order_acquire);
+    unsigned avail = wpos - rpos;
+    if (avail < MPX_PS5_AUDIO_GRAIN_FRAMES) {
+      break;
+    }
+    size_t popped = mpx_pcm_ring_pop(&ctx->audio_ctx, g_ps5_audio_chunk,
+                                     MPX_PS5_AUDIO_GRAIN_FRAMES);
+    if (popped < MPX_PS5_AUDIO_GRAIN_FRAMES) {
+      break;
+    }
+    if (ctx->audio_ctx.channels == 1u) {
+      for (size_t i = MPX_PS5_AUDIO_GRAIN_FRAMES; i > 0u; --i) {
+        int16_t s = g_ps5_audio_chunk[i - 1u];
+        g_ps5_audio_chunk[(i - 1u) * 2u] = s;
+        g_ps5_audio_chunk[(i - 1u) * 2u + 1u] = s;
+      }
+    }
+    if (sceAudioOutOutput(ctx->audio_handle, g_ps5_audio_chunk) < 0) {
+      break;
+    }
+  }
+}
+
+static uint32_t ps5_map_buttons(const Ps5PadData *data) {
+  uint32_t mapped = 0u;
+  uint32_t b = data->buttons;
+
+  if ((b & PS5_PAD_BUTTON_UP) != 0u || data->left_stick_y < 64u) {
+    mapped |= MPX_BTN_UP;
+  }
+  if ((b & PS5_PAD_BUTTON_DOWN) != 0u || data->left_stick_y > 192u) {
+    mapped |= MPX_BTN_DOWN;
+  }
+  if ((b & PS5_PAD_BUTTON_LEFT) != 0u || data->left_stick_x < 64u) {
+    mapped |= MPX_BTN_LEFT;
+  }
+  if ((b & PS5_PAD_BUTTON_RIGHT) != 0u || data->left_stick_x > 192u) {
+    mapped |= MPX_BTN_RIGHT;
+  }
+  if ((b & PS5_PAD_BUTTON_CROSS) != 0u) {
+    mapped |= MPX_BTN_ACCEPT;
+  }
+  if ((b & PS5_PAD_BUTTON_CIRCLE) != 0u) {
+    mapped |= MPX_BTN_BACK;
+  }
+  if ((b & (PS5_PAD_BUTTON_OPTIONS | PS5_PAD_BUTTON_TRIANGLE)) != 0u) {
+    mapped |= MPX_BTN_PLAY_PAUSE;
+  }
+  if ((b & (PS5_PAD_BUTTON_SQUARE | PS5_PAD_BUTTON_TOUCH_PAD)) != 0u) {
+    mapped |= MPX_BTN_MENU;
+  }
+  if ((b & PS5_PAD_BUTTON_L1) != 0u) {
+    mapped |= MPX_BTN_L1;
+  }
+  if ((b & PS5_PAD_BUTTON_R1) != 0u) {
+    mapped |= MPX_BTN_R1;
+  }
+  return mapped;
+}
 #endif
 
 /* Writable /data directory storage for payloads. Falls back to RAM (tokens lost
  * on exit) when unavailable. */
 static MpxStatus ps5_storage_init(MpxPs5Context *ctx, MpxStorageHal *out) {
-#if defined(__PROSPERO__)
-  if ((mkdir(MPX_PS5_STORAGE_DIR, 0700) == 0 || errno == EEXIST) &&
+#if defined(MPX_PS5_TARGET)
+  if (ps5_ensure_dir(MPX_PS5_STORAGE_DIR) &&
       mpx_kv_storage_init_posix(&ctx->storage_ctx, MPX_PS5_STORAGE_DIR, out) ==
           MPX_OK) {
     return MPX_OK;
@@ -73,6 +470,17 @@ static MpxStatus ps5_begin_frame(void *vctx, MpxRect *out_vp) {
   }
   ctx->submitted_quads = 0u;
   ctx->submitted_video_planes = 0u;
+#if defined(MPX_PS5_TARGET)
+  ctx->fb_pixels = ctx->video_buffers[ctx->active_fb];
+  ctx->fb_stride_px = ctx->fb_width;
+#else
+  if (ctx->fb_pixels == NULL) {
+    ctx->fb_pixels = g_ps5_host_pixels;
+  }
+  if (ctx->fb_stride_px == 0u) {
+    ctx->fb_stride_px = ctx->fb_width;
+  }
+#endif
   out_vp->x = 0;
   out_vp->y = 0;
   out_vp->w = (int16_t)ctx->fb_width;
@@ -115,35 +523,107 @@ static MpxStatus ps5_submit_drawlist(void *vctx, const MpxDrawList *list) {
       break;
     }
   }
+  if (ctx->fb_pixels != NULL) {
+    MpxFbTarget target = {ctx->fb_pixels,
+                          ctx->fb_width,
+                          ctx->fb_height,
+                          ctx->fb_stride_px != 0u ? ctx->fb_stride_px
+                                                  : ctx->fb_width,
+                          MPX_FB_PIX_ARGB8888,
+                          false};
+    mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
+                                          ctx->media_ctx.position_ms);
+    return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
+  }
   return MPX_OK;
 }
 
 static MpxStatus ps5_end_frame(void *vctx) {
-  return vctx != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxPs5Context *ctx = (MpxPs5Context *)vctx;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+#if defined(MPX_PS5_TARGET)
+  if (ctx->video_handle >= 0 && ctx->buffers_registered) {
+    ctx->flip_arg += 1;
+    int64_t expected_arg = ctx->flip_arg;
+    if (sceVideoOutSubmitFlip(ctx->video_handle, ctx->active_fb,
+                              PS5_VIDEO_OUT_FLIP_VSYNC, expected_arg) < 0) {
+      return MPX_ERR_IO;
+    }
+    for (int tries = 0; tries < 60; ++tries) {
+      Ps5VideoOutFlipStatus status;
+      memset(&status, 0, sizeof(status));
+      if (sceVideoOutGetFlipStatus(ctx->video_handle, &status) < 0) {
+        break;
+      }
+      if (status.flip_arg >= expected_arg) {
+        break;
+      }
+      if (ctx->flip_queue_ready) {
+        Ps5KernelEvent ev;
+        int32_t count = 0;
+        uint32_t timeout = 50000u;
+        if (sceKernelWaitEqueue((Ps5KernelEqueue)ctx->flip_queue, &ev, 1, &count,
+                                &timeout) < 0) {
+          break;
+        }
+      } else {
+        (void)sceKernelUsleep(1000u);
+      }
+    }
+    ctx->active_fb = (ctx->active_fb + 1) % MPX_PS5_FB_COUNT;
+    ctx->fb_pixels = ctx->video_buffers[ctx->active_fb];
+  }
+  ps5_drain_audio(ctx);
+#endif
+  return MPX_OK;
 }
 
 static MpxStatus ps5_upload_tex(void *vctx, uint32_t id, uint16_t w, uint16_t h,
                                 const uint8_t *px, size_t n) {
-  (void)vctx;
-  (void)id;
-  (void)w;
-  (void)h;
-  return (px != NULL && n > 0u) ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxPs5Context *ctx = (MpxPs5Context *)vctx;
+  return ctx != NULL ? mpx_fb_upload_texture(&ctx->fb_renderer, id, w, h, px, n)
+                     : MPX_ERR_INVALID_ARG;
 }
 
 static MpxStatus ps5_destroy_tex(void *vctx, uint32_t id) {
-  (void)vctx;
-  (void)id;
-  return MPX_OK;
+  MpxPs5Context *ctx = (MpxPs5Context *)vctx;
+  return ctx != NULL ? mpx_fb_destroy_texture(&ctx->fb_renderer, id)
+                     : MPX_ERR_INVALID_ARG;
 }
 
 static MpxStatus ps5_input_poll(void *vctx, MpxInputState *out) {
-  (void)vctx;
-  if (out == NULL) {
+  MpxPs5Context *ctx = (MpxPs5Context *)vctx;
+  if (ctx == NULL || out == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
+#if defined(MPX_PS5_TARGET)
+  if (ctx->pad_handle < 0 && ctx->user_id != PS5_USER_SERVICE_USER_ID_INVALID) {
+    ctx->pad_handle =
+        scePadOpen(ctx->user_id, PS5_PAD_PORT_TYPE_STANDARD, 0, NULL);
+  }
+  if (ctx->pad_handle < 0) {
+    ctx->prev_buttons = 0u;
+    return MPX_OK;
+  }
+  Ps5PadData data;
+  memset(&data, 0, sizeof(data));
+  if (scePadReadState(ctx->pad_handle, &data) < 0 || !data.connected) {
+    ctx->prev_buttons = 0u;
+    return MPX_OK;
+  }
+  uint32_t held = ps5_map_buttons(&data);
+  out->buttons_held = held;
+  out->buttons_pressed = held & ~ctx->prev_buttons;
+  out->stick_x = (int16_t)(((int)data.left_stick_x - 128) * 256);
+  out->stick_y = (int16_t)(((int)data.left_stick_y - 128) * 256);
+  ctx->prev_buttons = held;
+  return MPX_OK;
+#else
   return MPX_ERR_UNSUPPORTED;
+#endif
 }
 
 MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
@@ -156,25 +636,56 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
   ctx->hdr10_output = hdr10_output;
   ctx->fb_width = MPX_TIER2_LOGICAL_W;
   ctx->fb_height = MPX_TIER2_LOGICAL_H;
+  ctx->video_handle = -1;
+  ctx->user_id = -1;
+  ctx->pad_handle = -1;
+  ctx->audio_handle = -1;
+
+  mpx_fb_renderer_init(&ctx->fb_renderer, g_ps5_tex_pool,
+                       sizeof(g_ps5_tex_pool));
+
+#if defined(MPX_PS5_TARGET)
+  ps5_user_pad_audio_init(ctx);
+  MpxStatus vst = ps5_video_init(ctx);
+  if (vst != MPX_OK) {
+    ps5_user_pad_audio_shutdown(ctx);
+    return vst;
+  }
+#else
+  ctx->fb_pixels = g_ps5_host_pixels;
+  ctx->fb_stride_px = ctx->fb_width;
+#endif
 
   /* Payloads run inside a process whose FreeBSD socket stack is already up,
    * so no libSceNet bring-up is required. */
   ctx->network_ready = true;
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
+#if defined(MPX_PS5_TARGET)
+    ps5_video_shutdown(ctx);
+    ps5_user_pad_audio_shutdown(ctx);
+#endif
     return st;
   }
-#if defined(__PROSPERO__)
+#if defined(MPX_PS5_TARGET)
   ctx->net_ctx.random_bytes = ps5_random_bytes;
 #endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
+#if defined(MPX_PS5_TARGET)
+    ps5_video_shutdown(ctx);
+    ps5_user_pad_audio_shutdown(ctx);
+#endif
     return st;
   }
   st = ps5_storage_init(ctx, &out_hal->storage);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
+#if defined(MPX_PS5_TARGET)
+    ps5_video_shutdown(ctx);
+    ps5_user_pad_audio_shutdown(ctx);
+#endif
     return st;
   }
   st = mpx_player_init(&ctx->media_ctx, out_hal->net, &out_hal->audio,
@@ -182,6 +693,10 @@ MpxStatus mpx_ps5_hal_init(MpxPs5Context *ctx, bool hdr10_output,
                        &out_hal->media);
   if (st != MPX_OK) {
     mpx_sock_net_shutdown(&ctx->net_ctx);
+#if defined(MPX_PS5_TARGET)
+    ps5_video_shutdown(ctx);
+    ps5_user_pad_audio_shutdown(ctx);
+#endif
     return st;
   }
   ctx->media_hal = out_hal->media;
@@ -223,6 +738,10 @@ MpxStatus mpx_ps5_hal_shutdown(MpxPs5Context *ctx) {
       (void)ctx->audio_hal.close(ctx->audio_hal.ctx);
     }
     mpx_sock_net_shutdown(&ctx->net_ctx);
+#if defined(MPX_PS5_TARGET)
+    ps5_video_shutdown(ctx);
+    ps5_user_pad_audio_shutdown(ctx);
+#endif
     ctx->initialized = false;
   }
   return MPX_OK;

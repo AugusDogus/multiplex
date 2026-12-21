@@ -1,23 +1,100 @@
 #define _POSIX_C_SOURCE 200809L
-/*
- * Nintendo Switch devkitA64 + libnx + deko3d Hardware Quad & NVDEC HAL
- * Clean-room MIT C11 implementation (zero malloc).
- */
 #include "switch_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
 
-#if defined(__SWITCH__)
-#include <deko3d.h>
+#ifdef MPX_SWITCH_LIBNX
 #include <errno.h>
-#include <switch.h>
 #include <sys/stat.h>
 #endif
 
 static MpxPlayerBuffer g_switch_media_buf;
+static uint8_t g_switch_textures[512u * 1024u];
 
-#if defined(__SWITCH__)
+#ifdef MPX_SWITCH_LIBNX
+enum { SW_AUDIO_BUFFERS = 2, SW_AUDIO_FRAMES = 2048, SW_AUDIO_HZ = 48000 };
+_Alignas(0x1000) static int16_t g_pcm[SW_AUDIO_BUFFERS][SW_AUDIO_FRAMES * 2];
+static AudioOutBuffer g_buffers[SW_AUDIO_BUFFERS];
+
+static bool sw_audout_init(void) {
+  if (R_FAILED(audoutInitialize())) {
+    return false;
+  }
+  if (audoutGetSampleRate() != SW_AUDIO_HZ || audoutGetChannelCount() != 2u ||
+      audoutGetPcmFormat() != PcmFormat_Int16 ||
+      R_FAILED(audoutStartAudioOut())) {
+    audoutExit();
+    return false;
+  }
+  for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
+    g_buffers[i] =
+        (AudioOutBuffer){.buffer = g_pcm[i], .buffer_size = sizeof(g_pcm[i])};
+  }
+  return true;
+}
+
+static MpxStatus sw_drain_audio(MpxSwitchContext *ctx) {
+  if (!ctx->audio_ctx.open) {
+    return MPX_OK;
+  }
+  if (!ctx->audout_ready) {
+    return MPX_ERR_IO;
+  }
+  if (ctx->audio_ctx.sample_rate_hz != SW_AUDIO_HZ ||
+      ctx->audio_ctx.channels != 2u) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  /* A nonzero data_size marks a buffer owned by audout until released.
+   * Each libnx call retrieves at most one tag. Never wait on the renderer. */
+  for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
+    AudioOutBuffer *released = NULL;
+    u32 count = 0;
+    if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count))) {
+      return MPX_ERR_IO;
+    }
+    if (count == 0u) {
+      break;
+    }
+    if (released != &g_buffers[0] && released != &g_buffers[1]) {
+      return MPX_ERR_IO;
+    }
+    released->data_size = 0u;
+  }
+  for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
+    AudioOutBuffer *buffer = &g_buffers[i];
+    if (buffer->data_size != 0u) {
+      continue;
+    }
+    size_t frames =
+        mpx_pcm_ring_pop(&ctx->audio_ctx, g_pcm[i], SW_AUDIO_FRAMES);
+    if (frames == 0u) {
+      break;
+    }
+    buffer->data_size = frames * 2u * sizeof(int16_t);
+    if (R_FAILED(audoutAppendAudioOutBuffer(buffer))) {
+      buffer->data_size = 0u;
+      return MPX_ERR_IO;
+    }
+  }
+  return MPX_OK;
+}
+
+static void sw_audout_exit(void) {
+  /* Allow at most one buffer duration per outstanding tag on exit only. */
+  const u64 timeout_ns = UINT64_C(1000000000) * SW_AUDIO_FRAMES / SW_AUDIO_HZ;
+  for (size_t i = 0; i < SW_AUDIO_BUFFERS; ++i) {
+    AudioOutBuffer *released = NULL;
+    u32 count = 0;
+    if (g_buffers[i].data_size != 0u &&
+        R_FAILED(audoutWaitPlayFinish(&released, &count, timeout_ns))) {
+      break;
+    }
+  }
+  (void)audoutStopAudioOut();
+  audoutExit();
+}
+
 /* libnx randomGet draws from the Horizon kernel CSPRNG (svcGetInfo seeded). */
 static MpxStatus sw_random_bytes(uint8_t *out, size_t len) {
   if (out == NULL && len != 0u) {
@@ -26,17 +103,23 @@ static MpxStatus sw_random_bytes(uint8_t *out, size_t len) {
   randomGet(out, len);
   return MPX_OK;
 }
-#endif
 
-#if defined(__SWITCH__)
 #define MPX_SWITCH_STORAGE_DIR "sdmc:/switch/multiplex"
+
+static bool sw_ensure_dir(const char *path) {
+  struct stat info;
+  return mkdir(path, 0700) == 0 ||
+         (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
+}
+#else
+static uint32_t g_host_pixels[MPX_TIER2_LOGICAL_W * MPX_TIER2_LOGICAL_H];
 #endif
 
 /* SD card directory storage via libnx fsdev (sdmc: is mounted at startup).
  * Falls back to RAM (tokens lost on exit) when unavailable. */
 static MpxStatus sw_storage_init(MpxSwitchContext *ctx, MpxStorageHal *out) {
-#if defined(__SWITCH__)
-  if ((mkdir(MPX_SWITCH_STORAGE_DIR, 0700) == 0 || errno == EEXIST) &&
+#ifdef MPX_SWITCH_LIBNX
+  if (sw_ensure_dir("sdmc:/switch") && sw_ensure_dir(MPX_SWITCH_STORAGE_DIR) &&
       mpx_kv_storage_init_posix(&ctx->storage_ctx, MPX_SWITCH_STORAGE_DIR,
                                 out) == MPX_OK) {
     return MPX_OK;
@@ -47,7 +130,7 @@ static MpxStatus sw_storage_init(MpxSwitchContext *ctx, MpxStorageHal *out) {
 
 static void sw_net_exit(MpxSwitchContext *ctx) {
   mpx_sock_net_shutdown(&ctx->net_ctx);
-#if defined(__SWITCH__)
+#ifdef MPX_SWITCH_LIBNX
   if (ctx->network_ready) {
     socketExit();
     ctx->network_ready = false;
@@ -74,14 +157,24 @@ static void sw_push_quad(MpxSwitchContext *ctx, MpxRect r, MpxColor rgba) {
 
 static MpxStatus sw_begin_frame(void *vctx, MpxRect *out_vp) {
   MpxSwitchContext *ctx = (MpxSwitchContext *)vctx;
-  if (ctx == NULL || out_vp == NULL) {
+  if (ctx == NULL || !ctx->initialized || out_vp == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-#if defined(__SWITCH__)
+#ifdef MPX_SWITCH_LIBNX
+  if (ctx->fb_pixels != NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
   ctx->docked = appletGetOperationMode() == AppletOperationMode_Console;
   ctx->tier = ctx->docked ? MPX_TIER_2 : MPX_TIER_3;
-  ctx->fb_width = ctx->docked ? MPX_TIER2_LOGICAL_W : MPX_TIER3_LOGICAL_W;
-  ctx->fb_height = ctx->docked ? MPX_TIER2_LOGICAL_H : MPX_TIER3_LOGICAL_H;
+  u32 stride_bytes = 0;
+  ctx->fb_pixels = framebufferBegin(&ctx->nwin_fb, &stride_bytes);
+  ctx->fb_stride_px = stride_bytes / sizeof(*ctx->fb_pixels);
+  if (ctx->fb_pixels == NULL) {
+    return MPX_ERR_IO;
+  }
+#else
+  ctx->fb_pixels = g_host_pixels;
+  ctx->fb_stride_px = ctx->fb_width;
 #endif
   ctx->submitted_quads = 0u;
   ctx->submitted_nv12_planes = 0u;
@@ -94,7 +187,7 @@ static MpxStatus sw_begin_frame(void *vctx, MpxRect *out_vp) {
 
 static MpxStatus sw_submit_drawlist(void *vctx, const MpxDrawList *list) {
   MpxSwitchContext *ctx = (MpxSwitchContext *)vctx;
-  if (ctx == NULL || list == NULL) {
+  if (ctx == NULL || ctx->fb_pixels == NULL || list == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   MpxStatus vst = mpx_drawlist_validate_safe_area(list);
@@ -124,35 +217,88 @@ static MpxStatus sw_submit_drawlist(void *vctx, const MpxDrawList *list) {
       break;
     }
   }
-  return MPX_OK;
+  const MpxFbTarget target = {.pixels = ctx->fb_pixels,
+                              .width = ctx->fb_width,
+                              .height = ctx->fb_height,
+                              .stride_px = ctx->fb_stride_px,
+                              .format = MPX_FB_PIX_ABGR8888,
+                              .even_scanlines = false};
+  mpx_fb_renderer_set_video_position_ms(&ctx->fb_renderer,
+                                        ctx->media_ctx.position_ms);
+  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
 }
 
 static MpxStatus sw_end_frame(void *vctx) {
-  return vctx != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxSwitchContext *ctx = vctx;
+  if (ctx == NULL || ctx->fb_pixels == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+#ifdef MPX_SWITCH_LIBNX
+  framebufferEnd(&ctx->nwin_fb);
+  ctx->fb_pixels = NULL;
+  return sw_drain_audio(ctx);
+#else
+  return MPX_OK;
+#endif
 }
 
 static MpxStatus sw_upload_tex(void *vctx, uint32_t id, uint16_t w, uint16_t h,
                                const uint8_t *px, size_t n) {
-  (void)vctx;
-  (void)id;
-  (void)w;
-  (void)h;
-  return (px != NULL && n > 0u) ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxSwitchContext *ctx = vctx;
+  return ctx != NULL ? mpx_fb_upload_texture(&ctx->fb_renderer, id, w, h, px, n)
+                     : MPX_ERR_INVALID_ARG;
 }
 
 static MpxStatus sw_destroy_tex(void *vctx, uint32_t id) {
-  (void)vctx;
-  (void)id;
-  return MPX_OK;
+  MpxSwitchContext *ctx = vctx;
+  return ctx != NULL ? mpx_fb_destroy_texture(&ctx->fb_renderer, id)
+                     : MPX_ERR_INVALID_ARG;
 }
 
+#ifdef MPX_SWITCH_LIBNX
+static uint32_t sw_buttons(u64 buttons) {
+  static const struct {
+    u64 mask;
+    uint32_t button;
+  } bindings[] = {
+      {HidNpadButton_Up | HidNpadButton_StickLUp, MPX_BTN_UP},
+      {HidNpadButton_Down | HidNpadButton_StickLDown, MPX_BTN_DOWN},
+      {HidNpadButton_Left | HidNpadButton_StickLLeft, MPX_BTN_LEFT},
+      {HidNpadButton_Right | HidNpadButton_StickLRight, MPX_BTN_RIGHT},
+      {HidNpadButton_A, MPX_BTN_ACCEPT},
+      {HidNpadButton_B, MPX_BTN_BACK},
+      {HidNpadButton_Plus | HidNpadButton_X, MPX_BTN_PLAY_PAUSE},
+      {HidNpadButton_Minus | HidNpadButton_Y, MPX_BTN_MENU},
+      {HidNpadButton_L, MPX_BTN_L1},
+      {HidNpadButton_R, MPX_BTN_R1},
+  };
+  uint32_t mapped = 0;
+  for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
+    if (buttons & bindings[i].mask) {
+      mapped |= bindings[i].button;
+    }
+  }
+  return mapped;
+}
+#endif
+
 static MpxStatus sw_input_poll(void *vctx, MpxInputState *out) {
-  (void)vctx;
-  if (out == NULL) {
+  if (vctx == NULL || out == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
+#ifdef MPX_SWITCH_LIBNX
+  MpxSwitchContext *ctx = vctx;
+  padUpdate(&ctx->pad);
+  HidAnalogStickState stick = padGetStickPos(&ctx->pad, 0);
+  out->buttons_held = sw_buttons(padGetButtons(&ctx->pad));
+  out->buttons_pressed = sw_buttons(padGetButtonsDown(&ctx->pad));
+  out->stick_x = (int16_t)stick.x;
+  out->stick_y = (int16_t)stick.y;
+  return MPX_OK;
+#else
   memset(out, 0, sizeof(*out));
   return MPX_ERR_UNSUPPORTED;
+#endif
 }
 
 MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
@@ -162,14 +308,17 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
   }
   memset(ctx, 0, sizeof(*ctx));
   memset(out_hal, 0, sizeof(*out_hal));
+  mpx_fb_renderer_init(&ctx->fb_renderer, g_switch_textures,
+                       sizeof(g_switch_textures));
   ctx->docked = docked;
   ctx->tier = docked ? MPX_TIER_2 : MPX_TIER_3;
-  ctx->fb_width = docked ? MPX_TIER2_LOGICAL_W : MPX_TIER3_LOGICAL_W;
-  ctx->fb_height = docked ? MPX_TIER2_LOGICAL_H : MPX_TIER3_LOGICAL_H;
-
-#if defined(__SWITCH__)
+#ifdef MPX_SWITCH_LIBNX
+  ctx->fb_width = MPX_TIER3_LOGICAL_W;
+  ctx->fb_height = MPX_TIER3_LOGICAL_H;
   ctx->network_ready = R_SUCCEEDED(socketInitializeDefault());
 #else
+  ctx->fb_width = docked ? MPX_TIER2_LOGICAL_W : MPX_TIER3_LOGICAL_W;
+  ctx->fb_height = docked ? MPX_TIER2_LOGICAL_H : MPX_TIER3_LOGICAL_H;
   ctx->network_ready = true; /* host contract build: OS network stack */
 #endif
 
@@ -178,7 +327,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
     sw_net_exit(ctx);
     return st;
   }
-#if defined(__SWITCH__)
+#ifdef MPX_SWITCH_LIBNX
   ctx->net_ctx.random_bytes = sw_random_bytes;
 #endif
   st = mpx_pcm_ring_init(&ctx->audio_ctx, &out_hal->audio);
@@ -196,6 +345,24 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, bool docked,
   }
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
+
+#ifdef MPX_SWITCH_LIBNX
+  NWindow *window = nwindowGetDefault();
+  if (window == NULL ||
+      R_FAILED(framebufferCreate(&ctx->nwin_fb, window, ctx->fb_width,
+                                 ctx->fb_height, PIXEL_FORMAT_RGBA_8888, 2))) {
+    sw_net_exit(ctx);
+    return MPX_ERR_IO;
+  }
+  if (R_FAILED(framebufferMakeLinear(&ctx->nwin_fb))) {
+    framebufferClose(&ctx->nwin_fb);
+    sw_net_exit(ctx);
+    return MPX_ERR_IO;
+  }
+  padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+  padInitializeDefault(&ctx->pad);
+  ctx->audout_ready = sw_audout_init();
+#endif
 
   out_hal->gfx.ctx = ctx;
   out_hal->gfx.begin_frame = sw_begin_frame;
@@ -225,6 +392,17 @@ MpxStatus mpx_switch_hal_shutdown(MpxSwitchContext *ctx) {
     return MPX_ERR_INVALID_ARG;
   }
   if (ctx->initialized) {
+#ifdef MPX_SWITCH_LIBNX
+    if (ctx->fb_pixels != NULL) {
+      framebufferEnd(&ctx->nwin_fb);
+    }
+    framebufferClose(&ctx->nwin_fb);
+    if (ctx->audout_ready) {
+      sw_audout_exit();
+      ctx->audout_ready = false;
+    }
+#endif
+    ctx->fb_pixels = NULL;
     if (ctx->media_hal.close != NULL &&
         ctx->media_ctx.state != MPX_PLAYER_IDLE) {
       (void)ctx->media_hal.close(ctx->media_hal.ctx);

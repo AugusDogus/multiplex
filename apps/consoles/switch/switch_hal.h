@@ -3,20 +3,21 @@
 
 #include "mpx_console_io.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
+
+#if defined(__SWITCH__) && !defined(MPX_HOST_CONTRACT_CHECK)
+#define MPX_SWITCH_LIBNX
+#include <switch.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* ============================================================================
- * Nintendo Switch (devkitA64 + libnx + deko3d) Hardware Quad & NVDEC HAL
- *  - Dynamic Tier 3 (1280x720 handheld) / Tier 2 (1920x1080 docked) switching
- *  - deko3d native Maxwell GPU command-buffer quad submission
- *  - Optional NVDEC / ffmpeg-nvtegra decode hook behind clean MIT boundary
- * ============================================================================ */
+/* libnx presents both logical tiers through a 720p linear framebuffer. */
 
 enum {
   MPX_SWITCH_RAM_BUDGET_BYTES = 1024 * 1024 * 1024,
@@ -44,6 +45,14 @@ typedef struct MpxSwitchContext {
   MpxTier tier;
   uint16_t fb_width;
   uint16_t fb_height;
+  uint32_t *fb_pixels;
+  uint32_t fb_stride_px;
+  MpxFbRenderer fb_renderer;
+#ifdef MPX_SWITCH_LIBNX
+  Framebuffer nwin_fb;
+  PadState pad;
+  bool audout_ready;
+#endif
   uint32_t submitted_quads;
   uint32_t submitted_nv12_planes;
   MpxSwitchVertex vbuf[MPX_SWITCH_MAX_QUADS * 4];

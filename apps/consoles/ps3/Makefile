@@ -15,13 +15,14 @@ CFLAGS := -std=gnu11 -Wall -Wextra -Werror -pedantic -O2 -g -D__PSL1GHT__ -D__PS
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 LDFLAGS := -L$(PSL1GHT)/ppu/lib
-LIBS := -lrsx -lgcm_sys -lnet -lsysmodule -lio -lsysutil -lm
+LIBS := -lrsx -lgcm_sys -lnet -lsysmodule -lio -laudio -lsysutil -lm
 
 SRCS := \
 	$(CURDIR)/main.c \
 	$(CURDIR)/ps3_hal.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_fb_render.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \
 	$(CORE_DIR)/src/mpx_ws.c \
@@ -49,6 +50,7 @@ all: $(BUILD_DIR)/multiplex.elf
 $(BUILD_DIR)/multiplex.elf: $(SRCS)
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
+	$(PS3DEV)/bin/sprxlinker $@
 
 podman-build:
 	podman build -f $(CURDIR)/Containerfile -t multiplex-ps3dev $(ROOT_DIR)

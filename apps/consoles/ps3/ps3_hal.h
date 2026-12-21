@@ -3,20 +3,22 @@
 
 #include "mpx_console_io.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
+
+#if (defined(__PS3__) || defined(__PSL1GHT__)) &&                              \
+    !defined(MPX_HOST_CONTRACT_CHECK)
+#define MPX_PS3_SDK 1
+#include <rsx/gcm_sys.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* ============================================================================
- * PlayStation 3 (PSL1GHT + RSX libgcm) Hardware Quad & YUV Fragment Shader HAL
- *  - Tier 3 (1280x720) / Tier 2 (1920x1080) auto-selected from videoOut
- *  - RSX vertex quad ring in mapped XDR + BT.709 YUV420p fragment program
- *  - sys_net + Mbed TLS 3.6.7 + DualShock 3 ioPad HAL
- * ============================================================================ */
+/* PPU software rendering into RSX display buffers. */
 
 enum {
   MPX_PS3_XDR_BUDGET_BYTES = 256 * 1024 * 1024,
@@ -37,6 +39,22 @@ typedef struct MpxPs3Context {
   MpxTier tier;
   uint16_t fb_width;
   uint16_t fb_height;
+  MpxFbRenderer fb_renderer;
+  uint32_t *fb_pixels;
+  uint32_t fb_stride_px;
+#if defined(MPX_PS3_SDK)
+  gcmContextData *rsx_ctx;
+  uint32_t *buffers[2];
+  uint32_t cur_buf;
+  bool flip_pending;
+  MpxInputState pad;
+  uint32_t audio_port;
+  const volatile uint64_t *audio_read_index;
+  float *audio_samples;
+  uint32_t audio_last_block;
+  uint32_t audio_queued_frames;
+  bool audio_ready;
+#endif
   uint32_t submitted_quads;
   uint32_t submitted_video_planes;
   MpxPs3QuadVertex quad_ring[MPX_PS3_MAX_QUADS * 4];

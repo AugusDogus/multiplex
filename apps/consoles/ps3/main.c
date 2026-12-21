@@ -16,7 +16,7 @@ int main(void) {
     return 1;
   }
   printf("MPX_NET ready=%d\n", (int)g_ps3.network_ready);
-  MpxAppConfig cfg = {"ps3", "ps3-rsx-gcm", MPX_TIER_3,
+  MpxAppConfig cfg = {"ps3", "ps3-rsx-gcm", g_ps3.tier,
                       MPX_PS3_XDR_BUDGET_BYTES};
   int rc =
       mpx_console_app_run(&g_hal, &g_ps3.media_ctx, &g_ps3.net_ctx, &cfg, NULL);

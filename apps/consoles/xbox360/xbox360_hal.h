@@ -3,6 +3,7 @@
 
 #include "mpx_console_io.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
@@ -20,7 +21,11 @@ extern "C" {
 
 enum {
   MPX_XBOX360_RAM_BUDGET_BYTES = 512 * 1024 * 1024,
-  MPX_XBOX360_MAX_QUADS = 512
+  MPX_XBOX360_MAX_QUADS = 512,
+  /* Largest Xenos scanout (1080p); the linear render target is static. */
+  MPX_XBOX360_FB_MAX_W = 1920,
+  MPX_XBOX360_FB_MAX_H = 1080,
+  MPX_XBOX360_TEX_POOL_BYTES = 1024 * 1024
 };
 
 typedef struct MpxXbox360Vertex {
@@ -45,6 +50,16 @@ typedef struct MpxXbox360Context {
   MpxMediaPlayer media_ctx;
   MpxMediaHal media_hal;
   MpxAudioHal audio_hal;
+  /* Linear MPX_FB_PIX_ARGB8888 render target (big-endian A,R,G,B bytes on
+   * the Xenon PPU). On __XENON__ end_frame swizzles it into the tiled Xenos
+   * scanout surface. One live context per process (static storage). */
+  MpxFbRenderer fb_renderer;
+  uint32_t *fb_pixels;
+  uint32_t fb_render_w;
+  uint32_t fb_render_h;
+  uint32_t fb_stride_px;
+  uint32_t input_prev_buttons;
+  bool sound_ready; /* xenon_sound_init done */
 } MpxXbox360Context;
 
 MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal);

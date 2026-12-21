@@ -3,6 +3,7 @@
 
 #include "mpx_console_io.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
@@ -12,16 +13,18 @@ extern "C" {
 #endif
 
 /* ============================================================================
- * PlayStation 4 (OpenOrbis + piglet GLES 2.0/3.0 + libSceVideodec) HAL
- *  - Tier 2 (1920x1080@60) GPU-quad instanced/batched GLES draw submission
+ * PlayStation 4 (OpenOrbis + libSceVideoOut BGRA8 + libScePad + libSceAudioOut)
+ *  - Tier 2 (1920x1080@60) double-buffered linear BGRA8 direct-memory scanout
+ *  - Pure-C11 zero-malloc MpxFbRenderer DrawList rasterizer
  *  - libSceVideodec H.264/HEVC UVD hardware decode hook
- *  - libSceNet / OpenSSL-or-MbedTLS + DualShock 4 libScePad
+ *  - libSceNet + DualShock 4 libScePad + 48 kHz stereo libSceAudioOut
  * ============================================================================ */
 
 #define MPX_PS4_RAM_BUDGET_BYTES (UINT64_C(2048) * 1024u * 1024u)
 
 enum {
-  MPX_PS4_MAX_QUADS = 1024
+  MPX_PS4_MAX_QUADS = 1024,
+  MPX_PS4_FB_COUNT = 2
 };
 
 typedef struct MpxPs4VideodecHook {
@@ -45,6 +48,25 @@ typedef struct MpxPs4Context {
   uint32_t submitted_video_planes;
   MpxPs4Quad quads[MPX_PS4_MAX_QUADS];
   MpxPs4VideodecHook videodec_hook;
+  MpxFbRenderer fb_renderer;
+  uint32_t *fb_pixels;
+  uint32_t fb_stride_px;
+  int32_t video_handle;
+  uint64_t flip_queue;
+  bool flip_queue_ready;
+  void *dmem_addr;
+  int64_t dmem_offset;
+  size_t dmem_size;
+  uint32_t *video_buffers[MPX_PS4_FB_COUNT];
+  int32_t active_fb;
+  int64_t flip_arg;
+  bool buffers_registered;
+  int32_t user_id;
+  bool user_service_ready;
+  int32_t pad_handle;
+  uint32_t prev_buttons;
+  int32_t audio_handle;
+  bool audio_out_ready;
   MpxSockNetContext net_ctx;
   bool network_ready; /* target SDK network stack initialized */
   MpxPcmRingAudio audio_ctx;

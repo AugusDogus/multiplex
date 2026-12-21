@@ -7,15 +7,32 @@
 
 #include <string.h>
 
+/* Real EE hardware path. Host contract builds (MPX_HOST_CONTRACT_CHECK) keep
+ * the portable GIF accounting + software raster and stay honest about input. */
+#if defined(_EE) && !defined(MPX_HOST_CONTRACT_CHECK)
+#define MPX_PS2_HW 1
+#else
+#define MPX_PS2_HW 0
+#endif
+
 #if defined(_EE)
-#include <dma.h>
-#include <graph.h>
-#include <gs_gp.h>
-#include <gs_psm.h>
 #include <kernel.h>
-#include <libpad.h>
 #include <netman.h>
 #include <ps2ip.h>
+#endif
+
+#if MPX_PS2_HW
+#include <audsrv.h>
+#include <dmaKit.h>
+#include <gsKit.h>
+#include <libpad.h>
+#include <loadfile.h>
+#include <sbv_patches.h>
+#include <sifrpc.h>
+
+/* $(PS2SDK)/iop/irx/audsrv.irx embedded by the Makefile (bin2c) */
+extern unsigned char audsrv_irx[];
+extern unsigned int size_audsrv_irx;
 #endif
 
 /* GS register addresses & GIF A+D tag helpers (EE Hardware Manual) */
@@ -26,6 +43,26 @@
 #define MPX_GS_PRIM_SPRITE UINT64_C(0x06)
 
 static MpxPlayerBuffer g_ps2_media_buf;
+
+_Static_assert(MPX_PS2_FB_WIDTH == MPX_TIER4_LOGICAL_W &&
+                   MPX_PS2_FB_HEIGHT == MPX_TIER4_LOGICAL_H,
+               "PS2 framebuffer must match the Tier 4 logical canvas");
+
+/* GS PSMCT32 software raster target. 128-byte alignment matches the EE
+ * D-cache line so FlushCache + GIF DMA texture upload never split a line. */
+static _Alignas(128) uint32_t
+    g_ps2_fb_pixels[(size_t)MPX_PS2_FB_WIDTH * MPX_PS2_FB_HEIGHT];
+static _Alignas(128) uint8_t g_ps2_tex_pool[MPX_PS2_TEX_POOL_BYTES];
+
+#if MPX_PS2_HW
+enum { MPX_PS2_AUDIO_CHUNK_FRAMES = 1024 };
+
+static GSGLOBAL *g_ps2_gs;
+static GSTEXTURE g_ps2_fb_tex;
+static _Alignas(256) char g_ps2_pad_buf[256];
+static _Alignas(64) int16_t
+    g_ps2_pcm_chunk[MPX_PS2_AUDIO_CHUNK_FRAMES * MPX_PS2_AUDIO_CHANNELS];
+#endif
 
 #if defined(_EE)
 /* EE has no OS entropy service: COP0 Count ($9) seeds the state.
@@ -80,6 +117,144 @@ static bool ps2_network_init(void) {
   return true; /* host contract build: OS network stack */
 #endif
 }
+
+#if MPX_PS2_HW
+/* gsKit owns the GS: NTSC/PAL interlaced (ROM-detected), PSMCT32 display
+ * buffers, plus one PSMCT32 texture in VRAM that mirrors g_ps2_fb_pixels.
+ * gsKit_init_global allocates its draw queues inside libgskit; this file
+ * itself performs no heap allocation. */
+static bool ps2_gs_init(void) {
+  GSGLOBAL *gs = gsKit_init_global();
+  if (gs == NULL) {
+    return false;
+  }
+  gs->PSM = GS_PSM_CT32;
+  gs->PSMZ = GS_PSMZ_16S;
+  gs->DoubleBuffering = GS_SETTING_ON;
+  gs->ZBuffering = GS_SETTING_OFF;
+  gs->PrimAlphaEnable = GS_SETTING_OFF;
+
+  dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC,
+              D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
+  dmaKit_chan_init(DMA_CHANNEL_GIF);
+  gsKit_init_screen(gs);
+
+  memset(&g_ps2_fb_tex, 0, sizeof(g_ps2_fb_tex));
+  g_ps2_fb_tex.Width = MPX_PS2_FB_WIDTH;
+  g_ps2_fb_tex.Height = MPX_PS2_FB_HEIGHT;
+  g_ps2_fb_tex.PSM = GS_PSM_CT32;
+  /* SDK boundary: EE newlib uint32_t is unsigned long, gsKit u32 is unsigned
+   * int (both 32-bit). gsKit only hands this address to GIF DMA. */
+  _Static_assert(sizeof(u32) == sizeof(uint32_t), "GS texel word size");
+  g_ps2_fb_tex.Mem = (u32 *)(void *)g_ps2_fb_pixels;
+  g_ps2_fb_tex.Filter = GS_FILTER_LINEAR;
+  g_ps2_fb_tex.Vram = gsKit_vram_alloc(
+      gs, gsKit_texture_size(MPX_PS2_FB_WIDTH, MPX_PS2_FB_HEIGHT, GS_PSM_CT32),
+      GSKIT_ALLOC_USERBUFFER);
+  if (g_ps2_fb_tex.Vram == GSKIT_ALLOC_ERROR) {
+    gsKit_deinit_global(gs);
+    return false;
+  }
+
+  gsKit_mode_switch(gs, GS_ONESHOT);
+  gsKit_set_test(gs, GS_ZTEST_OFF);
+  gsKit_clear(gs, GS_SETREG_RGBAQ(0, 0, 0, 0, 0));
+  g_ps2_gs = gs;
+  return true;
+}
+
+/* SIO2MAN + PADMAN from boot ROM pair with libpad (ps2sdk samples/rpc/pad).
+ * padInit spins on SifBindRpc, so it must only run once PADMAN loaded. */
+static bool ps2_pad_init(void) {
+  if (SifLoadModule("rom0:SIO2MAN", 0, NULL) < 0 ||
+      SifLoadModule("rom0:PADMAN", 0, NULL) < 0) {
+    return false;
+  }
+  if (padInit(0) != 1) {
+    return false;
+  }
+  return padPortOpen(0, 0, g_ps2_pad_buf) != 0;
+}
+
+static bool ps2_audio_set_format(MpxPs2Context *ctx, uint32_t rate_hz,
+                                 uint8_t channels) {
+  struct audsrv_fmt_t fmt;
+  fmt.freq = (int)rate_hz;
+  fmt.bits = 16;
+  fmt.channels = (int)channels;
+  if (audsrv_set_format(&fmt) != 0) {
+    return false;
+  }
+  ctx->audio_rate_hz = rate_hz;
+  ctx->audio_channels = channels;
+  return true;
+}
+
+/* rom0:LIBSD + embedded audsrv.irx (LoadModuleBuffer needs the sbv LMB
+ * patch on retail BIOS), then a 48 kHz / 16-bit / stereo stream. */
+static bool ps2_audio_init(MpxPs2Context *ctx) {
+  int mod_res = 0;
+  if (sbv_patch_enable_lmb() != 0 ||
+      SifLoadModule("rom0:LIBSD", 0, NULL) < 0 ||
+      SifExecModuleBuffer(audsrv_irx, size_audsrv_irx, 0, NULL, &mod_res) <
+          0 ||
+      (mod_res & 3) == 1 /* NO_RESIDENT_END */) {
+    return false;
+  }
+  if (audsrv_init() != 0) {
+    return false;
+  }
+  if (!ps2_audio_set_format(ctx, MPX_PS2_AUDIO_RATE_HZ,
+                            MPX_PS2_AUDIO_CHANNELS)) {
+    (void)audsrv_quit();
+    return false;
+  }
+  (void)audsrv_set_volume(MAX_VOLUME);
+  return true;
+}
+
+/* Moves queued PCM from the shared ring into the audsrv IOP ring without
+ * overrunning it; frames that do not fit stay queued for the next frame. */
+static void ps2_audio_drain(MpxPs2Context *ctx) {
+  MpxPcmRingAudio *ring = &ctx->audio_ctx;
+  if (!ctx->audio_ready || !ring->open || ring->channels == 0u) {
+    return;
+  }
+  if ((ring->sample_rate_hz != ctx->audio_rate_hz ||
+       ring->channels != ctx->audio_channels) &&
+      !ps2_audio_set_format(ctx, ring->sample_rate_hz, ring->channels)) {
+    return;
+  }
+  size_t frame_bytes = (size_t)ring->channels * sizeof(int16_t);
+  for (;;) {
+    int avail = audsrv_available();
+    if (avail <= 0 || (size_t)avail < frame_bytes) {
+      return;
+    }
+    size_t max_frames = (size_t)avail / frame_bytes;
+    if (max_frames > MPX_PS2_AUDIO_CHUNK_FRAMES) {
+      max_frames = MPX_PS2_AUDIO_CHUNK_FRAMES;
+    }
+    size_t frames = mpx_pcm_ring_pop(ring, g_ps2_pcm_chunk, max_frames);
+    if (frames == 0u) {
+      return;
+    }
+    (void)audsrv_play_audio((const char *)g_ps2_pcm_chunk,
+                            (int)(frames * frame_bytes));
+  }
+}
+
+/* DualShock analog axis 0..255 (128 = centre) -> signed full-scale int16 */
+static int16_t ps2_axis_to_i16(int centred) {
+  int32_t v = (int32_t)centred * 256;
+  if (v > INT16_MAX) {
+    v = INT16_MAX;
+  } else if (v < INT16_MIN) {
+    v = INT16_MIN;
+  }
+  return (int16_t)v;
+}
+#endif
 
 static bool ps2_gif_push(MpxPs2Context *ctx, uint64_t lo, uint64_t hi) {
   if (ctx->gif_qword_count >= MPX_PS2_GIF_QWORDS_MAX) {
@@ -213,15 +388,16 @@ static MpxStatus ps2_submit_drawlist(void *vctx, const MpxDrawList *list) {
     ctx->gif_buf[ctx->last_giftag_idx].lo |= (UINT64_C(1) << 15);
   }
 
-#if defined(_EE)
-  if (ctx->gif_qword_count > 0u) {
-    FlushCache(0);
-    dma_channel_send_normal(DMA_CHANNEL_GIF, ctx->gif_buf,
-                            (int)ctx->gif_qword_count, 0, 0);
-    dma_wait_fast();
-  }
-#endif
-  return MPX_OK;
+  /* The GIF A+D ring stays the GS packet accounting record. Pixels come from
+   * the full software raster below: gsKit owns the GIF DMA channel on EE and
+   * scans g_ps2_fb_pixels out as one textured sprite in end_frame. */
+  MpxFbTarget target = {ctx->fb_pixels,
+                        ctx->fb_width,
+                        ctx->fb_height,
+                        ctx->fb_stride_px,
+                        MPX_FB_PIX_PS2_ABGR8888,
+                        true};
+  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
 }
 
 static MpxStatus ps2_end_frame(void *vctx) {
@@ -229,34 +405,102 @@ static MpxStatus ps2_end_frame(void *vctx) {
   if (ctx == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
-#if defined(_EE)
-  graph_wait_vsync();
+#if MPX_PS2_HW
+  if (ctx->gs_ready) {
+    GSGLOBAL *gs = g_ps2_gs;
+    FlushCache(0); /* write back EE D-cache before GIF DMA reads fb_pixels */
+    gsKit_texture_upload(gs, &g_ps2_fb_tex);
+    gsKit_prim_sprite_texture_3d(
+        gs, &g_ps2_fb_tex, 0.0f, 0.0f, 0, 0.0f, 0.0f, (float)gs->Width,
+        (float)gs->Height, 0, (float)MPX_PS2_FB_WIDTH,
+        (float)MPX_PS2_FB_HEIGHT, GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0));
+    gsKit_queue_exec(gs);
+    gsKit_sync_flip(gs);
+  }
+  ps2_audio_drain(ctx);
 #endif
+  ctx->fb_frames_presented += 1u;
   return MPX_OK;
 }
 
 static MpxStatus ps2_upload_tex(void *vctx, uint32_t id, uint16_t w, uint16_t h,
                                 const uint8_t *px, size_t n) {
-  (void)vctx;
-  (void)id;
-  (void)w;
-  (void)h;
-  return (px != NULL && n > 0u) ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxPs2Context *ctx = (MpxPs2Context *)vctx;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return mpx_fb_upload_texture(&ctx->fb_renderer, id, w, h, px, n);
 }
 
 static MpxStatus ps2_destroy_tex(void *vctx, uint32_t id) {
-  (void)vctx;
-  (void)id;
-  return MPX_OK;
+  MpxPs2Context *ctx = (MpxPs2Context *)vctx;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return mpx_fb_destroy_texture(&ctx->fb_renderer, id);
 }
 
 static MpxStatus ps2_input_poll(void *vctx, MpxInputState *out) {
-  (void)vctx;
-  if (out == NULL) {
+  MpxPs2Context *ctx = (MpxPs2Context *)vctx;
+  if (ctx == NULL || out == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
+#if MPX_PS2_HW
+  if (!ctx->pad_ready) {
+    /* SIO2MAN/PADMAN failed to load or padPortOpen was refused at init. */
+    ctx->last_buttons_held = 0u;
+    return MPX_ERR_IO;
+  }
+  int state = padGetState(0, 0);
+  if (state != PAD_STATE_STABLE && state != PAD_STATE_FINDCTP1) {
+    /* Unplugged or mid-handshake: no input, re-lock analog on reconnect. */
+    if (state == PAD_STATE_DISCONN) {
+      ctx->pad_analog_locked = false;
+    }
+    ctx->last_buttons_held = 0u;
+    return MPX_OK;
+  }
+  if (!ctx->pad_analog_locked && state == PAD_STATE_STABLE) {
+    /* Digital pads report no mode table; only DualShock gets the lock. */
+    if (padInfoMode(0, 0, PAD_MODETABLE, -1) <= 0 ||
+        padSetMainMode(0, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK) == 1) {
+      ctx->pad_analog_locked = true;
+    }
+  }
+  struct padButtonStatus pad;
+  if (padRead(0, 0, &pad) == 0) {
+    ctx->last_buttons_held = 0u;
+    return MPX_OK;
+  }
+  uint32_t btns = 0xFFFFu ^ (uint32_t)pad.btns; /* active-low on the wire */
+  int sx = 0;
+  int sy = 0;
+  if ((pad.mode >> 4) == 0x7) { /* DualShock analog report */
+    sx = (int)pad.ljoy_h - 128;
+    sy = 128 - (int)pad.ljoy_v; /* PS2 reports up as 0; MPX up is + */
+  }
+  uint32_t mapped = 0u;
+  if ((btns & PAD_UP) || sy > 48) mapped |= MPX_BTN_UP;
+  if ((btns & PAD_DOWN) || sy < -48) mapped |= MPX_BTN_DOWN;
+  if ((btns & PAD_LEFT) || sx < -48) mapped |= MPX_BTN_LEFT;
+  if ((btns & PAD_RIGHT) || sx > 48) mapped |= MPX_BTN_RIGHT;
+  if (btns & PAD_CROSS) mapped |= MPX_BTN_ACCEPT;
+  if (btns & PAD_CIRCLE) mapped |= MPX_BTN_BACK;
+  if (btns & (PAD_TRIANGLE | PAD_START)) mapped |= MPX_BTN_PLAY_PAUSE;
+  if (btns & PAD_SELECT) mapped |= MPX_BTN_MENU;
+  if (btns & PAD_L1) mapped |= MPX_BTN_L1;
+  if (btns & PAD_R1) mapped |= MPX_BTN_R1;
+  out->buttons_held = mapped;
+  out->buttons_pressed = mapped & ~ctx->last_buttons_held;
+  ctx->last_buttons_held = mapped;
+  out->stick_x = ps2_axis_to_i16(sx);
+  out->stick_y = ps2_axis_to_i16(sy);
+  return MPX_OK;
+#else
+  /* Host contract build has no DualShock 2 controller SDK. */
   return MPX_ERR_UNSUPPORTED;
+#endif
 }
 
 MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
@@ -269,6 +513,9 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->fb_height = MPX_TIER4_LOGICAL_H;
   ctx->interlaced_480i = true;
 
+#if MPX_PS2_HW
+  SifInitRpc(0); /* IOP RPC for NETMAN, PADMAN, LIBSD and audsrv */
+#endif
   ctx->network_ready = ps2_network_init();
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
@@ -297,10 +544,15 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 
-#if defined(_EE)
-  dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
-  dma_channel_fast_waits(DMA_CHANNEL_GIF);
-  graph_initialize(0, ctx->fb_width, ctx->fb_height, GS_PSM_32, 0, 0);
+  ctx->fb_pixels = g_ps2_fb_pixels;
+  ctx->fb_stride_px = MPX_PS2_FB_WIDTH;
+  mpx_fb_renderer_init(&ctx->fb_renderer, g_ps2_tex_pool,
+                       sizeof(g_ps2_tex_pool));
+
+#if MPX_PS2_HW
+  ctx->gs_ready = ps2_gs_init();
+  ctx->pad_ready = ps2_pad_init();
+  ctx->audio_ready = ps2_audio_init(ctx);
 #endif
 
   out_hal->gfx.ctx = ctx;
@@ -338,6 +590,22 @@ MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx) {
       (void)ctx->audio_hal.close(ctx->audio_hal.ctx);
     }
     mpx_sock_net_shutdown(&ctx->net_ctx);
+#if MPX_PS2_HW
+    if (ctx->audio_ready) {
+      (void)audsrv_quit();
+      ctx->audio_ready = false;
+    }
+    if (ctx->pad_ready) {
+      (void)padPortClose(0, 0);
+      (void)padEnd();
+      ctx->pad_ready = false;
+    }
+    if (ctx->gs_ready) {
+      gsKit_deinit_global(g_ps2_gs);
+      g_ps2_gs = NULL;
+      ctx->gs_ready = false;
+    }
+#endif
     ctx->initialized = false;
   }
   return MPX_OK;

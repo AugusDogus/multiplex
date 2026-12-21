@@ -1,6 +1,8 @@
 # PlayStation 2 (EE + GS Direct DMA/GIF + Hardware IPU + ps2ip/Mbed TLS)
 PS2SDK ?= /usr/local/ps2dev/ps2sdk
+GSKIT ?= /usr/local/ps2dev/gsKit
 EE_CC ?= mips64r5900el-ps2-elf-gcc
+BIN2C ?= $(PS2SDK)/bin/bin2c
 
 ROOT_DIR := $(abspath $(CURDIR)/../../..)
 CORE_DIR := $(ROOT_DIR)/packages/mpx-core
@@ -8,18 +10,26 @@ BUILD_DIR := $(CURDIR)/build
 
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D_EE \
 	-I$(CORE_DIR)/include -I$(CURDIR) \
+	-isystem $(GSKIT)/include \
 	-isystem $(PS2SDK)/ee/include -isystem $(PS2SDK)/common/include
 
 # Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
 
-LDFLAGS := -L$(PS2SDK)/ee/lib -T$(PS2SDK)/ee/startup/linkfile
-LIBS := -ldma -lgraph -lpad -lps2ip -lnetman -lm
+LDFLAGS := -L$(GSKIT)/lib -L$(PS2SDK)/ee/lib -T$(PS2SDK)/ee/startup/linkfile
+# gsKit (toolkit -> core -> dmaKit), IOP RPC clients, then ps2sdk base libs.
+LIBS := -lgskit_toolkit -lgskit -ldmakit -laudsrv -lpad -lpatches \
+	-lps2ip -lnetman -ldma -lgraph -lm
+
+# audsrv.irx is not in the boot ROM: embed it and load from EE RAM.
+AUDSRV_IRX_C := $(BUILD_DIR)/audsrv_irx.c
 
 SRCS := \
 	$(CURDIR)/main.c \
 	$(CURDIR)/ps2_hal.c \
+	$(AUDSRV_IRX_C) \
+	$(CORE_DIR)/src/mpx_fb_render.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
 	$(CORE_DIR)/src/mpx_http.c \
@@ -46,7 +56,11 @@ endif
 
 all: $(BUILD_DIR)/multiplex.elf
 
-$(BUILD_DIR)/multiplex.elf: $(SRCS)
+$(AUDSRV_IRX_C): $(PS2SDK)/iop/irx/audsrv.irx
+	@mkdir -p $(BUILD_DIR)
+	$(BIN2C) $< $@ audsrv_irx
+
+$(BUILD_DIR)/multiplex.elf: $(SRCS) $(CURDIR)/ps2_hal.h
 	@mkdir -p $(BUILD_DIR)
 	$(EE_CC) $(CFLAGS) $(SRCS) $(LDFLAGS) $(LIBS) -o $@
 

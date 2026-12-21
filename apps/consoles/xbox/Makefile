@@ -13,6 +13,7 @@ SRCS := \
 	$(CURDIR)/xbox_hal.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_fb_render.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \
 	$(CORE_DIR)/src/mpx_ws.c \

@@ -3,6 +3,7 @@
 
 #include "mpx_console_io.h"
 #include "mpx_core.h"
+#include "mpx_fb_render.h"
 #include "mpx_hal.h"
 #include "mpx_player.h"
 #include "mpx_sock_hal.h"
@@ -16,10 +17,18 @@ extern "C" {
  *  - Zero-malloc static GIF A+D packet ring (16-byte DMA aligned)
  *  - Hardware IPU (Image Processing Unit) MPEG-2 macroblock CSC hook
  *  - ps2ip (lwIP) + Mbed TLS 3.6.7 networking & DualShock 2 pad HAL
+ *  - Software DrawList raster into a static 128-byte aligned GS PSMCT32
+ *    framebuffer, scanned out through gsKit as one full-screen texture
+ *  - audsrv 48 kHz stereo PCM drained from the shared PCM ring each frame
  * ============================================================================ */
 
 enum {
   MPX_PS2_GIF_QWORDS_MAX = 4096,
+  MPX_PS2_FB_WIDTH = 640,
+  MPX_PS2_FB_HEIGHT = 480,
+  MPX_PS2_TEX_POOL_BYTES = 1024 * 1024,
+  MPX_PS2_AUDIO_RATE_HZ = 48000,
+  MPX_PS2_AUDIO_CHANNELS = 2,
   MPX_PS2_VRAM_BUDGET_BYTES = 4 * 1024 * 1024,
   MPX_PS2_EE_RAM_BUDGET_BYTES = 32 * 1024 * 1024
 };
@@ -56,6 +65,21 @@ typedef struct MpxPs2Context {
   MpxMediaPlayer media_ctx;
   MpxMediaHal media_hal;
   MpxAudioHal audio_hal;
+  /* Software raster target: points at a static 128-byte aligned PSMCT32
+   * buffer (fb_stride_px * fb_height words) so the context stays small and
+   * host tests can inspect rendered pixels. */
+  MpxFbRenderer fb_renderer;
+  uint32_t *fb_pixels;
+  uint32_t fb_stride_px;
+  uint32_t fb_frames_presented; /* frames scanned out by end_frame */
+  /* Target SDK subsystems (always false in host contract builds) */
+  bool gs_ready;          /* gsKit screen + framebuffer texture VRAM */
+  bool pad_ready;         /* libpad port 0 slot 0 open */
+  bool pad_analog_locked; /* DualShock analog mode requested */
+  bool audio_ready;       /* audsrv RPC bound with a valid format */
+  uint32_t audio_rate_hz; /* format currently programmed into audsrv */
+  uint8_t audio_channels;
+  uint32_t last_buttons_held;
 } MpxPs2Context;
 
 MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal);

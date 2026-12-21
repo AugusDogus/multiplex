@@ -29,7 +29,8 @@ SRCS := \
 	$(CORE_DIR)/src/mpx_console_io.c \
 	$(CORE_DIR)/src/mpx_player.c \
 	$(CORE_DIR)/src/mpx_plex.c \
-	$(CORE_DIR)/src/mpx_app.c
+	$(CORE_DIR)/src/mpx_app.c \
+	$(CORE_DIR)/src/mpx_fb_render.c
 
 # Optional Mbed TLS for https:// and wss://: make ENABLE_TLS=1. Point
 # MBEDTLS_CFLAGS / MBEDTLS_LIBS at a target build of Mbed TLS (3.6 or 4.x).

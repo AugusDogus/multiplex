@@ -23,6 +23,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_player.c"
   "${MPX_CORE}/src/mpx_plex.c"
   "${MPX_CORE}/src/mpx_app.c"
+  "${MPX_CORE}/src/mpx_fb_render.c"
 )
 
 target_include_directories(multiplex PRIVATE
@@ -53,10 +54,13 @@ endif()
 
 if(MSVC)
   target_compile_options(multiplex PRIVATE /W4 /WX)
-  target_link_libraries(multiplex PRIVATE d3d12 dxgi mfplat mfuuid ws2_32 bcrypt)
+  target_link_libraries(multiplex PRIVATE d3d12 dxgi mfplat mfuuid)
 else()
   target_compile_options(multiplex PRIVATE -Wall -Wextra -Werror -pedantic)
-  if(WIN32)
-    target_link_libraries(multiplex PRIVATE ws2_32 bcrypt)
-  endif()
+endif()
+
+# Win32/GDK window (GDI StretchDIBits), XInput, waveOut, Winsock2, BCrypt.
+if(WIN32)
+  target_link_libraries(multiplex PRIVATE gdi32 user32 winmm xinput9_1_0
+                                          ws2_32 bcrypt)
 endif()

@@ -1,21 +1,33 @@
 /*
- * Xbox 360 libxenon + Xenos (xe) Hardware Quad & YUV Shader HAL
+ * Xbox 360 libxenon + Xenos HAL
  * Clean-room MIT C11 implementation (zero malloc).
+ *
+ * Every frame renders through mpx_fb_render into a static linear ARGB8888
+ * buffer. On __XENON__ end_frame swizzles it into the tiled Xenos scanout
+ * surface (Xe_GetFramebufferSurface + Xe_Surface_LockRect/Unlock + Xe_Sync),
+ * input comes from the USB/wireless 360 controller, and audio drains the PCM
+ * ring into xenon_sound. MPX_HOST_CONTRACT_CHECK keeps the pure software path
+ * (input reports MPX_ERR_UNSUPPORTED).
  */
 #include "xbox360_hal.h"
 #include "../../../packages/tokens/generated/mpx_tokens.h"
 
 #include <string.h>
 
-#if defined(__XENON__)
+#if defined(__XENON__) && !defined(MPX_HOST_CONTRACT_CHECK)
+#define MPX_X360_TARGET 1
 #include <input/input.h>
 #include <network/network.h>
+#include <usb/usbmain.h>
+#include <xenon_sound/sound.h>
 #include <xenos/edram.h>
 #include <xenos/xe.h>
 #include <xenos/xenos.h>
 #endif
 
 static MpxPlayerBuffer g_xbox360_media_buf;
+static uint32_t g_x360_fb[MPX_XBOX360_FB_MAX_W * MPX_XBOX360_FB_MAX_H];
+static uint8_t g_x360_tex_pool[MPX_XBOX360_TEX_POOL_BYTES];
 
 #if defined(__XENON__)
 /* libxenon has no CSPRNG API: the Xenon PPU timebase seeds the state.
@@ -40,6 +52,123 @@ static MpxStatus x360_random_bytes(uint8_t *out, size_t len) {
   return MPX_OK;
 }
 #endif
+
+/* ============================================================================
+ * libxenon target layer: Xenos scanout, controller, xenon_sound.
+ * ============================================================================ */
+#if defined(MPX_X360_TARGET)
+
+enum {
+  X360_SOUND_LOW_WATER_BYTES = 16384,
+  X360_SOUND_CHUNK_FRAMES = 2048,
+  X360_STICK_NAV = 16384
+};
+
+static struct XenosDevice g_x360_xe_dev;
+static struct XenosDevice *g_x360_xe;
+static struct XenosSurface *g_x360_scanout;
+static int16_t g_x360_pcm[X360_SOUND_CHUNK_FRAMES * 2];
+
+/* Xenos scanout is tiled in 32x32 pixel blocks; this is the libxenon
+ * console.c addressing for a 32bpp front buffer. */
+static inline uint32_t x360_tiled_index(uint32_t x, uint32_t y,
+                                        uint32_t pitch_px) {
+  return (((y >> 5) * 32u * pitch_px + ((x >> 5) << 10) + (x & 3u) +
+           ((y & 1u) << 2) + (((x & 31u) >> 2) << 3) +
+           (((y & 31u) >> 1) << 6)) ^
+          ((y & 8u) << 2));
+}
+
+static void x360_target_init_video(MpxXbox360Context *ctx) {
+  g_x360_xe = &g_x360_xe_dev;
+  Xe_Init(g_x360_xe);
+  g_x360_scanout = Xe_GetFramebufferSurface(g_x360_xe);
+  if (g_x360_scanout == NULL) {
+    return; /* keep the logical-size target; present becomes a no-op */
+  }
+  uint32_t w = (uint32_t)g_x360_scanout->width;
+  uint32_t h = (uint32_t)g_x360_scanout->height;
+  /* Render at scanout resolution (480p..1080p); the DrawList is scaled from
+   * the Tier 3 logical viewport by mpx_fb_render. */
+  ctx->fb_render_w = (w > 0u && w <= MPX_XBOX360_FB_MAX_W) ? w : ctx->fb_width;
+  ctx->fb_render_h = (h > 0u && h <= MPX_XBOX360_FB_MAX_H) ? h : ctx->fb_height;
+  ctx->fb_stride_px = ctx->fb_render_w;
+}
+
+/* Linear big-endian A,R,G,B words -> tiled scanout. The Xenos front buffer
+ * stores little-endian 8888 (bytes B,G,R,X), so each word is byte-swapped. */
+static void x360_target_present(const MpxXbox360Context *ctx) {
+  if (g_x360_scanout == NULL) {
+    return;
+  }
+  uint32_t *dst = (uint32_t *)Xe_Surface_LockRect(g_x360_xe, g_x360_scanout, 0,
+                                                  0, 0, 0, XE_LOCK_WRITE);
+  if (dst == NULL) {
+    return;
+  }
+  uint32_t pitch_px = ((uint32_t)g_x360_scanout->width + 31u) & ~31u;
+  uint32_t w = ctx->fb_render_w;
+  uint32_t h = ctx->fb_render_h;
+  for (uint32_t y = 0u; y < h; ++y) {
+    const uint32_t *row = &ctx->fb_pixels[(size_t)y * ctx->fb_stride_px];
+    for (uint32_t x = 0u; x < w; ++x) {
+      dst[x360_tiled_index(x, y, pitch_px)] = __builtin_bswap32(row[x]);
+    }
+  }
+  Xe_Surface_Unlock(g_x360_xe, g_x360_scanout);
+  Xe_Sync(g_x360_xe);
+}
+
+/* The AC97-style audio DMA consumes little-endian S16 stereo at 48 kHz. */
+static void x360_target_drain_audio(MpxXbox360Context *ctx) {
+  if (!ctx->sound_ready || !ctx->audio_ctx.open ||
+      ctx->audio_ctx.channels != 2u) {
+    return;
+  }
+  while (xenon_sound_get_unplayed() < X360_SOUND_LOW_WATER_BYTES) {
+    size_t frames =
+        mpx_pcm_ring_pop(&ctx->audio_ctx, g_x360_pcm, X360_SOUND_CHUNK_FRAMES);
+    if (frames == 0u) {
+      return;
+    }
+    for (size_t i = 0u; i < frames * 2u; ++i) {
+      g_x360_pcm[i] = (int16_t)__builtin_bswap16((uint16_t)g_x360_pcm[i]);
+    }
+    xenon_sound_submit(g_x360_pcm, (int)(frames * 2u * sizeof(int16_t)));
+  }
+}
+
+static uint32_t x360_controller_buttons(const struct controller_data_s *c) {
+  uint32_t out = 0u;
+  out |= c->up ? MPX_BTN_UP : 0u;
+  out |= c->down ? MPX_BTN_DOWN : 0u;
+  out |= c->left ? MPX_BTN_LEFT : 0u;
+  out |= c->right ? MPX_BTN_RIGHT : 0u;
+  out |= c->a ? MPX_BTN_ACCEPT : 0u;
+  out |= c->b ? MPX_BTN_BACK : 0u;
+  out |= (c->start || c->x) ? MPX_BTN_PLAY_PAUSE : 0u;
+  out |= (c->back || c->y) ? MPX_BTN_MENU : 0u;
+  out |= c->lb ? MPX_BTN_L1 : 0u;
+  out |= c->rb ? MPX_BTN_R1 : 0u;
+  /* The app navigates by buttons only, so a deflected stick acts as a D-pad. */
+  if (c->s1_y > X360_STICK_NAV) {
+    out |= MPX_BTN_UP;
+  } else if (c->s1_y < -X360_STICK_NAV) {
+    out |= MPX_BTN_DOWN;
+  }
+  if (c->s1_x > X360_STICK_NAV) {
+    out |= MPX_BTN_RIGHT;
+  } else if (c->s1_x < -X360_STICK_NAV) {
+    out |= MPX_BTN_LEFT;
+  }
+  return out;
+}
+
+#endif /* MPX_X360_TARGET */
+
+/* ============================================================================
+ * MpxGfxHal / MpxInputHal
+ * ============================================================================ */
 
 static void xe_push_quad(MpxXbox360Context *ctx, MpxRect r, MpxColor rgba) {
   if (ctx->submitted_quads >= MPX_XBOX360_MAX_QUADS) {
@@ -93,7 +222,6 @@ static MpxStatus x360_submit_drawlist(void *vctx, const MpxDrawList *list) {
       xe_push_quad(ctx, c->rect, c->color);
       break;
     case MPX_DRAW_VIDEO_PLANE:
-      /* Binds Xenos pixel shader for BT.709 planar YUV420p -> EDRAM RGB */
       xe_push_quad(ctx, c->rect, c->color);
       ctx->submitted_video_planes += 1u;
       break;
@@ -102,35 +230,62 @@ static MpxStatus x360_submit_drawlist(void *vctx, const MpxDrawList *list) {
       break;
     }
   }
-  return MPX_OK;
+  MpxFbTarget target = {ctx->fb_pixels,      ctx->fb_render_w,
+                        ctx->fb_render_h,    ctx->fb_stride_px,
+                        MPX_FB_PIX_ARGB8888, false};
+  return mpx_fb_render_drawlist(&ctx->fb_renderer, &target, list);
 }
 
 static MpxStatus x360_end_frame(void *vctx) {
-  return vctx != NULL ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxXbox360Context *ctx = (MpxXbox360Context *)vctx;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+#if defined(MPX_X360_TARGET)
+  x360_target_present(ctx);
+  x360_target_drain_audio(ctx);
+#endif
+  return MPX_OK;
 }
 
 static MpxStatus x360_upload_tex(void *vctx, uint32_t id, uint16_t w,
                                  uint16_t h, const uint8_t *px, size_t n) {
-  (void)vctx;
-  (void)id;
-  (void)w;
-  (void)h;
-  return (px != NULL && n > 0u) ? MPX_OK : MPX_ERR_INVALID_ARG;
+  MpxXbox360Context *ctx = (MpxXbox360Context *)vctx;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return mpx_fb_upload_texture(&ctx->fb_renderer, id, w, h, px, n);
 }
 
 static MpxStatus x360_destroy_tex(void *vctx, uint32_t id) {
-  (void)vctx;
-  (void)id;
-  return MPX_OK;
+  MpxXbox360Context *ctx = (MpxXbox360Context *)vctx;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+  return mpx_fb_destroy_texture(&ctx->fb_renderer, id);
 }
 
 static MpxStatus x360_input_poll(void *vctx, MpxInputState *out) {
-  (void)vctx;
-  if (out == NULL) {
+  MpxXbox360Context *ctx = (MpxXbox360Context *)vctx;
+  if (ctx == NULL || out == NULL) {
     return MPX_ERR_INVALID_ARG;
   }
   memset(out, 0, sizeof(*out));
+#if defined(MPX_X360_TARGET)
+  struct controller_data_s pad;
+  memset(&pad, 0, sizeof(pad));
+  usb_do_poll();
+  (void)get_controller_data(&pad, 0);
+  uint32_t held = x360_controller_buttons(&pad);
+  out->stick_x = pad.s1_x;
+  out->stick_y = pad.s1_y; /* positive = up */
+  out->buttons_held = held;
+  out->buttons_pressed = held & ~ctx->input_prev_buttons;
+  ctx->input_prev_buttons = held;
+  return MPX_OK;
+#else
   return MPX_ERR_UNSUPPORTED;
+#endif
 }
 
 MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal) {
@@ -141,9 +296,22 @@ MpxStatus mpx_xbox360_hal_init(MpxXbox360Context *ctx, MpxPlatformHal *out_hal) 
   memset(out_hal, 0, sizeof(*out_hal));
   ctx->fb_width = MPX_TIER3_LOGICAL_W;
   ctx->fb_height = MPX_TIER3_LOGICAL_H;
+  mpx_fb_renderer_init(&ctx->fb_renderer, g_x360_tex_pool,
+                       sizeof(g_x360_tex_pool));
+  ctx->fb_pixels = g_x360_fb;
+  ctx->fb_render_w = ctx->fb_width;
+  ctx->fb_render_h = ctx->fb_height;
+  ctx->fb_stride_px = ctx->fb_width;
 
 #if defined(__XENON__)
   xenos_init(VIDEO_MODE_AUTO);
+#if defined(MPX_X360_TARGET)
+  x360_target_init_video(ctx);
+  usb_init();
+  usb_do_poll();
+  xenon_sound_init();
+  ctx->sound_ready = true;
+#endif
   /* libxenon lwIP + DHCP; network_init() reports no status. */
   network_init();
 #endif

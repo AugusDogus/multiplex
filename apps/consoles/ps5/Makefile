@@ -12,13 +12,14 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__PROSPERO__ \
 # Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
-LIBS :=
+LIBS := -lSceVideoOut -lScePad -lSceAudioOut -lSceUserService
 
 SRCS := \
 	$(CURDIR)/main.c \
 	$(CURDIR)/ps5_hal.c \
 	$(CORE_DIR)/src/mpx_syncplay.c \
 	$(CORE_DIR)/src/mpx_drawlist.c \
+	$(CORE_DIR)/src/mpx_fb_render.c \
 	$(CORE_DIR)/src/mpx_http.c \
 	$(CORE_DIR)/src/mpx_hls.c \
 	$(CORE_DIR)/src/mpx_ws.c \
