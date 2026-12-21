@@ -6,7 +6,8 @@
 
 /* ============================================================================
  * Helpers (Zero Malloc)
- * ============================================================================ */
+ * ============================================================================
+ */
 
 static void copy_n_cstr(char *dst, size_t dst_cap, const char *src,
                         size_t src_len) {
@@ -105,7 +106,8 @@ static bool next_line(const char **p, const char *end, const char **line_start,
 
 /* ============================================================================
  * Plex waitForSegments=1 Enforcement & URI Resolution
- * ============================================================================ */
+ * ============================================================================
+ */
 
 static bool is_plex_universal_start_url(const char *url) {
   if (url == NULL) {
@@ -155,13 +157,10 @@ MpxStatus mpx_hls_validate_plex_url(const char *url) {
   return MPX_ERR_PROTOCOL;
 }
 
-MpxStatus mpx_hls_build_plex_start_url(const char *server_base_url,
-                                       const char *rating_key,
-                                       const char *session_id,
-                                       const char *plex_token,
-                                       uint32_t max_bitrate_kbps,
-                                       uint16_t max_w, uint16_t max_h,
-                                       char *out_url, size_t out_cap) {
+MpxStatus mpx_hls_build_plex_start_url(
+    const char *server_base_url, const char *rating_key, const char *session_id,
+    const char *plex_token, uint32_t max_bitrate_kbps, uint16_t max_w,
+    uint16_t max_h, char *out_url, size_t out_cap) {
   if (server_base_url == NULL || rating_key == NULL || session_id == NULL ||
       plex_token == NULL || out_url == NULL || out_cap == 0u) {
     return MPX_ERR_INVALID_ARG;
@@ -173,9 +172,9 @@ MpxStatus mpx_hls_build_plex_start_url(const char *server_base_url,
   int n = snprintf(
       out_url, out_cap,
       "%.*s/video/:/transcode/universal/start.m3u8?"
-      "path=%%2Flibrary%%2Fmetadata%%2F%s&protocol=hls&mediaIndex=0&partIndex=0"
-      "&fastSeek=1&waitForSegments=1&videoBitrate=%" PRIu32
-      "&videoResolution=%ux%u&session=%s&X-Plex-Token=%s",
+      "path=%%2Flibrary%%2Fmetadata%%2F%s&protocol=hls&directPlay=0"
+      "&directStream=1&waitForSegments=1&maxVideoBitrate=%" PRIu32
+      "&videoQuality=100&videoResolution=%ux%u&session=%s&X-Plex-Token=%s",
       (int)base_len, server_base_url, rating_key, max_bitrate_kbps,
       (unsigned int)max_w, (unsigned int)max_h, session_id, plex_token);
   if (n < 0 || (size_t)n >= out_cap) {
@@ -248,7 +247,8 @@ MpxStatus mpx_hls_resolve_uri(const char *base_url, const char *rel_uri,
 
 /* ============================================================================
  * Master Playlist Parser
- * ============================================================================ */
+ * ============================================================================
+ */
 
 static void parse_stream_inf_attrs(const char *attrs, size_t len,
                                    MpxHlsVariant *v) {
@@ -386,7 +386,8 @@ const MpxHlsVariant *mpx_hls_select_variant(const MpxHlsMaster *master,
       lowest = v;
     }
     bool fits_bw = max_bandwidth == 0u || v->bandwidth <= max_bandwidth;
-    bool fits_h = max_height == 0u || v->height == 0u || v->height <= max_height;
+    bool fits_h =
+        max_height == 0u || v->height == 0u || v->height <= max_height;
     if (fits_bw && fits_h) {
       if (best == NULL || v->bandwidth > best->bandwidth) {
         best = v;
@@ -398,7 +399,8 @@ const MpxHlsVariant *mpx_hls_select_variant(const MpxHlsMaster *master,
 
 /* ============================================================================
  * Media Playlist Parser & Bounded Segment Ring
- * ============================================================================ */
+ * ============================================================================
+ */
 
 MpxStatus mpx_hls_ring_init(MpxHlsSegmentRing *ring) {
   if (ring == NULL) {
@@ -488,7 +490,8 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
     }
   }
 
-  bool vod_mode = ring->is_vod || ring->endlist || prescan_playlist_is_vod(m3u8, len);
+  bool vod_mode =
+      ring->is_vod || ring->endlist || prescan_playlist_is_vod(m3u8, len);
 
   const char *p = m3u8;
   const char *end = m3u8 + len;
@@ -516,8 +519,7 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
 
     if (starts_with(line, line_len, "#EXT-X-TARGETDURATION:")) {
       uint64_t secs = 0u;
-      if (!parse_u64_slice(line + 22, line_len - 22u, &secs) ||
-          secs > 3600u) {
+      if (!parse_u64_slice(line + 22, line_len - 22u, &secs) || secs > 3600u) {
         return MPX_ERR_PARSE;
       }
       ring->target_duration_ms = (uint32_t)(secs * 1000u);
@@ -534,8 +536,8 @@ MpxStatus mpx_hls_parse_media(MpxHlsSegmentRing *ring, const char *m3u8,
       }
     } else if (starts_with(line, line_len, "#EXT-X-MAP:")) {
       char rel_map[MPX_HLS_URI_MAX];
-      MpxStatus ust =
-          extract_quoted_uri(line + 11, line_len - 11u, rel_map, sizeof(rel_map));
+      MpxStatus ust = extract_quoted_uri(line + 11, line_len - 11u, rel_map,
+                                         sizeof(rel_map));
       if (ust == MPX_ERR_BUFFER_TOO_SMALL || ust == MPX_ERR_PARSE) {
         return ust;
       }

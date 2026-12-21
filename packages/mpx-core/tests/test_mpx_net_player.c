@@ -419,6 +419,10 @@ static bool handle_request(int fd) {
                          "timeline?ratingKey=101&state=playing&time=1500&"
                          "duration=120000 ")) {
     send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
+  } else if (strstr(req, "GET /video/:/transcode/universal/decision?")) {
+    assert(strstr(req, "hasMDE=1&") &&
+           strstr(req, "X-Plex-Platform: Web\r\n"));
+    respond(fd, "{\"MediaContainer\":{\"generalDecisionCode\":1001}}");
   } else if (strstr(req, "GET /video/:/transcode/universal/start.m3u8?")) {
     if (strstr(req, "X-Plex-Token=expired-playlist ")) {
       send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
@@ -1572,6 +1576,93 @@ static void test_tls(const char *ca_file, const char *cert, const char *key) {
 }
 #endif
 
+typedef struct LiveQuirksHttp {
+  int epg_403_hits;
+  int decision_hits;
+  int start_hits;
+} LiveQuirksHttp;
+
+static MpxStatus live_quirks_http(void *ctx, const char *method,
+                                  const char *url, const char *headers,
+                                  const uint8_t *body, size_t body_len,
+                                  uint8_t *out, size_t cap,
+                                  MpxHttpResponse *resp) {
+  (void)method;
+  (void)body;
+  (void)body_len;
+  LiveQuirksHttp *q = ctx;
+  memset(resp, 0, sizeof(*resp));
+  const char *payload = "{}";
+  if (strstr(url, "/library/sections/1/all")) {
+    payload = "{\"MediaContainer\":{\"size\":1,\"totalSize\":1,\"Metadata\":["
+              "{\"ratingKey\":\"383633\",\"title\":\"12 Angry Men\","
+              "\"duration\":5768768}]}}";
+    resp->status_code = 200;
+  } else if (strstr(url, "/library/sections")) {
+    payload = "{\"MediaContainer\":{\"size\":1,\"Directory\":["
+              "{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Movies\"}]}}";
+    resp->status_code = 200;
+  } else if (strstr(url, "/livetv/epg")) {
+    q->epg_403_hits++;
+    payload = "<html>403 Forbidden</html>";
+    resp->status_code = 403;
+  } else if (strstr(url, "/video/:/transcode/universal/decision")) {
+    q->decision_hits++;
+    assert(strstr(url, "hasMDE=1") != NULL);
+    assert(headers && strstr(headers, "X-Plex-Platform: Web") != NULL);
+    payload = "{\"MediaContainer\":{\"generalDecisionCode\":1001}}";
+    resp->status_code = 200;
+  } else {
+    resp->status_code = 404;
+  }
+  size_t n = strlen(payload);
+  assert(n <= cap);
+  memcpy(out, payload, n);
+  resp->body_len = n;
+  return MPX_OK;
+}
+
+static MpxStatus fake_media_open_count(void *ctx, MpxMediaKind kind,
+                                       const char *url, uint64_t start) {
+  (void)kind;
+  (void)start;
+  LiveQuirksHttp *q = ctx;
+  q->start_hits++;
+  assert(q->decision_hits == 1);
+  assert(strstr(url, "directPlay=0") != NULL);
+  assert(strstr(url, "directStream=1") != NULL);
+  assert(strstr(url, "videoQuality=100") != NULL);
+  return MPX_OK;
+}
+
+static MpxStatus fake_media_play_ok(void *ctx) {
+  (void)ctx;
+  return MPX_OK;
+}
+
+static void test_live_pms_quirks(void) {
+  LiveQuirksHttp state = {0};
+  MpxNetHal net = {.ctx = &state, .http_request = live_quirks_http};
+  MpxStorageHal storage = {0};
+  uint8_t io[4096];
+  MpxPlexClient c;
+  OK(mpx_plex_init(&c, net, storage, "https://pms.example:32400",
+                   "mpx-live-test", io, sizeof(io)));
+  strcpy(c.token, "tok-live");
+  MpxApp app;
+  MpxAppConfig cfg = {"test", "mpx-live-test", MPX_TIER_2, 1024u * 1024u};
+  OK(mpx_app_init(&app, &cfg, 0));
+  OK(mpx_plex_fetch_catalog(&c, &app));
+  assert(state.epg_403_hits == 1);
+  assert(app.shelves[MPX_MEDIA_MOVIE].item_count == 1 &&
+         !strcmp(app.shelves[MPX_MEDIA_MOVIE].items[0].rating_key, "383633"));
+  MpxMediaHal media = {.ctx = &state,
+                       .open_stream = fake_media_open_count,
+                       .play = fake_media_play_ok};
+  OK(mpx_plex_start_playback(&c, &media, "383633", MPX_MEDIA_MOVIE, 0));
+  assert(state.decision_hits == 1 && state.start_hits == 1);
+}
+
 int main(int argc, char **argv) {
 #ifdef MPX_ENABLE_TLS
   assert(argc == 5);
@@ -1588,6 +1679,7 @@ int main(int argc, char **argv) {
   test_live_claim();
   test_sync_endpoints();
   test_rooms();
+  test_live_pms_quirks();
   test_storage(NULL);
   char dir[] = "mpx-kv-XXXXXX";
   assert(mkdtemp(dir));

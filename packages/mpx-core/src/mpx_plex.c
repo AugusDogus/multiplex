@@ -267,7 +267,9 @@ static MpxStatus request_at(MpxPlexClient *c, PlexRoute route, const char *base,
     return MPX_ERR_BUFFER_TOO_SMALL;
   n = snprintf(headers, sizeof(headers),
                "Accept: application/json\r\nX-Plex-Product: Multiplex\r\n"
-               "X-Plex-Client-Identifier: %s\r\n%s%s%s%s",
+               "X-Plex-Version: 2.0.0\r\nX-Plex-Platform: Web\r\n"
+               "X-Plex-Device: Console\r\nX-Plex-Client-Identifier: %s\r\n"
+               "%s%s%s%s",
                c->client_id, token[0] ? "X-Plex-Token: " : "", token,
                token[0] ? "\r\n" : "",
                json ? "Content-Type: application/json\r\n" : "");
@@ -637,8 +639,12 @@ static MpxStatus fetch_catalog(MpxPlexClient *c, MpxApp *app) {
     if (st != MPX_OK)
       return st;
     merge_items(&shelves[MPX_MEDIA_LIVE_TV], items, item_count);
-  } else if (st != MPX_ERR_NOT_FOUND)
+  } else if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_IO ||
+             st == MPX_ERR_TIMEOUT) {
+    /* Live TV is optional: shared accounts and servers without a DVR return
+     * 403/404 here, which must not discard the Movies/TV/Music shelves. */
     return st;
+  }
   size_t active = 0;
   while (active < MPX_APP_SHELF_COUNT && !shelves[active].item_count)
     active++;
@@ -676,6 +682,21 @@ MpxStatus mpx_plex_start_playback(MpxPlexClient *c, MpxMediaHal *media,
                      start / 1000, (unsigned)(start % 1000));
     if (n < 0 || (size_t)n >= sizeof(url) - len)
       return MPX_ERR_BUFFER_TOO_SMALL;
+  }
+  /* Prime PMS universal transcode decision (hasMDE=1) before start.m3u8; live
+   * PMS requires a decision for fresh sessions, while older emulators may
+   * return 404 and accept start.m3u8 directly. */
+  const char *q = strchr(url, '?');
+  if (q) {
+    char dec_path[MPX_HLS_URI_MAX + 32];
+    int dn =
+        snprintf(dec_path, sizeof(dec_path),
+                 "/video/:/transcode/universal/decision?hasMDE=1&%s", q + 1);
+    if (dn > 0 && (size_t)dn < sizeof(dec_path)) {
+      MpxStatus dst = request(c, PMS, "GET", dec_path, NULL);
+      if (dst == MPX_ERR_UNAUTHORIZED)
+        return dst;
+    }
   }
   st = media->open_stream(media->ctx, kind, url, start);
   if (st == MPX_ERR_UNAUTHORIZED)

@@ -55,16 +55,34 @@ static MpxStatus consume(void *ctx, const uint8_t *data, size_t n) {
 }
 
 static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
-  if (strstr(url, "/start.m3u8")) {
+  bool is_plex_start = strstr(url, "/start.m3u8") != NULL;
+  if (is_plex_start) {
     MpxStatus st = mpx_hls_validate_plex_url(url);
     if (st != MPX_OK)
       return st;
   }
   MpxHttpResponse response = {0};
-  char headers[288];
+  char headers[512];
   MpxStatus st = plex_headers(p->url, url, headers, sizeof(headers));
   if (st != MPX_OK)
     return st;
+  if (is_plex_start) {
+    const char *sess = strstr(url, "session=");
+    size_t sess_len = 0;
+    if (sess) {
+      sess += 8;
+      sess_len = strcspn(sess, "&");
+    }
+    size_t used = strlen(headers);
+    int added =
+        snprintf(headers + used, sizeof(headers) - used,
+                 "X-Plex-Product: Multiplex\r\nX-Plex-Version: 2.0.0\r\n"
+                 "X-Plex-Platform: Web\r\nX-Plex-Device: Console\r\n%s%.*s%s",
+                 sess_len ? "X-Plex-Client-Identifier: " : "", (int)sess_len,
+                 sess_len ? sess : "", sess_len ? "\r\n" : "");
+    if (added < 0 || (size_t)added >= sizeof(headers) - used)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+  }
   MediaSink sink = {p, kind, 0};
   uint64_t prev_v_pes = p->ts.video_pes_count,
            prev_a_pes = p->ts.audio_pes_count;
