@@ -1,9 +1,17 @@
+import { Skelly } from "use-skelly/react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
 import type { WatchlistEntry } from "../client/watchlist";
-import { Hero, Shelf, type ShelfTileNav, Tile, type TileShape } from "../components/ui";
+import {
+  Hero,
+  MultiplexLogo,
+  Shelf,
+  type ShelfTileNav,
+  Tile,
+  type TileShape,
+} from "../components/ui";
 
 export type Catalog = {
   readonly server: VerifiedServer;
@@ -12,6 +20,8 @@ export type Catalog = {
   readonly continueWatching: readonly MediaItem[];
   /** The account's synced sidebar pins, across every server, in the account's order. */
   readonly pinned: readonly PinnedSource[];
+  /** Account watchlist fetched in parallel with the catalog so Home renders with zero CLS. */
+  readonly watchlist?: readonly WatchlistEntry[] | undefined;
 };
 
 /**
@@ -215,88 +225,91 @@ export function Home(props: {
   const resume = Feature.resumeShelf(continueWatching, feature);
   const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
   return (
-    <main className="web-home">
-      {feature ? (
-        <Hero
-          title={feature.title}
-          meta={feature.meta}
-          {...(feature.item.summary ? { synopsis: feature.item.summary } : {})}
-          {...(feature.art
-            ? { backdropUrl: Library.imageUrl(server, feature.art, 1920, 1080) }
-            : {})}
-          primary={{ label: feature.action, onPress: () => props.onPlay(feature.item) }}
-          secondary={{
-            label: "Watch Together",
-            onPress: () => props.onWatchTogether(feature.item),
-          }}
-        />
-      ) : null}
-      {resume.length > 0 ? (
-        <Shelf
-          id="shelf-continue-watching"
-          title="Continue Watching"
-          items={resume}
-          itemKey={(i) => i.ratingKey}
-          renderTile={(item, nav) => (
-            <ResumeTile server={server} item={item} onSelect={props.onSelect} nav={nav} />
-          )}
-        />
-      ) : null}
-      {watchlist.length > 0 ? (
-        <Shelf
-          id="shelf-watchlist"
-          title="Watchlist"
-          subtitle="Plex Discover"
-          items={watchlist}
-          itemKey={(entry) => entry.ratingKey}
-          renderTile={(entry, nav) => (
-            <WatchlistTile
-              server={server}
-              entry={entry}
-              onSelect={props.onSelectWatchlist}
-              nav={nav}
-            />
-          )}
-        />
-      ) : null}
-      {libraries.map((library) => {
-        const items = library.items.filter((i) => shelfTypes[library.kind].includes(i.type));
-        if (items.length === 0) return null;
-        return (
+    <Skelly name="multiplex-home" loading={false} visual="shimmer">
+      <main className="web-home">
+        {feature ? (
+          <Hero
+            title={feature.title}
+            meta={feature.meta}
+            {...(feature.item.summary ? { synopsis: feature.item.summary } : {})}
+            {...(feature.art
+              ? { backdropUrl: Library.imageUrl(server, feature.art, 1920, 1080) }
+              : {})}
+            primary={{ label: feature.action, onPress: () => props.onPlay(feature.item) }}
+            secondary={{
+              label: "Watch Together",
+              onPress: () => props.onWatchTogether(feature.item),
+            }}
+          />
+        ) : null}
+        {resume.length > 0 ? (
           <Shelf
-            key={library.section.key}
-            id={`shelf-${library.section.key}`}
-            title={library.section.title || MediaKind.label(library.kind)}
-            subtitle={server.name}
-            items={items}
+            id="shelf-continue-watching"
+            title="Continue Watching"
+            items={resume}
             itemKey={(i) => i.ratingKey}
             renderTile={(item, nav) => (
-              <ItemTile
+              <ResumeTile server={server} item={item} onSelect={props.onSelect} nav={nav} />
+            )}
+          />
+        ) : null}
+        {watchlist.length > 0 ? (
+          <Shelf
+            id="shelf-watchlist"
+            title="Watchlist"
+            subtitle="Plex Discover"
+            items={watchlist}
+            itemKey={(entry) => entry.ratingKey}
+            renderTile={(entry, nav) => (
+              <WatchlistTile
                 server={server}
-                item={item}
-                channels={channels}
-                onSelect={props.onSelect}
+                entry={entry}
+                onSelect={props.onSelectWatchlist}
                 nav={nav}
               />
             )}
-            onSeeAll={() => props.onOpenLibrary(library.kind)}
           />
-        );
-      })}
-      {channels.length > 0 && !libraries.some((l) => l.kind === "liveTv" && l.items.length > 0) ? (
-        <Shelf
-          id="shelf-live-tv"
-          title="Live TV"
-          subtitle={server.name}
-          items={channels}
-          itemKey={(ch) => ch.id}
-          renderTile={(ch, nav) => (
-            <ChannelTile server={server} channel={ch} onTune={props.onTune} nav={nav} />
-          )}
-          onSeeAll={() => props.onOpenLibrary("liveTv")}
-        />
-      ) : null}
-    </main>
+        ) : null}
+        {libraries.map((library) => {
+          const items = library.items.filter((i) => shelfTypes[library.kind].includes(i.type));
+          if (items.length === 0) return null;
+          return (
+            <Shelf
+              key={library.section.key}
+              id={`shelf-${library.section.key}`}
+              title={library.section.title || MediaKind.label(library.kind)}
+              subtitle={server.name}
+              items={items}
+              itemKey={(i) => i.ratingKey}
+              renderTile={(item, nav) => (
+                <ItemTile
+                  server={server}
+                  item={item}
+                  channels={channels}
+                  onSelect={props.onSelect}
+                  nav={nav}
+                />
+              )}
+              onSeeAll={() => props.onOpenLibrary(library.kind)}
+            />
+          );
+        })}
+        {channels.length > 0 &&
+        !libraries.some((l) => l.kind === "liveTv" && l.items.length > 0) ? (
+          <Shelf
+            id="shelf-live-tv"
+            title="Live TV"
+            subtitle={server.name}
+            items={channels}
+            itemKey={(ch) => ch.id}
+            renderTile={(ch, nav) => (
+              <ChannelTile server={server} channel={ch} onTune={props.onTune} nav={nav} />
+            )}
+            onSeeAll={() => props.onOpenLibrary("liveTv")}
+          />
+        ) : null}
+      </main>
+    </Skelly>
   );
 }
 
@@ -320,32 +333,106 @@ export function ChannelTile(props: {
   );
 }
 
+const skellyStills = Array.from({ length: 6 }, (_, i) => ({
+  id: `s${i}`,
+  title: i % 2 === 0 ? "Featured Title" : "Continue Watching",
+  subtitle: i % 2 === 0 ? "S1 · E1 · Episode" : "2024",
+}));
+const skellyPosters = Array.from({ length: 8 }, (_, i) => ({
+  id: `p${i}`,
+  title: i % 2 === 0 ? "Library Title" : "Featured Movie",
+  subtitle: "2024",
+}));
+
 /**
- * Neutral stand-in for Home while a verified sign-in loads its first catalog: the hero and shelf
- * proportions only, no text or controls, so it is correct whatever the server turns out to hold.
+ * First-load Home screen powered by `use-skelly`. Wraps the exact same floating Header, Hero
+ * (with action pills), 16:9 Continue Watching shelf, and portrait shelf as the real Home view so
+ * first visits paint a matching shimmer and subsequent visits replay the user's learned DOM.
  */
-export function HomeSkeleton(props: { readonly label: string }) {
-  const tiles = Array.from({ length: 8 }, (_, i) => i);
+export function HomeSkelly(props: { readonly label: string }) {
   return (
-    <main className="web-home web-skeleton" aria-busy="true">
+    <div className="web-shell" aria-busy="true">
       <p className="mpx-visually-hidden" role="status">
         {props.label}
       </p>
-      <div className="web-skeleton__hero" aria-hidden="true">
-        <span className="web-skeleton__line" data-size="title" />
-        <span className="web-skeleton__line" />
-        <span className="web-skeleton__line" data-size="short" />
-      </div>
-      {["poster", "still"].map((shape) => (
-        <div key={shape} className="web-skeleton__shelf" aria-hidden="true">
-          <span className="web-skeleton__line" data-size="heading" />
-          <div className="web-skeleton__row">
-            {tiles.map((i) => (
-              <span key={i} className="web-skeleton__tile" data-shape={shape} />
-            ))}
-          </div>
+      <header className="web-header" data-surface="Hero">
+        <div className="web-header__start">
+          <span className="web-brand">
+            <MultiplexLogo />
+            <span className="web-brand__word">Multiplex</span>
+          </span>
         </div>
-      ))}
-    </main>
+        <Skelly
+          name="multiplex-header-nav"
+          className="web-header__center-slot"
+          loading
+          visual="shimmer"
+        >
+          <nav className="web-nav" aria-hidden="true">
+            <span className="web-nav__item">Home</span>
+            <span className="web-nav__item">Movies</span>
+            <span className="web-nav__item">TV Shows</span>
+            <span className="web-nav__item">Library</span>
+            <span className="web-nav__item">Rooms</span>
+          </nav>
+        </Skelly>
+        <Skelly
+          name="multiplex-header-actions"
+          className="web-header__end-slot"
+          loading
+          visual="shimmer"
+        >
+          <div className="web-header__actions" aria-hidden="true">
+            <span className="web-search-trigger">Search</span>
+            <span className="web-account__pill">Plex Server</span>
+          </div>
+        </Skelly>
+      </header>
+      <Skelly name="multiplex-home" loading visual="shimmer">
+        <main className="web-home" aria-hidden="true">
+          <Hero
+            title="Featured Title"
+            meta={["S1 · E1", "45m left"]}
+            synopsis="Loading your featured title and library shelves from your Plex Media Server."
+            primary={{ label: "Resume", onPress: () => {} }}
+            secondary={{ label: "Watch Together", onPress: () => {} }}
+          />
+          <Shelf
+            id="skelly-continue-watching"
+            title="Continue Watching"
+            items={skellyStills}
+            itemKey={(i) => i.id}
+            renderTile={(item, nav) => (
+              <Tile
+                shape={{ kind: "still" }}
+                title={item.title}
+                subtitle={item.subtitle}
+                imageUrl="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+                progress={0.4}
+                onSelect={() => {}}
+                {...nav}
+              />
+            )}
+          />
+          <Shelf
+            id="skelly-library"
+            title="Watchlist"
+            subtitle="Plex Discover"
+            items={skellyPosters}
+            itemKey={(i) => i.id}
+            renderTile={(item, nav) => (
+              <Tile
+                shape={{ kind: "poster" }}
+                title={item.title}
+                subtitle={item.subtitle}
+                imageUrl="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+                onSelect={() => {}}
+                {...nav}
+              />
+            )}
+          />
+        </main>
+      </Skelly>
+    </div>
   );
 }

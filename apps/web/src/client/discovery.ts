@@ -91,7 +91,7 @@ function verify(ctx: PlexContext, resource: Resource, connection: Connection, to
     "Verify Plex Media Server identity",
     new URL("/identity", connection.uri),
     Identity,
-    { identity: ctx.identity, token: accessToken, timeoutMs: 4000 },
+    { identity: ctx.identity, token: accessToken, timeoutMs: 2500 },
   ).pipe(
     Effect.map((identity) => identity.MediaContainer.machineIdentifier),
     Effect.result,
@@ -158,7 +158,7 @@ export const Discovery = {
             }),
           );
         },
-        { concurrency: 6 },
+        { concurrency: "unbounded" },
       );
       const winner = probed.find((entry) => entry.ok);
       if (winner) return winner.server;

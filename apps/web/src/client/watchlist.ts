@@ -5,7 +5,7 @@ import { decodeEach, type MediaItem, PlexCount } from "./library";
 import { query } from "./pms";
 
 /** A title on the account's Plex Discover watchlist; it need not be on any server. */
-const WatchlistEntry = S.Struct({
+export const WatchlistEntry = S.Struct({
   /** The Discover rating key (not a library one). */
   ratingKey: S.String,
   guid: S.optionalKey(S.String),

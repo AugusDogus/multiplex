@@ -1,4 +1,5 @@
 import "@multiplex/tokens/multiplex.css";
+import "use-skelly/style.css";
 import "./components/ui/ui.css";
 import "./app/app.css";
 import { StrictMode } from "react";

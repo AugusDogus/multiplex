@@ -1,4 +1,4 @@
-import { Effect, Result } from "effect";
+import { Effect, Option, Result } from "effect";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
@@ -13,7 +13,7 @@ import { MultiplexLogo, Sheet } from "../components/ui";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
 import { connectionLabel, type Destination, Header, type NavCurrent } from "./Header";
-import { type Catalog, Feature, Home, HomeSkeleton, type WatchlistState } from "./Home";
+import { type Catalog, Feature, Home, HomeSkelly, type WatchlistState } from "./Home";
 import { Spinner } from "./Loading";
 import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
@@ -99,16 +99,19 @@ function loadCatalog(client: WebClient, session: Session, server: VerifiedServer
       Effect.result(client.channels(server)),
       Effect.result(client.continueWatching(server)),
       Effect.result(client.getPinnedSources(session)),
+      client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
     ],
-    { concurrency: 4 },
+    { concurrency: 5 },
   ).pipe(
-    Effect.map(([libraries, channels, resume, pins]) => {
+    Effect.map(([libraries, channels, resume, pins, wl]) => {
+      const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
       const catalog: Catalog = {
         server,
         libraries,
         channels: Result.getOrElse(channels, () => []),
         continueWatching: Result.getOrElse(resume, () => []),
         pinned: Result.getOrElse(pins, (): readonly PinnedSource[] => []),
+        ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
       };
       // Say what is missing instead of failing the whole sign-in.
       const notices = [
@@ -295,7 +298,11 @@ export function App() {
     pin: Pin | undefined;
     readonly requestedAt: number;
   } | null>(null);
-  const [watchlist, setWatchlist] = useState<WatchlistState>(unknownWatchlist);
+  const [watchlist, setWatchlist] = useState<WatchlistState>(() =>
+    screen.kind === "Ready" && screen.ready.catalog.watchlist !== undefined
+      ? { kind: "Known", entries: screen.ready.catalog.watchlist }
+      : unknownWatchlist,
+  );
   /** Latest stage for teardown during navigation, and a counter that drops stale resolutions. */
   const stageRef = useRef(stage);
   stageRef.current = stage;
@@ -335,14 +342,21 @@ export function App() {
     onRoute.current(route, "replace");
   }, [screen]);
 
-  // The Discover watchlist loads on its own once signed in, so an unreachable Discover never
-  // holds up Home; it then just has no Watchlist shelf or toggles.
+  // Sync watchlist from the loaded/cached catalog on the same frame to avoid mid-page CLS,
+  // and only fall back to a background fetch if Discover was not yet populated for this token.
   const signedIn = screen.kind === "Ready" ? screen.ready : undefined;
   const watchlistClient = signedIn?.client;
   const watchlistSession = signedIn?.session;
+  const catalogWatchlist = signedIn?.catalog.watchlist;
   useEffect(() => {
-    setWatchlist(unknownWatchlist);
-    if (watchlistClient === undefined || watchlistSession === undefined) return;
+    if (watchlistClient === undefined || watchlistSession === undefined) {
+      setWatchlist(unknownWatchlist);
+      return;
+    }
+    if (catalogWatchlist !== undefined) {
+      setWatchlist({ kind: "Known", entries: catalogWatchlist });
+      return;
+    }
     let cancelled = false;
     void runResult(watchlistClient.watchlist(watchlistSession)).then((result) => {
       if (!cancelled && Result.isSuccess(result))
@@ -351,8 +365,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-    // One load per account: a revalidated session with the same token keeps what was loaded.
-  }, [watchlistClient, watchlistSession?.token]);
+  }, [watchlistClient, watchlistSession?.token, catalogWatchlist]);
 
   // Every catalog Plex confirms becomes the next reload's first frame.
   useEffect(() => {
@@ -402,6 +415,8 @@ export function App() {
     }
     save(client.ctx.endpoints, token);
     setNotice(result.success.notice);
+    if (result.success.ready.catalog.watchlist !== undefined)
+      setWatchlist({ kind: "Known", entries: result.success.ready.catalog.watchlist });
     setScreen({ kind: "Ready", ready: result.success.ready, freshness: "Live" });
   }, []);
 
@@ -648,20 +663,7 @@ export function App() {
     );
   }
 
-  if (screen.kind === "Loading")
-    return (
-      <div className="web-shell">
-        <header className="web-header" data-surface="Glass">
-          <div className="web-header__start">
-            <span className="web-brand">
-              <MultiplexLogo />
-              <span className="web-brand__word">Multiplex</span>
-            </span>
-          </div>
-        </header>
-        <HomeSkeleton label={screen.label} />
-      </div>
-    );
+  if (screen.kind === "Loading") return <HomeSkelly label={screen.label} />;
 
   if (screen.kind === "Linking") {
     const { client, pin, authUrl } = screen;

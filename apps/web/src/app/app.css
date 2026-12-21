@@ -560,70 +560,31 @@ code {
 }
 
 /*
- * First-load skeleton: hero and shelf proportions only, in flat surface tones. It never
- * promises text or controls, so it is honest whatever the server turns out to hold.
+ * use-skelly theme mapped strictly to Multiplex design tokens (adapts to dark & light mode).
  */
-.web-skeleton {
-  pointer-events: none;
+:root {
+  --skelly-base: var(--mpx-color-surface2);
+  --skelly-highlight: var(--mpx-color-surface3);
+  --skelly-surface: var(--mpx-color-surface1);
+  --skelly-surface-border: var(--mpx-color-surface3);
+  --skelly-radius: var(--mpx-tile-radius);
+  --skelly-speed: calc(var(--mpx-duration-sheet) * 6);
 }
-.web-skeleton__hero {
-  display: grid;
-  align-content: end;
-  gap: var(--web-space-3);
-  min-block-size: calc(var(--mpx-hero-height-vh) * 0.85vh);
-  padding: var(--web-space-5) var(--web-gutter);
-  background: var(--mpx-color-surface1);
+.skelly-container {
+  position: relative;
 }
-.web-skeleton__line {
-  display: block;
-  block-size: var(--mpx-font-size-caption);
-  inline-size: min(60%, calc(var(--mpx-poster-width) * 2.5));
-  border-radius: var(--web-radius-pill);
-  background: var(--mpx-color-surface3);
+.web-header__center-slot {
+  justify-self: center;
 }
-.web-skeleton__line[data-size="title"] {
-  block-size: var(--mpx-font-size-display);
-  inline-size: min(80%, calc(var(--mpx-poster-width) * 2));
+.web-header__end-slot {
+  justify-self: end;
 }
-.web-skeleton__line[data-size="short"] {
-  inline-size: min(40%, var(--mpx-poster-width));
-}
-.web-skeleton__line[data-size="heading"] {
-  block-size: var(--mpx-font-size-title);
-  inline-size: var(--mpx-poster-width);
-  margin-inline: var(--web-gutter);
-  background: var(--mpx-color-surface2);
-}
-.web-skeleton__shelf {
-  display: grid;
-  gap: var(--web-space-3);
-  padding-block: var(--web-space-3);
-}
-.web-skeleton__row {
-  display: flex;
-  gap: var(--mpx-poster-gap);
-  padding-inline: var(--web-gutter);
-  overflow: hidden;
-}
-.web-skeleton__tile {
-  flex: none;
-  inline-size: var(--mpx-poster-width);
-  aspect-ratio: var(--mpx-tile-poster-aspect);
-  border-radius: var(--mpx-tile-radius);
-  background: var(--mpx-color-surface2);
-}
-.web-skeleton__tile[data-shape="still"] {
-  inline-size: calc(var(--mpx-poster-width) * 1.6);
-  aspect-ratio: var(--mpx-tile-still-aspect);
+.mpx-shelf__title {
+  inline-size: fit-content;
 }
 @keyframes web-spin {
   to {
     transform: rotate(1turn);
-  }
-}
-@keyframes web-pulse {
-  50% {
-    opacity: 0.45;
   }
 }
 .web-spinner-wrap {
@@ -640,33 +601,8 @@ code {
   border-block-start-color: transparent;
   animation: web-spin calc(var(--mpx-duration-sheet) * 3) linear infinite;
 }
-.web-skeleton-list {
-  display: grid;
-  gap: var(--web-space-3);
-  padding-block: var(--web-space-2);
-}
-.web-skeleton-list__row {
-  display: grid;
-  gap: var(--web-space-1);
-  padding: var(--web-space-3);
-  border-radius: var(--mpx-tile-radius);
-  background: var(--mpx-color-surface2);
-  animation: web-pulse calc(var(--mpx-duration-sheet) * 6) ease-in-out infinite;
-}
-.web-skeleton-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--mpx-poster-width), 1fr));
-  gap: var(--mpx-poster-gap);
-  padding-block: var(--web-space-3);
-}
-.web-skeleton-grid .web-skeleton__tile {
-  inline-size: 100%;
-  animation: web-pulse calc(var(--mpx-duration-sheet) * 6) ease-in-out infinite;
-}
 @media (prefers-reduced-motion: reduce) {
-  .web-spinner,
-  .web-skeleton-list__row,
-  .web-skeleton-grid .web-skeleton__tile {
+  .web-spinner {
     animation: none;
   }
 }

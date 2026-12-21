@@ -1,6 +1,7 @@
 import { Result, Schema as S } from "effect";
 import { MediaItem, MediaKind } from "../client/library";
 import { PinnedSource } from "../client/pinnedSources";
+import { WatchlistEntry } from "../client/watchlist";
 import { Theme } from "./theme";
 
 /**
@@ -72,6 +73,8 @@ const CachedCatalog = S.Struct({
   continueWatching: S.Array(MediaItem),
   /** Absent in snapshots saved before pins were synced. */
   pinned: S.optionalKey(S.Array(PinnedSource)),
+  /** Absent in snapshots saved before watchlist caching. */
+  watchlist: S.optionalKey(S.Array(WatchlistEntry)),
 });
 type CachedCatalog = typeof CachedCatalog.Type;
 export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session">;

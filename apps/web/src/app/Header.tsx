@@ -1,3 +1,4 @@
+import { Skelly } from "use-skelly/react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import type { VerifiedServer } from "../client/discovery";
@@ -126,45 +127,52 @@ export function Header(props: HeaderProps) {
           </span>
         ) : null}
       </div>
-      <nav className="web-nav" aria-label="Primary">
-        {NavItems.of(props.pinned).map((item) => (
-          <a
-            key={item.kind === "Pinned" ? `section-${item.tab.sectionKey}` : item.destination}
-            className="web-nav__item"
-            href={Route.format(
-              item.kind === "Pinned"
-                ? { kind: "Section", sectionKey: item.tab.sectionKey }
-                : destinationRoute(item.destination),
-            )}
-            aria-current={
-              NavItems.isCurrent(item, props.current, props.pinned) ? "page" : undefined
-            }
-            onClick={(event) =>
-              InAppLink.follow(event, () =>
+      <Skelly
+        name="multiplex-header-nav"
+        className="web-header__center-slot"
+        loading={false}
+        visual="shimmer"
+      >
+        <nav className="web-nav" aria-label="Primary">
+          {NavItems.of(props.pinned).map((item) => (
+            <a
+              key={item.kind === "Pinned" ? `section-${item.tab.sectionKey}` : item.destination}
+              className="web-nav__item"
+              href={Route.format(
                 item.kind === "Pinned"
-                  ? props.onOpenSection(item.tab.sectionKey)
-                  : props.onNavigate(item.destination),
-              )
-            }
+                  ? { kind: "Section", sectionKey: item.tab.sectionKey }
+                  : destinationRoute(item.destination),
+              )}
+              aria-current={
+                NavItems.isCurrent(item, props.current, props.pinned) ? "page" : undefined
+              }
+              onClick={(event) =>
+                InAppLink.follow(event, () =>
+                  item.kind === "Pinned"
+                    ? props.onOpenSection(item.tab.sectionKey)
+                    : props.onNavigate(item.destination),
+                )
+              }
+            >
+              {item.kind === "Pinned" ? item.tab.title : item.destination}
+            </a>
+          ))}
+        </nav>
+        <div className="web-header__end">
+          <button
+            type="button"
+            className="web-search-trigger"
+            aria-label="Search or jump to"
+            aria-keyshortcuts="Meta+K Control+K /"
+            onClick={props.onSearch}
           >
-            {item.kind === "Pinned" ? item.tab.title : item.destination}
-          </a>
-        ))}
-      </nav>
-      <div className="web-header__end">
-        <button
-          type="button"
-          className="web-search-trigger"
-          aria-label="Search or jump to"
-          aria-keyshortcuts="Meta+K Control+K /"
-          onClick={props.onSearch}
-        >
-          <PlayerIcon name="search" small />
-          <span className="web-search-trigger__label">Search</span>
-          <Keys keys={paletteKeys} />
-        </button>
-        <AccountMenu {...props} />
-      </div>
+            <PlayerIcon name="search" small />
+            <span className="web-search-trigger__label">Search</span>
+            <Keys keys={paletteKeys} />
+          </button>
+          <AccountMenu {...props} />
+        </div>
+      </Skelly>
     </header>
   );
 }

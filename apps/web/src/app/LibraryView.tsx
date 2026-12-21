@@ -1,4 +1,5 @@
-import { SkeletonGrid } from "./Loading";
+import { Skelly } from "use-skelly/react";
+import { GridSkelly } from "./Loading";
 import { Effect, Result } from "effect";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Format } from "../client/format";
@@ -559,7 +560,7 @@ export function ListBody(props: {
         </p>
       ) : null}
       {items.kind === "Loading" ? (
-        <SkeletonGrid count={8} label={`Loading ${title}`} />
+        <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           Could not load {title}: {items.message}{" "}
@@ -570,18 +571,20 @@ export function ListBody(props: {
       ) : items.items.length === 0 ? (
         <p className="web-muted">{title} is empty.</p>
       ) : (
-        <ul className="web-grid" data-shape={props.shape} aria-label={`${title} items`}>
-          {items.items.map((item) => (
-            <li key={item.ratingKey}>
-              <ItemTile
-                server={catalog.server}
-                item={item}
-                channels={catalog.channels}
-                onSelect={props.onSelect}
-              />
-            </li>
-          ))}
-        </ul>
+        <Skelly name="multiplex-curated-grid" loading={false} visual="shimmer">
+          <ul className="web-grid" data-shape={props.shape} aria-label={`${title} items`}>
+            {items.items.map((item) => (
+              <li key={item.ratingKey}>
+                <ItemTile
+                  server={catalog.server}
+                  item={item}
+                  channels={catalog.channels}
+                  onSelect={props.onSelect}
+                />
+              </li>
+            ))}
+          </ul>
+        </Skelly>
       )}
     </section>
   );
@@ -747,7 +750,15 @@ function SectionGrid(props: {
           </button>
         </p>
       ) : null}
-      {browse.kind === "Loading" ? <SkeletonGrid count={8} label={`Loading ${title}`} /> : null}
+      {browse.kind === "Loading" ? (
+        <GridSkelly
+          name="multiplex-library-grid"
+          shape={
+            library.kind === "music" ? "square" : library.kind === "photos" ? "photo" : "poster"
+          }
+          label={`Loading ${title}`}
+        />
+      ) : null}
       {more ? (
         <div className="web-library__more">
           <button

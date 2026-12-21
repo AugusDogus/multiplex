@@ -5,7 +5,7 @@ import { HomePinRejected } from "../client/errors";
 import { Avatar, type Friend, Friends, Home, type HomeUser, type PlexHome } from "../client/home";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
-import { SkeletonRows, Spinner } from "./Loading";
+import { ListSkelly, Spinner } from "./Loading";
 import { describe, runResult } from "./run";
 
 export type Load<A> =
@@ -132,7 +132,7 @@ export function InviteForm(props: {
         Invite friends to watch <strong>{props.item.title}</strong> with you.
       </p>
       {friends.kind === "Loading" ? (
-        <SkeletonRows count={3} label="Loading Plex friends" />
+        <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />
       ) : friends.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           {friends.message} The room can still start with just you.
@@ -220,7 +220,7 @@ export function InviteFriendsForm(props: {
   return (
     <section className="web-field" aria-label="Invite friends">
       {friends.kind === "Loading" ? (
-        <SkeletonRows count={3} label="Loading Plex friends" />
+        <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />
       ) : friends.kind === "Failed" ? (
         <p className="web-notice" role="alert">
           {friends.message} Nobody new was invited.
@@ -318,7 +318,8 @@ export function Profiles(props: {
     if (pin.trim() !== "") void switchTo(user, pin.trim());
   }
 
-  if (home.kind === "Loading") return <SkeletonRows count={3} label="Loading Plex Home profiles" />;
+  if (home.kind === "Loading")
+    return <ListSkelly name="multiplex-profiles" count={3} label="Loading Plex Home profiles" />;
   if (home.kind === "Failed")
     return (
       <p className="web-notice" role="alert">

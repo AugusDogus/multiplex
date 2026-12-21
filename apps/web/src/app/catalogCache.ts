@@ -47,6 +47,7 @@ export const CatalogCache = {
       libraries: catalog.libraries,
       continueWatching: catalog.continueWatching,
       pinned: catalog.pinned,
+      ...(catalog.watchlist === undefined ? {} : { watchlist: catalog.watchlist }),
     };
   },
 
@@ -83,6 +84,7 @@ export const CatalogCache = {
         channels: [],
         continueWatching: snapshot.continueWatching,
         pinned: snapshot.pinned ?? [],
+        ...(snapshot.watchlist === undefined ? {} : { watchlist: snapshot.watchlist }),
       },
     };
   },
