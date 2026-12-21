@@ -33,6 +33,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <net/net.h>
+#include <net/poll.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/select.h>
@@ -248,6 +249,17 @@ static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
   if (deadline && now >= deadline)
     return MPX_ERR_TIMEOUT;
   uint32_t ms = deadline ? (uint32_t)(deadline - now) : 0;
+#ifdef __PS3__
+  struct pollfd pfd = {fd, (short)(writing ? POLLOUT : POLLIN), 0};
+  int rc = poll(&pfd, 1, (int)(ms > 60000u ? 60000u : ms));
+  if (rc < 0)
+    return MPX_ERR_IO;
+  if (rc == 0)
+    return deadline ? MPX_ERR_TIMEOUT : MPX_ERR_INCOMPLETE;
+  if (pfd.revents & POLLNVAL)
+    return MPX_ERR_IO;
+  return MPX_OK;
+#else
   struct timeval tv = {0};
   tv.tv_sec = ms / 1000;
   tv.tv_usec = (ms % 1000) * 1000;
@@ -274,6 +286,7 @@ static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
   if (rc == 0)
     return deadline ? MPX_ERR_TIMEOUT : MPX_ERR_INCOMPLETE;
   return MPX_OK;
+#endif
 }
 
 static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
@@ -284,6 +297,10 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
     return MPX_ERR_IO;
 #elif defined(_EE)
   if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+    return MPX_ERR_IO;
+#elif defined(__PS3__)
+  int flag = 1;
+  if (setsockopt(fd, SOL_SOCKET, SO_NBIO, &flag, sizeof(flag)) < 0)
     return MPX_ERR_IO;
 #elif defined(MPX_OGC) || defined(MPX_LWIP)
   int flag = 1;
@@ -321,6 +338,11 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
     return MPX_OK;
   if (result != -115 && result != -114 && result != -11 &&
       result != -EINPROGRESS && result != -EWOULDBLOCK &&
+      errno != EINPROGRESS && errno != EWOULDBLOCK)
+    return MPX_ERR_IO;
+  socklen_t size = sizeof(int);
+#elif defined(__PS3__)
+  if (net_errno != NET_EINPROGRESS && net_errno != NET_EWOULDBLOCK &&
       errno != EINPROGRESS && errno != EWOULDBLOCK)
     return MPX_ERR_IO;
   socklen_t size = sizeof(int);
@@ -376,7 +398,7 @@ static MpxStatus dial(MpxSockNetContext *ctx, const MpxUrlParts *url,
       (!tls || !tls->connect || !tls->send || !tls->recv || !tls->close))
     return MPX_ERR_UNSUPPORTED;
   struct sockaddr_in addr = {0};
-#if defined(MPX_OGC) || defined(__APPLE__)
+#if defined(MPX_OGC) || defined(__APPLE__) || defined(__PSL1GHT__)
   addr.sin_len = sizeof(addr);
 #endif
   addr.sin_family = AF_INET;
@@ -415,6 +437,10 @@ static bool would_block(int rc) {
 #elif defined(MPX_WINSOCK)
   (void)rc;
   return WSAGetLastError() == WSAEWOULDBLOCK;
+#elif defined(__PS3__)
+  (void)rc;
+  return net_errno == NET_EAGAIN || net_errno == NET_EWOULDBLOCK ||
+         errno == EAGAIN || errno == EWOULDBLOCK;
 #else
   (void)rc;
   return errno == EAGAIN || errno == EWOULDBLOCK;
@@ -545,9 +571,9 @@ static MpxStatus http_transfer(void *v, const char *method, const char *url,
   char request[3072];
   int len = snprintf(request, sizeof(request),
                      "%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: "
-                     "close\r\nContent-Length: %zu\r\n%s%s\r\n",
-                     method, parts.path, parts.host, (unsigned)parts.port, n,
-                     headers, add_crlf ? "\r\n" : "");
+                     "close\r\nContent-Length: %lu\r\n%s%s\r\n",
+                     method, parts.path, parts.host, (unsigned)parts.port,
+                     (unsigned long)n, headers, add_crlf ? "\r\n" : "");
   if (len < 0 || (size_t)len >= sizeof(request))
     return MPX_ERR_BUFFER_TOO_SMALL;
   uint64_t deadline = mpx_sock_now_ms() + ctx->timeout_ms;

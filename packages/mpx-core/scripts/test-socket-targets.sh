@@ -22,7 +22,16 @@ cat > "$tmp/lwip/sockets.h" <<'HEADERS'
 #define lwip_getsockopt getsockopt
 HEADERS
 printf '#include <netdb.h>\n#define lwip_gethostbyname gethostbyname\n' > "$tmp/lwip/netdb.h"
-printf 'int netInitialize(void);\n' > "$tmp/net/net.h"
+cat > "$tmp/net/net.h" <<'HEADERS'
+#include <errno.h>
+#define SO_NBIO 0x1100
+#define NET_EAGAIN EAGAIN
+#define NET_EWOULDBLOCK EWOULDBLOCK
+#define NET_EINPROGRESS EINPROGRESS
+#define net_errno errno
+int netInitialize(void);
+HEADERS
+printf '#include <poll.h>\n' > "$tmp/net/poll.h"
 for target in __XENON__ __PS3__; do
   # The stub SDK headers must be used even when the host defines __unix__.
   "$CC" $flags -I"$tmp" -D"$target" -D_XBOX -MD -MF "$tmp/deps" \
