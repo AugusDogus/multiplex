@@ -45,6 +45,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   const timeoutMs = options.timeoutMs ?? 8000;
   let link: Link = { kind: "Idle" };
   let state: ArbiterState = Arbiter.initial(options.username, now());
+  let confirmed: ArbiterState = state;
   /**
    * Whether the room has an authoritative timeline: a numbered command, or a live counter-only
    * State (which never carries `commandId`) that is already playing or past the start.
@@ -116,6 +117,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
         ...(localPositionMs === undefined ? {} : { localPositionMs }),
       });
       state = step.state;
+      if (state.authority.kind === "Confirmed") confirmed = state;
       return emit({ kind: "Playback", step, setBy: frame.State.playstate.setBy ?? null });
     }
     if ("Set" in frame) {
@@ -207,7 +209,12 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       }
     });
     socket.addEventListener("close", (event) => {
-      if (link.kind === "Open" && link.socket === socket) link = { kind: "Closed" };
+      if (link.kind === "Open" && link.socket === socket) {
+        link = { kind: "Closed" };
+        // Unacknowledged claims belong to the dropped socket; roll back so the room's
+        // replayed state on reconnect is never rejected as stale.
+        if (state.authority.kind === "Claimed") state = confirmed;
+      }
       settle(
         Effect.fail(
           new SyncPlayError({
@@ -266,7 +273,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   function disconnect(reason: string) {
     if (link.kind === "Open") link.socket.close(1000, reason);
     link = { kind: "Closed" };
-    if (state.authority.kind === "Claimed") state = { ...state, authority: { kind: "Confirmed" } };
+    if (state.authority.kind === "Claimed") state = confirmed;
   }
 
   const session = {

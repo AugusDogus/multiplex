@@ -61,7 +61,10 @@ function user(id: number, authToken: string, admin: boolean) {
 }
 export function resources(url: URL, accessToken: string, stale: boolean) {
   const address = url.hostname;
-  const port = stale ? 1 : Number(url.port);
+  const protocol = url.protocol === "https:" ? "https" : "http";
+  const defaultPort = protocol === "https" ? 443 : 80;
+  const port = stale ? 1 : Number(url.port) || defaultPort;
+  const uri = stale ? `${protocol}://${address}:1` : url.origin;
   const date = "2024-01-01T00:00:00Z";
   const primary = {
     name: "Multiplex Local",
@@ -87,10 +90,10 @@ export function resources(url: URL, accessToken: string, stale: boolean) {
     publicAddressMatches: true,
     connections: [
       {
-        protocol: "http",
+        protocol,
         address,
         port,
-        uri: `http://${address}:${port}`,
+        uri,
         local: true,
         relay: false,
         IPv6: false,

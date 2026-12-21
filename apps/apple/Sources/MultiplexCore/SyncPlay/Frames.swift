@@ -139,6 +139,21 @@ public enum SyncPlayFrames {
             case hello = "Hello", state = "State", set = "Set", list = "List", chat = "Chat"
             case reaction = "Reaction", ping = "Ping", pong = "Pong", error = "Error"
         }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            hello = try c.decodeIfPresent(Hello.self, forKey: .hello)
+            state = try c.decodeIfPresent(State.self, forKey: .state)
+            set = try c.decodeIfPresent(SetFrame.self, forKey: .set)
+            list = try c.decodeIfPresent([String: [String: Member]].self, forKey: .list)
+            chat = try c.decodeIfPresent(Social.self, forKey: .chat)
+            reaction = try c.decodeIfPresent(Social.self, forKey: .reaction)
+            // `decodeIfPresent` collapses JSON `null` to `nil` for optional `JSONValue`, which
+            // would silently drop `{"Ping":null}`, `{"Pong":null}`, and `{"Error":null}` frames.
+            ping = c.contains(.ping) ? try c.decode(JSONValue.self, forKey: .ping) : nil
+            pong = c.contains(.pong) ? try c.decode(JSONValue.self, forKey: .pong) : nil
+            error = c.contains(.error) ? try c.decode(JSONValue.self, forKey: .error) : nil
+        }
     }
 
     public static func decode(_ raw: String) throws(PlexError) -> Inbound {

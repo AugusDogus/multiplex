@@ -28,7 +28,11 @@ impl SocialLog {
         if self.max_messages == 0 {
             return false;
         }
-        if self.messages.iter().any(|existing| existing.id == message.id) {
+        if self
+            .messages
+            .iter()
+            .any(|existing| existing.id == message.id)
+        {
             return false;
         }
         if self.messages.len() == self.max_messages {

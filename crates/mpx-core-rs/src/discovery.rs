@@ -9,9 +9,11 @@ use thiserror::Error;
 pub enum DiscoveryError {
     #[error("server machine_identifier mismatch: expected '{expected}', got '{actual}'")]
     MachineIdentifierMismatch { expected: String, actual: String },
-    #[error("no eligible HTTPS connections available for server '{machine_identifier}' (HTTPS downgrade forbidden)")]
+    #[error(
+        "no eligible HTTPS connections available for server '{machine_identifier}' (HTTPS downgrade forbidden)"
+    )]
     NoSecureConnections { machine_identifier: String },
-    #[error("insecure HTTP connection '{uri}' rejected under HttpsOnly policy")]
+    #[error("connection '{uri}' rejected by the configured scheme policy")]
     InsecureSchemeRejected { uri: String },
 }
 
@@ -41,16 +43,7 @@ pub fn rank_connections(
     let mut ranked: Vec<RankedConnection> = server
         .connections
         .iter()
-        .filter(|conn| match policy {
-            ConnectionSchemePolicy::HttpsOnly => conn.is_https(),
-            ConnectionSchemePolicy::AllowExplicitLanHttp => {
-                conn.is_https()
-                    || (conn.local
-                        && !conn.relay
-                        && conn.protocol == ConnectionProtocol::Http
-                        && conn.uri.starts_with("http://"))
-            }
-        })
+        .filter(|conn| connection_allowed(conn, policy))
         .map(|conn| RankedConnection {
             priority_tier: connection_priority(conn),
             connection: conn.clone(),
@@ -90,7 +83,7 @@ pub fn verify_endpoint(
         });
     }
 
-    if policy == ConnectionSchemePolicy::HttpsOnly && !connection.is_https() {
+    if !connection_allowed(&connection, policy) {
         return Err(DiscoveryError::InsecureSchemeRejected {
             uri: connection.uri,
         });
@@ -105,12 +98,21 @@ pub fn verify_endpoint(
     })
 }
 
+fn connection_allowed(conn: &ServerConnection, policy: ConnectionSchemePolicy) -> bool {
+    conn.is_https()
+        || (policy == ConnectionSchemePolicy::AllowExplicitLanHttp
+            && conn.local
+            && !conn.relay
+            && conn.protocol == ConnectionProtocol::Http
+            && conn.uri.starts_with("http://"))
+}
+
 fn connection_priority(conn: &ServerConnection) -> u8 {
     match (conn.is_https(), conn.local, conn.relay) {
-        (true, true, false) => 0,   // Local direct HTTPS (*.plex.direct LAN)
-        (true, false, false) => 1,  // Remote direct HTTPS
-        (true, _, true) => 2,       // Plex Relay HTTPS
-        (false, true, false) => 3,  // Explicit opt-in LAN HTTP only
+        (true, true, false) => 0,  // Local direct HTTPS (*.plex.direct LAN)
+        (true, false, false) => 1, // Remote direct HTTPS
+        (true, _, true) => 2,      // Plex Relay HTTPS
+        (false, true, false) => 3, // Explicit opt-in LAN HTTP only
         (false, _, _) => 4,
     }
 }

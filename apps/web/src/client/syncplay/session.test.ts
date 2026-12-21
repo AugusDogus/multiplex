@@ -115,3 +115,34 @@ test("emulator sockets carry the token", async () => {
   expect(peers[0]?.url.searchParams.get("X-Plex-Token")).toBe("t");
   sync.close();
 });
+
+test("unacknowledged claims roll back on disconnect so replayed room state applies on reconnect", async () => {
+  const { url } = serve({
+    State: {
+      commandId: 1,
+      playstate: { paused: true, position: 15, setBy: "alice" },
+    },
+  });
+  const sync = await Effect.runPromise(
+    connectSyncPlay({ url, room: "r", username: "bob", chatMax: 8 }),
+  );
+  expect(sync.state()).toMatchObject({
+    commandId: 1,
+    positionMs: 15_000,
+    authority: { kind: "Confirmed" },
+  });
+  await Effect.runPromise(sync.seek(60_000));
+  expect(sync.state()).toMatchObject({
+    commandId: 2,
+    positionMs: 60_000,
+    authority: { kind: "Claimed" },
+  });
+  await Effect.runPromise(sync.reconnect());
+  expect(sync.state()).toMatchObject({
+    commandId: 1,
+    positionMs: 15_000,
+    paused: true,
+    authority: { kind: "Confirmed" },
+  });
+  sync.close();
+});
