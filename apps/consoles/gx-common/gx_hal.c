@@ -1367,12 +1367,15 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
 #endif
   g_rmode_storage = *VIDEO_GetPreferredMode(NULL);
   g_rmode = &g_rmode_storage;
+  /* Full 704-pixel ITU-R BT.601 active scanline yields exact 4:3 (640x480)
+   * on 4:3 TVs/GameCube and exact 16:9 (854x480) on widescreen Wii; our 5%
+   * Tier 4 action-safe rect handles CRT overscan inside the active frame. */
+  g_rmode->viWidth = 704u;
+  g_rmode->viXOrigin = (VI_MAX_WIDTH_NTSC - 704u) / 2u;
   g_widescreen = false;
 #if defined(__WII__)
   if (CONF_GetAspectRatio() == CONF_ASPECT_16_9) {
     g_widescreen = true;
-    g_rmode->viWidth = 678u;
-    g_rmode->viXOrigin = (VI_MAX_WIDTH_NTSC - 678u) / 2u;
   }
 #endif
   ctx->progressive_480p = (g_rmode->viTVMode & VI_PROGRESSIVE) != 0;
