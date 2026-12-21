@@ -200,9 +200,16 @@ static void gx_init_cinema(void) {
   GX_InvalidateTexAll();
 }
 
-static GXTexObj *gx_find_texture(const MpxGxContext *ctx, uint32_t id) {
+static GXTexObj *gx_find_texture(const MpxGxContext *ctx, uint32_t id,
+                                 uint16_t *out_w, uint16_t *out_h) {
   for (size_t i = 0; i < MPX_GX_MAX_TEXTURES; ++i) {
     if (ctx->textures[i].in_use && ctx->textures[i].texture_id == id) {
+      if (out_w) {
+        *out_w = ctx->textures[i].width;
+      }
+      if (out_h) {
+        *out_h = ctx->textures[i].height;
+      }
       return &g_uploaded_tex[i];
     }
   }
@@ -214,7 +221,22 @@ static GXTexObj *gx_find_texture(const MpxGxContext *ctx, uint32_t id) {
     return NULL;
   }
   size_t index = (shelf - 1) * 6 + item - 1;
-  return id >= 1000u ? &g_backdrops[index] : &g_posters[index];
+  if (id >= 1000u) {
+    if (out_w) {
+      *out_w = gx_backdrops_W;
+    }
+    if (out_h) {
+      *out_h = gx_backdrops_H;
+    }
+    return &g_backdrops[index];
+  }
+  if (out_w) {
+    *out_w = gx_posters_W;
+  }
+  if (out_h) {
+    *out_h = gx_posters_H;
+  }
+  return &g_posters[index];
 }
 
 /* The circle is centered at (0,0). Keep the last row and column transparent
@@ -417,14 +439,46 @@ static void gx_emit_shadow(const MpxDrawCmd *cmd) {
 static void gx_emit_cinema_texture_quad(const MpxGxContext *ctx,
                                         const MpxDrawCmd *cmd) {
   GxPaint paint = gx_solid(cmd->color);
-  paint.image = gx_find_texture(ctx, cmd->data.texture_quad.texture_id);
+  uint16_t tw = 0u, th = 0u;
+  paint.image =
+      gx_find_texture(ctx, cmd->data.texture_quad.texture_id, &tw, &th);
   if (!paint.image) {
     return;
   }
-  paint.u0 = cmd->data.texture_quad.u0_q12 / 4096.0f;
-  paint.v0 = cmd->data.texture_quad.v0_q12 / 4096.0f;
-  paint.u1 = cmd->data.texture_quad.u1_q12 / 4096.0f;
-  paint.v1 = cmd->data.texture_quad.v1_q12 / 4096.0f;
+  float clip_u0 = cmd->data.texture_quad.u0_q12 / 4096.0f;
+  float clip_v0 = cmd->data.texture_quad.v0_q12 / 4096.0f;
+  float clip_u1 = cmd->data.texture_quad.u1_q12 / 4096.0f;
+  float clip_v1 = cmd->data.texture_quad.v1_q12 / 4096.0f;
+  if (clip_u1 <= clip_u0) {
+    clip_u0 = 0.0f;
+    clip_u1 = 1.0f;
+  }
+  if (clip_v1 <= clip_v0) {
+    clip_v0 = 0.0f;
+    clip_v1 = 1.0f;
+  }
+  float cov_u0 = 0.0f, cov_u1 = 1.0f;
+  float cov_v0 = 0.0f, cov_v1 = 1.0f;
+  if (tw > 0u && th > 0u && cmd->rect.w > 0 && cmd->rect.h > 0) {
+    float full_w = (float)cmd->rect.w / (clip_u1 - clip_u0);
+    float full_h = (float)cmd->rect.h / (clip_v1 - clip_v0);
+    float tex_aspect = (float)tw / (float)th;
+    float box_aspect = full_w / full_h;
+    if (tex_aspect > box_aspect) {
+      float vis_u = box_aspect / tex_aspect;
+      cov_u0 = (1.0f - vis_u) * 0.5f;
+      cov_u1 = cov_u0 + vis_u;
+    } else if (box_aspect > tex_aspect) {
+      float vis_v = tex_aspect / box_aspect;
+      bool full_bleed = (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
+      cov_v0 = (1.0f - vis_v) * (full_bleed ? 0.20f : 0.5f);
+      cov_v1 = cov_v0 + vis_v;
+    }
+  }
+  paint.u0 = cov_u0 + (cov_u1 - cov_u0) * clip_u0;
+  paint.u1 = cov_u0 + (cov_u1 - cov_u0) * clip_u1;
+  paint.v0 = cov_v0 + (cov_v1 - cov_v0) * clip_v0;
+  paint.v1 = cov_v0 + (cov_v1 - cov_v0) * clip_v1;
   gx_emit_surface(cmd->rect, paint, cmd->data.texture_quad.radius_px,
                   cmd->data.texture_quad.corner_mask, 0);
 }

@@ -2163,8 +2163,77 @@ static void run_fb_render_tests(void) {
   EXPECT(mpx_fb_destroy_texture(&renderer, 101u) == MPX_OK, "fb destroy tex");
   EXPECT(mpx_fb_destroy_texture(&renderer, 101u) == MPX_ERR_NOT_FOUND,
          "fb double destroy tex returns NOT_FOUND");
+
+  /* Clipped peeking card must respect v0_q12..v1_q12 (never squash the full
+   * poster vertically into the visible strip), and mismatched aspect ratios
+   * must crop via object-fit:cover instead of stretching. */
+  uint8_t split_tex[8u * 12u * 4u];
+  for (size_t y = 0u; y < 12u; ++y) {
+    for (size_t x = 0u; x < 8u; ++x) {
+      uint8_t *p = &split_tex[(y * 8u + x) * 4u];
+      bool top_half = y < 6u;
+      bool center_x = x >= 2u && x < 6u;
+      p[0] = top_half ? (center_x ? 250u : 20u) : 10u;
+      p[1] = top_half ? 20u : 240u;
+      p[2] = top_half ? 20u : 20u;
+      p[3] = 255u;
+    }
+  }
+  EXPECT(mpx_fb_upload_texture(&renderer, 202u, 8u, 12u, split_tex,
+                               sizeof(split_tex)) == MPX_OK,
+         "fb upload split aspect test texture");
+  EXPECT(mpx_drawlist_reset(&list, MPX_TIER_4) == MPX_OK, "reset clip list");
+  /* Card at bottom of safe_rect (y=416..456, 40px visible of a 120px card). */
+  MpxRect peek_card = {100, 416, 80, 120};
+  EXPECT(mpx_draw_texture_quad_rounded(&list, peek_card, 202u, 0xFFFFFFFFu, 0u,
+                                       1u) == MPX_OK,
+         "emit clipped bottom peeking card");
+  target.format = MPX_FB_PIX_ARGB8888;
+  EXPECT(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
+         "render clipped peeking card");
+  /* Every pixel in the visible top-third strip must be red (top half), never
+   * green (bottom half). */
+  for (int32_t y = 420; y < 452; ++y) {
+    uint32_t px = fb[(size_t)y * 640u + 140u];
+    uint8_t r = (uint8_t)((px >> 16) & 0xFFu);
+    uint8_t g = (uint8_t)((px >> 8) & 0xFFu);
+    EXPECT(r > 200u && g < 60u,
+           "clipped peek card row %d squashed bottom half (r=%u g=%u)", y, r, g);
+  }
+  /* Wide 16:4 texture drawn into a 40x40 square must cover-crop left/right
+   * green bars and show only the central red band. */
+  uint8_t wide_tex[16u * 4u * 4u];
+  for (size_t y = 0u; y < 4u; ++y) {
+    for (size_t x = 0u; x < 16u; ++x) {
+      uint8_t *p = &wide_tex[(y * 16u + x) * 4u];
+      bool mid = x >= 6u && x < 10u;
+      p[0] = mid ? 240u : 10u;
+      p[1] = mid ? 20u : 230u;
+      p[2] = 20u;
+      p[3] = 255u;
+    }
+  }
+  EXPECT(mpx_fb_upload_texture(&renderer, 203u, 16u, 4u, wide_tex,
+                               sizeof(wide_tex)) == MPX_OK,
+         "fb upload wide cover test texture");
+  EXPECT(mpx_drawlist_reset(&list, MPX_TIER_4) == MPX_OK, "reset cover list");
+  MpxRect sq_card = {100, 100, 40, 40};
+  EXPECT(mpx_draw_texture_quad_rounded(&list, sq_card, 203u, 0xFFFFFFFFu, 0u,
+                                       1u) == MPX_OK,
+         "emit cover square card");
+  EXPECT(mpx_fb_render_drawlist(&renderer, &target, &list) == MPX_OK,
+         "render cover square card");
+  uint32_t left_px = fb[120u * 640u + 104u];
+  uint32_t right_px = fb[120u * 640u + 135u];
+  EXPECT(((left_px >> 16) & 0xFFu) > 200u && ((left_px >> 8) & 0xFFu) < 60u &&
+             ((right_px >> 16) & 0xFFu) > 200u &&
+             ((right_px >> 8) & 0xFFu) < 60u,
+         "wide texture into square must cover-crop edges (left=%08x right=%08x)",
+         left_px, right_px);
+  EXPECT(mpx_fb_destroy_texture(&renderer, 202u) == MPX_OK, "destroy 202");
+  EXPECT(mpx_fb_destroy_texture(&renderer, 203u) == MPX_OK, "destroy 203");
   printf("  [PASS] mpx_fb_render (zero-malloc C11 rasterizer: Inter glyphs, "
-         "uploaded textures, YUV420p VIDEO_PLANE, ARGB8/PS2 CT32)\n");
+         "uploaded textures, cover+clip UVs, YUV420p VIDEO_PLANE, ARGB8/PS2 CT32)\n");
 }
 
 int main(int argc, char **argv) {

@@ -539,12 +539,78 @@ static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
     return;
   }
 
+  /* Compose aspect-preserving object-fit:cover with the drawlist's clipped
+   * UV sub-range (u0_q12..v1_q12) so peeking/clipped cards and wide hero
+   * backdrops never squash or stretch. */
+  int64_t clip_u0 = cmd->data.texture_quad.u0_q12;
+  int64_t clip_u1 = cmd->data.texture_quad.u1_q12;
+  int64_t clip_v0 = cmd->data.texture_quad.v0_q12;
+  int64_t clip_v1 = cmd->data.texture_quad.v1_q12;
+  if (clip_u1 <= clip_u0) {
+    clip_u0 = 0;
+    clip_u1 = 4096;
+  }
+  if (clip_v1 <= clip_v0) {
+    clip_v0 = 0;
+    clip_v1 = 4096;
+  }
+
+  /* Effective texture sub-rect in texel-Q8 coordinates [0 .. tex_dim * 256]. */
+  int64_t tex_x0_q8 = 0, tex_span_x_q8 = 0;
+  int64_t tex_y0_q8 = 0, tex_span_y_q8 = 0;
+  if (tex_px != NULL && slot->width > 0u && slot->height > 0u) {
+    int64_t du = clip_u1 - clip_u0;
+    int64_t dv = clip_v1 - clip_v0;
+    int64_t full_w = ((int64_t)w * 4096 + du / 2) / du;
+    int64_t full_h = ((int64_t)h * 4096 + dv / 2) / dv;
+    if (full_w < 1) {
+      full_w = 1;
+    }
+    if (full_h < 1) {
+      full_h = 1;
+    }
+    int64_t tw = (int64_t)slot->width;
+    int64_t th = (int64_t)slot->height;
+    /* Cover range inside [0..4096] */
+    int64_t cov_u0 = 0, cov_u1 = 4096;
+    int64_t cov_v0 = 0, cov_v1 = 4096;
+    if (tw * full_h > th * full_w) {
+      /* Texture wider than destination box: keep full height, crop X. */
+      int64_t vis_u = (4096 * th * full_w) / (tw * full_h);
+      if (vis_u < 1) {
+        vis_u = 1;
+      }
+      cov_u0 = (4096 - vis_u) / 2;
+      cov_u1 = cov_u0 + vis_u;
+    } else if (th * full_w > tw * full_h) {
+      /* Texture taller than destination box: keep full width, crop Y.
+       * Full-bleed hero backdrops bias toward top (20%) to keep faces framed. */
+      int64_t vis_v = (4096 * tw * full_h) / (th * full_w);
+      if (vis_v < 1) {
+        vis_v = 1;
+      }
+      bool full_bleed = (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) != 0u;
+      cov_v0 = full_bleed ? ((4096 - vis_v) * 20) / 100 : (4096 - vis_v) / 2;
+      cov_v1 = cov_v0 + vis_v;
+    }
+    int64_t eff_u0 = cov_u0 + ((cov_u1 - cov_u0) * clip_u0) / 4096;
+    int64_t eff_u1 = cov_u0 + ((cov_u1 - cov_u0) * clip_u1) / 4096;
+    int64_t eff_v0 = cov_v0 + ((cov_v1 - cov_v0) * clip_v0) / 4096;
+    int64_t eff_v1 = cov_v0 + ((cov_v1 - cov_v0) * clip_v1) / 4096;
+    tex_x0_q8 = (eff_u0 * tw * 256) / 4096;
+    tex_span_x_q8 = ((eff_u1 - eff_u0) * tw * 256) / 4096;
+    tex_y0_q8 = (eff_v0 * th * 256) / 4096;
+    tex_span_y_q8 = ((eff_v1 - eff_v0) * th * 256) / 4096;
+  }
+
   for (int32_t y = vis.y0; y < vis.y1; ++y) {
     int32_t dy = y - rc.y0;
-    int32_t v_q8 = ((dy * 2 + 1) * 128) / h;
+    int32_t v_q8 =
+        (int32_t)((clip_v0 * 256 + ((clip_v1 - clip_v0) * (dy * 2 + 1) * 128) / h) /
+                  4096);
     uint32_t sy0 = 0u, sy1 = 0u, fy = 0u;
     if (tex_px != NULL && slot->height > 0u) {
-      int64_t cy = (((int64_t)dy * 2 + 1) * slot->height * 128) / h - 128;
+      int64_t cy = tex_y0_q8 + ((int64_t)(dy * 2 + 1) * tex_span_y_q8) / (h * 2) - 128;
       if (cy < 0) {
         cy = 0;
       }
@@ -574,7 +640,8 @@ static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
       }
       uint8_t sr = 0u, sg = 0u, sb = 0u, sa = 255u;
       if (tex_px != NULL && slot->width > 0u) {
-        int64_t cx = (((int64_t)dx * 2 + 1) * slot->width * 128) / w - 128;
+        int64_t cx =
+            tex_x0_q8 + ((int64_t)(dx * 2 + 1) * tex_span_x_q8) / (w * 2) - 128;
         if (cx < 0) {
           cx = 0;
         }
@@ -607,7 +674,9 @@ static void draw_texture_quad(const MpxFbRenderer *r, const MpxFbTarget *t,
                         p11[3] * w11 + 128u) >>
                        8);
       } else {
-        int32_t u_q8 = ((dx * 2 + 1) * 128) / w;
+        int32_t u_q8 = (int32_t)((clip_u0 * 256 +
+                                  ((clip_u1 - clip_u0) * (dx * 2 + 1) * 128) / w) /
+                                 4096);
         cinema_fallback_rgb(cmd->data.texture_quad.texture_id, u_q8, v_q8, x, y,
                             &sr, &sg, &sb);
       }

@@ -1358,9 +1358,9 @@ static MpxStatus render_home_shelf(MpxApp *app, MpxDrawList *list,
   int32_t scroll_px = mpx_lerp_i32_q16(app->shelf_scroll_from[shelf_idx],
                                        app->shelf_scroll_to[shelf_idx], eased);
 
-  /* Cinema 2:3 poster proportions: 4.5 cards on 480p, 6 symmetrical cards on 1080p */
-  int16_t art_w = is_t4 ? 112 : (is_t2 ? 270 : 176);
-  int16_t art_h = is_t4 ? 162 : (is_t2 ? 344 : 254);
+  /* True 2:3 cinema poster proportions across all tiers */
+  int16_t art_w = is_t4 ? 108 : (is_t2 ? 230 : 168);
+  int16_t art_h = is_t4 ? 162 : (is_t2 ? 344 : 252);
   int16_t gap = is_t4 ? 16 : (is_t2 ? 30 : 24);
   uint16_t card_rad = is_t4 ? 8u : (is_t2 ? 14u : 10u);
 
