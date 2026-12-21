@@ -1,0 +1,125 @@
+{
+  "version": "1.0.0",
+  "description": "Single source of truth for cross-client UI formatting, real Plex Watch Together & SyncPlay wire compliance, and banned non-Plex/hallucinated UI copy across Web, Rune Desktop, Android, Apple, and Consoles.",
+  "formatting": {
+    "episodeCode": [
+      { "season": 1, "episode": 1, "expected": "S1 · E1" },
+      { "season": 1, "episode": 9, "expected": "S1 · E9" },
+      { "season": 10, "episode": 12, "expected": "S10 · E12" }
+    ],
+    "duration": [
+      { "durationMs": 60000, "expected": "1m" },
+      { "durationMs": 2700000, "expected": "45m" },
+      { "durationMs": 3600000, "expected": "1h" },
+      { "durationMs": 7260000, "expected": "2h 1m" },
+      { "durationMs": 8640000, "expected": "2h 24m" }
+    ],
+    "remainingTime": [
+      { "durationMs": 1320000, "viewOffsetMs": 1290000, "expected": "1m left" },
+      { "durationMs": 2700000, "viewOffsetMs": 0, "expected": "45m left" },
+      { "durationMs": 7200000, "viewOffsetMs": 0, "expected": "2h left" },
+      { "durationMs": 7320000, "viewOffsetMs": 60000, "expected": "2h 1m left" }
+    ],
+    "itemCount": [
+      { "count": 0, "expected": "0 items" },
+      { "count": 1, "expected": "1 item" },
+      { "count": 42, "expected": "42 items" }
+    ]
+  },
+  "plexTogether": {
+    "liveBaseUrl": "https://together.plex.tv",
+    "liveEndpoints": [
+      "GET /rooms",
+      "POST /rooms",
+      "GET /rooms/{id}",
+      "POST /rooms/{id}/invite",
+      "DELETE /rooms/{id}"
+    ],
+    "emulatorOnlyEndpoints": ["POST /rooms/{id}/join", "POST /rooms/{id}/leave"]
+  },
+  "syncplayWire": {
+    "liveAllowedTopLevelKeys": ["Hello", "List", "Set", "State"],
+    "liveBannedTopLevelKeys": ["Ping", "Pong", "Chat", "Reaction"],
+    "liveBannedStateFields": ["commandId"],
+    "liveRequiredPostHelloFrames": ["List", "Set.file"]
+  },
+  "bannedLiveUiStrings": [
+    "MPX-4821",
+    "Join on plex.tv",
+    "Send a message",
+    "Popcorn",
+    "Room Invite",
+    "You can still start the room and share its link.",
+    "Start the room and share its link instead.",
+    "No Plex friends found",
+    "share the link",
+    "Join a Watch Together room by ID",
+    "https://multiplex.gg/r/",
+    "Solaris Drift",
+    "LIVE-SYNC",
+    "web-guest-04",
+    "Audio: Original 5.1 Surround",
+    "Subtitles: English (SDH)"
+  ],
+  "screens": {
+    "web": [
+      "connect",
+      "home",
+      "library",
+      "rooms",
+      "details-movie",
+      "details-show",
+      "watch-solo",
+      "watch-room",
+      "command-palette",
+      "settings",
+      "people-invite",
+      "shortcuts"
+    ],
+    "desktop": [
+      "pin-auth",
+      "home",
+      "library",
+      "rooms-empty",
+      "rooms-list",
+      "rooms-active",
+      "detail-movie",
+      "detail-show",
+      "player-solo",
+      "player-room",
+      "player-offline",
+      "search",
+      "settings",
+      "friends",
+      "profiles",
+      "shortcuts"
+    ],
+    "android": [
+      "sign-in",
+      "home",
+      "libraries",
+      "rooms-empty",
+      "rooms-active",
+      "details-movie",
+      "details-show",
+      "player-solo",
+      "player-room",
+      "search",
+      "account-sheet"
+    ],
+    "apple": [
+      "sign-in",
+      "home",
+      "library",
+      "rooms-empty",
+      "rooms-active",
+      "details-movie",
+      "details-show",
+      "player-solo",
+      "player-room",
+      "search",
+      "settings"
+    ],
+    "consoles": ["pin-auth", "home", "detail", "player", "room"]
+  }
+}

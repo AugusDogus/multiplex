@@ -8,7 +8,8 @@
         "perf/serve.ts",
         "perf/fixture.ts",
         "perf/syncplay-target.ts",
-        "perf/companion-target.ts"
+        "perf/companion-target.ts",
+        "scripts/check-parity.ts"
       ]
     },
     "packages/tear": {
