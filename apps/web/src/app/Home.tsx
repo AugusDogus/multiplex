@@ -39,14 +39,70 @@ function tileShape(item: MediaItem, channels: readonly Channel[]): TileShape {
   }
 }
 
+/** Whole minutes rounded up, as Desktop shows them: `45m`, `2h`, `2h 1m`. */
+const runtime = (ms: number) => {
+  const minutes = Math.ceil(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  if (hours === 0) return `${minutes}m`;
+  return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+};
+
 function subtitle(item: MediaItem) {
   if (item.type === "episode" && item.index !== undefined) return `Episode ${item.index}`;
-  if (item.year !== undefined) return String(item.year);
-  return undefined;
+  const facts = [
+    item.year === undefined ? undefined : String(item.year),
+    item.type === "movie" && item.duration ? runtime(item.duration) : undefined,
+  ].filter((v): v is string => v !== undefined);
+  return facts.length > 0 ? facts.join(" · ") : undefined;
 }
 
 export const canWatchTogether = (item: MediaItem) =>
   Library.isPlayable(item) && ["movie", "episode", "channel", "clip"].includes(item.type);
+
+/** What the Home hero shows: the next thing to resume, else the first watchable title. */
+export type Feature = {
+  readonly item: MediaItem;
+  readonly title: string;
+  readonly meta: readonly string[];
+  readonly art: string | undefined;
+  readonly action: "Resume" | "Play";
+};
+
+export const Feature = {
+  /** Episodes present as their show (show art and title) with the episode as eyebrow. */
+  of: (catalog: Catalog): Feature | undefined => {
+    const item =
+      catalog.continueWatching.find(canWatchTogether) ??
+      catalog.libraries.flatMap((l) => l.items).find(canWatchTogether);
+    if (item === undefined) return undefined;
+    const episode = item.type === "episode";
+    const meta = episode
+      ? [Library.episodeCode(item), item.title]
+      : [
+          item.year === undefined ? undefined : String(item.year),
+          item.duration ? runtime(item.duration) : undefined,
+        ];
+    return {
+      item,
+      title: episode ? (item.grandparentTitle ?? item.title) : item.title,
+      meta: meta.filter((v): v is string => v !== undefined && v !== ""),
+      art: (episode ? (item.grandparentArt ?? item.art) : item.art) ?? item.thumb,
+      action: Library.progress(item) === undefined ? "Play" : "Resume",
+    };
+  },
+
+  /**
+   * Continue Watching under the hero: a full row drops the featured item so it is not shown
+   * twice, as on iOS, Android and Desktop; a short row keeps it so the shelf never looks empty.
+   */
+  resumeShelf: (
+    continueWatching: readonly MediaItem[],
+    feature: Feature | undefined,
+  ): readonly MediaItem[] =>
+    feature !== undefined && continueWatching.length >= 4
+      ? continueWatching.filter((i) => i.ratingKey !== feature.item.ratingKey)
+      : continueWatching,
+} as const;
 
 export function ItemTile(props: {
   readonly server: VerifiedServer;
@@ -115,39 +171,33 @@ export function Home(props: {
   readonly onPlay: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onTune: (channel: Channel) => void;
-  readonly onSeeAll: (library: Library) => void;
+  readonly onOpenLibrary: (kind: MediaKind) => void;
 }) {
   const { server, libraries, channels, continueWatching } = props.catalog;
-  const featured = libraries.flatMap((l) => l.items).find(canWatchTogether);
+  const feature = Feature.of(props.catalog);
+  const resume = Feature.resumeShelf(continueWatching, feature);
   return (
     <main className="web-home">
-      {featured ? (
+      {feature ? (
         <Hero
-          title={featured.title}
-          meta={[
-            featured.year,
-            featured.duration ? `${Math.round(featured.duration / 60000)} min` : undefined,
-          ].flatMap((v) => (v === undefined ? [] : [String(v)]))}
-          {...(featured.summary ? { synopsis: featured.summary } : {})}
-          {...(featured.art || featured.thumb
-            ? {
-                backdropUrl: Library.imageUrl(
-                  server,
-                  featured.art ?? featured.thumb ?? "",
-                  1920,
-                  1080,
-                ),
-              }
+          title={feature.title}
+          meta={feature.meta}
+          {...(feature.item.summary ? { synopsis: feature.item.summary } : {})}
+          {...(feature.art
+            ? { backdropUrl: Library.imageUrl(server, feature.art, 1920, 1080) }
             : {})}
-          primary={{ label: "▶ Play", onPress: () => props.onPlay(featured) }}
-          secondary={{ label: "Watch Together", onPress: () => props.onWatchTogether(featured) }}
+          primary={{ label: feature.action, onPress: () => props.onPlay(feature.item) }}
+          secondary={{
+            label: "Watch Together",
+            onPress: () => props.onWatchTogether(feature.item),
+          }}
         />
       ) : null}
-      {continueWatching.length > 0 ? (
+      {resume.length > 0 ? (
         <Shelf
           id="shelf-continue-watching"
           title="Continue Watching"
-          items={continueWatching}
+          items={resume}
           itemKey={(i) => i.ratingKey}
           renderTile={(item, nav) => (
             <ResumeTile server={server} item={item} onSelect={props.onSelect} nav={nav} />
@@ -162,6 +212,7 @@ export function Home(props: {
             key={library.section.key}
             id={`shelf-${library.section.key}`}
             title={library.section.title || MediaKind.label(library.kind)}
+            subtitle={server.name}
             items={items}
             itemKey={(i) => i.ratingKey}
             renderTile={(item, nav) => (
@@ -173,7 +224,7 @@ export function Home(props: {
                 nav={nav}
               />
             )}
-            {...(library.kind === "liveTv" ? {} : { onSeeAll: () => props.onSeeAll(library) })}
+            onSeeAll={() => props.onOpenLibrary(library.kind)}
           />
         );
       })}
@@ -181,21 +232,36 @@ export function Home(props: {
         <Shelf
           id="shelf-live-tv"
           title="Live TV"
+          subtitle={server.name}
           items={channels}
           itemKey={(ch) => ch.id}
           renderTile={(ch, nav) => (
-            <Tile
-              shape={{ kind: "channel", badge: ch.vcn ?? ch.callSign ?? "TV", live: true }}
-              title={ch.title}
-              {...(ch.callSign && ch.callSign !== ch.title ? { subtitle: ch.callSign } : {})}
-              {...(ch.thumb ? { imageUrl: Library.imageUrl(server, ch.thumb, 640, 360) } : {})}
-              onSelect={() => props.onTune(ch)}
-              {...nav}
-            />
+            <ChannelTile server={server} channel={ch} onTune={props.onTune} nav={nav} />
           )}
+          onSeeAll={() => props.onOpenLibrary("liveTv")}
         />
       ) : null}
     </main>
+  );
+}
+
+/** A tunable channel card; tuning starts playback directly. */
+export function ChannelTile(props: {
+  readonly server: VerifiedServer;
+  readonly channel: Channel;
+  readonly onTune: (channel: Channel) => void;
+  readonly nav?: ShelfTileNav;
+}) {
+  const { channel: ch, server } = props;
+  return (
+    <Tile
+      shape={{ kind: "channel", badge: ch.vcn ?? ch.callSign ?? "TV", live: true }}
+      title={ch.title}
+      {...(ch.callSign && ch.callSign !== ch.title ? { subtitle: ch.callSign } : {})}
+      {...(ch.thumb ? { imageUrl: Library.imageUrl(server, ch.thumb, 640, 360) } : {})}
+      onSelect={() => props.onTune(ch)}
+      {...props.nav}
+    />
   );
 }
 

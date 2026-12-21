@@ -23,6 +23,8 @@ export type ShelfTileNav = {
 export type ShelfProps<T> = {
   readonly id: string;
   readonly title: string;
+  /** Quiet context under the title, for example which server the row comes from. */
+  readonly subtitle?: string;
   readonly items: readonly T[];
   readonly itemKey: (item: T) => string;
   readonly renderTile: (item: T, nav: ShelfTileNav) => ReactNode;
@@ -79,16 +81,19 @@ export function Shelf<T>(props: ShelfProps<T>) {
 
   return (
     <section className="mpx-shelf" data-mpx-shelf={props.id} aria-labelledby={titleId}>
-      <h2 className="mpx-shelf__title" id={titleId}>
-        {onSeeAll ? (
-          <button type="button" className="mpx-shelf__link" onClick={onSeeAll}>
-            {props.title}
-            <span aria-hidden="true"> ›</span>
-          </button>
-        ) : (
-          props.title
-        )}
-      </h2>
+      <header className="mpx-shelf__header">
+        <h2 className="mpx-shelf__title" id={titleId}>
+          {onSeeAll ? (
+            <button type="button" className="mpx-shelf__link" onClick={onSeeAll}>
+              {props.title}
+              <span aria-hidden="true"> ›</span>
+            </button>
+          ) : (
+            props.title
+          )}
+        </h2>
+        {props.subtitle ? <p className="mpx-shelf__subtitle">{props.subtitle}</p> : null}
+      </header>
       <div className="mpx-shelf__row" ref={list} role="list" onKeyDown={onKeyDown}>
         {props.items.map((item, index) => (
           <div role="listitem" key={props.itemKey(item)}>

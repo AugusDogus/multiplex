@@ -7,12 +7,13 @@ import { createWebClient, type WebClient } from "../client/index";
 import { type Channel, MediaKind, type MediaItem } from "../client/library";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
-import { MultiplexLimits, MultiplexLogo, PlayerIcon, Sheet } from "../components/ui";
+import { MultiplexLimits, MultiplexLogo, Sheet } from "../components/ui";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { Details } from "./Details";
-import { type Catalog, Home, HomeSkeleton } from "./Home";
-import { LibraryView } from "./LibraryView";
-import { CommandPalette, Keys, paletteKeys, ShortcutsDialog } from "./CommandPalette";
+import { connectionLabel, type Destination, Header } from "./Header";
+import { type Catalog, Feature, Home, HomeSkeleton } from "./Home";
+import { LibraryTabs, LibraryView } from "./LibraryView";
+import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import type { PaletteAction } from "./palette";
 import { Invite, Profiles } from "./People";
 import { Route } from "./router";
@@ -39,8 +40,12 @@ type Joined = {
   readonly server: VerifiedServer;
 };
 
-/** The page under any sheet: Home or one library section. */
-type View = { readonly kind: "Home" } | { readonly kind: "Library"; readonly sectionKey: string };
+/** The page under any sheet: one of the three top-level destinations. */
+type View =
+  | { readonly kind: "Home" }
+  /** `media` is `null` until a tab is picked: the Library then shows the server's first kind. */
+  | { readonly kind: "Library"; readonly media: MediaKind | null }
+  | { readonly kind: "Rooms" };
 
 /** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
 type Stage =
@@ -55,7 +60,6 @@ type Modal =
   | { readonly kind: "Palette" }
   | { readonly kind: "Shortcuts" }
   | { readonly kind: "Invite"; readonly item: MediaItem }
-  | { readonly kind: "Rooms" }
   | { readonly kind: "Settings" };
 
 /** Why a sign-in could not be loaded; only `Rejected` means the token itself is no good. */
@@ -162,9 +166,17 @@ function boot(): Screen {
 
 const currentRoute = () => Route.parse(window.location.href);
 
-/** The view a route is drawn over: its own library, else Home. */
-const viewOf = (route: Route | undefined): View =>
-  route?.kind === "Library" ? { kind: "Library", sectionKey: route.sectionKey } : home;
+/** The view a route is drawn over: its own destination, else Home. */
+function viewOf(route: Route | undefined): View {
+  switch (route?.kind) {
+    case "Library":
+      return { kind: "Library", media: route.media };
+    case "Rooms":
+      return { kind: "Rooms" };
+    default:
+      return home;
+  }
+}
 
 function routeOf(view: View, stage: Stage): Route {
   switch (stage.kind) {
@@ -175,7 +187,7 @@ function routeOf(view: View, stage: Stage): Route {
     case "Together":
       return { kind: "Room", roomId: stage.joined.room.id };
     case "None":
-      return view.kind === "Home" ? Route.home : { kind: "Library", sectionKey: view.sectionKey };
+      return view;
   }
 }
 
@@ -300,18 +312,25 @@ export function App() {
     // Boot only: later screens never re-read the saved session.
   }, []);
 
-  // A section the live catalog does not have (removed, or another server's) falls back to Home.
-  const missingLibrary =
+  // A kind the live catalog does not have (removed, or another server's) falls back to the
+  // Library's first tab, so the address never names a tab that is not shown.
+  const missingKind =
     screen.kind === "Ready" &&
     screen.freshness === "Live" &&
     view.kind === "Library" &&
-    !screen.ready.catalog.libraries.some((l) => l.section.key === view.sectionKey);
+    view.media !== null &&
+    !LibraryTabs.available(screen.ready.catalog).includes(view.media)
+      ? view.media
+      : null;
   useEffect(() => {
-    if (!missingLibrary) return;
-    setNotice("That library is not on this server, so you are on Home.");
-    setView(home);
-    if (stageRef.current.kind === "None") write(Route.home, "replace");
-  }, [missingLibrary]);
+    if (missingKind === null) return;
+    setNotice(
+      `This server has no ${MediaKind.label(missingKind)} library, so you are on its first one.`,
+    );
+    const fallback: View = { kind: "Library", media: null };
+    setView(fallback);
+    if (stageRef.current.kind === "None") write(fallback, "replace");
+  }, [missingKind]);
 
   // ⌘K / Ctrl K toggles the palette anywhere; `/` opens it and `?` lists shortcuts when not typing.
   const ready = screen.kind === "Ready";
@@ -424,11 +443,13 @@ export function App() {
   if (screen.kind === "Loading")
     return (
       <div className="web-shell">
-        <header className="web-header">
-          <span className="web-brand">
-            <MultiplexLogo />
-            Multiplex
-          </span>
+        <header className="web-header" data-surface="Glass">
+          <div className="web-header__start">
+            <span className="web-brand">
+              <MultiplexLogo />
+              <span className="web-brand__word">Multiplex</span>
+            </span>
+          </div>
         </header>
         <HomeSkeleton label={screen.label} />
       </div>
@@ -569,9 +590,18 @@ export function App() {
     go(view, { kind: "Details", item });
   }
 
-  function openLibrary(sectionKey: string) {
-    go({ kind: "Library", sectionKey }, idle);
+  /** Open a top-level destination from the header, palette or a shelf, at the top of the page. */
+  function open(next: View) {
+    go(next, idle);
     window.scrollTo({ top: 0 });
+  }
+
+  const openLibrary = (media: MediaKind | null) => open({ kind: "Library", media });
+
+  function navigate(destination: Destination) {
+    if (destination === "Home") open(home);
+    else if (destination === "Library") openLibrary(null);
+    else open({ kind: "Rooms" });
   }
 
   async function enterRoom(
@@ -636,7 +666,10 @@ export function App() {
     const seq = ++navSeq.current;
     // Pages draw over the current view; Home, a library or an unknown address replace it.
     const backdrop =
-      route === undefined || route.kind === "Home" || route.kind === "Library"
+      route === undefined ||
+      route.kind === "Home" ||
+      route.kind === "Library" ||
+      route.kind === "Rooms"
         ? viewOf(route)
         : view;
     const fallBack = (message: string) => {
@@ -650,6 +683,7 @@ export function App() {
     switch (route.kind) {
       case "Home":
       case "Library":
+      case "Rooms":
         return settle(backdrop, idle);
       case "Item":
         return void resolveItem(route.ratingKey).then((result) => {
@@ -736,30 +770,23 @@ export function App() {
     await enterRoom(room.success, item, catalog.server, "push", seq);
   }
 
-  const library =
-    view.kind === "Library"
-      ? catalog.libraries.find((l) => l.section.key === view.sectionKey)
-      : undefined;
-
   const actions: readonly PaletteAction[] = [
-    { id: "home", label: "Home", group: "Go to", icon: "home", run: () => go(home, idle) },
-    ...catalog.libraries
-      .filter((l) => l.kind !== "liveTv")
-      .map((l): PaletteAction => ({
-        id: `library-${l.section.key}`,
-        label: l.section.title || MediaKind.label(l.kind),
-        group: "Go to",
-        icon: "library",
-        keywords: ["library", MediaKind.label(l.kind)],
-        run: () => openLibrary(l.section.key),
-      })),
+    { id: "home", label: "Home", group: "Go to", icon: "home", run: () => open(home) },
+    ...LibraryTabs.available(catalog).map((kind): PaletteAction => ({
+      id: `library-${kind}`,
+      label: MediaKind.label(kind),
+      group: "Go to",
+      icon: "library",
+      keywords: ["library"],
+      run: () => openLibrary(kind),
+    })),
     {
       id: "rooms",
       label: "Watch Together rooms",
       group: "Go to",
       icon: "users",
       keywords: ["open", "join", "party"],
-      run: () => setModal({ kind: "Rooms" }),
+      run: () => open({ kind: "Rooms" }),
     },
     ...servers
       .filter((s) => s.machineIdentifier !== catalog.server.machineIdentifier)
@@ -802,52 +829,23 @@ export function App() {
 
   const closeModal = () => setModal(closed);
 
+  const overHero = view.kind === "Home" && Feature.of(catalog) !== undefined;
+
   return (
-    <div className="web-shell">
-      <header className="web-header">
-        <button type="button" className="web-brand" onClick={() => go(home, idle)}>
-          <MultiplexLogo />
-          Multiplex
-        </button>
-        {servers.length > 1 ? (
-          <ServerSwitcher servers={servers} current={catalog.server} onSwitch={switchServer} />
-        ) : (
-          <span className="web-muted">{catalog.server.name}</span>
-        )}
-        {status ? (
-          <span className="web-muted" role="status">
-            {status}
-          </span>
-        ) : null}
-        <span className="web-spacer" />
-        <button
-          type="button"
-          className="web-search-trigger"
-          aria-label="Search or jump to"
-          aria-keyshortcuts="Meta+K Control+K /"
-          onClick={() => setModal({ kind: "Palette" })}
-        >
-          <PlayerIcon name="search" small />
-          <span className="web-search-trigger__label">Search</span>
-          <Keys keys={paletteKeys} />
-        </button>
-        <button
-          type="button"
-          className="mpx-button"
-          data-variant="secondary"
-          onClick={() => setModal({ kind: "Rooms" })}
-        >
-          Rooms
-        </button>
-        <button
-          type="button"
-          className="mpx-button"
-          data-variant="ghost"
-          onClick={() => setModal({ kind: "Settings" })}
-        >
-          {session.user.title}
-        </button>
-      </header>
+    <div className="web-shell" data-bleed={overHero}>
+      <Header
+        destination={view.kind}
+        overHero={overHero}
+        status={status}
+        session={session}
+        servers={servers}
+        server={catalog.server}
+        onNavigate={navigate}
+        onSearch={() => setModal({ kind: "Palette" })}
+        onSwitchServer={(id) => void switchServer(id)}
+        onSettings={() => setModal({ kind: "Settings" })}
+        onSignOut={signOut}
+      />
       {notice ? (
         <p className="web-notice web-notice--page" role="alert">
           {notice}{" "}
@@ -861,17 +859,26 @@ export function App() {
           </button>
         </p>
       ) : null}
-      {view.kind === "Library" && library ? (
+      {view.kind === "Library" ? (
         <LibraryView
-          key={`${catalog.server.machineIdentifier}-${library.section.key}`}
+          key={catalog.server.machineIdentifier}
           client={client}
           catalog={catalog}
-          library={library}
+          media={view.media}
+          onKind={(media) => go({ kind: "Library", media }, idle, "replace")}
           onSelect={openDetails}
-          onBack={() => back(home)}
+          onTune={tune}
         />
-      ) : view.kind === "Library" ? (
-        <HomeSkeleton label="Opening library…" />
+      ) : view.kind === "Rooms" ? (
+        <main className="web-rooms">
+          <header className="web-library__header">
+            <h1 className="web-library__title">Rooms</h1>
+            <p className="web-muted">
+              Join a Watch Together room by ID, or pick one you are invited to.
+            </p>
+          </header>
+          <Rooms client={client} session={session} onJoin={(id) => void joinRoom(id, "push")} />
+        </main>
       ) : (
         <Home
           catalog={catalog}
@@ -879,7 +886,7 @@ export function App() {
           onPlay={play}
           onWatchTogether={(item) => setModal({ kind: "Invite", item })}
           onTune={tune}
-          onSeeAll={(l) => openLibrary(l.section.key)}
+          onOpenLibrary={openLibrary}
         />
       )}
       <Sheet
@@ -914,23 +921,6 @@ export function App() {
             session={session}
             item={modal.item}
             onStart={(users) => startRoom(modal.item, users)}
-          />
-        ) : null}
-      </Sheet>
-      <Sheet
-        open={modal.kind === "Rooms"}
-        title="Watch Together rooms"
-        placement="side"
-        onClose={closeModal}
-      >
-        {modal.kind === "Rooms" ? (
-          <Rooms
-            client={client}
-            session={session}
-            onJoin={(id) => {
-              closeModal();
-              void joinRoom(id, "push");
-            }}
           />
         ) : null}
       </Sheet>
@@ -1128,32 +1118,6 @@ function Rooms(props: {
 }
 
 type Theme = "system" | "light" | "dark";
-
-/** Header pill for picking which verified server to browse. */
-function ServerSwitcher(props: {
-  readonly servers: readonly VerifiedServer[];
-  readonly current: VerifiedServer;
-  readonly onSwitch: (machineIdentifier: string) => void;
-}) {
-  return (
-    <label className="web-server-pill">
-      <span className="mpx-visually-hidden">Server</span>
-      <select
-        value={props.current.machineIdentifier}
-        onChange={(e) => props.onSwitch(e.target.value)}
-      >
-        {props.servers.map((server) => (
-          <option key={server.machineIdentifier} value={server.machineIdentifier}>
-            {server.name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-const connectionLabel = (server: VerifiedServer) =>
-  server.local ? "local" : server.relay ? "relay" : "remote";
 
 function Settings(props: {
   readonly ready: Ready;

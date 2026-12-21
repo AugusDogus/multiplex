@@ -1,11 +1,12 @@
 import type { CSSProperties } from "react";
+import { PlayerIcon } from "./PlayerIcon";
 import { SeatDots, type SeatView } from "./Room";
 
 type HeroAction = { readonly label: string; readonly onPress: () => void };
 
 export type HeroProps = {
   readonly title: string;
-  readonly overline?: string;
+  /** Eyebrow facts above the title (year, runtime, episode code), joined with middots. */
   readonly meta?: readonly string[];
   readonly synopsis?: string;
   readonly backdropUrl?: string;
@@ -14,7 +15,9 @@ export type HeroProps = {
    * design token, so it may be any CSS colour; defaults to the Multiplex accent.
    */
   readonly keyColor?: string;
+  /** Solid play action (Play or Resume). */
   readonly primary: HeroAction;
+  /** Glass Watch Together action. */
   readonly secondary: HeroAction;
   /** Active Watch Together seats for this title. */
   readonly seats?: readonly SeatView[];
@@ -31,11 +34,10 @@ export function Hero(props: HeroProps) {
       ) : null}
       <div className="mpx-hero__wash" aria-hidden="true" />
       <div className="mpx-hero__body">
-        {props.overline ? <p className="mpx-hero__overline">{props.overline}</p> : null}
-        <h1 className="mpx-hero__title">{props.title}</h1>
         {props.meta && props.meta.length > 0 ? (
           <p className="mpx-hero__meta">{props.meta.join(" · ")}</p>
         ) : null}
+        <h1 className="mpx-hero__title">{props.title}</h1>
         {props.synopsis ? <p className="mpx-hero__synopsis">{props.synopsis}</p> : null}
         <div className="mpx-hero__actions">
           <button
@@ -44,14 +46,16 @@ export function Hero(props: HeroProps) {
             data-variant="primary"
             onClick={props.primary.onPress}
           >
+            <PlayerIcon name="play" small />
             {props.primary.label}
           </button>
           <button
             type="button"
             className="mpx-button"
-            data-variant="secondary"
+            data-variant="glass"
             onClick={props.secondary.onPress}
           >
+            <PlayerIcon name="users" small />
             {props.secondary.label}
           </button>
         </div>

@@ -1,11 +1,14 @@
 import { Result, Schema as S } from "effect";
+import { MediaKind } from "../client/library";
 
 /**
  * Every address the web app answers, as one value. The address bar is the source of truth for
  * the page: Back/Forward and reloads restore it, and in-app navigation writes it.
  *
  * - `/` Home
- * - `/library/:sectionKey` one library section
+ * - `/library` the Library, on the first kind the server has
+ * - `/library/:kind` the Library on one kind (`movies`, `tv`, `music`, `live-tv`, `photos`)
+ * - `/rooms` Watch Together rooms
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
  * - `/room/:roomId` a Watch Together room; `/r/:roomId` and `?roomId=` (companion and shared
@@ -15,13 +18,35 @@ import { Result, Schema as S } from "effect";
  */
 export type Route =
   | { readonly kind: "Home" }
-  | { readonly kind: "Library"; readonly sectionKey: string }
+  /** `media` is `null` at bare `/library`: the app shows the first kind the server has. */
+  | { readonly kind: "Library"; readonly media: MediaKind | null }
+  | { readonly kind: "Rooms" }
   | { readonly kind: "Item"; readonly ratingKey: string }
   | { readonly kind: "Watch"; readonly ratingKey: string }
   | { readonly kind: "Room"; readonly roomId: string };
 
 const keyPattern = /^[A-Za-z0-9_-]{1,128}$/;
-const keyedPath = /^\/(library|item|watch|room|r)\/([^/]+)\/?$/;
+const keyedPath = /^\/(item|watch|room|r)\/([^/]+)\/?$/;
+const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
+const roomsPath = /^\/rooms\/?$/;
+
+/** URL segment for each media kind; kebab-case so addresses read naturally. */
+const kindSlugs = {
+  movies: "movies",
+  tv: "tv",
+  music: "music",
+  liveTv: "live-tv",
+  photos: "photos",
+} as const satisfies Record<MediaKind, string>;
+
+const kindOfSlug = (slug: string): MediaKind | undefined =>
+  MediaKind.all.find((kind) => kindSlugs[kind] === slug);
+
+function library(slug: string | undefined): Route | undefined {
+  if (slug === undefined) return { kind: "Library", media: null };
+  const media = kindOfSlug(slug);
+  return media === undefined ? undefined : { kind: "Library", media };
+}
 
 const decodeSegment = (segment: string) => {
   try {
@@ -36,8 +61,6 @@ const isKey = (value: string | undefined): value is string =>
 
 function keyed(prefix: string, key: string): Route | undefined {
   switch (prefix) {
-    case "library":
-      return { kind: "Library", sectionKey: key };
     case "item":
       return { kind: "Item", ratingKey: key };
     case "watch":
@@ -65,6 +88,9 @@ export const Route = {
     const roomId = url.searchParams.get("roomId");
     if (roomId !== null && isKey(roomId)) return { kind: "Room", roomId };
     if (url.pathname === "/" || url.pathname === "") return Route.home;
+    if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
+    const shelf = libraryPath.exec(url.pathname);
+    if (shelf) return library(shelf[1]);
     const match = keyedPath.exec(url.pathname);
     const prefix = match?.[1];
     const key = match?.[2] === undefined ? undefined : decodeSegment(match[2]);
@@ -77,7 +103,9 @@ export const Route = {
       case "Home":
         return "/";
       case "Library":
-        return `/library/${encodeURIComponent(route.sectionKey)}`;
+        return route.media === null ? "/library" : `/library/${kindSlugs[route.media]}`;
+      case "Rooms":
+        return "/rooms";
       case "Item":
         return `/item/${encodeURIComponent(route.ratingKey)}`;
       case "Watch":

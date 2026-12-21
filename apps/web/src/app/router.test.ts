@@ -6,14 +6,18 @@ const at = (path: string) => Route.parse(`https://app.multiplex.gg${path}`);
 describe("Route.parse", () => {
   test("every page has an address", () => {
     expect(at("/")).toEqual({ kind: "Home" });
-    expect(at("/library/1")).toEqual({ kind: "Library", sectionKey: "1" });
+    expect(at("/library")).toEqual({ kind: "Library", media: null });
+    expect(at("/library/movies")).toEqual({ kind: "Library", media: "movies" });
+    expect(at("/rooms")).toEqual({ kind: "Rooms" });
     expect(at("/item/42")).toEqual({ kind: "Item", ratingKey: "42" });
     expect(at("/watch/42")).toEqual({ kind: "Watch", ratingKey: "42" });
     expect(at("/room/film-night_2")).toEqual({ kind: "Room", roomId: "film-night_2" });
   });
 
   test("a trailing slash, query and hash do not change the page", () => {
-    expect(at("/library/1/")).toEqual({ kind: "Library", sectionKey: "1" });
+    expect(at("/library/tv/")).toEqual({ kind: "Library", media: "tv" });
+    expect(at("/library/?sort=year")).toEqual({ kind: "Library", media: null });
+    expect(at("/rooms/")).toEqual({ kind: "Rooms" });
     expect(at("/item/42?ref=shelf#top")).toEqual({ kind: "Item", ratingKey: "42" });
   });
 
@@ -22,7 +26,7 @@ describe("Route.parse", () => {
     expect(at("/r/abc123")).toEqual({ kind: "Room", roomId: "abc123" });
     expect(at("/r/abc123/")).toEqual({ kind: "Room", roomId: "abc123" });
     // A room link wins over whatever page it was appended to.
-    expect(at("/library/1?roomId=abc123")).toEqual({ kind: "Room", roomId: "abc123" });
+    expect(at("/library/movies?roomId=abc123")).toEqual({ kind: "Room", roomId: "abc123" });
   });
 
   test("/watch/<key> is solo playback, not a room link", () => {
@@ -40,17 +44,36 @@ describe("Route.parse", () => {
 
   test("unknown paths have no page, so the app can fall back instead of guessing", () => {
     expect(at("/settings")).toBeUndefined();
-    expect(at("/library")).toBeUndefined();
-    expect(at("/library/1/extra")).toBeUndefined();
+    expect(at("/library/movies/extra")).toBeUndefined();
+    expect(at("/rooms/abc")).toBeUndefined();
     expect(at("/movies/1")).toBeUndefined();
     expect(at("//evil.example/item/1")).toBeUndefined();
+  });
+});
+
+describe("Library addresses", () => {
+  test("every media kind has a readable slug that round-trips", () => {
+    expect(at("/library/tv")).toEqual({ kind: "Library", media: "tv" });
+    expect(at("/library/music")).toEqual({ kind: "Library", media: "music" });
+    expect(at("/library/live-tv")).toEqual({ kind: "Library", media: "liveTv" });
+    expect(at("/library/photos")).toEqual({ kind: "Library", media: "photos" });
+    expect(Route.format({ kind: "Library", media: "liveTv" })).toBe("/library/live-tv");
+  });
+
+  test("section keys, internal kind names and unknown kinds have no page", () => {
+    expect(at("/library/1")).toBeUndefined();
+    expect(at("/library/liveTv")).toBeUndefined();
+    expect(at("/library/Movies")).toBeUndefined();
+    expect(at("/library/podcasts")).toBeUndefined();
   });
 });
 
 describe("Route.format", () => {
   const routes: readonly Route[] = [
     { kind: "Home" },
-    { kind: "Library", sectionKey: "3" },
+    { kind: "Library", media: null },
+    { kind: "Library", media: "movies" },
+    { kind: "Rooms" },
     { kind: "Item", ratingKey: "9001" },
     { kind: "Watch", ratingKey: "9001" },
     { kind: "Room", roomId: "movie-night" },
@@ -59,7 +82,9 @@ describe("Route.format", () => {
   test("canonical addresses", () => {
     expect(routes.map(Route.format)).toEqual([
       "/",
-      "/library/3",
+      "/library",
+      "/library/movies",
+      "/rooms",
       "/item/9001",
       "/watch/9001",
       "/room/movie-night",

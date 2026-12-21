@@ -73,7 +73,9 @@ export function Tile(props: TileProps) {
             aria-valuenow={Math.round(shown * 100)}
             aria-label="Watched"
           >
-            <span style={{ inlineSize: `${shown * 100}%` }} />
+            <span className="mpx-tile__track">
+              <span style={{ inlineSize: `${shown * 100}%` }} />
+            </span>
           </span>
         ) : null}
       </span>

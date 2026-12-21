@@ -60,6 +60,10 @@ describe("Tile", () => {
     expect(poster).toContain('data-shape="poster"');
     expect(poster).toContain('aria-label="First Light, 2024"');
     expect(poster).toContain('aria-valuenow="25"');
+    // Progress is an inset rounded pill over a vignette, not a flush edge line.
+    expect(poster).toMatch(
+      /class="mpx-tile__progress"[^>]*><span class="mpx-tile__track"><span style="inline-size:25%"><\/span>/,
+    );
 
     const channel = renderToStaticMarkup(
       <Tile

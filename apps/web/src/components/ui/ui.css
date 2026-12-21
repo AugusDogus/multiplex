@@ -31,6 +31,19 @@
   /* Scrollbars stay monochrome and quiet against glass panels; hover lifts the thumb. */
   --web-scrollbar-thumb: var(--mpx-color-surface4);
   --web-scrollbar-thumb-hover: var(--mpx-color-text-tertiary);
+  /* Inset for overlays inside artwork (progress pills, badges): a ten-point step on tier 1. */
+  --web-inset: calc(var(--mpx-poster-gap) * 5 / 12);
+  /* Edge on media so light artwork never bleeds into the canvas; stronger on hover. */
+  --web-media-edge: color-mix(in srgb, var(--mpx-color-text-primary) 12%, transparent);
+  --web-media-edge-hover: color-mix(in srgb, var(--mpx-color-text-primary) 38%, transparent);
+  /* Translucent glass: header, nav pill and secondary hero actions over artwork. */
+  --web-glass: color-mix(in srgb, var(--mpx-color-canvas) 45%, transparent);
+  --web-glass-strong: color-mix(in srgb, var(--mpx-color-canvas) 78%, transparent);
+  --web-glass-edge: color-mix(in srgb, var(--mpx-color-text-primary) 14%, transparent);
+  --web-glass-fill: color-mix(in srgb, var(--mpx-color-text-primary) 14%, transparent);
+  --web-glass-blur: blur(calc(var(--mpx-focus-glow-radius) * 2));
+  /* The floating app header; pages without a full-bleed hero start below it. */
+  --web-header-block: calc(var(--mpx-poster-gap) * 3);
 }
 
 /* ---------- Scrollbars ---------- */
@@ -98,6 +111,12 @@
   background: transparent;
   color: var(--mpx-color-text-secondary);
 }
+.mpx-button[data-variant="glass"] {
+  background: var(--web-glass);
+  color: var(--mpx-color-text-primary);
+  box-shadow: inset 0 0 0 var(--mpx-min-stroke) var(--web-glass-edge);
+  backdrop-filter: var(--web-glass-blur);
+}
 .mpx-icon-button {
   padding: var(--web-space-2);
   min-inline-size: calc(var(--mpx-poster-gap) * 1.75);
@@ -134,6 +153,9 @@
   }
   .mpx-button[data-variant="ghost"]:hover {
     color: var(--mpx-color-text-primary);
+  }
+  .mpx-button[data-variant="glass"]:hover {
+    background: color-mix(in srgb, var(--web-glass-fill), var(--web-glass));
   }
 }
 
@@ -203,6 +225,16 @@
   block-size: 100%;
   object-fit: cover;
 }
+/* Hairline edge drawn over the artwork, so light posters keep a crisp outline. */
+.mpx-tile__art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--mpx-min-stroke) var(--web-media-edge);
+  pointer-events: none;
+  transition: box-shadow var(--mpx-duration-lift) var(--mpx-ease);
+}
 .mpx-tile__placeholder {
   font-family: var(--mpx-font-display);
   font-size: var(--mpx-font-size-display);
@@ -210,7 +242,7 @@
 }
 .mpx-tile__caption {
   display: grid;
-  gap: var(--web-space-1);
+  gap: calc(var(--web-space-1) / 2);
   min-inline-size: 0;
 }
 .mpx-tile__title,
@@ -225,6 +257,7 @@
 }
 .mpx-tile__subtitle {
   font-size: var(--mpx-font-size-overline);
+  font-variant-numeric: tabular-nums;
   color: var(--mpx-color-text-secondary);
 }
 .mpx-tile__badge {
@@ -263,17 +296,30 @@
   inline-size: calc(var(--mpx-poster-gap) * 0.75);
   block-size: calc(var(--mpx-poster-gap) * 0.75);
 }
+/* Resume progress: an inset rounded pill over a soft bottom vignette, never a flush edge line. */
 .mpx-tile__progress {
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
-  block-size: var(--mpx-transport-scrubber-height);
-  background: var(--web-scrim);
+  padding: calc(var(--web-inset) * 3) var(--web-inset) var(--web-inset);
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--mpx-color-canvas) 72%, transparent),
+    transparent
+  );
 }
-.mpx-tile__progress > span {
+.mpx-tile__track {
+  display: block;
+  block-size: var(--mpx-transport-scrubber-height);
+  overflow: hidden;
+  border-radius: var(--web-radius-pill);
+  background: color-mix(in srgb, var(--mpx-color-text-primary) 28%, transparent);
+}
+.mpx-tile__track > span {
   display: block;
   block-size: 100%;
-  background: var(--mpx-color-accent);
+  border-radius: inherit;
+  background: var(--mpx-color-text-primary);
 }
 
 /* Lift: the shared Multiplex focus state. Hover lifts only on real pointers. */
@@ -293,6 +339,9 @@
 @media (hover: hover) and (pointer: fine) {
   .mpx-tile:hover .mpx-tile__art {
     transform: scale(var(--mpx-focus-hover-scale));
+  }
+  .mpx-tile:hover .mpx-tile__art::after {
+    box-shadow: inset 0 0 0 var(--mpx-min-stroke) var(--web-media-edge-hover);
   }
 }
 
@@ -320,15 +369,26 @@
 
 .mpx-shelf {
   display: grid;
-  gap: var(--web-space-3);
-  padding-block: var(--web-space-3);
+  /* The row's own glow padding already separates it from the header. */
+  gap: 0;
+  padding-block: var(--web-space-2);
+}
+.mpx-shelf__header {
+  display: grid;
+  gap: calc(var(--web-space-1) / 2);
+  padding-inline: var(--web-gutter);
 }
 .mpx-shelf__title {
   margin: 0;
-  padding-inline: var(--web-gutter);
   font-family: var(--mpx-font-display);
-  font-size: var(--mpx-font-size-title);
+  font-size: var(--mpx-font-size-body);
   font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.mpx-shelf__subtitle {
+  margin: 0;
+  font-size: var(--mpx-font-size-overline);
+  color: var(--mpx-color-text-tertiary);
 }
 .mpx-shelf__link {
   font: inherit;
@@ -404,11 +464,15 @@
   position: relative;
   display: grid;
   align-items: end;
-  /* A little under the token height so the first shelf peeks above the fold. */
-  min-block-size: calc(var(--mpx-hero-height-vh) * 0.85vh);
+  /*
+   * Full-bleed under the floating header: the token height includes the header. Nine tenths of
+   * it keeps Continue Watching and the next shelf's heading whole above a 1440x900 fold instead
+   * of slicing that heading at the bottom edge.
+   */
+  min-block-size: calc(var(--mpx-hero-height-vh) * 0.9vh);
   overflow: hidden;
   isolation: isolate;
-  background: var(--mpx-color-surface1);
+  background: var(--mpx-color-canvas);
 }
 .mpx-hero__backdrop {
   position: absolute;
@@ -416,6 +480,11 @@
   inline-size: 100%;
   block-size: 100%;
   object-fit: cover;
+  /*
+   * Top framing: wide crops trim the bottom, so faces near the top of key art sit below the
+   * floating nav pill rather than behind it.
+   */
+  object-position: center top;
   z-index: -2;
 }
 .mpx-hero__wash {
@@ -423,6 +492,13 @@
   inset: 0;
   z-index: -1;
   background:
+    /* Top-down scrim: header controls stay legible over bright artwork. */
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--mpx-color-canvas) 72%, transparent),
+      transparent calc(var(--web-header-block) * 2.5)
+    ),
+    /* Bottom-up melt into the canvas, so the first shelf has no seam. */
     linear-gradient(
       to top,
       var(--mpx-color-canvas),
@@ -431,59 +507,84 @@
           var(--mpx-color-canvas) calc(var(--mpx-hero-scrim-opacity) * 100%),
           transparent
         )
-        35%,
-      transparent 75%
+        18%,
+      color-mix(in srgb, var(--mpx-color-canvas) 35%, transparent) 45%,
+      transparent 70%
+    ),
+    /* Reading side: the copy sits on a quiet left edge. */
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--mpx-color-canvas) 65%, transparent),
+      transparent 55%
     ),
     radial-gradient(
       ellipse at 15% 100%,
-      color-mix(in srgb, var(--hero-key) 45%, transparent),
+      color-mix(in srgb, var(--hero-key) 30%, transparent),
       transparent 65%
     );
 }
 .mpx-hero__body {
   display: grid;
-  gap: var(--web-space-3);
+  justify-items: start;
+  gap: var(--web-space-2);
   max-inline-size: max(
     calc(var(--mpx-hero-logo-max-width-pct) * 1%),
     calc(var(--mpx-poster-width) * 3)
   );
-  padding: var(--web-space-4) var(--web-gutter) var(--web-space-3);
+  /* The bottom step gives the actions room before the Continue Watching heading. */
+  padding: var(--web-header-block) var(--web-gutter) calc(var(--web-space-2) + var(--web-space-3));
 }
-.mpx-hero__overline {
+.mpx-hero__meta {
   margin: 0;
   font-size: var(--mpx-font-size-overline);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--hero-key);
+  font-variant-numeric: tabular-nums;
+  color: var(--mpx-color-text-secondary);
 }
 .mpx-hero__title {
   margin: 0;
   font-family: var(--mpx-font-display);
   font-size: var(--mpx-font-size-display);
-  line-height: 1.05;
-  letter-spacing: -0.02em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
   text-wrap: balance;
 }
-.mpx-hero__meta,
 .mpx-hero__synopsis {
   margin: 0;
+  max-inline-size: 60ch;
   color: var(--mpx-color-text-secondary);
   font-size: var(--mpx-font-size-caption);
-}
-.mpx-hero__synopsis {
-  font-size: var(--mpx-font-size-body);
+  line-height: 1.45;
   text-wrap: pretty;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
 }
 .mpx-hero__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--web-space-3);
+  gap: var(--web-space-2);
+  margin-block-start: var(--web-space-2);
+}
+.mpx-hero__actions .mpx-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--web-space-2);
+  min-block-size: calc(var(--mpx-poster-gap) * 1.8);
+  padding: var(--web-space-2) calc(var(--web-space-4) * 0.9);
+}
+.mpx-hero__actions .mpx-player-icon {
+  inline-size: 1.1em;
+  block-size: 1.1em;
+}
+.mpx-hero__actions [data-variant="primary"] .mpx-player-icon {
+  fill: currentColor;
 }
 .mpx-hero__seats {
   display: flex;
@@ -1397,6 +1498,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .mpx-tile__art,
+  .mpx-tile__art::after,
   .mpx-button,
   .mpx-icon-button,
   .mpx-sheet__panel,
