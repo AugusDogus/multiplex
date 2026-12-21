@@ -1,0 +1,240 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web_ts:
+    name: Web, CLI, Companion & Tear (TS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify generated design tokens are up to date
+        run: |
+          bun run tokens:build
+          git diff --exit-code packages/tokens/generated
+
+      - name: Lint, format, typecheck, and dead code
+        run: bun run check && bun run knip
+
+      - name: Build web app
+        run: bun --filter @multiplex/web build
+
+      - name: Run TypeScript unit and integration tests
+        run: bun run test
+
+      - name: Run TypeScript Tear MBT and system suites
+        run: bun --filter @multiplex/tear test:tear
+
+  desktop_rust:
+    name: Desktop & Core (Rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux graphics and GStreamer libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-libav \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            libwayland-dev \
+            libxkbcommon-dev
+
+      - name: Check formatting and Clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        run: env -u XDG_CACHE_HOME bun run test:rust
+
+      - name: Run Rust Tear host suite
+        run: |
+          bun install --frozen-lockfile
+          bunx --bun tear test crates/mpx-tear-host --fixed --runs 200
+
+      - name: Verify desktop executable name
+        run: |
+          cargo build -p mpx-desktop --bin multiplex
+          test -x target/debug/multiplex
+
+  consoles_c11:
+    name: C11 Core, Consoles & Host-Sim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install C11, TLS, and codec dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            pkg-config \
+            libssl-dev \
+            libavcodec-dev \
+            libavutil-dev
+
+      - name: Cache Mbed TLS 3.6.3
+        id: mbedtls_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/mbedtls-3.6.3
+          key: ${{ runner.os }}-mbedtls-3.6.3
+
+      - name: Build Mbed TLS 3.6.3
+        if: steps.mbedtls_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2 \
+            | tar -xj -C /tmp
+          cmake -S /tmp/mbedtls-3.6.3 -B /tmp/mbedtls-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TESTING=OFF \
+            -DENABLE_PROGRAMS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$HOME/.local/mbedtls-3.6.3"
+          cmake --build /tmp/mbedtls-build -j"$(nproc)"
+          cmake --install /tmp/mbedtls-build
+          rm -rf /tmp/mbedtls-3.6.3 /tmp/mbedtls-build
+
+      - name: Export Mbed TLS pkg-config path
+        run: |
+          echo "PKG_CONFIG_PATH=$HOME/.local/mbedtls-3.6.3/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Run C11 core, zero-malloc, ASan/UBSan, TLS, and 11 HAL contracts
+        run: bun run test:c
+
+      - name: Run C11 Tear host suite
+        run: |
+          bun install --frozen-lockfile
+          bunx --bun tear test --host packages/mpx-core/build/mpx_tear_host --fixed --runs 200
+
+      - name: Run host-sim 480i/1080p visual oracle and 2-client HTTPS/WSS sync tests
+        run: make -C apps/consoles/host-sim run test
+
+      - name: Build GameCube (multiplex.dol) and Wii (boot.dol) via devkitPPC
+        run: |
+          docker build -f apps/consoles/gx-common/Containerfile -t multiplex-devkitppc:latest apps/consoles/gx-common
+          docker run --rm -v "$PWD:/workspace" -w /workspace multiplex-devkitppc:latest sh -eu -c '
+            make -C apps/consoles/gamecube
+            make -C apps/consoles/wii
+          '
+          test -s apps/consoles/gamecube/build/multiplex.dol
+          test -s apps/consoles/wii/build/boot.dol
+
+  android:
+    name: Android (Kotlin & APK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37.1
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android core tests, unit tests, and debug APK build
+        working-directory: apps/android
+        run: |
+          ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+          test -s app/build/outputs/apk/debug/multiplex-debug.apk
+
+      - name: Run Android Kotlin Tear host suite
+        run: |
+          bun install --frozen-lockfile
+          bunx --bun tear test --host apps/android/core/tear-host --fixed --runs 200
+
+  apple_linux:
+    name: Apple Core (Swift 6.2 Linux)
+    runs-on: ubuntu-24.04
+    container:
+      image: swift:6.2
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run MultiplexCore tests with warnings as errors
+        working-directory: apps/apple
+        run: swift test -Xswiftc -warnings-as-errors
+
+      - name: Build MultiplexTearHost
+        working-directory: apps/apple
+        run: swift build --product MultiplexTearHost
+
+  apple_macos:
+    name: Apple iOS App (Xcode)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Swift package tests
+        working-directory: apps/apple
+        run: swift test
+
+      - name: Build Multiplex.app for iOS Simulator
+        working-directory: apps/apple
+        run: |
+          xcodebuild \
+            -project MultiplexApp.xcodeproj \
+            -scheme MultiplexiOS \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          test -d build/DerivedData/Build/Products/Debug-iphonesimulator/Multiplex.app
