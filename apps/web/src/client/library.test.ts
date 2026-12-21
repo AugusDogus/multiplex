@@ -276,7 +276,7 @@ describe("streams and markers", () => {
     expect(Library.isWatched({ ...show, leafCount: 4, viewedLeafCount: 4 })).toBe(true);
     expect(Library.isWatched({ ...show, leafCount: 4, viewedLeafCount: 3 })).toBe(false);
     expect(Library.episodeCode({ ...movie("3"), type: "episode", parentIndex: 1, index: 2 })).toBe(
-      "S01E02",
+      "S1 · E2",
     );
   });
 });

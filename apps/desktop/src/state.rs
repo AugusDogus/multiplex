@@ -438,6 +438,7 @@ pub struct DesktopState {
     pub(crate) overlays: crate::overlays::Overlays,
     pub(crate) cinema: Cinema,
     pub(crate) shows: Vec<crate::catalog::Show>,
+    pub(crate) synopses: crate::catalog::Synopses,
     picked: Option<Box<MediaItem>>,
     pending_room: Option<String>,
     pub(crate) servers: Vec<String>,
@@ -489,6 +490,7 @@ impl DesktopState {
             overlays: Default::default(),
             cinema: Cinema::default(),
             shows: vec![],
+            synopses: Default::default(),
             picked: None,
             pending_room: None,
             servers: vec![],
@@ -885,6 +887,7 @@ impl DesktopState {
                     self.user_name = None;
                     self.servers.clear();
                     self.shows.clear();
+                    self.synopses.clear();
                     self.picked = None;
                     self.shelves.clear();
                     self.guide.clear();
@@ -927,8 +930,9 @@ impl DesktopState {
                     }
                     self.set_offset(&key, 0);
                 }
-                Update::Recent(shelf, art) => {
+                Update::Recent(shelf, synopses, art) => {
                     self.art.extend(art);
+                    self.synopses = synopses;
                     self.shelves.truncate(crate::catalog::TABS.len());
                     if let Some(shelf) = shelf {
                         for item in &shelf.items {
@@ -1013,6 +1017,7 @@ impl DesktopState {
         self.panel = Panel::Closed;
         self.input = Input::Browse;
         self.shows = catalog.shows;
+        self.synopses = catalog.synopses;
         self.picked = None;
         self.watched = catalog.watched;
         self.art = art;

@@ -69,19 +69,25 @@ export type Feature = {
 };
 
 export const Feature = {
-  /** Episodes present as their show (show art and title) with the episode as eyebrow. */
+  /**
+   * Episodes present as their show (show art and title) with the episode in the meta line:
+   * `S10 · E10 · The White Hole · 4m left`. Resuming items show the time left, not the runtime.
+   */
   of: (catalog: Catalog): Feature | undefined => {
     const item =
       catalog.continueWatching.find(canWatchTogether) ??
       catalog.libraries.flatMap((l) => l.items).find(canWatchTogether);
     if (item === undefined) return undefined;
     const episode = item.type === "episode";
+    const time =
+      item.viewOffset && item.duration && item.viewOffset < item.duration
+        ? `${runtime(item.duration - item.viewOffset)} left`
+        : item.duration
+          ? runtime(item.duration)
+          : undefined;
     const meta = episode
-      ? [Library.episodeCode(item), item.title]
-      : [
-          item.year === undefined ? undefined : String(item.year),
-          item.duration ? runtime(item.duration) : undefined,
-        ];
+      ? [Library.episodeCode(item), item.title, time]
+      : [item.year === undefined ? undefined : String(item.year), time];
     return {
       item,
       title: episode ? (item.grandparentTitle ?? item.title) : item.title,

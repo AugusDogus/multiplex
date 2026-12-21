@@ -64,7 +64,7 @@ pub(crate) enum Update {
     SignedOut(Client),
     Entries(String, Arc<Vec<Entry>>),
     Thumbnails(Weak<Vec<Entry>>, ArtworkCache),
-    Recent(Option<LibraryShelf>, ArtworkCache),
+    Recent(Option<LibraryShelf>, crate::catalog::Synopses, ArtworkCache),
     Watched(String, bool),
     Details(PlaybackDetails, rune::NativeSurface),
     Setting(Setting),
@@ -933,14 +933,14 @@ impl Worker {
         }
     }
     fn refresh_recent(&mut self) -> Result<()> {
-        let shelf = self.session.continue_watching()?;
+        let (shelf, synopses) = self.session.continue_watching()?;
         let tabs = crate::catalog::TABS.len();
         if let Some(recent) = &shelf {
             crate::artwork::refresh_recent(&self.session, recent, self.catalog.shelves.get(tabs));
         }
         self.catalog.shelves.truncate(tabs);
         self.catalog.shelves.extend(shelf.clone());
-        (self.send)(Update::Recent(shelf, take_staged()));
+        (self.send)(Update::Recent(shelf, synopses, take_staged()));
         Ok(())
     }
     fn load(&mut self, item: &MediaItem, paused: bool) -> Result<()> {

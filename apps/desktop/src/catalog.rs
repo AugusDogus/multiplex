@@ -332,12 +332,17 @@ pub struct Show {
     pub summary: Option<String>,
 }
 
+/// Episode synopses from Continue Watching, keyed by rating key. `TvEpisode` carries no
+/// summary, so the hero reads the episode's own copy here before falling back to the series.
+pub type Synopses = HashMap<String, String>;
+
 #[derive(Clone)]
 pub struct Catalog {
     pub server_name: Option<String>,
     pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
     pub shows: Vec<Show>,
+    pub synopses: Synopses,
     pub guide: Vec<EpgAiring>,
     pub watched: HashSet<String>,
     /// Server-reported item count per `TABS` shelf (PMS `totalSize`), which can exceed the
@@ -559,13 +564,13 @@ impl Session {
                 }
             }
         }
-        if let Some(recent) = self.continue_watching()? {
-            shelves.push(recent);
-        }
+        let (recent, synopses) = self.continue_watching()?;
+        shelves.extend(recent);
         Ok(Catalog {
             watched,
             totals,
             shows,
+            synopses,
             server_name: Some(self.endpoint.server_name.clone()),
             user_name: Some(self.user.name().to_owned()),
             shelves,
@@ -687,13 +692,23 @@ impl Session {
             },
         )
     }
-    pub fn continue_watching(&self) -> Result<Option<LibraryShelf>> {
+    pub fn continue_watching(&self) -> Result<(Option<LibraryShelf>, Synopses)> {
+        let mut synopses = Synopses::new();
         let items: Vec<_> = self
             .optional_items("/hubs/continueWatching")?
             .into_iter()
-            .filter_map(|item| item.recent(&self.endpoint.machine_identifier))
+            .filter_map(|item| {
+                let summary = item.summary.clone();
+                let media = item.recent(&self.endpoint.machine_identifier)?;
+                if let (MediaItem::Tv(ep), Some(summary)) = (&media, summary)
+                    && !summary.trim().is_empty()
+                {
+                    synopses.insert(ep.rating_key.clone(), summary);
+                }
+                Some(media)
+            })
             .collect();
-        Ok(items
+        let shelf = items
             .first()
             .map(MediaItem::media_kind)
             .map(|kind| LibraryShelf {
@@ -701,7 +716,8 @@ impl Session {
                 title: "Continue Watching".into(),
                 kind,
                 items,
-            }))
+            });
+        Ok((shelf, synopses))
     }
     pub(crate) fn library_item(&self, key: &str) -> Result<MediaItem> {
         self.entries(&metadata_path(key)?)?

@@ -122,6 +122,8 @@ test("Hero renders key-colour wash, two actions and active seats", () => {
   const html = renderToStaticMarkup(
     <Hero
       title="First Light"
+      meta={["S1 · E2", "Orbit", "4m left"]}
+      synopsis="A crew sets out."
       keyColor="rgb(1 2 3)"
       primary={{ label: "Play", onPress: noop }}
       secondary={{ label: "Watch Together", onPress: noop }}
@@ -131,6 +133,11 @@ test("Hero renders key-colour wash, two actions and active seats", () => {
   expect(html).toContain("--hero-key:rgb(1 2 3)");
   expect(html.match(/class="mpx-button"/g)).toHaveLength(2);
   expect(html).toContain("2 watching together");
+  // Title leads, then the meta line, then the synopsis, as on Android, iOS and Desktop.
+  const order = ["mpx-hero__title", "mpx-hero__meta", "mpx-hero__synopsis", "mpx-hero__actions"];
+  const positions = order.map((name) => html.indexOf(name));
+  expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+  expect(html).toContain("S1 · E2 · Orbit · 4m left");
 });
 
 test("Sheet only renders its panel while open", () => {

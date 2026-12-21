@@ -89,7 +89,12 @@ internal val FloatingNavBarGap: Dp = 8.dp
 
 private val TabHeight: Dp = 56.dp
 private val CapsuleInset: Dp = 4.dp
-private val Lift: Dp = 10.dp
+
+/** Height of the capsule and the Search circle: 4 + 56 + 4. */
+internal val FloatingNavBarHeight: Dp = TabHeight + CapsuleInset * 2
+
+/** Gap between the capsule and the system navigation inset. */
+internal val FloatingNavBarLift: Dp = 10.dp
 
 /** Gap between the capsule and the detached search circle. */
 private val SearchGap: Dp = 10.dp
@@ -139,7 +144,7 @@ internal fun FloatingNavBar(
 
     val selectorScaleX = { lerp(1f, SWELL, press.value) * (1f + (abs(velocity.value) * 0.08f).coerceAtMost(0.16f)) }
     val selectorScaleY = { lerp(1f, SWELL, press.value) * (1f - (abs(velocity.value) * 0.04f).coerceAtMost(0.08f)) }
-    val lift = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Lift
+    val lift = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FloatingNavBarLift
     val pill = palette.textPrimary.copy(alpha = Multiplex.SELECTION_ALPHA)
     val stateLayer = palette.textPrimary
 

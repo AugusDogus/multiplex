@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -344,6 +345,9 @@ fun LibraryScreen(
 
 /** Gap between grid cells on phones, in both directions. */
 private val PhoneGridGap = 12.dp
+
+/** Layout height of `869 items`, so the count sits close under the tabs; the sort button overflows it. */
+private val UtilityRowHeight = 28.dp
 private const val PHONE_GRID_COLUMNS = 3
 
 /** Tile width for one of [PHONE_GRID_COLUMNS] cells inside the gutters. */
@@ -377,8 +381,8 @@ private fun PhoneLibraryGrid(
         contentPadding = PaddingValues(
             start = spacing.gutter,
             end = spacing.gutter,
-            // Breathing room between the tab underline and the first row.
-            top = LocalChromePadding.current.calculateTopPadding() + PhoneGridGap,
+            // The utility row sits ~12dp under the tab divider, as on iOS and Web.
+            top = LocalChromePadding.current.calculateTopPadding(),
             bottom = bottomClearance(),
         ),
         horizontalArrangement = Arrangement.spacedBy(PhoneGridGap),
@@ -423,15 +427,22 @@ private fun PhoneLibraryGrid(
     }
 }
 
-/** `869 items` and a `Recently Added ⌄` sort menu, as on Web and Desktop. */
+/**
+ * `869 items` and a `Recently Added ⌄` sort menu, as on Web and Desktop. The row is only
+ * [UtilityRowHeight] tall; the sort button keeps its full touch target by overflowing it.
+ */
 @Composable
 private fun LibraryUtilityRow(count: Int, order: LibraryOrder, onOrder: (LibraryOrder) -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().height(UtilityRowHeight),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(itemCountLabel(count), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1)
-        Box {
+        Box(Modifier.wrapContentHeight(unbounded = true)) {
             TextButton(
                 onClick = { open = true },
                 contentPadding = PaddingValues(start = spacing.half, end = 0.dp),
@@ -526,7 +537,7 @@ data class HeroCopy(val title: String, val meta: String?) {
             }
             val show = item.grandparentTitle?.takeIf { it.isNotEmpty() }
             val code = when {
-                item.parentIndex != null && item.index != null -> "S${item.parentIndex} E${item.index}"
+                item.parentIndex != null && item.index != null -> "S${item.parentIndex} · E${item.index}"
                 item.index != null -> "E${item.index}"
                 else -> null
             }

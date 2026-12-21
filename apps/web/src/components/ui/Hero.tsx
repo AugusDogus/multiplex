@@ -6,7 +6,7 @@ type HeroAction = { readonly label: string; readonly onPress: () => void };
 
 export type HeroProps = {
   readonly title: string;
-  /** Eyebrow facts above the title (year, runtime, episode code), joined with middots. */
+  /** Facts under the title (episode code, year, runtime or time left), joined with middots. */
   readonly meta?: readonly string[];
   readonly synopsis?: string;
   readonly backdropUrl?: string;
@@ -34,10 +34,10 @@ export function Hero(props: HeroProps) {
       ) : null}
       <div className="mpx-hero__wash" aria-hidden="true" />
       <div className="mpx-hero__body">
+        <h1 className="mpx-hero__title">{props.title}</h1>
         {props.meta && props.meta.length > 0 ? (
           <p className="mpx-hero__meta">{props.meta.join(" · ")}</p>
         ) : null}
-        <h1 className="mpx-hero__title">{props.title}</h1>
         {props.synopsis ? <p className="mpx-hero__synopsis">{props.synopsis}</p> : null}
         <div className="mpx-hero__actions">
           <button

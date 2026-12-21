@@ -735,10 +735,10 @@ export const Library = {
   progress: (item: MediaItem) =>
     item.viewOffset && item.duration ? Math.min(1, item.viewOffset / item.duration) : undefined,
 
-  /** `S01E02`, when the item is an episode with both indexes. */
+  /** `S1 · E2`, when the item is an episode with both indexes. */
   episodeCode: (item: MediaItem) =>
     item.type === "episode" && item.parentIndex !== undefined && item.index !== undefined
-      ? `S${String(item.parentIndex).padStart(2, "0")}E${String(item.index).padStart(2, "0")}`
+      ? `S${item.parentIndex} · E${item.index}`
       : undefined,
 
   /** Server-relative image transcode; works for posters, stills, album art and photos. */

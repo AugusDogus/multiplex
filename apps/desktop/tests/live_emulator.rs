@@ -343,7 +343,9 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
         .rect;
     assert!((w / h - 16. / 9.).abs() < 0.02);
     let tree = accessibility_json_string(&rt);
-    assert!(tree.contains("S01E02 · Orbit"));
+    assert!(tree.contains("S1 · E2 · Orbit"));
+    // The hero reads the episode's own Continue Watching summary, not the series synopsis.
+    assert!(tree.contains("The crew reaches orbit."));
 
     // Home keeps only Resume/Watch Together (+ Details); item actions wait for the detail state.
     assert!(rt.find("hero-info").is_some());
@@ -446,10 +448,13 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     }
     assert!(session.children("../rooms").is_err());
     session.timeline("101", "paused", 25200, 120000)?;
-    let recent = session.continue_watching()?.ok_or("missing recent shelf")?;
+    let recent = session
+        .continue_watching()?
+        .0
+        .ok_or("missing recent shelf")?;
     assert_eq!(mpx_desktop::catalog::resume_ms(&recent.items[0]), 25200);
     session.scrobble("101")?;
-    assert!(session.continue_watching()?.is_none());
+    assert!(session.continue_watching()?.0.is_none());
     session.unscrobble("101")?;
     session.delete("room-1")?;
     server

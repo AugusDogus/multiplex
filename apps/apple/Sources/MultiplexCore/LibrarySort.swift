@@ -39,12 +39,12 @@ extension MediaItem {
         return show
     }
 
-    /// Hero eyebrow under the headline: `S1 E1 · Freedom Day · 45 min left` for episodes,
+    /// Hero metadata under the headline: `S1 · E1 · Freedom Day · 45 min left` for episodes,
     /// `1970 · 144 min` for movies, falling back to `heroMetadataLine` for other kinds.
     public var heroEyebrow: String? {
         guard type == "episode" else { return heroMetadataLine }
         let code: String? = switch (parentIndex, index) {
-        case let (season?, episode?): "S\(season) E\(episode)"
+        case let (season?, episode?): "S\(season) · E\(episode)"
         case (nil, let episode?): "E\(episode)"
         default: nil
         }

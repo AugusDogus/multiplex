@@ -251,7 +251,7 @@ describe("Home", () => {
     );
     expect(feature).toMatchObject({
       title: "Futurama",
-      meta: ["S10E10", "The White Hole"],
+      meta: ["S10 · E10", "The White Hole", "19m left"],
       art: "/show/art",
       action: "Resume",
     });

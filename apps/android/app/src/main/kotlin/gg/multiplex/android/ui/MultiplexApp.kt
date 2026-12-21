@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -352,8 +355,13 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     )
                 }
                 // Under the capsule, over the content: scrolling titles fade out before they reach the
-                // capsule or the system gesture pill, while poster color still bleeds into the glass.
-                BottomProtection(with(density) { bottomChromePx.toDp() } + spacing.gutter, Modifier.align(Alignment.BottomCenter))
+                // capsule and are fully hidden below it, so nothing shows beside the system gesture pill.
+                // The capsule frosts the content itself, so its blur still carries poster color.
+                BottomProtection(
+                    height = with(density) { bottomChromePx.toDp() } + spacing.gutter,
+                    solid = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FloatingNavBarLift,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
                 Column(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -554,26 +562,28 @@ private fun ProfileAvatar(title: String, thumb: String?) {
 
 /**
  * Non-interactive canvas fade at the bottom edge of phone screens, [height] tall: clear at the
- * top, [BOTTOM_PROTECTION_MID_ALPHA] behind the floating capsule, [BOTTOM_PROTECTION_EDGE_ALPHA]
- * at the gesture bar. It draws only, so taps fall through to the content below.
+ * top, [BOTTOM_PROTECTION_CAPSULE_ALPHA] at the floating capsule's middle, and solid canvas over
+ * the bottom [solid] (the gesture inset and the strip under the capsule). It draws only, so taps
+ * fall through to the content below.
  */
 @Composable
-private fun BottomProtection(height: Dp, modifier: Modifier = Modifier) {
+private fun BottomProtection(height: Dp, solid: Dp, modifier: Modifier = Modifier) {
     val canvas = Multiplex.palette.canvas
+    val solidStop = (1f - solid / height).coerceIn(0f, 1f)
+    val capsuleStop = (1f - (solid + FloatingNavBarHeight / 2) / height).coerceIn(0f, solidStop)
     Box(
         modifier.fillMaxWidth().height(height).background(
             Brush.verticalGradient(
                 0f to canvas.copy(alpha = 0f),
-                BOTTOM_PROTECTION_MID_STOP to canvas.copy(alpha = BOTTOM_PROTECTION_MID_ALPHA),
-                1f to canvas.copy(alpha = BOTTOM_PROTECTION_EDGE_ALPHA),
+                capsuleStop to canvas.copy(alpha = BOTTOM_PROTECTION_CAPSULE_ALPHA),
+                solidStop to canvas,
+                1f to canvas,
             ),
         ),
     )
 }
 
-private const val BOTTOM_PROTECTION_MID_STOP = 0.5f
-private const val BOTTOM_PROTECTION_MID_ALPHA = 0.72f
-private const val BOTTOM_PROTECTION_EDGE_ALPHA = 0.96f
+private const val BOTTOM_PROTECTION_CAPSULE_ALPHA = 0.78f
 
 /** Share of the hero scrolled away before Home's top bar frosts, as on iOS. */
 private const val HERO_FROST_FRACTION = 0.62f

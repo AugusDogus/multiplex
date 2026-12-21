@@ -286,8 +286,17 @@ struct FloatingHeroHeader: View {
     var body: some View {
         HStack(spacing: theme.gap / 2) {
             HStack(spacing: theme.gap / 2) {
+                // Glass disc matching the server pill keeps the mark legible over bright artwork;
+                // it fades out once the header itself becomes a glass bar.
                 MultiplexLogo(size: theme.size(.body))
                     .foregroundStyle(theme.palette.textPrimary.color)
+                    .padding(theme.gap * 0.35)
+                    .background {
+                        Circle()
+                            .fill(.clear)
+                            .multiplexGlass(in: Circle())
+                            .opacity(elevated ? 0 : 1)
+                    }
                 Text(title)
                     .font(theme.font(.body).weight(.semibold))
                     .foregroundStyle(theme.palette.textPrimary.color)

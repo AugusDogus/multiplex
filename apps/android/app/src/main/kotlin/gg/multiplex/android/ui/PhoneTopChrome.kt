@@ -22,8 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -40,11 +38,7 @@ import gg.multiplex.android.ui.theme.multiplexGlass
 /** Height of the phone top bar's row, under the status bar. */
 private val BarHeight: Dp = 56.dp
 
-private val LogoSize: Dp = 26.dp
-
-/** The `⌘` mark's soft canvas halo: its diameter relative to the mark, and its center strength. */
-private const val LOGO_HALO_SCALE = 2.6f
-private const val LOGO_HALO_ALPHA = 0.55f
+private val LogoSize: Dp = 22.dp
 private val PillHeight: Dp = 40.dp
 private val PillMaxWidth: Dp = 220.dp
 
@@ -75,21 +69,10 @@ internal fun PhoneTopChrome(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (destination == Destination.Home) {
-                    val halo = palette.canvas
-                    MultiplexLogo(
-                        size = LogoSize,
-                        tint = palette.textPrimary,
-                        // Localized contrast over bright hero art, drawn past the mark's bounds without
-                        // moving it; fades out as the bar frosts.
-                        modifier = Modifier.drawBehind {
-                            val radius = size.minDimension * LOGO_HALO_SCALE / 2
-                            val fade = 1f - glassAlpha()
-                            drawCircle(
-                                Brush.radialGradient(0f to halo.copy(alpha = LOGO_HALO_ALPHA * fade), 1f to halo.copy(alpha = 0f), center = center, radius = radius),
-                                radius = radius,
-                            )
-                        },
-                    )
+                    // The same frosted circle as the server pill, so the mark reads over bright hero art.
+                    Box(Modifier.size(PillHeight).floatingGlass(haze, CircleShape), contentAlignment = Alignment.Center) {
+                        MultiplexLogo(size = LogoSize, tint = palette.textPrimary)
+                    }
                 } else {
                     Text(
                         destination.label,

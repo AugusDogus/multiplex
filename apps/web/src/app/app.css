@@ -886,12 +886,39 @@ a.mpx-button {
     transform var(--mpx-duration-sheet) var(--mpx-ease),
     inline-size var(--mpx-duration-sheet) var(--mpx-ease);
 }
+/*
+ * Compact sort pill: the native arrow is replaced by an inline chevron stacked in the same grid
+ * cell, inset one step from the edge. Inline padding is 14 / 32 on tier 1 so the label sits
+ * balanced and the chevron never crowds the border or leaves a dead gap.
+ */
 .web-sort {
+  display: grid;
+  align-items: center;
   padding-block-end: var(--web-space-2);
 }
-/* Room after the native chevron so it never crowds the control's edge. */
+.web-sort .mpx-input,
+.web-sort__chevron {
+  grid-area: 1 / 1;
+}
 .web-sort .mpx-input {
-  padding-inline-end: calc(var(--web-space-3) + var(--web-space-2));
+  appearance: none;
+  cursor: pointer;
+  border-radius: var(--web-radius-pill);
+  padding-inline: calc(var(--mpx-poster-gap) * 7 / 12) calc(var(--mpx-poster-gap) * 4 / 3);
+}
+.web-sort .mpx-input:hover {
+  background: var(--mpx-color-surface3);
+}
+.web-sort__chevron {
+  display: flex;
+  justify-self: end;
+  margin-inline-end: var(--web-space-3);
+  color: var(--mpx-color-text-secondary);
+  pointer-events: none;
+}
+.web-sort__chevron .mpx-player-icon {
+  inline-size: calc(var(--mpx-poster-gap) * 2 / 3);
+  block-size: calc(var(--mpx-poster-gap) * 2 / 3);
 }
 .web-library__section {
   display: grid;

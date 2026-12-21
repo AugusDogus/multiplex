@@ -35,7 +35,6 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
@@ -124,9 +123,13 @@ private val TabGap = 20.dp
 /** Thickness of the active tab's underline. */
 private val IndicatorHeight = 2.dp
 
+/** The divider under the tab strip, over textPrimary: visible, unlike the specular hairline. */
+private val DividerHeight = 1.dp
+private const val DIVIDER_ALPHA = 0.1f
+
 /**
  * Text tabs with a sliding underline, as on iOS: the active label bright with a 2dp textPrimary
- * bar under it, the rest muted, over a hairline. The strip scrolls when the labels overflow and
+ * bar under it, the rest muted, over a 1dp divider. The strip scrolls when the labels overflow and
  * keeps the active tab centred in view.
  */
 @Composable
@@ -176,7 +179,7 @@ fun LibraryTabs(tabs: List<LibraryTab>, selected: LibraryTab?, onSelect: (Librar
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().height(Dp.Hairline).background(palette.textPrimary.copy(alpha = Multiplex.HAIRLINE_ALPHA)))
+        Box(Modifier.fillMaxWidth().height(DividerHeight).background(palette.textPrimary.copy(alpha = DIVIDER_ALPHA)))
     }
 }
 

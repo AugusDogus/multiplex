@@ -1276,6 +1276,26 @@ static void run_app_controller_tests(void) {
   EXPECT(saw_brand_logo, "Tier 4 Home emits Multiplex Command logo glyph");
   EXPECT(saw_compact_meta, "Tier 4 cinema metadata 2026 · 2h 08m fits unclipped");
 
+  /* Hero primary action: Resume for in-progress items, Play for unwatched */
+  {
+    const MpxCatalogItem *hero = mpx_app_focused_item(&app);
+    EXPECT(hero != NULL && hero->progress_pct > 0u,
+           "seeded hero Solaris Drift has watch progress");
+    bool saw_resume = false;
+    bool saw_play = false;
+    for (size_t i = 0u; i < list.cmd_count; ++i) {
+      const MpxDrawCmd *c = &list.cmds[i];
+      if (c->type != (uint8_t)MPX_DRAW_GLYPH_RUN) {
+        continue;
+      }
+      const char *txt = &list.text_arena[c->data.glyph_run.text_offset];
+      saw_resume = saw_resume || strcmp(txt, "\xE2\x96\xB6  Resume") == 0;
+      saw_play = saw_play || strcmp(txt, "\xE2\x96\xB6  Play") == 0;
+    }
+    EXPECT(saw_resume && !saw_play,
+           "in-progress hero primary button reads Resume, not Play");
+  }
+
   /* Explicitly verify proportional ellipsizer truncates an overlong string cleanly */
   static MpxDrawList ellip_list;
   EXPECT(mpx_drawlist_reset(&ellip_list, MPX_TIER_4) == MPX_OK, "ellip reset");

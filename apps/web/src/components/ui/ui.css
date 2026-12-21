@@ -536,12 +536,10 @@
 }
 .mpx-hero__meta {
   margin: 0;
-  font-size: var(--mpx-font-size-overline);
+  font-size: var(--mpx-font-size-caption);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   font-variant-numeric: tabular-nums;
-  color: var(--mpx-color-text-secondary);
+  color: var(--mpx-color-text-primary);
 }
 .mpx-hero__title {
   margin: 0;

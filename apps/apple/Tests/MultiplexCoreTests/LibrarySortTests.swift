@@ -26,12 +26,12 @@ struct LibrarySortTests {
         {"ratingKey":"10","key":"/k/10","type":"episode","title":"Freedom Day","grandparentTitle":"Silo","parentIndex":1,"index":1,"duration":3600000,"viewOffset":900000}
         """#)
         #expect(resuming.heroHeadline == "Silo")
-        #expect(resuming.heroEyebrow == "S1 E1 · Freedom Day · 45 min left")
+        #expect(resuming.heroEyebrow == "S1 · E1 · Freedom Day · 45 min left")
 
         let fresh = try item(#"""
         {"ratingKey":"11","key":"/k/11","type":"episode","title":"Freedom Day","grandparentTitle":"Silo","parentIndex":1,"index":1,"duration":3600000}
         """#)
-        #expect(fresh.heroEyebrow == "S1 E1 · Freedom Day · 60 min")
+        #expect(fresh.heroEyebrow == "S1 · E1 · Freedom Day · 60 min")
 
         let movie = try item(#"{"ratingKey":"12","key":"/k/12","type":"movie","title":"Patton","year":1970,"duration":8640000}"#)
         #expect(movie.heroHeadline == "Patton")

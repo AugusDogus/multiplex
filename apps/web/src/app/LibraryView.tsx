@@ -8,6 +8,7 @@ import {
   MediaKind,
   type MediaItem,
 } from "../client/library";
+import { PlayerIcon } from "../components/ui";
 import { type Catalog, ChannelTile, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { Route } from "./router";
@@ -84,6 +85,9 @@ export function LibraryView(props: {
                 </option>
               ))}
             </select>
+            <span className="web-sort__chevron" aria-hidden="true">
+              <PlayerIcon name="chevronDown" small />
+            </span>
           </label>
         ) : null}
       </div>

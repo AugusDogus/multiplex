@@ -30,8 +30,10 @@ const HEADER_H: f32 = space::XL + space::LG;
 const HERO_FADE_H: f32 = HERO_H * 0.75;
 /// Home hero copy block, sized so the shelves begin at [`HERO_FADE_H`] below the header.
 const HERO_BLOCK_H: f32 = HERO_FADE_H - space::MD * 2.0 - HEADER_H - space::XL;
-/// Vertical focal point of hero artwork (upper third), so faces are not cropped by the top edge.
-const HERO_FOCAL_Y: f32 = 1.0 / 3.0;
+/// Hero synopsis measure: the token hero copy width (~60ch at the caption size, as on Web).
+const HERO_SYNOPSIS_W: f32 = VIEW_W * primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.0;
+/// Hero synopsis line clamp.
+const HERO_SYNOPSIS_LINES: usize = 2;
 const SHELF_DENSITY: f32 = 0.68;
 const AVATAR: f32 = VIEW_H * primitive::ROOM_AVATAR_VH / 100.0 * SHELF_DENSITY;
 const DOCK_THUMB_H: f32 = space::XL + space::LG + space::XS;
@@ -292,11 +294,10 @@ fn hero_backdrop(s: &DesktopState, window_w: f32) -> El {
     let art = Artwork::new(id, kind);
     let key = art.keys.key;
     let full = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-    // Lay the art out at its own aspect across the window, then shift it so the upper-third
-    // focal line sits mid-frame instead of cover-cropping equally from the top and bottom.
+    // Lay the art out at its own aspect across the window, top-aligned like Web, so the frame
+    // crops only the bottom (under the scrim) and faces sit below the header pills.
     let aspect = primitive::HERO_BACKDROP;
     let art_h = (window_w * aspect.h as f32 / aspect.w as f32).max(HERO_FADE_H);
-    let art_y = (art_h * HERO_FOCAL_Y - HERO_FADE_H / 2.0).clamp(0.0, art_h - HERO_FADE_H);
     el().key("hero-backdrop")
         .role("img")
         .label(format!("Featured artwork: {}", s.active_title))
@@ -306,7 +307,7 @@ fn hero_backdrop(s: &DesktopState, window_w: f32) -> El {
         .clip_rounded(0.0)
         .child(
             el().key("hero-art")
-                .absolute(0.0, -art_y)
+                .absolute(0.0, 0.0)
                 .size(window_w, art_h)
                 .pixels_fit(&s.art.by_key(id, kind, ArtSlot::Backdrop), SurfaceFit::Fill),
         )
@@ -490,7 +491,8 @@ fn header_bar(s: &DesktopState) -> El {
         presence
             .px(space::LG)
             .py(space::SM + space::XS / 2.0)
-            .child(status_dot(P.sync_active))
+            // Neutral: green is reserved for active Watch Together sync.
+            .child(status_dot(P.text_secondary))
             .child(
                 text(headline)
                     .font(font(TypeRole::Caption, 200.0))
@@ -597,22 +599,43 @@ fn header_bar(s: &DesktopState) -> El {
         .child(end.child(presence))
 }
 
+/// Episode code with middot spacing (`S1 · E1`, `S10 · E10`), matching the mobile and Web clients.
+fn episode_code(season: u32, episode: u32) -> String {
+    format!("S{season} · E{episode}")
+}
+
+/// Compact duration rounded up to whole minutes: `45m`, `2h`, `1h 5m`.
+fn format_minutes(ms: u64) -> String {
+    let minutes = ms.div_ceil(60_000);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+/// Remaining playback time of a partly watched movie or episode (`4m left`).
+fn time_left(item: &MediaItem) -> Option<String> {
+    let (offset, duration) = match item {
+        MediaItem::Movie(m) => (m.view_offset_ms, m.duration_ms),
+        MediaItem::Tv(ep) => (ep.view_offset_ms, ep.duration_ms),
+        _ => return None,
+    };
+    (offset > 0 && offset < duration).then(|| format!("{} left", format_minutes(duration - offset)))
+}
+
 fn media_headings(item: &MediaItem) -> (String, String) {
     match item {
         MediaItem::Tv(ep) => (
             ep.series_title.clone(),
             format!(
-                "S{:02}E{:02} · {}",
-                ep.season_index, ep.episode_index, ep.title
+                "{} · {}",
+                episode_code(ep.season_index, ep.episode_index),
+                ep.title
             ),
         ),
         MediaItem::Movie(movie) if movie.duration_ms > 0 => {
-            let minutes = movie.duration_ms.div_ceil(60_000);
-            let runtime = match (minutes / 60, minutes % 60) {
-                (0, m) => format!("{m}m"),
-                (h, 0) => format!("{h}h"),
-                (h, m) => format!("{h}h {m}m"),
-            };
+            let runtime = format_minutes(movie.duration_ms);
             let meta = match movie.year {
                 Some(year) => format!("{year} · {runtime}"),
                 None => runtime,
@@ -621,6 +644,37 @@ fn media_headings(item: &MediaItem) -> (String, String) {
         }
         _ => (media_item_title(item), media_item_subtitle(item)),
     }
+}
+
+/// Clamps `summary` to `lines` lines wrapped at `width`, cutting between words (never inside
+/// one) and ending with "…". Rune's own `max_lines` cuts between graphemes, so it stays only as
+/// a backstop for hosts that cannot measure text.
+fn clamp_words(summary: &str, style: TextStyle, width: f32, lines: usize) -> String {
+    let words: Vec<&str> = summary.split_whitespace().collect();
+    let joined = words.join(" ");
+    let height = |text: &str| rune::text::measure(text, &[], style, Some(width)).1;
+    let limit = height("Ag") * lines as f32 + 0.5;
+    if height(&joined) <= limit {
+        return joined;
+    }
+    let cut = |n: usize| {
+        let head = words[..n].join(" ");
+        format!(
+            "{}…",
+            head.trim_end_matches(|ch: char| ch.is_ascii_punctuation())
+        )
+    };
+    // Largest word count whose cut still fits; at least one word so the clamp never empties.
+    let (mut lo, mut hi) = (1, words.len());
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if height(&cut(mid)) <= limit {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    cut(lo)
 }
 
 fn utility(
@@ -722,17 +776,24 @@ fn hero_section(s: &DesktopState) -> El {
 
     let synopsis = match featured {
         Some(MediaItem::Movie(m)) => m.summary.clone(),
-        // Plex episodes carry no summary in the protocol model; use the series synopsis.
-        Some(MediaItem::Tv(ep)) => s
-            .shows
-            .iter()
-            .find(|show| show.key == ep.series_rating_key)
-            .and_then(|show| show.summary.clone()),
+        // The episode's own Continue Watching summary; the series synopsis only when it has none.
+        Some(MediaItem::Tv(ep)) => s.synopses.get(&ep.rating_key).cloned().or_else(|| {
+            s.shows
+                .iter()
+                .find(|show| show.key == ep.series_rating_key)
+                .and_then(|show| show.summary.clone())
+        }),
         _ => s.featured_show().and_then(|show| show.summary.clone()),
     };
 
     let (title, meta) = match featured {
-        Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => media_headings(item),
+        Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => {
+            let (title, meta) = media_headings(item);
+            match time_left(item) {
+                Some(left) => (title, format!("{meta} · {left}")),
+                None => (title, meta),
+            }
+        }
         _ => (s.active_title.clone(), s.active_subtitle.clone()),
     };
     let mut copy = col()
@@ -754,15 +815,22 @@ fn hero_section(s: &DesktopState) -> El {
     if let Some(summary) = synopsis.filter(|text| !text.trim().is_empty())
         && summary != s.active_subtitle
     {
+        let style = font(TypeRole::Caption, 0.0);
         copy = copy.child(
-            text(summary)
-                .key("hero-synopsis")
-                .wrap()
-                .max_lines(2)
-                .mt(space::XS)
-                .font(font(TypeRole::Caption, 0.0))
-                .color(c(P.text_secondary))
-                .text_shadow(0.0, space::XS / 2.0, space::LG, a(P.canvas, veil::GLASS)),
+            text(clamp_words(
+                &summary,
+                style,
+                HERO_SYNOPSIS_W,
+                HERO_SYNOPSIS_LINES,
+            ))
+            .key("hero-synopsis")
+            .wrap()
+            .max_lines(HERO_SYNOPSIS_LINES)
+            .max_w(HERO_SYNOPSIS_W)
+            .mt(space::XS)
+            .font(style)
+            .color(c(P.text_secondary))
+            .text_shadow(0.0, space::XS / 2.0, space::LG, a(P.canvas, veil::GLASS)),
         );
     }
 
@@ -870,7 +938,7 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
                 && shelf_idx == s.selection.0
                 && !s.focus_visible
                 && !s.details
-                && display_items.len() >= 4
+                && display_items.len() > layout.count
             {
                 display_items.retain(|(idx, _)| *idx != s.selection.1);
             }
@@ -981,8 +1049,9 @@ impl TileLayout {
         let is_poster = matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv);
         let slot = ArtSlot::for_shelf(shelf);
         let drawer = s.show_room_panel && s.screen != Screen::Rooms;
+        // Continue Watching stills: four per row span the content width, as on Web.
         let count: usize = if slot == ArtSlot::Still {
-            if drawer { 3 } else { 5 }
+            if drawer { 3 } else { 4 }
         } else if drawer {
             4
         } else if is_poster {
@@ -2067,8 +2136,9 @@ fn player_view(s: &DesktopState, title: &str, tel: &PlaybackTelemetry, fullscree
         )
         .child(
             text(format!(
-                "S{:02}E{:02}  ·  {}",
-                next.season_index, next.episode_index, next.title
+                "{}  ·  {}",
+                episode_code(next.season_index, next.episode_index),
+                next.title
             ))
             .max_w(VIEW_W / 4.)
             .truncate()
@@ -2527,4 +2597,52 @@ fn panel(s: &DesktopState, root: El) -> El {
             .on_press(|s: &mut DesktopState| s.panel = Panel::Closed),
     )
     .child(sheet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hero_synopsis_clamps_on_a_word_boundary() {
+        let summary = "After a young male is transported to the future, he teams up and works \
+            with a team of friends who work at a delivery company. Together, they travel on \
+            countless adventures where they learn more about each other and get into situations.";
+        let style = font(TypeRole::Caption, 0.0);
+        let clamped = clamp_words(summary, style, HERO_SYNOPSIS_W / 2.0, HERO_SYNOPSIS_LINES);
+        let head = clamped.strip_suffix('…').unwrap_or_default();
+        assert!(
+            !head.is_empty(),
+            "expected an ellipsis cut, got `{clamped}`"
+        );
+        let words: Vec<&str> = head.split(' ').collect();
+        let source: Vec<&str> = summary.split_whitespace().collect();
+        // Every word but the last is whole and in order; the last loses only trailing punctuation.
+        let (last, whole) = words.split_last().unwrap_or((&"", &[]));
+        assert_eq!(whole, &source[..whole.len()]);
+        assert_eq!(
+            *last,
+            source[whole.len()].trim_end_matches(|c: char| c.is_ascii_punctuation())
+        );
+        let lines = rune::text::measure(&clamped, &[], style, Some(HERO_SYNOPSIS_W / 2.0)).1
+            / rune::text::measure("Ag", &[], style, None).1;
+        assert!(lines <= HERO_SYNOPSIS_LINES as f32 + 0.01, "{lines} lines");
+    }
+
+    #[test]
+    fn short_synopsis_is_untouched() {
+        let style = font(TypeRole::Caption, 0.0);
+        assert_eq!(
+            clamp_words("The crew  reaches\norbit.", style, HERO_SYNOPSIS_W, 2),
+            "The crew reaches orbit."
+        );
+    }
+
+    #[test]
+    fn episode_codes_and_durations_are_compact() {
+        assert_eq!(episode_code(1, 1), "S1 · E1");
+        assert_eq!(episode_code(10, 10), "S10 · E10");
+        assert_eq!(format_minutes(240_000), "4m");
+        assert_eq!(format_minutes(3_900_000), "1h 5m");
+    }
 }

@@ -8,7 +8,7 @@ import SwiftUI
 /// Compact iPhones use a restrained title and can drop the synopsis so shelves can breathe.
 public struct MultiplexHero<Actions: View>: View {
     let title: String
-    let overline: String?
+    let metadata: String?
     let summary: String?
     let backdrop: URL?
     let bleedTop: Bool
@@ -23,7 +23,7 @@ public struct MultiplexHero<Actions: View>: View {
     ///   the synopsis to Details; wide screens always show it.
     public init(
         title: String,
-        overline: String? = nil,
+        metadata: String? = nil,
         summary: String? = nil,
         backdrop: URL?,
         bleedTop: Bool = false,
@@ -31,7 +31,7 @@ public struct MultiplexHero<Actions: View>: View {
         @ViewBuilder actions: () -> Actions
     ) {
         self.title = title
-        self.overline = overline
+        self.metadata = metadata
         self.summary = summary
         self.backdrop = backdrop
         self.bleedTop = bleedTop
@@ -93,16 +93,17 @@ public struct MultiplexHero<Actions: View>: View {
             .allowsHitTesting(false)
 
             VStack(alignment: .leading, spacing: isCompact ? theme.gap / 3 : theme.gap / 2) {
-                if let overline, !overline.isEmpty {
-                    Text(overline)
-                        .font(theme.font(.caption).weight(.semibold))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .lineLimit(1)
-                }
                 Text(title)
                     .font(isCompact ? theme.font(.title).weight(.bold) : theme.font(.display))
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
+                // Metadata sits under the headline in a quiet secondary line, matching Web and Desktop.
+                if let metadata, !metadata.isEmpty {
+                    Text(metadata)
+                        .font(theme.font(.caption).weight(.medium))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .lineLimit(1)
+                }
                 // Compact Home heroes stay calm: the synopsis lives in Details, not over artwork.
                 if !isCompact || summaryWhenCompact, let summary, !summary.isEmpty {
                     Text(summary)

@@ -83,7 +83,7 @@ public struct ShowDetailView: View {
         let pixelHeight = Int((heroHeight * displayScale).rounded())
         return MultiplexHero(
             title: show.title,
-            overline: show.heroMetadataLine,
+            metadata: show.heroMetadataLine,
             summary: show.summary,
             backdrop: app.artwork(show.art ?? show.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         ) {
