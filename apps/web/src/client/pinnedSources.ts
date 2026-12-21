@@ -105,9 +105,10 @@ const isExperienceEntry = S.is(ExperienceId);
  */
 function settingOf(body: typeof UserSettings.Type): ExperienceSetting {
   if (body.settings === undefined) return { kind: "Unreadable", reason: "missing settings array" };
-  const raw = body.settings.find(isExperienceEntry);
-  if (raw === undefined) return { kind: "Unset" };
-  const entry = decodeEntry(raw);
+  const matches = body.settings.filter(isExperienceEntry);
+  if (matches.length === 0) return { kind: "Unset" };
+  if (matches.length > 1) return { kind: "Unreadable", reason: "duplicate experience entries" };
+  const entry = decodeEntry(matches[0]);
   if (Result.isFailure(entry)) return { kind: "Unreadable", reason: entry.failure.message };
   if (entry.success.type !== "json")
     return { kind: "Unreadable", reason: `its type is ${entry.success.type ?? "missing"}` };

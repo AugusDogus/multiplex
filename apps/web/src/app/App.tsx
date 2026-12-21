@@ -353,14 +353,16 @@ export function App() {
   const revalidate = useCallback(async (client: WebClient, token: string) => {
     const result = await runResult(load(client, token));
     if (Result.isSuccess(result)) {
+      if (readyRef.current?.session.token !== token) return;
       setNotice(result.success.notice);
       setScreen((current) =>
-        current.kind === "Ready"
+        current.kind === "Ready" && current.ready.session.token === token
           ? { kind: "Ready", ready: result.success.ready, freshness: "Live" }
           : current,
       );
       return;
     }
+    if (readyRef.current?.session.token !== token) return;
     if (result.failure.kind === "Rejected") {
       Storage.forget();
       routed.current = false;
@@ -713,19 +715,20 @@ export function App() {
 
   /**
    * Add or remove an item on the Plex watchlist. The shelf and toggle change at once; a refused
-   * change puts back only this title, and says so, while the same account and server are shown.
+   * change puts back only this title, and says so, while the same account is signed in (Watchlist
+   * is account-wide across servers).
    */
   async function setOnWatchlist(item: MediaItem, on: boolean) {
     const key = Watchlist.keyOf(item);
     if (key === undefined || watchlist.kind !== "Known") return false;
-    const owner = ownerOf(current);
+    const token = session.token;
     const before = watchlist.entries;
     setWatchlist({ kind: "Known", entries: Watchlist.toggled(before, item, key, on) });
     const result = await runResult(
       on ? client.addToWatchlist(session, key) : client.removeFromWatchlist(session, key),
     );
     if (Result.isSuccess(result)) return true;
-    if (!owns(readyRef.current, owner)) return false;
+    if (readyRef.current?.session.token !== token) return false;
     setWatchlist((now) =>
       now.kind === "Known"
         ? { kind: "Known", entries: Watchlist.reverted(now.entries, before, key) }
@@ -902,18 +905,19 @@ export function App() {
 
   /** Re-read progress-bearing rows (Continue Watching, shelves) after playback or marking. */
   async function refresh() {
+    const owner = ownerOf(current);
     const { server } = catalog;
     const result = await runResult(
       Effect.all([client.libraries(server), client.continueWatching(server)], { concurrency: 2 }),
     );
+    if (!owns(readyRef.current, owner)) return;
     if (Result.isFailure(result))
       return setNotice(
         `Could not refresh ${server.name}: ${describe(result.failure)} What you see may be out of date.`,
       );
     const [libraries, continueWatching] = result.success;
     setScreen((now) =>
-      now.kind === "Ready" &&
-      now.ready.catalog.server.machineIdentifier === server.machineIdentifier
+      now.kind === "Ready" && owns(now.ready, owner)
         ? {
             kind: "Ready",
             ready: { ...now.ready, catalog: { ...now.ready.catalog, libraries, continueWatching } },
@@ -926,8 +930,10 @@ export function App() {
   async function switchServer(machineIdentifier: string) {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
+    const token = session.token;
     setStatus(`Opening ${server.name}…`);
     const result = await runResult(loadCatalog(client, session, server));
+    if (readyRef.current?.session.token !== token) return;
     setStatus(null);
     if (Result.isFailure(result))
       return setNotice(
@@ -937,11 +943,15 @@ export function App() {
     known.current.clear();
     setNotice(result.success.notice);
     go(home, idle, "replace");
-    setScreen({
-      kind: "Ready",
-      ready: { ...current, catalog: result.success.catalog },
-      freshness: "Live",
-    });
+    setScreen((now) =>
+      now.kind === "Ready" && now.ready.session.token === token
+        ? {
+            kind: "Ready",
+            ready: { ...now.ready, catalog: result.success.catalog },
+            freshness: "Live",
+          }
+        : now,
+    );
   }
 
   /** Swap in a pin list, only while the account and server it was changed under are shown. */

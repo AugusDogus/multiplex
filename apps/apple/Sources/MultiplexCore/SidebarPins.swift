@@ -245,10 +245,11 @@ public enum PlexSidebarPins {
             throw fail(String(describing: error))
         }
         guard let settings = user.settings else { throw fail("the account response had no settings") }
-        let experience = settings.lazy.compactMap(\.objectValue).first { entry in
+        let matches = settings.compactMap(\.objectValue).filter { entry in
             entry["id"]?.stringValue == experienceID
         }
-        guard let experience else { return SidebarPins() }
+        if matches.count > 1 { throw fail("duplicate experience settings") }
+        guard let experience = matches.first else { return SidebarPins() }
         guard experience["type"]?.stringValue == "json" else { throw fail("the experience setting was not a json setting") }
         guard let raw = experience["value"]?.stringValue else { throw fail("the experience setting had no JSON value") }
         let decoded: JSONValue

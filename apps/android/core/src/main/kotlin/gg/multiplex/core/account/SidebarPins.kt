@@ -204,7 +204,9 @@ class PlexSidebarPinsClient(private val context: PlexContext, private val http: 
     private fun experience(operation: String, url: String, body: JsonObject): PlexResult<SidebarPins> {
         val settings = body[SETTINGS] as? JsonArray ?: return unreadable(operation, url, "plex.tv returned the account without its settings list")
         if (settings.any { it !is JsonObject }) return unreadable(operation, url, "plex.tv returned a settings list with an entry that is not an object")
-        val setting = settings.filterIsInstance<JsonObject>().firstOrNull { it.string("id") == EXPERIENCE }
+        val matches = settings.filterIsInstance<JsonObject>().filter { it.string("id") == EXPERIENCE }
+        if (matches.size > 1) return unreadable(operation, url, "plex.tv returned duplicate experience settings")
+        val setting = matches.firstOrNull()
             ?: return PlexResult.ok(SidebarPins.Empty)
         if (setting.string("type") != JSON_TYPE) return unreadable(operation, url, "the account's Plex experience setting is not stored as JSON")
         val text = setting.string("value") ?: return unreadable(operation, url, "the account's Plex experience setting has no text value")

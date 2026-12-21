@@ -251,6 +251,8 @@ public final class AppModel {
     /// (or if) another profile fails to load.
     private func clearAccountState() {
         sidebarPins = nil
+        pinChangeInFlight = nil
+        watchlistChangeInFlight = nil
         homeUsers = []
         friends = []
         watchlistTask?.cancel()
@@ -534,7 +536,7 @@ public final class AppModel {
         let pin = !isLibraryPinned(library)
         let before = sidebarPins
         pinChangeInFlight = source.identity
-        defer { pinChangeInFlight = nil }
+        defer { if accountScope == scope { pinChangeInFlight = nil } }
         let current = before ?? SidebarPins()
         sidebarPins = pin ? current.pinning(source) : current.unpinning(source.identity)
         do throws(PlexError) {
@@ -634,7 +636,7 @@ public final class AppModel {
         guard let session, let scope = accountScope, watchlistChangeInFlight == nil else { return }
         let before = watchlist
         watchlistChangeInFlight = entry.ratingKey
-        defer { watchlistChangeInFlight = nil }
+        defer { if accountScope == scope { watchlistChangeInFlight = nil } }
         watchlist = add
             ? [entry] + before.filter { $0.ratingKey != entry.ratingKey }
             : before.filter { $0.ratingKey != entry.ratingKey && ($0.guid == nil || $0.guid != entry.guid) }

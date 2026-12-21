@@ -254,7 +254,6 @@ pub fn serve_catalog(
                     json!({"value":json!([{"id":"experience","type":"json","value":next.to_string(),"hidden":true}]).to_string()})
                 );
                 let mut expected = experience.clone();
-                expected["sidebarSettings"]["hasCompletedSetup"] = json!(true);
                 expected["sidebarSettings"]["pinnedSources"] =
                     next["sidebarSettings"]["pinnedSources"].clone();
                 assert_eq!(next, expected);

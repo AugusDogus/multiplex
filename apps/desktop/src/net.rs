@@ -328,13 +328,19 @@ fn invalid_settings() -> Error {
 // Only missing settings may be initialized. Never replace an unreadable value on save.
 fn experience(user: &Value) -> Result<Map<String, Value>> {
     let settings = user["settings"].as_array().ok_or_else(invalid_settings)?;
-    let mut data = match settings
+    let matches: Vec<_> = settings
         .iter()
-        .find(|s| s["id"] == "experience" && s["type"] == "json")
-    {
-        Some(entry) => serde_json::from_str(entry["value"].as_str().ok_or_else(invalid_settings)?)
-            .map_err(|_| invalid_settings())?,
-        None if settings.iter().any(|s| s["id"] == "experience") => return Err(invalid_settings()),
+        .filter(|s| s["id"] == "experience")
+        .collect();
+    if matches.len() > 1 {
+        return Err(invalid_settings());
+    }
+    let mut data = match matches.first() {
+        Some(entry) if entry["type"] == "json" => {
+            serde_json::from_str(entry["value"].as_str().ok_or_else(invalid_settings)?)
+                .map_err(|_| invalid_settings())?
+        }
+        Some(_) => return Err(invalid_settings()),
         None => Map::new(),
     };
     let sidebar = data
@@ -806,7 +812,6 @@ impl Session {
         } else {
             pins.retain(|p| !matches(p));
         }
-        sidebar["hasCompletedSetup"] = Value::Bool(true);
         let updated = pinned_sources(&data);
         let settings = json!([{
             "id":"experience", "type":"json", "value":Value::Object(data).to_string(), "hidden":true
