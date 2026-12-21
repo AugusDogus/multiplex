@@ -26,7 +26,7 @@ WORKDIR /app
 COPY --from=builder /out/serve.js /app/serve.js
 COPY --from=builder /repo/apps/web/dist /app/dist
 
-ENV HOST=0.0.0.0 PORT=3000
+ENV HOST=:: PORT=3000
 EXPOSE 3000
 USER bun
 

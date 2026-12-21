@@ -23,7 +23,7 @@ const resolveSafePath = (pathname: string): string | null => {
 };
 
 const port = await Effect.runPromise(Config.Port("PORT").pipe(Config.withDefault(3000)));
-const hostname = await Effect.runPromise(Config.String("HOST").pipe(Config.withDefault("0.0.0.0")));
+const hostname = await Effect.runPromise(Config.String("HOST").pipe(Config.withDefault("::")));
 
 const server = Bun.serve({
   development: false,
