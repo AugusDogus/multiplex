@@ -49,7 +49,7 @@
 #include <windows.h>
 #define MPX_CONSOLE_CLOCK_WIN32
 #elif defined(__unix__) || defined(__APPLE__) || defined(__SWITCH__) ||        \
-    defined(__ORBIS__) || defined(__PROSPERO__) || defined(__PS3__)
+    defined(__ORBIS__) || defined(__PROSPERO__)
 #include <time.h>
 #define MPX_CONSOLE_POSIX
 #ifndef CLOCK_MONOTONIC

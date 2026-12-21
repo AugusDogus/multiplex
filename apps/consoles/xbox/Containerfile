@@ -10,5 +10,6 @@ RUN git clone --recursive https://github.com/XboxDev/nxdk.git /opt/nxdk && \
     git submodule update --init --recursive
 
 ENV NXDK_DIR=/opt/nxdk
+ENV PATH="/opt/nxdk/bin:${PATH}"
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/xbox"]

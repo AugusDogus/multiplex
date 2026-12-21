@@ -34,9 +34,12 @@ SRCS += $(CORE_DIR)/src/mpx_tls_mbedtls.c
 LDFLAGS += $(MBEDTLS_LIBS)
 endif
 
-CFLAGS += -std=c11 -Wall -Wextra -Werror -pedantic -O2 -DNXDK \
+CFLAGS += -std=gnu11 -O2 -DNXDK \
 	-DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_xbox_config.h\" \
 	-I$(CORE_DIR)/include -I$(CURDIR)
+
+MPX_OBJS := $(patsubst %.c,%.obj,$(SRCS))
+$(MPX_OBJS): CFLAGS += -std=c11 -Wall -Wextra -Werror -pedantic -Wno-strict-prototypes -Wno-keyword-macro
 
 # Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL

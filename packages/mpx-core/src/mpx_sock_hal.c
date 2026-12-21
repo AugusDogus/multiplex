@@ -13,12 +13,20 @@
 #define SOCK(name) net_##name
 #elif defined(_EE) || defined(NXDK) || defined(__XENON__)
 #ifdef _EE
+#include <fcntl.h>
+#include <netdb.h>
 #include <ps2ip.h>
+#include <sys/time.h>
+#include <unistd.h>
+#elif defined(NXDK)
+#include <lwip/netdb.h>
+#include <lwip/sockets.h>
+#include <windows.h>
 #else
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
-#endif
 #include <sys/time.h>
+#endif
 #define MPX_LWIP
 #define SOCK(name) lwip_##name
 #elif defined(__PS3__)
@@ -46,6 +54,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -174,6 +183,11 @@ static MpxStatus resolve(MpxSockNetContext *ctx, const char *host,
 #if defined(__GAMECUBE__)
   /* libbba does not export the resolver declared by network.h. */
   return MPX_ERR_NOT_FOUND;
+#elif defined(_EE) || defined(__PS3__)
+  struct hostent *h = gethostbyname(host);
+  if (!h || h->h_length != 4 || !h->h_addr_list || !h->h_addr_list[0])
+    return MPX_ERR_NOT_FOUND;
+  memcpy(ip, h->h_addr_list[0], 4);
 #elif defined(MPX_OGC) || defined(MPX_LWIP)
   struct hostent *h = SOCK(gethostbyname)(host);
   if (!h || h->h_length != 4 || !h->h_addr_list || !h->h_addr_list[0])
@@ -215,6 +229,8 @@ static MpxStatus os_random(uint8_t *out, size_t n) {
 uint64_t mpx_sock_now_ms(void) {
 #ifdef MPX_WINSOCK
   return GetTickCount64();
+#elif defined(NXDK)
+  return (uint64_t)GetTickCount();
 #elif defined(MPX_OGC) || defined(MPX_LWIP) || defined(__PS3__)
   struct timeval t;
   gettimeofday(&t, NULL);
@@ -265,6 +281,9 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
 #ifdef MPX_WINSOCK
   u_long flag = 1;
   if (ioctlsocket(fd, FIONBIO, &flag))
+    return MPX_ERR_IO;
+#elif defined(_EE)
+  if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
     return MPX_ERR_IO;
 #elif defined(MPX_OGC) || defined(MPX_LWIP)
   int flag = 1;
@@ -345,7 +364,7 @@ static uint32_t remaining(uint64_t deadline) {
 
 static void hangup(MpxSockConnection *conn) {
   if (conn->tls)
-    conn->tls->close(conn->tls->ctx, conn->session);
+    (conn->tls->close)(conn->tls->ctx, conn->session);
   sock_close((Socket)conn->fd);
   *conn = (MpxSockConnection){0};
 }
@@ -377,7 +396,7 @@ static MpxStatus dial(MpxSockNetContext *ctx, const MpxUrlParts *url,
   void *session = NULL;
   if (st == MPX_OK && tls) {
     uint32_t ms = remaining(deadline);
-    st = ms ? tls->connect(tls->ctx, (intptr_t)fd, url->host, ms, &session)
+    st = ms ? (tls->connect)(tls->ctx, (intptr_t)fd, url->host, ms, &session)
             : MPX_ERR_TIMEOUT;
   }
   if (st != MPX_OK)
@@ -461,7 +480,7 @@ static MpxStatus send_bytes(MpxSockConnection *conn, const uint8_t *p, size_t n,
       uint32_t ms = remaining(deadline);
       if (deadline && !ms)
         return MPX_ERR_TIMEOUT;
-      st = conn->tls->send(conn->tls->ctx, conn->session, p + *sent, n - *sent,
+      st = (conn->tls->send)(conn->tls->ctx, conn->session, p + *sent, n - *sent,
                            ms, &count);
     } else {
       st = mpx_sock_write(conn->fd, p + *sent, n - *sent, deadline, &count);
@@ -485,7 +504,7 @@ static MpxStatus receive(MpxSockConnection *conn, uint8_t *p, size_t cap,
   if (deadline && !ms)
     return MPX_ERR_TIMEOUT;
   MpxStatus st =
-      conn->tls->recv(conn->tls->ctx, conn->session, p, cap, ms, got);
+      (conn->tls->recv)(conn->tls->ctx, conn->session, p, cap, ms, got);
   return st == MPX_OK && *got > cap ? MPX_ERR_IO : st;
 }
 
@@ -602,7 +621,7 @@ static bool valid_handle(MpxSockNetContext *ctx, uint32_t h) {
   return ctx && ctx->connected && ctx->ws_handle == h;
 }
 
-static void disconnect(MpxSockNetContext *ctx) {
+static void ws_disconnect(MpxSockNetContext *ctx) {
   if (ctx->connected)
     hangup(&ctx->ws);
   ctx->connected = ctx->fragmented = false;
@@ -708,7 +727,7 @@ static MpxStatus ws_send(void *v, uint32_t h, const uint8_t *data, size_t n) {
   MpxStatus st = send_frame(ctx, MPX_WS_TEXT, data, n,
                             mpx_sock_now_ms() + ctx->timeout_ms);
   if (st != MPX_OK)
-    disconnect(ctx);
+    ws_disconnect(ctx);
   return st;
 }
 
@@ -783,7 +802,7 @@ static MpxStatus ws_poll(void *v, uint32_t h, uint8_t *buf, size_t cap,
   MpxStatus st = poll_message(ctx, buf, cap, len);
   if (st != MPX_OK && st != MPX_ERR_INCOMPLETE &&
       st != MPX_ERR_BUFFER_TOO_SMALL)
-    disconnect(ctx);
+    ws_disconnect(ctx);
   return st;
 }
 
@@ -793,7 +812,7 @@ static MpxStatus ws_close(void *v, uint32_t h) {
     return MPX_ERR_INVALID_ARG;
   MpxStatus st = send_frame(ctx, MPX_WS_CLOSE, NULL, 0,
                             mpx_sock_now_ms() + ctx->timeout_ms);
-  disconnect(ctx);
+  ws_disconnect(ctx);
   return st;
 }
 
@@ -817,7 +836,7 @@ MpxStatus mpx_sock_net_init(MpxSockNetContext *ctx, uint32_t ms,
 void mpx_sock_net_shutdown(MpxSockNetContext *ctx) {
   if (!ctx)
     return;
-  disconnect(ctx);
+  ws_disconnect(ctx);
 #ifdef MPX_WINSOCK
   WSACleanup();
 #endif

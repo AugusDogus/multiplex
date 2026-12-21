@@ -2260,10 +2260,10 @@ static MpxStatus render_room(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  char pos_buf[16];
-  char dur_buf[16];
+  char pos_buf[32];
+  char dur_buf[32];
   format_clock(np_pos, pos_buf, sizeof(pos_buf));
-  char state_line[64];
+  char state_line[96];
   if (np_dur > 0u) {
     format_clock(np_dur, dur_buf, sizeof(dur_buf));
     snprintf(state_line, sizeof(state_line), "%s  \xC2\xB7  %s / %s",

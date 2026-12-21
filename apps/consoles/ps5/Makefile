@@ -12,7 +12,7 @@ CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D__PROSPERO__ \
 # Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL
 CFLAGS += $(foreach var,$(PLEX_ENDPOINTS),$(if $($(var)),'-DMPX_$(var)="$($(var))"'))
-LIBS := -lm
+LIBS :=
 
 SRCS := \
 	$(CURDIR)/main.c \

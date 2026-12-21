@@ -1,5 +1,7 @@
 # Salvaged pinned ps2dev image from ps2 branch
 FROM docker.io/ps2dev/ps2dev@sha256:e3e6ec3496177c6e2f77c0dac54df28a9174d38717ab9222ce23f44585afd054
 
+RUN apk add --no-cache make
+
 WORKDIR /workspace
 CMD ["make", "-C", "apps/consoles/ps2"]

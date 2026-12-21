@@ -8,7 +8,7 @@ BUILD_DIR := $(CURDIR)/build
 
 CFLAGS := -std=c11 -Wall -Wextra -Werror -pedantic -O2 -g -D_EE \
 	-I$(CORE_DIR)/include -I$(CURDIR) \
-	-I$(PS2SDK)/ee/include -I$(PS2SDK)/common/include
+	-isystem $(PS2SDK)/ee/include -isystem $(PS2SDK)/common/include
 
 # Optional live endpoints, e.g. make PLEX_SERVER_URL=http://192.168.1.10:32400
 PLEX_ENDPOINTS := PLEX_SERVER_URL PLEX_AUTH_URL PLEX_SYNCPLAY_URL

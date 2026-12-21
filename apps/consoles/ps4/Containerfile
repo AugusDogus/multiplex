@@ -3,7 +3,9 @@ FROM docker.io/library/ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential clang lld llvm git ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* && \
+    curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
+      | tar -xz -C /opt
 
 ENV OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
 WORKDIR /workspace

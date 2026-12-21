@@ -2,8 +2,11 @@
 FROM docker.io/library/ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential clang lld llvm git ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/*
+    build-essential clang lld llvm git ca-certificates curl unzip && \
+    rm -rf /var/lib/apt/lists/* && \
+    curl -fsSL -o /tmp/ps5-sdk.zip https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip && \
+    unzip -q /tmp/ps5-sdk.zip -d /opt && \
+    rm -f /tmp/ps5-sdk.zip
 
 ENV PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 WORKDIR /workspace
