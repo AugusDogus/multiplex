@@ -2,6 +2,7 @@ package gg.multiplex.android.ui.screens
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -32,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.AppViewModel
@@ -71,7 +74,7 @@ fun resumeFor(kind: MediaKind?, continueWatching: List<MediaItem>): List<MediaIt
  * navigation bar, so the last shelf always scrolls fully above the chrome.
  */
 @Composable
-private fun bottomClearance(): Dp {
+internal fun bottomClearance(): Dp {
     val chrome = LocalChromePadding.current.calculateBottomPadding()
     val system = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     return maxOf(chrome, system) + Multiplex.spacing.gutter
@@ -201,7 +204,10 @@ private fun LibraryShelf(
     }
 }
 
-/** Hero + shelves for Movies, TV and Music; a photo grid for Photos. Tapping a tile opens details. */
+/**
+ * Phones: a 3-across grid of the whole kind ([PhoneLibraryGrid]). Wide screens: a hero + shelves
+ * for Movies, TV and Music, and an adaptive photo grid for Photos. Tapping a tile opens details.
+ */
 @Composable
 fun LibraryScreen(
     kind: MediaKind,
@@ -220,6 +226,11 @@ fun LibraryScreen(
 
     if (ofKind.isEmpty() && resume.isEmpty()) {
         LoadinglessEmpty("No ${kind.label} libraries on this server.")
+        return
+    }
+
+    if (!Multiplex.viewport.isExpanded) {
+        PhoneLibraryGrid(kind, ofKind, resume, viewModel, onPlay, onOpen)
         return
     }
 
@@ -258,6 +269,89 @@ fun LibraryScreen(
             items(ofKind, key = { it.section.key }) { library -> LibraryShelf(library, onOpen) }
         }
     }
+}
+
+/** Gap between grid cells on phones, in both directions. */
+private val PhoneGridGap = 12.dp
+private const val PHONE_GRID_COLUMNS = 3
+
+/** Tile width for one of [PHONE_GRID_COLUMNS] cells inside the gutters. */
+@Composable
+private fun phoneGridTileWidth(): Dp =
+    (Multiplex.viewport.width - Multiplex.spacing.gutter * 2 - PhoneGridGap * (PHONE_GRID_COLUMNS - 1)) / PHONE_GRID_COLUMNS
+
+/**
+ * The whole kind on a phone as a 3-across vertical grid that fills the screen: Continue Watching
+ * (Movies and TV) as a full-bleed shelf on top, then every library's items, headed by the
+ * library's title when the kind spans several (Movies and Anime).
+ */
+@Composable
+private fun PhoneLibraryGrid(
+    kind: MediaKind,
+    ofKind: List<Library>,
+    resume: List<MediaItem>,
+    viewModel: AppViewModel,
+    onPlay: () -> Unit,
+    onOpen: (MediaItem) -> Unit,
+) {
+    val spacing = Multiplex.spacing
+    val aspect = aspectFor(kind)
+    val width = phoneGridTileWidth()
+    val photos = if (kind == MediaKind.Photos) ofKind.flatMap { it.items } else emptyList()
+    val headed = ofKind.size > 1
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(PHONE_GRID_COLUMNS),
+        contentPadding = PaddingValues(
+            start = spacing.gutter,
+            end = spacing.gutter,
+            top = LocalChromePadding.current.calculateTopPadding(),
+            bottom = bottomClearance(),
+        ),
+        horizontalArrangement = Arrangement.spacedBy(PhoneGridGap),
+        verticalArrangement = Arrangement.spacedBy(PhoneGridGap),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        if (resume.isNotEmpty()) {
+            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
+                // The shelf scrolls edge to edge and pads itself, so it bleeds out of the grid's gutters.
+                Box(Modifier.bleed(spacing.gutter).padding(bottom = spacing.half)) {
+                    ContinueWatchingShelf(resume, posterOnly = true, onResume = { viewModel.open(it); onPlay() })
+                }
+            }
+        }
+        ofKind.forEach { library ->
+            if (headed) {
+                item(key = "header-${library.section.key}", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        library.section.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Multiplex.palette.textPrimary,
+                        modifier = Modifier.padding(top = spacing.half),
+                    )
+                }
+            }
+            items(library.items, key = { "${library.section.key}/${it.ratingKey}" }) { item ->
+                MultiplexTile(
+                    item.title,
+                    item.thumb,
+                    aspect,
+                    width,
+                    onClick = {
+                        if (kind == MediaKind.Photos && item.isPlayable) viewModel.open(item, photos) else onOpen(item)
+                    },
+                    subtitle = if (kind == MediaKind.Photos) null else item.year?.toString() ?: item.parentTitle,
+                )
+            }
+        }
+    }
+}
+
+/** Widens a full-span grid item by [amount] on each side, so it reaches past the grid's gutters. */
+private fun Modifier.bleed(amount: Dp): Modifier = layout { measurable, constraints ->
+    val extra = amount.roundToPx() * 2
+    val width = constraints.maxWidth + extra
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
 }
 
 /** Continue Watching: crisp 2:3 posters on compact phones (3 across), 16:9 stills on expanded screens. */
@@ -313,7 +407,7 @@ fun episodeNumber(item: MediaItem): String? {
 }
 
 @Composable
-private fun LoadinglessEmpty(message: String) {
+internal fun LoadinglessEmpty(message: String) {
     val chrome = LocalChromePadding.current
     Column(
         Modifier.fillMaxSize().padding(chrome).padding(Multiplex.spacing.gutter),

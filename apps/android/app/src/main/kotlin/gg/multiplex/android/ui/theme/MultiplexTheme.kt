@@ -19,9 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -83,29 +84,83 @@ object Multiplex {
     val tileShape: Shape get() = RoundedCornerShape(MultiplexTokens.Primitive.TileRadiusPx.dp)
     val sheetShape: Shape get() = RoundedCornerShape(MultiplexTokens.Primitive.SheetRadiusPx.dp)
 
+    /** Specular hairline over textPrimary: separates chrome and artwork from the canvas without a visible divider. */
+    const val HAIRLINE_ALPHA: Float = 0.08f
+
+    /** Soft selection pill over textPrimary for the active tab or navigation item. */
+    const val SELECTION_ALPHA: Float = 0.12f
+
     /** Lift animation from tokens; snaps when the user asked for reduced motion. */
     @Composable
     fun <T> liftSpec(): AnimationSpec<T> = if (env.reducedMotion) snap() else MultiplexTokens.Motion.lift(AppTier)
 }
 
-private fun typeStyle(role: MultiplexTypeRole, viewport: Viewport, weight: FontWeight): TextStyle {
-    val size: TextUnit = MultiplexTokens.Typography.size(role, viewport.height, AppTier).value.sp
-    return TextStyle(fontSize = size, lineHeight = size * 1.25f, fontWeight = weight)
+/**
+ * One Material slot in Multiplex terms: the token [role] it scales with on expanded screens, and
+ * its compact-phone proportions. Tracking and leading are authored in sp at the compact size and
+ * applied as ratios, so they scale with the token size on tablets and TVs.
+ */
+private data class TypeSpec(
+    val role: MultiplexTypeRole,
+    val compactSp: Float,
+    val leadingSp: Float,
+    val weight: FontWeight,
+    val trackingSp: Float = 0f,
+    val tabular: Boolean = false,
+)
+
+/**
+ * The token sizes are viewport-relative (vh of a 1080-line layout), which reads right from the
+ * couch but balloons on a portrait phone: Title at 3.6vh is ~30sp on an 840dp-tall screen. Compact
+ * screens use these phone proportions instead, floored at the tier's minimum text size so no
+ * caption drops below the token floor (12 on Tier 1).
+ */
+private fun typeStyle(spec: TypeSpec, viewport: Viewport): TextStyle {
+    val floor = MultiplexTokens.Typography.minTextPx(AppTier).toFloat()
+    val size = if (viewport.isExpanded) {
+        MultiplexTokens.Typography.size(spec.role, viewport.height, AppTier).value
+    } else {
+        maxOf(spec.compactSp, floor)
+    }
+    return TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = size.sp,
+        lineHeight = (size * spec.leadingSp / spec.compactSp).sp,
+        fontWeight = spec.weight,
+        letterSpacing = (spec.trackingSp / spec.compactSp).em,
+        fontFeatureSettings = if (spec.tabular) "tnum" else null,
+    )
 }
 
 private fun tokenTypography(viewport: Viewport): Typography {
     val regular = FontWeight(MultiplexTokens.Typography.weight(AppTier))
-    val display = typeStyle(MultiplexTypeRole.Display, viewport, FontWeight.Bold)
-    val title = typeStyle(MultiplexTypeRole.Title, viewport, FontWeight.SemiBold)
-    val body = typeStyle(MultiplexTypeRole.Body, viewport, regular)
-    val caption = typeStyle(MultiplexTypeRole.Caption, viewport, regular)
-    val overline = typeStyle(MultiplexTypeRole.Overline, viewport, FontWeight.Medium)
+    fun style(spec: TypeSpec) = typeStyle(spec, viewport)
+    val display = style(TypeSpec(MultiplexTypeRole.Display, 28f, 34f, FontWeight.Bold, trackingSp = -0.6f))
+    val headline = style(TypeSpec(MultiplexTypeRole.Title, 22f, 28f, FontWeight.SemiBold, trackingSp = -0.4f))
     return Typography(
-        displayLarge = display, displayMedium = display, displaySmall = display,
-        headlineLarge = title, headlineMedium = title, headlineSmall = title,
-        titleLarge = title, titleMedium = body.copy(fontWeight = FontWeight.SemiBold), titleSmall = caption.copy(fontWeight = FontWeight.SemiBold),
-        bodyLarge = body, bodyMedium = caption, bodySmall = overline,
-        labelLarge = caption, labelMedium = overline, labelSmall = overline,
+        // PIN codes and status heroes: large, tight and tabular so digits never shift.
+        displayLarge = style(TypeSpec(MultiplexTypeRole.Display, 34f, 40f, FontWeight.Bold, trackingSp = -0.4f, tabular = true)),
+        displayMedium = display,
+        displaySmall = display,
+        headlineLarge = headline,
+        headlineMedium = headline,
+        headlineSmall = headline,
+        // Wordmark and screen titles.
+        titleLarge = style(TypeSpec(MultiplexTypeRole.Title, 20f, 24f, FontWeight.Bold, trackingSp = -0.4f)),
+        // Shelf titles: Continue Watching, Movies, Anime.
+        titleMedium = style(TypeSpec(MultiplexTypeRole.Title, 18f, 22f, FontWeight.SemiBold, trackingSp = -0.3f)),
+        // Library tabs and compact section labels.
+        titleSmall = style(TypeSpec(MultiplexTypeRole.Body, 14f, 18f, FontWeight.SemiBold, trackingSp = -0.1f)),
+        bodyLarge = style(TypeSpec(MultiplexTypeRole.Body, 16f, 22f, regular)),
+        bodyMedium = style(TypeSpec(MultiplexTypeRole.Caption, 14f, 20f, regular)),
+        // Shelf server subtitle (Augie's Haus).
+        bodySmall = style(TypeSpec(MultiplexTypeRole.Caption, 12f, 16f, regular)),
+        // Poster titles: sized so three-across captions fit under 2:3 posters.
+        labelLarge = style(TypeSpec(MultiplexTypeRole.Caption, 13f, 16f, FontWeight.Medium, trackingSp = -0.1f)),
+        // Poster metadata (S10 · E10, 1957): tabular so episode numbers align down a shelf.
+        labelMedium = style(TypeSpec(MultiplexTypeRole.Overline, 11.5f, 16f, regular, tabular = true)),
+        // Navigation labels.
+        labelSmall = style(TypeSpec(MultiplexTypeRole.Overline, 11f, 14f, FontWeight.Medium)),
     )
 }
 
@@ -143,6 +198,10 @@ fun MultiplexTheme(content: @Composable () -> Unit) {
 fun glassAvailable(tier: MultiplexTier = AppTier): Boolean =
     MultiplexTokens.capabilities(tier).let { it.blur && it.alphaLayers }
 
+/**
+ * Thin glass tinted with the canvas: over an empty canvas it is indistinguishable from the
+ * background, over artwork it blurs and darkens it just enough for chrome labels to stay crisp.
+ */
 @Composable
 fun Modifier.multiplexGlass(state: HazeState): Modifier =
-    if (glassAvailable()) hazeBlur(HazeInput.Sources(state), style = HazeMaterials.thin(Multiplex.palette.surface2)) else background(Multiplex.palette.surface2)
+    if (glassAvailable()) hazeBlur(HazeInput.Sources(state), style = HazeMaterials.thin(Multiplex.palette.canvas)) else background(Multiplex.palette.canvas)

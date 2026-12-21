@@ -60,7 +60,7 @@ fun <T> MultiplexShelf(
             subtitle?.let {
                 Text(
                     it,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = Multiplex.palette.textSecondary,
                 )
             }

@@ -8,6 +8,7 @@ import gg.multiplex.android.playback.TrackLabels
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
 import gg.multiplex.android.ui.Destination
+import gg.multiplex.android.ui.screens.LibraryTab
 import gg.multiplex.android.ui.screens.continueWatchingArt
 import gg.multiplex.android.ui.screens.heroMetadata
 import gg.multiplex.android.ui.screens.profileLabel
@@ -77,8 +78,8 @@ class FeatureUnitTest {
     // Navigation
 
     @Test
-    fun `five tabs, with movies resuming only movies and home resuming everything`() {
-        assertEquals(listOf("Home", "Movies", "TV", "Music", "Rooms"), Destination.entries.map { it.label })
+    fun `three tabs, with movies resuming only movies and home resuming everything`() {
+        assertEquals(listOf("Home", "Libraries", "Rooms"), Destination.entries.map { it.label })
         val movie = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat")
         val episode = MediaItem(ratingKey = "2", key = "/library/metadata/2", type = "episode", title = "Pilot")
         val resume = listOf(episode, movie)
@@ -86,6 +87,21 @@ class FeatureUnitTest {
         assertEquals(listOf(episode), resumeFor(MediaKind.Tv, resume))
         assertEquals(resume, resumeFor(null, resume))
         assertTrue(resumeFor(MediaKind.Music, resume).isEmpty())
+    }
+
+    @Test
+    fun `libraries tab lists only what the server can fill, in plex order`() {
+        assertEquals(
+            listOf(LibraryTab.Movies, LibraryTab.Tv, LibraryTab.LiveTv, LibraryTab.Downloads),
+            LibraryTab.available(setOf(MediaKind.Tv, MediaKind.Movies), hasLiveTv = true, hasDownloads = true),
+        )
+        // A DVR section without channels is not a Live TV tab.
+        assertEquals(
+            listOf(LibraryTab.Music, LibraryTab.Photos),
+            LibraryTab.available(setOf(MediaKind.Photos, MediaKind.Music, MediaKind.LiveTv), hasLiveTv = false, hasDownloads = false),
+        )
+        // Every media kind has its own tab, so a Home shelf chevron always lands on its library.
+        assertEquals(MediaKind.entries.size, MediaKind.entries.map(LibraryTab::of).toSet().size)
     }
 
     // Track labels

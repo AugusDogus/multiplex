@@ -8,16 +8,16 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,7 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -79,10 +78,7 @@ fun MultiplexTile(
         with(density) { LocalImages.current.url(path, width.toPx(), heightDp.toPx()) }
     }
 
-    Column(
-        modifier = modifier.width(width),
-        verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter),
-    ) {
+    Column(modifier = modifier.width(width)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -119,36 +115,40 @@ fun MultiplexTile(
                 )
             }
             badge?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }
-            progress?.let {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to Multiplex.palette.canvas.copy(alpha = 0.72f),
-                            ),
-                        )
-                        .padding(horizontal = Multiplex.spacing.quarter, vertical = Multiplex.spacing.quarter),
-                ) {
-                    LinearProgressIndicator(
-                        progress = { it },
-                        color = Multiplex.palette.accent,
-                        trackColor = Multiplex.palette.textPrimary.copy(alpha = 0.28f),
-                        strokeCap = StrokeCap.Round,
-                        drawStopIndicator = {},
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp)
-                            .clip(CircleShape),
-                    )
-                }
-            }
+            progress?.let { TileProgress(it, Modifier.align(Alignment.BottomCenter)) }
+            // Specular hairline so dark artwork never melts into the canvas.
+            Box(Modifier.matchParentSize().border(Dp.Hairline, Multiplex.palette.textPrimary.copy(alpha = Multiplex.HAIRLINE_ALPHA), shape))
         }
+        Spacer(Modifier.height(Multiplex.spacing.half))
         Text(title, style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         subtitle?.let {
             Text(it, style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * Resume progress as a slim pill inset in the poster's bottom edge, over a soft scrim so it reads
+ * on bright artwork. Three quarters of the player scrubber, so it stays the quieter sibling.
+ */
+@Composable
+private fun TileProgress(progress: Float, modifier: Modifier = Modifier) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Box(
+        modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(0f to Color.Transparent, 1f to palette.canvas.copy(alpha = 0.64f)))
+            .padding(start = spacing.half, end = spacing.half, top = spacing.gutter, bottom = spacing.half),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp * 0.75f)
+                .clip(CircleShape)
+                .background(palette.textPrimary.copy(alpha = 0.22f)),
+        ) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).clip(CircleShape).background(palette.accent))
         }
     }
 }
