@@ -192,6 +192,7 @@ public struct MultiplexRoom: View {
                 Label("Start", systemImage: "play.fill")
                     .font(theme.font(.caption).weight(.semibold))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .multiplexGlassButton(prominent: enabled)
             .disabled(!enabled)

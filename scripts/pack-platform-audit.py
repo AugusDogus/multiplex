@@ -312,7 +312,7 @@ def main() -> int:
             "Cross-Platform Compare · Light Mode",
             [
                 ("Web Desktop · Home Light", "web", pick(web.get("06-home-desktop-light"))),
-                ("Web Desktop · Settings Light", "web", pick(web.get("26-settings-desktop-light"))),
+                ("Desktop (Rune) · Home Light", "desktop", desktop_dir / "12-home-light.png"),
                 ("Android · Home Light", "android", android_dir / "10-home-light.png"),
                 ("iOS · Home Light", "ios", ios_dir / "09-home-light.png"),
             ],
