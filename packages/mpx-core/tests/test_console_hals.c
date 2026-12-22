@@ -1,5 +1,5 @@
 /*
- * Host Contract Verification Suite for All 11 Console Hardware HALs
+ * Host Contract Verification Suite for All 12 Console Hardware HALs
  * Verifies every console HAL compiles under strict C11, binds all 6 HAL
  * interfaces, drives the real zero-malloc net (HTTP + RFC 6455 WebSocket),
  * media (HLS + MPEG-TS demux), PCM ring audio, and KV storage subsystems
@@ -17,6 +17,7 @@
 static const char *auth_url;
 #define MPX_PLEX_AUTH_URL auth_url
 #include "../../../apps/consoles/console_app.h"
+#include "dreamcast_hal.h"
 #include "gx_hal.h"
 #include "jpeg_420.h"
 #include "ps2_hal.h"
@@ -796,6 +797,168 @@ static void verify_fb_rendered(const char *name, MpxPlatformHal *hal,
   CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, 77u) == MPX_ERR_NOT_FOUND, name);
 }
 
+/* Every quad stays on screen and samples a live texture. */
+static void verify_dreamcast_quads(const char *name, const MpxDcQuadList *q) {
+  CHECK(q->quad_count > 100u && q->quads_dropped == 0u, name);
+  for (size_t i = 0u; i < q->quad_count; ++i) {
+    const MpxDcQuad *d = &q->quads[i];
+    CHECK(d->x0 >= 0 && d->y0 >= 0 && d->x1 <= MPX_DC_FB_WIDTH &&
+              d->y1 <= MPX_DC_FB_HEIGHT && d->x0 < d->x1 && d->y0 < d->y1 &&
+              d->u0 >= 0.0f && d->u0 <= 1.0f && d->u1 >= 0.0f &&
+              d->u1 <= 1.0f && d->v0 >= 0.0f && d->v0 <= 1.0f &&
+              d->v1 >= 0.0f && d->v1 <= 1.0f &&
+              d->texture < MPX_DC_TEX_COUNT && q->textures[d->texture].in_use,
+          "dreamcast quad is clipped and textured");
+  }
+}
+
+/* The two renderers filter images differently, so compare flat stand-ins of
+ * the same shape. Text and controls above artwork are then checked too. */
+static void flatten_images(MpxDrawList *list) {
+  for (size_t i = 0u; i < list->cmd_count; ++i) {
+    MpxDrawCmd *c = &list->cmds[i];
+    uint16_t radius;
+    if (c->type == (uint8_t)MPX_DRAW_TEXTURE_QUAD)
+      radius = c->data.texture_quad.radius_px;
+    else if (c->type == (uint8_t)MPX_DRAW_VIDEO_PLANE)
+      radius = c->data.video_plane.radius_px;
+    else
+      continue;
+    memset(&c->data, 0, sizeof(c->data));
+    c->type = (uint8_t)MPX_DRAW_GRADIENT_QUAD; /* may be full-bleed too */
+    c->data.gradient_quad.color_tl = c->data.gradient_quad.color_tr =
+        c->data.gradient_quad.color_bl = c->data.gradient_quad.color_br =
+            UINT32_C(0x405060FF);
+    c->data.gradient_quad.radius_px = radius;
+  }
+}
+
+/* Rasterizes Dreamcast quads the way the PVR does (presorted, source-over,
+ * point-sampled alpha sheet) and compares them with the software renderer. */
+static void verify_dreamcast_frame(const char *name, const MpxDcQuadList *q,
+                                   const uint8_t *sheet,
+                                   const MpxDrawList *list) {
+  enum { W = MPX_DC_FB_WIDTH, H = MPX_DC_FB_HEIGHT };
+  static uint32_t want[W * H];
+  static float got[W * H][3];
+  static MpxFbRenderer oracle;
+  mpx_fb_renderer_init(&oracle, NULL, 0u);
+  MpxFbTarget target = {want, W, H, W, MPX_FB_PIX_RGBA8888, true};
+  CHECK(mpx_fb_render_drawlist(&oracle, &target, list) == MPX_OK, name);
+
+  MpxColor bg = mpx_multiplex_palette().bg_canvas;
+  for (size_t i = 0u; i < (size_t)W * H; ++i)
+    for (int c = 0; c < 3; ++c)
+      got[i][c] = (float)((bg >> (24 - 8 * c)) & 255u);
+
+  for (size_t i = 0u; i < q->quad_count; ++i) {
+    const MpxDcQuad *d = &q->quads[i];
+    if (d->texture != MPX_DC_TEX_SHEET) {
+      CHECK(false, "dreamcast flattened frame samples only the sheet");
+      return;
+    }
+    for (int y = d->y0; y < d->y1; ++y) {
+      for (int x = d->x0; x < d->x1; ++x) {
+        float s = ((float)(x - d->x0) + 0.5f) / (float)(d->x1 - d->x0);
+        float t = ((float)(y - d->y0) + 0.5f) / (float)(d->y1 - d->y0);
+        const float weight[4] = {(1 - s) * (1 - t), s * (1 - t), (1 - s) * t,
+                                 s * t};
+        float argb[4] = {0};
+        for (int v = 0; v < 4; ++v)
+          for (int c = 0; c < 4; ++c)
+            argb[c] +=
+                weight[v] * (float)((d->argb[v] >> (24 - 8 * c)) & 255u);
+        size_t at = (size_t)y * W + (size_t)x;
+        size_t tx = (size_t)((d->u0 + (d->u1 - d->u0) * s) * MPX_DC_SHEET_W);
+        size_t ty = (size_t)((d->v0 + (d->v1 - d->v0) * t) * MPX_DC_SHEET_H);
+        float a = argb[0] * (float)sheet[ty * MPX_DC_SHEET_W + tx] / 65025.0f;
+        for (int c = 0; c < 3; ++c)
+          got[at][c] += (argb[c + 1] - got[at][c]) * a;
+      }
+    }
+  }
+
+  size_t wrong = 0u;
+  for (size_t i = 0u; i < (size_t)W * H; ++i) {
+    for (int c = 0; c < 3; ++c) {
+      float diff = got[i][c] - (float)((want[i] >> (24 - 8 * c)) & 255u);
+      if (diff > 12.0f || diff < -12.0f) {
+        ++wrong;
+        break;
+      }
+    }
+  }
+  printf("  dreamcast %s: %zu of %d px differ from the software renderer\n",
+         name, wrong, W * H);
+  CHECK(wrong * 1000u < (size_t)W * H, name);
+}
+
+static void verify_dreamcast_pvr(MpxDreamcastContext *ctx,
+                                 MpxPlatformHal *hal) {
+  static uint8_t sheet[MPX_DC_SHEET_W * MPX_DC_SHEET_H];
+  static MpxDcQuadList fresh;
+  static MpxApp app;
+  static MpxDrawList list;
+  CHECK(mpx_dc_quads_init(&fresh, sheet) == MPX_OK, "dreamcast sheet");
+  MpxAppConfig cfg = {"dreamcast", "dreamcast", MPX_TIER_4,
+                      MPX_DC_MAIN_RAM_BYTES};
+  CHECK(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "dreamcast app");
+  static const struct {
+    const char *name;
+    MpxScreen screen;
+  } screens[] = {{"pin", MPX_SCREEN_PIN_AUTH},
+                 {"home", MPX_SCREEN_HOME},
+                 {"detail", MPX_SCREEN_DETAIL},
+                 {"room", MPX_SCREEN_ROOM}};
+  for (size_t i = 0u; i < sizeof(screens) / sizeof(screens[0]); ++i) {
+    MpxRect vp;
+    if (i == 1u)
+      CHECK(mpx_app_seed_demo(&app) == MPX_OK, "dreamcast demo");
+    CHECK(mpx_app_set_screen(&app, screens[i].screen) == MPX_OK &&
+              mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+              hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK &&
+              hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK,
+          screens[i].name);
+    verify_dreamcast_quads(screens[i].name, &ctx->quads);
+    printf("  dreamcast %s: %zu quads\n", screens[i].name,
+           ctx->quads.quad_count);
+    flatten_images(&list);
+    CHECK(hal->gfx.begin_frame(hal->gfx.ctx, &vp) == MPX_OK &&
+              hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_OK,
+          screens[i].name);
+    verify_dreamcast_frame(screens[i].name, &ctx->quads, sheet, &list);
+  }
+
+  /* The PVR takes 8..256 power-of-two textures; a refused replacement keeps
+   * the previous image. */
+  static uint8_t rgba[257 * 4 * 4];
+  CHECK(hal->gfx.upload_texture(hal->gfx.ctx, 77u, 5u, 3u, rgba,
+                                5u * 3u * 4u - 1u) == MPX_ERR_INVALID_ARG,
+        "dreamcast rejects truncated RGBA");
+  CHECK(hal->gfx.upload_texture(hal->gfx.ctx, 77u, 5u, 3u, rgba,
+                                5u * 3u * 4u) == MPX_OK,
+        "dreamcast texture upload");
+  const MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_ART];
+  CHECK(t->texture_id == 77u && t->width == 5u && t->tex_w == 8u &&
+            t->tex_h == 8u,
+        "dreamcast pads to a power of two");
+  CHECK(hal->gfx.upload_texture(hal->gfx.ctx, 77u, 257u, 4u, rgba,
+                                sizeof(rgba)) == MPX_ERR_CAPACITY &&
+            t->in_use && t->width == 5u,
+        "dreamcast oversized replacement preserves the prior texture");
+  CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, 77u) == MPX_OK &&
+            hal->gfx.destroy_texture(hal->gfx.ctx, 77u) == MPX_ERR_NOT_FOUND,
+        "dreamcast texture destroy");
+
+  /* A full quad buffer is an error, not a silently partial frame. */
+  ctx->quads.quad_count = MPX_DC_MAX_QUADS;
+  CHECK(hal->gfx.submit_drawlist(hal->gfx.ctx, &list) == MPX_ERR_CAPACITY &&
+            ctx->quads.quad_count == MPX_DC_MAX_QUADS,
+        "dreamcast reports quad overflow");
+  CHECK(mpx_dreamcast_hal_open_video_decoder(ctx) == MPX_ERR_UNSUPPORTED,
+        "dreamcast video decode stays unsupported");
+}
+
 static unsigned auth_requests;
 
 static MpxStatus auth_http(void *ctx, const char *method, const char *url,
@@ -1009,20 +1172,30 @@ int main(void) {
                      x1x_ctx.fb_stride_px);
   CHECK(mpx_xbox_one_hal_shutdown(&x1x_ctx) == MPX_OK, "xbox-one-x shutdown");
 
+  /* 12. Sega Dreamcast (KallistiOS PVR2 quads) */
+  static MpxDreamcastContext dc_ctx;
+  CHECK(mpx_dreamcast_hal_init(&dc_ctx, &hal) == MPX_OK, "dreamcast");
+  verify_hal_contract("dreamcast", &hal, MPX_TIER_4, port);
+  CHECK(dc_ctx.quads.quad_count > 0u && dc_ctx.quads.video_planes == 1u &&
+            dc_ctx.frames_presented == 2u,
+        "dreamcast pvr quads + video plane");
+  verify_dreamcast_pvr(&dc_ctx, &hal);
+  CHECK(mpx_dreamcast_hal_shutdown(&dc_ctx) == MPX_OK, "dreamcast shutdown");
+
   CHECK(server_stop(&server), "loopback server stopped and joined");
   CHECK(g_server_fail == 0, "loopback server observed only valid requests");
-  CHECK(g_settings_posts == 22u, "every HAL pins and unpins exactly once");
-  CHECK(g_server_stops == 11u, "every HAL stopped its Plex transcode");
-  CHECK(g_server_segments == 22u, "every HAL fetched segment 0 on open and seek");
-  CHECK(g_server_ws_echoes == 11u, "every HAL completed one WebSocket echo");
+  CHECK(g_settings_posts == 24u, "every HAL pins and unpins exactly once");
+  CHECK(g_server_stops == 12u, "every HAL stopped its Plex transcode");
+  CHECK(g_server_segments == 24u, "every HAL fetched segment 0 on open and seek");
+  CHECK(g_server_ws_echoes == 12u, "every HAL completed one WebSocket echo");
 
   if (g_fail != 0) {
     fprintf(stderr, "FAILED %d console HAL contract check(s).\n", g_fail);
     return 1;
   }
-  printf("  [PASS] All 11 console HAL contracts verified (loopback HTTP + "
+  printf("  [PASS] All 12 console HAL contracts verified (loopback HTTP + "
          "RFC 6455 WS + fail-closed TLS, HLS/MPEG-TS media, PCM ring audio, "
          "KV storage, honest host input, GPU draw-list state + PS2 GIF EOP + "
-         "Xbox NV097 headers)\n");
+         "Xbox NV097 headers + Dreamcast PVR quads vs software renderer)\n");
   return 0;
 }

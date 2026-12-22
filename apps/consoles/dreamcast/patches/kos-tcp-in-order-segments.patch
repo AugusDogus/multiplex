@@ -1,0 +1,15 @@
+--- a/kernel/net/net_tcp.c
++++ b/kernel/net/net_tcp.c
+@@ -2515,8 +2515,10 @@ static int process_pkt(netif_t *src, const struct in6_addr *srca,
+                 bad_pkt = 1;
+         }
+         else {
+-            if(!(SEQ_GE(seq, s->data.rcv.nxt) &&
+-                    SEQ_LT(seq, s->data.rcv.nxt + s->data.rcv.wnd)))
++            /* There is no reassembly queue: text is always appended at
++               rcv.nxt. Accepting a later segment after a dropped frame would
++               corrupt the stream, so ACK rcv.nxt and let the peer resend. */
++            if(seq != s->data.rcv.nxt)
+                 bad_pkt = 1;
+         }
+     }

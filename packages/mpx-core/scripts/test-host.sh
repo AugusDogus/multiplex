@@ -118,7 +118,7 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 TMPDIR="$BUILD_DIR" sh "$SCRIPT_DIR/test-socket-targets.sh" "$CC"
 
 echo ""
-echo "Auditing all 11 console HAL implementations under strict C11 + zero-malloc..."
+echo "Auditing all 12 console HAL implementations under strict C11 + zero-malloc..."
 HAL_SRCS="
   $CONSOLES_DIR/gx-common/gx_hal.c
   $CONSOLES_DIR/ps2/ps2_hal.c
@@ -129,6 +129,8 @@ HAL_SRCS="
   $CONSOLES_DIR/ps4/ps4_hal.c
   $CONSOLES_DIR/ps5/ps5_hal.c
   $CONSOLES_DIR/xbox-one/xbox_one_hal.c
+  $CONSOLES_DIR/dreamcast/dreamcast_hal.c
+  $CONSOLES_DIR/dreamcast/dreamcast_pvr.c
 "
 HAL_INCLUDES="
   -I$PKG_DIR/include
@@ -141,6 +143,7 @@ HAL_INCLUDES="
   -I$CONSOLES_DIR/ps4
   -I$CONSOLES_DIR/ps5
   -I$CONSOLES_DIR/xbox-one
+  -I$CONSOLES_DIR/dreamcast
 "
 HAL_OBJS=""
 for hsrc in $HAL_SRCS; do
@@ -157,7 +160,7 @@ if command -v nm >/dev/null 2>&1; then
     echo "ERROR: heap allocation symbol detected in console HALs!" >&2
     exit 1
   fi
-  echo "Zero-malloc check (all 11 console HALs): PASS"
+  echo "Zero-malloc check (all 12 console HALs): PASS"
 fi
 
 # shellcheck disable=SC2086

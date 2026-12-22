@@ -10,7 +10,7 @@ Client-direct Plex and Watch Together platform built from first principles for a
 - **Agent control plane (`rat-stack`)**: Effect v4 + Bun packages (`packages/capability`, `packages/emulate`, `packages/tear`, `apps/cli`) exposing one typed capability surface across CLI, HTTP, and MCP.
 - **Design tokens (`spec/tokens/multiplex.tokens.json`, `packages/tokens`)**: One DTCG JSON source compiled to CSS, Swift, Kotlin, Rust (Rune), and C11 (`mpx_tokens.h`), gated by Tier 1 to Tier 4 capability profiles.
 - **Client cores (`crates/mpx-core-rs`, `packages/mpx-core`, plus native TS/Kotlin/Swift cores)**: Deterministic state machines (Rust native/WASM-ready for Desktop, pure C11 for consoles, and idiomatic native TS/Kotlin/Swift cores for Web, Android, and Apple), all verified against one golden conformance suite (`spec/conformance/syncplay.vectors.json`).
-- **Console engine (`packages/mpx-core`, `apps/consoles/`)**: Pure C11 zero-malloc core, GPU draw-list engine, 480i/1080p host visual oracle, and platform HAL scaffolds across all 11 consoles (GameCube, Wii, PS2, Original Xbox, PS3, Xbox 360, Switch, PS4, PS5, Xbox One, Xbox One X). Unimplemented console HAL calls return explicit `MPX_ERR_UNSUPPORTED` until hardware-proven.
+- **Console engine (`packages/mpx-core`, `apps/consoles/`)**: Pure C11 zero-malloc core, GPU draw-list engine, 480i/1080p host visual oracle, and platform HAL scaffolds across all 12 consoles (Dreamcast, GameCube, Wii, PS2, Original Xbox, PS3, Xbox 360, Switch, PS4, PS5, Xbox One, Xbox One X). Unimplemented console HAL calls return explicit `MPX_ERR_UNSUPPORTED` until hardware-proven.
 - **Legacy v1 reference**: Preserved immutably at git tag `archive/v1-legacy`. Inspect with `git show archive/v1-legacy:<path>`.
 
 ## Commands

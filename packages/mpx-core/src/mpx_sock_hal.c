@@ -50,6 +50,19 @@
 #include <bcrypt.h>
 #define MPX_WINSOCK
 #define SOCK(name) name
+#elif defined(__DREAMCAST__)
+/* KallistiOS select() returns the descriptor count even when it times out, so
+ * readiness goes through poll(). */
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <kos/net.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#define SOCK(name) name
 #elif defined(__unix__) || defined(__APPLE__) || defined(__SWITCH__) ||        \
     defined(__ORBIS__) || defined(__PROSPERO__)
 #include <arpa/inet.h>
@@ -271,7 +284,7 @@ static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
   if (deadline && now >= deadline)
     return MPX_ERR_TIMEOUT;
   uint32_t ms = deadline ? (uint32_t)(deadline - now) : 0;
-#ifdef __PS3__
+#if defined(__PS3__) || defined(__DREAMCAST__)
   struct pollfd pfd = {fd, (short)(writing ? POLLOUT : POLLIN), 0};
   int rc = poll(&pfd, 1, (int)(ms > 60000u ? 60000u : ms));
   if (rc < 0)
@@ -280,6 +293,11 @@ static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
     return deadline ? MPX_ERR_TIMEOUT : MPX_ERR_INCOMPLETE;
   if (pfd.revents & POLLNVAL)
     return MPX_ERR_IO;
+#ifdef __DREAMCAST__
+  /* KallistiOS has no SO_ERROR: a refused connect is only visible here. */
+  if (writing && !(pfd.revents & POLLOUT))
+    return MPX_ERR_IO;
+#endif
   return MPX_OK;
 #else
   struct timeval tv = {0};
@@ -401,6 +419,29 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
 #endif
 }
 
+#ifdef __DREAMCAST__
+/* KallistiOS gives every outgoing connection local port 1024, so a second
+ * request reuses an address pair the server still holds in TIME_WAIT and its
+ * SYN is ignored. Walk the ephemeral range instead, from a boot-time offset. */
+static bool bind_fresh_port(Socket fd) {
+  static uint16_t next;
+  if (!net_default_dev)
+    return false;
+  if (!next)
+    next = (uint16_t)(49152u + mpx_sock_now_ms() % 16384u);
+  struct sockaddr_in addr = {0};
+  addr.sin_family = AF_INET;
+  memcpy(&addr.sin_addr.s_addr, net_default_dev->ip_addr, 4);
+  for (int i = 0; i < 16; i++) {
+    addr.sin_port = htons(next);
+    next = next == 65535u ? 49152u : (uint16_t)(next + 1u);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+      return true;
+  }
+  return false;
+}
+#endif
+
 static uint32_t remaining(uint64_t deadline) {
   uint64_t now = mpx_sock_now_ms();
   return deadline > now ? (uint32_t)(deadline - now) : 0;
@@ -435,6 +476,12 @@ static MpxStatus dial(MpxSockNetContext *ctx, const MpxUrlParts *url,
 #else
   if (fd < 0)
     return MPX_ERR_IO;
+#endif
+#ifdef __DREAMCAST__
+  if (!bind_fresh_port(fd)) {
+    sock_close(fd);
+    return MPX_ERR_IO;
+  }
 #endif
   st = start_connect(fd, &addr, deadline);
   void *session = NULL;

@@ -1,0 +1,84 @@
+#ifndef MPX_DREAMCAST_PVR_H
+#define MPX_DREAMCAST_PVR_H
+
+/*
+ * Portable MpxDrawList -> PowerVR2 quad translator (zero malloc, no KOS).
+ *
+ * The PVR has no pixel-accurate scissor (tile clipping is 32x32) and one
+ * texture per polygon, so every quad is clipped here, and rounded corners are
+ * emitted as per-row runs whose vertex alpha carries the exact anti-aliased
+ * coverage of mpx_fb_render.c. Quads stay in submission order: the HAL sends
+ * them as one presorted translucent list.
+ */
+
+#include "mpx_core.h"
+#include "mpx_font_atlas.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+  MPX_DC_FB_WIDTH = 640,
+  MPX_DC_FB_HEIGHT = 480,
+  MPX_DC_MAX_QUADS = 6144,
+  MPX_DC_MAX_RADIUS = 40,
+  /* 8-bit alpha sheet: glyphs, the shadow falloff and one opaque texel. */
+  MPX_DC_SHEET_W = 512,
+  MPX_DC_SHEET_H = 256,
+  MPX_DC_SHEET_FACES = 3,
+  /* Texture slots: the sheet, uploaded artwork, then placeholder art. */
+  MPX_DC_TEX_SHEET = 0,
+  MPX_DC_TEX_ART = 1,
+  MPX_DC_ART_SLOTS = 32,
+  MPX_DC_TEX_FALLBACK = MPX_DC_TEX_ART + MPX_DC_ART_SLOTS,
+  /* mpx_fb_render.c placeholder palettes: 8 posters, then 8 backdrops. */
+  MPX_DC_FALLBACK_SLOTS = 16,
+  MPX_DC_TEX_COUNT = MPX_DC_TEX_FALLBACK + MPX_DC_FALLBACK_SLOTS,
+  MPX_DC_TEX_DIM_MAX = 256
+};
+
+/* Exclusive x1/y1, normalized UVs, ARGB8888 corners in TL, TR, BL, BR order. */
+typedef struct MpxDcQuad {
+  int16_t x0, y0, x1, y1;
+  float u0, v0, u1, v1;
+  uint32_t argb[4];
+  uint8_t texture;
+} MpxDcQuad;
+
+/* The image fills the top-left width x height of a tex_w x tex_h texture. */
+typedef struct MpxDcTexture {
+  bool in_use;
+  uint32_t texture_id;
+  uint16_t width, height, tex_w, tex_h;
+} MpxDcTexture;
+
+typedef struct MpxDcGlyphPos {
+  uint16_t x, y;
+} MpxDcGlyphPos;
+
+typedef struct MpxDcQuadList {
+  MpxDcTexture textures[MPX_DC_TEX_COUNT];
+  const MpxFontFace *faces[MPX_DC_SHEET_FACES];
+  MpxDcGlyphPos glyphs[MPX_DC_SHEET_FACES][MPX_FONT_GLYPH_COUNT];
+  uint32_t quads_dropped;
+  uint32_t video_planes;
+  size_t quad_count;
+  MpxDcQuad quads[MPX_DC_MAX_QUADS];
+} MpxDcQuadList;
+
+/* Resets the translator and paints the alpha sheet. */
+MpxStatus mpx_dc_quads_init(MpxDcQuadList *q,
+                            uint8_t sheet[MPX_DC_SHEET_W * MPX_DC_SHEET_H]);
+
+/* Smallest valid PVR texture dimension (8..256) holding size, or 0. */
+uint16_t mpx_dc_texture_dim(uint16_t size);
+
+/* Appends the draw list. MPX_ERR_CAPACITY means quads were dropped. */
+MpxStatus mpx_dc_quads_append(MpxDcQuadList *q, const MpxDrawList *list);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MPX_DREAMCAST_PVR_H */

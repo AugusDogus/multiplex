@@ -1,0 +1,13 @@
+--- a/kernel/arch/dreamcast/hardware/network/broadband_adapter.c
++++ b/kernel/arch/dreamcast/hardware/network/broadband_adapter.c
+@@ -571,7 +571,9 @@
+ /* XXX Could probably use a memcpy8 here, even */
+ static int  bba_copy_packet(uint8 * dst, uint32 src, int len) {
+ 
+-    if(__is_defined(RX_NOWRAP) || (src + len) < RX_BUFFER_LEN) {
++    /* RX_NOWRAP is a register bit, not 1, so __is_defined() misses it. The chip
++       then writes past the ring end while we read as if the frame wrapped. */
++    if(RX_NOWRAP || (src + len) < RX_BUFFER_LEN) {
+         /* Straight copy is ok */
+         return bba_copy_dma(dst, rtl_mem + src, len);
+     }

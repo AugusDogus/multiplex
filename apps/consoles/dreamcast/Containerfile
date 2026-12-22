@@ -1,0 +1,46 @@
+# KallistiOS (SH-4) toolchain plus Flycast on a private Xvfb with software GL.
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gawk imagemagick libasound2t64 libegl1 libgl1 \
+    libgl1-mesa-dri libgles2 libudev1 libx11-6 libxcursor1 libxext6 libxi6 \
+    libxrandr2 libxss1 libzstd1 make patch xauth xdotool xvfb && rm -rf /var/lib/apt/lists/*
+
+COPY PINS.env /tmp/dc/
+
+RUN set -eu; . /tmp/dc/PINS.env; \
+    v="$DREAMCAST_TOOLCHAIN_VERSION"; \
+    curl -fsSL --retry 3 -o /tmp/kos.tar.gz \
+      "https://github.com/drpaneas/dreamcast-toolchain-builds/releases/download/$v/dreamcast-toolchain-$v-linux-x86_64.tar.gz"; \
+    echo "$DREAMCAST_TOOLCHAIN_SHA256  /tmp/kos.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/toolchains/dc; \
+    tar -xzf /tmp/kos.tar.gz -C /opt/toolchains/dc --no-same-owner \
+      kos sh-elf kos-ports/include kos-ports/lib; \
+    rm /tmp/kos.tar.gz
+
+RUN set -eu; . /tmp/dc/PINS.env; cd /opt; \
+    curl -fsSL --retry 3 -o flycast.AppImage \
+      "https://github.com/flyinghead/flycast/releases/download/$FLYCAST_VERSION/flycast-x86_64.AppImage"; \
+    echo "$FLYCAST_APPIMAGE_SHA256  flycast.AppImage" | sha256sum -c -; \
+    chmod +x flycast.AppImage; ./flycast.AppImage --appimage-extract >/dev/null; \
+    mv squashfs-root flycast; rm flycast.AppImage; chmod -R a+rX flycast; \
+    ! ldd flycast/usr/bin/flycast | grep 'not found'
+
+COPY patches/ /tmp/dc/patches/
+
+RUN set -eu; \
+    for p in /tmp/dc/patches/*.patch; do \
+      patch --batch -d /opt/toolchains/dc/kos -p1 <"$p"; \
+    done; \
+    bash -c '. /opt/toolchains/dc/kos/environ.sh && \
+      make -C "$KOS_BASE/kernel/net" net_tcp.o && \
+      make -C "$KOS_ARCH_DIR/hardware/network" broadband_adapter.o && \
+      make -C "$KOS_BASE/kernel"'
+
+# Load the KallistiOS environment for every command run in the image.
+RUN printf '#!/bin/bash\n. /opt/toolchains/dc/kos/environ.sh >/dev/null\nexec "$@"\n' \
+      >/usr/local/bin/with-kos && chmod +x /usr/local/bin/with-kos
+
+ENTRYPOINT ["with-kos"]
+WORKDIR /workspace
+CMD ["make", "-C", "apps/consoles/dreamcast"]

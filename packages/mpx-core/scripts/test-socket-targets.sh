@@ -5,7 +5,7 @@ CC=$1
 flags="-std=c11 -Wall -Wextra -Werror -pedantic -O2 -Iinclude"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/socket-check-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/lwip" "$tmp/net"
+mkdir "$tmp/lwip" "$tmp/net" "$tmp/kos"
 cat > "$tmp/lwip/sockets.h" <<'HEADERS'
 #include <arpa/inet.h>
 #include <sys/ioctl.h>
@@ -32,13 +32,19 @@ cat > "$tmp/net/net.h" <<'HEADERS'
 int netInitialize(void);
 HEADERS
 printf '#include <poll.h>\n' > "$tmp/net/poll.h"
-for target in __XENON__ __PS3__; do
+cat > "$tmp/kos/net.h" <<'HEADERS'
+#include <stdint.h>
+typedef struct { uint8_t ip_addr[4]; } netif_t;
+extern netif_t *net_default_dev;
+HEADERS
+for target in __XENON__ __PS3__ __DREAMCAST__; do
   # The stub SDK headers must be used even when the host defines __unix__.
   "$CC" $flags -I"$tmp" -D"$target" -D_XBOX -MD -MF "$tmp/deps" \
     -c src/mpx_sock_hal.c -o "$tmp/socket.o"
   case "$target" in
     __XENON__) grep -q 'lwip/sockets.h' "$tmp/deps"; grep -q 'lwip/netdb.h' "$tmp/deps" ;;
     __PS3__) grep -q 'net/net.h' "$tmp/deps" ;;
+    __DREAMCAST__) grep -q 'kos/net.h' "$tmp/deps"; grep -q '/poll.h' "$tmp/deps" ;;
   esac
   echo "PASS: $target socket headers (stub SDK)"
 done
