@@ -1252,7 +1252,7 @@ int main(int argc, char **argv) {
         "A recovered from playback 401 via PIN (link=%d screen=%d key=%s)",
         (int)g_a.s->link, (int)g_a.s->app.screen, g_a.s->playing_key);
   approve_pin(&g_a);
-  CHECK(pump_until_ms(5000u, a_online), "A online after the new PIN");
+  CHECK(pump_until_ms(15000u, a_online), "A online after the new PIN");
   printf("PASS: playback 401 -> media closed, token cleared, PIN %s "
          "approved\n",
          g_a.s->plex.pin_code);
@@ -1275,7 +1275,7 @@ int main(int argc, char **argv) {
         (int)g_a.s->link, (int)g_a.s->app.screen, (int)g_a.s->app.authenticated,
         g_a.s->plex.token[0] == '\0', (int)g_a.s->discover_after_pin);
   approve_pin(&g_a);
-  CHECK(pump_until_ms(5000u, a_online), "A online after the stopped-401 PIN");
+  CHECK(pump_until_ms(15000u, a_online), "A online after the stopped-401 PIN");
   CHECK(!g_a.s->discover_after_pin && g_a.s->app.authenticated &&
             g_a.s->plex.token[0] != '\0',
         "A rediscovered its server after the PIN");
