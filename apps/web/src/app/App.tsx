@@ -24,6 +24,7 @@ import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
 import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
 import { LibraryHeaderDropdown } from "../components/v1/LibraryPickerDrawer";
+import { type LibraryPivotId, LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
 import { LoginForm } from "../components/v1/LoginForm";
 import { MobileNav } from "../components/v1/MobileNav";
 import { SettingsView } from "../components/v1/SettingsView";
@@ -301,6 +302,8 @@ const typing = (event: KeyboardEvent) =>
 export function App() {
   const [screen, setScreen] = useState<Screen>(boot);
   const [view, setView] = useState<View>(() => viewOf(currentRoute()));
+  const [libraryPivot, setLibraryPivot] = useState<LibraryPivotId>("recommended");
+  const [pivotSectionId, setPivotSectionId] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>(idle);
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
@@ -1248,12 +1251,17 @@ export function App() {
     title: LibraryTabs.title(library),
   }));
   const pinnedSectionKeys = pinnedTabs.map((tab) => tab.sectionKey);
-  const activeLibraryTitle = (() => {
-    if (stage.kind === "Details") return undefined;
-    if (view.kind !== "Library" && view.kind !== "Section") return undefined;
-    const selected = LibraryTabs.select(LibraryTabs.of(catalog), view);
-    return selected ? LibraryTabs.label(selected) : "Library";
-  })();
+  const activeLibraryTab =
+    stage.kind !== "Details" && (view.kind === "Library" || view.kind === "Section")
+      ? LibraryTabs.select(LibraryTabs.of(catalog), view)
+      : undefined;
+  const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
+  const activeSectionId =
+    activeLibraryTab?.kind === "Section" ? activeLibraryTab.library.section.key : null;
+  if (activeSectionId !== pivotSectionId) {
+    setPivotSectionId(activeSectionId);
+    setLibraryPivot("recommended");
+  }
 
   const currentRouteVal: Route =
     stage.kind === "Details"
@@ -1325,6 +1333,11 @@ export function App() {
           <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
             <AppHeader
               breadcrumbs={breadcrumbs}
+              center={
+                activeSectionId !== null ? (
+                  <LibraryPivotTabs active={libraryPivot} onSelect={setLibraryPivot} />
+                ) : undefined
+              }
               mobile={
                 activeLibraryTitle ? (
                   <LibraryHeaderDropdown
@@ -1390,6 +1403,7 @@ export function App() {
                 client={client}
                 catalog={catalog}
                 route={view}
+                pivot={libraryPivot}
                 pinSaving={pinSaving}
                 onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
                 onTogglePin={(library, action) => void togglePin(library, action)}

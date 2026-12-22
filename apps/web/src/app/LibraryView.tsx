@@ -17,6 +17,7 @@ import { type PinAction, SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import type { LibraryPivotId } from "../components/v1/LibraryPivotTabs";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { cn } from "../lib/utils";
@@ -129,6 +130,7 @@ export function LibraryView(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
   readonly route: LibraryRoute;
+  readonly pivot?: LibraryPivotId | undefined;
   readonly pinSaving: PinSaving;
   readonly onTab: (tab: LibraryTab) => void;
   readonly onTogglePin: (library: Library, action: PinAction) => void;
@@ -141,61 +143,47 @@ export function LibraryView(props: {
   const tabs = useMemo(() => LibraryTabs.of(catalog), [catalog]);
   const current = LibraryTabs.select(tabs, props.route);
   const [sort, setSort] = useState<LibrarySort>("addedAt:desc");
+  const activePivot: LibraryPivotId = props.pivot ?? "library";
+  const showStandaloneHeader = props.pivot === undefined;
 
   return (
     <main className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-6 pb-24 md:px-8 md:pb-10">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div
-          className="hidden flex-wrap items-center gap-2 md:flex"
-          role="navigation"
-          aria-label="Libraries"
-        >
-          {tabs.map((tab) => {
-            const active = current !== undefined && tabId(tab) === tabId(current);
-            return (
-              <a
-                key={tabId(tab)}
-                href={Route.format(LibraryTabs.route(tab))}
-                aria-current={active ? "page" : undefined}
-                onClick={(event) => InAppLink.follow(event, () => props.onTab(tab))}
-                className={cn(
-                  "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
-                  active
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-secondary-foreground hover:bg-accent",
-                )}
-              >
-                {LibraryTabs.label(tab)}
-              </a>
-            );
-          })}
-        </div>
-
-        {current?.kind === "Section" ? (
-          <div className="ml-auto flex items-center gap-2">
-            <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
-            <label className="sr-only" htmlFor="library-sort">
-              Sort by
-            </label>
-            <select
-              id="library-sort"
-              aria-label="Sort by"
-              className="border-input bg-background text-foreground focus-visible:ring-ring h-8 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2"
-              value={sort}
-              onChange={(e) => {
-                const next = LibrarySort.all.find((s) => s === e.target.value);
-                if (next) setSort(next);
-              }}
-            >
-              {LibrarySort.all.map((option) => (
-                <option key={option} value={option}>
-                  {LibrarySort.label(option)}
-                </option>
-              ))}
-            </select>
+      {showStandaloneHeader ? (
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div
+            className="hidden flex-wrap items-center gap-2 md:flex"
+            role="navigation"
+            aria-label="Libraries"
+          >
+            {tabs.map((tab) => {
+              const active = current !== undefined && tabId(tab) === tabId(current);
+              return (
+                <a
+                  key={tabId(tab)}
+                  href={Route.format(LibraryTabs.route(tab))}
+                  aria-current={active ? "page" : undefined}
+                  onClick={(event) => InAppLink.follow(event, () => props.onTab(tab))}
+                  className={cn(
+                    "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-secondary-foreground hover:bg-accent",
+                  )}
+                >
+                  {LibraryTabs.label(tab)}
+                </a>
+              );
+            })}
           </div>
-        ) : null}
-      </div>
+
+          {current?.kind === "Section" ? (
+            <div className="ml-auto flex items-center gap-2">
+              <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
+              <SortSelect sort={sort} onChange={setSort} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {current === undefined ? (
         <p className="text-muted-foreground text-sm">
@@ -204,7 +192,7 @@ export function LibraryView(props: {
         </p>
       ) : current.kind === "LiveTv" ? (
         <ul
-          className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(240px,100%),1fr))] justify-items-center gap-4"
           data-shape="channel"
           aria-label="Live TV channels"
         >
@@ -220,13 +208,45 @@ export function LibraryView(props: {
           client={props.client}
           catalog={catalog}
           library={current.library}
+          pivot={activePivot}
+          showControls={!showStandaloneHeader}
           sort={sort}
+          onSortChange={setSort}
           onSelect={props.onSelect}
           onPlay={props.onPlay}
           onWatchTogether={props.onWatchTogether}
         />
       )}
     </main>
+  );
+}
+
+function SortSelect(props: {
+  readonly sort: LibrarySort;
+  readonly onChange: (next: LibrarySort) => void;
+}) {
+  return (
+    <>
+      <label className="sr-only" htmlFor="library-sort">
+        Sort by
+      </label>
+      <select
+        id="library-sort"
+        aria-label="Sort by"
+        className="border-input bg-background text-foreground focus-visible:ring-ring h-8 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2"
+        value={props.sort}
+        onChange={(e) => {
+          const next = LibrarySort.all.find((s) => s === e.target.value);
+          if (next) props.onChange(next);
+        }}
+      >
+        {LibrarySort.all.map((option) => (
+          <option key={option} value={option}>
+            {LibrarySort.label(option)}
+          </option>
+        ))}
+      </select>
+    </>
   );
 }
 
@@ -273,12 +293,14 @@ const soft = <A,>(effect: Effect.Effect<readonly A[], unknown>) =>
 
 function useSectionExtras(client: WebClient, server: VerifiedServer, library: Library) {
   const [extras, setExtras] = useState<SectionExtras>(noExtras);
+  const [loading, setLoading] = useState(true);
   const sectionKey = library.section.key;
   const kind = library.kind;
 
   useEffect(() => {
     let cancelled = false;
     setExtras(noExtras);
+    setLoading(true);
     runResult(
       Effect.all(
         [
@@ -289,7 +311,11 @@ function useSectionExtras(client: WebClient, server: VerifiedServer, library: Li
         { concurrency: 3 },
       ),
     ).then((result) => {
-      if (cancelled || Result.isFailure(result)) return;
+      if (cancelled) return;
+      if (Result.isFailure(result)) {
+        setLoading(false);
+        return;
+      }
       const [hubs, collections, allPlaylists] = result.success;
       const playlistType = Playlists.forKind(kind);
       const playlists =
@@ -297,6 +323,7 @@ function useSectionExtras(client: WebClient, server: VerifiedServer, library: Li
           ? []
           : allPlaylists.filter((p) => p.playlistType === playlistType);
       setExtras({ hubs, collections, playlists });
+      setLoading(false);
     });
     return () => {
       cancelled = true;
@@ -309,7 +336,7 @@ function useSectionExtras(client: WebClient, server: VerifiedServer, library: Li
       playlists: now.playlists.filter((p) => p.ratingKey !== playlist.ratingKey),
     }));
 
-  return { extras, removePlaylist };
+  return { extras, loading, removePlaylist };
 }
 
 type GridState =
@@ -327,13 +354,20 @@ function SectionBrowser(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
   readonly library: Library;
+  readonly pivot: LibraryPivotId;
+  readonly showControls: boolean;
   readonly sort: LibrarySort;
+  readonly onSortChange: (next: LibrarySort) => void;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay?: ((item: MediaItem) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
 }) {
-  const { client, catalog, library, sort } = props;
-  const { extras, removePlaylist } = useSectionExtras(client, catalog.server, library);
+  const { client, catalog, library, pivot, showControls, sort } = props;
+  const {
+    extras,
+    loading: extrasLoading,
+    removePlaylist,
+  } = useSectionExtras(client, catalog.server, library);
   const [openList, setOpenList] = useState<OpenList | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<GridState>(() => ({
@@ -345,6 +379,10 @@ function SectionBrowser(props: {
   }));
 
   const shape = gridShape[library.kind];
+
+  useEffect(() => {
+    setOpenList(null);
+  }, [pivot]);
 
   useEffect(() => {
     let cancelled = false;
@@ -417,15 +455,137 @@ function SectionBrowser(props: {
     });
   }
 
+  const nonEmptyHubs = extras.hubs.filter((h) => h.items.length > 0);
+
+  if (pivot === "recommended") {
+    if (extrasLoading && nonEmptyHubs.length === 0) {
+      return (
+        <GridSkelly
+          name="multiplex-recommended"
+          shape={shape}
+          label={`Loading ${sectionTitle(library)} recommendations`}
+        />
+      );
+    }
+    if (nonEmptyHubs.length > 0) {
+      return (
+        <div className="-mx-4 flex flex-col gap-8 md:-mx-8">
+          {nonEmptyHubs.map((hub) => (
+            <MediaCarousel
+              key={hub.id}
+              header={<h2 className="text-2xl font-semibold tracking-tight">{hub.title}</h2>}
+            >
+              {hub.items.map((item) => (
+                <ItemTile
+                  key={item.ratingKey}
+                  server={catalog.server}
+                  item={item}
+                  channels={catalog.channels}
+                  onSelect={props.onSelect}
+                  onPlay={props.onPlay}
+                  onWatchTogether={props.onWatchTogether}
+                />
+              ))}
+            </MediaCarousel>
+          ))}
+        </div>
+      );
+    }
+  }
+
+  if (pivot === "collections") {
+    if (extrasLoading && extras.collections.length === 0) {
+      return (
+        <GridSkelly
+          name="multiplex-collections"
+          shape={shape}
+          label={`Loading ${sectionTitle(library)} collections`}
+        />
+      );
+    }
+    if (extras.collections.length === 0) {
+      return (
+        <p className="text-muted-foreground text-sm">
+          No collections in {sectionTitle(library)} yet.
+        </p>
+      );
+    }
+    return (
+      <ul
+        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
+        data-shape={shape}
+        aria-label={`${sectionTitle(library)} collections`}
+      >
+        {extras.collections.map((collection) => (
+          <li key={collection.ratingKey}>
+            <MediaPosterCard
+              title={collection.title}
+              subtitle={
+                collection.childCount === undefined
+                  ? undefined
+                  : Format.itemCount(collection.childCount)
+              }
+              thumb={collection.thumb}
+              shape={library.kind === "music" ? "square" : "poster"}
+              onOpen={() => setOpenList({ kind: "Collection", collection })}
+            />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  if (pivot === "playlists") {
+    if (extrasLoading && extras.playlists.length === 0) {
+      return (
+        <GridSkelly
+          name="multiplex-playlists"
+          shape={shape}
+          label={`Loading ${sectionTitle(library)} playlists`}
+        />
+      );
+    }
+    if (extras.playlists.length === 0) {
+      return (
+        <p className="text-muted-foreground text-sm">
+          No playlists for {sectionTitle(library)} yet.
+        </p>
+      );
+    }
+    return (
+      <ul
+        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
+        data-shape={shape}
+        aria-label={`${sectionTitle(library)} playlists`}
+      >
+        {extras.playlists.map((playlist) => (
+          <li key={playlist.ratingKey}>
+            <MediaPosterCard
+              title={playlist.title}
+              subtitle={
+                playlist.leafCount === undefined ? undefined : Format.itemCount(playlist.leafCount)
+              }
+              thumb={playlist.composite}
+              shape={playlist.playlistType === "audio" ? "square" : "poster"}
+              onOpen={() => setOpenList({ kind: "Playlist", playlist })}
+            />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
   return (
-    <div className="flex flex-col gap-8">
-      <SectionShelves
-        catalog={catalog}
-        library={library}
-        extras={extras}
-        onSelect={props.onSelect}
-        onOpen={setOpenList}
-      />
+    <div className="flex flex-col gap-6">
+      {!showControls ? (
+        <SectionShelves
+          catalog={catalog}
+          library={library}
+          extras={extras}
+          onSelect={props.onSelect}
+          onOpen={setOpenList}
+        />
+      ) : null}
 
       {state.kind === "Loading" ? (
         <GridSkelly
@@ -447,10 +607,19 @@ function SectionBrowser(props: {
           const hasMore = state.items.length < state.totalSize;
           return (
             <section className="flex flex-col gap-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xl font-semibold tracking-tight">{sectionTitle(library)}</h2>
-                <Badge variant="secondary">{Format.itemCount(count)}</Badge>
-              </div>
+              {showControls ? (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <SortSelect sort={sort} onChange={props.onSortChange} />
+                  {count > 0 ? (
+                    <span className="text-muted-foreground ml-1 tabular-nums">{count}</span>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xl font-semibold tracking-tight">{sectionTitle(library)}</h2>
+                  <Badge variant="secondary">{Format.itemCount(count)}</Badge>
+                </div>
+              )}
               <ul
                 className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
                 data-shape={shape}
@@ -708,7 +877,7 @@ export function ListBody(props: {
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
       ) : (
         <ul
-          className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
           data-shape={props.shape}
           aria-label={`${title} items`}
         >
