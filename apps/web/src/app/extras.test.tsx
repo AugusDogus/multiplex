@@ -132,12 +132,13 @@ const body = (list: OpenList, overrides: Partial<Parameters<typeof ListBody>[0]>
   );
 describe("Home watchlist shelf", () => {
   test("a known, non-empty watchlist is a Watchlist shelf of posters with years", () => {
-    const page = home(known(entry("a", { year: 2025, thumb: "/t/a.jpg" }), entry("b")));
-    expect(page).toContain('id="shelf-watchlist-title"');
+    const page = home(
+      known(entry("a", { year: 2025, thumb: "https://metadata-static.plex.tv/a.jpg" }), entry("b")),
+    );
     expect(page).toContain(">Watchlist<");
     expect(page).toContain('aria-label="Wanted a, 2025"');
-    expect(page).toContain('aria-label="Wanted b"');
-    expect(page).toContain("url=%2Ft%2Fa.jpg");
+    expect(page).toContain('aria-label="View details for Wanted b"');
+    expect(page).toContain("https://metadata-static.plex.tv/a.jpg");
   });
 
   test("an unknown or empty watchlist shows no shelf", () => {
@@ -163,9 +164,9 @@ describe("Details: Continue Watching and watchlist", () => {
 
   test("the watchlist toggle says where the title is", () => {
     const on = details(movie("1"), catalog(), known(entry("d1")));
-    expect(on).toMatch(/aria-pressed="true"[^>]*>Remove from Watchlist</);
+    expect(on).toMatch(/aria-pressed="true"[^>]*>.*Remove from Watchlist</);
     const off = details(movie("1"), catalog(), known(entry("other")));
-    expect(off).toMatch(/aria-pressed="false"[^>]*>Add to Watchlist</);
+    expect(off).toMatch(/aria-pressed="false"[^>]*>.*Add to Watchlist</);
   });
 
   test("no toggle before the watchlist loads, without a plex:// GUID, or for episodes", () => {
@@ -188,14 +189,14 @@ describe("Add to playlist", () => {
     expect(page).toContain('<option value="801" selected="">Friday Night</option>');
     expect(page).not.toContain("Smart");
     expect(page).not.toContain("Songs");
-    expect(page).toContain("New playlist…");
+    expect(page).toContain("New playlist");
     expect(page).not.toContain('aria-label="New playlist name"');
     expect(page).toMatch(/type="submit"[^>]*>Add to playlist</);
   });
 
   test("with nothing to add to, it names a new playlist and waits for a title", () => {
     const page = form(movie("1"), [playlist("803", { playlistType: "audio" })]);
-    expect(page).toContain('<option value="new" selected="">New playlist…</option>');
+    expect(page).toContain('<option value="new" selected="">New playlist</option>');
     expect(page).toContain('aria-label="New playlist name"');
     expect(page).toMatch(/type="submit"[^>]*disabled=""[^>]*>Add to playlist</);
   });

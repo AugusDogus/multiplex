@@ -490,7 +490,7 @@ const screens: readonly Screen[] = [
   {
     name: "connect",
     element: <Connect error={null} pendingRoom={liveRoom.id} onLive={noop} onEmulator={noop} />,
-    controls: ["Multiplex", "Sign in with Plex", "Sign in to open Watch Together"],
+    controls: ["Multiplex", "Continue with Plex", "Sign in to open Watch Together"],
   },
   {
     name: "home",
@@ -506,7 +506,7 @@ const screens: readonly Screen[] = [
         onOpenLibrary={noop}
       />
     ),
-    controls: ["Resume", "Watch Together", "Continue Watching", "S1 · E1", "1h 51m left"],
+    controls: ["Continue Watching", "S1 · E1", "The Show", "Movies", "Live TV"],
   },
   {
     name: "library",
@@ -545,7 +545,7 @@ const screens: readonly Screen[] = [
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
-    controls: ["Play", "Watch Together", "Mark Watched", "Download", "2005 · 2h 1m"],
+    controls: ["Play", "Watch Together", "Mark Watched", "Download", "2005", "2h 1m"],
   },
   {
     name: "details-show",

@@ -1,12 +1,12 @@
 export { Hero } from "./Hero";
-export { Img, type ImageSource, ImageSourceContext } from "./Img";
+export { type ImageSource, ImageSourceContext } from "./Img";
 export { MultiplexLogo, multiplexLogoPath } from "./MultiplexLogo";
 export { Room, type CopyOutcome, type RoomPhase, type RoomProps, type SeatView } from "./Room";
 export { PlayerIcon } from "./PlayerIcon";
 export { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
-export { Sheet } from "./Sheet";
-export { Shelf, ShelfFocusProvider, type ShelfTileNav } from "./Shelf";
-export { Tile, type TileShape } from "./Tile";
+export { Sheet } from "./LegacySheet";
+export { Shelf, ShelfFocusProvider } from "./Shelf";
+export { Tile } from "./Tile";
 export {
   DriftStatus,
   Transport,

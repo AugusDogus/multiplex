@@ -1,14 +1,13 @@
-import { Skelly } from "use-skelly/react";
-import { GridSkelly } from "./Loading";
 import { Effect, Result } from "effect";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Format } from "../client/format";
+import { ArrowLeft, Pin, PinOff, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
+import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import {
   type Channel,
   type Collection,
-  Library,
+  type Library,
   LibrarySort,
   MediaKind,
   type MediaItem,
@@ -16,18 +15,21 @@ import {
 } from "../client/library";
 import { type PinAction, SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
-import { PlayerIcon, Shelf, type ShelfTileNav, Tile } from "../components/ui";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { MediaCarousel } from "../components/v1/MediaCarousel";
+import { MediaPosterCard } from "../components/v1/MediaPosterCard";
+import { cn } from "../lib/utils";
 import { type Catalog, ChannelTile, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
+import { GridSkelly } from "./Loading";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
 
 const pageSize = 60;
 
-/** Tab order shared with iOS, Android and Desktop. */
 const tabOrder: readonly MediaKind[] = ["movies", "tv", "music", "liveTv", "photos"];
 
-/** Grid cell shape per kind: posters for film and TV, squares for albums, cards otherwise. */
 type GridShape = "poster" | "square" | "channel" | "photo";
 const gridShape: Record<MediaKind, GridShape> = {
   movies: "poster",
@@ -37,16 +39,13 @@ const gridShape: Record<MediaKind, GridShape> = {
   photos: "photo",
 };
 
-/** Items of a library its grid shows; containers (seasons, albums) open from their parent. */
 const shownIn = (library: Library, items: readonly MediaItem[]) =>
   items.filter((i) => shelfTypes[library.kind].includes(i.type));
 
 const drawable = (library: Library) => shownIn(library, library.items).length > 0;
 
-/** The Library page an address names: a kind (or the first tab), or one section by key. */
 export type LibraryRoute = Extract<Route, { readonly kind: "Library" | "Section" }>;
 
-/** One Library tab: a real library section by its own title, or the Live TV guide. */
 export type LibraryTab =
   | { readonly kind: "Section"; readonly library: Library; readonly pinned: boolean }
   | { readonly kind: "LiveTv" };
@@ -54,10 +53,6 @@ export type LibraryTab =
 const sectionTitle = (library: Library) => library.section.title || MediaKind.label(library.kind);
 
 export const LibraryTabs = {
-  /**
-   * The kinds this server has something to show for, in tab order: a section with items it can
-   * draw, or a Live TV guide with channels. Empty sections never get a tab.
-   */
   available: (catalog: Catalog): readonly MediaKind[] =>
     tabOrder.filter(
       (kind) =>
@@ -65,7 +60,6 @@ export const LibraryTabs = {
         (kind === "liveTv" && catalog.channels.length > 0),
     ),
 
-  /** Sections of this server the account has pinned, in the account's pin order. */
   pinned: (catalog: Catalog): readonly Library[] =>
     catalog.pinned.flatMap((pin) => {
       const library = catalog.libraries.find(
@@ -76,10 +70,6 @@ export const LibraryTabs = {
       return library === undefined ? [] : [library];
     }),
 
-  /**
-   * Every section with something to draw, each its own tab under its own title: pinned ones
-   * first in pin order, then the rest in shared kind order (Live TV in its place).
-   */
   of: (catalog: Catalog): readonly LibraryTab[] => {
     const pinned = LibraryTabs.pinned(catalog);
     const rest = tabOrder.flatMap((kind): readonly LibraryTab[] =>
@@ -97,10 +87,6 @@ export const LibraryTabs = {
     ];
   },
 
-  /**
-   * The tab to show: the section asked for, else the first of the kind asked for, else the
-   * first tab the server has.
-   */
   select: (tabs: readonly LibraryTab[], route: LibraryRoute): LibraryTab | undefined => {
     const wanted =
       route.kind === "Section"
@@ -113,7 +99,6 @@ export const LibraryTabs = {
     return wanted ?? tabs[0];
   },
 
-  /** Whether the server has a tab for section `sectionKey`. */
   has: (catalog: Catalog, sectionKey: string) =>
     LibraryTabs.of(catalog).some(
       (t) => t.kind === "Section" && t.library.section.key === sectionKey,
@@ -124,16 +109,11 @@ export const LibraryTabs = {
       ? { kind: "Library", media: "liveTv" }
       : { kind: "Section", sectionKey: tab.library.section.key },
 
-  /** A section's own Plex title, else its kind. */
   title: sectionTitle,
 
   label: (tab: LibraryTab) =>
     tab.kind === "LiveTv" ? MediaKind.label("liveTv") : sectionTitle(tab.library),
 
-  /**
-   * How many items a section grid holds: those it shows, plus pages not loaded yet. Loaded items
-   * the grid cannot draw are left out, so a fully loaded grid counts exactly what is on screen.
-   */
   count: (loaded: number, shown: number, totalSize: number) =>
     Math.max(shown, totalSize - (loaded - shown)),
 } as const;
@@ -141,15 +121,10 @@ export const LibraryTabs = {
 const tabId = (tab: LibraryTab) =>
   tab.kind === "LiveTv" ? "live-tv" : `section-${tab.library.section.key}`;
 
-/** A pin change syncing to plex.tv; only one runs at a time. */
 export type PinSaving =
   | { readonly kind: "Idle" }
   | { readonly kind: "Saving"; readonly sectionKey: string };
 
-/**
- * The Library destination: a sliding-underline tab per library section the server has (pinned
- * ones first, under their own titles) plus Live TV, over a responsive grid of that section.
- */
 export function LibraryView(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
@@ -158,6 +133,8 @@ export function LibraryView(props: {
   readonly onTab: (tab: LibraryTab) => void;
   readonly onTogglePin: (library: Library, action: PinAction) => void;
   readonly onSelect: (item: MediaItem) => void;
+  readonly onPlay?: ((item: MediaItem) => void) | undefined;
+  readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
   readonly onTune: (channel: Channel) => void;
 }) {
   const { catalog } = props;
@@ -166,45 +143,67 @@ export function LibraryView(props: {
   const [sort, setSort] = useState<LibrarySort>("addedAt:desc");
 
   return (
-    <main className="web-library">
-      <header className="web-library__header">
-        <h1 className="web-library__title">Library</h1>
-      </header>
-      <div className="web-library__bar">
-        <TabBar tabs={tabs} current={current} onTab={props.onTab} />
-        {current?.kind === "Section" ? (
-          <div className="web-library__actions">
-            <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
-            <label className="web-sort">
-              <span className="mpx-visually-hidden">Sort by</span>
-              <select
-                className="mpx-input"
-                value={sort}
-                onChange={(e) => {
-                  const next = LibrarySort.all.find((s) => s === e.target.value);
-                  if (next) setSort(next);
-                }}
+    <main className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-6 pb-24 md:px-8 md:pb-10">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2" role="navigation" aria-label="Libraries">
+          {tabs.map((tab) => {
+            const active = current !== undefined && tabId(tab) === tabId(current);
+            return (
+              <a
+                key={tabId(tab)}
+                href={Route.format(LibraryTabs.route(tab))}
+                aria-current={active ? "page" : undefined}
+                onClick={(event) => InAppLink.follow(event, () => props.onTab(tab))}
+                className={cn(
+                  "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
+                  active
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground hover:bg-accent",
+                )}
               >
-                {LibrarySort.all.map((option) => (
-                  <option key={option} value={option}>
-                    {LibrarySort.label(option)}
-                  </option>
-                ))}
-              </select>
-              <span className="web-sort__chevron" aria-hidden="true">
-                <PlayerIcon name="chevronDown" small />
-              </span>
+                {LibraryTabs.label(tab)}
+              </a>
+            );
+          })}
+        </div>
+
+        {current?.kind === "Section" ? (
+          <div className="flex items-center gap-2">
+            <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
+            <label className="sr-only" htmlFor="library-sort">
+              Sort by
             </label>
+            <select
+              id="library-sort"
+              aria-label="Sort by"
+              className="border-input bg-background text-foreground focus-visible:ring-ring h-8 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2"
+              value={sort}
+              onChange={(e) => {
+                const next = LibrarySort.all.find((s) => s === e.target.value);
+                if (next) setSort(next);
+              }}
+            >
+              {LibrarySort.all.map((option) => (
+                <option key={option} value={option}>
+                  {LibrarySort.label(option)}
+                </option>
+              ))}
+            </select>
           </div>
         ) : null}
       </div>
+
       {current === undefined ? (
-        <p className="web-muted">
+        <p className="text-muted-foreground text-sm">
           {catalog.server.name} has no movie, TV, music, Live TV or photo libraries yet. Add one in
           Plex and it shows up here.
         </p>
       ) : current.kind === "LiveTv" ? (
-        <ul className="web-grid" data-shape="channel" aria-label="Live TV channels">
+        <ul
+          className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4"
+          data-shape="channel"
+          aria-label="Live TV channels"
+        >
           {catalog.channels.map((channel) => (
             <li key={channel.id}>
               <ChannelTile server={catalog.server} channel={channel} onTune={props.onTune} />
@@ -219,13 +218,40 @@ export function LibraryView(props: {
           library={current.library}
           sort={sort}
           onSelect={props.onSelect}
+          onPlay={props.onPlay}
+          onWatchTogether={props.onWatchTogether}
         />
       )}
     </main>
   );
 }
 
-/** What else a section offers besides its grid: its hubs, collections and playlists. */
+function PinButton(props: {
+  readonly tab: Extract<LibraryTab, { readonly kind: "Section" }>;
+  readonly saving: PinSaving;
+  readonly onToggle: (library: Library, action: PinAction) => void;
+}) {
+  const { tab, saving } = props;
+  const busy = saving.kind === "Saving";
+  const title = sectionTitle(tab.library);
+  const label = tab.pinned ? "Unpin" : "Pin";
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      aria-label={tab.pinned ? `Unpin ${title} from the sidebar` : `Pin ${title} to the sidebar`}
+      aria-pressed={tab.pinned}
+      aria-busy={busy && saving.sectionKey === tab.library.section.key ? true : undefined}
+      disabled={busy}
+      onClick={() => props.onToggle(tab.library, tab.pinned ? "unpin" : "pin")}
+    >
+      {tab.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+      {label}
+    </Button>
+  );
+}
+
 export type SectionExtras = {
   readonly hubs: readonly SectionHub[];
   readonly collections: readonly Collection[];
@@ -234,200 +260,308 @@ export type SectionExtras = {
 
 const noExtras: SectionExtras = { hubs: [], collections: [], playlists: [] };
 
-/** A collection or playlist opened from a section's shelves, shown in place of the grid. */
 export type OpenList =
   | { readonly kind: "Collection"; readonly collection: Collection }
   | { readonly kind: "Playlist"; readonly playlist: Playlist };
 
-/** A list whose failure is an empty list. */
 const soft = <A,>(effect: Effect.Effect<readonly A[], unknown>) =>
-  Effect.result(effect).pipe(Effect.map((r) => Result.getOrElse(r, (): readonly A[] => [])));
+  Effect.result(effect).pipe(Effect.map((r) => Result.getOrElse(r, () => [] as readonly A[])));
 
-/**
- * Hubs, collections and playlists are extras: each loads on its own and any that fail or come
- * back empty simply do not show, so the section grid is never held up or replaced by an error.
- */
-function loadExtras(
-  client: WebClient,
-  server: VerifiedServer,
-  sectionKey: string,
-  kind: MediaKind,
-) {
-  return Effect.all(
-    {
-      hubs: soft(client.sectionHubs(server, sectionKey)),
-      collections: soft(client.collections(server, sectionKey)),
-      playlists: soft(
-        client
-          .playlists(server, sectionKey)
-          .pipe(Effect.map((playlists) => Playlists.ofKind(playlists, kind))),
+function useSectionExtras(client: WebClient, server: VerifiedServer, library: Library) {
+  const [extras, setExtras] = useState<SectionExtras>(noExtras);
+  const sectionKey = library.section.key;
+  const kind = library.kind;
+
+  useEffect(() => {
+    let cancelled = false;
+    setExtras(noExtras);
+    runResult(
+      Effect.all(
+        [
+          soft(client.sectionHubs(server, sectionKey)),
+          soft(client.collections(server, sectionKey)),
+          soft(client.playlists(server)),
+        ],
+        { concurrency: 3 },
       ),
-    },
-    { concurrency: 3 },
-  );
+    ).then((result) => {
+      if (cancelled || Result.isFailure(result)) return;
+      const [hubs, collections, allPlaylists] = result.success;
+      const playlistType = Playlists.forKind(kind);
+      const playlists =
+        playlistType === undefined
+          ? []
+          : allPlaylists.filter((p) => p.playlistType === playlistType);
+      setExtras({ hubs, collections, playlists });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, server, sectionKey, kind]);
+
+  const removePlaylist = (playlist: Playlist) =>
+    setExtras((now) => ({
+      ...now,
+      playlists: now.playlists.filter((p) => p.ratingKey !== playlist.ratingKey),
+    }));
+
+  return { extras, removePlaylist };
 }
 
-/** One section: its extras over the full grid, or one opened collection or playlist. */
+type GridState =
+  | { readonly kind: "Loading" }
+  | { readonly kind: "Failed"; readonly message: string }
+  | {
+      readonly kind: "Loaded";
+      readonly items: readonly MediaItem[];
+      readonly totalSize: number;
+      readonly loadingMore: boolean;
+      readonly moreError: string | null;
+    };
+
 function SectionBrowser(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
   readonly library: Library;
   readonly sort: LibrarySort;
   readonly onSelect: (item: MediaItem) => void;
+  readonly onPlay?: ((item: MediaItem) => void) | undefined;
+  readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
 }) {
   const { client, catalog, library, sort } = props;
-  const [extras, setExtras] = useState<SectionExtras>(noExtras);
-  const [open, setOpen] = useState<OpenList | null>(null);
+  const { extras, removePlaylist } = useSectionExtras(client, catalog.server, library);
+  const [openList, setOpenList] = useState<OpenList | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<GridState>(() => ({
+    kind: "Loaded",
+    items: library.items,
+    totalSize: library.items.length,
+    loadingMore: false,
+    moreError: null,
+  }));
+
+  const shape = gridShape[library.kind];
 
   useEffect(() => {
     let cancelled = false;
-    void Effect.runPromise(
-      loadExtras(client, catalog.server, library.section.key, library.kind),
-    ).then((loaded) => {
-      if (!cancelled) setExtras(loaded);
+    if (sort !== "addedAt:desc" || attempt > 0) setState({ kind: "Loading" });
+    runResult(
+      client.page(catalog.server, library.section.key, {
+        start: 0,
+        size: pageSize,
+        sort,
+      }),
+    ).then((result) => {
+      if (cancelled) return;
+      setState(
+        Result.isSuccess(result)
+          ? {
+              kind: "Loaded",
+              items: result.success.items,
+              totalSize: result.success.totalSize,
+              loadingMore: false,
+              moreError: null,
+            }
+          : { kind: "Failed", message: describe(result.failure) },
+      );
     });
     return () => {
       cancelled = true;
     };
-  }, [client, catalog.server, library.section.key, library.kind]);
+  }, [client, catalog.server, library, sort, attempt]);
 
-  if (open !== null)
+  if (openList !== null) {
     return (
       <ListView
         client={client}
         catalog={catalog}
-        list={open}
-        shape={listShape(open, library)}
-        onBack={() => setOpen(null)}
-        onDeleted={(deleted) => {
-          setExtras((now) => ({
-            ...now,
-            playlists: now.playlists.filter((p) => p.ratingKey !== deleted.ratingKey),
-          }));
-          setOpen(null);
+        list={openList}
+        shape={shape}
+        onBack={() => setOpenList(null)}
+        onDeleted={(playlist) => {
+          removePlaylist(playlist);
+          setOpenList(null);
         }}
         onSelect={props.onSelect}
       />
     );
+  }
+
+  async function loadMore() {
+    if (state.kind !== "Loaded" || state.loadingMore) return;
+    setState({ ...state, loadingMore: true, moreError: null });
+    const result = await runResult(
+      client.page(catalog.server, library.section.key, {
+        start: state.items.length,
+        size: pageSize,
+        sort,
+      }),
+    );
+    setState((now) => {
+      if (now.kind !== "Loaded") return now;
+      if (Result.isFailure(result))
+        return { ...now, loadingMore: false, moreError: describe(result.failure) };
+      const seen = new Set(now.items.map((i) => i.ratingKey));
+      const added = result.success.items.filter((i) => !seen.has(i.ratingKey));
+      return {
+        kind: "Loaded",
+        items: [...now.items, ...added],
+        totalSize: result.success.totalSize,
+        loadingMore: false,
+        moreError: null,
+      };
+    });
+  }
+
   return (
-    <>
+    <div className="flex flex-col gap-8">
       <SectionShelves
         catalog={catalog}
+        library={library}
         extras={extras}
         onSelect={props.onSelect}
-        onOpen={setOpen}
+        onOpen={setOpenList}
       />
-      <SectionGrid
-        key={sort}
-        client={client}
-        catalog={catalog}
-        library={library}
-        sort={sort}
-        onSelect={props.onSelect}
-      />
-    </>
+
+      {state.kind === "Loading" ? (
+        <GridSkelly
+          name="multiplex-library-grid"
+          shape={shape}
+          label={`Loading ${sectionTitle(library)}`}
+        />
+      ) : state.kind === "Failed" ? (
+        <p className="text-destructive text-sm" role="alert">
+          Could not load {sectionTitle(library)}: {state.message}{" "}
+          <Button type="button" variant="ghost" size="sm" onClick={() => setAttempt((a) => a + 1)}>
+            Retry
+          </Button>
+        </p>
+      ) : (
+        (() => {
+          const shown = shownIn(library, state.items);
+          const count = LibraryTabs.count(state.items.length, shown.length, state.totalSize);
+          const hasMore = state.items.length < state.totalSize;
+          return (
+            <section className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xl font-semibold tracking-tight">{sectionTitle(library)}</h2>
+                <Badge variant="secondary">{Format.itemCount(count)}</Badge>
+              </div>
+              <ul
+                className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4"
+                data-shape={shape}
+                aria-label={`${sectionTitle(library)} items`}
+              >
+                {shown.map((item) => (
+                  <li key={item.ratingKey}>
+                    <ItemTile
+                      server={catalog.server}
+                      item={item}
+                      channels={catalog.channels}
+                      onSelect={props.onSelect}
+                      onPlay={props.onPlay}
+                      onWatchTogether={props.onWatchTogether}
+                    />
+                  </li>
+                ))}
+              </ul>
+              {state.moreError ? (
+                <p className="text-destructive text-sm" role="alert">
+                  {state.moreError}
+                </p>
+              ) : null}
+              {hasMore ? (
+                <div className="flex justify-center pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    loading={state.loadingMore}
+                    onClick={() => void loadMore()}
+                  >
+                    Load more
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+          );
+        })()
+      )}
+    </div>
+  );
+}
+
+export function SectionShelves(props: {
+  readonly catalog: Catalog;
+  readonly library?: Library | undefined;
+  readonly extras: SectionExtras;
+  readonly onSelect: (item: MediaItem) => void;
+  readonly onOpen: (list: OpenList) => void;
+}) {
+  const { catalog, library, extras } = props;
+  const hubs = extras.hubs.filter((h) => h.items.length > 0);
+  if (hubs.length === 0 && extras.collections.length === 0 && extras.playlists.length === 0)
+    return null;
+
+  return (
+    <div className="-mx-4 flex flex-col gap-6 md:-mx-8">
+      {hubs.map((hub) => (
+        <MediaCarousel
+          key={hub.id}
+          header={<h2 className="text-xl font-semibold tracking-tight">{hub.title}</h2>}
+        >
+          {hub.items.map((item) => (
+            <ItemTile
+              key={item.ratingKey}
+              server={catalog.server}
+              item={item}
+              channels={catalog.channels}
+              onSelect={props.onSelect}
+            />
+          ))}
+        </MediaCarousel>
+      ))}
+      {extras.collections.length > 0 ? (
+        <MediaCarousel
+          header={<h2 className="text-xl font-semibold tracking-tight">Collections</h2>}
+        >
+          {extras.collections.map((collection) => (
+            <MediaPosterCard
+              key={collection.ratingKey}
+              title={collection.title}
+              subtitle={
+                collection.childCount === undefined
+                  ? undefined
+                  : Format.itemCount(collection.childCount)
+              }
+              thumb={collection.thumb}
+              shape={library?.kind === "music" ? "square" : "poster"}
+              onOpen={() => props.onOpen({ kind: "Collection", collection })}
+            />
+          ))}
+        </MediaCarousel>
+      ) : null}
+      {extras.playlists.length > 0 ? (
+        <MediaCarousel header={<h2 className="text-xl font-semibold tracking-tight">Playlists</h2>}>
+          {extras.playlists.map((playlist) => (
+            <MediaPosterCard
+              key={playlist.ratingKey}
+              title={playlist.title}
+              subtitle={
+                playlist.leafCount === undefined ? undefined : Format.itemCount(playlist.leafCount)
+              }
+              thumb={playlist.composite}
+              shape={playlist.playlistType === "audio" ? "square" : "poster"}
+              onOpen={() => props.onOpen({ kind: "Playlist", playlist })}
+            />
+          ))}
+        </MediaCarousel>
+      ) : null}
+    </div>
   );
 }
 
 const listTitle = (list: OpenList) =>
   list.kind === "Collection" ? list.collection.title : list.playlist.title;
-
-/** Grid cells for an opened list: a collection takes its section's shape, a playlist its type's. */
-const listShape = (list: OpenList, library: Library) =>
-  list.kind === "Collection"
-    ? gridShape[library.kind]
-    : ({ video: "poster", audio: "square", photo: "photo" } as const)[list.playlist.playlistType];
-
-/** Collection and playlist tiles: their own artwork, and how many items they hold. */
-function ListTile(props: {
-  readonly server: VerifiedServer;
-  readonly title: string;
-  readonly count: number | undefined;
-  readonly image: string | undefined;
-  readonly onSelect: () => void;
-  readonly nav: ShelfTileNav;
-}) {
-  return (
-    <Tile
-      shape={{ kind: "poster" }}
-      title={props.title}
-      {...(props.count === undefined ? {} : { subtitle: Format.itemCount(props.count) })}
-      {...(props.image ? { imageUrl: Library.imageUrl(props.server, props.image, 400, 600) } : {})}
-      onSelect={props.onSelect}
-      {...props.nav}
-    />
-  );
-}
-
-/** A section's hubs, then its collections and playlists, each as a shelf when it has anything. */
-export function SectionShelves(props: {
-  readonly catalog: Catalog;
-  readonly extras: SectionExtras;
-  readonly onSelect: (item: MediaItem) => void;
-  readonly onOpen: (list: OpenList) => void;
-}) {
-  const { catalog, extras } = props;
-  const { server } = catalog;
-  if (extras.hubs.length + extras.collections.length + extras.playlists.length === 0) return null;
-  return (
-    <div className="web-library__shelves">
-      {extras.hubs.map((hub) => (
-        <Shelf
-          key={hub.id}
-          id={`hub-${hub.id}`}
-          title={hub.title}
-          items={hub.items}
-          itemKey={(i) => i.ratingKey}
-          renderTile={(item, nav) => (
-            <ItemTile
-              server={server}
-              item={item}
-              channels={catalog.channels}
-              onSelect={props.onSelect}
-              nav={nav}
-            />
-          )}
-        />
-      ))}
-      {extras.collections.length > 0 ? (
-        <Shelf
-          id="shelf-collections"
-          title="Collections"
-          items={extras.collections}
-          itemKey={(c) => c.ratingKey}
-          renderTile={(collection, nav) => (
-            <ListTile
-              server={server}
-              title={collection.title}
-              count={collection.childCount}
-              image={collection.thumb}
-              onSelect={() => props.onOpen({ kind: "Collection", collection })}
-              nav={nav}
-            />
-          )}
-        />
-      ) : null}
-      {extras.playlists.length > 0 ? (
-        <Shelf
-          id="shelf-playlists"
-          title="Playlists"
-          items={extras.playlists}
-          itemKey={(p) => p.ratingKey}
-          renderTile={(playlist, nav) => (
-            <ListTile
-              server={server}
-              title={playlist.title}
-              count={playlist.leafCount}
-              image={playlist.composite ?? playlist.thumb}
-              onSelect={() => props.onOpen({ kind: "Playlist", playlist })}
-              nav={nav}
-            />
-          )}
-        />
-      ) : null}
-    </div>
-  );
-}
 
 type ListItems =
   | { readonly kind: "Loading" }
@@ -440,7 +574,6 @@ type Deleting =
   | { readonly kind: "Deleting" }
   | { readonly kind: "Failed"; readonly message: string };
 
-/** One collection's or playlist's items as a grid; playlists can be deleted from here. */
 function ListView(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
@@ -505,7 +638,6 @@ function ListView(props: {
   );
 }
 
-/** What an opened collection or playlist shows for its load and delete state. */
 export function ListBody(props: {
   readonly catalog: Catalog;
   readonly list: OpenList;
@@ -521,256 +653,73 @@ export function ListBody(props: {
   const { catalog, list, items, deleting } = props;
   const title = listTitle(list);
   return (
-    <section className="web-library__section" aria-label={title}>
-      <div className="web-library__list-header">
-        <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onBack}>
-          ‹ All items
-        </button>
-        <h2 className="web-subtitle">{title}</h2>
-        {items.kind === "Loaded" ? (
-          <span className="web-library__count">{Format.itemCount(items.items.length)}</span>
-        ) : null}
+    <section className="flex flex-col gap-5" aria-label={title}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Button type="button" variant="ghost" size="sm" onClick={props.onBack}>
+            <ArrowLeft className="size-4" />‹ All items
+          </Button>
+          <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
+          {items.kind === "Loaded" ? (
+            <Badge variant="secondary">{Format.itemCount(items.items.length)}</Badge>
+          ) : null}
+        </div>
         {list.kind === "Playlist" ? (
-          <span className="web-actions">
-            <button
+          <div className="flex items-center gap-2">
+            <Button
               type="button"
-              className="mpx-button"
-              data-variant={deleting.kind === "Confirming" ? "primary" : "ghost"}
-              disabled={deleting.kind === "Deleting"}
+              variant={deleting.kind === "Confirming" ? "destructive" : "outline"}
+              size="sm"
+              loading={deleting.kind === "Deleting"}
               onClick={() => props.onDelete(list.playlist)}
             >
+              <Trash2 className="size-3.5" />
               {deleting.kind === "Confirming" ? `Delete "${title}"` : "Delete playlist"}
-            </button>
+            </Button>
             {deleting.kind === "Confirming" ? (
-              <button
-                type="button"
-                className="mpx-button"
-                data-variant="ghost"
-                onClick={props.onCancelDelete}
-              >
+              <Button type="button" variant="ghost" size="sm" onClick={props.onCancelDelete}>
                 Keep
-              </button>
+              </Button>
             ) : null}
-          </span>
+          </div>
         ) : null}
       </div>
+
       {deleting.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
+        <p className="text-destructive text-sm" role="alert">
           {deleting.message}
         </p>
       ) : null}
+
       {items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
+        <p className="text-destructive text-sm" role="alert">
           Could not load {title}: {items.message}{" "}
-          <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onRetry}>
+          <Button type="button" variant="ghost" size="sm" onClick={props.onRetry}>
             Retry
-          </button>
+          </Button>
         </p>
       ) : items.items.length === 0 ? (
-        <p className="web-muted">{title} is empty.</p>
+        <p className="text-muted-foreground text-sm">{title} is empty.</p>
       ) : (
-        <Skelly name="multiplex-curated-grid" loading={false} visual="shimmer">
-          <ul className="web-grid" data-shape={props.shape} aria-label={`${title} items`}>
-            {items.items.map((item) => (
-              <li key={item.ratingKey}>
-                <ItemTile
-                  server={catalog.server}
-                  item={item}
-                  channels={catalog.channels}
-                  onSelect={props.onSelect}
-                />
-              </li>
-            ))}
-          </ul>
-        </Skelly>
-      )}
-    </section>
-  );
-}
-
-/** Pins or unpins the shown section in the account's synced Plex sidebar and the top bar. */
-function PinButton(props: {
-  readonly tab: Extract<LibraryTab, { readonly kind: "Section" }>;
-  readonly saving: PinSaving;
-  readonly onToggle: (library: Library, action: PinAction) => void;
-}) {
-  const { library, pinned } = props.tab;
-  const title = sectionTitle(library);
-  const busy = props.saving.kind === "Saving" && props.saving.sectionKey === library.section.key;
-  return (
-    <button
-      type="button"
-      className="mpx-button web-library__pin"
-      data-variant="ghost"
-      aria-label={pinned ? `Unpin ${title} from the top bar` : `Pin ${title} to the top bar`}
-      aria-busy={busy}
-      disabled={props.saving.kind === "Saving"}
-      onClick={() => props.onToggle(library, pinned ? "unpin" : "pin")}
-    >
-      <PlayerIcon name="pin" small />
-      {pinned ? "Unpin" : "Pin"}
-    </button>
-  );
-}
-
-type Indicator = { readonly left: number; readonly width: number };
-
-/** Text tabs with one underline that slides to the current tab; each tab is a real link. */
-function TabBar(props: {
-  readonly tabs: readonly LibraryTab[];
-  readonly current: LibraryTab | undefined;
-  readonly onTab: (tab: LibraryTab) => void;
-}) {
-  const nav = useRef<HTMLElement>(null);
-  const [indicator, setIndicator] = useState<Indicator | null>(null);
-
-  useLayoutEffect(() => {
-    const root = nav.current;
-    if (!root) return;
-    const measure = () => {
-      const active = root.querySelector<HTMLElement>('[aria-current="page"]');
-      const next = active ? { left: active.offsetLeft, width: active.offsetWidth } : null;
-      setIndicator((prev) =>
-        prev?.left === next?.left && prev?.width === next?.width ? prev : next,
-      );
-    };
-    measure();
-    // Type sizes follow the viewport, so the tabs re-measure whenever the bar resizes.
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, [props.current, props.tabs]);
-
-  const currentId = props.current === undefined ? undefined : tabId(props.current);
-  return (
-    <nav className="web-tabbar" aria-label="Library sections" ref={nav}>
-      {props.tabs.map((tab) => (
-        <a
-          key={tabId(tab)}
-          className="web-tabbar__tab"
-          href={Route.format(LibraryTabs.route(tab))}
-          aria-current={tabId(tab) === currentId ? "page" : undefined}
-          onClick={(event) => InAppLink.follow(event, () => props.onTab(tab))}
+        <ul
+          className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4"
+          data-shape={props.shape}
+          aria-label={`${title} items`}
         >
-          {LibraryTabs.label(tab)}
-        </a>
-      ))}
-      {indicator ? (
-        <span
-          className="web-tabbar__indicator"
-          aria-hidden="true"
-          style={{
-            inlineSize: `${indicator.width}px`,
-            transform: `translateX(${indicator.left}px)`,
-          }}
-        />
-      ) : null}
-    </nav>
-  );
-}
-
-type Browse =
-  | { readonly kind: "Loading"; readonly items: readonly MediaItem[] }
-  | { readonly kind: "Failed"; readonly items: readonly MediaItem[]; readonly message: string }
-  | { readonly kind: "Loaded"; readonly items: readonly MediaItem[]; readonly totalSize: number };
-
-/** Every item in one section, paged with "Load more". */
-function SectionGrid(props: {
-  readonly client: WebClient;
-  readonly catalog: Catalog;
-  readonly library: Library;
-  readonly sort: LibrarySort;
-  readonly onSelect: (item: MediaItem) => void;
-}) {
-  const { client, catalog, library, sort } = props;
-  const [browse, setBrowse] = useState<Browse>({ kind: "Loading", items: [] });
-  const [start, setStart] = useState(0);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    setBrowse((b) => ({ kind: "Loading", items: start === 0 ? [] : b.items }));
-    runResult(
-      client.page(catalog.server, library.section.key, { start, size: pageSize, sort }),
-    ).then((result) => {
-      if (cancelled) return;
-      setBrowse((b) => {
-        const kept = start === 0 ? [] : b.items;
-        if (Result.isFailure(result))
-          return { kind: "Failed", items: kept, message: describe(result.failure) };
-        const seen = new Set(kept.map((i) => i.ratingKey));
-        const fresh = result.success.items.filter((i) => !seen.has(i.ratingKey));
-        return { kind: "Loaded", items: [...kept, ...fresh], totalSize: result.success.totalSize };
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, catalog.server, library.section.key, sort, start, attempt]);
-
-  const shown = shownIn(library, browse.items);
-  const title = sectionTitle(library);
-  const more = browse.kind === "Loaded" && browse.items.length < browse.totalSize;
-
-  return (
-    <section className="web-library__section" aria-label={title}>
-      <div className="web-library__section-header">
-        {browse.kind === "Loaded" ? (
-          <span className="web-library__count">
-            {Format.itemCount(
-              LibraryTabs.count(browse.items.length, shown.length, browse.totalSize),
-            )}
-          </span>
-        ) : null}
-      </div>
-      <ul className="web-grid" data-shape={gridShape[library.kind]} aria-label={`${title} items`}>
-        {shown.map((item) => (
-          <li key={item.ratingKey}>
-            <ItemTile
-              server={catalog.server}
-              item={item}
-              channels={catalog.channels}
-              onSelect={props.onSelect}
-            />
-          </li>
-        ))}
-      </ul>
-      {browse.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
-          Could not load {title}: {browse.message}{" "}
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="ghost"
-            onClick={() => setAttempt((a) => a + 1)}
-          >
-            Retry
-          </button>
-        </p>
-      ) : null}
-      {browse.kind === "Loading" ? (
-        <GridSkelly
-          name="multiplex-library-grid"
-          shape={
-            library.kind === "music" ? "square" : library.kind === "photos" ? "photo" : "poster"
-          }
-          label={`Loading ${title}`}
-        />
-      ) : null}
-      {more ? (
-        <div className="web-library__more">
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="secondary"
-            onClick={() => setStart(browse.items.length)}
-          >
-            Load more
-          </button>
-        </div>
-      ) : null}
+          {items.items.map((item) => (
+            <li key={item.ratingKey}>
+              <ItemTile
+                server={catalog.server}
+                item={item}
+                channels={catalog.channels}
+                onSelect={props.onSelect}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

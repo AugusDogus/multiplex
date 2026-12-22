@@ -82,10 +82,10 @@ describe("command palette", () => {
 
   test("the shortcuts sheet lists playback and navigation keys", () => {
     const html = renderToStaticMarkup(<ShortcutsDialog onClose={noop} />);
-    expect(html).toContain('class="web-palette"');
+    expect(html).toContain('aria-label="Keyboard shortcuts"');
     for (const key of ["Space", "←", "→", "F", "M", "C", "/", "?", "Esc"])
-      expect(html).toContain(`<kbd class="web-kbd">${key}</kbd>`);
-    expect(html).toMatch(/<kbd class="web-kbd">(⌘|Ctrl)<\/kbd><kbd class="web-kbd">K<\/kbd>/);
-    expect(html).toContain("Subtitles on or off");
+      expect(html).toContain(`>${key}</kbd>`);
+    expect(html).toMatch(/>(⌘|Ctrl)<\/kbd><kbd[^>]*>K<\/kbd>/);
+    expect(html).toContain("Toggle subtitles");
   });
 });

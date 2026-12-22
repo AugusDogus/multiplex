@@ -113,6 +113,8 @@ export const MediaItem = S.Struct({
   grandparentRatingKey: S.optionalKey(S.String),
   grandparentTitle: S.optionalKey(S.String),
   grandparentArt: S.optionalKey(S.String),
+  grandparentThumb: S.optionalKey(S.String),
+  parentThumb: S.optionalKey(S.String),
   Media: S.optionalKey(S.Array(Media)),
   Marker: S.optionalKey(S.Array(Marker)),
 });

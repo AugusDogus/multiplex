@@ -10,20 +10,17 @@ import { MediaKind } from "../client/library";
  * - `/library/:kind` the Library on one kind (`movies`, `tv`, `music`, `live-tv`, `photos`)
  * - `/library?section=:key` the Library on one library section, by its Plex section key
  * - `/rooms` Watch Together rooms
+ * - `/settings` or `/settings/appearance` Appearance and settings
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
- * - `/room/:roomId` a Watch Together room; `/r/:roomId` and `?roomId=` (companion and shared
- *   invite links) parse to the same route
- *
- * Keys follow the companion's room-id pattern, so nothing else from the URL is ever acted on.
+ * - `/room/:roomId` a Watch Together room; `/r/:roomId` and `?roomId=` parse to the same route
  */
 export type Route =
   | { readonly kind: "Home" }
-  /** `media` is `null` at bare `/library`: the app shows the first kind the server has. */
   | { readonly kind: "Library"; readonly media: MediaKind | null }
-  /** One library section by its Plex key (a pinned library, or any section's tab). */
   | { readonly kind: "Section"; readonly sectionKey: string }
   | { readonly kind: "Rooms" }
+  | { readonly kind: "Settings" }
   | { readonly kind: "Item"; readonly ratingKey: string }
   | { readonly kind: "Watch"; readonly ratingKey: string }
   | { readonly kind: "Room"; readonly roomId: string };
@@ -32,8 +29,8 @@ const keyPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const keyedPath = /^\/(item|watch|room|r)\/([^/]+)\/?$/;
 const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
 const roomsPath = /^\/rooms\/?$/;
+const settingsPath = /^\/settings(?:\/appearance)?\/?$/;
 
-/** URL segment for each media kind; kebab-case so addresses read naturally. */
 const kindSlugs = {
   movies: "movies",
   tv: "tv",
@@ -79,7 +76,6 @@ function keyed(prefix: string, key: string): Route | undefined {
   }
 }
 
-/** How deep into this tab's in-app history an entry is, kept in `history.state`. */
 const Depth = S.Struct({ mpxDepth: S.Int });
 const decodeDepth = S.decodeUnknownResult(Depth);
 const home: Route = { kind: "Home" };
@@ -87,7 +83,6 @@ const home: Route = { kind: "Home" };
 export const Route = {
   home,
 
-  /** The route an address names, or `undefined` for an address the app has no page for. */
   parse: (href: string): Route | undefined => {
     if (!URL.canParse(href)) return undefined;
     const url = new URL(href);
@@ -95,6 +90,7 @@ export const Route = {
     if (roomId !== null && isKey(roomId)) return { kind: "Room", roomId };
     if (url.pathname === "/" || url.pathname === "") return Route.home;
     if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
+    if (settingsPath.test(url.pathname)) return { kind: "Settings" };
     const shelf = libraryPath.exec(url.pathname);
     if (shelf) return library(shelf[1], url.searchParams.get("section"));
     const match = keyedPath.exec(url.pathname);
@@ -103,7 +99,6 @@ export const Route = {
     return prefix !== undefined && isKey(key) ? keyed(prefix, key) : undefined;
   },
 
-  /** The canonical address of a route; `parse(format(r))` is `r` for every valid route. */
   format: (route: Route): string => {
     switch (route.kind) {
       case "Home":
@@ -114,6 +109,8 @@ export const Route = {
         return `/library?${new URLSearchParams({ section: route.sectionKey })}`;
       case "Rooms":
         return "/rooms";
+      case "Settings":
+        return "/settings/appearance";
       case "Item":
         return `/item/${encodeURIComponent(route.ratingKey)}`;
       case "Watch":
@@ -123,12 +120,10 @@ export const Route = {
     }
   },
 
-  /** The absolute link someone else can open, for example a room invite. */
   href: (route: Route, origin: string) => new URL(Route.format(route), origin).href,
 
   same: (a: Route, b: Route) => Route.format(a) === Route.format(b),
 
-  /** In-app history depth of an entry; entries the app did not write (first load) are 0. */
   depth: (state: unknown) => {
     const decoded = decodeDepth(state);
     return Result.isSuccess(decoded) ? Math.max(0, decoded.success.mpxDepth) : 0;

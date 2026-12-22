@@ -11,18 +11,26 @@
     "start": "bun serve.ts"
   },
   "dependencies": {
+    "@base-ui/react": "^1.10.0",
     "@multiplex/tokens": "workspace:*",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "effect": "catalog:",
     "hls.js": "catalog:",
+    "lucide-react": "^1.94.0",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "tailwind-merge": "^3.7.3",
+    "tw-animate-css": "^1.5.0",
     "use-skelly": "^0.4.4"
   },
   "devDependencies": {
     "@multiplex/emulate": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
+    "tailwindcss": "^4.3.5",
     "vite": "catalog:"
   }
 }

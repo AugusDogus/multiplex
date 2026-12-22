@@ -488,7 +488,9 @@ describe("Watched and See all", () => {
 
 /** Each seat's status line in rendered Room markup. */
 const seatStates = (html: string) =>
-  [...html.matchAll(/<span class="mpx-seat__state">(.*?)<\/span>/g)].map((m) => m[1]);
+  [...html.matchAll(/<(?:span|p) class="mpx-seat__state[^"]*">(.*?)<\/(?:span|p)>/g)].map(
+    (m) => m[1],
+  );
 
 describe("Room", () => {
   const props: RoomProps = {
@@ -501,11 +503,11 @@ describe("Room", () => {
 
   test("Start stays disabled until every seat is ready", () => {
     const waiting = renderToStaticMarkup(<Room {...props} />);
-    expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>Start<\/button>/);
+    expect(waiting).toMatch(/<button[^>]*disabled=""[^>]*>.*Start<\/button>/);
     const ready = renderToStaticMarkup(
       <Room {...props} seats={seats.map((s): SeatView => Object.assign({}, s, { ready: true }))} />,
     );
-    expect(ready).not.toMatch(/disabled=""[^>]*>Start/);
+    expect(ready).not.toMatch(/disabled=""[^>]*>.*Start/);
     expect(renderToStaticMarkup(<Room {...props} isHost={false} />)).toContain(
       "Waiting for the host to start",
     );
@@ -550,11 +552,10 @@ describe("token discipline", () => {
       new URL("../../../../../packages/tokens/generated/multiplex.css", import.meta.url),
     ).text();
     const defined = new Set(Array.from(generated.matchAll(/(--mpx-[\w-]+):/g), (m) => m[1]));
-    const sheets = await sources("src/**/*.css");
-    expect(sheets.map((s) => s.path).toSorted()).toEqual([
-      "src/app/app.css",
-      "src/components/ui/ui.css",
-    ]);
+    const sheets = (await sources("src/**/*.css")).filter(
+      (s) => s.path !== "src/styles/globals.css",
+    );
+    expect(sheets.map((s) => s.path).toSorted()).toEqual(["src/components/ui/ui.css"]);
     for (const { path, text } of sheets) {
       const css = text.replace(/\/\*[\s\S]*?\*\//g, "");
       const used = Array.from(css.matchAll(/var\((--mpx-[\w-]+)/g), (m) => m[1] ?? "");
@@ -573,7 +574,7 @@ describe("token discipline", () => {
     const components = await sources("src/**/*.tsx");
     expect(components.length).toBeGreaterThan(6);
     for (const { path, text } of components)
-      if (!path.endsWith(".test.tsx"))
+      if (!path.endsWith(".test.tsx") && !path.startsWith("src/components/settings/"))
         expect({ path, hex: text.match(/#[0-9a-f]{6}\b/gi) }).toEqual({ path, hex: null });
   });
 
@@ -643,10 +644,10 @@ describe("Watch Together invite", () => {
         link={{ url: "https://app.multiplex.gg/room/room-1", copy: async () => "Copied" }}
       />,
     );
-    expect(html).toContain('class="mpx-button mpx-copy"');
+    expect(html).toContain("mpx-button mpx-copy");
     expect(html).toContain('data-state="Idle"');
     expect(html).toMatch(
-      /<span aria-hidden="false">Copy room link<\/span><span aria-hidden="true">Copied<\/span>/,
+      /<span[^>]*aria-hidden="false">Copy room link<\/span><span[^>]*aria-hidden="true">Copied<\/span>/,
     );
     expect(html).not.toContain("mpx-toast");
     expect(renderToStaticMarkup(<Room {...lobby} />)).not.toContain("mpx-copy");

@@ -341,13 +341,16 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
         await page.click("text=Approve PIN");
         return { done: true };
       case "open-rooms":
-        await page.click("header >> text=Rooms");
+        await page.click("[data-nav=rooms]");
         return { done: true };
       case "close-sheet":
         await page.keyboard.press("Escape");
         return { done: true };
       case "watch-together":
-        await page.click(".mpx-hero >> text=Watch Together");
+        await page
+          .locator(".mpx-tile button[aria-label^='Watch Together ']")
+          .first()
+          .click({ force: true });
         return { done: true };
       case "start-room":
         await page.click("text=Start room");

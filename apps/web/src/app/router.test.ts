@@ -9,6 +9,8 @@ describe("Route.parse", () => {
     expect(at("/library")).toEqual({ kind: "Library", media: null });
     expect(at("/library/movies")).toEqual({ kind: "Library", media: "movies" });
     expect(at("/rooms")).toEqual({ kind: "Rooms" });
+    expect(at("/settings")).toEqual({ kind: "Settings" });
+    expect(at("/settings/appearance")).toEqual({ kind: "Settings" });
     expect(at("/item/42")).toEqual({ kind: "Item", ratingKey: "42" });
     expect(at("/watch/42")).toEqual({ kind: "Watch", ratingKey: "42" });
     expect(at("/room/film-night_2")).toEqual({ kind: "Room", roomId: "film-night_2" });
@@ -43,7 +45,7 @@ describe("Route.parse", () => {
   });
 
   test("unknown paths have no page, so the app can fall back instead of guessing", () => {
-    expect(at("/settings")).toBeUndefined();
+    expect(at("/unknown-page")).toBeUndefined();
     expect(at("/library/movies/extra")).toBeUndefined();
     expect(at("/rooms/abc")).toBeUndefined();
     expect(at("/movies/1")).toBeUndefined();

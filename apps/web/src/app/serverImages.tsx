@@ -1,7 +1,8 @@
 import { Result } from "effect";
-import { type ReactNode, useMemo } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
+import { Library } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
 import { runResult } from "./run";
 
@@ -15,11 +16,8 @@ type Entry = {
 /** How long an unused image stays cached, so remounts and quick scrolls reuse it. */
 const keepMs = 30_000;
 
-/**
- * Artwork from one media server, fetched with its token in a header and shown through `blob:`
- * URLs, so no token ever sits in an `<img src>`. Each URL is fetched once while anything shows it
- * and released a while after the last one stops. A failed load shows the image's fallback.
- */
+const ActiveServerContext = createContext<VerifiedServer | null>(null);
+
 function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
   const entries = new Map<string, Entry>();
   return {
@@ -38,7 +36,6 @@ function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
         timer: undefined,
         loaded: runResult(client.image(server, url)).then((result) => {
           if (Result.isFailure(result)) return undefined;
-          // Released before it arrived: nothing will show it.
           if (entries.get(url) !== entry) return undefined;
           entry.url = URL.createObjectURL(result.success);
           return entry.url;
@@ -60,7 +57,7 @@ function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
   };
 }
 
-/** Every `Img` below loads from `server` with its token in a header. */
+/** Every `Img` and `useServerImage` below loads from `server` with its token in a header. */
 export function ServerImages(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -68,5 +65,65 @@ export function ServerImages(props: {
 }) {
   const { client, server } = props;
   const source = useMemo(() => serverImages(client, server), [client, server]);
-  return <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>;
+  return (
+    <ActiveServerContext.Provider value={server}>
+      <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>
+    </ActiveServerContext.Provider>
+  );
+}
+
+/**
+ * Resolves a Plex metadata path (`/library/metadata/.../thumb/...`) or external `https://` URL
+ * into a displayable `blob:` or `https:` URL without ever exposing the PMS token in `<img src>`.
+ */
+export function useServerImage(
+  path: string | undefined,
+  width = 320,
+  height = 480,
+): string | undefined {
+  const server = useContext(ActiveServerContext);
+  const source = useContext(ImageSourceContext);
+
+  const isExternalHttps =
+    path !== undefined && (path.startsWith("https://") || path.startsWith("blob:"));
+  const resolved =
+    path === undefined
+      ? undefined
+      : isExternalHttps
+        ? path
+        : server !== null
+          ? Library.imageUrl(server, path, width, height)
+          : undefined;
+
+  const [shown, setShown] = useState<{
+    readonly key: string | undefined;
+    readonly url: string | undefined;
+  }>(() => ({
+    key: resolved,
+    url: resolved === undefined ? undefined : isExternalHttps ? resolved : source.peek(resolved),
+  }));
+
+  useEffect(() => {
+    if (resolved === undefined) {
+      setShown({ key: undefined, url: undefined });
+      return;
+    }
+    if (isExternalHttps) {
+      setShown({ key: resolved, url: resolved });
+      return;
+    }
+    let live = true;
+    setShown({ key: resolved, url: source.peek(resolved) });
+    void source.acquire(resolved).then((url) => {
+      if (live) setShown({ key: resolved, url });
+    });
+    return () => {
+      live = false;
+      source.release(resolved);
+    };
+  }, [source, resolved, isExternalHttps]);
+
+  if (resolved === undefined) return undefined;
+  if (isExternalHttps) return resolved;
+  return shown.key === resolved ? shown.url : source.peek(resolved);
 }

@@ -14,7 +14,7 @@ const MemoryContext = createContext<FocusMemory>(FocusMemory.create());
 export const ShelfFocusProvider = MemoryContext.Provider;
 
 /** What a shelf hands each tile so roving focus works. Spread onto `Tile`. */
-export type ShelfTileNav = {
+type ShelfTileNav = {
   readonly index: number;
   readonly tabIndex: number;
   readonly onFocus: () => void;

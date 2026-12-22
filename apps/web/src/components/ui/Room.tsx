@@ -1,5 +1,9 @@
+import { Check, Link2, LogOut, Play, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { PlayerIcon } from "./PlayerIcon";
+import { cn } from "~/lib/utils";
+import { Avatar, AvatarFallback } from "./avatar";
+import { Badge } from "./badge";
+import { Button } from "./button";
 import { MultiplexLimits } from "./tokens";
 
 export type SeatView = {
@@ -7,8 +11,8 @@ export type SeatView = {
   readonly host: boolean;
   readonly you: boolean;
   /**
-   * SyncPlay `Set.ready`: whether this seat's player has buffered enough to play smoothly. Players
-   * report it on their own; `null` until the first report.
+   * SyncPlay `Set.ready`: whether this seat's player has buffered enough to play smoothly.
+   * Players report it on their own; `null` until the first report.
    */
   readonly ready: boolean | null;
 };
@@ -29,45 +33,64 @@ export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
   );
 }
 
+const initial = (name: string) => name.trim().slice(0, 1).toUpperCase() || "?";
+
 function SeatRow(props: { readonly seats: readonly SeatView[] }) {
+  const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
   return (
-    <ul className="mpx-room__seats" aria-label="Seats">
-      {props.seats.slice(0, MultiplexLimits.seatsMax).map((seat) => (
-        <li
-          key={seat.name}
-          className="mpx-seat"
-          data-host={seat.host}
-          data-ready={seat.ready === true}
-        >
-          <span className="mpx-seat__avatar" aria-hidden="true">
-            {seat.name.slice(0, 1).toUpperCase()}
-          </span>
-          <span className="mpx-seat__name">
-            {seat.name}
-            {seat.you ? " (you)" : ""}
-          </span>
-          <span className="mpx-seat__state">
-            {seat.host ? "Host · " : ""}
-            {seat.ready === true ? "Ready" : "Buffering"}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <div className="bg-card/80 rounded-2xl border p-6">
+      <div className="mb-4 flex items-center justify-between gap-4">
+        <h2 className="text-lg font-semibold">Participants</h2>
+        <span className="text-muted-foreground text-sm">
+          {shown.length} {shown.length === 1 ? "viewer" : "viewers"}
+        </span>
+      </div>
+      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Seats">
+        {shown.map((seat) => (
+          <li
+            key={seat.name}
+            className="mpx-seat bg-background/70 flex items-center gap-3 rounded-xl border p-3"
+            data-host={seat.host}
+            data-ready={seat.ready === true}
+          >
+            <div className="relative shrink-0">
+              <Avatar className="size-10">
+                <AvatarFallback className="text-sm font-medium">
+                  {initial(seat.name)}
+                </AvatarFallback>
+              </Avatar>
+              <span
+                className={cn(
+                  "ring-background absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2",
+                  seat.ready === true ? "bg-emerald-500" : "bg-amber-400",
+                )}
+                aria-hidden="true"
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="mpx-seat__name truncate text-sm font-medium">
+                {seat.name}
+                {seat.you ? " (you)" : ""}
+              </p>
+              <p className="mpx-seat__state text-muted-foreground text-xs">
+                {seat.host ? "Host · " : ""}
+                {seat.ready === true ? "Ready" : "Buffering"}
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
 export type CopyOutcome = "Copied" | "Failed";
 
-/**
- * The room's link and how to put it on the clipboard. Only Plex friends invited to the room can
- * open it; the link is a shortcut for them, not an invitation.
- */
 type RoomLink = {
   readonly url: string;
   readonly copy: () => Promise<CopyOutcome>;
 };
 
-/** How long `Copied` (and its toast) stays up; a failure toast stays three times as long. */
 const copiedMs = 2000;
 
 type CopyState =
@@ -75,10 +98,6 @@ type CopyState =
   | { readonly kind: "Copied"; readonly at: number }
   | { readonly kind: "Failed"; readonly at: number };
 
-/**
- * One-click copy of the room link: the button itself flips to `Copied` and a toast confirms it,
- * without blocking anything. Both labels share one grid cell so the button never changes width.
- */
 function CopyLinkButton(props: { readonly link: RoomLink }) {
   const [state, setState] = useState<CopyState>({ kind: "Idle" });
   useEffect(() => {
@@ -91,30 +110,41 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
   }, [state]);
   const copied = state.kind === "Copied";
   return (
-    <>
+    <div className="flex flex-col items-end gap-2">
       <button
         type="button"
-        className="mpx-button mpx-copy"
-        data-variant="secondary"
+        className="mpx-button mpx-copy border-input bg-popover text-foreground hover:bg-accent/60 inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors"
         data-state={state.kind}
         onClick={async () => {
           const outcome = await props.link.copy();
           setState({ kind: outcome, at: Date.now() });
         }}
       >
-        <PlayerIcon name={copied ? "check" : "link"} small />
-        <span className="mpx-copy__labels">
-          <span aria-hidden={copied}>Copy room link</span>
-          <span aria-hidden={!copied}>Copied</span>
+        {copied ? <Check className="size-4" /> : <Link2 className="size-4" />}
+        <span className="mpx-copy__labels grid">
+          <span
+            className={cn("col-start-1 row-start-1", copied && "invisible")}
+            aria-hidden={copied}
+          >
+            Copy room link
+          </span>
+          <span
+            className={cn("col-start-1 row-start-1", !copied && "invisible")}
+            aria-hidden={!copied}
+          >
+            Copied
+          </span>
         </span>
       </button>
       {state.kind === "Idle" ? null : (
-        <p key={state.at} className="mpx-toast" role="status" data-tone={state.kind}>
+        <p
+          key={state.at}
+          className="mpx-toast text-muted-foreground text-xs"
+          role="status"
+          data-tone={state.kind}
+        >
           {state.kind === "Copied" ? (
-            <>
-              <PlayerIcon name="check" small />
-              Room link copied. Only friends invited on Plex can open it.
-            </>
+            "Room link copied. Only friends invited on Plex can open it."
           ) : (
             <>
               The browser blocked copying. Room link for invited friends:{" "}
@@ -123,7 +153,7 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
           )}
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -135,56 +165,55 @@ export type RoomProps = {
   readonly isHost: boolean;
   readonly onStart: () => void;
   readonly onLeave: () => void;
-  /** The room's link, for friends already invited on Plex. */
   readonly link?: RoomLink;
-  /** Host only: open the picker that invites more Plex friends into this room. */
   readonly onInviteFriends?: () => void;
 };
 
 /**
- * Watch Together lobby: seats with each player's buffer readiness, the host's Start (which
- * unlocks once every player present has buffered), Invite friends, the room link and Leave.
- * Readiness is never a button: players report it from their buffer. Once live, the player's seat
- * dots and drift badge carry the room.
+ * v1 Watch Together Lobby card: frosted LobbyHero + LobbyParticipants with automatic buffer
+ * readiness (no manual Ready button).
  */
 export function Room(props: RoomProps) {
   const everyoneReady = props.seats.length > 0 && props.seats.every((s) => s.ready === true);
   return (
-    <div className="mpx-room" data-phase="lobby">
-      <div className="mpx-room__head">
-        <p className="mpx-room__overline">Lobby</p>
-        {props.link ? <CopyLinkButton link={props.link} /> : null}
+    <section
+      className="mpx-room mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:p-8"
+      data-phase="lobby"
+    >
+      <div className="frost shadow-glass flex flex-col gap-5 rounded-2xl border bg-(--glass-card) p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex flex-col gap-2">
+            <Badge variant="secondary" className="w-fit">
+              Watch Together Lobby
+            </Badge>
+            <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{props.title}</h1>
+          </div>
+          {props.link ? <CopyLinkButton link={props.link} /> : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {props.isHost ? (
+            <Button type="button" size="lg" disabled={!everyoneReady} onClick={props.onStart}>
+              <Play className="fill-current" />
+              Start
+            </Button>
+          ) : (
+            <span className="text-muted-foreground text-sm">Waiting for the host to start</span>
+          )}
+          {props.isHost && props.onInviteFriends ? (
+            <Button type="button" variant="secondary" size="lg" onClick={props.onInviteFriends}>
+              <UserPlus />
+              Invite friends
+            </Button>
+          ) : null}
+          <Button type="button" variant="ghost" size="lg" onClick={props.onLeave}>
+            <LogOut />
+            Leave
+          </Button>
+        </div>
       </div>
-      <h3 className="mpx-room__title">{props.title}</h3>
+
       <SeatRow seats={props.seats} />
-      <div className="mpx-room__actions">
-        {props.isHost ? (
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="primary"
-            disabled={!everyoneReady}
-            onClick={props.onStart}
-          >
-            Start
-          </button>
-        ) : (
-          <span className="mpx-room__hint">Waiting for the host to start</span>
-        )}
-        {props.isHost && props.onInviteFriends ? (
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="secondary"
-            onClick={props.onInviteFriends}
-          >
-            Invite friends
-          </button>
-        ) : null}
-        <button type="button" className="mpx-button" data-variant="ghost" onClick={props.onLeave}>
-          Leave
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }

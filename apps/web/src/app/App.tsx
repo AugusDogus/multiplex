@@ -1,5 +1,5 @@
 import { Effect, Option, Result } from "effect";
-import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
@@ -9,14 +9,30 @@ import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinned
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
-import { MultiplexLogo, Sheet } from "../components/ui";
+import { Command, Play, Users } from "lucide-react";
+import type { HomeUser } from "../client/home";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import {
+  Dialog,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../components/ui/dialog";
+import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
+import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
+import { AppSidebar } from "../components/v1/AppSidebar";
+import { LoginForm } from "../components/v1/LoginForm";
+import { MobileNav } from "../components/v1/MobileNav";
+import { SettingsView } from "../components/v1/SettingsView";
 import { CatalogCache, type Ready } from "./catalogCache";
-import { Details } from "./Details";
-import { connectionLabel, type Destination, Header, type NavCurrent } from "./Header";
-import { type Catalog, Feature, Home, HomeSkelly, type WatchlistState } from "./Home";
-import { Spinner } from "./Loading";
-import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
+import { Details } from "./Details";
+import { connectionLabel, type Destination } from "./Header";
+import { type Catalog, Home, type WatchlistState } from "./Home";
+import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
+import { ListSkelly, LoadingShell, Spinner } from "./Loading";
 import type { PaletteAction } from "./palette";
 import { Invite, Profiles } from "./People";
 import { Route } from "./router";
@@ -55,7 +71,8 @@ type View =
   | { readonly kind: "Library"; readonly media: MediaKind | null }
   /** One library section by key, such as a pinned library from the header. */
   | { readonly kind: "Section"; readonly sectionKey: string }
-  | { readonly kind: "Rooms" };
+  | { readonly kind: "Rooms" }
+  | { readonly kind: "Settings" };
 
 /** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
 type Stage =
@@ -243,6 +260,8 @@ function viewOf(route: Route | undefined): View {
       return { kind: "Section", sectionKey: route.sectionKey };
     case "Rooms":
       return { kind: "Rooms" };
+    case "Settings":
+      return { kind: "Settings" };
     default:
       return home;
   }
@@ -663,26 +682,31 @@ export function App() {
     );
   }
 
-  if (screen.kind === "Loading") return <HomeSkelly label={screen.label} />;
+  if (screen.kind === "Loading") return <LoadingShell label={screen.label} />;
 
   if (screen.kind === "Linking") {
     const { client, pin, authUrl } = screen;
     const endpoints = client.ctx.endpoints;
     return (
-      <main className="web-center" data-screen="linking">
-        <section className="web-signin">
-          <span className="web-signin__mark" aria-hidden="true">
-            <MultiplexLogo className="web-hero-logo" label="Multiplex" />
-          </span>
+      <main
+        data-screen="linking"
+        className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10"
+      >
+        <section className="frost shadow-glass flex w-full max-w-sm flex-col items-center gap-6 rounded-2xl border bg-(--glass-card) p-6 text-center sm:p-8">
+          <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-xl">
+            <Command className="size-6" />
+          </div>
           {endpoints.kind === "Live" && authUrl !== undefined ? (
             <>
-              <h1 className="web-signin__title">Finish signing in on Plex</h1>
-              <Spinner label="Waiting for Plex sign-in" />
-              <div className="web-signin__actions">
-                <button
+              <div className="flex flex-col items-center gap-2">
+                <h1 className="text-xl font-bold tracking-tight">Finish signing in on Plex</h1>
+                <Spinner label="Waiting for Plex sign-in" />
+              </div>
+              <div className="flex w-full flex-col gap-2">
+                <Button
                   type="button"
-                  className="mpx-button web-signin__cta"
-                  data-variant="primary"
+                  size="lg"
+                  className="w-full"
                   onClick={() => {
                     const reopened = openPlexAuthPopup(authUrl);
                     if (reopened === null) {
@@ -692,11 +716,11 @@ export function App() {
                   }}
                 >
                   Open Plex sign-in
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="mpx-button"
-                  data-variant="ghost"
+                  variant="ghost"
+                  className="w-full"
                   onClick={() => {
                     linkAbort?.abort();
                     Storage.savePendingAuth(null);
@@ -705,25 +729,29 @@ export function App() {
                   }}
                 >
                   Cancel
-                </button>
+                </Button>
               </div>
             </>
           ) : (
             <>
-              <p className="web-overline">Link this browser</p>
-              <button
-                type="button"
-                className="web-pin-button"
-                aria-label={`Copy PIN ${pin.code.split("").join(" ")}`}
-                onClick={() => void navigator.clipboard?.writeText(pin.code)}
-              >
-                <span className="web-pin">{pin.code}</span>
-              </button>
-              {endpoints.kind === "Emulator" ? (
+              <div className="flex flex-col items-center gap-2">
+                <span className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
+                  Link this browser
+                </span>
                 <button
                   type="button"
-                  className="mpx-button web-signin__cta"
-                  data-variant="primary"
+                  aria-label={`Copy PIN ${pin.code.split("").join(" ")}`}
+                  onClick={() => void navigator.clipboard?.writeText(pin.code)}
+                  className="bg-muted hover:bg-accent cursor-pointer rounded-xl border px-6 py-3 font-mono text-3xl font-bold tracking-[0.25em] transition-colors"
+                >
+                  <span className="web-pin">{pin.code}</span>
+                </button>
+              </div>
+              {endpoints.kind === "Emulator" ? (
+                <Button
+                  type="button"
+                  size="lg"
+                  className="w-full"
                   onClick={async () => {
                     const result = await runResult(
                       Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
@@ -732,17 +760,17 @@ export function App() {
                   }}
                 >
                   Approve PIN
-                </button>
+                </Button>
               ) : null}
               {notice ? (
-                <p className="web-notice" role="alert">
+                <p className="text-destructive text-sm" role="alert">
                   {notice}
                 </p>
               ) : null}
-              <button
+              <Button
                 type="button"
-                className="mpx-button"
-                data-variant="ghost"
+                variant="ghost"
+                className="w-full"
                 onClick={() => {
                   linkAbort?.abort();
                   setNotice(null);
@@ -750,7 +778,7 @@ export function App() {
                 }}
               >
                 Cancel
-              </button>
+              </Button>
             </>
           )}
         </section>
@@ -807,7 +835,7 @@ export function App() {
   async function playItem(item: MediaItem, mode: "push" | "replace") {
     remember(item);
     const seq = ++navSeq.current;
-    setStatus(`Starting ${item.title}…`);
+    setStatus(`Starting ${item.title}`);
     const result = await runResult(prepare(client, catalog.server, item));
     if (seq !== navSeq.current) return;
     setStatus(null);
@@ -1026,6 +1054,7 @@ export function App() {
       case "Library":
       case "Section":
       case "Rooms":
+      case "Settings":
         return settle(backdrop, idle);
       case "Item":
         return void resolveItem(route.ratingKey).then((result) => {
@@ -1037,7 +1066,7 @@ export function App() {
         return void resolveItem(route.ratingKey).then(async (result) => {
           if (seq !== navSeq.current) return;
           if (Result.isFailure(result)) return fallBack(describe(result.failure));
-          setStatus(`Starting ${result.success.title}…`);
+          setStatus(`Starting ${result.success.title}`);
           const planned = await runResult(prepare(client, catalog.server, result.success));
           if (seq !== navSeq.current) return;
           if (Result.isFailure(planned)) return fallBack(describe(planned.failure));
@@ -1083,7 +1112,7 @@ export function App() {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     const token = session.token;
-    setStatus(`Opening ${server.name}…`);
+    setStatus(`Opening ${server.name}`);
     const result = await runResult(loadCatalog(client, session, server));
     if (readyRef.current?.session.token !== token) return;
     setStatus(null);
@@ -1190,15 +1219,15 @@ export function App() {
       group: "Actions",
       icon: "user",
       keywords: ["plex", "home", "user", "account"],
-      run: () => setModal({ kind: "Settings" }),
+      run: () => open({ kind: "Settings" }),
     },
     {
       id: "settings",
-      label: "Settings",
+      label: "Appearance & Settings",
       group: "Actions",
       icon: "settings",
       keywords: ["account", "theme", "appearance", "dark", "light", "sign", "out", "server"],
-      run: () => setModal({ kind: "Settings" }),
+      run: () => open({ kind: "Settings" }),
     },
     {
       id: "shortcuts",
@@ -1213,126 +1242,198 @@ export function App() {
 
   const closeModal = () => setModal(closed);
 
-  const overHero = view.kind === "Home" && Feature.of(catalog) !== undefined;
-  const navCurrent: NavCurrent =
-    view.kind === "Section"
-      ? { kind: "Section", sectionKey: view.sectionKey }
-      : { kind: "Destination", destination: view.kind };
   const pinnedTabs = LibraryTabs.pinned(catalog).map((library) => ({
     sectionKey: library.section.key,
     title: LibraryTabs.title(library),
   }));
 
+  const currentRouteVal: Route =
+    stage.kind === "Details"
+      ? { kind: "Item", ratingKey: stage.item.ratingKey }
+      : stage.kind === "Playing"
+        ? { kind: "Watch", ratingKey: stage.planned.item.ratingKey }
+        : stage.kind === "Together"
+          ? { kind: "Room", roomId: stage.joined.room.id }
+          : view;
+
+  const breadcrumbs: AppHeaderBreadcrumb[] = (() => {
+    if (stage.kind === "Details") {
+      return [
+        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
+        { label: stage.item.title },
+      ];
+    }
+    if (view.kind === "Section") {
+      const lib = catalog.libraries.find((l) => l.section.key === view.sectionKey);
+      return [
+        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
+        { label: lib ? LibraryTabs.title(lib) : "Library" },
+      ];
+    }
+    if (view.kind === "Library") {
+      return [
+        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
+        { label: view.media ? MediaKind.label(view.media) : "Library" },
+      ];
+    }
+    if (view.kind === "Rooms") {
+      return [
+        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
+        { label: "Watch Together" },
+      ];
+    }
+    if (view.kind === "Settings") {
+      return [
+        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
+        { label: "Appearance & Settings" },
+      ];
+    }
+    return [];
+  })();
+
   return (
     <ServerImages client={client} server={catalog.server}>
-      <div className="web-shell" data-bleed={overHero}>
-        <Header
-          current={navCurrent}
-          pinned={pinnedTabs}
-          overHero={overHero}
-          status={status}
-          session={session}
-          servers={servers}
-          server={catalog.server}
-          onNavigate={navigate}
-          onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-          onSearch={() => setModal({ kind: "Palette" })}
-          onSwitchServer={(id) => void switchServer(id)}
-          onSettings={() => setModal({ kind: "Settings" })}
-          onSignOut={signOut}
-        />
-        {notice ? (
-          <p className="web-notice web-notice--page" role="alert">
-            {notice}{" "}
-            <button
-              type="button"
-              className="mpx-button"
-              data-variant="ghost"
-              onClick={() => setNotice(null)}
-            >
-              Dismiss
-            </button>
-          </p>
-        ) : null}
-        {view.kind === "Library" || view.kind === "Section" ? (
-          <LibraryView
-            key={catalog.server.machineIdentifier}
-            client={client}
-            catalog={catalog}
-            route={view}
-            pinSaving={pinSaving}
-            onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
-            onTogglePin={(library, action) => void togglePin(library, action)}
-            onSelect={openDetails}
-            onTune={tune}
+      <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
+        <SidebarProvider className="h-full min-h-0 overflow-hidden">
+          <AppSidebar
+            session={session}
+            server={catalog.server}
+            servers={servers}
+            libraries={catalog.libraries}
+            channels={catalog.channels}
+            pinned={pinnedTabs}
+            current={currentRouteVal}
+            pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+            onNavigate={navigate}
+            onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+            onOpenLiveTv={() => openLibrary("liveTv")}
+            onTogglePin={(library, isPinned) => void togglePin(library, isPinned ? "unpin" : "pin")}
+            onSwitchServer={(id) => void switchServer(id)}
+            onSettings={() => open({ kind: "Settings" })}
+            onShortcuts={() => setModal({ kind: "Shortcuts" })}
+            onSignOut={signOut}
           />
-        ) : view.kind === "Rooms" ? (
-          <Rooms client={client} session={session} onOpen={(id) => void openRoom(id, "push")} />
-        ) : (
-          <Home
-            catalog={catalog}
-            watchlist={watchlist}
-            onSelect={openDetails}
-            onSelectWatchlist={(entry) => void openWatchlisted(entry)}
-            onPlay={play}
-            onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-            onTune={tune}
-            onOpenLibrary={openLibrary}
-          />
-        )}
-        <Sheet
-          open={stage.kind === "Details"}
-          title={stage.kind === "Details" ? stage.item.title : ""}
-          placement="bottom"
-          onClose={() => back()}
-        >
-          {stage.kind === "Details" ? (
-            <Details
-              key={stage.item.ratingKey}
-              client={client}
-              catalog={catalog}
-              item={stage.item}
-              watchlist={watchlist}
-              onSelect={openDetails}
-              onPlay={play}
-              onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-              onChanged={refresh}
-              onSetWatchlist={setOnWatchlist}
-              onRemoveFromContinueWatching={removeFromContinueWatching}
+
+          <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
+            <AppHeader
+              breadcrumbs={breadcrumbs}
+              trailing={status ? <Spinner label={status} /> : undefined}
+              onSearch={() => setModal({ kind: "Palette" })}
+              onHome={() => navigate("Home")}
             />
-          ) : null}
-        </Sheet>
-        <Sheet
+
+            {notice ? (
+              <div
+                className="border-destructive/30 bg-destructive/10 mx-4 mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm md:mx-8"
+                role="alert"
+              >
+                <span>{notice}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setNotice(null)}>
+                  Dismiss
+                </Button>
+              </div>
+            ) : null}
+
+            {stage.kind === "Details" ? (
+              <Details
+                key={stage.item.ratingKey}
+                client={client}
+                catalog={catalog}
+                item={stage.item}
+                watchlist={watchlist}
+                onSelect={openDetails}
+                onPlay={play}
+                onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                onChanged={refresh}
+                onSetWatchlist={setOnWatchlist}
+                onRemoveFromContinueWatching={removeFromContinueWatching}
+              />
+            ) : view.kind === "Settings" ? (
+              <SettingsPage
+                client={client}
+                session={session}
+                server={catalog.server}
+                servers={servers}
+                onSwitchServer={(id) => void switchServer(id)}
+                onSwitchProfile={(token) => switchProfile(client, token)}
+                onSignOut={signOut}
+              />
+            ) : view.kind === "Library" || view.kind === "Section" ? (
+              <LibraryView
+                key={catalog.server.machineIdentifier}
+                client={client}
+                catalog={catalog}
+                route={view}
+                pinSaving={pinSaving}
+                onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
+                onTogglePin={(library, action) => void togglePin(library, action)}
+                onSelect={openDetails}
+                onPlay={play}
+                onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                onTune={tune}
+              />
+            ) : view.kind === "Rooms" ? (
+              <Rooms client={client} session={session} onOpen={(id) => void openRoom(id, "push")} />
+            ) : (
+              <HomeWithRooms
+                client={client}
+                session={session}
+                catalog={catalog}
+                watchlist={watchlist}
+                onOpenRoom={(id) => void openRoom(id, "push")}
+                onSelect={openDetails}
+                onSelectWatchlist={(entry) => void openWatchlisted(entry)}
+                onPlay={play}
+                onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                onRemoveFromContinueWatching={(item) => void removeFromContinueWatching(item)}
+                onTune={tune}
+                onOpenLibrary={openLibrary}
+                onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+              />
+            )}
+          </SidebarInset>
+
+          <MobileNav
+            session={session}
+            server={catalog.server}
+            servers={servers}
+            current={currentRouteVal}
+            onNavigate={navigate}
+            onSearch={() => setModal({ kind: "Palette" })}
+            onSettings={() => open({ kind: "Settings" })}
+            onSwitchServer={(id) => void switchServer(id)}
+            onSignOut={signOut}
+          />
+        </SidebarProvider>
+
+        <Dialog
           open={modal.kind === "Invite"}
-          title={modal.kind === "Invite" ? `Watch Together · ${modal.item.title}` : ""}
-          placement="bottom"
-          onClose={closeModal}
+          onOpenChange={(isOpen) => {
+            if (!isOpen) closeModal();
+          }}
         >
-          {modal.kind === "Invite" ? (
-            <Invite
-              key={modal.item.ratingKey}
-              client={client}
-              session={session}
-              item={modal.item}
-              onStart={(users) => startRoom(modal.item, users)}
-            />
-          ) : null}
-        </Sheet>
-        <Sheet
-          open={modal.kind === "Settings"}
-          title="Settings"
-          placement="side"
-          onClose={closeModal}
-        >
-          {modal.kind === "Settings" ? (
-            <Settings
-              ready={current}
-              onSwitch={switchServer}
-              onSwitchProfile={(token) => switchProfile(client, token)}
-              onSignOut={signOut}
-            />
-          ) : null}
-        </Sheet>
+          <DialogPopup className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                {modal.kind === "Invite"
+                  ? `Watch Together · ${modal.item.title}`
+                  : "Watch Together"}
+              </DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              {modal.kind === "Invite" ? (
+                <Invite
+                  key={modal.item.ratingKey}
+                  client={client}
+                  session={session}
+                  item={modal.item}
+                  onStart={(users) => startRoom(modal.item, users)}
+                />
+              ) : null}
+            </DialogPanel>
+          </DialogPopup>
+        </Dialog>
+
         {stage.kind === "Playing" ? (
           <SoloPlayer
             key={stage.planned.item.ratingKey}
@@ -1375,6 +1476,92 @@ export function App() {
   );
 }
 
+function HomeWithRooms(props: {
+  readonly client: WebClient;
+  readonly session: Session;
+  readonly catalog: Catalog;
+  readonly watchlist: WatchlistState;
+  readonly onOpenRoom: (roomId: string) => void;
+  readonly onSelect: (item: MediaItem) => void;
+  readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
+  readonly onPlay: (item: MediaItem) => void;
+  readonly onWatchTogether: (item: MediaItem) => void;
+  readonly onRemoveFromContinueWatching: (item: MediaItem) => void;
+  readonly onTune: (channel: Channel) => void;
+  readonly onOpenLibrary: (kind: MediaKind) => void;
+  readonly onOpenSection: (sectionKey: string) => void;
+}) {
+  const { client, session } = props;
+  const [rooms, setRooms] = useState<readonly RoomData[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void runResult(client.rooms.list(session)).then((result) => {
+      if (!cancelled && Result.isSuccess(result)) setRooms(result.success);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, session]);
+  return (
+    <Home
+      catalog={props.catalog}
+      watchlist={props.watchlist}
+      rooms={rooms}
+      onOpenRoom={props.onOpenRoom}
+      onSelect={props.onSelect}
+      onSelectWatchlist={props.onSelectWatchlist}
+      onPlay={props.onPlay}
+      onWatchTogether={props.onWatchTogether}
+      onRemoveFromContinueWatching={props.onRemoveFromContinueWatching}
+      onTune={props.onTune}
+      onOpenLibrary={props.onOpenLibrary}
+      onOpenSection={props.onOpenSection}
+    />
+  );
+}
+
+function SettingsPage(props: {
+  readonly client: WebClient;
+  readonly session: Session;
+  readonly server: VerifiedServer;
+  readonly servers: readonly VerifiedServer[];
+  readonly onSwitchServer: (machineIdentifier: string) => void;
+  readonly onSwitchProfile: (token: string) => void;
+  readonly onSignOut: () => void;
+}) {
+  const { client, session } = props;
+  const [homeUsers, setHomeUsers] = useState<readonly HomeUser[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void runResult(client.home.users(session)).then((result) => {
+      if (!cancelled && Result.isSuccess(result) && result.success.kind === "Home")
+        setHomeUsers(result.success.users);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, session]);
+
+  async function handleSwitchProfile(user: HomeUser, pin?: string): Promise<string | undefined> {
+    const result = await runResult(client.home.switchUser(session, user, pin));
+    if (Result.isFailure(result)) return describe(result.failure);
+    props.onSwitchProfile(result.success);
+    return undefined;
+  }
+
+  return (
+    <SettingsView
+      session={session}
+      server={props.server}
+      servers={props.servers}
+      homeUsers={homeUsers}
+      onSwitchServer={props.onSwitchServer}
+      onSwitchProfile={handleSwitchProfile}
+      onSignOut={props.onSignOut}
+    />
+  );
+}
+
 export function Connect(props: {
   readonly error: string | null;
   readonly busy?: boolean | undefined;
@@ -1383,75 +1570,40 @@ export function Connect(props: {
   readonly onLive: () => void;
   readonly onEmulator: (origin: string) => void;
 }) {
-  const [origin, setOrigin] = useState(props.emulatorOrigin || defaultEmulator);
   const [invalid, setInvalid] = useState<string | null>(null);
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!URL.canParse(origin))
-      return setInvalid(`"${origin}" is not a URL. Use the form ${defaultEmulator}.`);
+  function handleEmulator(origin: string) {
+    if (!URL.canParse(origin)) {
+      setInvalid(`"${origin}" is not a URL. Use the form ${defaultEmulator}.`);
+      return;
+    }
     setInvalid(null);
     props.onEmulator(origin);
   }
+  const errorText = invalid ?? props.error ?? undefined;
   return (
-    <main className="web-center" data-screen="connect">
-      <section className="web-signin">
-        <span className="web-signin__mark" aria-hidden="true">
-          <MultiplexLogo className="web-hero-logo" label="Multiplex" />
-        </span>
-        <h1 className="web-signin__title">Multiplex</h1>
-        {props.error ? (
-          <p className="web-notice" role="alert">
-            {props.error}
-          </p>
-        ) : null}
-        {props.pendingRoom ? (
-          <p className="web-notice" role="status">
-            Sign in to open Watch Together room <code>{props.pendingRoom}</code>. It opens as soon
-            as you are in.
-          </p>
-        ) : null}
-        <button
-          type="button"
-          className="mpx-button web-signin__cta"
-          data-variant="primary"
-          disabled={props.busy}
-          aria-busy={props.busy || undefined}
-          onClick={props.onLive}
+    <div className="relative">
+      {props.pendingRoom ? (
+        <div
+          role="status"
+          className="fixed inset-x-0 top-4 z-10 mx-auto w-fit rounded-full border bg-card/90 px-4 py-1.5 text-xs shadow-sm backdrop-blur-sm"
         >
-          {props.busy ? <Spinner /> : null}
-          <span>Sign in with Plex</span>
-        </button>
-      </section>
-      {props.emulatorOrigin !== undefined ? (
-        <form className="web-card" data-emulator-form="true" onSubmit={submit}>
-          <p className="web-overline">Local Emulator</p>
-          <label className="web-field">
-            <span>Emulator origin</span>
-            <input
-              className="mpx-input"
-              value={origin}
-              onChange={(e) => setOrigin(e.target.value)}
-              inputMode="url"
-            />
-          </label>
-          {invalid ? (
-            <p className="web-notice" role="alert">
-              {invalid}
-            </p>
-          ) : null}
-          <button type="submit" className="mpx-button" data-variant="secondary">
-            Connect to Local Emulator
-          </button>
-        </form>
+          Sign in to open Watch Together room <code>{props.pendingRoom}</code>.
+        </div>
       ) : null}
-    </main>
+      <LoginForm
+        defaultEmulatorOrigin={props.emulatorOrigin || defaultEmulator}
+        showEmulator={props.emulatorOrigin !== undefined}
+        error={errorText}
+        signingIn={props.busy === true}
+        onPlexSignIn={props.onLive}
+        onEmulatorConnect={handleEmulator}
+      />
+    </div>
   );
 }
 
-/** `1 member`, `3 members`: everyone in the room, the host included. */
 const members = (count: number) => (count === 1 ? "1 member" : `${count} members`);
 
-/** The Watch Together rooms this account hosts or was invited to (`GET /rooms`). */
 function Rooms(props: {
   readonly client: WebClient;
   readonly session: Session;
@@ -1481,44 +1633,50 @@ type RoomList =
   | { readonly kind: "Failed"; readonly message: string }
   | { readonly kind: "Loaded"; readonly rooms: readonly RoomData[] };
 
-/** The Rooms destination once `GET /rooms` has answered (or while it is loading). */
 export function RoomsView(props: {
   readonly rooms: RoomList;
   readonly onOpen: (id: string) => void;
 }) {
   const { rooms } = props;
   return (
-    <main className="web-rooms">
-      <header className="web-library__header">
-        <h1 className="web-library__title">Rooms</h1>
-        <p className="web-muted">Watch Together rooms you host or are invited to on Plex.</p>
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 px-4 py-6 pb-24 md:px-8">
+      <header className="flex flex-col gap-1">
+        <h1 className="text-2xl font-semibold tracking-tight">Watch Together</h1>
+        <p className="text-muted-foreground text-sm">Rooms you host or are invited to on Plex.</p>
       </header>
       {rooms.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
+        <p className="text-destructive text-sm" role="alert">
           {rooms.message}
         </p>
       ) : rooms.kind === "Loading" ? (
-        <p className="web-muted">Loading rooms…</p>
+        <ListSkelly name="multiplex-rooms" count={3} label="Loading Watch Together rooms" />
       ) : rooms.rooms.length === 0 ? (
-        <p className="web-muted">
-          No rooms you are invited to. Start one from any movie or episode.
-        </p>
+        <div className="bg-card/60 flex flex-col items-center gap-3 rounded-2xl border p-10 text-center">
+          <div className="bg-muted flex size-12 items-center justify-center rounded-full">
+            <Users className="text-muted-foreground size-6" />
+          </div>
+          <p className="text-sm font-medium">No active rooms</p>
+          <p className="text-muted-foreground max-w-sm text-xs">
+            No rooms you are invited to. Start one from any movie or episode.
+          </p>
+        </div>
       ) : (
-        <ul className="web-list">
+        <ul className="flex flex-col gap-3">
           {rooms.rooms.map((room) => (
-            <li key={room.id} className="web-row">
-              <span>
-                <strong>{room.title}</strong>
-                <span className="web-muted"> · {members(room.users.length)}</span>
-              </span>
-              <button
-                type="button"
-                className="mpx-button"
-                data-variant="secondary"
-                onClick={() => props.onOpen(room.id)}
-              >
+            <li
+              key={room.id}
+              className="bg-card/70 flex items-center justify-between gap-4 rounded-xl border p-4"
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="truncate font-medium">{room.title}</span>
+                <div className="flex items-center gap-2">
+                  <Badge variant="secondary">{members(room.users.length)}</Badge>
+                </div>
+              </div>
+              <Button type="button" variant="secondary" onClick={() => props.onOpen(room.id)}>
+                <Play className="size-3.5 fill-current" />
                 Open
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

@@ -1,17 +1,19 @@
 import { Result } from "effect";
+import { ArrowDown, ArrowUp, Search } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem, type SearchGroup } from "../client/library";
-import { Img, PlayerIcon } from "../components/ui";
+import { Button } from "../components/ui/button";
+import { cn } from "../lib/utils";
 import type { Catalog } from "./Home";
+import { Spinner } from "./Loading";
 import { Palette, type PaletteAction, type PaletteRow } from "./palette";
 import { describe, runResult } from "./run";
+import { useServerImage } from "./serverImages";
 
-/** Typing pause before a query is sent, so each keystroke does not hit the server. */
 const debounceMs = 150;
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
-/** The palette chord as this platform spells it. */
 export const paletteKeys: readonly string[] = mac ? ["⌘", "K"] : ["Ctrl", "K"];
 
 type Results =
@@ -22,9 +24,12 @@ type Results =
 
 export function Keys(props: { readonly keys: readonly string[] }) {
   return (
-    <span className="web-keys">
+    <span className="inline-flex items-center gap-1">
       {props.keys.map((key) => (
-        <kbd key={key} className="web-kbd">
+        <kbd
+          key={key}
+          className="bg-muted text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-[11px]"
+        >
           {key}
         </kbd>
       ))}
@@ -32,10 +37,6 @@ export function Keys(props: { readonly keys: readonly string[] }) {
   );
 }
 
-/**
- * Keyboard-summoned modal on the native `<dialog>`. It appears and disappears instantly: it is
- * opened by a shortcut many times a day, and any animation there reads as lag.
- */
 function KeyDialog(props: {
   readonly label: string;
   readonly onClose: () => void;
@@ -52,21 +53,22 @@ function KeyDialog(props: {
   return (
     <dialog
       ref={dialog}
-      className="web-palette"
       aria-label={props.label}
       onCancel={(event) => {
         event.preventDefault();
         props.onClose();
       }}
-      // Escape closes this dialog only, never the player or sheet underneath it.
       onKeyDown={(event) => {
         if (event.key === "Escape") event.stopPropagation();
       }}
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
+      className="fixed inset-0 m-auto max-h-[82vh] w-[min(600px,calc(100vw-2rem))] overflow-hidden rounded-2xl border bg-transparent p-0 text-foreground backdrop:bg-black/50 backdrop:backdrop-blur-xs"
     >
-      <div className="web-palette__panel">{props.children}</div>
+      <div className="glass-panel flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border bg-(--glass-popover) shadow-dialog">
+        {props.children}
+      </div>
     </dialog>
   );
 }
@@ -80,61 +82,54 @@ function subtitle(item: MediaItem) {
   return parts.filter((p) => p !== undefined).join(" · ");
 }
 
+function RowThumb(props: { readonly thumb: string | undefined; readonly alt: string }) {
+  const src = useServerImage(props.thumb);
+  return src ? (
+    <img src={src} alt={props.alt} className="bg-muted h-10 w-7 shrink-0 rounded object-cover" />
+  ) : (
+    <div className="bg-muted h-10 w-7 shrink-0 rounded" aria-hidden="true" />
+  );
+}
+
 function Row(props: {
   readonly row: PaletteRow;
   readonly active: boolean;
-  readonly catalog: Catalog;
   readonly onHover: () => void;
   readonly onRun: () => void;
 }) {
-  const { row } = props;
+  const { row, active } = props;
   return (
     <li
       id={row.id}
       role="option"
-      aria-selected={props.active}
-      className="web-palette__row"
-      onPointerMove={props.onHover}
-      // Keep focus in the input so typing continues after a click.
-      onMouseDown={(event) => event.preventDefault()}
+      aria-selected={active}
+      onMouseEnter={props.onHover}
       onClick={props.onRun}
+      className={cn(
+        "flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
+        active ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/60",
+      )}
     >
       {row.kind === "Action" ? (
         <>
-          <span className="web-palette__glyph" aria-hidden="true">
-            <PlayerIcon name={row.action.icon} small />
-          </span>
-          <span className="web-palette__label">{row.action.label}</span>
+          <span className="truncate font-medium">{row.action.label}</span>
           {row.action.keys ? <Keys keys={row.action.keys} /> : null}
         </>
       ) : (
-        <>
-          <span className="web-palette__thumb" aria-hidden="true">
-            {row.item.thumb ? (
-              <Img
-                src={Library.imageUrl(props.catalog.server, row.item.thumb, 96, 144)}
-                alt=""
-                loading="lazy"
-                decoding="async"
-              />
-            ) : null}
-          </span>
-          <span className="web-palette__label">
-            {row.item.title}
+        <div className="flex min-w-0 items-center gap-3">
+          <RowThumb thumb={row.item.thumb ?? row.item.grandparentArt} alt={row.item.title} />
+          <div className="min-w-0">
+            <p className="truncate font-medium">{row.item.title}</p>
             {subtitle(row.item) ? (
-              <span className="web-palette__meta">{subtitle(row.item)}</span>
+              <p className="text-muted-foreground truncate text-xs">{subtitle(row.item)}</p>
             ) : null}
-          </span>
-        </>
+          </div>
+        </div>
       )}
     </li>
   );
 }
 
-/**
- * Raycast-style command palette (`⌘K` / `Ctrl K` / `/`): jump anywhere or run an action with the
- * query empty, and search the server as you type. Arrow keys move, Enter runs, Escape closes.
- */
 export function CommandPalette(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
@@ -202,10 +197,10 @@ export function CommandPalette(props: {
   const position = new Map(rows.map((row, i) => [row.id, i]));
   return (
     <KeyDialog label="Command palette" onClose={props.onClose}>
-      <div className="web-palette__field">
-        <PlayerIcon name="search" small />
+      <div className="flex items-center gap-2.5 border-b px-4 py-3">
+        <Search className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <input
-          className="web-palette__input"
+          className="placeholder:text-muted-foreground w-full bg-transparent text-sm outline-none"
           type="text"
           role="combobox"
           aria-expanded="true"
@@ -213,7 +208,7 @@ export function CommandPalette(props: {
           aria-autocomplete="list"
           aria-activedescendant={current?.id}
           aria-label="Search or jump to"
-          placeholder={`Search ${catalog.server.name} or jump to…`}
+          placeholder={`Search ${catalog.server.name} or jump to`}
           value={text}
           autoFocus
           spellCheck={false}
@@ -226,15 +221,24 @@ export function CommandPalette(props: {
         />
         <Keys keys={["Esc"]} />
       </div>
-      <div className="web-palette__results" role="listbox" id={listId} aria-label="Results">
+
+      <div
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2"
+        role="listbox"
+        id={listId}
+        aria-label="Results"
+      >
         {sections.map((section) => (
           <ul
             key={section.title}
             role="group"
             aria-label={section.title}
-            className="web-palette__group"
+            className="flex flex-col gap-0.5"
           >
-            <li role="presentation" className="web-palette__heading">
+            <li
+              role="presentation"
+              className="text-muted-foreground px-3 py-1.5 text-xs font-medium"
+            >
               {section.title}
             </li>
             {section.rows.map((row) => (
@@ -242,7 +246,6 @@ export function CommandPalette(props: {
                 key={row.id}
                 row={row}
                 active={row.id === current?.id}
-                catalog={catalog}
                 onHover={() => setActive(position.get(row.id) ?? 0)}
                 onRun={() => run(row)}
               />
@@ -250,68 +253,91 @@ export function CommandPalette(props: {
           </ul>
         ))}
       </div>
-      <footer className="web-palette__status">
-        {results.kind === "Searching" ? (
-          <span role="status">Searching {catalog.server.name}…</span>
-        ) : results.kind === "Failed" ? (
-          <span role="alert">{results.message}</span>
-        ) : results.kind === "Found" && rows.length === 0 ? (
-          <span role="status">
-            Nothing on {catalog.server.name} matches “{results.query}”.
-          </span>
-        ) : (
-          <span className="web-palette__hints">
-            <Keys keys={["↑", "↓"]} /> to move <Keys keys={["↵"]} /> to open
-          </span>
-        )}
+
+      <footer className="text-muted-foreground flex items-center justify-between gap-3 border-t px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-3">
+          {results.kind === "Searching" ? (
+            <Spinner label={`Searching ${catalog.server.name}`} />
+          ) : results.kind === "Failed" ? (
+            <span role="alert" className="text-destructive">
+              {results.message}
+            </span>
+          ) : results.kind === "Found" && rows.length === 0 ? (
+            <span role="status">
+              Nothing on {catalog.server.name} matches “{results.query}”.
+            </span>
+          ) : (
+            <span className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <kbd className="bg-muted rounded border p-0.5">
+                  <ArrowUp className="size-3" />
+                </kbd>
+                <kbd className="bg-muted rounded border p-0.5">
+                  <ArrowDown className="size-3" />
+                </kbd>
+                Navigate
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="bg-muted rounded border px-1 py-0.5 font-mono text-[10px]">
+                  Enter
+                </kbd>
+                Select
+              </span>
+            </span>
+          )}
+        </div>
       </footer>
     </KeyDialog>
   );
 }
 
-const shortcuts: readonly {
+const shortcutGroups: readonly {
   readonly title: string;
-  readonly rows: readonly { readonly keys: readonly string[]; readonly label: string }[];
+  readonly items: readonly { readonly keys: readonly string[]; readonly label: string }[];
 }[] = [
   {
-    title: "Anywhere",
-    rows: [
-      { keys: paletteKeys, label: "Command palette" },
+    title: "Navigation",
+    items: [
+      { keys: paletteKeys, label: "Open search and command palette" },
       { keys: ["/"], label: "Search" },
       { keys: ["?"], label: "Keyboard shortcuts" },
-      { keys: ["Esc"], label: "Close the open panel or player" },
+      { keys: ["Esc"], label: "Close modal or go back" },
     ],
   },
   {
     title: "Playback",
-    rows: [
-      { keys: ["Space"], label: "Play or pause" },
-      { keys: ["←", "→"], label: "Back or forward 10 seconds" },
+    items: [
+      { keys: ["Space", "K"], label: "Play or pause" },
+      { keys: ["←", "J"], label: "Seek backward" },
+      { keys: ["→", "L"], label: "Seek forward" },
+      { keys: ["M"], label: "Mute or unmute" },
+      { keys: ["C"], label: "Toggle subtitles" },
       { keys: ["F"], label: "Fullscreen" },
-      { keys: ["M"], label: "Mute" },
-      { keys: ["C"], label: "Subtitles on or off" },
     ],
   },
 ];
 
-/** The `?` sheet: every key the app answers to, grouped by where it works. */
 export function ShortcutsDialog(props: { readonly onClose: () => void }) {
   return (
     <KeyDialog label="Keyboard shortcuts" onClose={props.onClose}>
-      <header className="web-palette__header">
-        <h2 className="web-palette__title">Keyboard shortcuts</h2>
-        <Keys keys={["Esc"]} />
-      </header>
-      <div className="web-shortcuts">
-        {shortcuts.map((group) => (
-          <section key={group.title} className="web-shortcuts__group">
-            <h3 className="web-palette__heading">{group.title}</h3>
-            <dl className="web-shortcuts__list">
-              {group.rows.map((row) => (
-                <div key={row.label} className="web-shortcuts__row">
-                  <dt>{row.label}</dt>
+      <div className="flex items-center justify-between border-b px-5 py-4">
+        <h2 className="text-base font-semibold">Keyboard shortcuts</h2>
+        <Button type="button" variant="ghost" size="sm" onClick={props.onClose}>
+          Close
+        </Button>
+      </div>
+      <div className="flex flex-col gap-5 p-5">
+        {shortcutGroups.map((group) => (
+          <section key={group.title} className="flex flex-col gap-2">
+            <h3 className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
+              {group.title}
+            </h3>
+            <dl className="flex flex-col gap-2">
+              {group.items.map((item) => (
+                <div key={item.label} className="flex items-center justify-between gap-4 text-sm">
+                  <dt>{item.label}</dt>
                   <dd>
-                    <Keys keys={row.keys} />
+                    <Keys keys={item.keys} />
                   </dd>
                 </div>
               ))}

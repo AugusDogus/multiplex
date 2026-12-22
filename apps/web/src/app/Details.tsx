@@ -1,4 +1,14 @@
 import { Result } from "effect";
+import {
+  Bookmark,
+  BookmarkCheck,
+  Check,
+  Download,
+  EyeOff,
+  ListPlus,
+  Play,
+  Users,
+} from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
@@ -6,17 +16,23 @@ import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
 import { type Playlist, Playlists } from "../client/playlists";
 import { Watchlist } from "../client/watchlist";
-import { Img, PlayerIcon, Shelf } from "../components/ui";
-import { type Catalog, canWatchTogether, ItemTile, type WatchlistState } from "./Home";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { MediaCarousel } from "../components/v1/MediaCarousel";
+import { MediaPosterCard } from "../components/v1/MediaPosterCard";
+import { MediaProgressBar } from "../components/v1/MediaProgressBar";
+import { cn } from "../lib/utils";
+import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
 import { ListSkelly, Spinner } from "./Loading";
 import { describe, runResult } from "./run";
+import { useServerImage } from "./serverImages";
 
 type Load<A> =
   | { readonly kind: "Loading" }
   | { readonly kind: "Failed"; readonly message: string }
   | { readonly kind: "Loaded"; readonly value: A };
 
-/** Children of a metadata item, reloaded whenever the parent changes. */
 function useChildren(client: WebClient, server: VerifiedServer, ratingKey: string) {
   const [state, setState] = useState<Load<readonly MediaItem[]>>({ kind: "Loading" });
   useEffect(() => {
@@ -45,18 +61,15 @@ type Actions = {
   readonly onWatchTogether: (item: MediaItem) => void;
 };
 
-/** Body of the details sheet: actions for playables, seasons and episodes for shows. */
+/** Full-page v1 MediaItemDetails layout: DetailsHero, technical badges, playlists, seasons/episodes. */
 export function Details(
   props: Actions & {
     readonly client: WebClient;
     readonly catalog: Catalog;
     readonly item: MediaItem;
     readonly watchlist: WatchlistState;
-    /** Watched state changed on the server; refresh anything showing progress. */
     readonly onChanged: () => void;
-    /** Adds or removes the item on the Plex watchlist; resolves whether Plex accepted it. */
     readonly onSetWatchlist: (item: MediaItem, on: boolean) => Promise<boolean>;
-    /** Hides the item from Continue Watching; resolves whether the server accepted it. */
     readonly onRemoveFromContinueWatching: (item: MediaItem) => Promise<boolean>;
   },
 ) {
@@ -67,57 +80,159 @@ export function Details(
     onWatchTogether: props.onWatchTogether,
   };
   const playable = Library.isPlayable(item);
-  const metaLine = [
-    item.grandparentTitle,
-    Library.episodeCode(item),
-    item.year === undefined ? undefined : String(item.year),
-    runtime(item.duration),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const backdropSrc = useServerImage(item.grandparentArt ?? item.art ?? item.thumb);
+  const posterSrc = useServerImage(itemPosterThumb(item));
+  const remaining =
+    item.viewOffset && item.duration && item.viewOffset < item.duration
+      ? Format.remainingTime(item.duration, item.viewOffset)
+      : undefined;
+  const media = item.Media?.[0];
 
   return (
-    <>
-      {metaLine ? <p className="web-muted">{metaLine}</p> : null}
-      {item.summary ? <p className="web-synopsis">{item.summary}</p> : null}
-      <div className="web-actions">
-        {playable ? (
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="primary"
-            onClick={() => props.onPlay(item)}
-          >
-            {item.viewOffset ? "▶ Resume" : "▶ Play"}
-          </button>
+    <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-8 px-4 py-6 pb-24 md:px-8 lg:pb-12">
+      {/* v1 DetailsHero */}
+      <section className="bg-card relative overflow-hidden rounded-2xl border shadow-lg">
+        {backdropSrc ? (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden">
+            <img
+              src={backdropSrc}
+              alt=""
+              className="size-full scale-105 object-cover opacity-25 blur-xl"
+              decoding="async"
+            />
+            <div className="from-background via-background/85 to-background/60 absolute inset-0 bg-linear-to-t" />
+          </div>
         ) : null}
-        {canWatchTogether(item) ? (
-          <button
-            type="button"
-            className="mpx-button"
-            data-variant="secondary"
-            onClick={() => props.onWatchTogether(item)}
-          >
-            Watch Together
-          </button>
-        ) : null}
-        {Library.canMarkWatched(item) ? (
-          <WatchedToggle
-            client={client}
-            server={catalog.server}
-            item={item}
-            onChanged={props.onChanged}
-          />
-        ) : null}
-        <RemoveFromContinueWatching
-          item={item}
-          listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
-          onRemove={props.onRemoveFromContinueWatching}
-        />
-        <WatchlistToggle watchlist={props.watchlist} item={item} onSet={props.onSetWatchlist} />
-        <DownloadButton client={client} server={catalog.server} item={item} />
-      </div>
-      <AddToPlaylist client={client} server={catalog.server} item={item} />
+
+        <div className="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:gap-8 md:p-8">
+          {/* Poster */}
+          <div className="bg-muted relative h-[270px] w-[180px] shrink-0 overflow-hidden rounded-xl shadow-xl md:h-[315px] md:w-[210px]">
+            {posterSrc ? (
+              <img
+                src={posterSrc}
+                alt={item.title}
+                className="size-full rounded-[inherit] object-cover"
+                decoding="async"
+              />
+            ) : (
+              <div className="flex size-full items-center justify-center">
+                <Play className="text-muted-foreground size-12" />
+              </div>
+            )}
+            {Library.progress(item) !== undefined ? (
+              <MediaProgressBar
+                value={(Library.progress(item) ?? 0) * 100}
+                className="absolute right-0 bottom-0 left-0 h-1.5 bg-black/40"
+                fillClassName="bg-primary"
+              />
+            ) : null}
+          </div>
+
+          {/* Info & Actions */}
+          <div className="flex min-w-0 flex-1 flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              {item.grandparentTitle ? (
+                <p className="text-muted-foreground text-sm font-medium">
+                  {item.grandparentTitle}
+                  {Library.episodeCode(item) ? ` · ${Library.episodeCode(item)}` : ""}
+                </p>
+              ) : null}
+              <h1 className="text-3xl font-bold tracking-tight text-balance md:text-4xl">
+                {item.title}
+              </h1>
+              <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-sm">
+                {item.year !== undefined ? <Badge variant="secondary">{item.year}</Badge> : null}
+                {runtime(item.duration) ? (
+                  <Badge variant="secondary">{runtime(item.duration)}</Badge>
+                ) : null}
+                {remaining ? <Badge variant="outline">{remaining}</Badge> : null}
+                <Badge variant="outline" className="capitalize">
+                  {item.type}
+                </Badge>
+              </div>
+            </div>
+
+            {item.summary ? (
+              <p className="text-muted-foreground max-w-3xl text-sm leading-6 text-pretty md:text-base">
+                {item.summary}
+              </p>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              {playable ? (
+                <Button type="button" size="lg" onClick={() => props.onPlay(item)}>
+                  <Play className="fill-current" />
+                  {item.viewOffset ? "Resume" : "Play"}
+                </Button>
+              ) : null}
+              {canWatchTogether(item) ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => props.onWatchTogether(item)}
+                >
+                  <Users />
+                  Watch Together
+                </Button>
+              ) : null}
+              {Library.canMarkWatched(item) ? (
+                <WatchedToggle
+                  client={client}
+                  server={catalog.server}
+                  item={item}
+                  onChanged={props.onChanged}
+                />
+              ) : null}
+              <WatchlistToggle
+                watchlist={props.watchlist}
+                item={item}
+                onSet={props.onSetWatchlist}
+              />
+              <RemoveFromContinueWatching
+                item={item}
+                listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
+                onRemove={props.onRemoveFromContinueWatching}
+              />
+              <DownloadButton client={client} server={catalog.server} item={item} />
+            </div>
+
+            <AddToPlaylist client={client} server={catalog.server} item={item} />
+          </div>
+        </div>
+      </section>
+
+      {/* v1 TechnicalDetails */}
+      {media ? (
+        <section className="bg-card/60 flex flex-wrap items-center gap-2 rounded-xl border px-4 py-3 text-xs">
+          <span className="text-muted-foreground mr-2 font-medium">Technical</span>
+          {media.width && media.height ? (
+            <Badge variant="outline">
+              {media.width}×{media.height}
+            </Badge>
+          ) : null}
+          {media.videoCodec ? (
+            <Badge variant="outline" className="uppercase">
+              {media.videoCodec}
+            </Badge>
+          ) : null}
+          {media.audioCodec ? (
+            <Badge variant="outline" className="uppercase">
+              {media.audioCodec}
+            </Badge>
+          ) : null}
+          {media.container ? (
+            <Badge variant="outline" className="uppercase">
+              {media.container}
+            </Badge>
+          ) : null}
+          {media.bitrate ? (
+            <Badge variant="outline">{Math.round(media.bitrate / 1000)} Mbps</Badge>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Children (Seasons / Episodes / Tracks) */}
       {item.type === "show" ? (
         <Seasons client={client} catalog={catalog} show={item} {...actions} />
       ) : item.type === "season" ? (
@@ -125,7 +240,7 @@ export function Details(
       ) : playable ? null : (
         <Children client={client} catalog={catalog} item={item} onSelect={props.onSelect} />
       )}
-    </>
+    </div>
   );
 }
 
@@ -134,14 +249,8 @@ type Saving =
   | { readonly kind: "Downloading" }
   | { readonly kind: "Failed"; readonly message: string };
 
-/** How long a saved file's `blob:` URL outlives the click that hands it to the browser. */
 const releaseDownloadMs = 60_000;
 
-/**
- * Save the original file from the server (`download=1`, so PMS sends it as an attachment). The
- * file is fetched with the server token in a header and handed to the browser as a Blob, so the
- * token never sits in a link, the address bar or browser history.
- */
 function DownloadButton(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -171,19 +280,19 @@ function DownloadButton(props: {
   }
   return (
     <>
-      <button
+      <Button
         type="button"
-        className="mpx-button"
-        data-variant="secondary"
+        variant="outline"
+        size="lg"
         aria-label={`Download ${item.title}`}
-        disabled={state.kind === "Downloading"}
+        loading={state.kind === "Downloading"}
         onClick={save}
       >
-        {state.kind === "Downloading" ? <Spinner /> : null}
-        <span>Download</span>
-      </button>
+        <Download />
+        Download
+      </Button>
       {state.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
+        <p className="text-destructive text-sm" role="alert">
           {state.message}
         </p>
       ) : null}
@@ -191,7 +300,6 @@ function DownloadButton(props: {
   );
 }
 
-/** Mark Watched / Mark Unwatched, scrobbling the item (or every episode of a show or season). */
 function WatchedToggle(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -218,18 +326,19 @@ function WatchedToggle(props: {
   }
   return (
     <>
-      <button
+      <Button
         type="button"
-        className="mpx-button"
-        data-variant="secondary"
+        variant="outline"
+        size="lg"
         aria-pressed={watched}
-        disabled={state.kind === "Saving"}
+        loading={state.kind === "Saving"}
         onClick={toggle}
       >
+        <Check />
         {watched ? "Mark Unwatched" : "Mark Watched"}
-      </button>
+      </Button>
       {state.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
+        <p className="text-destructive text-sm" role="alert">
           {state.message}
         </p>
       ) : null}
@@ -237,102 +346,73 @@ function WatchedToggle(props: {
   );
 }
 
-type Pending =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Saving" }
-  /** The server accepted the change; the control stays hidden even if the item still has progress. */
-  | { readonly kind: "Done" };
-
-/**
- * Shown for an item in Continue Watching or with a resume point. The parent updates Continue
- * Watching at once and puts it back (with a notice) if the server refuses.
- */
 function RemoveFromContinueWatching(props: {
   readonly item: MediaItem;
   readonly listed: boolean;
   readonly onRemove: (item: MediaItem) => Promise<boolean>;
 }) {
-  const { item } = props;
-  const [state, setState] = useState<Pending>({ kind: "Idle" });
-  if (state.kind === "Done" || (!props.listed && Library.progress(item) === undefined)) return null;
+  const [saving, setSaving] = useState(false);
+  if (!props.listed && props.item.viewOffset === undefined) return null;
   async function remove() {
-    setState({ kind: "Saving" });
-    setState({ kind: (await props.onRemove(item)) ? "Done" : "Idle" });
+    setSaving(true);
+    await props.onRemove(props.item);
+    setSaving(false);
   }
   return (
-    <button
-      type="button"
-      className="mpx-button"
-      data-variant="secondary"
-      disabled={state.kind === "Saving"}
-      onClick={remove}
-    >
+    <Button type="button" variant="outline" size="lg" loading={saving} onClick={remove}>
+      <EyeOff />
       Remove from Continue Watching
-    </button>
+    </Button>
   );
 }
 
-/** Discover watchlists hold films and shows. */
-const watchlistTypes = new Set(["movie", "show"]);
-
-/**
- * Add to / Remove from the Plex watchlist, for titles Discover knows (a `plex://` GUID) once the
- * watchlist has loaded. The parent changes the watchlist at once and reverts it on failure.
- */
 function WatchlistToggle(props: {
   readonly watchlist: WatchlistState;
   readonly item: MediaItem;
   readonly onSet: (item: MediaItem, on: boolean) => Promise<boolean>;
 }) {
-  const { item, watchlist } = props;
   const [saving, setSaving] = useState(false);
-  const key = Watchlist.keyOf(item);
-  if (watchlist.kind !== "Known" || key === undefined || !watchlistTypes.has(item.type))
+  const discoverKey = Watchlist.keyOf(props.item);
+  if (
+    props.watchlist.kind !== "Known" ||
+    discoverKey === undefined ||
+    props.item.type === "episode"
+  )
     return null;
-  const on = Watchlist.has(watchlist.entries, key);
+  const listed = Watchlist.has(props.watchlist.entries, discoverKey);
   async function toggle() {
     setSaving(true);
-    await props.onSet(item, !on);
+    await props.onSet(props.item, !listed);
     setSaving(false);
   }
   return (
-    <button
+    <Button
       type="button"
-      className="mpx-button"
-      data-variant="secondary"
-      aria-pressed={on}
-      disabled={saving}
+      variant="outline"
+      size="lg"
+      aria-pressed={listed}
+      loading={saving}
       onClick={toggle}
     >
-      {on ? "Remove from Watchlist" : "Add to Watchlist"}
-    </button>
+      {listed ? <BookmarkCheck /> : <Bookmark />}
+      {listed ? "Remove from Watchlist" : "Add to Watchlist"}
+    </Button>
   );
 }
 
-/** The select value that starts a new playlist instead of adding to an existing one. */
-const newPlaylist = "new";
-
-type Adding =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Saving" }
-  | { readonly kind: "Added"; readonly title: string }
-  | { readonly kind: "Failed"; readonly message: string };
-
-/**
- * Add the item to one of the server's playlists of its type, or to a new one. Hidden for things
- * no playlist holds, and when the server's playlists cannot be listed.
- */
 function AddToPlaylist(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly item: MediaItem;
 }) {
   const { client, server, item } = props;
-  const type = Playlists.typeOf(item);
   const [playlists, setPlaylists] = useState<Load<readonly Playlist[]>>({ kind: "Loading" });
+  const [open, setOpen] = useState(false);
+
   useEffect(() => {
-    if (type === undefined) return;
+    if (!open || Playlists.typeOf(item) === undefined) return;
     let cancelled = false;
+    setPlaylists({ kind: "Loading" });
     runResult(client.playlists(server)).then((result) => {
       if (cancelled) return;
       setPlaylists(
@@ -344,8 +424,36 @@ function AddToPlaylist(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, server, type]);
-  if (type === undefined || playlists.kind !== "Loaded") return null;
+  }, [client, server, item, open]);
+
+  if (Playlists.typeOf(item) === undefined) return null;
+
+  if (!open) {
+    return (
+      <div>
+        <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>
+          <ListPlus />
+          Add to playlist
+        </Button>
+      </div>
+    );
+  }
+
+  if (playlists.kind === "Loading") {
+    return (
+      <div className="flex items-center gap-2 pt-1">
+        <Spinner label="Loading playlists" />
+      </div>
+    );
+  }
+  if (playlists.kind === "Failed") {
+    return (
+      <p className="text-destructive text-sm" role="alert">
+        {playlists.message}
+      </p>
+    );
+  }
+
   return (
     <PlaylistForm
       client={client}
@@ -361,7 +469,14 @@ function AddToPlaylist(props: {
   );
 }
 
-/** The playlist picker once the server's playlists are known: an existing one, or a new one. */
+const newPlaylist = "new";
+
+type Adding =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Saving" }
+  | { readonly kind: "Added"; readonly title: string }
+  | { readonly kind: "Failed"; readonly message: string };
+
 export function PlaylistForm(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -401,62 +516,60 @@ export function PlaylistForm(props: {
   }
 
   return (
-    <>
+    <div className="flex flex-col gap-2 pt-1">
       <form
-        className="web-actions"
+        className="flex flex-wrap items-center gap-2"
         aria-label={`Add ${item.title} to a playlist`}
         onSubmit={submit}
       >
-        <label className="web-sort">
-          <span className="mpx-visually-hidden">Playlist</span>
-          <select
-            className="mpx-input"
-            value={selected}
-            onChange={(e) => {
-              setChoice(e.target.value);
-              setState({ kind: "Idle" });
-            }}
-          >
-            {accepting.map((p) => (
-              <option key={p.ratingKey} value={p.ratingKey}>
-                {p.title}
-              </option>
-            ))}
-            <option value={newPlaylist}>New playlist…</option>
-          </select>
-          <span className="web-sort__chevron" aria-hidden="true">
-            <PlayerIcon name="chevronDown" small />
-          </span>
+        <label className="sr-only" htmlFor="playlist-select">
+          Playlist
         </label>
+        <select
+          id="playlist-select"
+          className="border-input bg-background text-foreground focus-visible:ring-ring h-9 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2"
+          value={selected}
+          onChange={(e) => {
+            setChoice(e.target.value);
+            setState({ kind: "Idle" });
+          }}
+        >
+          {accepting.map((p) => (
+            <option key={p.ratingKey} value={p.ratingKey}>
+              {p.title}
+            </option>
+          ))}
+          <option value={newPlaylist}>New playlist</option>
+        </select>
         {target === undefined ? (
-          <input
-            className="mpx-input"
+          <Input
             aria-label="New playlist name"
             placeholder="New playlist name"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
+            className="w-52"
           />
         ) : null}
-        <button
+        <Button
           type="submit"
-          className="mpx-button"
-          data-variant="secondary"
-          disabled={state.kind === "Saving" || (target === undefined && name === "")}
+          variant="secondary"
+          loading={state.kind === "Saving"}
+          disabled={target === undefined && name === ""}
         >
           Add to playlist
-        </button>
+        </Button>
       </form>
       {state.kind === "Added" ? (
-        <p className="web-muted" role="status">
+        <p className="text-muted-foreground text-xs" role="status">
           Added to {state.title}.
         </p>
       ) : null}
       {state.kind === "Failed" ? (
-        <p className="web-notice" role="alert">
+        <p className="text-destructive text-xs" role="alert">
           {state.message} {item.title} was not added; try again.
         </p>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -472,26 +585,30 @@ function Children(props: {
     return <ListSkelly name="multiplex-details-items" count={3} label="Loading items" />;
   if (children.kind === "Failed")
     return (
-      <p className="web-notice" role="alert">
+      <p className="text-destructive text-sm" role="alert">
         {children.message}
       </p>
     );
   return (
-    <Shelf
-      id={`children-${props.item.ratingKey}`}
-      title={Format.itemCount(children.value.length)}
-      items={children.value}
-      itemKey={(i) => i.ratingKey}
-      renderTile={(child, nav) => (
-        <ItemTile
-          server={catalog.server}
-          item={child}
-          channels={catalog.channels}
-          onSelect={props.onSelect}
-          nav={nav}
+    <MediaCarousel
+      className="-mx-4 md:-mx-8"
+      header={
+        <h2 className="text-xl font-semibold tracking-tight">
+          {Format.itemCount(children.value.length)}
+        </h2>
+      }
+    >
+      {children.value.map((child) => (
+        <MediaPosterCard
+          key={child.ratingKey}
+          title={child.title}
+          subtitle={child.year === undefined ? undefined : String(child.year)}
+          thumb={itemPosterThumb(child)}
+          shape={child.type === "album" || child.type === "track" ? "square" : "poster"}
+          onOpen={() => props.onSelect(child)}
         />
-      )}
-    />
+      ))}
+    </MediaCarousel>
   );
 }
 
@@ -514,47 +631,40 @@ function Seasons(
     return <ListSkelly name="multiplex-details-seasons" count={3} label="Loading seasons" />;
   if (children.kind === "Failed")
     return (
-      <p className="web-notice" role="alert">
+      <p className="text-destructive text-sm" role="alert">
         {children.message}
       </p>
     );
-  const seasons = children.value.filter((c) => c.type === "season");
+  const seasons = children.value;
+  if (seasons.length === 0) return null;
   const selected = seasons.find((s) => s.ratingKey === chosen) ?? defaultSeason(seasons);
-  // Shows with flattened seasons list their episodes directly.
-  if (!selected)
-    return (
-      <Episodes
-        client={client}
-        server={catalog.server}
-        season={props.show}
-        onSelect={props.onSelect}
-        onPlay={props.onPlay}
-        onWatchTogether={props.onWatchTogether}
-      />
-    );
+  if (!selected) return null;
+
   return (
-    <section className="web-seasons">
-      <div className="web-tabs" role="tablist" aria-label="Seasons">
-        {seasons.map((season) => (
-          <button
-            key={season.ratingKey}
-            type="button"
-            role="tab"
-            className="web-tab"
-            aria-selected={season.ratingKey === selected.ratingKey}
-            onClick={() => setChosen(season.ratingKey)}
-          >
-            {season.title}
-            {Library.isWatched(season) ? (
-              <span className="web-tab__check" aria-label="watched">
-                <PlayerIcon name="check" small />
-              </span>
-            ) : null}
-          </button>
-        ))}
+    <section className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Seasons">
+        {seasons.map((season) => {
+          const active = season.ratingKey === selected.ratingKey;
+          return (
+            <button
+              key={season.ratingKey}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setChosen(season.ratingKey)}
+              className={cn(
+                "cursor-pointer rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
+                active
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-secondary text-secondary-foreground hover:bg-accent",
+              )}
+            >
+              {season.title}
+            </button>
+          );
+        })}
       </div>
       <Episodes
-        key={selected.ratingKey}
         client={client}
         server={catalog.server}
         season={selected}
@@ -573,109 +683,120 @@ function Episodes(
     readonly season: MediaItem;
   },
 ) {
-  const { server } = props;
-  const children = useChildren(props.client, server, props.season.ratingKey);
+  const children = useChildren(props.client, props.server, props.season.ratingKey);
   if (children.kind === "Loading")
     return <ListSkelly name="multiplex-details-episodes" count={4} label="Loading episodes" />;
   if (children.kind === "Failed")
     return (
-      <p className="web-notice" role="alert">
+      <p className="text-destructive text-sm" role="alert">
         {children.message}
       </p>
     );
-  const episodes = children.value.filter((c) => c.type === "episode");
-  if (episodes.length === 0)
-    return <p className="web-muted">No episodes in {props.season.title}.</p>;
+  if (children.value.length === 0) {
+    return <p className="text-muted-foreground text-sm">No episodes in this season.</p>;
+  }
+
   return (
-    <ol className="web-episodes" aria-label={`${props.season.title} episodes`}>
-      {episodes.map((episode) => (
-        <EpisodeRow
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      {children.value.map((episode) => (
+        <EpisodeCard
           key={episode.ratingKey}
-          client={props.client}
-          server={server}
           episode={episode}
           onSelect={props.onSelect}
           onPlay={props.onPlay}
           onWatchTogether={props.onWatchTogether}
         />
       ))}
-    </ol>
+    </div>
   );
 }
 
-function EpisodeRow(
-  props: Actions & {
-    readonly client: WebClient;
-    readonly server: VerifiedServer;
-    readonly episode: MediaItem;
-  },
-) {
-  const { server, episode } = props;
+function EpisodeCard({
+  episode,
+  onSelect,
+  onPlay,
+  onWatchTogether,
+}: {
+  readonly episode: MediaItem;
+  readonly onSelect: (item: MediaItem) => void;
+  readonly onPlay: (item: MediaItem) => void;
+  readonly onWatchTogether: (item: MediaItem) => void;
+}) {
+  const thumb = useServerImage(episode.thumb ?? episode.art);
   const progress = Library.progress(episode);
-  const watched = Library.isWatched(episode);
-  const number =
-    episode.index === undefined ? undefined : `E${String(episode.index).padStart(2, "0")}`;
+  const code = Library.episodeCode(episode);
+  const dur = runtime(episode.duration);
+
   return (
-    <li className="web-episode">
-      <button
-        type="button"
-        className="web-episode__art"
-        aria-label={`Play ${episode.title}`}
-        onClick={() => props.onPlay(episode)}
-      >
-        {episode.thumb ? (
-          <Img
-            src={Library.imageUrl(server, episode.thumb, 480, 270)}
-            alt=""
-            loading="lazy"
-            decoding="async"
-          />
-        ) : null}
-        {progress === undefined ? null : (
-          <span className="mpx-tile__progress" aria-hidden="true">
-            <span style={{ inlineSize: `${progress * 100}%` }} />
-          </span>
-        )}
-        {watched ? (
-          <span className="mpx-tile__watched" aria-hidden="true">
-            <PlayerIcon name="check" small />
-          </span>
-        ) : null}
-      </button>
-      <div className="web-episode__body">
+    <article className="group flex min-w-0 flex-col gap-3">
+      <div className="bg-muted relative aspect-video overflow-hidden rounded-xl shadow-lg">
         <button
           type="button"
-          className="web-episode__title"
-          onClick={() => props.onSelect(episode)}
+          onClick={() => onSelect(episode)}
+          aria-label={`View details for ${episode.title}`}
+          className="block size-full cursor-pointer text-left"
         >
-          {[number, episode.title].filter(Boolean).join(" · ")}
+          {thumb ? (
+            <img
+              src={thumb}
+              alt={`${episode.title} thumbnail`}
+              className="size-full rounded-[inherit] object-cover transition-transform duration-200 group-hover:scale-105"
+              decoding="async"
+            />
+          ) : (
+            <div className="flex size-full items-center justify-center">
+              <Play className="text-muted-foreground size-10" />
+            </div>
+          )}
+          <div className="pointer-events-none absolute inset-0 bg-linear-to-t from-black/60 via-transparent to-transparent opacity-80" />
+          {progress !== undefined && progress > 0 ? (
+            <MediaProgressBar
+              value={progress * 100}
+              className="absolute right-0 bottom-0 left-0 h-1 bg-black/40"
+              fillClassName="bg-primary"
+            />
+          ) : null}
         </button>
-        <p className="web-muted">
-          {[runtime(episode.duration), watched ? "Watched" : undefined].filter(Boolean).join(" · ")}
-        </p>
-        {episode.summary ? <p className="web-episode__summary">{episode.summary}</p> : null}
-        <div className="web-actions">
+
+        {Library.isPlayable(episode) ? (
+          <Button
+            type="button"
+            size="icon"
+            className="absolute top-1/2 left-1/2 size-12 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover:opacity-100"
+            onClick={() => onPlay(episode)}
+            aria-label={`Play ${episode.title}`}
+          >
+            <Play className="fill-current" />
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex items-start justify-between gap-2">
           <button
             type="button"
-            className="mpx-button"
-            data-variant="primary"
-            onClick={() => props.onPlay(episode)}
+            onClick={() => onSelect(episode)}
+            className="focus-visible:ring-ring min-w-0 cursor-pointer rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
           >
-            {episode.viewOffset ? "▶ Resume" : "▶ Play"}
+            <h3 className="line-clamp-2 text-sm leading-5 font-medium">{episode.title}</h3>
           </button>
           {canWatchTogether(episode) ? (
-            <button
+            <Button
               type="button"
-              className="mpx-button"
-              data-variant="secondary"
-              onClick={() => props.onWatchTogether(episode)}
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Watch Together ${episode.title}`}
+              onClick={() => onWatchTogether(episode)}
             >
-              Watch Together
-            </button>
+              <Users className="size-3.5" />
+            </Button>
           ) : null}
-          <DownloadButton client={props.client} server={server} item={episode} />
         </div>
+        <p className="text-muted-foreground text-xs">{[code, dur].filter(Boolean).join(" · ")}</p>
+        {episode.summary ? (
+          <p className="text-muted-foreground line-clamp-2 text-xs leading-5">{episode.summary}</p>
+        ) : null}
       </div>
-    </li>
+    </article>
   );
 }

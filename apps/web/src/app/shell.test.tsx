@@ -88,7 +88,7 @@ const navLinks = (html: string) =>
 
 /** The year/runtime line under an item card. */
 const subtitleOf = (item: MediaItem) =>
-  /class="mpx-tile__subtitle">([^<]*)</.exec(
+  /class="text-muted-foreground text-xs leading-tight"><div class="truncate">([^<]*)</.exec(
     renderToStaticMarkup(<ItemTile server={haus} item={item} channels={[]} onSelect={noop} />),
   )?.[1];
 
@@ -176,7 +176,7 @@ describe("header", () => {
   test("Search teaches the palette chord", () => {
     const html = renderToStaticMarkup(<Header {...props} />);
     expect(html).toContain('aria-keyshortcuts="Meta+K Control+K /"');
-    expect(html).toMatch(/<kbd class="web-kbd">K<\/kbd>/);
+    expect(html).toMatch(/>K<\/kbd>/);
   });
 });
 
@@ -227,7 +227,7 @@ const render = (data: Catalog, route: MediaKind | null | LibraryRoute) =>
 
 /** The Library tab bar's labels, in order. */
 const tabLabels = (html: string) =>
-  Array.from(html.matchAll(/class="web-tabbar__tab" href="[^"]+"[^>]*>([^<]+)</g), (m) => m[1]);
+  Array.from(html.matchAll(/<a href="(\/library[^"]*)"[^>]*>([^<]+)<\/a>/g), (m) => m[2]);
 
 /** The header pill for a catalog, with the current link in brackets. */
 const headerFor = (data: Catalog) =>
@@ -289,11 +289,11 @@ describe("Library", () => {
   test("tab links carry their address; the current tab is marked and its grid shaped", () => {
     const data = catalog({ libraries: [library("1", "movies"), library("3", "music")] });
     const html = render(data, "music");
-    expect(html).toContain('<h1 class="web-library__title">Library</h1>');
+    expect(html).toContain('role="navigation" aria-label="Libraries"');
     // The account pill already names the server; the Library header does not repeat it.
     expect(html).not.toContain("Augie&#x27;s Haus");
     expect(html).toContain('href="/library?section=1"');
-    expect(html).toMatch(/href="\/library\?section=3" aria-current="page">Music</);
+    expect(html).toMatch(/href="\/library\?section=3" aria-current="page"[^>]*>Music</);
     expect(html).not.toContain("TV Shows");
     expect(html).toContain('data-shape="square"');
     expect(render(data, null)).toContain('data-shape="poster"');
@@ -303,7 +303,7 @@ describe("Library", () => {
     const data = catalog({ libraries: [films, tvShows, anime], channels: [channel] });
     expect(tabLabels(render(data, null))).toEqual(["Movies", "TV Shows", "Anime", "Live TV"]);
     const html = render(data, { kind: "Section", sectionKey: "4" });
-    expect(html).toMatch(/href="\/library\?section=4" aria-current="page">Anime</);
+    expect(html).toMatch(/href="\/library\?section=4" aria-current="page"[^>]*>Anime</);
     expect(html).toContain('aria-label="Anime items"');
     expect(html).not.toContain('aria-label="TV Shows items"');
   });
@@ -331,12 +331,12 @@ describe("Library", () => {
       pinned: [pinOf(anime)],
     });
     expect(render(data, { kind: "Section", sectionKey: "4" })).toMatch(
-      /aria-label="Unpin Anime from the top bar"[^>]*>.*Unpin<\/button>/,
+      /aria-label="Unpin Anime from the sidebar"[^>]*>.*Unpin<\/button>/,
     );
     expect(render(data, { kind: "Section", sectionKey: "1" })).toMatch(
-      /aria-label="Pin Movies to the top bar"[^>]*>.*Pin<\/button>/,
+      /aria-label="Pin Movies to the sidebar"[^>]*>.*Pin<\/button>/,
     );
-    expect(render(data, "liveTv")).not.toContain("to the top bar");
+    expect(render(data, "liveTv")).not.toContain("to the sidebar");
     const saving = renderToStaticMarkup(
       <LibraryView
         client={fromPartial<WebClient>({})}
@@ -349,7 +349,8 @@ describe("Library", () => {
         onTune={noop}
       />,
     );
-    expect(saving).toMatch(/aria-busy="true" disabled=""/);
+    expect(saving).toContain('aria-busy="true"');
+    expect(saving).toContain('disabled=""');
   });
 
   test("pinning and unpinning a section updates the header pill", () => {
@@ -364,7 +365,7 @@ describe("Library", () => {
 
   test("Live TV shows tunable channel cards from the guide", () => {
     const html = render(catalog({ channels: [channel] }), "liveTv");
-    expect(html).toMatch(/href="\/library\/live-tv" aria-current="page">Live TV</);
+    expect(html).toMatch(/href="\/library\/live-tv" aria-current="page"[^>]*>Live TV</);
     expect(html).toContain('data-shape="channel"');
     expect(html).toContain("Multiplex TV");
     expect(html).not.toContain("Sort by");
@@ -457,8 +458,8 @@ describe("Home", () => {
         onOpenLibrary={noop}
       />,
     );
-    // The hero names Movie r0 once; the shelf below starts at Movie r1.
-    expect(html.match(/Movie r0/g)).toHaveLength(2);
+    // v1 Home renders all Continue Watching items in the Continue Watching carousel (no banner hero).
+    expect(html).toContain('aria-label="Movie r0, 2005"');
     expect(html).toContain('aria-label="Movie r1, 2005"');
   });
 
@@ -475,9 +476,8 @@ describe("Home", () => {
         onOpenLibrary={noop}
       />,
     );
-    expect(html).toMatch(/class="mpx-shelf__link">Movies<span aria-hidden="true"> ›<\/span>/);
-    expect(html).toContain('<p class="mpx-shelf__subtitle">Augie&#x27;s Haus</p>');
-    expect(html).toMatch(/data-variant="primary">.*Play<\/button>/);
-    expect(html).toMatch(/data-variant="glass">.*Watch Together<\/button>/);
+    expect(html).toContain("<span>Movies</span>");
+    expect(html).toContain("Augie&#x27;s Haus");
+    expect(html).toContain('aria-label="Play Movie m1"');
   });
 });

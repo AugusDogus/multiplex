@@ -3,7 +3,7 @@ import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
 
 /** Each shape maps to one Multiplex aspect token; only channels carry a badge. */
-export type TileShape =
+type TileShape =
   | { readonly kind: "poster" }
   | { readonly kind: "still" }
   | { readonly kind: "square" }
