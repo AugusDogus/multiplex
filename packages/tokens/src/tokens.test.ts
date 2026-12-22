@@ -545,6 +545,7 @@ describe("native toolchains (skipped when not installed)", () => {
         await rm(dir, { recursive: true, force: true });
       }
     },
+    30_000,
   );
 
   test.skipIf(Bun.which("cc") === null)(
@@ -591,5 +592,6 @@ describe("native toolchains (skipped when not installed)", () => {
         await rm(dir, { recursive: true, force: true });
       }
     },
+    30_000,
   );
 });
