@@ -432,7 +432,7 @@ public final class PlayerModel {
             do throws(PlexError) {
                 enriched = try await PlexLibrary.metadata(context, server, ratingKey: ratingKey, includeMarkers: true)
             } catch {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, self != nil else { return }
                 Self.log.error("Metadata enrichment failed for \(ratingKey, privacy: .public): \(error.description, privacy: .public)")
                 return
             }

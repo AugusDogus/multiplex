@@ -244,3 +244,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
           test -d build/DerivedData/Build/Products/Debug-iphonesimulator/Multiplex.app
+
+      - name: Build MultiplexTV (tvOS Simulator)
+        working-directory: apps/apple
+        run: |
+          xcodebuild \
+            -project MultiplexApp.xcodeproj \
+            -scheme MultiplexTV \
+            -destination 'generic/platform=tvOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            SWIFT_SUPPRESS_WARNINGS=NO \
+            build
