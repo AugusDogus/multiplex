@@ -18,7 +18,6 @@ import {
   Settings,
   Sparkles,
   Tv,
-  Users,
 } from "lucide-react";
 import { useState } from "react";
 import type { Destination } from "~/app/Header";
@@ -255,27 +254,6 @@ export function AppSidebar({
                   </SidebarMenuItem>
                 );
               })}
-
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  data-nav="rooms"
-                  isActive={current.kind === "Rooms" || current.kind === "Room"}
-                  render={
-                    <a
-                      href={Route.format({ kind: "Rooms" })}
-                      onClick={(event) =>
-                        InAppLink.follow(event, () => {
-                          closeMobile();
-                          onNavigate("Rooms");
-                        })
-                      }
-                    />
-                  }
-                >
-                  <Users />
-                  <span>Watch Together</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
 
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={() => setPage("all")}>

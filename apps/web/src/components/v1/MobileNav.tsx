@@ -1,4 +1,4 @@
-import { Home, Library as LibraryIcon, LogOut, Palette, Search, Server, Users } from "lucide-react";
+import { Home, Library as LibraryIcon, LogOut, Palette, Search, Server } from "lucide-react";
 import { useState } from "react";
 import type { Destination } from "~/app/Header";
 import { InAppLink } from "~/app/inAppLink";
@@ -177,9 +177,7 @@ export function MobileNav({
         <DrawerPopup className="max-h-[85vh]" showBar>
           <DrawerHeader className="sr-only">
             <DrawerTitle>Your account</DrawerTitle>
-            <DrawerDescription>
-              Manage Watch Together rooms, server, appearance, and sign out.
-            </DrawerDescription>
+            <DrawerDescription>Manage server, appearance, and sign out.</DrawerDescription>
           </DrawerHeader>
           <div className="flex flex-col gap-1 px-3 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
             <div className="flex items-center gap-3 px-2 pt-2 pb-4">
@@ -192,18 +190,6 @@ export function MobileNav({
                 <span className="text-muted-foreground truncate text-sm">{server.name}</span>
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOverlay(null);
-                onNavigate("Rooms");
-              }}
-              className="text-foreground active:bg-accent/60 flex items-center gap-3 rounded-md px-3 py-3 text-left text-sm"
-            >
-              <Users className="size-4" />
-              Watch Together
-            </button>
 
             <button
               type="button"

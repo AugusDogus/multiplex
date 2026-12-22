@@ -50,7 +50,7 @@ export default test<Act, State, typeof hosts>({
     if (page.screen === "ready" && !page.room) {
       if (page.sheet?.startsWith("Watch Together ·")) out.push(web({ kind: "start-room" }));
       else if (page.sheet) out.push(web({ kind: "close-sheet" }));
-      else out.push(web({ kind: "watch-together" }), web({ kind: "open-rooms" }, 1));
+      else out.push(web({ kind: "watch-together" }));
     }
     if (page.room) {
       if (!bob.joined && !s.bobJoining)

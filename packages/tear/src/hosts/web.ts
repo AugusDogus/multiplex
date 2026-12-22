@@ -18,7 +18,6 @@ const hlsChunk = (() => {
 export type WebAction =
   | { readonly kind: "connect" }
   | { readonly kind: "approve" }
-  | { readonly kind: "open-rooms" }
   | { readonly kind: "close-sheet" }
   /** Hero "Watch Together", then "Start room" in the invite sheet. */
   | { readonly kind: "watch-together" }
@@ -339,9 +338,6 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
       }
       case "approve":
         await page.click("text=Approve PIN");
-        return { done: true };
-      case "open-rooms":
-        await page.click("[data-nav=rooms]");
         return { done: true };
       case "close-sheet":
         await page.keyboard.press("Escape");
