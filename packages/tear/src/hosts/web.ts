@@ -46,7 +46,7 @@ export type WebSnapshot = {
  * loads, so a poster from the emulator would escape. Load `<img>` sources on a peer through
  * `fetch` (and so the switch) instead, shown from a `blob:` URL; every other image is untouched.
  */
-function bridgeImages(peers: readonly string[]) {
+export function bridgeImages(peers: readonly string[]) {
   return `(() => {
     const peers = ${JSON.stringify(peers)};
     const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
@@ -78,7 +78,7 @@ function bridgeImages(peers: readonly string[]) {
  * onto tear's virtual timer queue so `hls.js` still fetches and demuxes real HLS segments from the
  * emulator while `<video>` readiness advances deterministically.
  */
-function bridgeMedia() {
+export function bridgeMedia() {
   return `(() => {
     const nativeCreateObjectURL = URL.createObjectURL.bind(URL);
     const nativeRevokeObjectURL = URL.revokeObjectURL.bind(URL);

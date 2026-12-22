@@ -147,7 +147,7 @@ function movie(id: string, title: string, year: number, rating: number, addedAt:
     addedAt,
   };
 }
-export const items = [
+const items = [
   movie("101", "First Light", 2024, 7.9, 1750000000),
   movie("102", "Afterglow", 2025, 8.3, 1740000000),
   item("201", "show", "Orbital"),
@@ -165,3 +165,83 @@ export const items = [
   playable("502", "photo", "Test Pattern", thumb, "png", 0, "501"),
   playable("503", "photo", "Aperture", "/fixtures/photo.svg", "svg", 0, "501"),
 ] as const;
+
+export type EmulateFixture = "default" | "stress";
+
+function showEpisode(
+  id: string,
+  season: string,
+  showId: string,
+  showTitle: string,
+  title: string,
+  parentIndex: number,
+  index: number,
+  addedAt = 1700000000,
+) {
+  return {
+    ...playable(
+      id,
+      "episode",
+      title,
+      transcode + `?path=/library/metadata/${id}`,
+      "m3u8",
+      2700000,
+      season,
+    ),
+    grandparentRatingKey: showId,
+    grandparentTitle: showTitle,
+    grandparentThumb: thumb,
+    grandparentArt: thumb,
+    parentIndex,
+    index,
+    addedAt,
+  };
+}
+
+const stressItems = [
+  ...items,
+  movie("103", "X", 1999, 6.4, 1755000000),
+  movie(
+    "104",
+    "The Extremely Long Unbroken Subtitle And Cinema Title That Stress Tests Truncation Across Cards Headers And Players",
+    2026,
+    9.1,
+    1760000000,
+  ),
+  movie("105", "Solstice", 2023, 8.7, 1730000000),
+  movie("106", "Neon Rain: Director's Cut (4K HDR Remaster)", 2021, 8.0, 1725000000),
+  movie("107", "A Quiet Afternoon", 2019, 7.2, 1720000000),
+  movie("108", "The Last Cartographer of the Northern Sea", 2022, 8.5, 1715000000),
+  movie("109", "Zero", 2018, 7.5, 1710000000),
+  movie("110", "Drift", 2020, 7.8, 1705000000),
+  {
+    ...item("210", "show", "Chronicles of the Intergalactic Orbital Cartography Collective"),
+    year: 2025,
+    addedAt: 1758000000,
+  },
+  { ...item("211", "season", "Season 1", "210"), index: 1, addedAt: 1758000000 },
+  showEpisode(
+    "212",
+    "211",
+    "210",
+    "Chronicles of the Intergalactic Orbital Cartography Collective",
+    "A",
+    1,
+    1,
+    1758000000,
+  ),
+  showEpisode(
+    "213",
+    "211",
+    "210",
+    "Chronicles of the Intergalactic Orbital Cartography Collective",
+    "The Episode Where Long Titles And Metadata Stress Horizontal Padding And Ellipsis Handling",
+    1,
+    2,
+    1759000000,
+  ),
+] as const;
+
+export function catalogFor(fixture: EmulateFixture = "default") {
+  return fixture === "stress" ? stressItems : items;
+}

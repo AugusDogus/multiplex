@@ -18,6 +18,7 @@
     "test": "bun --filter '*' test",
     "test:tear": "bun --filter @multiplex/tear test:tear && bunx --bun tear test crates/mpx-tear-host --fixed --runs 200 && bunx --bun tear test --host apps/android/core/tear-host --fixed --runs 200",
     "test:tear:web": "bun --filter @multiplex/tear test:tear:web",
+    "audit:ui:web": "bun --filter @multiplex/tear audit:ui:web",
     "test:rust": "sh scripts/test-rust.sh",
     "test:c": "sh packages/mpx-core/scripts/test-host.sh",
     "test:all": "bun run test && bun run test:rust && bun run test:c",

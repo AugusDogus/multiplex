@@ -1,7 +1,8 @@
 import {
+  catalogFor,
   channel,
+  type EmulateFixture,
   item,
-  items as catalogItems,
   markers,
   sections,
   thumb,
@@ -154,9 +155,9 @@ function page(
   });
 }
 
-export function library() {
-  const history = playbackHistory();
-  const items = structuredClone(catalogItems);
+export function library(fixture: EmulateFixture = "default") {
+  const history = playbackHistory(fixture);
+  const items = structuredClone(catalogFor(fixture));
   const parts = items.flatMap((entry) =>
     "Media" in entry ? entry.Media.flatMap((media) => media.Part) : [],
   );
@@ -171,6 +172,20 @@ export function library() {
       childCount: 2,
       itemKeys: ["101", "102"],
     },
+    ...(fixture === "stress"
+      ? [
+          {
+            ratingKey: "902",
+            key: "/library/collections/902/children",
+            type: "collection",
+            title: "Late Night Cyberpunk & Long-Form Sci-Fi Marathon Collection",
+            sectionId: "1",
+            thumb,
+            childCount: 4,
+            itemKeys: ["103", "104", "105", "106"],
+          },
+        ]
+      : []),
   ];
   interface StoredPlaylist {
     ratingKey: string;
@@ -179,7 +194,7 @@ export function library() {
     smart: boolean;
     itemKeys: string[];
   }
-  let nextPlaylistId = 802;
+  let nextPlaylistId = 803;
   const userPlaylists = new Map<number, StoredPlaylist[]>();
   function playlistsFor(userId: number): StoredPlaylist[] {
     let list = userPlaylists.get(userId);
@@ -192,6 +207,17 @@ export function library() {
           smart: false,
           itemKeys: ["101", "102"],
         },
+        ...(fixture === "stress"
+          ? [
+              {
+                ratingKey: "802",
+                title: "Weekend Binge Watch Queue With A Deliberately Long Playlist Name",
+                playlistType: "video" as const,
+                smart: false,
+                itemKeys: ["103", "104", "108"],
+              },
+            ]
+          : []),
       ];
       userPlaylists.set(userId, list);
     }

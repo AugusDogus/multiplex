@@ -14,3 +14,16 @@ export const emulatorHost = js<Emulator>({
   },
   stop: (emulator) => emulator.stop(),
 });
+
+/**
+ * Stress-fixture emulator for UI visual audits: adds 1-char and 115-char titles, partial/watched/
+ * unwatched states, multi-season long-named shows, overflow shelves, collections, playlists,
+ * unavailable watchlist entries, and an unreachable third server for Retry UI coverage.
+ */
+export const emulatorStressHost = js<Emulator>({
+  async start() {
+    const { startEmulator } = await import("../../../emulate/src/index");
+    return startEmulator(undefined, { fixture: "stress" });
+  },
+  stop: (emulator) => emulator.stop(),
+});

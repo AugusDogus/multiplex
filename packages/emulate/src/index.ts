@@ -1,7 +1,10 @@
 import { Result, Schema as S } from "effect";
 import { auth, resources } from "./auth";
+import type { EmulateFixture } from "./catalog";
 import { library, machineIdentifier, streams } from "./media";
 import { rooms } from "./rooms";
+
+export type { EmulateFixture } from "./catalog";
 
 export {
   FaultProfile,
@@ -34,9 +37,15 @@ export const Status = S.Struct({
   fault: Fault,
 });
 
-export function startEmulator(port = defaultPort) {
-  let session = auth();
-  let catalog = library();
+export interface EmulatorOptions {
+  readonly fixture?: EmulateFixture;
+}
+
+export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
+  const fixture: EmulateFixture =
+    options?.fixture ?? (process.env["MPX_EMULATE_FIXTURE"] === "stress" ? "stress" : "default");
+  let session = auth(fixture);
+  let catalog = library(fixture);
   const watch = rooms();
   const transcodes = new Set<string>();
   let fault: typeof Fault.Type = {};
@@ -49,8 +58,8 @@ export function startEmulator(port = defaultPort) {
     const path = url.pathname;
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (req.method === "POST" && path === "/emulate/reset") {
-      session = auth();
-      catalog = library();
+      session = auth(fixture);
+      catalog = library(fixture);
       transcodes.clear();
       watch.reset();
       fault = {};
@@ -77,15 +86,24 @@ export function startEmulator(port = defaultPort) {
     if (pin) return pin;
     const read = req.method === "GET" || req.method === "HEAD";
     if (read) {
-      if (path === "/identity")
-        return Response.json({ MediaContainer: { machineIdentifier, size: 0, version: "1.40.0" } });
+      if (path === "/identity") {
+        const idForToken =
+          fixture === "stress" && token === "stress-offline-nas"
+            ? "multiplex-offline-nas"
+            : machineIdentifier;
+        return Response.json({
+          MediaContainer: { machineIdentifier: idForToken, size: 0, version: "1.40.0" },
+        });
+      }
+      if (fixture === "stress" && token === "stress-offline-nas")
+        return Response.json({ error: "Simulated unreachable stress server" }, { status: 503 });
       const media = await streams(url, req.method === "GET" ? transcodes : undefined);
       if (media) return media;
     }
     const id = session.tokens.get(token);
     if (!id) return Response.json({ error: "Supply an approved X-Plex-Token" }, { status: 401 });
     if (read && path === "/api/v2/resources")
-      return Response.json(resources(url, token, fault.staleResources ?? false));
+      return Response.json(resources(url, token, fault.staleResources ?? false, fixture));
     return (
       (await session.account(req, url, id, token)) ??
       catalog(req, url, id) ??

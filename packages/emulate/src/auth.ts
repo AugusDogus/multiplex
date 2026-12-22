@@ -1,4 +1,5 @@
 import { Result, Schema as S } from "effect";
+import type { EmulateFixture } from "./catalog";
 import { machineIdentifier } from "./media";
 
 const SettingEntry = S.Struct({
@@ -27,14 +28,36 @@ interface StoredWatchlistItem {
   art: string;
 }
 
-function defaultWatchlist(): StoredWatchlistItem[] {
-  return [
+function defaultWatchlist(fixture: EmulateFixture = "default"): StoredWatchlistItem[] {
+  const base: StoredWatchlistItem[] = [
     {
       ratingKey: "102",
       guid: "plex://movie/102",
       type: "movie",
       title: "Afterglow",
       year: 2025,
+      thumb: "/fixtures/still.png",
+      art: "/fixtures/still.png",
+    },
+  ];
+  if (fixture !== "stress") return base;
+  return [
+    ...base,
+    {
+      ratingKey: "103",
+      guid: "plex://movie/103",
+      type: "movie",
+      title: "X",
+      year: 1999,
+      thumb: "/fixtures/still.png",
+      art: "/fixtures/still.png",
+    },
+    {
+      ratingKey: "999",
+      guid: "plex://movie/999-unavailable",
+      type: "movie",
+      title: "Distant Horizon: The Long Unavailable Watchlist Title",
+      year: 2027,
       thumb: "/fixtures/still.png",
       art: "/fixtures/still.png",
     },
@@ -147,7 +170,12 @@ function user(id: number, authToken: string, admin: boolean, settings: readonly 
     },
   };
 }
-export function resources(url: URL, accessToken: string, stale: boolean) {
+export function resources(
+  url: URL,
+  accessToken: string,
+  stale: boolean,
+  fixture: EmulateFixture = "default",
+) {
   const address = url.hostname;
   const protocol = url.protocol === "https:" ? "https" : "http";
   const defaultPort = protocol === "https" ? 443 : 80;
@@ -190,19 +218,30 @@ export function resources(url: URL, accessToken: string, stale: boolean) {
   };
   // The stale fixture models one unreachable server. Healthy discovery also
   // advertises a shared server whose identity must be independently verified.
-  return stale
-    ? [primary]
-    : [
-        primary,
-        {
-          ...primary,
-          name: "Multiplex Archive",
-          owned: false,
-          clientIdentifier: "multiplex-archive-pms",
-        },
-      ];
+  if (stale) return [primary];
+  const healthy = [
+    primary,
+    {
+      ...primary,
+      name: "Multiplex Archive",
+      owned: false,
+      clientIdentifier: "multiplex-archive-pms",
+    },
+  ];
+  if (fixture !== "stress") return healthy;
+  return [
+    ...healthy,
+    {
+      ...primary,
+      name: "Unreachable Home NAS (Offline Stress Test)",
+      owned: false,
+      presence: true,
+      accessToken: "stress-offline-nas",
+      clientIdentifier: "multiplex-offline-nas",
+    },
+  ];
 }
-export function auth() {
+export function auth(fixture: EmulateFixture = "default") {
   const pins = new Map<
     string,
     {
@@ -229,7 +268,7 @@ export function auth() {
   function watchlistFor(id: number): StoredWatchlistItem[] {
     let existing = userWatchlists.get(id);
     if (!existing) {
-      existing = defaultWatchlist();
+      existing = defaultWatchlist(fixture);
       userWatchlists.set(id, existing);
     }
     return existing;

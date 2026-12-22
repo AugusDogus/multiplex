@@ -1,4 +1,4 @@
-import { items } from "./catalog";
+import { catalogFor, type EmulateFixture } from "./catalog";
 
 type Progress = { viewOffset: number; viewCount: number; lastViewedAt: number };
 
@@ -15,10 +15,18 @@ export function unsigned(value: string | null) {
   return Number.isSafeInteger(n) ? n : undefined;
 }
 
-export function playbackHistory() {
-  const history = new Map<string, Progress>([
-    ["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000000 }],
-  ]);
+export function playbackHistory(fixture: EmulateFixture = "default") {
+  const items = catalogFor(fixture);
+  const history = new Map<string, Progress>(
+    fixture === "stress"
+      ? [
+          ["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000100 }],
+          ["104", { viewOffset: 65000, viewCount: 0, lastViewedAt: 1700000300 }],
+          ["105", { viewOffset: 0, viewCount: 1, lastViewedAt: 1700000050 }],
+          ["213", { viewOffset: 940000, viewCount: 0, lastViewedAt: 1700000200 }],
+        ]
+      : [["101", { viewOffset: 30000, viewCount: 0, lastViewedAt: 1700000000 }]],
+  );
 
   const sessions = new Map<string, PlaybackSession>();
 
