@@ -2,15 +2,18 @@ import {
   Bookmark,
   BookmarkCheck,
   Check,
-  CirclePlay,
   EyeOff,
   FileText,
+  Film,
   Info,
   ListPlus,
+  type LucideIcon,
   MoreHorizontal,
+  Music,
   Play,
   Radio,
   Trash2,
+  Tv,
   Users,
 } from "lucide-react";
 import { type MouseEvent, useState } from "react";
@@ -30,6 +33,7 @@ export interface MediaPosterCardProps {
   readonly shape?: PosterCardShape;
   readonly href?: string | undefined;
   readonly progress?: number | undefined;
+  readonly watched?: boolean | undefined;
   readonly badge?: string | undefined;
   readonly live?: boolean;
   readonly priority?: boolean;
@@ -62,6 +66,13 @@ const LABEL_WIDTH_CLASSES: Record<PosterCardShape, string> = {
   channel: "w-[240px]",
 };
 
+const PLACEHOLDER_ICONS: Record<PosterCardShape, LucideIcon> = {
+  poster: Film,
+  square: Music,
+  still: Tv,
+  channel: Radio,
+};
+
 export function MediaPosterCard({
   title,
   subtitle,
@@ -69,6 +80,7 @@ export function MediaPosterCard({
   shape = "poster",
   href,
   progress,
+  watched = false,
   badge,
   live = false,
   priority = false,
@@ -87,11 +99,14 @@ export function MediaPosterCard({
   onRemoveFromContinueWatching,
 }: MediaPosterCardProps) {
   const imageSrc = useServerImage(thumb);
-  const [imageFailed, setImageFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
+  const artworkSrc = imageSrc !== failedSrc ? imageSrc : undefined;
+  const PlaceholderIcon = PLACEHOLDER_ICONS[shape];
 
   const progressPercent =
     progress !== undefined && progress > 0 ? Math.min(progress * 100, 100) : 0;
+  const showWatched = watched && progressPercent === 0;
   const hasMenu = Boolean(
     onWatchTogether ||
     onRemoveFromContinueWatching ||
@@ -129,22 +144,18 @@ export function MediaPosterCard({
           alt=""
           className="h-full w-full rounded-[inherit] object-cover"
         />
-      ) : imageSrc && !imageFailed ? (
+      ) : artworkSrc ? (
         <img
-          src={imageSrc}
+          src={artworkSrc}
           alt={title}
           loading={priority ? "eager" : "lazy"}
           decoding="async"
           className="h-full w-full rounded-[inherit] object-cover"
-          onError={() => setImageFailed(true)}
+          onError={() => setFailedSrc(artworkSrc)}
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center rounded-[inherit]">
-          {shape === "channel" ? (
-            <Radio className="text-muted-foreground size-10" />
-          ) : (
-            <CirclePlay className="text-muted-foreground size-12" />
-          )}
+          <PlaceholderIcon className="text-muted-foreground size-8 opacity-40" aria-hidden="true" />
         </div>
       )}
 
@@ -157,13 +168,34 @@ export function MediaPosterCard({
 
       {progressPercent > 0 ? (
         <>
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t from-black/60 to-transparent" />
+          {artworkSrc ? (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-linear-to-t from-black/60 to-transparent" />
+          ) : null}
           <MediaProgressBar
             value={progressPercent}
-            className="absolute right-0 bottom-0 left-0 h-1 bg-black/40"
-            fillClassName="bg-primary transition-all duration-300"
+            className={cn(
+              "absolute right-0 bottom-0 left-0 h-1",
+              artworkSrc ? "bg-white/30" : "bg-foreground/15",
+            )}
+            fillClassName={cn(
+              "transition-all duration-300",
+              artworkSrc ? "bg-white" : "bg-primary",
+            )}
           />
         </>
+      ) : null}
+
+      {showWatched ? (
+        <div
+          className="absolute right-2 bottom-2 flex size-5 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm"
+          aria-hidden="true"
+        >
+          <Check className="size-3" />
+        </div>
+      ) : null}
+
+      {artworkSrc && !skeleton ? (
+        <div className="ring-foreground/10 pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset" />
       ) : null}
     </>
   );
@@ -180,12 +212,17 @@ export function MediaPosterCard({
           ))}
         </div>
       ) : null}
+      {showWatched ? <span className="sr-only">Watched</span> : null}
     </>
   );
 
   return (
     <div
-      className={cn("mpx-tile flex shrink-0 flex-col gap-2", LABEL_WIDTH_CLASSES[shape], className)}
+      className={cn(
+        "mpx-tile relative flex shrink-0 flex-col gap-2",
+        LABEL_WIDTH_CLASSES[shape],
+        className,
+      )}
       data-shape={shape}
     >
       <div className={cn("group relative", SIZE_CLASSES[shape])}>
@@ -245,15 +282,6 @@ export function MediaPosterCard({
                 <MoreHorizontal />
               </MenuTrigger>
               <MenuPopup align="end">
-                {onRemoveFromContinueWatching ? (
-                  <>
-                    <MenuItem variant="destructive" onClick={onRemoveFromContinueWatching}>
-                      <Trash2 />
-                      Remove from Continue Watching
-                    </MenuItem>
-                    <MenuSeparator />
-                  </>
-                ) : null}
                 {onPlay ? (
                   <MenuItem onClick={onPlay}>
                     <Play />
@@ -300,6 +328,15 @@ export function MediaPosterCard({
                     <FileText />
                     Get Info
                   </MenuItem>
+                ) : null}
+                {onRemoveFromContinueWatching ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem variant="destructive" onClick={onRemoveFromContinueWatching}>
+                      <Trash2 />
+                      Remove from Continue Watching
+                    </MenuItem>
+                  </>
                 ) : null}
               </MenuPopup>
             </Menu>

@@ -153,7 +153,7 @@ export function SettingsView({
                   onClick={() => setTheme(entry.id)}
                   className={cn(
                     "focus-visible:ring-ring flex cursor-pointer flex-col gap-3 rounded-xl border p-3 text-left transition-colors outline-none focus-visible:ring-2",
-                    selected ? "border-primary bg-accent/50" : "border-border hover:bg-accent/30",
+                    selected ? "border-primary bg-accent/50" : "border-input hover:bg-accent/30",
                   )}
                 >
                   <ThemeWireframe className="h-24" panes={panes} />
@@ -174,11 +174,9 @@ export function SettingsView({
       {/* Theme Library */}
       <Card>
         <CardHeader className="flex flex-row items-start justify-between gap-4">
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1.5">
             <CardTitle>Theme Palette</CardTitle>
-            <CardDescription>
-              Pick independent light and dark palettes, or import a VS Code JSON color theme.
-            </CardDescription>
+            <CardDescription>Choose light and dark palettes, or import your own.</CardDescription>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <input
@@ -225,7 +223,7 @@ export function SettingsView({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {/* Default neutral palette */}
-            <div className="bg-card/60 flex items-center justify-between gap-3 rounded-xl border p-3.5">
+            <div className="border-input bg-muted/40 flex items-center justify-between gap-3 rounded-xl border p-3.5">
               <div className="min-w-0">
                 <p className="font-medium">Default</p>
                 <p className="text-muted-foreground text-xs">Neutral OKLCH monochrome</p>
@@ -258,12 +256,9 @@ export function SettingsView({
               return (
                 <div
                   key={pair.id}
-                  className="bg-card/60 flex items-center justify-between gap-3 rounded-xl border p-3.5"
+                  className="border-input bg-muted/40 flex items-center justify-between gap-3 rounded-xl border p-3.5"
                 >
-                  <div className="min-w-0">
-                    <p className="truncate font-medium">{pair.name}</p>
-                    <p className="text-muted-foreground text-xs">Built-in palette</p>
-                  </div>
+                  <p className="min-w-0 truncate font-medium">{pair.name}</p>
                   <div className="flex items-center gap-1.5">
                     <ThemeSwatch
                       name={pair.name}
@@ -290,7 +285,7 @@ export function SettingsView({
             {prefs.themes.map((custom) => (
               <div
                 key={custom.id}
-                className="bg-card/60 flex items-center justify-between gap-3 rounded-xl border p-3.5"
+                className="border-input bg-muted/40 flex items-center justify-between gap-3 rounded-xl border p-3.5"
               >
                 <div className="min-w-0">
                   <p className="truncate font-medium">{custom.name}</p>
@@ -347,7 +342,9 @@ export function SettingsView({
                 onClick={() => onSwitchServer(entry.machineIdentifier)}
                 className={cn(
                   "flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left text-sm transition-colors",
-                  active ? "border-primary bg-accent/50 font-medium" : "hover:bg-accent/30",
+                  active
+                    ? "border-primary bg-accent/50 font-medium"
+                    : "border-input hover:bg-accent/30",
                 )}
               >
                 <span className="flex min-w-0 items-center gap-2.5">
@@ -393,7 +390,9 @@ export function SettingsView({
                     }}
                     className={cn(
                       "flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left text-sm transition-colors disabled:opacity-70",
-                      isCurrent ? "border-primary bg-accent/50 font-medium" : "hover:bg-accent/30",
+                      isCurrent
+                        ? "border-primary bg-accent/50 font-medium"
+                        : "border-input hover:bg-accent/30",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">

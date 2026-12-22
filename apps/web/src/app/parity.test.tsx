@@ -545,7 +545,7 @@ const screens: readonly Screen[] = [
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
-    controls: ["Play", "Watch Together", "Mark Watched", "Download", "2005", "2h 1m"],
+    controls: ["Play", "Watch Together", "Mark Watched", "More options for", "2005", "2h 1m"],
   },
   {
     name: "details-show",

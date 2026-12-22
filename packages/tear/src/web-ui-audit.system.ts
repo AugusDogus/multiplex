@@ -127,6 +127,7 @@ const plan: readonly AuditStep[] = [
     },
     label: "home-and-chrome",
   },
+  { kind: "advance", ms: 10 },
   { kind: "web", action: { kind: "set-theme", theme: "light" } },
   { kind: "advance", ms: 10 },
   {
@@ -261,6 +262,7 @@ const plan: readonly AuditStep[] = [
     },
     label: "library-and-detail",
   },
+  { kind: "advance", ms: 10 },
   { kind: "web", action: { kind: "open-pivot", label: "Library" } },
   { kind: "advance", ms: 400 },
   {
@@ -273,6 +275,7 @@ const plan: readonly AuditStep[] = [
       step: 15,
     },
   },
+  { kind: "advance", ms: 10 },
   { kind: "web", action: { kind: "open-pivot", label: "Collections" } },
   { kind: "advance", ms: 400 },
   {
@@ -285,6 +288,7 @@ const plan: readonly AuditStep[] = [
       step: 16,
     },
   },
+  { kind: "advance", ms: 10 },
   { kind: "web", action: { kind: "open-pivot", label: "Playlists" } },
   { kind: "advance", ms: 400 },
   {
@@ -431,6 +435,7 @@ const plan: readonly AuditStep[] = [
       step: 25,
     },
   },
+  { kind: "advance", ms: 10 },
   { kind: "web", action: { kind: "set-theme", theme: "light" } },
   { kind: "advance", ms: 10 },
   {
@@ -443,6 +448,7 @@ const plan: readonly AuditStep[] = [
       step: 26,
     },
   },
+  { kind: "advance", ms: 10 },
   { kind: "web", action: { kind: "set-theme", theme: "dark" } },
 
   // 8. Mobile 390x844 (Sign-in, Home, Library Picker, Detail, Player) on dedicated mobile host

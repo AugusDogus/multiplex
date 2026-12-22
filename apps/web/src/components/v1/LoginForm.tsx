@@ -44,7 +44,7 @@ export function LoginForm({
                 <span className="sr-only">Multiplex</span>
               </div>
               <h1 className="text-xl font-bold tracking-tight">Welcome to Multiplex</h1>
-              <div className="text-muted-foreground text-center text-sm">
+              <div className="text-muted-foreground text-center text-sm text-balance">
                 Sign in with your Plex account to continue
               </div>
             </div>
@@ -78,11 +78,11 @@ export function LoginForm({
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   viewBox="0 0 24 24"
-                  className="mr-1.5 size-5"
+                  className="size-4"
                   fill="currentColor"
                   aria-hidden="true"
                 >
-                  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z" />
+                  <path d="M11.643 0H4.68l7.679 12L4.68 24h6.963l7.677-12z" />
                 </svg>
                 Continue with Plex
               </Button>
@@ -115,7 +115,7 @@ export function LoginForm({
         {showEmulator ? (
           <form
             data-emulator-form=""
-            className="frost shadow-glass flex flex-col gap-3 rounded-2xl border bg-(--glass-card) p-5"
+            className="frost shadow-glass flex flex-col gap-3 rounded-2xl border bg-(--glass-card) p-6 sm:p-8"
             onSubmit={(event) => {
               event.preventDefault();
               onEmulatorConnect(origin.trim());
@@ -137,7 +137,7 @@ export function LoginForm({
               />
             </label>
             <Button type="submit" variant="secondary" className="w-full">
-              Connect to Local Emulator
+              Connect
             </Button>
           </form>
         ) : null}

@@ -126,7 +126,7 @@ export function InviteForm(props: {
 
   return (
     <div className="flex flex-col gap-5">
-      <p className="text-muted-foreground text-sm">
+      <p className="text-muted-foreground line-clamp-2 text-sm">
         Invite friends to watch <strong className="text-foreground">{props.item.title}</strong> with
         you.
       </p>

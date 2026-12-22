@@ -13,6 +13,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
 import { SidebarInput, SidebarTrigger } from "~/components/ui/sidebar";
+import { useSidebar } from "~/components/ui/sidebar-context";
 import { cn } from "~/lib/utils";
 
 export interface AppHeaderBreadcrumb {
@@ -48,6 +49,7 @@ export function AppHeader({
   onHome,
 }: AppHeaderProps) {
   const isMac = useSyncExternalStore(subscribePlatform, isMacClient, () => false);
+  const isCollapsed = useSidebar().state === "collapsed";
   const centerLayout = center !== undefined;
   const hasCustomMobile = mobile !== undefined;
   const hasBreadcrumb = (breadcrumbs?.length ?? 0) > 0;
@@ -55,18 +57,23 @@ export function AppHeader({
 
   const leading = (
     <div className="flex min-w-0 flex-1 items-center gap-2">
-      <SidebarTrigger className="-ml-1 hidden md:inline-flex" />
+      <SidebarTrigger className="-ml-2 hidden md:inline-flex" />
 
       {hasCustomMobile ? (
         <div className="flex w-full min-w-0 items-center md:hidden">{mobile}</div>
       ) : null}
 
-      {showLogoOnMobile ? (
+      {/* On desktop the sidebar carries the brand until it is collapsed. */}
+      {showLogoOnMobile || isCollapsed ? (
         <a
           href={Route.format(Route.home)}
           aria-label="Multiplex home"
           onClick={(event) => InAppLink.follow(event, onHome)}
-          className="flex shrink-0 items-center gap-2 md:hidden"
+          className={cn(
+            "shrink-0 items-center gap-2",
+            showLogoOnMobile ? "flex" : "hidden",
+            isCollapsed ? "md:flex" : "md:hidden",
+          )}
         >
           <Command className="size-6" />
           <span className="text-base font-semibold tracking-tight">Multiplex</span>
@@ -77,17 +84,23 @@ export function AppHeader({
         <>
           <Separator orientation="vertical" className="mr-1 hidden h-4 md:block" />
           <Breadcrumb className={cn("min-w-0", hasCustomMobile ? "hidden md:block" : "flex-1")}>
-            <BreadcrumbList className="scrollbar-hide flex-nowrap overflow-x-auto md:flex-wrap md:overflow-visible">
+            <BreadcrumbList className="scrollbar-hide flex-nowrap overflow-x-auto">
               {breadcrumbs.map((crumb, index) => (
                 <Fragment key={`${crumb.label}-${index}`}>
                   {index > 0 ? <BreadcrumbSeparator /> : null}
-                  <BreadcrumbItem className="max-w-[38vw] shrink-0 truncate sm:max-w-none">
+                  <BreadcrumbItem
+                    className={
+                      index === breadcrumbs.length - 1
+                        ? "min-w-0 flex-1 md:flex-initial"
+                        : "max-w-[38vw] shrink-0 truncate sm:max-w-none"
+                    }
+                  >
                     {crumb.href && crumb.onClick ? (
                       (() => {
                         const handler = crumb.onClick;
                         return (
                           <BreadcrumbLink
-                            className="block truncate"
+                            className="block min-w-0 truncate"
                             render={
                               <a
                                 href={crumb.href}
@@ -100,7 +113,9 @@ export function AppHeader({
                         );
                       })()
                     ) : (
-                      <BreadcrumbPage className="block truncate">{crumb.label}</BreadcrumbPage>
+                      <BreadcrumbPage className="block min-w-0 truncate">
+                        {crumb.label}
+                      </BreadcrumbPage>
                     )}
                   </BreadcrumbItem>
                 </Fragment>
@@ -146,7 +161,7 @@ export function AppHeader({
           />
           <SidebarInput
             placeholder="Search"
-            className="h-8 w-56 cursor-pointer border-(--toolbar-border) bg-(--toolbar-control) pr-14 pl-8 lg:w-64 dark:bg-(--toolbar-control)"
+            className="h-8 w-56 cursor-pointer border-(--toolbar-border) bg-(--toolbar-control) pr-14 pl-5.5 lg:w-64 dark:bg-(--toolbar-control)"
             readOnly
             tabIndex={-1}
             aria-hidden="true"
@@ -171,11 +186,10 @@ export function AppHeader({
       )}
     >
       {centerLayout ? (
-        <div className="flex w-full min-w-0 items-center gap-3 px-4 py-2 md:grid md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:gap-x-2 md:py-0">
-          <div className="flex max-w-[42vw] min-w-0 shrink-0 items-center md:col-start-1 md:w-full md:max-w-none">
-            {leading}
-          </div>
-          <div className="flex min-w-0 flex-1 justify-start overflow-hidden md:col-start-2 md:justify-center">
+        <div className="flex w-full min-w-0 flex-col gap-1 px-4 py-2 md:grid md:grid-cols-[minmax(2rem,1fr)_auto_minmax(2rem,1fr)] md:items-center md:gap-x-2 md:px-8 md:py-0">
+          <div className="flex w-full min-w-0 items-center md:col-start-1">{leading}</div>
+          {/* Below `md` this is its own full-bleed row, so tabs scroll to the screen edges. */}
+          <div className="-mx-4 flex min-w-0 overflow-hidden md:col-start-2 md:mx-0 md:justify-center">
             {center}
           </div>
           <div className="hidden shrink-0 items-center justify-self-end md:col-start-3 md:flex">
@@ -183,7 +197,7 @@ export function AppHeader({
           </div>
         </div>
       ) : (
-        <div className="flex w-full min-w-0 items-center gap-2 px-4">
+        <div className="flex w-full min-w-0 items-center gap-2 px-4 md:px-8">
           {leading}
           <div className="ml-auto flex w-auto shrink-0 items-center gap-2">{search}</div>
         </div>

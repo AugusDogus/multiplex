@@ -7,7 +7,7 @@ import type { WebClient } from "../client/index";
 import type { Collection, MediaItem } from "../client/library";
 import type { Playlist } from "../client/playlists";
 import type { WatchlistEntry } from "../client/watchlist";
-import { Details, PlaylistForm } from "./Details";
+import { canRemoveFromContinueWatching, Details, PlaylistForm } from "./Details";
 import { type Catalog, Home, type WatchlistState } from "./Home";
 import { ListBody, type OpenList, type SectionExtras, SectionShelves } from "./LibraryView";
 
@@ -148,17 +148,14 @@ describe("Home watchlist shelf", () => {
 });
 
 describe("Details: Continue Watching and watchlist", () => {
-  const remove = "Remove from Continue Watching";
-
-  test("Remove from Continue Watching shows for listed or partly watched items only", () => {
-    expect(details(movie("1"), catalog({ continueWatching: [movie("1")] }), known())).toContain(
-      remove,
-    );
+  test("Remove from Continue Watching is offered for listed or partly watched items only", () => {
+    expect(canRemoveFromContinueWatching(movie("1"), [movie("1")])).toBe(true);
     expect(
-      details(movie("1", { viewOffset: 60_000, duration: 120_000 }), catalog(), known()),
-    ).toContain(remove);
-    expect(details(movie("1"), catalog({ continueWatching: [movie("2")] }), known())).not.toContain(
-      remove,
+      canRemoveFromContinueWatching(movie("1", { viewOffset: 60_000, duration: 120_000 }), []),
+    ).toBe(true);
+    expect(canRemoveFromContinueWatching(movie("1"), [movie("2")])).toBe(false);
+    expect(details(movie("1"), catalog({ continueWatching: [movie("1")] }), known())).toContain(
+      "More options for",
     );
   });
 

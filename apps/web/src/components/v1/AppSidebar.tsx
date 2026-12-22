@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowUpRight,
   BadgeCheck,
   Bell,
   ChevronsUpDown,
@@ -7,6 +8,7 @@ import {
   CreditCard,
   Home,
   LogOut,
+  type LucideIcon,
   MoreHorizontal,
   Settings,
   Sparkles,
@@ -56,6 +58,30 @@ export interface AppSidebarProps extends SidebarAllProps {
   readonly onSettings: () => void;
   readonly onSignOut: () => void;
 }
+
+/** Account pages Plex hosts itself, each opening in a new tab. */
+const PLEX_LINKS: readonly {
+  readonly label: string;
+  readonly href: string;
+  readonly icon: LucideIcon;
+}[] = [
+  {
+    label: "Plex Subscription",
+    href: "https://clients.plex.tv/subscription",
+    icon: Sparkles,
+  },
+  {
+    label: "Account",
+    href: "https://app.plex.tv/desktop/#!/settings/account",
+    icon: BadgeCheck,
+  },
+  { label: "Billing", href: "https://clients.plex.tv/users/payments", icon: CreditCard },
+  {
+    label: "Notifications",
+    href: "https://app.plex.tv/desktop/#!/settings/notifications",
+    icon: Bell,
+  },
+];
 
 function initials(name: string): string {
   return (
@@ -218,7 +244,9 @@ export function AppSidebar({
               >
                 <Avatar className="size-8 rounded-lg">
                   {avatarUrl ? <AvatarImage src={avatarUrl} alt={session.user.title} /> : null}
-                  <AvatarFallback className="rounded-lg">{userInitials}</AvatarFallback>
+                  <AvatarFallback className="bg-background rounded-lg border">
+                    {userInitials}
+                  </AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{session.user.title}</span>
@@ -236,7 +264,7 @@ export function AppSidebar({
               >
                 <MenuGroup>
                   <MenuGroupLabel className="p-0 font-normal">
-                    <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+                    <div className="flex items-center gap-2 px-2 py-1.5 text-left text-sm">
                       <Avatar className="size-8 rounded-lg">
                         {avatarUrl ? (
                           <AvatarImage src={avatarUrl} alt={session.user.title} />
@@ -256,57 +284,16 @@ export function AppSidebar({
                 </MenuGroup>
                 <MenuSeparator />
                 <MenuGroup>
-                  <MenuItem
-                    render={
-                      <a
-                        href="https://clients.plex.tv/subscription"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    <Sparkles />
-                    Plex Subscription
-                  </MenuItem>
-                </MenuGroup>
-                <MenuSeparator />
-                <MenuGroup>
-                  <MenuItem
-                    render={
-                      <a
-                        href="https://app.plex.tv/desktop/#!/settings/account"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    <BadgeCheck />
-                    Account
-                  </MenuItem>
-                  <MenuItem
-                    render={
-                      <a
-                        href="https://clients.plex.tv/users/payments"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    <CreditCard />
-                    Billing
-                  </MenuItem>
-                  <MenuItem
-                    render={
-                      <a
-                        href="https://app.plex.tv/desktop/#!/settings/notifications"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    <Bell />
-                    Notifications
-                  </MenuItem>
+                  {PLEX_LINKS.map(({ label, href, icon: Icon }) => (
+                    <MenuItem
+                      key={href}
+                      render={<a href={href} target="_blank" rel="noopener noreferrer" />}
+                    >
+                      <Icon />
+                      <span className="flex-1">{label}</span>
+                      <ArrowUpRight className="text-muted-foreground size-3.5" />
+                    </MenuItem>
+                  ))}
                 </MenuGroup>
                 <MenuSeparator />
                 <MenuItem
@@ -318,7 +305,6 @@ export function AppSidebar({
                   <Settings />
                   Settings
                 </MenuItem>
-                <MenuSeparator />
                 <MenuItem onClick={onSignOut}>
                   <LogOut />
                   Log out

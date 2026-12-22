@@ -46,6 +46,11 @@ function formatBitrate(kbps: number): string {
   return kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${Math.round(kbps)} kbps`;
 }
 
+/** Part rows minus the facts its version already shows with the same value. */
+function withoutRepeats(rows: readonly InfoRow[], shown: readonly InfoRow[]): readonly InfoRow[] {
+  return rows.filter((row) => !shown.some((s) => s.label === row.label && s.value === row.value));
+}
+
 function streamKind(streamType: number): string {
   if (streamType === 1) return "Video";
   if (streamType === 2) return "Audio";
@@ -115,10 +120,10 @@ export function MediaInfoDialog({
       <DialogPopup className="max-h-[85vh] gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="border-b p-6 pb-4">
           <DialogTitle>Media Info</DialogTitle>
-          <DialogDescription className="line-clamp-1">{current?.title ?? ""}</DialogDescription>
+          <DialogDescription className="pr-8 text-pretty">{current?.title ?? ""}</DialogDescription>
         </DialogHeader>
 
-        <DialogPanel className="px-6 py-4">
+        <DialogPanel className="px-6 py-4 in-[[data-slot=dialog-popup]:has([data-slot=dialog-header])]:pt-4">
           {loading ? (
             <div className="flex items-center justify-center py-10">
               <Spinner className="size-5" />
@@ -201,7 +206,7 @@ export function MediaInfoDialog({
                               </span>
                             </div>
                           ) : null}
-                          <InfoRows rows={partRows} />
+                          <InfoRows rows={withoutRepeats(partRows, versionRows)} />
 
                           {(part.Stream ?? []).map((stream) => (
                             <div

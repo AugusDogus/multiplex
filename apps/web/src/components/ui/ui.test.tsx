@@ -441,9 +441,9 @@ describe("settings popover polish", () => {
     );
   });
 
-  test("the popover grows from its trigger corner, never from nothing", () => {
+  test("the popover grows from the gear button, never from nothing", () => {
     const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
-    expect(html).toContain("origin-bottom-right");
+    expect(html).toContain("origin-[calc(100%-3.5rem)_100%]");
     expect(html).toContain("zoom-in-95");
     expect(html).not.toContain("scale-0");
   });

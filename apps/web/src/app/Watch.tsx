@@ -729,7 +729,7 @@ export function TogetherSession(props: {
         role="dialog"
         aria-label="Watch Together"
         aria-modal="true"
-        className="bg-background/90 fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto p-4 backdrop-blur-xl"
+        className="bg-background fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto p-4"
       >
         <div className="flex w-full max-w-4xl flex-col gap-4">
           {banner}

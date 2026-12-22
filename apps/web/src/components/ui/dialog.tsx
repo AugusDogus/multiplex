@@ -28,7 +28,7 @@ export function DialogBackdrop({
   return (
     <DialogPrimitive.Backdrop
       className={cn(
-        "fixed inset-0 z-50 bg-(--scrim) backdrop-blur-sm transition-all duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0",
+        "fixed inset-0 z-50 bg-(--scrim) backdrop-blur-sm transition-all duration-200 data-closed:pointer-events-none data-ending-style:opacity-0 data-starting-style:opacity-0",
         className,
       )}
       data-slot="dialog-backdrop"
@@ -87,7 +87,7 @@ export function DialogPopup({
           {showCloseButton && (
             <DialogPrimitive.Close
               aria-label="Close"
-              className="absolute end-2 top-2"
+              className="absolute end-4 top-4.5"
               render={<Button size="icon" variant="ghost" />}
               {...closeProps}
             >
@@ -152,7 +152,7 @@ export function DialogTitle({
 }: DialogPrimitive.Title.Props): React.ReactElement {
   return (
     <DialogPrimitive.Title
-      className={cn("font-heading text-xl leading-none font-semibold", className)}
+      className={cn("font-heading text-xl leading-tight font-semibold", className)}
       data-slot="dialog-title"
       {...props}
     />

@@ -1,7 +1,6 @@
-import { Command, Home as HomeIcon, Loader2, Search } from "lucide-react";
+import { Command, Home as HomeIcon, Loader2 } from "lucide-react";
 import { Skelly } from "use-skelly/react";
 import type { VerifiedServer } from "../client/discovery";
-import { Button } from "../components/ui/button";
 import {
   Sidebar,
   SidebarContent,
@@ -15,6 +14,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "../components/ui/sidebar";
+import { Skeleton } from "../components/ui/skeleton";
 import { cn } from "../lib/utils";
 import { type Catalog, Home } from "./Home";
 
@@ -127,7 +127,7 @@ export function LoadingShell(props: { readonly label: string }) {
               <SidebarMenuItem>
                 <SidebarMenuButton size="lg">
                   <div className="text-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                    <Command className="size-5" />
+                    <Command className="size-6" />
                   </div>
                   <div className="grid flex-1 text-left text-sm leading-tight">
                     <span className="truncate font-medium">Multiplex</span>
@@ -143,7 +143,7 @@ export function LoadingShell(props: { readonly label: string }) {
             <Skelly name="sidebar-v1" loading visual="shimmer">
               <SidebarGroup>
                 <SidebarMenu>
-                  {["Home", "Movies", "TV Shows", "Watch Together", "More"].map((item) => (
+                  {["Home", "Movies", "TV Shows", "More"].map((item) => (
                     <SidebarMenuItem key={item}>
                       <SidebarMenuButton>
                         <HomeIcon />
@@ -173,23 +173,13 @@ export function LoadingShell(props: { readonly label: string }) {
         </Sidebar>
 
         <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
-          <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center border-b border-(--toolbar-border) bg-(--toolbar-background) px-4 text-(--toolbar-foreground)">
-            <SidebarTrigger className="-ml-1 hidden md:inline-flex" />
-            <div className="ml-auto">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled
-                className="text-muted-foreground h-8 gap-2 rounded-lg bg-(--toolbar-control) px-2.5 text-sm font-normal"
-              >
-                <Search className="size-3.5" />
-                <span className="hidden sm:inline">Search</span>
-                <kbd className="bg-muted text-muted-foreground hidden rounded px-1.5 py-0.5 font-mono text-[10px] sm:inline-block">
-                  ⌘K
-                </kbd>
-              </Button>
+          <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center border-b border-(--toolbar-border) bg-(--toolbar-background) px-4 text-(--toolbar-foreground) md:px-8">
+            <SidebarTrigger className="-ml-2 hidden md:inline-flex" />
+            <div className="flex items-center gap-2 md:hidden">
+              <Command aria-hidden="true" className="size-6" />
+              <span className="text-base font-semibold tracking-tight">Multiplex</span>
             </div>
+            <Skeleton className="ml-auto hidden h-8 w-56 rounded-lg md:block lg:w-64" />
           </header>
           <Home
             catalog={placeholderCatalog}

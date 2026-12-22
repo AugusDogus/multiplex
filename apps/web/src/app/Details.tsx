@@ -7,12 +7,14 @@ import {
   EyeOff,
   FileText,
   ListPlus,
+  MoreHorizontal,
   Play,
   Share2,
   Star,
+  Trash2,
   Users,
 } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
@@ -23,9 +25,12 @@ import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../components/ui/menu";
+import { Spinner as ButtonSpinner } from "../components/ui/spinner";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { MediaProgressBar } from "../components/v1/MediaProgressBar";
+import { useMediaQuery } from "../hooks/use-media-query";
 import { cn } from "../lib/utils";
 import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
 import { ListSkelly, Spinner } from "./Loading";
@@ -79,7 +84,6 @@ export function Details(
   },
 ) {
   const { client, catalog, item } = props;
-  const posterActions = usePosterActions();
   const actions: Actions = {
     onSelect: props.onSelect,
     onPlay: props.onPlay,
@@ -88,6 +92,7 @@ export function Details(
   const playable = Library.isPlayable(item);
   const backdropSrc = useServerImage(item.grandparentArt ?? item.art ?? item.thumb);
   const posterSrc = useServerImage(itemPosterThumb(item));
+  const [failedPoster, setFailedPoster] = useState<string | undefined>(undefined);
   const remaining =
     item.viewOffset && item.duration && item.viewOffset < item.duration
       ? Format.remainingTime(item.duration, item.viewOffset)
@@ -126,16 +131,17 @@ export function Details(
           </div>
         ) : null}
 
-        <div className="relative grid grid-cols-[108px_minmax(0,1fr)] items-center gap-x-4 gap-y-4 px-4 py-5 md:px-8 lg:grid-cols-[210px_minmax(0,1fr)] lg:items-start lg:gap-x-8 lg:gap-y-5 lg:p-8">
+        <div className="relative grid grid-cols-[108px_minmax(0,1fr)] items-center gap-x-4 gap-y-4 px-4 py-5 md:px-8 lg:grid-cols-[210px_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8 lg:gap-y-5 lg:p-8">
           {/* Poster */}
           <div className="flex flex-col gap-2 self-start lg:row-span-2">
             <div className="bg-muted ring-border relative aspect-2/3 w-full overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl">
-              {posterSrc ? (
+              {posterSrc && posterSrc !== failedPoster ? (
                 <img
                   src={posterSrc}
-                  alt={item.title}
+                  alt=""
                   className="size-full rounded-[inherit] object-cover"
                   decoding="async"
+                  onError={() => setFailedPoster(posterSrc)}
                 />
               ) : (
                 <div className="flex size-full items-center justify-center">
@@ -168,7 +174,7 @@ export function Details(
               ) : null}
               <Badge variant="outline">{catalog.server.name}</Badge>
             </div>
-            <h1 className="text-xl font-semibold tracking-tight text-balance sm:text-2xl lg:text-4xl lg:font-bold">
+            <h1 className="text-lg leading-snug font-semibold tracking-tight text-pretty sm:text-2xl sm:text-balance lg:text-4xl lg:leading-10 lg:font-bold">
               {item.title}
             </h1>
             {secondaryTitle ? (
@@ -220,83 +226,18 @@ export function Details(
 
           {/* Actions & Summary */}
           <div className="col-span-2 flex min-w-0 flex-col gap-4 lg:col-span-1">
-            <div className="flex flex-col gap-2.5 pt-0.5 lg:order-2 lg:pt-1">
-              {playable || canWatchTogether(item) ? (
-                <div className="flex flex-wrap items-center gap-2 lg:gap-2.5">
-                  {playable ? (
-                    <Button
-                      type="button"
-                      size="lg"
-                      className="min-h-11 flex-1 sm:flex-none"
-                      onClick={() => props.onPlay(item)}
-                    >
-                      <Play className="fill-current" />
-                      {item.viewOffset ? "Resume" : "Play"}
-                    </Button>
-                  ) : null}
-                  {canWatchTogether(item) ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="lg"
-                      className="min-h-11 flex-1 sm:flex-none"
-                      onClick={() => props.onWatchTogether(item)}
-                    >
-                      <Users />
-                      Watch Together
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-2">
-                {Library.canMarkWatched(item) ? (
-                  <WatchedToggle
-                    client={client}
-                    server={catalog.server}
-                    item={item}
-                    onChanged={props.onChanged}
-                  />
-                ) : null}
-                <WatchlistToggle
-                  watchlist={props.watchlist}
-                  item={item}
-                  onSet={props.onSetWatchlist}
-                />
-                <RemoveFromContinueWatching
-                  item={item}
-                  listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
-                  onRemove={props.onRemoveFromContinueWatching}
-                />
-                <ShareButton title={item.title} />
-                {posterActions && (item.Media?.length ?? 0) > 0 ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => posterActions.onGetInfo(item)}
-                  >
-                    <FileText />
-                    Get Info
-                  </Button>
-                ) : null}
-                <DownloadButton client={client} server={catalog.server} item={item} />
-              </div>
-            </div>
+            <HeroActions {...props} />
 
             {item.summary ? (
               <p className="text-muted-foreground max-w-3xl text-sm leading-6 text-pretty lg:order-1 lg:text-base">
                 {item.summary}
               </p>
             ) : null}
-
-            <div className="lg:order-3">
-              <AddToPlaylist client={client} server={catalog.server} item={item} />
-            </div>
           </div>
         </div>
       </section>
 
-      {/* v1 TechnicalDetails 3-column grid */}
+      {/* v1 TechnicalDetails grid */}
       <TechnicalDetails item={item} />
 
       {/* Children (Seasons / Episodes / Tracks) */}
@@ -314,7 +255,255 @@ export function Details(
   );
 }
 
-function ShareButton({ title }: { readonly title: string }) {
+type DetailsProps = Parameters<typeof Details>[0];
+
+/** The Continue Watching episode a show's own page resumes, if there is one. */
+export function resumeEpisode(
+  show: MediaItem,
+  continueWatching: readonly MediaItem[],
+): MediaItem | undefined {
+  if (show.type !== "show") return undefined;
+  return continueWatching.find(
+    (i) => i.type === "episode" && i.grandparentRatingKey === show.ratingKey,
+  );
+}
+
+/** Applies to an item in the Continue Watching row, or one with its own resume point. */
+export function canRemoveFromContinueWatching(
+  item: MediaItem,
+  continueWatching: readonly MediaItem[],
+): boolean {
+  return (
+    continueWatching.some((i) => i.ratingKey === item.ratingKey) ||
+    Boolean(item.viewOffset && item.viewOffset > 0)
+  );
+}
+
+type OverflowAction = {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly run: () => void;
+  readonly destructive?: boolean;
+  readonly busy?: boolean;
+  /** Set when the row already draws this action from `md` up. */
+  readonly mobileOnly?: boolean;
+  /** Set when the result shows on the item itself. */
+  readonly keepOpen?: boolean;
+};
+
+const secondaryButton = "min-h-11 min-w-11 md:min-h-0 md:min-w-0";
+
+function HeroActions(props: DetailsProps) {
+  const { client, catalog, item } = props;
+  const { server } = catalog;
+  const posterActions = usePosterActions();
+  const isMobile = useMediaQuery("max-md");
+  const watched = useWatched(client, server, item, props.onChanged);
+  const download = useDownload(client, server, item);
+  const share = useShareLink();
+  const [removing, setRemoving] = useState(false);
+  const [playlistOpen, setPlaylistOpen] = useState(false);
+
+  const resume = resumeEpisode(item, catalog.continueWatching);
+  const resumeCode = resume ? Library.episodeCode(resume) : undefined;
+  const primary = resume
+    ? { target: resume, label: resumeCode ? `Resume ${resumeCode}` : "Resume" }
+    : Library.isPlayable(item)
+      ? { target: item, label: item.viewOffset ? "Resume" : "Play" }
+      : undefined;
+  const watchTogether = canWatchTogether(item);
+  const canAddToPlaylist = Playlists.typeOf(item) !== undefined;
+
+  async function remove() {
+    setRemoving(true);
+    await props.onRemoveFromContinueWatching(item);
+    setRemoving(false);
+  }
+
+  const overflow: OverflowAction[] = [];
+  if (watchTogether)
+    overflow.push({
+      id: "watch-together",
+      label: "Watch Together",
+      icon: <Users />,
+      run: () => props.onWatchTogether(item),
+      mobileOnly: true,
+    });
+  if (canAddToPlaylist)
+    overflow.push({
+      id: "playlist",
+      label: "Add to Playlist",
+      icon: <ListPlus />,
+      run: () => setPlaylistOpen(true),
+      mobileOnly: true,
+    });
+  if (watched.canMarkUnwatched)
+    overflow.push({
+      id: "unwatched",
+      label: "Mark Unwatched",
+      icon: <EyeOff />,
+      run: () => void watched.set(false),
+      busy: watched.state.kind === "Saving" && !watched.state.target,
+    });
+  if (posterActions && (item.Media?.length ?? 0) > 0)
+    overflow.push({
+      id: "info",
+      label: "Get Info",
+      icon: <FileText />,
+      run: () => posterActions.onGetInfo(item),
+    });
+  if (download.available)
+    overflow.push({
+      id: "download",
+      label: "Download",
+      icon: <Download />,
+      run: () => void download.save(),
+      busy: download.state.kind === "Downloading",
+    });
+  overflow.push({
+    id: "share",
+    label: share.copied ? "Link copied" : "Share",
+    icon: share.copied ? <Check /> : <Share2 />,
+    run: () => void share.copy(),
+    keepOpen: true,
+  });
+  if (canRemoveFromContinueWatching(item, catalog.continueWatching))
+    overflow.push({
+      id: "remove",
+      label: "Remove from Continue Watching",
+      icon: <Trash2 />,
+      run: () => void remove(),
+      destructive: true,
+      busy: removing,
+    });
+
+  return (
+    <div className="flex flex-col gap-2.5 pt-0.5 lg:order-2 lg:pt-1">
+      {/* One row on mobile; from md up, primary actions sit above the secondary ones. */}
+      <div className="flex flex-wrap items-center gap-2 md:flex-col md:items-start md:gap-2.5">
+        {primary || watchTogether ? (
+          <div className="contents md:flex md:flex-wrap md:items-center md:gap-2.5">
+            {primary ? (
+              <Button
+                type="button"
+                size="lg"
+                className="min-h-11 flex-1 md:flex-none"
+                onClick={() => props.onPlay(primary.target)}
+              >
+                <Play className="fill-current" />
+                {primary.label}
+              </Button>
+            ) : null}
+            {watchTogether ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                className="hidden min-h-11 md:inline-flex"
+                onClick={() => props.onWatchTogether(item)}
+              >
+                <Users />
+                Watch Together
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="contents md:flex md:flex-wrap md:items-center md:gap-2">
+          {watched.canMarkWatched ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={cn(secondaryButton, !primary && "flex-1 md:flex-none")}
+              disabled={watched.state.kind === "Saving"}
+              loading={watched.state.kind === "Saving" && watched.state.target}
+              onClick={() => void watched.set(true)}
+            >
+              <Check />
+              <span className={cn(primary && "sr-only md:not-sr-only")}>Mark Watched</span>
+            </Button>
+          ) : null}
+          <WatchlistToggle watchlist={props.watchlist} item={item} onSet={props.onSetWatchlist} />
+          {canAddToPlaylist ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="hidden md:inline-flex"
+              aria-expanded={playlistOpen}
+              onClick={() => setPlaylistOpen((open) => !open)}
+            >
+              <ListPlus />
+              Add to Playlist
+            </Button>
+          ) : null}
+          <OverflowMenu
+            title={item.title}
+            actions={overflow.filter((action) => isMobile || !action.mobileOnly)}
+          />
+        </div>
+      </div>
+
+      <ActionError state={watched.state} />
+      <ActionError state={download.state} />
+
+      {playlistOpen ? <AddToPlaylist client={client} server={server} item={item} /> : null}
+    </div>
+  );
+}
+
+function ActionError({ state }: { readonly state: Saving | Marking }) {
+  if (state.kind !== "Failed") return null;
+  return (
+    <p className="text-destructive text-sm" role="alert">
+      {state.message}
+    </p>
+  );
+}
+
+function OverflowMenu(props: {
+  readonly title: string;
+  readonly actions: readonly OverflowAction[];
+}) {
+  const busy = props.actions.some((action) => action.busy);
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className={secondaryButton}
+            aria-label={`More options for ${props.title}`}
+            aria-busy={busy || undefined}
+          />
+        }
+      >
+        {busy ? <ButtonSpinner /> : <MoreHorizontal />}
+      </MenuTrigger>
+      <MenuPopup align="end">
+        {props.actions.map((action, index) => (
+          <Fragment key={action.id}>
+            {action.destructive && index > 0 ? <MenuSeparator /> : null}
+            <MenuItem
+              variant={action.destructive ? "destructive" : "default"}
+              closeOnClick={!action.keepOpen}
+              disabled={action.busy ?? false}
+              onClick={action.run}
+            >
+              {action.icon}
+              {action.label}
+            </MenuItem>
+          </Fragment>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+function useShareLink() {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -325,7 +514,7 @@ function ShareButton({ title }: { readonly title: string }) {
     [],
   );
 
-  async function copyLink() {
+  async function copy() {
     if (typeof window === "undefined" || !navigator.clipboard) return;
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -337,16 +526,109 @@ function ShareButton({ title }: { readonly title: string }) {
     }
   }
 
+  return { copied, copy };
+}
+
+type Saving =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Downloading" }
+  | { readonly kind: "Failed"; readonly message: string };
+
+const releaseDownloadMs = 60_000;
+
+function useDownload(client: WebClient, server: VerifiedServer, item: MediaItem) {
+  const [state, setState] = useState<Saving>({ kind: "Idle" });
+  async function save() {
+    setState({ kind: "Downloading" });
+    const result = await runResult(client.download(server, item));
+    if (Result.isFailure(result))
+      return setState({
+        kind: "Failed",
+        message: `${describe(result.failure)} Nothing was saved; try Download again.`,
+      });
+    const href = URL.createObjectURL(result.success.blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = result.success.filename;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), releaseDownloadMs);
+    setState({ kind: "Idle" });
+  }
+  return { available: Result.isSuccess(Library.downloadUrl(server, item)), state, save };
+}
+
+type Marking =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Saving"; readonly target: boolean }
+  | { readonly kind: "Failed"; readonly message: string };
+
+function useWatched(
+  client: WebClient,
+  server: VerifiedServer,
+  item: MediaItem,
+  onChanged: () => void,
+) {
+  const [watched, setWatched] = useState(() => Library.isWatched(item));
+  const [hasProgress, setHasProgress] = useState(() => Library.hasWatchProgress(item));
+  const [state, setState] = useState<Marking>({ kind: "Idle" });
+  async function set(target: boolean) {
+    if (state.kind === "Saving") return;
+    setState({ kind: "Saving", target });
+    const result = await runResult(
+      target ? client.scrobble(server, item.ratingKey) : client.unscrobble(server, item.ratingKey),
+    );
+    if (Result.isFailure(result))
+      return setState({ kind: "Failed", message: describe(result.failure) });
+    setWatched(target);
+    setHasProgress(target);
+    setState({ kind: "Idle" });
+    onChanged();
+  }
+  const applies = Library.canMarkWatched(item);
+  return {
+    canMarkWatched: applies && !watched,
+    canMarkUnwatched: applies && (watched || hasProgress),
+    state,
+    set,
+  };
+}
+
+function WatchlistToggle(props: {
+  readonly watchlist: WatchlistState;
+  readonly item: MediaItem;
+  readonly onSet: (item: MediaItem, on: boolean) => Promise<boolean>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const discoverKey = Watchlist.keyOf(props.item);
+  if (
+    props.watchlist.kind !== "Known" ||
+    discoverKey === undefined ||
+    props.item.type === "episode"
+  )
+    return null;
+  const listed = Watchlist.has(props.watchlist.entries, discoverKey);
+  async function toggle() {
+    setSaving(true);
+    await props.onSet(props.item, !listed);
+    setSaving(false);
+  }
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      aria-label={`Share ${title}`}
-      onClick={() => void copyLink()}
+      className={secondaryButton}
+      aria-pressed={listed}
+      loading={saving}
+      onClick={toggle}
     >
-      {copied ? <Check /> : <Share2 />}
-      {copied ? "Link copied" : "Share"}
+      {listed ? <BookmarkCheck /> : <Bookmark />}
+      <span className="sr-only md:not-sr-only">
+        {listed ? "Remove from Watchlist" : "Add to Watchlist"}
+      </span>
     </Button>
   );
 }
@@ -407,7 +689,7 @@ function TechnicalDetails({ item }: { readonly item: MediaItem }) {
   if (rows.length === 0) return null;
 
   return (
-    <section className="bg-card grid gap-4 rounded-xl border p-4 text-sm sm:grid-cols-3">
+    <section className="bg-card grid gap-4 rounded-xl border p-4 text-sm sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
       {rows.map((row) => (
         <div key={row.label} className="flex flex-col gap-1">
           <span className="text-muted-foreground text-xs">{row.label}</span>
@@ -471,181 +753,7 @@ function CastMember({
   );
 }
 
-type Saving =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Downloading" }
-  | { readonly kind: "Failed"; readonly message: string };
-
-const releaseDownloadMs = 60_000;
-
-function DownloadButton(props: {
-  readonly client: WebClient;
-  readonly server: VerifiedServer;
-  readonly item: MediaItem;
-}) {
-  const { client, server, item } = props;
-  const [state, setState] = useState<Saving>({ kind: "Idle" });
-  if (Result.isFailure(Library.downloadUrl(server, item))) return null;
-  async function save() {
-    setState({ kind: "Downloading" });
-    const result = await runResult(client.download(server, item));
-    if (Result.isFailure(result))
-      return setState({
-        kind: "Failed",
-        message: `${describe(result.failure)} Nothing was saved; try Download again.`,
-      });
-    const href = URL.createObjectURL(result.success.blob);
-    const link = document.createElement("a");
-    link.href = href;
-    link.download = result.success.filename;
-    link.rel = "noopener";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(href), releaseDownloadMs);
-    setState({ kind: "Idle" });
-  }
-  return (
-    <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={`Download ${item.title}`}
-        loading={state.kind === "Downloading"}
-        onClick={save}
-      >
-        <Download />
-        Download
-      </Button>
-      {state.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {state.message}
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-function WatchedToggle(props: {
-  readonly client: WebClient;
-  readonly server: VerifiedServer;
-  readonly item: MediaItem;
-  readonly onChanged: () => void;
-}) {
-  const { client, server, item } = props;
-  const [watched, setWatched] = useState(() => Library.isWatched(item));
-  const [hasProgress, setHasProgress] = useState(() => Library.hasWatchProgress(item));
-  const [state, setState] = useState<
-    | { readonly kind: "Idle" }
-    | { readonly kind: "Saving"; readonly target: boolean }
-    | { readonly kind: "Failed"; readonly message: string }
-  >({ kind: "Idle" });
-  async function set(target: boolean) {
-    setState({ kind: "Saving", target });
-    const result = await runResult(
-      target ? client.scrobble(server, item.ratingKey) : client.unscrobble(server, item.ratingKey),
-    );
-    if (Result.isFailure(result))
-      return setState({ kind: "Failed", message: describe(result.failure) });
-    setWatched(target);
-    setHasProgress(target);
-    setState({ kind: "Idle" });
-    props.onChanged();
-  }
-  const showMarkWatched = !watched;
-  const showMarkUnwatched = watched || hasProgress;
-  return (
-    <>
-      {showMarkWatched ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={state.kind === "Saving"}
-          loading={state.kind === "Saving" && state.target}
-          onClick={() => void set(true)}
-        >
-          <Check />
-          Mark Watched
-        </Button>
-      ) : null}
-      {showMarkUnwatched ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={state.kind === "Saving"}
-          loading={state.kind === "Saving" && !state.target}
-          onClick={() => void set(false)}
-        >
-          <EyeOff />
-          Mark Unwatched
-        </Button>
-      ) : null}
-      {state.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {state.message}
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-function RemoveFromContinueWatching(props: {
-  readonly item: MediaItem;
-  readonly listed: boolean;
-  readonly onRemove: (item: MediaItem) => Promise<boolean>;
-}) {
-  const [saving, setSaving] = useState(false);
-  if (!props.listed && props.item.viewOffset === undefined) return null;
-  async function remove() {
-    setSaving(true);
-    await props.onRemove(props.item);
-    setSaving(false);
-  }
-  return (
-    <Button type="button" variant="outline" size="sm" loading={saving} onClick={remove}>
-      <EyeOff />
-      Remove from Continue Watching
-    </Button>
-  );
-}
-
-function WatchlistToggle(props: {
-  readonly watchlist: WatchlistState;
-  readonly item: MediaItem;
-  readonly onSet: (item: MediaItem, on: boolean) => Promise<boolean>;
-}) {
-  const [saving, setSaving] = useState(false);
-  const discoverKey = Watchlist.keyOf(props.item);
-  if (
-    props.watchlist.kind !== "Known" ||
-    discoverKey === undefined ||
-    props.item.type === "episode"
-  )
-    return null;
-  const listed = Watchlist.has(props.watchlist.entries, discoverKey);
-  async function toggle() {
-    setSaving(true);
-    await props.onSet(props.item, !listed);
-    setSaving(false);
-  }
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      aria-pressed={listed}
-      loading={saving}
-      onClick={toggle}
-    >
-      {listed ? <BookmarkCheck /> : <Bookmark />}
-      {listed ? "Remove from Watchlist" : "Add to Watchlist"}
-    </Button>
-  );
-}
-
+/** The playlist form under the hero actions; mounted only once the viewer asks for it. */
 function AddToPlaylist(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
@@ -653,10 +761,8 @@ function AddToPlaylist(props: {
 }) {
   const { client, server, item } = props;
   const [playlists, setPlaylists] = useState<Load<readonly Playlist[]>>({ kind: "Loading" });
-  const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!open || Playlists.typeOf(item) === undefined) return;
     let cancelled = false;
     setPlaylists({ kind: "Loading" });
     runResult(client.playlists(server)).then((result) => {
@@ -670,20 +776,7 @@ function AddToPlaylist(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, server, item, open]);
-
-  if (Playlists.typeOf(item) === undefined) return null;
-
-  if (!open) {
-    return (
-      <div>
-        <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>
-          <ListPlus />
-          Add to playlist
-        </Button>
-      </div>
-    );
-  }
+  }, [client, server, item]);
 
   if (playlists.kind === "Loading") {
     return (
@@ -969,6 +1062,7 @@ function EpisodeCard({
   readonly onWatchTogether: (item: MediaItem) => void;
 }) {
   const thumb = useServerImage(episode.thumb ?? episode.art);
+  const [failedThumb, setFailedThumb] = useState<string | undefined>(undefined);
   const progress = Library.progress(episode);
   const code = Library.episodeCode(episode);
   const dur = runtime(episode.duration);
@@ -982,12 +1076,13 @@ function EpisodeCard({
           aria-label={`View details for ${episode.title}`}
           className="block size-full cursor-pointer text-left"
         >
-          {thumb ? (
+          {thumb && thumb !== failedThumb ? (
             <img
               src={thumb}
-              alt={`${episode.title} thumbnail`}
+              alt=""
               className="size-full rounded-[inherit] object-cover transition-transform duration-200 group-hover:scale-105"
               decoding="async"
+              onError={() => setFailedThumb(thumb)}
             />
           ) : (
             <div className="flex size-full items-center justify-center">
@@ -998,7 +1093,7 @@ function EpisodeCard({
           {progress !== undefined && progress > 0 ? (
             <MediaProgressBar
               value={progress * 100}
-              className="absolute right-0 bottom-0 left-0 h-1 bg-black/40"
+              className="absolute right-0 bottom-0 left-0 h-1 bg-white/25"
               fillClassName="bg-primary"
             />
           ) : null}
@@ -1031,6 +1126,7 @@ function EpisodeCard({
               type="button"
               variant="ghost"
               size="icon-xs"
+              className="-my-1 sm:-my-0.5"
               aria-label={`Watch Together ${episode.title}`}
               onClick={() => onWatchTogether(episode)}
             >

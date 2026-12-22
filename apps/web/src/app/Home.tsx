@@ -142,6 +142,7 @@ export function ItemTile(props: {
       shape={cardShape(item)}
       href={Route.format({ kind: "Item", ratingKey: item.ratingKey })}
       progress={Library.progress(item)}
+      watched={Library.isWatched(item)}
       onOpen={() => props.onSelect(item)}
       onPlay={props.onPlay && Library.isPlayable(item) ? () => props.onPlay?.(item) : undefined}
       onWatchTogether={
@@ -283,6 +284,7 @@ export function Home(props: HomeProps) {
                   loading ? undefined : Route.format({ kind: "Item", ratingKey: item.ratingKey })
                 }
                 progress={loading ? undefined : Library.progress(item)}
+                watched={!loading && Library.isWatched(item)}
                 priority={index < 6}
                 skeleton={loading}
                 onOpen={() => props.onSelect(item)}
@@ -435,6 +437,7 @@ export function Home(props: HomeProps) {
                     loading ? undefined : Route.format({ kind: "Item", ratingKey: item.ratingKey })
                   }
                   progress={loading ? undefined : Library.progress(item)}
+                  watched={!loading && Library.isWatched(item)}
                   priority={index < 6}
                   skeleton={loading}
                   onOpen={() => props.onSelect(item)}

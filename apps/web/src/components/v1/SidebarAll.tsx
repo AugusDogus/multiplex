@@ -146,7 +146,7 @@ function ServerLibraryGroup({
     return (
       <SidebarGroup>
         <div className="flex items-center justify-between">
-          <SidebarGroupLabel className="min-w-0 gap-2">
+          <SidebarGroupLabel className="min-w-0 flex-1 shrink gap-2">
             <span className="truncate">{server.name}</span>
             <Tooltip>
               <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
@@ -162,7 +162,7 @@ function ServerLibraryGroup({
             onRetry={() => onRetryServer(server.machineIdentifier)}
           />
         </div>
-        <p className="text-sidebar-muted-foreground px-2 pb-1 text-xs">No libraries available</p>
+        <p className="text-sidebar-muted-foreground px-2 pb-1 text-xs">Server offline</p>
       </SidebarGroup>
     );
 

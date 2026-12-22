@@ -185,7 +185,7 @@ export function LibraryPivotTabs({ active, onSelect, className }: LibraryPivotTa
       ref={scrollRef}
       aria-label="Library views"
       className={cn(
-        "scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-2 overflow-x-auto bg-transparent py-0.5 md:w-fit md:gap-1 md:rounded-full md:p-1",
+        "scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1",
         className,
       )}
     >
@@ -215,7 +215,7 @@ export function LibraryPivotTabs({ active, onSelect, className }: LibraryPivotTa
             aria-pressed={isActive}
             onClick={() => onSelect(pivot.id)}
             className={cn(
-              "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none md:rounded-full md:border-0 @5xl/appheader:gap-2 @5xl/appheader:px-4",
+              "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none md:rounded-full md:border-0 @2xl/appheader:px-3 @2xl/appheader:text-sm @5xl/appheader:gap-2 @5xl/appheader:px-4",
               isActive
                 ? "text-foreground"
                 : "text-muted-foreground hover:border-border/60 hover:bg-muted/50 hover:text-foreground md:hover:bg-transparent",

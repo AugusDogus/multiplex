@@ -949,8 +949,9 @@ export function Transport(props: TransportProps) {
                 <PlayerIcon name="skipForward" />
               </button>
             </div>
-            <div className="flex items-center justify-end gap-1.5" data-side="end">
-              <div className="flex items-center gap-2">
+            <div className="-mr-2.5 flex items-center justify-end gap-1.5" data-side="end">
+              {/* Phones use hardware volume; dropping it there keeps Play/Pause centered. */}
+              <div className="hidden items-center gap-0 sm:mr-2 sm:flex">
                 <button
                   type="button"
                   className={iconButtonClass}
@@ -968,7 +969,7 @@ export function Transport(props: TransportProps) {
                 <div className="relative">
                   <button
                     type="button"
-                    className={iconButtonClass}
+                    className={cn(iconButtonClass, "aria-expanded:bg-white/15")}
                     aria-expanded={settingsOpen}
                     aria-label="Settings"
                     onClick={() => setSettingsOpen((open) => !open)}

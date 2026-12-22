@@ -22,7 +22,8 @@ export function activeGroup(groups: readonly SettingsGroup[], remembered: string
  * Settings popover above the transport. A compact segmented tab strip (Audio, Subtitles,
  * Quality, Speed) always stays in view; only the open tab's radio list scrolls, inside a
  * height bound that keeps the popover clear of the scrubber. Groups with fewer than two
- * choices are omitted, since there is nothing to pick.
+ * choices are omitted, since there is nothing to pick. It scales from the gear's center, 3.5rem
+ * in from the popover's right edge.
  */
 export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[] }) {
   const groups = props.groups.filter((g) => g.choices.length > 1);
@@ -30,7 +31,7 @@ export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[
   const active = activeGroup(groups, remembered);
   return (
     <div
-      className="animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 grid max-h-[min(22rem,65vh)] w-72 origin-bottom-right grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border border-white/15 bg-black/85 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6"
+      className="animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 grid max-h-[min(22rem,65vh)] w-72 origin-[calc(100%-3.5rem)_100%] grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border border-white/15 bg-black/85 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6"
       role="dialog"
       aria-label="Playback settings"
     >
@@ -91,10 +92,8 @@ export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[
                     type="button"
                     role="radio"
                     className={cn(
-                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
-                      selected
-                        ? "bg-white/12 font-medium text-white"
-                        : "text-white/80 hover:bg-white/10 hover:text-white",
+                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-white/10",
+                      selected ? "font-medium text-white" : "text-white/70 hover:text-white",
                     )}
                     aria-checked={selected}
                     onClick={() => active.onSelect(choice.id)}

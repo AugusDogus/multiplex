@@ -1,5 +1,5 @@
 import { Effect, Option, Result } from "effect";
-import { Command, Play, Users } from "lucide-react";
+import { Command, Copy, Play, Users } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Auth, type Pin, type Session } from "../client/auth";
@@ -778,50 +778,55 @@ export function App() {
           ) : (
             <>
               <div className="flex flex-col items-center gap-2">
-                <span className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
-                  Link this browser
-                </span>
+                <h1 className="text-xl font-bold tracking-tight">Link this browser</h1>
                 <button
                   type="button"
                   aria-label={`Copy PIN ${pin.code.split("").join(" ")}`}
                   onClick={() => void navigator.clipboard?.writeText(pin.code)}
-                  className="bg-muted hover:bg-accent cursor-pointer rounded-xl border px-6 py-3 font-mono text-3xl font-bold tracking-[0.25em] transition-colors"
+                  className="bg-muted hover:bg-accent relative cursor-pointer rounded-xl border px-9 py-3 font-mono text-3xl leading-none font-bold tracking-[0.25em] transition-colors"
                 >
-                  <span className="web-pin">{pin.code}</span>
+                  {/* Tracking also pads the last digit; pull it back so the PIN sits centered. */}
+                  <span className="web-pin -mr-[0.25em]">{pin.code}</span>
+                  <Copy
+                    aria-hidden="true"
+                    className="text-muted-foreground absolute top-1/2 right-3 size-3.5 -translate-y-1/2"
+                  />
                 </button>
               </div>
-              {endpoints.kind === "Emulator" ? (
-                <Button
-                  type="button"
-                  size="lg"
-                  className="w-full"
-                  onClick={async () => {
-                    const result = await runResult(
-                      Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
-                    );
-                    if (Result.isFailure(result)) setNotice(describe(result.failure));
-                  }}
-                >
-                  Approve PIN
-                </Button>
-              ) : null}
               {notice ? (
                 <p className="text-destructive text-sm" role="alert">
                   {notice}
                 </p>
               ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                className="w-full"
-                onClick={() => {
-                  linkAbort?.abort();
-                  setNotice(null);
-                  setScreen({ kind: "Connect", error: null });
-                }}
-              >
-                Cancel
-              </Button>
+              <div className="flex w-full flex-col gap-2">
+                {endpoints.kind === "Emulator" ? (
+                  <Button
+                    type="button"
+                    size="lg"
+                    className="w-full"
+                    onClick={async () => {
+                      const result = await runResult(
+                        Auth.approveOnEmulator(endpoints, client.ctx.identity, pin.id),
+                      );
+                      if (Result.isFailure(result)) setNotice(describe(result.failure));
+                    }}
+                  >
+                    Approve PIN
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="w-full"
+                  onClick={() => {
+                    linkAbort?.abort();
+                    setNotice(null);
+                    setScreen({ kind: "Connect", error: null });
+                  }}
+                >
+                  Cancel
+                </Button>
+              </div>
             </>
           )}
         </section>
@@ -1567,9 +1572,10 @@ export function App() {
             <DialogPopup className="max-w-lg">
               <DialogHeader>
                 <DialogTitle>
-                  {modal.kind === "Invite"
-                    ? `Watch Together · ${modal.item.title}`
-                    : "Watch Together"}
+                  Watch Together
+                  {modal.kind === "Invite" ? (
+                    <span className="sr-only"> · {modal.item.title}</span>
+                  ) : null}
                 </DialogTitle>
               </DialogHeader>
               <DialogPanel>

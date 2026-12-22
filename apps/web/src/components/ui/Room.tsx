@@ -52,7 +52,7 @@ function SeatRow(props: { readonly seats: readonly SeatView[] }) {
           {shown.length} {shown.length === 1 ? "viewer" : "viewers"}
         </span>
       </div>
-      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Seats">
+      <ul className="grid gap-3 sm:grid-cols-2" aria-label="Seats">
         {shown.map((seat) => (
           <li
             key={seat.name}
@@ -105,6 +105,7 @@ type CopyState =
   | { readonly kind: "Copied"; readonly at: number }
   | { readonly kind: "Failed"; readonly at: number };
 
+/** Renders into a wrapping flex row: the button in place, its outcome on a full line below. */
 function CopyLinkButton(props: { readonly link: RoomLink }) {
   const [state, setState] = useState<CopyState>({ kind: "Idle" });
   useEffect(() => {
@@ -117,10 +118,10 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
   }, [state]);
   const copied = state.kind === "Copied";
   return (
-    <div className="flex flex-col items-end gap-2">
+    <>
       <button
         type="button"
-        className="mpx-button mpx-copy border-input bg-popover text-foreground hover:bg-accent/60 inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-colors"
+        className="mpx-button mpx-copy border-input bg-popover text-foreground hover:bg-accent/60 inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border px-3.5 text-base font-medium transition-colors sm:h-9 sm:text-sm"
         data-state={state.kind}
         onClick={async () => {
           const outcome = await props.link.copy();
@@ -146,7 +147,7 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
       {state.kind === "Idle" ? null : (
         <p
           key={state.at}
-          className="mpx-toast text-muted-foreground text-xs"
+          className="mpx-toast text-muted-foreground order-last basis-full text-xs wrap-anywhere"
           role="status"
           data-tone={state.kind}
         >
@@ -160,8 +161,19 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
           )}
         </p>
       )}
-    </div>
+    </>
   );
+}
+
+/** Who Start is waiting on, or `null` once every seat has buffered. */
+function bufferingStatus(seats: readonly SeatView[]): string | null {
+  const waiting = seats.filter((seat) => seat.ready !== true);
+  if (seats.length > 0 && waiting.length === 0) return null;
+  if (waiting.length !== 1 && waiting.length === seats.length)
+    return "Waiting for everyone to buffer";
+  if (waiting.length > 2) return `Waiting for ${waiting.length} viewers to buffer`;
+  const names = waiting.map((seat) => (seat.you ? "you" : seat.name));
+  return `Waiting for ${names.join(" and ")} to buffer`;
 }
 
 export type RoomPhase = "lobby" | "live";
@@ -181,26 +193,29 @@ export type RoomProps = {
  * readiness (no manual Ready button).
  */
 export function Room(props: RoomProps) {
-  const everyoneReady = props.seats.length > 0 && props.seats.every((s) => s.ready === true);
+  const buffering = bufferingStatus(props.seats);
   return (
     <section
       className="mpx-room mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:p-8"
       data-phase="lobby"
     >
       <div className="frost shadow-glass flex flex-col gap-5 rounded-2xl border bg-(--glass-card) p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex flex-col gap-2">
-            <Badge variant="secondary" className="w-fit">
-              Watch Together Lobby
-            </Badge>
-            <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{props.title}</h1>
-          </div>
-          {props.link ? <CopyLinkButton link={props.link} /> : null}
+        <div className="flex flex-col gap-2">
+          <Badge variant="secondary" className="w-fit px-2">
+            Watch Together Lobby
+          </Badge>
+          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{props.title}</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {props.isHost ? (
-            <Button type="button" size="lg" disabled={!everyoneReady} onClick={props.onStart}>
+            <Button
+              type="button"
+              variant={buffering === null ? "default" : "secondary"}
+              size="lg"
+              disabled={buffering !== null}
+              onClick={props.onStart}
+            >
               <Play className="fill-current" />
               Start
             </Button>
@@ -213,10 +228,22 @@ export function Room(props: RoomProps) {
               Invite friends
             </Button>
           ) : null}
-          <Button type="button" variant="ghost" size="lg" onClick={props.onLeave}>
+          {props.link ? <CopyLinkButton link={props.link} /> : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="lg"
+            className="ml-auto"
+            onClick={props.onLeave}
+          >
             <LogOut />
             Leave
           </Button>
+          {props.isHost && buffering !== null ? (
+            <p className="text-muted-foreground order-last basis-full text-sm" role="status">
+              {buffering}
+            </p>
+          ) : null}
         </div>
       </div>
 

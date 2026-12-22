@@ -115,10 +115,7 @@ export function SeekBar(props: SeekBarProps) {
 
   return (
     <div className="grid grid-cols-[auto_1fr_auto] items-center gap-3">
-      <span
-        className="min-w-10 text-right font-mono text-xs text-white/80 tabular-nums select-none"
-        data-align="end"
-      >
+      <span className="min-w-10 text-left font-mono text-xs text-white/80 tabular-nums select-none">
         {clock(current)}
       </span>
       <div
@@ -143,7 +140,7 @@ export function SeekBar(props: SeekBarProps) {
       >
         <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 group-hover:h-2 group-focus-visible:ring-2 group-focus-visible:ring-white/80 group-data-[dragging=true]:h-2">
           <span
-            className="absolute inset-y-0 left-0 rounded-full bg-white/40"
+            className="absolute inset-y-0 left-0 rounded-full bg-white/25"
             data-layer="buffered"
             style={widthPct(ready ? props.buffered / duration : 0)}
           />
@@ -153,6 +150,14 @@ export function SeekBar(props: SeekBarProps) {
             style={widthPct(ready ? current / duration : 0)}
           />
         </div>
+        {ready ? (
+          <span
+            className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-sm transition-transform duration-150 group-hover:scale-125 group-data-[dragging=true]:scale-125"
+            data-layer="thumb"
+            style={leftPct(current / duration)}
+            aria-hidden="true"
+          />
+        ) : null}
         {hover !== null && !dragging ? (
           <span
             className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded-md bg-black/85 px-2 py-0.5 font-mono text-[11px] whitespace-nowrap text-white tabular-nums shadow-md"
@@ -163,7 +168,7 @@ export function SeekBar(props: SeekBarProps) {
           </span>
         ) : null}
       </div>
-      <span className="min-w-10 font-mono text-xs text-white/80 tabular-nums select-none">
+      <span className="min-w-10 text-right font-mono text-xs text-white/80 tabular-nums select-none">
         {clock(duration)}
       </span>
     </div>
@@ -218,7 +223,7 @@ export function VolumeSlider(props: VolumeSliderProps) {
       onKeyDown={onKeyDown}
       {...drag}
     >
-      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 group-focus-visible:ring-2 group-focus-visible:ring-white/80">
+      <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 group-focus-visible:ring-2 group-focus-visible:ring-white/80">
         <span
           className="absolute inset-y-0 left-0 rounded-full bg-white"
           data-layer="played"

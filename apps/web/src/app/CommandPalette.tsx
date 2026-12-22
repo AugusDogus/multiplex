@@ -75,17 +75,23 @@ function KeyDialog(props: {
 
 function subtitle(item: MediaItem) {
   const parts = [
+    Library.episodeCode(item),
     item.grandparentTitle ?? item.parentTitle,
-    item.type === "episode" ? Library.episodeCode(item) : undefined,
     item.year === undefined ? undefined : String(item.year),
   ];
   return parts.filter((p) => p !== undefined).join(" · ");
 }
 
-function RowThumb(props: { readonly thumb: string | undefined; readonly alt: string }) {
+function RowThumb(props: { readonly thumb: string | undefined }) {
   const src = useServerImage(props.thumb);
-  return src ? (
-    <img src={src} alt={props.alt} className="bg-muted h-10 w-7 shrink-0 rounded object-cover" />
+  const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
+  return src && src !== failedSrc ? (
+    <img
+      src={src}
+      alt=""
+      className="bg-muted h-10 w-7 shrink-0 rounded object-cover"
+      onError={() => setFailedSrc(src)}
+    />
   ) : (
     <div className="bg-muted h-10 w-7 shrink-0 rounded" aria-hidden="true" />
   );
@@ -117,7 +123,7 @@ function Row(props: {
         </>
       ) : (
         <div className="flex min-w-0 items-center gap-3">
-          <RowThumb thumb={row.item.thumb ?? row.item.grandparentArt} alt={row.item.title} />
+          <RowThumb thumb={row.item.thumb ?? row.item.grandparentArt} />
           <div className="min-w-0">
             <p className="truncate font-medium">{row.item.title}</p>
             {subtitle(row.item) ? (

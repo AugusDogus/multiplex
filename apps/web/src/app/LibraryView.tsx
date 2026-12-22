@@ -239,7 +239,7 @@ function SortSelect(props: {
           <button
             type="button"
             aria-label="Sort by"
-            className="hover:bg-accent/60 focus-visible:ring-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium transition-colors outline-none focus-visible:ring-2"
+            className="hover:bg-accent/60 focus-visible:ring-ring -ml-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium transition-colors outline-none focus-visible:ring-2"
           />
         }
       >
@@ -528,7 +528,7 @@ function SectionBrowser(props: {
     }
     return (
       <ul
-        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
+        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
         data-shape={shape}
         aria-label={`${sectionTitle(library)} collections`}
       >
@@ -570,7 +570,7 @@ function SectionBrowser(props: {
     }
     return (
       <ul
-        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
+        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
         data-shape={shape}
         aria-label={`${sectionTitle(library)} playlists`}
       >
@@ -637,7 +637,7 @@ function SectionBrowser(props: {
                 </div>
               )}
               <ul
-                className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
+                className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
                 data-shape={shape}
                 aria-label={`${sectionTitle(library)} items`}
               >
@@ -893,7 +893,7 @@ export function ListBody(props: {
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
       ) : (
         <ul
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
           data-shape={props.shape}
           aria-label={`${title} items`}
         >

@@ -115,7 +115,7 @@ export function AddToPlaylistDialog({
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
-            <Button type="submit" size="sm" loading={creating} disabled={newTitle.trim() === ""}>
+            <Button type="submit" loading={creating} disabled={newTitle.trim() === ""}>
               <Plus className="size-4" />
               Create
             </Button>

@@ -1,6 +1,14 @@
 import type { ReactNode } from "react";
 import { cn } from "~/lib/utils";
 
+/** "10" drawn as strokes so it stays crisp at 20px; matches `Player.skipSeconds`. */
+const ten = (
+  <g strokeWidth={1.25}>
+    <path d="m8.75 11.4 1.5-.9v5" />
+    <rect x="12.5" y="10.5" width="3" height="5" rx="1.5" />
+  </g>
+);
+
 /** Lucide stroke icons (ISC), plus solid optically-centered transport glyphs for play/pause. */
 const paths = {
   play: (
@@ -18,14 +26,16 @@ const paths = {
   ),
   skipBack: (
     <>
-      <polygon points="19 20 9 12 19 4 19 20" />
-      <line x1="5" x2="5" y1="19" y2="5" />
+      <path d="M11.5 5h.5a8 8 0 1 1-8 8" />
+      <path d="M13.75 2.5 11.25 5l2.5 2.5" />
+      {ten}
     </>
   ),
   skipForward: (
     <>
-      <polygon points="5 4 15 12 5 20 5 4" />
-      <line x1="19" x2="19" y1="5" y2="19" />
+      <path d="M12.5 5H12a8 8 0 1 0 8 8" />
+      <path d="M10.25 2.5 12.75 5l-2.5 2.5" />
+      {ten}
     </>
   ),
   volume: (

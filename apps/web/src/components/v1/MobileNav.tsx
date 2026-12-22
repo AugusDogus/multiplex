@@ -134,7 +134,7 @@ export function MobileNav({
             isYou ? "text-foreground font-semibold" : "text-muted-foreground font-medium",
           )}
         >
-          <Avatar className={cn("size-6", isYou && "ring-foreground ring-1 ring-offset-1")}>
+          <Avatar className={cn("size-5", isYou && "ring-foreground ring-1 ring-offset-1")}>
             {avatarUrl ? <AvatarImage src={avatarUrl} alt={session.user.title} /> : null}
             <AvatarFallback className="text-[10px]">{initials}</AvatarFallback>
           </Avatar>

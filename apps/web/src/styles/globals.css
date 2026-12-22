@@ -5,8 +5,9 @@
 
 @theme {
   --font-sans:
-    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans",
+    "Liberation Sans", Roboto, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
+    "Segoe UI Symbol", "Noto Color Emoji";
   --font-heading: var(--font-sans);
 
   /* Shared motion curves. Strong variants of the standard easings — the
@@ -160,10 +161,10 @@
   --toolbar-control-foreground: var(--muted-foreground);
   --toolbar-control-hover: var(--accent);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-row-hover: var(--sidebar-accent);
-  --sidebar-row-active: var(--sidebar-accent);
-  --sidebar-row-selected: var(--sidebar-accent);
-  --sidebar-icon-color: color-mix(in srgb, var(--sidebar-muted-foreground) 60%, var(--sidebar));
+  --sidebar-row-hover: color-mix(in srgb, var(--sidebar-foreground) 4%, var(--sidebar));
+  --sidebar-row-active: var(--sidebar-row-selected);
+  --sidebar-row-selected: color-mix(in srgb, var(--sidebar-foreground) 8%, var(--sidebar));
+  --sidebar-icon-color: color-mix(in srgb, var(--sidebar-muted-foreground) 85%, var(--sidebar));
   /* Teams Theme::glass_surface: all floating surfaces share the composer glass. */
   --glass-base: var(--surface-raised, var(--card));
   --glass-surface: color-mix(in srgb, var(--glass-base) var(--glass-opacity), transparent);
