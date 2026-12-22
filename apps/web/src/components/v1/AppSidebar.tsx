@@ -245,44 +245,16 @@ export function AppSidebar({
                       <Icon />
                       <span className="truncate">{title}</span>
                     </SidebarMenuButton>
-                    <SidebarMenuAction
+                    <SidebarSourceMenu
+                      title={title}
+                      isPinned
+                      isPending={isPending}
                       showOnHover
-                      disabled={isPending}
-                      aria-label={`Unpin ${title}`}
-                      title={`Unpin ${title}`}
-                      onClick={() => (lib ? onTogglePin(lib, true) : onUnpinSource(pin))}
-                    >
-                      {isPending ? (
-                        <Spinner className="size-3.5" />
-                      ) : (
-                        <PinOff className="size-3.5" />
-                      )}
-                    </SidebarMenuAction>
+                      onToggle={() => (lib ? onTogglePin(lib, true) : onUnpinSource(pin))}
+                    />
                   </SidebarMenuItem>
                 );
               })}
-
-              {channels.length > 0 ? (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={current.kind === "Library" && current.media === "liveTv"}
-                    render={
-                      <a
-                        href={Route.format({ kind: "Library", media: "liveTv" })}
-                        onClick={(event) =>
-                          InAppLink.follow(event, () => {
-                            closeMobile();
-                            onOpenLiveTv();
-                          })
-                        }
-                      />
-                    }
-                  >
-                    <Radio />
-                    <span>Live TV</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ) : null}
 
               <SidebarMenuItem>
                 <SidebarMenuButton
@@ -354,27 +326,17 @@ export function AppSidebar({
                         <Icon />
                         <span>{lib.section.title}</span>
                       </SidebarMenuButton>
-                      <SidebarMenuAction
-                        disabled={isPending}
-                        aria-label={
-                          isPinned ? `Unpin ${lib.section.title}` : `Pin ${lib.section.title}`
-                        }
-                        title={isPinned ? `Unpin ${lib.section.title}` : `Pin ${lib.section.title}`}
-                        className={isPinned ? "text-primary" : "text-muted-foreground"}
-                        onClick={() => onTogglePin(lib, isPinned)}
-                      >
-                        {isPending ? (
-                          <Spinner className="size-3.5" />
-                        ) : isPinned ? (
-                          <PinOff className="size-3.5" />
-                        ) : (
-                          <Pin className="size-3.5" />
-                        )}
-                      </SidebarMenuAction>
+                      <SidebarSourceMenu
+                        title={lib.section.title}
+                        isPinned={isPinned}
+                        isPending={isPending}
+                        showOnHover
+                        onToggle={() => onTogglePin(lib, isPinned)}
+                      />
                     </SidebarMenuItem>
                   );
                 })}
-                {channels.length > 0 ? (
+                {channels.length > 0 && !nonEmptyLibraries.some((l) => l.kind === "liveTv") ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton
                       isActive={current.kind === "Library" && current.media === "liveTv"}
@@ -549,5 +511,41 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
+  );
+}
+
+function SidebarSourceMenu({
+  title,
+  isPinned,
+  isPending,
+  showOnHover = false,
+  onToggle,
+}: {
+  readonly title: string;
+  readonly isPinned: boolean;
+  readonly isPending: boolean;
+  readonly showOnHover?: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <SidebarMenuAction
+            showOnHover={showOnHover}
+            disabled={isPending}
+            aria-label={`${title} options`}
+          />
+        }
+      >
+        {isPending ? <Spinner className="size-3.5" /> : <MoreHorizontal />}
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuItem onClick={onToggle}>
+          {isPinned ? <PinOff /> : <Pin />}
+          <span>{isPinned ? "Unpin" : "Pin"}</span>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }
