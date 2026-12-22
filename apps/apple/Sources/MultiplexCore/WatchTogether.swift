@@ -62,7 +62,10 @@ public enum WatchTogetherCopy {
     public static let title = "Watch Together"
     public static let inviteFriends = "Invite Friends"
     public static let noFriends = "Add Plex friends at plex.tv to invite them to Watch Together."
-    public static let noRooms = "No Watch Together rooms yet. Start one from any movie or episode with Watch Together."
+    /// Badge on a room card, so rooms never read as ordinary Continue Watching tiles.
+    public static let badge = "Together"
+    public static let joining = "Joining"
+    public static let noRooms = "Not in a Watch Together room. Start one from any movie or episode, or join an active room from Home."
     public static let waitingForViewers = "Waiting for viewers to join this room."
     public static let waitingForHost = "Waiting for the host to start"
     public static let start = "Start"
@@ -99,6 +102,17 @@ public enum WatchTogetherCopy {
         guard let reason, !reason.isEmpty else { return "Disconnected" }
         return "Disconnected (\(reason))"
     }
+
+    /// Concise subtitle for a room card on Home: `"Augie"`, `"Augie and Sam"`, or `"Augie and 2 others"`.
+    public static func participantsSummary(for users: [RoomUser]) -> String {
+        let names = users.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        switch names.count {
+        case 0: return title
+        case 1: return names[0]
+        case 2: return "\(names[0]) and \(names[1])"
+        default: return "\(names[0]) and \(names.count - 1) others"
+        }
+    }
 }
 
 /// Every Apple screen named in `spec/conformance/parity.contract.json` (`screens.apple`).
@@ -128,11 +142,11 @@ public enum AppleScreenCopy {
         case .signIn:
             ["Multiplex", signInButton, "Waiting for plex.tv", "Open plex.tv/link"]
         case .home:
-            ["Home", "Continue Watching", "Live TV On Now", "Downloaded", "Details", "Mark Watched", WatchTogetherCopy.title]
+            ["Home", "Continue Watching", "Live TV On Now", "Downloaded", "Details", "Mark Watched", "Mark Unwatched", WatchTogetherCopy.title, WatchTogetherCopy.badge, WatchTogetherCopy.joining]
         case .library:
             ["Library", MediaFormat.itemCount(0), MediaFormat.itemCount(1), MediaFormat.itemCount(42)] + LibrarySort.allCases.map(\.label)
         case .roomsEmpty:
-            ["Rooms", WatchTogetherCopy.noRooms, WatchTogetherCopy.noFriends]
+            [WatchTogetherCopy.noRooms, WatchTogetherCopy.noFriends]
         case .roomsActive:
             [
                 WatchTogetherCopy.inviteFriends, WatchTogetherCopy.noFriends, WatchTogetherCopy.waitingForViewers,
@@ -147,7 +161,7 @@ public enum AppleScreenCopy {
         case .detailsShow:
             [
                 WatchTogetherCopy.title, MediaFormat.episodeCode(season: 1, episode: 1) ?? "",
-                MediaFormat.remaining(durationMs: 2_700_000, viewOffsetMs: 0) ?? "", "Watched",
+                MediaFormat.remaining(durationMs: 2_700_000, viewOffsetMs: 0) ?? "", "Watched", "Mark Watched", "Mark Unwatched",
             ]
         case .playerSolo:
             [WatchTogetherCopy.title, WatchTogetherCopy.startRoom(inviting: 0), WatchTogetherCopy.startRoom(inviting: 2), "LIVE", "Subtitles", "Playback Settings", "Skip Intro", "Skip Credits", "Up Next"]

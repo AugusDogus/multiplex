@@ -280,6 +280,7 @@ struct LibraryGrid: View {
     var browse: ((CuratedList) -> Void)? = nil
     @State private var sort = LibrarySort.recentlyAdded
     @State private var curation = SectionCuration()
+    @State private var inviteItem: MediaItem?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
@@ -312,7 +313,9 @@ struct LibraryGrid: View {
                         curation: curation,
                         playlists: kind.playlistKind.map { app.playlists(of: $0) } ?? [],
                         reveal: reveal,
-                        browse: browse
+                        browse: browse,
+                        invite: { inviteItem = $0 },
+                        onChange: { await loadCuration() }
                     )
                 }
                 Group {
@@ -332,6 +335,7 @@ struct LibraryGrid: View {
                                     ItemTile(item: item, shape: shape, width: isCompact ? tileWidth : nil) {
                                         reveal(item)
                                     }
+                                    .mediaItemMenu(item, details: { reveal(item) }, invite: { inviteItem = item })
                                 }
                             }
                         }
@@ -350,6 +354,12 @@ struct LibraryGrid: View {
         .refreshable { await app.refresh() }
         .navigationTitle(section?.title ?? kind.label)
         .task(id: section?.key) { await loadCuration() }
+        .multiplexSheet(isPresented: Binding(get: { inviteItem != nil }, set: { if !$0 { inviteItem = nil } })) {
+            if let item = inviteItem {
+                WatchTogetherInviteSheet(item: item, dismiss: { inviteItem = nil })
+                    .environment(app)
+            }
+        }
     }
 
     /// Section hubs and collections are optional extras: a server without them shows the grid alone.

@@ -19,6 +19,13 @@ public final class RoomModel {
         case disconnected(reason: String)
     }
 
+    /// What a room plays and the discovered server holding it, so its Home card shows artwork
+    /// even when that is not the active server.
+    public struct Media: Sendable, Equatable {
+        public let item: MediaItem
+        public let server: VerifiedServer
+    }
+
     public private(set) var room: Room?
     public private(set) var rooms: [Room] = []
     public private(set) var seats: [MultiplexRoom.Seat] = []
@@ -26,9 +33,13 @@ public final class RoomModel {
     public private(set) var link: Link = .idle
     public private(set) var error: PlexError?
     public private(set) var isConnecting = false
+    /// The room being joined, from a Home card or an incoming link.
+    public private(set) var joiningRoomID: String?
     /// `Invited 2 friends` for ~2s after a successful in-room invite.
     public private(set) var inviteConfirmation: String?
     private var roster: [Seat] = []
+    /// Loaded room media by `sourceUri`.
+    private var mediaBySource: [String: Media] = [:]
 
     @ObservationIgnored var session: PlexSession?
     @ObservationIgnored var server: VerifiedServer?
@@ -49,6 +60,7 @@ public final class RoomModel {
     @ObservationIgnored private var readyReporter = ReadyReporter()
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
+    @ObservationIgnored private var mediaTask: Task<Void, Never>?
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
 
     init(context: PlexContext) {
@@ -68,12 +80,52 @@ public final class RoomModel {
     /// The host's Start unlocks once everyone present is ready, as on Web and Desktop.
     public var canStart: Bool { link == .connected && WatchTogether.canStart(seats: roster) }
 
+    /// Reloads the account's rooms for Home. Home never waits on Watch Together: a failure keeps
+    /// the last known list and is only logged.
     public func refreshRooms() async {
         guard let session else { return }
         do throws(PlexError) {
-            rooms = try await Together.list(context, session: session)
+            let loaded = try await Together.list(context, session: session)
+            guard self.session == session else { return }
+            rooms = loaded
+            loadMedia()
         } catch {
-            self.error = error
+            Self.log.error("Watch Together rooms unavailable: \(error.description, privacy: .public)")
+        }
+    }
+
+    public func media(for room: Room) -> Media? {
+        room.sourceUri.flatMap { mediaBySource[$0] }
+    }
+
+    /// Every server a room may play from.
+    private var candidateServers: [VerifiedServer] {
+        servers.isEmpty ? (server.map { [$0] } ?? []) : servers
+    }
+
+    /// Loads what each listed room plays, for its card artwork. A room whose media cannot be
+    /// loaded keeps the tile placeholder; joining it reports the actual problem.
+    private func loadMedia() {
+        mediaTask?.cancel()
+        let listed = Set(rooms.compactMap(\.sourceUri))
+        mediaBySource = mediaBySource.filter { listed.contains($0.key) }
+        let missing = rooms.filter { media(for: $0) == nil }
+        guard !missing.isEmpty else { return }
+        let candidates = candidateServers
+        mediaTask = Task { [weak self, context] in
+            for room in missing {
+                guard let uri = room.sourceUri,
+                      let found = try? WatchTogether.resolveSource(of: room, in: candidates).get()
+                else { continue }
+                do throws(PlexError) {
+                    let item = try await LibraryClient.item(context, found.server, key: found.source.key, includeMarkers: false)
+                    guard !Task.isCancelled, let self else { return }
+                    self.mediaBySource[uri] = Media(item: item, server: found.server)
+                } catch {
+                    if Task.isCancelled { return }
+                    Self.log.error("Room \(room.id, privacy: .public) artwork unavailable: \(error.description, privacy: .public)")
+                }
+            }
         }
     }
 
@@ -94,6 +146,8 @@ public final class RoomModel {
 
     public func join(_ id: String) async {
         guard let session else { return }
+        joiningRoomID = id
+        defer { if joiningRoomID == id { joiningRoomID = nil } }
         await run { () async throws(PlexError) -> Room in try await Together.join(context, session: session, id: id) }
     }
 
@@ -126,8 +180,7 @@ public final class RoomModel {
         defer { isConnecting = false }
         do throws(PlexError) {
             let room = try await obtain()
-            let candidates = servers.isEmpty ? (server.map { [$0] } ?? []) : servers
-            let (roomServer, source) = try WatchTogether.resolveSource(of: room, in: candidates).get()
+            let (roomServer, source) = try WatchTogether.resolveSource(of: room, in: candidateServers).get()
             let item = try await loadRoomItem(room: room, source: source, from: roomServer)
             if roomServer.machineIdentifier != server?.machineIdentifier {
                 await onRoomServer?(roomServer)
@@ -257,10 +310,12 @@ public final class RoomModel {
         apply(.hardSeek(targetPositionMs: machine.projectedPositionMs(at: SyncPlaySession.wallClockMs()), paused: machine.paused))
     }
 
-    /// Leaves the active room: closes SyncPlay and, as host, deletes the room on Plex.
+    /// Leaves the active room: closes SyncPlay and, as host, deletes the room on Plex. The room
+    /// list reloads only once Plex has settled the departure, so a deleted room never reappears.
     public func leave() {
         let leaving = (syncPlay: syncPlay, room: room, session: session)
         let departure = WatchTogether.departure(isHost: isHost, isEmulator: context.endpoints.isEmulator)
+        if departure == .deleteRoom, let room { rooms.removeAll { $0.id == room.id } }
         resetLocalState()
         Task {
             await leaving.syncPlay?.close()
@@ -270,12 +325,16 @@ public final class RoomModel {
             } catch {
                 self.error = error
             }
+            await self.refreshRooms()
         }
     }
 
     /// Leaves any room and forgets the account's room list (sign-out, profile switch).
     func reset() {
         leave()
+        session = nil
+        mediaTask?.cancel()
+        mediaBySource = [:]
         rooms = []
         error = nil
     }

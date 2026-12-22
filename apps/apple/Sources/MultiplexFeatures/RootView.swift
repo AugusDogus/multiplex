@@ -248,9 +248,23 @@ struct ItemTile: View {
             #endif
         }()
         let tileWidth = width ?? MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
-        let artPath: String? = switch shape {
+        MultiplexTile(
+            title: presentsAsShowPoster ? (item.grandparentTitle ?? item.title) : item.title,
+            subtitle: subtitle,
+            artwork: app.artwork(Self.artworkPath(for: item, shape: shape), width: tileWidth * displayScale, aspect: shape.aspect),
+            shape: shape,
+            progress: progress,
+            badge: item.playable == .live ? .live : nil,
+            width: width,
+            action: action
+        )
+    }
+
+    /// The artwork that suits `shape`: posters use the show's for episodes, stills the backdrop.
+    static func artworkPath(for item: MediaItem, shape: MultiplexTile.Shape) -> String? {
+        switch shape {
         case .poster, .album:
-            presentsAsShowPoster
+            shape == .poster && item.type == "episode"
                 ? (item.grandparentThumb ?? item.thumb)
                 : (item.thumb ?? item.grandparentThumb)
         case .still:
@@ -260,16 +274,6 @@ struct ItemTile: View {
         case .channel, .photo:
             item.art ?? item.thumb ?? item.grandparentArt ?? item.grandparentThumb
         }
-        MultiplexTile(
-            title: presentsAsShowPoster ? (item.grandparentTitle ?? item.title) : item.title,
-            subtitle: subtitle,
-            artwork: app.artwork(artPath, width: tileWidth * displayScale, aspect: shape.aspect),
-            shape: shape,
-            progress: progress,
-            badge: item.playable == .live ? .live : nil,
-            width: width,
-            action: action
-        )
     }
 
     private var presentsAsShowPoster: Bool {

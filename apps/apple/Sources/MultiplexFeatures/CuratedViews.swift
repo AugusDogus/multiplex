@@ -42,11 +42,15 @@ struct SectionCurationShelves: View {
     let playlists: [PlexPlaylist]
     let reveal: (MediaItem) -> Void
     let browse: (CuratedList) -> Void
+    let invite: (MediaItem) -> Void
+    /// Reloads `curation` after a watched-state change, since hubs hold their own item copies.
+    let onChange: @MainActor () async -> Void
 
     var body: some View {
         ForEach(curation.hubs) { hub in
             MultiplexShelf(hub.title, items: Array(hub.items.prefix(16))) { item in
                 ItemTile(item: item, shape: .curated(for: item)) { reveal(item) }
+                    .mediaItemMenu(item, details: { reveal(item) }, invite: { invite(item) }, onChange: onChange)
             }
         }
         if !curation.collections.isEmpty {

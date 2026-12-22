@@ -1454,8 +1454,8 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let index: Int?
     public let parentIndex: Int?
     public let duration: Double?
-    public let viewOffset: Double?
-    public let viewCount: Int?
+    public private(set) var viewOffset: Double?
+    public private(set) var viewCount: Int?
     public let lastViewedAt: Int?
     /// Unix seconds the item was added to its library; drives Recently Added ordering.
     public let addedAt: Int?
@@ -1466,7 +1466,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let grandparentThumb: String?
     public let grandparentArt: String?
     public let leafCount: Int?
-    public let viewedLeafCount: Int?
+    public private(set) var viewedLeafCount: Int?
     public let media: [MediaInfo]?
     public let markers: [MediaMarker]?
 
@@ -1493,10 +1493,43 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         return (media, part)
     }
 
+    /// Fully watched: every episode of a show or season played, or a played movie or episode with
+    /// no resume point. Plex also counts plays on partly watched shows, so `viewCount` never
+    /// decides for an item with a `leafCount`.
     public var isWatched: Bool {
-        if let viewCount, viewCount > 0 { return true }
-        if let leafCount, let viewedLeafCount, leafCount > 0, viewedLeafCount >= leafCount { return true }
-        return false
+        if let leafCount, leafCount > 0 { return (viewedLeafCount ?? 0) >= leafCount }
+        return (viewCount ?? 0) > 0 && (viewOffset ?? 0) <= 0
+    }
+
+    /// True when the item has any recorded watch progress (in progress, partially watched
+    /// container, or fully watched), so "Mark Unwatched" applies.
+    public var hasWatchProgress: Bool {
+        isWatched || (viewOffset ?? 0) > 0 || (viewCount ?? 0) > 0 || (viewedLeafCount ?? 0) > 0
+    }
+
+    /// Whether Plex tracks watched state for this item, so "Mark Watched" and "Mark Unwatched" apply.
+    public var tracksWatchedState: Bool {
+        switch type {
+        case "movie", "episode", "clip": playable == .video
+        case "show", "season": true
+        default: false
+        }
+    }
+
+    /// This item as Plex reports it once marked watched or unwatched. Both clear the resume point.
+    public func markingWatched(_ watched: Bool) -> MediaItem {
+        var copy = self
+        copy.viewOffset = nil
+        copy.viewCount = watched ? max(1, viewCount ?? 0) : nil
+        copy.viewedLeafCount = leafCount.map { watched ? $0 : 0 }
+        return copy
+    }
+
+    /// This item without its resume point; watched state is otherwise unchanged.
+    public func clearingResumePoint() -> MediaItem {
+        var copy = self
+        copy.viewOffset = nil
+        return copy
     }
 
     public var progressFraction: Double? {
@@ -1859,6 +1892,14 @@ public struct Library: Sendable, Equatable, Identifiable {
     public let section: LibrarySection
     public let items: [MediaItem]
     public var id: String { section.key }
+
+    /// A copy with `transform` applied to the item `ratingKey`, or `self` when it is not here.
+    public func updatingItem(_ ratingKey: String, _ transform: (MediaItem) -> MediaItem) -> Library {
+        guard let index = items.firstIndex(where: { $0.ratingKey == ratingKey }) else { return self }
+        var updated = items
+        updated[index] = transform(updated[index])
+        return Library(kind: kind, section: section, items: updated)
+    }
 }
 
 /// Alias matching the cross-platform Plex library namespace.

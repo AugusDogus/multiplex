@@ -7,11 +7,10 @@ import Observation
 import os
 import Security
 
-/// Primary navigation tabs on iPhone/iPad (3 primary tabs + 1 detached Search tab).
+/// Primary navigation tabs on iPhone/iPad (2 primary tabs + 1 detached Search tab).
 public enum AppTab: Hashable, Sendable {
     case home
     case library
-    case rooms
     case search
 }
 
@@ -184,7 +183,7 @@ public final class AppModel {
         pendingDeepLink = nil
         switch link {
         case let .room(id):
-            requestedTab = .rooms
+            requestedTab = .home
             await room.join(id)
         }
     }
@@ -438,8 +437,10 @@ public final class AppModel {
         await refreshGuide()
     }
 
-    /// Pull-to-refresh: flushes pending offline progress and reloads libraries, continue watching and guide.
+    /// Pull-to-refresh: flushes pending offline progress and reloads libraries, continue watching,
+    /// guide and Watch Together rooms.
     public func refresh() async {
+        let rooms = Task { await self.room.refreshRooms() }
         if let profileUUID = session?.user.uuid, !servers.isEmpty {
             await flushPendingOfflineProgress(profileUUID: profileUUID, servers: servers)
         }
@@ -449,6 +450,7 @@ public final class AppModel {
         } catch {
             presentNotice(error.userFacingMessage)
         }
+        await rooms.value
     }
 
     public func refreshContinueWatching() async {
@@ -472,6 +474,7 @@ public final class AppModel {
         do throws(PlexError) {
             try await LibraryClient.removeFromContinueWatching(context, server, ratingKey: item.ratingKey)
             guard serverScope == scope else { return true }
+            updateCached(item.ratingKey) { $0.clearingResumePoint() }
             continueWatching.removeAll { $0.ratingKey == item.ratingKey }
             await refreshContinueWatching()
             return true
@@ -828,26 +831,57 @@ public final class AppModel {
         }
     }
 
+    /// Marks `item` watched or unwatched in Plex. Shelves and grids show the change at once and
+    /// are rolled back, with a notice, if Plex does not save it.
     @discardableResult
     public func setWatched(_ watched: Bool, for item: MediaItem) async -> Bool {
-        guard let server else { return false }
+        guard let server, let scope = serverScope else { return false }
+        updateCached(item.ratingKey) { $0.markingWatched(watched) }
         do throws(PlexError) {
             if watched {
                 try await PlexLibrary.scrobble(context, server, ratingKey: item.ratingKey)
             } else {
                 try await PlexLibrary.unscrobble(context, server, ratingKey: item.ratingKey)
             }
-            await refreshContinueWatching()
-            return true
         } catch {
-            presentNotice(error.userFacingMessage)
+            guard serverScope == scope else { return false }
+            updateCached(item.ratingKey) { _ in item }
+            let state = watched ? "watched" : "unwatched"
+            presentNotice("\"\(item.title)\" was not marked \(state). \(error.userFacingMessage)")
             return false
+        }
+        guard serverScope == scope else { return true }
+        await refreshContinueWatching()
+        await refreshCachedShow(of: item)
+        return true
+    }
+
+    /// Applies `transform` to every copy of the item `ratingKey` that shelves and grids show.
+    private func updateCached(_ ratingKey: String, _ transform: (MediaItem) -> MediaItem) {
+        libraries = libraries.map { $0.updatingItem(ratingKey, transform) }
+        continueWatching = continueWatching.map { $0.ratingKey == ratingKey ? transform($0) : $0 }
+    }
+
+    /// Reloads the show an episode or season belongs to, so its tile carries the new count of
+    /// watched episodes. A failure only leaves that count behind until the next refresh.
+    private func refreshCachedShow(of item: MediaItem) async {
+        guard let server, let scope = serverScope,
+              let showKey = item.grandparentRatingKey ?? item.parentRatingKey,
+              libraries.contains(where: { library in library.items.contains { $0.ratingKey == showKey } })
+        else { return }
+        do throws(PlexError) {
+            let show = try await PlexLibrary.metadata(context, server, ratingKey: showKey, includeMarkers: false)
+            guard serverScope == scope else { return }
+            updateCached(showKey) { _ in show }
+        } catch {
+            Self.log.error("Show \(showKey, privacy: .public) not refreshed after a watched change: \(error.description, privacy: .public)")
         }
     }
 
-    /// Server image transcode at the tile's pixel size. `nil` renders the tile placeholder.
-    public func artwork(_ path: String?, width: CGFloat, aspect: MultiplexAspect) -> URL? {
-        guard let server, let path, width > 0 else { return nil }
+    /// Server image transcode at the tile's pixel size, from the active server unless `source`
+    /// names another. `nil` renders the tile placeholder.
+    public func artwork(_ path: String?, width: CGFloat, aspect: MultiplexAspect, from source: VerifiedServer? = nil) -> URL? {
+        guard let server = source ?? server, let path, width > 0 else { return nil }
         let w = min(3840, max(1, Int(width.rounded())))
         let h = min(3840, max(1, Int((Double(w) / aspect.ratio).rounded())))
         return try? LibraryClient.imageURL(server, path: path, width: w, height: h)

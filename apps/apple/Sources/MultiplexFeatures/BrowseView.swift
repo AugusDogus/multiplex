@@ -82,17 +82,12 @@ public struct BrowseView: View {
                                     reveal(item)
                                 }
                             }
-                            .contextMenu {
-                                Button("Details", systemImage: "info.circle") { reveal(item) }
-                                if item.playable != nil {
-                                    Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
-                                        inviteItem = item
-                                    }
-                                }
-                                Button("Mark Watched", systemImage: "checkmark") {
-                                    Task { await app.setWatched(true, for: item) }
-                                }
-                            }
+                            .mediaItemMenu(
+                                item,
+                                details: { reveal(item) },
+                                invite: { inviteItem = item },
+                                inContinueWatching: true
+                            )
                         }
                     }
                     ForEach(libraries) { library in
@@ -163,6 +158,7 @@ public struct BrowseView: View {
     private func shelf(_ title: String, _ items: [MediaItem]) -> some View {
         MultiplexShelf(title, items: items) { item in
             ItemTile(item: item, shape: ItemTile.shape(for: kind)) { reveal(item) }
+                .mediaItemMenu(item, details: { reveal(item) }, invite: { inviteItem = item })
         }
     }
 }
@@ -256,6 +252,22 @@ struct FeaturedHero: View {
                 Button("Open", systemImage: "chevron.right") { reveal(item) }
                     .multiplexGlassButton()
             }
+            // The hero stands in for its item's tile, so it carries the tile's menu too.
+            if item.tracksWatchedState, let reveal {
+                Menu {
+                    MediaItemActions(
+                        app: app,
+                        item: item,
+                        details: { reveal(item) },
+                        invite: { inviteSheetVisible = true },
+                        inContinueWatching: app.continueWatching.contains { $0.ratingKey == item.ratingKey }
+                    )
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                }
+                .multiplexGlassButton()
+            }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -276,15 +288,11 @@ struct DetailView: View {
     let reveal: (MediaItem) -> Void
     @State private var detailedItem: MediaItem?
     @State private var children: [MediaItem] = []
-    @State private var isWatchedOverride: Bool?
-    @State private var resumeCleared = false
     @State private var isClearingResume = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     private var activeItem: MediaItem { detailedItem ?? item }
-    private var isWatched: Bool { isWatchedOverride ?? activeItem.isWatched }
-    private var hasResumePoint: Bool { !resumeCleared && (activeItem.viewOffset ?? 0) > 0 }
 
     var body: some View {
         if item.type == "show" {
@@ -339,7 +347,7 @@ struct DetailView: View {
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
-            if isWatched {
+            if activeItem.isWatched {
                 Label("Watched", systemImage: "checkmark.circle.fill")
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)
@@ -347,28 +355,20 @@ struct DetailView: View {
             Spacer()
             DownloadActionButton(item: activeItem)
                 .font(theme.font(.caption))
-            Button(
-                isWatched ? "Mark Unwatched" : "Mark Watched",
-                systemImage: isWatched ? "eye.slash" : "checkmark"
-            ) {
-                Task {
-                    let target = !isWatched
-                    if await app.setWatched(target, for: activeItem) {
-                        isWatchedOverride = target
-                    }
-                }
-            }
-            .font(theme.font(.caption))
-            .multiplexGlassButton()
         }
         .padding(.horizontal, theme.edgeInset)
     }
 
-    /// Continue Watching, Watchlist and playlist actions, scrolling sideways when they do not fit.
+    /// Watched state, Continue Watching, Watchlist and playlist actions, scrolling sideways when
+    /// they do not fit.
     private var secondaryActions: some View {
         ScrollView(.horizontal) {
             HStack(spacing: theme.gap / 2) {
-                if hasResumePoint {
+                WatchedStateButtons(item: activeItem) { watched in
+                    Task { await updateWatched(watched) }
+                }
+                .multiplexGlassButton()
+                if (activeItem.viewOffset ?? 0) > 0 {
                     Button("Remove from Continue Watching", systemImage: "xmark.circle") {
                         Task { await clearResumePoint() }
                     }
@@ -389,11 +389,23 @@ struct DetailView: View {
         #endif
     }
 
+    private func updateWatched(_ watched: Bool) async {
+        let original = activeItem
+        detailedItem = original.markingWatched(watched)
+        guard await app.setWatched(watched, for: original) else {
+            detailedItem = original
+            return
+        }
+        if let refreshed = await app.metadata(for: activeItem.ratingKey) {
+            detailedItem = refreshed
+        }
+    }
+
     private func clearResumePoint() async {
         isClearingResume = true
         defer { isClearingResume = false }
         guard await app.removeFromContinueWatching(activeItem) else { return }
-        resumeCleared = true
+        detailedItem = activeItem.clearingResumePoint()
         if let refreshed = await app.metadata(for: activeItem.ratingKey) {
             detailedItem = refreshed
         }

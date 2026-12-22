@@ -25,30 +25,39 @@ struct MultiplexTV: App {
 }
 
 private enum Destination: Hashable {
+    case home
     case media(MediaKind)
-    case together
     case search
 }
 
 private struct TVShell: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @State private var selection = Destination.media(.movies)
+    @State private var selection = Destination.home
 
     var body: some View {
         @Bindable var player = app.player
         TabView(selection: $selection) {
+            Tab("Home", systemImage: "house.fill", value: Destination.home) {
+                HomeView()
+            }
             ForEach(MediaKind.allCases, id: \.self) { kind in
                 Tab(kind.label, systemImage: kind.systemImage, value: Destination.media(kind)) {
                     screen(for: kind)
                 }
             }
-            Tab("Watch Together", systemImage: "person.2.fill", value: Destination.together) {
-                WatchTogetherView()
-            }
             Tab("Search", systemImage: "magnifyingglass", value: Destination.search, role: .search) {
                 SearchView()
             }
+        }
+        .onChange(of: app.requestedTab) { _, next in
+            guard let next else { return }
+            switch next {
+            case .home: selection = .home
+            case .library: selection = .media(.movies)
+            case .search: selection = .search
+            }
+            app.requestedTab = nil
         }
         .overlay(alignment: .bottomTrailing) {
             if case .music = app.player.presentation {

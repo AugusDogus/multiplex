@@ -17,10 +17,19 @@ public struct PlayerScreen: View {
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var chromeVisible = true
-    @State private var roomVisible = false
+    @State private var roomDrawer = RoomDrawer.hidden
+    @State private var roomInviteVisible = false
     @State private var tracksVisible = false
     @State private var startRoomVisible = false
     @State private var doubleTapIndicator: DoubleTapSkip?
+
+    /// The room panel beside the video. The lobby opens by itself while the room waits to start
+    /// and closes once playback begins; a panel the viewer opened stays until they close it.
+    private enum RoomDrawer {
+        case hidden
+        case lobby
+        case opened
+    }
 
     private enum DoubleTapSkip: Equatable {
         case back
@@ -38,6 +47,8 @@ public struct PlayerScreen: View {
         let resolvedDurationMs = state.durationMs ?? app.player.current?.duration.map { UInt64(max(0, $0)) }
         // Live comes from what the item is (a channel or tuned airing), never from a missing duration.
         let isLive = app.player.current?.playable == .live
+        let isPlaying = state.status == .playing
+        let chromeCanIdle = chromeVisible && isPlaying && roomDrawer == .hidden
         ZStack {
             theme.palette.canvas.color.ignoresSafeArea()
             PlayerSurface(controller: controller)
@@ -156,12 +167,15 @@ public struct PlayerScreen: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if roomVisible {
-                RoomPanel()
+            if roomDrawer != .hidden {
+                RoomPanel(onInvite: { roomInviteVisible = true })
                     .frame(maxWidth: CGFloat(theme.capabilities.posterWidth) * 1.8)
                     .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
                     .padding(theme.edgeInset)
-                    .transition(.move(edge: .trailing))
+                    #if os(tvOS)
+                    .focusSection()
+                    #endif
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .multiplexSheet(isPresented: $tracksVisible) {
@@ -174,9 +188,13 @@ public struct PlayerScreen: View {
                     .environment(app)
             }
         }
+        .multiplexSheet(isPresented: $roomInviteVisible) {
+            RoomInviteSheet(dismiss: { roomInviteVisible = false })
+                .environment(app)
+        }
         .environment(\.chromeBackdrop, state.isHDR ? .hdrVideo : .sdrVideo)
         .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: chromeVisible)
-        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: roomVisible)
+        .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: roomDrawer)
         .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: doubleTapIndicator)
         .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.activeMarker?.id)
         .animation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexTokens.Motion.lift(for: theme.tier), value: app.player.shouldShowUpNext)
@@ -185,18 +203,38 @@ public struct PlayerScreen: View {
             try? await Task.sleep(for: .milliseconds(650))
             if !Task.isCancelled { doubleTapIndicator = nil }
         }
-        .task(id: chromeVisible) {
+        .onChange(of: app.room.isActive, initial: true) { _, active in
+            if !active {
+                roomDrawer = .hidden
+                roomInviteVisible = false
+            } else if !isPlaying {
+                roomDrawer = .lobby
+            }
+        }
+        .onChange(of: isPlaying) { _, playing in
+            if playing, roomDrawer == .lobby { roomDrawer = .hidden }
+        }
+        .task(id: chromeCanIdle) {
             // Chrome fades after a few seconds of playback; any interaction brings it back.
-            guard chromeVisible, state.status == .playing else { return }
+            guard chromeCanIdle else { return }
             try? await Task.sleep(for: Self.chromeIdle)
-            if !Task.isCancelled && !tracksVisible && !roomVisible { chromeVisible = false }
+            if !Task.isCancelled && !tracksVisible { chromeVisible = false }
         }
         #if os(iOS)
         .persistentSystemOverlays(.hidden)
         .statusBarHidden(!chromeVisible)
         #else
         .onPlayPauseCommand { app.togglePlay() }
-        .onExitCommand { if chromeVisible { app.closePlayer() } else { chromeVisible = true } }
+        .onExitCommand {
+            // Back closes the room panel first: closing the player also leaves the room.
+            if roomDrawer != .hidden {
+                roomDrawer = .hidden
+            } else if chromeVisible {
+                app.closePlayer()
+            } else {
+                chromeVisible = true
+            }
+        }
         .onMoveCommand { _ in chromeVisible = true }
         #endif
     }
@@ -243,7 +281,7 @@ public struct PlayerScreen: View {
 
                 if app.room.isActive {
                     Button {
-                        roomVisible.toggle()
+                        roomDrawer = roomDrawer == .hidden ? .opened : .hidden
                     } label: {
                         MultiplexDeckCircleIcon(systemImage: "person.2.fill")
                     }
@@ -318,7 +356,7 @@ public struct PlayerScreen: View {
                 .foregroundStyle(theme.palette.warning.color)
         case .disconnected:
             Button {
-                roomVisible = true
+                roomDrawer = .opened
             } label: {
                 Label(WatchTogetherCopy.disconnected(reason: nil), systemImage: "wifi.exclamationmark")
                     .font(theme.font(.caption))
@@ -800,15 +838,14 @@ private struct FriendPickerSheet: View {
 }
 
 /// Active Watch Together room: SyncPlay status, roster with automatic buffer readiness, host
-/// Start, Plex friend invites, reconnect after a drop, and leave.
-public struct RoomPanel: View {
-    @State private var inviteVisible = false
+/// Start, Plex friend invites, reconnect after a drop, and leave. The host presents the friend
+/// picker, so it survives the panel closing when playback starts.
+struct RoomPanel: View {
+    let onInvite: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init() {}
-
-    public var body: some View {
+    var body: some View {
         if let room = app.room.room {
             MultiplexRoom(
                 title: room.title,
@@ -817,20 +854,16 @@ public struct RoomPanel: View {
                 notice: app.room.inviteConfirmation,
                 isActive: app.room.isActive,
                 startControl: startControl,
-                onInvite: { inviteVisible = true },
+                onInvite: onInvite,
                 onReconnect: { Task { await app.room.reconnect() } },
                 onLeave: { app.room.leave() }
             )
-            .multiplexSheet(isPresented: $inviteVisible) {
-                RoomInviteSheet(dismiss: { inviteVisible = false })
-                    .environment(app)
-            }
         } else {
             VStack(alignment: .leading, spacing: theme.gap / 2) {
                 Text(WatchTogetherCopy.title)
                     .font(theme.font(.title))
                     .foregroundStyle(theme.palette.textPrimary.color)
-                Text("Not in a Watch Together room. Start one from any movie or episode, or join from the Rooms tab.")
+                Text(WatchTogetherCopy.noRooms)
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
@@ -894,61 +927,6 @@ public struct MiniPlayer: View {
         case .one: "repeat.1"
         case .all: "repeat"
         case .off, nil: "arrow.forward"
-        }
-    }
-}
-
-/// Rooms on this account, plus the active room.
-public struct WatchTogetherView: View {
-    @Environment(AppModel.self) private var app
-    @Environment(\.multiplexTheme) private var theme
-
-    public init() {}
-
-    public var body: some View {
-        NavigationStack {
-            Group {
-                if app.room.room != nil {
-                    ScrollView {
-                        RoomPanel()
-                            .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
-                            .padding(theme.edgeInset)
-                    }
-                } else if app.room.rooms.isEmpty {
-                    Text(WatchTogetherCopy.noRooms)
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .padding(theme.edgeInset)
-                } else {
-                    List(app.room.rooms) { room in
-                        Button {
-                            Task { await app.room.join(room.id) }
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(room.title).font(theme.font(.body))
-                                Text(room.users.map(\.title).joined(separator: ", "))
-                                    .font(theme.font(.caption))
-                                    .foregroundStyle(theme.palette.textSecondary.color)
-                            }
-                        }
-                        .disabled(app.room.isConnecting)
-                    }
-                }
-            }
-            .navigationTitle("Rooms")
-            .task { await app.room.refreshRooms() }
-            .refreshable { await app.room.refreshRooms() }
-            #if os(iOS)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    MultiplexLogo(size: theme.size(.title))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ServerSwitcherMenu()
-                }
-            }
-            #endif
         }
     }
 }

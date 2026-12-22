@@ -6,9 +6,10 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// Home tab: a restrained full-bleed featured hero behind the status bar and floating header,
-/// then calm curated shelves (Continue Watching, Live TV On Now, Downloaded, and one per media
-/// kind). Compact iPhones show crisp 2:3 posters three across; shelf header chevrons drill into
-/// the full library section. Every library also lives in the Library tab, never in a chip bar.
+/// then calm curated shelves (open Watch Together rooms, Continue Watching, Live TV On Now,
+/// Downloaded, and one per media kind). Compact iPhones show crisp 2:3 posters three across; shelf
+/// header chevrons drill into the full library section. Every library also lives in the Library
+/// tab, never in a chip bar.
 public struct HomeView: View {
     @State private var path = NavigationPath()
     @State private var lightbox: MediaItem?
@@ -18,6 +19,7 @@ public struct HomeView: View {
     #endif
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -47,10 +49,16 @@ public struct HomeView: View {
                         if let featured {
                             FeaturedHero(item: featured, bleedTop: true, summaryWhenCompact: false, reveal: { open($0) })
                         } else {
-                            #if os(iOS)
+                            // Clears the floating header (iOS) or the top tab bar (tvOS).
                             Color.clear
                                 .frame(height: theme.topSafeAreaInset + theme.size(.display) + theme.gap)
-                            #endif
+                        }
+
+                        if !app.room.rooms.isEmpty {
+                            let roomShape: MultiplexTile.Shape = isCompact ? .poster : .still
+                            MultiplexShelf(WatchTogetherCopy.title, items: app.room.rooms) { room in
+                                WatchTogetherRoomTile(room: room, shape: roomShape) { openRoom(room) }
+                            }
                         }
 
                         let resumeItems = continueWatchingShelfItems(excluding: featured)
@@ -63,20 +71,12 @@ public struct HomeView: View {
                                         open(item)
                                     }
                                 }
-                                .contextMenu {
-                                    Button("Details", systemImage: "info.circle") { open(item) }
-                                    if item.playable != nil {
-                                        Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
-                                            inviteItem = item
-                                        }
-                                    }
-                                    Button("Mark Watched", systemImage: "checkmark") {
-                                        Task { await app.setWatched(true, for: item) }
-                                    }
-                                    Button("Remove from Continue Watching", systemImage: "xmark.circle") {
-                                        Task { await app.removeFromContinueWatching(item) }
-                                    }
-                                }
+                                .mediaItemMenu(
+                                    item,
+                                    details: { open(item) },
+                                    invite: { inviteItem = item },
+                                    inContinueWatching: true
+                                )
                             }
                         }
 
@@ -126,6 +126,7 @@ public struct HomeView: View {
                                     ItemTile(item: item, shape: ItemTile.shape(for: kind)) {
                                         open(item)
                                     }
+                                    .mediaItemMenu(item, details: { open(item) }, invite: { inviteItem = item })
                                 }
                             }
                         }
@@ -134,6 +135,13 @@ public struct HomeView: View {
                 }
                 .ignoresSafeArea(edges: .top)
                 .refreshable { await app.refresh() }
+                .task(id: app.session?.user.uuid) {
+                    await app.room.refreshRooms()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    // Friends open rooms while the app is away, and Apple TV has no pull to refresh.
+                    if phase == .active { Task { await app.room.refreshRooms() } }
+                }
                 #if os(iOS)
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     (geometry.contentOffset.y + geometry.contentInsets.top) > elevationThreshold
@@ -175,6 +183,17 @@ public struct HomeView: View {
                     .environment(app)
             }
         }
+    }
+
+    /// Joining opens the player with the room's lobby. Taps while a join is running are ignored
+    /// rather than disabling the tiles, which would throw focus off the shelf on Apple TV.
+    private func openRoom(_ room: Room) {
+        guard !app.room.isConnecting else { return }
+        if app.room.room?.id == room.id {
+            app.player.isFullScreen = true
+            return
+        }
+        Task { await app.room.join(room.id) }
     }
 
     private var quickMediaKinds: [MediaKind] {
@@ -222,6 +241,43 @@ public struct HomeView: View {
         case .video, nil:
             path.append(item)
         }
+    }
+}
+
+/// Watch Together room card for the Home shelf: what the room plays, who is in it, and a spinner
+/// over the artwork while joining.
+private struct WatchTogetherRoomTile: View {
+    let room: Room
+    let shape: MultiplexTile.Shape
+    let action: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    var body: some View {
+        let isCompact: Bool = {
+            #if os(iOS)
+            return horizontalSizeClass == .compact
+            #else
+            return false
+            #endif
+        }()
+        let tileWidth = MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
+        let media = app.room.media(for: room)
+        let artworkPath = media.flatMap { ItemTile.artworkPath(for: $0.item, shape: shape) }
+        MultiplexTile(
+            title: room.title.isEmpty ? WatchTogetherCopy.title : room.title,
+            subtitle: WatchTogetherCopy.participantsSummary(for: room.users),
+            artwork: app.artwork(artworkPath, width: tileWidth * displayScale, aspect: shape.aspect, from: media?.server),
+            shape: shape,
+            badge: .together,
+            activity: app.room.joiningRoomID == room.id ? WatchTogetherCopy.joining : nil,
+            action: action
+        )
+        .accessibilityHint("Joins this Watch Together room")
     }
 }
 

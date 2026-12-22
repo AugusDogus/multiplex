@@ -4,9 +4,10 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Shared iPhone and iPad shell: native iOS 26 Liquid Glass floating 3-tab pill (Home, Library,
-/// Rooms) + 1 detached `.tabRole(.search)` Search tab. Every library (Movies, TV Shows, Music,
-/// Live TV, Photos, Downloads) lives behind the Library tab's section switcher.
+/// Shared iPhone and iPad shell: native iOS 26 Liquid Glass floating 2-tab pill (Home, Library)
+/// + 1 detached `.tabRole(.search)` Search tab. Every library (Movies, TV Shows, Music,
+/// Live TV, Photos, Downloads) lives behind the Library tab's section switcher, and active
+/// Watch Together rooms appear at the top of Home.
 public struct MultiplexMobileShell: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -22,9 +23,6 @@ public struct MultiplexMobileShell: View {
             }
             Tab("Library", systemImage: "square.grid.2x2.fill", value: AppTab.library) {
                 LibraryView().musicAccessory()
-            }
-            Tab("Rooms", systemImage: "person.2.fill", value: AppTab.rooms) {
-                WatchTogetherView().musicAccessory()
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 SearchView().musicAccessory()

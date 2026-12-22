@@ -24,7 +24,8 @@ public struct MultiplexTile: View {
 
     public enum Badge: Sendable, Equatable {
         case live
-        case syncing
+        /// A Watch Together room.
+        case together
     }
 
     let title: String
@@ -33,6 +34,7 @@ public struct MultiplexTile: View {
     let shape: Shape
     let progress: Double?
     let badge: Badge?
+    let activity: String?
     let width: CGFloat?
     let action: () -> Void
     @Environment(\.multiplexTheme) private var theme
@@ -40,7 +42,10 @@ public struct MultiplexTile: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    /// - Parameter width: Explicit tile width (library grids); `nil` uses the shelf width for `shape`.
+    /// - Parameters:
+    ///   - activity: Names work in progress ("Joining"): the artwork dims under a spinner and the
+    ///     name is read by VoiceOver. `nil` when idle.
+    ///   - width: Explicit tile width (library grids); `nil` uses the shelf width for `shape`.
     public init(
         title: String,
         subtitle: String? = nil,
@@ -48,6 +53,7 @@ public struct MultiplexTile: View {
         shape: Shape,
         progress: Double? = nil,
         badge: Badge? = nil,
+        activity: String? = nil,
         width: CGFloat? = nil,
         action: @escaping () -> Void
     ) {
@@ -57,6 +63,7 @@ public struct MultiplexTile: View {
         self.shape = shape
         self.progress = progress
         self.badge = badge
+        self.activity = activity
         self.width = width
         self.action = action
     }
@@ -102,6 +109,7 @@ public struct MultiplexTile: View {
         }
         .multiplexTileStyle()
         .accessibilityLabel(subtitle.map { "\(title), \($0)" } ?? title)
+        .accessibilityValue(activity ?? "")
     }
 
     private var art: some View {
@@ -123,21 +131,43 @@ public struct MultiplexTile: View {
                     progressOverlay(CGFloat(min(progress, 1)))
                 }
             }
+            .overlay { activityOverlay }
             .overlay(alignment: .topLeading) {
-                if let badge {
-                    Text(badge == .live ? "LIVE" : "SYNC")
-                        .font(theme.font(.overline))
-                        .foregroundStyle(theme.palette.onState.color)
-                        .padding(.horizontal, theme.gap / 3)
-                        .background(badge == .live ? theme.palette.live.color : theme.palette.syncActive.color, in: Capsule())
-                        .padding(theme.gap / 3)
-                }
+                if let badge { badgeLabel(badge) }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay {
                 RoundedRectangle(cornerRadius: radius)
                     .strokeBorder(theme.hairlineColor, lineWidth: theme.hairline)
             }
+    }
+
+    private var activityOverlay: some View {
+        ZStack {
+            if activity != nil {
+                theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity)
+                ProgressView()
+                    .tint(theme.palette.textPrimary.color)
+            }
+        }
+        .animation(MultiplexMotion.reducedMotionFade(), value: activity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func badgeLabel(_ badge: Badge) -> some View {
+        HStack(spacing: theme.gap / 6) {
+            if badge == .together {
+                Image(systemName: "person.2.fill")
+            }
+            Text(badge == .live ? "LIVE" : "Together")
+                .lineLimit(1)
+        }
+        .font(theme.font(.overline))
+        .foregroundStyle(theme.palette.onState.color)
+        .padding(.horizontal, theme.gap / 3)
+        .background(badge == .live ? theme.palette.live.color : theme.palette.syncActive.color, in: Capsule())
+        .padding(theme.gap / 3)
     }
 
     /// Crisp 4pt monochrome progress pill (solid `textPrimary` fill on a translucent track) inset
