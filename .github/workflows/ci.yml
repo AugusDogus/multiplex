@@ -197,13 +197,13 @@ jobs:
       - name: Run Android core tests, unit tests, and debug APK build
         working-directory: apps/android
         run: |
-          ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+          ./gradlew :core:test :core:tearHostClasspath :app:testDebugUnitTest :app:assembleDebug
           test -s app/build/outputs/apk/debug/multiplex-debug.apk
 
       - name: Run Android Kotlin Tear host suite
         run: |
           bun install --frozen-lockfile
-          bunx --bun tear test --host apps/android/core/tear-host --fixed --runs 200
+          MPX_TEAR_SKIP_GRADLE=1 bunx --bun tear test --host apps/android/core/tear-host --fixed --runs 200
 
   apple_linux:
     name: Apple Core (Swift 6.2 Linux)

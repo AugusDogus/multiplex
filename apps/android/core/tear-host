@@ -4,6 +4,9 @@
 # (TEAR_CHANNEL_FDS=3,4, opened through /dev/fd by the JVM).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Gradle must not hold tear's channel descriptors, and its output belongs on stderr.
-(cd "$here/.." && ./gradlew -q :core:tearHostClasspath 3<&- 4<&-) >&2
-exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$(cat "$here/build/tear-host/classpath.txt")" gg.multiplex.core.tear.TearServeKt
+classpath="$here/build/tear-host/classpath.txt"
+if [[ "${MPX_TEAR_SKIP_GRADLE:-0}" != "1" || ! -s "$classpath" ]]; then
+  # Gradle must not hold tear's channel descriptors, and its output belongs on stderr.
+  (cd "$here/.." && ./gradlew -q :core:tearHostClasspath 3<&- 4<&-) >&2
+fi
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$(cat "$classpath")" gg.multiplex.core.tear.TearServeKt
