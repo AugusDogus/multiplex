@@ -462,6 +462,8 @@ pub fn serve_catalog(
             ("GET", "/library/metadata/205/children") => {
                 playable("206", "episode", "Pilot", "/pilot.mp4")
             }
+            // The room's own title, looked up for its Home poster when no shelf has loaded it.
+            ("GET", "/library/metadata/101") => playable("101", "movie", "Desktop movie", "/movie"),
             ("GET", "/library/metadata/206") => {
                 assert_eq!(query, "includeMarkers=1");
                 let mut page = playable("206", "episode", "Pilot", "/pilot.mp4");

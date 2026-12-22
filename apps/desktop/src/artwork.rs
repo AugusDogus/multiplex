@@ -651,10 +651,11 @@ impl ArtworkCache {
         self.by_key(item.key(), item.media_kind(), slot)
     }
     pub(crate) fn episode(&self, key: &str) -> Option<Pixels> {
-        self.images
-            .borrow()
-            .get(&(key.to_owned(), ArtSlot::Episode))
-            .cloned()
+        self.loaded(key, ArtSlot::Episode)
+    }
+    /// Artwork already fetched or painted, without painting a fallback.
+    pub(crate) fn loaded(&self, key: &str, slot: ArtSlot) -> Option<Pixels> {
+        self.images.borrow().get(&(key.to_owned(), slot)).cloned()
     }
     pub(crate) fn extend(&self, other: Self) {
         self.images.borrow_mut().extend(other.images.into_inner());
@@ -753,6 +754,23 @@ pub(crate) fn refresh_recent(
     let mut requests = shelf_requests(shelf);
     requests.retain(|request| !old.contains(request));
     fetch_batch(session, &requests);
+}
+
+/// Loads one poster per Watch Together room, stored under the room's own id.
+pub(crate) fn fetch_room_posters(session: &Session, rooms: &[(String, String)]) -> ArtworkCache {
+    let items: Vec<_> = rooms
+        .iter()
+        .filter_map(|(room, key)| Some((room, session.library_item(key).ok()?)))
+        .collect();
+    let requests: Vec<_> = items
+        .iter()
+        .filter_map(|(room, item)| {
+            let path = ArtSlot::Tile.shelf_path(item)?;
+            Some((room.as_str(), MediaKind::Movie, ArtSlot::Tile, path))
+        })
+        .collect();
+    fetch_batch(session, &requests);
+    take_staged()
 }
 
 pub(crate) fn prefetch_episodes(session: &Session, entries: &[(String, String)]) {

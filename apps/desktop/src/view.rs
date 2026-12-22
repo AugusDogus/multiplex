@@ -8,13 +8,13 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use mpx_protocol::{MediaItem, MediaKind, Participant};
 use mpx_tokens::{Palette, Rgba8, TypeRole, focus, primitive};
-use rune::{Color, Cx, El, Icon, Phase, SurfaceFit, TextStyle, col, el, icon, row, text};
+use rune::{Color, Cx, El, Icon, LoopSpec, Phase, SurfaceFit, TextStyle, col, el, icon, row, text};
 
 use crate::artwork::{ArtSlot, Artwork};
 use crate::playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, VideoSurface};
 use crate::state::{
-    DesktopState, FocusTarget, LibraryTab, Screen, TransportControl, media_item_progress_pct,
-    media_item_subtitle, media_item_title, media_kind_badge,
+    DesktopState, FocusTarget, LibraryTab, Screen, SidebarPage, TransportControl, WatchState,
+    media_item_progress_pct, media_item_subtitle, media_item_title, media_kind_badge,
 };
 use crate::tokens::{self, space, veil};
 use crate::{
@@ -37,6 +37,12 @@ const SHELF_DENSITY: f32 = 0.68;
 const AVATAR: f32 = VIEW_H * primitive::ROOM_AVATAR_VH / 100.0 * SHELF_DENSITY;
 const DOCK_THUMB_H: f32 = space::XL + space::LG + space::XS;
 const PILL: f32 = VIEW_H;
+/// Press feedback: buttons sink by as much as they lift on hover.
+const PRESS_SCALE: f32 = 2.0 - focus::HOVER_SCALE;
+/// One spinner turn, in whole sheet transitions.
+const SPIN_SECS: f64 = mpx_tokens::motion::SHEET_MS as f64 * 2.0 / 1000.0;
+/// Faces shown on a room poster before the rest collapse into a count.
+const ROOM_FACES: usize = 3;
 
 /// The Multiplex looped-square `⌘` mark (24x24 viewBox, stroked in the element's color).
 static MULTIPLEX_LOGO: Icon = Icon {
@@ -45,15 +51,17 @@ static MULTIPLEX_LOGO: Icon = Icon {
     body: r#"<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+/// Solid play glyph, shared with Web. Its centroid (not its bounding box) sits on the viewBox
+/// center, so it reads as centered inside round buttons without a nudge.
 static ICON_PLAY: Icon = Icon {
     name: "play",
     view: 24.0,
-    body: r#"<path d="M6 4a1 1 0 0 1 1.5-.86l13 8a1 1 0 0 1 0 1.72l-13 8A1 1 0 0 1 6 20Z" fill="currentColor"/>"#,
+    body: r#"<path d="M7.75 6.35Q7.75 4.75 9.14 5.54L19.11 11.21Q20.5 12 19.11 12.79L9.14 18.46Q7.75 19.25 7.75 17.65Z" fill="currentColor"/>"#,
 };
 static ICON_PAUSE: Icon = Icon {
     name: "pause",
     view: 24.0,
-    body: r#"<path d="M5 4h5v16H5zM14 4h5v16h-5z" fill="currentColor"/>"#,
+    body: r#"<rect x="6.5" y="4.75" width="4" height="14.5" rx="1.25" fill="currentColor"/><rect x="13.5" y="4.75" width="4" height="14.5" rx="1.25" fill="currentColor"/>"#,
 };
 static ICON_SKIP_BACK: Icon = Icon {
     name: "skip-back",
@@ -97,7 +105,6 @@ static ICON_USERS: Icon = Icon {
 };
 
 const SIDEBAR_W: f32 = space::XL * 9.5;
-const SIDEBAR_ICON_W: f32 = space::XL * 2.3;
 const COMPACT_HERO_H: f32 = space::XL * 7.2;
 
 static ICON_PANEL_LEFT: Icon = Icon {
@@ -135,10 +142,37 @@ static ICON_IMAGE: Icon = Icon {
     view: 24.0,
     body: r#"<rect width="18" height="18" x="3" y="3" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="9" r="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
-static ICON_LIBRARY: Icon = Icon {
-    name: "library",
+static ICON_MORE_HORIZONTAL: Icon = Icon {
+    name: "more-horizontal",
     view: 24.0,
-    body: r#"<path d="m16 6 4 14M12 6v14M8 8v12M4 4v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    body: r#"<circle cx="12" cy="12" r="1" fill="currentColor" stroke="currentColor" stroke-width="2"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="currentColor" stroke-width="2"/><circle cx="5" cy="12" r="1" fill="currentColor" stroke="currentColor" stroke-width="2"/>"#,
+};
+static ICON_ARROW_LEFT: Icon = Icon {
+    name: "arrow-left",
+    view: 24.0,
+    body: r#"<path d="m12 19-7-7 7-7M19 12H5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+/// Not pinned: outline.
+static ICON_PIN: Icon = Icon {
+    name: "pin",
+    view: 24.0,
+    body: r#"<path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+/// Pinned: the same pin, solid. State is carried by the fill, never by a strike-through.
+static ICON_PIN_SOLID: Icon = Icon {
+    name: "pin-solid",
+    view: 24.0,
+    body: r#"<path d="M12 17v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_SPINNER: Icon = Icon {
+    name: "spinner",
+    view: 24.0,
+    body: r#"<path d="M21 12a9 9 0 1 1-6.219-8.56" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+static ICON_SERVER: Icon = Icon {
+    name: "server",
+    view: 24.0,
+    body: r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="6" x2="6.01" y1="6" y2="6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" x2="6.01" y1="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
 };
 
 fn kind_icon(kind: MediaKind) -> &'static Icon {
@@ -204,6 +238,22 @@ fn avatar(name: &str, tint: Rgba8, size: f32) -> El {
         .child(text(initials(name)).font(style).color(c(P.on_state)))
 }
 
+/// Indeterminate activity ring. The owning control names what is in progress.
+fn spinner(size: f32) -> El {
+    icon(&ICON_SPINNER, size).looping(LoopSpec::rotation(SPIN_SECS).essential(true))
+}
+
+/// Covers a button's label with a spinner while its action runs, so the button keeps its size.
+fn busy(button: El) -> El {
+    button.disabled(true).child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .radius(PILL)
+            .center()
+            .fill(c(P.surface2))
+            .child(spinner(space::MD + space::XS).color(c(P.text_primary))),
+    )
+}
+
 /// Translucent frosted glass surface over artwork.
 fn glass(e: El, radius: f32) -> El {
     e.radius(radius)
@@ -220,6 +270,13 @@ fn focus_ring(radius: f32) -> El {
         .border(tokens::focus_outline_width(), c(P.text_primary))
 }
 
+/// Hairline over a tile's artwork, so white-edged posters keep a crisp edge on the canvas.
+fn tile_edge() -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(tokens::tile_radius())
+        .border(space::LINE, a(P.text_primary, veil::RAISED))
+}
+
 /// Root Multiplex desktop view driven by [`DesktopState`].
 pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     if let Some((title, tel)) = &s.player
@@ -230,13 +287,9 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     {
         return player_view(s, title, tel, cx.is_full_screen());
     }
-    let sidebar_w = if s.sidebar_collapsed {
-        SIDEBAR_ICON_W
-    } else {
-        SIDEBAR_W
-    };
+    let sidebar_w = if s.sidebar_collapsed { 0.0 } else { SIDEBAR_W };
     let drawer_w = ROOM_DRAWER_W;
-    let drawer = s.show_room_panel && s.screen != Screen::Rooms;
+    let drawer = room_drawer(s);
     let inset_w = (cx.window_size().0 - sidebar_w - space::MD).max(320.0);
     let width =
         (inset_w - space::XL * 2.0 - if drawer { drawer_w + space::XL } else { 0.0 }).max(240.0);
@@ -331,23 +384,25 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         );
     }
 
-    let root = row()
+    let mut root = row()
         .key("multiplex-root")
         .role("main")
         .label("Multiplex Desktop")
         .w_full()
         .h_full()
-        .fill(c(P.surface1))
-        .child(app_sidebar(s, sidebar_w))
-        .child(
-            el().key("multiplex-inset-wrap")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .padding(space::SM)
-                .pl(0.0)
-                .child(inset),
-        );
+        .fill(c(P.surface1));
+    if !s.sidebar_collapsed {
+        root = root.child(app_sidebar(s, SIDEBAR_W));
+    }
+    let root = root.child(
+        el().key("multiplex-inset-wrap")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .padding(space::SM)
+            .pl(if s.sidebar_collapsed { space::SM } else { 0.0 })
+            .child(inset),
+    );
     s.overlays.draw(panel(s, root))
 }
 
@@ -413,7 +468,6 @@ fn sidebar_item(
     label: &str,
     ic: &'static Icon,
     active: bool,
-    collapsed: bool,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let fg = if active {
@@ -421,7 +475,7 @@ fn sidebar_item(
     } else {
         c(P.text_secondary)
     };
-    let mut item = row()
+    row()
         .key(key.into())
         .role("tab")
         .label(label)
@@ -440,25 +494,67 @@ fn sidebar_item(
             a(P.surface1, 0.0)
         })
         .hover(c(P.surface2))
-        .child(icon(ic, space::LG).color(fg));
-    if !collapsed {
-        item = item.child(
+        .child(icon(ic, space::LG).color(fg))
+        .child(
             text(label)
                 .font(font(TypeRole::Caption, if active { 250.0 } else { 100.0 }))
                 .color(fg)
                 .truncate(),
-        );
-    }
-    item
+        )
 }
 
-/// v1 collapsible inset left sidebar: Brand header, Home + synced Plex pinned libraries +
-/// Library + Watch Together navigation, and bottom account/server footer.
+/// Lands the press in one frame. Sidebar navigation is constant, and the default crossfade
+/// would ghost one page over the other.
+fn instant(e: El) -> El {
+    e.chain_on_press(|_: &mut DesktopState, tx: &mut rune::Tx| tx.instant())
+}
+
+/// Pin toggle for one library on the More page: solid while pinned, outline while not.
+fn sidebar_pin_button(s: &DesktopState, shelf_idx: usize, pinned: bool) -> El {
+    let shelf = &s.shelves[shelf_idx];
+    let verb = if pinned { "Unpin" } else { "Pin" };
+    let label = format!("{verb} {}", shelf.title);
+    let glyph = if s.shelf_pin_pending(shelf_idx) {
+        spinner(space::LG).color(c(P.text_secondary))
+    } else if pinned {
+        icon(&ICON_PIN_SOLID, space::LG).color(c(P.text_primary))
+    } else {
+        icon(&ICON_PIN, space::LG)
+            .color(c(P.text_tertiary))
+            .group_color(c(P.text_primary))
+    };
+    el().key(format!("sidebar-pin-{}", shelf.shelf_id))
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .disabled(s.pending_pin.is_some())
+        .on_press(move |state: &mut DesktopState| state.toggle_shelf_pin(shelf_idx))
+        .size(space::XL + space::SM, space::XL + space::SM)
+        .radius(space::SM)
+        .center()
+        .hover_group()
+        .hover(c(P.surface3))
+        .press_scale(PRESS_SCALE)
+        .child(glyph)
+}
+
+fn sidebar_group_label(label: &str) -> El {
+    text(label)
+        .px(space::SM + space::XS)
+        .pt(space::MD)
+        .pb(space::XS)
+        .font(font(TypeRole::Overline, 200.0))
+        .color(c(P.text_tertiary))
+        .truncate()
+}
+
+/// v1 off-canvas inset left sidebar: Brand header, Home + synced Plex pinned libraries +
+/// More (all libraries with pin/unpin + other servers), and bottom account/server footer.
 fn app_sidebar(s: &DesktopState, width: f32) -> El {
-    let collapsed = s.sidebar_collapsed;
     let server_sub = s.server_name.as_deref().unwrap_or("Plex Media");
 
-    let mut brand = row()
+    let brand = row()
         .key("multiplex-brand")
         .role("button")
         .label("Multiplex Home")
@@ -477,9 +573,8 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
                 .role("img")
                 .label("Multiplex logo")
                 .color(c(P.text_primary)),
-        );
-    if !collapsed {
-        brand = brand.child(
+        )
+        .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
@@ -497,11 +592,6 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
                         .truncate(),
                 ),
         );
-    }
-
-    let pins = s.pinned_shelves();
-    let active_pin =
-        s.screen == Screen::Library(LibraryTab::Catalog) && pins.contains(&s.selection.0);
 
     let mut nav = col()
         .key("multiplex-nav")
@@ -511,46 +601,92 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(space::XS)
-        .scroll(rune::ScrollSpec::default())
-        .child(sidebar_item(
-            "nav-home",
-            "Home",
-            &ICON_HOME,
-            s.screen == Screen::Home,
-            collapsed,
-            DesktopState::open_home,
-        ))
-        .children(pins.into_iter().map(|index| {
-            let shelf = &s.shelves[index];
-            sidebar_item(
-                format!("nav-pin-{}", shelf.shelf_id),
-                &shelf.title,
-                kind_icon(shelf.kind),
-                active_pin && index == s.selection.0,
-                collapsed,
-                move |state| state.open_library(Some(index)),
-            )
-        }))
-        .child(sidebar_item(
-            "nav-library",
-            "Library",
-            &ICON_LIBRARY,
-            matches!(s.screen, Screen::Library(_)) && !active_pin,
-            collapsed,
-            |state| state.open_library(None),
-        ))
-        .child(sidebar_item(
-            "nav-rooms",
-            "Rooms",
-            &ICON_USERS,
-            s.screen == Screen::Rooms,
-            collapsed,
-            DesktopState::open_rooms,
-        ));
-    if s.is_live() && s.shelves.is_empty() && !collapsed {
-        nav = nav.child(action("downloads", "Downloads", |state| {
-            state.panel = Panel::Downloads;
-        }));
+        .scroll(rune::ScrollSpec::default());
+
+    match s.sidebar_page {
+        SidebarPage::Main => {
+            let pins = s.pinned_shelves();
+            let active_pin =
+                s.screen == Screen::Library(LibraryTab::Catalog) && pins.contains(&s.selection.0);
+            nav = nav
+                .child(sidebar_item(
+                    "nav-home",
+                    "Home",
+                    &ICON_HOME,
+                    s.screen == Screen::Home,
+                    DesktopState::open_home,
+                ))
+                .children(pins.into_iter().map(|index| {
+                    let shelf = &s.shelves[index];
+                    sidebar_item(
+                        format!("nav-pin-{}", shelf.shelf_id),
+                        &shelf.title,
+                        kind_icon(shelf.kind),
+                        active_pin && index == s.selection.0,
+                        move |state| state.open_library(Some(index)),
+                    )
+                }))
+                .child(instant(sidebar_item(
+                    "nav-more",
+                    "More",
+                    &ICON_MORE_HORIZONTAL,
+                    // An unpinned library has no row of its own here, so More holds its place.
+                    matches!(s.screen, Screen::Library(_)) && !active_pin,
+                    |state| state.set_sidebar_page(SidebarPage::All),
+                )));
+            if s.is_live() && s.shelves.is_empty() {
+                nav = nav.child(action("downloads", "Downloads", |state| {
+                    state.panel = Panel::Downloads;
+                }));
+            }
+        }
+        SidebarPage::All => {
+            let libraries = s.library_shelves();
+            nav = nav
+                .child(instant(sidebar_item(
+                    "nav-back",
+                    "Back",
+                    &ICON_ARROW_LEFT,
+                    false,
+                    |state| state.set_sidebar_page(SidebarPage::Main),
+                )))
+                .child(sidebar_group_label(server_sub))
+                .children(libraries.into_iter().map(|index| {
+                    let shelf = &s.shelves[index];
+                    let active =
+                        s.screen == Screen::Library(LibraryTab::Catalog) && index == s.selection.0;
+                    let link = sidebar_item(
+                        format!("nav-more-shelf-{}", shelf.shelf_id),
+                        &shelf.title,
+                        kind_icon(shelf.kind),
+                        active,
+                        move |state| state.open_library(Some(index)),
+                    )
+                    .grow(1.0)
+                    .min_w(0.0);
+                    let mut entry = row().w_full().items_center().gap(space::XS).child(link);
+                    if s.is_live()
+                        && let Some(is_pinned) = s.shelf_pin_state(index)
+                    {
+                        entry = entry.child(sidebar_pin_button(s, index, is_pinned));
+                    }
+                    entry
+                }));
+            let other_servers: Vec<_> = s.other_servers().collect();
+            if !other_servers.is_empty() {
+                nav = nav.child(sidebar_group_label("Other Servers")).children(
+                    other_servers.into_iter().map(|(i, name)| {
+                        sidebar_item(
+                            format!("sidebar-server-{i}"),
+                            name,
+                            &ICON_SERVER,
+                            false,
+                            move |state| state.switch_server(i),
+                        )
+                    }),
+                );
+            }
+        }
     }
 
     // Bottom account / server / Watch Together footer (v1 NavUser)
@@ -569,7 +705,7 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
         (String::from("Watch Together"), String::from("Press R"))
     };
     let sync_tint = sync_color(s.room.sync_status());
-    let mut footer = row()
+    let footer = row()
         .key("header-sync-status")
         .role("button")
         .label(if s.servers.is_empty() {
@@ -594,35 +730,32 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
         .hover(c(P.surface2))
         .child(avatar(
             &headline,
-            if in_room { sync_tint } else { P.surface4 },
+            if in_room { sync_tint } else { P.text_secondary },
             space::XL + space::XS,
-        ));
-    if !collapsed {
-        footer = footer
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(space::LINE)
-                    .child(
-                        text(headline)
-                            .font(font(TypeRole::Caption, 200.0))
-                            .color(c(P.text_primary))
-                            .truncate(),
-                    )
-                    .child(
-                        text(detail)
-                            .font(font(TypeRole::Overline, 0.0))
-                            .color(if in_room {
-                                c(sync_tint)
-                            } else {
-                                c(P.text_tertiary)
-                            })
-                            .truncate(),
-                    ),
-            )
-            .child(icon(&ICON_CHEVRON_DOWN, space::MD).color(c(P.text_tertiary)));
-    }
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(space::LINE)
+                .child(
+                    text(headline)
+                        .font(font(TypeRole::Caption, 200.0))
+                        .color(c(P.text_primary))
+                        .truncate(),
+                )
+                .child(
+                    text(detail)
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(if in_room {
+                            c(sync_tint)
+                        } else {
+                            c(P.text_tertiary)
+                        })
+                        .truncate(),
+                ),
+        )
+        .child(icon(&ICON_CHEVRON_DOWN, space::MD).color(c(P.text_tertiary)));
 
     col()
         .key("multiplex-sidebar")
@@ -655,6 +788,7 @@ fn header_bar(s: &DesktopState) -> El {
         .label("Toggle Sidebar")
         .focusable(true)
         .on_press(DesktopState::toggle_sidebar)
+        .chain_on_press(|_: &mut DesktopState, tx: &mut rune::Tx| tx.instant())
         .size(space::XL + space::SM, space::XL + space::SM)
         .radius(space::SM)
         .center()
@@ -877,14 +1011,15 @@ fn hero_section(s: &DesktopState) -> El {
         .items_center()
         .gap(space::SM)
         .px(space::XL)
-        .py(space::SM + space::XS / 2.0)
+        .py(space::SM - space::XS / 2.0)
         .radius(PILL)
         .fill(c(P.text_primary))
         .motion(tokens::lift_spring())
         .hover_scale(focus::HOVER_SCALE)
+        .press_scale(PRESS_SCALE)
         .shadow(space::SM, space::XL, a(P.canvas, veil::GLASS))
         .on_press(|state: &mut DesktopState| state.play_selected())
-        .child(icon(&ICON_PLAY, space::LG).color(c(P.on_accent)))
+        .child(icon(&ICON_PLAY, space::XL).color(c(P.on_accent)))
         .child(
             text(cta_label)
                 .font(font(TypeRole::Caption, 300.0))
@@ -993,6 +1128,7 @@ fn hero_section(s: &DesktopState) -> El {
         .child(room_button);
     let detailed = featured
         .is_some_and(|item| crate::catalog::PlaylistType::for_item(item).is_some())
+        || s.featured_show().is_some()
         || s.discover_key().is_some();
     if s.is_live() && detailed && !s.details {
         actions = actions.child(
@@ -1012,38 +1148,44 @@ fn hero_section(s: &DesktopState) -> El {
         );
     }
     // Secondary item actions live in the detail state (tile press or `i`), not the Home hero.
-    if s.is_live()
-        && s.details
-        && let Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) = featured
-    {
+    if s.is_live() && s.details {
         let mut tools = row().items_center().gap(space::SM);
-        if let MediaItem::Tv(ep) = item
-            && !ep.series_rating_key.is_empty()
-        {
-            let id = ep.series_rating_key.clone();
-            let title = ep.series_title.clone();
-            tools = tools.child(utility("episodes", "Episodes", move |s| {
-                s.send(Command::Children(id.clone(), title.clone()))
-            }));
+        let watch_target = if let Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) = featured {
+            if let MediaItem::Tv(ep) = item
+                && !ep.series_rating_key.is_empty()
+            {
+                let id = ep.series_rating_key.clone();
+                let title = ep.series_title.clone();
+                tools = tools.child(utility("episodes", "Episodes", move |s| {
+                    s.send(Command::Children(id.clone(), title.clone()))
+                }));
+            }
+            if !s.show_room_panel {
+                tools = tools.child(utility("download", "Download", |s| {
+                    if let Some(item) = s.featured_item() {
+                        s.send(Command::Download(Box::new(item.clone())));
+                    }
+                }));
+            }
+            Some((item.key().to_owned(), s.item_watch_state(item)))
+        } else {
+            s.featured_show()
+                .map(|show| (show.key.clone(), s.show_watch_state(show)))
+        };
+        if let Some((key, state)) = watch_target {
+            if state.can_mark_watched() {
+                let mark_key = key.clone();
+                tools = tools.child(utility("mark-watched", "Mark watched", move |s| {
+                    s.send(Command::Watched(mark_key.clone(), true))
+                }));
+            }
+            if state.can_mark_unwatched() {
+                tools = tools.child(utility("mark-unwatched", "Mark unwatched", move |s| {
+                    s.send(Command::Watched(key.clone(), false))
+                }));
+            }
+            actions = actions.child(tools);
         }
-        if !s.show_room_panel {
-            tools = tools.child(utility("download", "Download", |s| {
-                if let Some(item) = s.featured_item() {
-                    s.send(Command::Download(Box::new(item.clone())));
-                }
-            }));
-        }
-        let key = item.key().to_owned();
-        let watched = s.watched.contains(&key);
-        actions = actions.child(tools.child(utility(
-            "watched",
-            if watched {
-                "Mark unwatched"
-            } else {
-                "Mark watched"
-            },
-            move |s| s.send(Command::Watched(key.clone(), !watched)),
-        )));
     }
     if s.is_live() && s.details {
         actions = actions.w_full().flex_wrap();
@@ -1088,6 +1230,193 @@ fn hero_section(s: &DesktopState) -> El {
         .child(actions)
 }
 
+fn format_room_participants(users: &[crate::net::User]) -> String {
+    let names: Vec<&str> = users
+        .iter()
+        .map(crate::net::User::name)
+        .filter(|name| !name.is_empty())
+        .collect();
+    match names.as_slice() {
+        [] => String::from("Watch Together session"),
+        [only] => (*only).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [first, rest @ ..] => format!("{first} and {} others", rest.len()),
+    }
+}
+
+/// Active rooms, first on Home. Rendered only while there is a room to open.
+fn watch_together_row(s: &DesktopState, width: f32) -> El {
+    let rooms = s.rooms();
+    let layout = TileLayout::posters(s, width);
+    let mut cards = row().w_full().items_start().gap(space::LG).children(
+        rooms
+            .iter()
+            .enumerate()
+            .map(|(i, room)| room_card(s, i, room, layout)),
+    );
+    // Scrolling clips the hover lift, so the row scrolls only when it has to.
+    if rooms.len() > layout.count {
+        cards = cards.scroll_x().scroll_x_wheel(true);
+    }
+    col()
+        .key("home-watch-together")
+        .role("group")
+        .label("Watch Together")
+        .w_full()
+        .gap(space::MD)
+        .child(
+            text("Watch Together")
+                .font(font(TypeRole::Body, 300.0))
+                .color(c(P.text_primary)),
+        )
+        .child(cards)
+}
+
+/// Overlapping participant avatars, each cut out of its neighbor by a canvas ring.
+fn room_faces(users: &[crate::net::User]) -> El {
+    let shown = if users.len() > ROOM_FACES + 1 {
+        ROOM_FACES
+    } else {
+        users.len()
+    };
+    let size = space::XL + space::XS;
+    let seat = |face: El, i: usize| {
+        face.border(space::LINE * 2.0, c(P.canvas))
+            .ml(if i == 0 { 0.0 } else { -space::SM })
+    };
+    let mut faces = row()
+        .items_center()
+        .children(users[..shown].iter().enumerate().map(|(i, user)| {
+            // One letter: the next face covers the second.
+            let initial: String = user.name().chars().take(1).collect();
+            seat(avatar(&initial, seat_color(i), size), i)
+        }));
+    if users.len() > shown {
+        faces = faces.child(seat(
+            el().size(size, size)
+                .radius(size / 2.0)
+                .fill(c(P.surface3))
+                .center()
+                .child(
+                    text(format!("+{}", users.len() - shown))
+                        .font(font(TypeRole::Overline, 300.0))
+                        .color(c(P.text_primary)),
+                ),
+            shown,
+        ));
+    }
+    faces
+}
+
+fn room_card(s: &DesktopState, i: usize, room: &crate::net::Room, layout: TileLayout) -> El {
+    let title = if room.title.is_empty() {
+        "Watch Together"
+    } else {
+        room.title.as_str()
+    };
+    let joining = s.is_joining(room);
+    let people = format_room_participants(&room.users);
+    let full = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+
+    let badge = row()
+        .pin(Some(space::SM), Some(space::SM), None, None)
+        .items_center()
+        .gap(space::XS)
+        .px(space::SM)
+        .py(space::XS / 2.0)
+        .radius(PILL)
+        .fill(a(P.canvas, veil::GLASS))
+        .backdrop_blur(space::MD)
+        .child(icon(&ICON_USERS, space::MD).color(c(P.text_primary)))
+        .child(
+            text("Together")
+                .font(font(TypeRole::Overline, 300.0))
+                .color(c(P.text_primary)),
+        );
+    // The affordance: play on hover, a spinner from the press until the lobby opens.
+    let disc = el()
+        .size(DOCK_THUMB_H, DOCK_THUMB_H)
+        .radius(PILL)
+        .center()
+        .fill(c(P.text_primary))
+        .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS))
+        .child(if joining {
+            spinner(space::XL).color(c(P.on_accent))
+        } else {
+            icon(&ICON_PLAY, space::XL).color(c(P.on_accent))
+        });
+    let mut cue = full(el())
+        .center()
+        .fill(a(P.canvas, veil::TRACK))
+        .child(disc);
+    if !joining {
+        cue = cue.group_opacity(0.0, 1.0);
+    }
+
+    let mut poster = el()
+        .role("img")
+        .label(format!("{title} poster"))
+        .size(layout.art_w, layout.row_h)
+        .radius(tokens::tile_radius())
+        .pixels_fit(&s.room_poster(room), SurfaceFit::Fill)
+        .clip_rounded(tokens::tile_radius())
+        .motion(tokens::lift_spring())
+        .group_scale(focus::HOVER_SCALE);
+    if !room.users.is_empty() {
+        poster = poster.child(
+            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(space::XL * 3.0)
+                .linear_gradient(
+                    PI,
+                    [(0.0, a(P.canvas, 0.0)), (1.0, a(P.canvas, veil::SCRIM))],
+                ),
+        );
+    }
+    poster = poster.child(cue).child(badge);
+    if !room.users.is_empty() {
+        poster = poster.child(
+            row()
+                .pin(Some(space::SM), None, None, Some(space::SM))
+                .child(room_faces(&room.users)),
+        );
+    }
+    poster = poster
+        .child(tile_edge())
+        .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS));
+
+    col()
+        .key(format!("home-room-{i}"))
+        .role("button")
+        .label(if joining {
+            format!("Joining {title}")
+        } else {
+            format!("Open Watch Together room for {title}, {people}")
+        })
+        .focusable(true)
+        .w(layout.art_w)
+        .gap(space::XS)
+        .hover_group()
+        .press_scale(PRESS_SCALE)
+        .on_press(move |state: &mut DesktopState| state.open_home_room(i))
+        .child(poster)
+        .child(
+            text(title)
+                .mt(space::XS)
+                .font(font(TypeRole::Caption, 200.0))
+                .color(c(P.text_secondary))
+                .group_color(c(P.text_primary))
+                .truncate(),
+        )
+        .child(
+            text(people)
+                .font(font(TypeRole::Overline, 0.0))
+                .color(c(P.text_tertiary))
+                .truncate(),
+        )
+}
+
+/// Home shelves. The scroll viewport reaches into the page gutter on both sides, so tiles at
+/// either edge lift on hover without being cut.
 fn shelves_section(s: &DesktopState, width: f32) -> El {
     let visible: Vec<(usize, &mpx_protocol::LibraryShelf)> = if s.is_live() {
         let mut out = Vec::new();
@@ -1111,10 +1440,15 @@ fn shelves_section(s: &DesktopState, width: f32) -> El {
         .role("region")
         .label("Library Shelves")
         .scroll(rune::ScrollSpec::default())
-        .w_full()
+        .w(width + space::SM * 2.0)
+        .ml(-space::SM)
+        .px(space::SM)
         .grow(1.0)
         .min_h(0.0)
         .gap(space::XL);
+    if !s.rooms().is_empty() {
+        shelves = shelves.child(watch_together_row(s, width));
+    }
     if !s.watchlist.is_empty() {
         shelves = shelves.child(
             col()
@@ -1265,27 +1599,30 @@ struct TileLayout {
 
 impl TileLayout {
     fn new(s: &DesktopState, shelf: &mpx_protocol::LibraryShelf, width: f32) -> Self {
-        let is_poster = matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv);
         let slot = ArtSlot::for_shelf(shelf);
-        let drawer = s.show_room_panel && s.screen != Screen::Rooms;
         // Continue Watching stills: four per row span the content width, as on Web.
-        let count: usize = if slot == ArtSlot::Still {
-            if drawer { 3 } else { 4 }
-        } else if drawer {
-            4
-        } else if is_poster {
-            7
+        let (count, aspect) = if slot == ArtSlot::Still {
+            (if room_drawer(s) { 3 } else { 4 }, primitive::TILE_STILL)
+        } else if matches!(shelf.kind, MediaKind::Movie | MediaKind::Tv) {
+            return Self::posters(s, width);
         } else {
-            6
+            (
+                if room_drawer(s) { 4 } else { 6 },
+                Artwork::tile_aspect(shelf.kind),
+            )
         };
+        Self::sized(slot, count, aspect, width)
+    }
+
+    fn posters(s: &DesktopState, width: f32) -> Self {
+        let count = if room_drawer(s) { 4 } else { 7 };
+        Self::sized(ArtSlot::Tile, count, primitive::TILE_POSTER, width)
+    }
+
+    fn sized(slot: ArtSlot, count: usize, aspect: mpx_tokens::Aspect, width: f32) -> Self {
         let art_w = ((width + space::LG) / count as f32 - space::LG)
             .floor()
             .max(space::XL);
-        let aspect = if slot == ArtSlot::Still {
-            primitive::TILE_STILL
-        } else {
-            Artwork::tile_aspect(shelf.kind)
-        };
         Self {
             slot,
             count,
@@ -1293,6 +1630,11 @@ impl TileLayout {
             row_h: art_w * aspect.h as f32 / aspect.w as f32,
         }
     }
+}
+
+/// Whether the Watch Together drawer takes width from the page.
+fn room_drawer(s: &DesktopState) -> bool {
+    s.show_room_panel && s.screen != Screen::Rooms
 }
 
 /// Underline text tab used by the Library switcher.
@@ -1473,18 +1815,13 @@ fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
     if tab == LibraryTab::Catalog
         && let Some(pinned) = s.active_pin()
     {
-        let label = if s.pending_pin.is_some() {
-            "Saving…"
-        } else if pinned {
-            "Unpin"
+        let label = if pinned { "Unpin" } else { "Pin" };
+        let button = action("library-pin", label, DesktopState::toggle_library_pin);
+        bar = bar.child(if s.shelf_pin_pending(s.selection.0) {
+            busy(button)
         } else {
-            "Pin"
-        };
-        bar = bar.child(action(
-            "library-pin",
-            label,
-            DesktopState::toggle_library_pin,
-        ));
+            button.disabled(s.pending_pin.is_some())
+        });
     }
     if sortable {
         let label = s.library_sort.label();
@@ -1523,7 +1860,9 @@ fn library_section(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
             col()
                 .key("library-content")
                 .scroll(rune::ScrollSpec::default())
-                .w_full()
+                .w(width + space::SM * 2.0)
+                .ml(-space::SM)
+                .px(space::SM)
                 .grow(1.0)
                 .min_h(0.0)
                 .pt(space::SM)
@@ -1632,9 +1971,7 @@ fn tile_card(
         .child(if focused {
             focus_ring(tokens::tile_radius()).key(format!("tile-focus-{shelf_idx}-{tile_idx}"))
         } else {
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(tokens::tile_radius())
-                .border(space::LINE, a(P.text_primary, veil::RAISED))
+            tile_edge()
         })
         .shadow(space::XS, space::MD, a(P.canvas, veil::GLASS));
 
@@ -1880,6 +2217,11 @@ fn room_panel(s: &DesktopState, width: f32) -> El {
                 move |s| s.join_invitation(i),
             )
             .w_full();
+            let button = if s.is_joining(room) {
+                busy(button)
+            } else {
+                button
+            };
             seats = seats.child(if s.screen == Screen::Rooms && i == s.invitation_cursor {
                 button.fill(c(P.surface3))
             } else {
@@ -1977,6 +2319,7 @@ fn transport_button(s: &DesktopState, ctrl: TransportControl) -> El {
         .radius(PILL)
         .motion(tokens::lift_spring())
         .hover_scale(focus::HOVER_SCALE)
+        .press_scale(PRESS_SCALE)
         .hover_fill(a(P.text_primary, veil::RAISED))
         .on_press(move |state: &mut DesktopState| {
             state.focus = FocusTarget::Transport(ctrl);
@@ -2557,16 +2900,26 @@ fn downloads_list(s: &DesktopState, mut list: El) -> El {
                 .color(c(P.text_secondary)),
         );
     }
-    if s.downloads.verifying.is_some() || !s.status.is_empty() {
+    if s.downloads.verifying.is_some() {
         list = list.child(
-            text(if s.downloads.verifying.is_some() {
-                "Verifying video…"
-            } else {
-                &s.status
-            })
-            .wrap()
-            .font(font(TypeRole::Caption, 100.))
-            .color(c(P.text_secondary)),
+            row()
+                .role("status")
+                .label("Verifying video")
+                .items_center()
+                .gap(space::SM)
+                .child(spinner(space::LG).color(c(P.text_secondary)))
+                .child(
+                    text("Verifying video")
+                        .font(font(TypeRole::Caption, 100.))
+                        .color(c(P.text_secondary)),
+                ),
+        );
+    } else if !s.status.is_empty() {
+        list = list.child(
+            text(&s.status)
+                .wrap()
+                .font(font(TypeRole::Caption, 100.))
+                .color(c(P.text_secondary)),
         );
     }
     for (i, saved) in s.downloads.rows.iter().enumerate() {
@@ -2802,7 +3155,7 @@ fn panel(s: &DesktopState, root: El) -> El {
                 if let crate::catalog::Entry::Playable(item, info) = entry
                     && let MediaItem::Tv(ep) = item.as_ref()
                 {
-                    let watched = info.watched || s.watched.contains(&ep.rating_key);
+                    let watched = info.watched || s.item_watch_state(item) == WatchState::Watched;
                     let title = format!(
                         "{} · {}",
                         episode_code(ep.season_index, ep.episode_index),

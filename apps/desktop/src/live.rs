@@ -53,7 +53,9 @@ pub(crate) enum Command {
     Profiles,
     Profile(String, Option<String>),
     RetryPin,
-    Rooms,
+    Rooms(Weak<()>),
+    /// Posters for rooms whose title is not on a loaded shelf, as `(room id, rating key)`.
+    RoomPosters(Weak<()>, Vec<(String, String)>),
     Friends,
     Invite(String, Vec<crate::net::User>),
     Download(Box<MediaItem>),
@@ -75,7 +77,10 @@ pub(crate) enum Command {
     Leave,
     Toggle,
     Seek(SeekTarget),
-    Audio { volume: u8, muted: bool },
+    Audio {
+        volume: u8,
+        muted: bool,
+    },
     Ready(bool),
     Stop,
 }
@@ -87,11 +92,13 @@ pub(crate) enum Update {
     Synced(Saved),
     RetrySync,
     PinExpired,
-    Rooms(Result<Vec<Room>>),
+    Rooms(Weak<()>, Result<Vec<Room>>),
+    RoomPosters(Weak<()>, ArtworkCache),
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
     Dismissed,
-    Library(Box<Catalog>, ArtworkCache, Vec<String>),
+    /// The catalog, its artwork, every server name, and the index of the server it came from.
+    Library(Box<Catalog>, ArtworkCache, Vec<String>, Option<usize>),
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
     Section(Weak<()>, Result<SectionContent>),
@@ -300,6 +307,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         Box::new(catalog.clone()),
         take_staged(),
         server_names(&session),
+        active_server(&session),
     ));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
     let mut retry = Instant::now();
@@ -410,6 +418,13 @@ fn server_names(session: &Session) -> Vec<String> {
         .iter()
         .map(|s| s.endpoint.server_name.clone())
         .collect()
+}
+
+fn active_server(session: &Session) -> Option<usize> {
+    session
+        .servers
+        .iter()
+        .position(|s| s.endpoint.machine_identifier == session.endpoint.machine_identifier)
 }
 
 fn nudge_deadline(now: Instant, drift_ms: i64, playback_rate: f64) -> Option<Instant> {
@@ -1003,6 +1018,7 @@ impl Worker {
             Box::new(catalog.clone()),
             take_staged(),
             server_names(&session),
+            active_server(&session),
         ));
         self.session = session;
         self.catalog = catalog;
@@ -1248,7 +1264,8 @@ impl Worker {
         if !matches!(
             cmd,
             Command::Sync(_)
-                | Command::Rooms
+                | Command::Rooms(_)
+                | Command::RoomPosters(..)
                 | Command::Ready(_)
                 | Command::Section(..)
                 | Command::Watchlist(_)
@@ -1281,7 +1298,20 @@ impl Worker {
             Command::Profile(id, pin) => {
                 self.install(self.session.switch_profile(&id, pin.as_deref())?, true)?
             }
-            Command::Rooms => (self.send)(Update::Rooms(self.session.rooms())),
+            // Home refreshes rooms on every visit, so a slow reply must not hold up playback.
+            Command::Rooms(request) => {
+                let session = self.session.clone();
+                let send = self.send.clone();
+                thread::spawn(move || send(Update::Rooms(request, session.rooms())));
+            }
+            Command::RoomPosters(request, rooms) => {
+                let session = self.session.clone();
+                let send = self.send.clone();
+                thread::spawn(move || {
+                    let art = crate::artwork::fetch_room_posters(&session, &rooms);
+                    send(Update::RoomPosters(request, art));
+                });
+            }
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
             Command::Invite(id, users) => {
                 let room = self.room.as_ref().ok_or(Error::Socket)?;

@@ -138,9 +138,22 @@ fn header_nav_switches_between_home_library_and_rooms() {
         .filter_map(|e| e.key)
         .filter(|k| k.starts_with("nav-") || k.starts_with("kind-pill-"))
         .collect();
-    assert_eq!(tabs, ["nav-home", "nav-library", "nav-rooms"]);
+    assert_eq!(tabs, ["nav-home", "nav-more"]);
+    assert!(rt.find("nav-rooms").is_none());
+    assert!(rt.find("nav-library").is_none());
 
-    rt.click("nav-library");
+    // Off-canvas collapse removes the sidebar cleanly and restores it on second toggle.
+    rt.click("sidebar-toggle");
+    rt.frame(0.);
+    assert!(rt.find("multiplex-sidebar").is_none());
+    rt.click("sidebar-toggle");
+    rt.frame(0.);
+    assert!(rt.find("multiplex-sidebar").is_some());
+
+    rt.click("nav-more");
+    rt.frame(0.);
+    assert!(rt.find("nav-back").is_some());
+    rt.click("nav-more-shelf-shelf-movies");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
     assert!(rt.find("library-tabs").is_some());
@@ -152,7 +165,7 @@ fn header_nav_switches_between_home_library_and_rooms() {
     assert_eq!(rt.state.selection.0, 1);
     assert!(rt.find("library-grid-1").is_some());
 
-    rt.click("nav-rooms");
+    rt.update(|state, _| state.open_rooms());
     // Let the side drawer finish its exit transition before counting room surfaces.
     rt.frame(1.);
     rt.frame(1.);
@@ -168,6 +181,8 @@ fn header_nav_switches_between_home_library_and_rooms() {
         "Rooms screen must replace, not duplicate, the room drawer"
     );
 
+    rt.click("nav-back");
+    rt.frame(0.);
     rt.click("nav-home");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Home);

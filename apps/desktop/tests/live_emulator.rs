@@ -422,7 +422,11 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
 
     // Home keeps only Resume/Watch Together (+ Details); item actions wait for the detail state.
     assert!(rt.find("hero-info").is_some());
-    assert!(rt.find("download").is_none() && rt.find("watched").is_none());
+    assert!(
+        rt.find("download").is_none()
+            && rt.find("mark-watched").is_none()
+            && rt.find("mark-unwatched").is_none()
+    );
 
     // Library tabs list only kinds this server has, in mobile/Web order, never Continue Watching.
     let tabs: Vec<&str> = rt
@@ -841,16 +845,13 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
         .filter_map(|e| e.key)
         .filter(|key| key.starts_with("nav-"))
         .collect();
-    assert_eq!(
-        nav,
-        [
-            "nav-home",
-            "nav-pin-4",
-            "nav-pin-2",
-            "nav-library",
-            "nav-rooms"
-        ]
-    );
+    assert_eq!(nav, ["nav-home", "nav-pin-4", "nav-pin-2", "nav-more"]);
+    assert!(rt.find("nav-rooms").is_none());
+    assert!(rt.find("nav-library").is_none());
+    // Active Watch Together rooms load alongside Home and appear in the top Home row.
+    wait(&mut rt, |s| !s.rooms().is_empty())?;
+    assert!(rt.find("home-watch-together").is_some());
+    assert!(rt.find("home-room-0").is_some());
     rt.click("nav-pin-4");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));

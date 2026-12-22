@@ -83,6 +83,8 @@ struct Item {
     duration: Option<u64>,
     view_offset: Option<u64>,
     view_count: Option<u64>,
+    leaf_count: Option<u64>,
+    viewed_leaf_count: Option<u64>,
     #[serde(default, rename = "Marker")]
     markers: Vec<Marker>,
     index: Option<u32>,
@@ -347,6 +349,8 @@ pub struct Show {
     pub thumb: Option<String>,
     pub art: Option<String>,
     pub summary: Option<String>,
+    pub leaf_count: u64,
+    pub viewed_leaf_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -463,6 +467,7 @@ pub type Synopses = HashMap<String, String>;
 pub struct Catalog {
     /// Identifies one loaded server/profile, shared by the UI and its worker.
     pub(crate) id: uuid::Uuid,
+    pub(crate) machine_identifier: String,
     pub server_name: Option<String>,
     pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
@@ -596,7 +601,7 @@ impl Session {
                     if let Some(id) = item.guid.as_deref().and_then(discover_id) {
                         discover_ids.insert(item.rating_key.clone(), id.to_owned());
                     }
-                    if item.view_count.unwrap_or_default() > 0 {
+                    if item.kind != "show" && item.fully_watched() {
                         watched.insert(item.rating_key.clone());
                     }
                     if item.kind == "show" && filter == 2 {
@@ -607,6 +612,8 @@ impl Session {
                             thumb: item.thumb,
                             art: item.art,
                             summary: item.summary,
+                            leaf_count: item.leaf_count.unwrap_or_default(),
+                            viewed_leaf_count: item.viewed_leaf_count.unwrap_or_default(),
                         });
                     } else if item.kind == "channel" {
                         if let Some(part) = item.media.first().and_then(Media::part) {
@@ -737,6 +744,7 @@ impl Session {
         shelves.extend(recent);
         Ok(Catalog {
             id: uuid::Uuid::new_v4(),
+            machine_identifier: self.endpoint.machine_identifier.clone(),
             discover_ids,
             sections,
             pinned_sources: vec![],
@@ -790,7 +798,7 @@ impl Session {
                     });
                 }
                 let info = EpisodeInfo {
-                    watched: i.view_count.unwrap_or_default() > 0,
+                    watched: i.fully_watched(),
                     thumb: i.thumb.clone(),
                 };
                 i.playable(&self.endpoint.machine_identifier)
@@ -1070,6 +1078,11 @@ impl Session {
 }
 
 impl Item {
+    /// A played leaf with no resume point. A rewatch in progress is not fully watched.
+    fn fully_watched(&self) -> bool {
+        self.view_count.unwrap_or_default() > 0 && self.view_offset.unwrap_or_default() == 0
+    }
+
     // Regular TV shelves use the series poster. Continue Watching needs the episode frame.
     fn recent(mut self, machine: &str) -> Option<MediaItem> {
         self.grandparent_thumb = None;
