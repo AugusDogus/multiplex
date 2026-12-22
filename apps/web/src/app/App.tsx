@@ -1,16 +1,17 @@
 import { Effect, Option, Result } from "effect";
+import { Command, Play, Users } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
+import type { HomeUser } from "../client/home";
 import { createWebClient, type WebClient } from "../client/index";
-import { type Channel, type Library, MediaKind, type MediaItem } from "../client/library";
+import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import { type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
-import { Command, Play, Users } from "lucide-react";
-import type { HomeUser } from "../client/home";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -21,11 +22,13 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
+import { AddToPlaylistDialog } from "../components/v1/AddToPlaylistDialog";
 import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
 import { LibraryHeaderDropdown } from "../components/v1/LibraryPickerDrawer";
 import { type LibraryPivotId, LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
 import { LoginForm } from "../components/v1/LoginForm";
+import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
 import { SettingsView } from "../components/v1/SettingsView";
 import { CatalogCache, type Ready } from "./catalogCache";
@@ -37,6 +40,7 @@ import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
 import { ListSkelly, LoadingShell, Spinner } from "./Loading";
 import type { PaletteAction } from "./palette";
 import { Invite, Profiles } from "./People";
+import { PosterActionsProvider } from "./posterActions";
 import { Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
 import { ServerImages } from "./serverImages";
@@ -89,7 +93,27 @@ type Modal =
   | { readonly kind: "Palette" }
   | { readonly kind: "Shortcuts" }
   | { readonly kind: "Invite"; readonly item: MediaItem }
+  | { readonly kind: "Info"; readonly item: MediaItem }
+  | { readonly kind: "Playlist"; readonly item: MediaItem }
   | { readonly kind: "Settings" };
+
+function runViewTransition(update: () => void) {
+  if (
+    typeof document === "undefined" ||
+    typeof document.startViewTransition !== "function" ||
+    (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+  ) {
+    update();
+    return;
+  }
+  try {
+    document.startViewTransition(() => {
+      flushSync(update);
+    });
+  } catch {
+    update();
+  }
+}
 
 /** Why a sign-in could not be loaded; only `Rejected` means the token itself is no good. */
 type LoadFailure = { readonly kind: "Rejected" | "Unavailable"; readonly message: string };
@@ -806,7 +830,16 @@ export function App() {
   /** In-app navigation: one Back step per page. */
   function go(nextView: View, next: Stage, mode: "push" | "replace" = "push") {
     navSeq.current += 1;
-    settle(nextView, next);
+    const transitionable =
+      stage.kind !== "Playing" &&
+      stage.kind !== "Together" &&
+      next.kind !== "Playing" &&
+      next.kind !== "Together";
+    if (transitionable) {
+      runViewTransition(() => settle(nextView, next));
+    } else {
+      settle(nextView, next);
+    }
     write(routeOf(nextView, next), mode);
   }
 
@@ -1307,218 +1340,274 @@ export function App() {
     return [];
   })();
 
+  async function toggleWatched(item: MediaItem) {
+    const watched = Library.isWatched(item);
+    const result = await runResult(
+      watched
+        ? client.unscrobble(catalog.server, item.ratingKey)
+        : client.scrobble(catalog.server, item.ratingKey),
+    );
+    if (Result.isFailure(result)) {
+      setNotice(describe(result.failure));
+      return;
+    }
+    refresh();
+  }
+
+  const posterActions = {
+    isWatched: (item: MediaItem) => Library.isWatched(item),
+    onToggleWatched: (item: MediaItem) => void toggleWatched(item),
+    isOnWatchlist: (item: MediaItem) => {
+      if (watchlist.kind !== "Known" || item.type === "episode") return undefined;
+      const key = Watchlist.keyOf(item);
+      return key === undefined ? undefined : Watchlist.has(watchlist.entries, key);
+    },
+    onToggleWatchlist: (item: MediaItem, on: boolean) => void setOnWatchlist(item, on),
+    onAddToPlaylist: (item: MediaItem) => setModal({ kind: "Playlist", item }),
+    onGetInfo: (item: MediaItem) => setModal({ kind: "Info", item }),
+  };
+
   return (
     <ServerImages client={client} server={catalog.server}>
-      <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
-        <SidebarProvider className="h-full min-h-0 overflow-hidden">
-          <AppSidebar
-            session={session}
-            server={catalog.server}
-            servers={servers}
-            libraries={catalog.libraries}
-            channels={catalog.channels}
-            pinned={pinnedTabs}
-            current={currentRouteVal}
-            pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
-            onNavigate={navigate}
-            onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-            onOpenLiveTv={() => openLibrary("liveTv")}
-            onTogglePin={(library, isPinned) => void togglePin(library, isPinned ? "unpin" : "pin")}
-            onSwitchServer={(id) => void switchServer(id)}
-            onSettings={() => open({ kind: "Settings" })}
-            onShortcuts={() => setModal({ kind: "Shortcuts" })}
-            onSignOut={signOut}
-          />
-
-          <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
-            <AppHeader
-              breadcrumbs={breadcrumbs}
-              center={
-                activeSectionId !== null ? (
-                  <LibraryPivotTabs active={libraryPivot} onSelect={setLibraryPivot} />
-                ) : undefined
+      <PosterActionsProvider value={posterActions}>
+        <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
+          <SidebarProvider className="h-full min-h-0 overflow-hidden">
+            <AppSidebar
+              session={session}
+              server={catalog.server}
+              servers={servers}
+              libraries={catalog.libraries}
+              channels={catalog.channels}
+              pinned={pinnedTabs}
+              current={currentRouteVal}
+              pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+              onNavigate={navigate}
+              onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+              onOpenLiveTv={() => openLibrary("liveTv")}
+              onTogglePin={(library, isPinned) =>
+                void togglePin(library, isPinned ? "unpin" : "pin")
               }
-              mobile={
-                activeLibraryTitle ? (
-                  <LibraryHeaderDropdown
-                    libraryTitle={activeLibraryTitle}
-                    server={catalog.server}
-                    libraries={catalog.libraries}
-                    channels={catalog.channels}
-                    pinnedSectionKeys={pinnedSectionKeys}
-                    current={currentRouteVal}
-                    pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
-                    onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-                    onOpenLiveTv={() => openLibrary("liveTv")}
-                    onTogglePin={(library, isPinned) =>
-                      void togglePin(library, isPinned ? "unpin" : "pin")
-                    }
-                  />
-                ) : undefined
-              }
-              trailing={status ? <Spinner label={status} /> : undefined}
-              onSearch={() => setModal({ kind: "Palette" })}
-              onHome={() => navigate("Home")}
+              onSwitchServer={(id) => void switchServer(id)}
+              onSettings={() => open({ kind: "Settings" })}
+              onSignOut={signOut}
             />
 
-            {notice ? (
-              <div
-                className="border-destructive/30 bg-destructive/10 mx-4 mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm md:mx-8"
-                role="alert"
-              >
-                <span>{notice}</span>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setNotice(null)}>
-                  Dismiss
-                </Button>
-              </div>
-            ) : null}
+            <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
+              <AppHeader
+                breadcrumbs={breadcrumbs}
+                center={
+                  activeSectionId !== null ? (
+                    <LibraryPivotTabs active={libraryPivot} onSelect={setLibraryPivot} />
+                  ) : undefined
+                }
+                mobile={
+                  activeLibraryTitle ? (
+                    <LibraryHeaderDropdown
+                      libraryTitle={activeLibraryTitle}
+                      server={catalog.server}
+                      libraries={catalog.libraries}
+                      channels={catalog.channels}
+                      pinnedSectionKeys={pinnedSectionKeys}
+                      current={currentRouteVal}
+                      pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+                      onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+                      onOpenLiveTv={() => openLibrary("liveTv")}
+                      onTogglePin={(library, isPinned) =>
+                        void togglePin(library, isPinned ? "unpin" : "pin")
+                      }
+                    />
+                  ) : undefined
+                }
+                trailing={status ? <Spinner label={status} /> : undefined}
+                onSearch={() => setModal({ kind: "Palette" })}
+                onHome={() => navigate("Home")}
+              />
 
-            {stage.kind === "Details" ? (
-              <Details
-                key={stage.item.ratingKey}
-                client={client}
-                catalog={catalog}
-                item={stage.item}
-                watchlist={watchlist}
-                onSelect={openDetails}
-                onPlay={play}
-                onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-                onChanged={refresh}
-                onSetWatchlist={setOnWatchlist}
-                onRemoveFromContinueWatching={removeFromContinueWatching}
-              />
-            ) : view.kind === "Settings" ? (
-              <SettingsPage
-                client={client}
-                session={session}
-                server={catalog.server}
-                servers={servers}
-                onSwitchServer={(id) => void switchServer(id)}
-                onSwitchProfile={(token) => switchProfile(client, token)}
-                onSignOut={signOut}
-              />
-            ) : view.kind === "Library" || view.kind === "Section" ? (
-              <LibraryView
-                key={catalog.server.machineIdentifier}
-                client={client}
-                catalog={catalog}
-                route={view}
-                pivot={libraryPivot}
-                pinSaving={pinSaving}
-                onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
-                onTogglePin={(library, action) => void togglePin(library, action)}
-                onSelect={openDetails}
-                onPlay={play}
-                onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-                onTune={tune}
-              />
-            ) : view.kind === "Rooms" ? (
-              <Rooms client={client} session={session} onOpen={(id) => void openRoom(id, "push")} />
-            ) : (
-              <HomeWithRooms
-                client={client}
-                session={session}
-                catalog={catalog}
-                watchlist={watchlist}
-                onOpenRoom={(id) => void openRoom(id, "push")}
-                onSelect={openDetails}
-                onSelectWatchlist={(entry) => void openWatchlisted(entry)}
-                onPlay={play}
-                onWatchTogether={(item) => setModal({ kind: "Invite", item })}
-                onRemoveFromContinueWatching={(item) => void removeFromContinueWatching(item)}
-                onTune={tune}
-                onOpenLibrary={openLibrary}
-                onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-              />
-            )}
-          </SidebarInset>
+              {notice ? (
+                <div
+                  className="border-destructive/30 bg-destructive/10 mx-4 mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm md:mx-8"
+                  role="alert"
+                >
+                  <span>{notice}</span>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setNotice(null)}>
+                    Dismiss
+                  </Button>
+                </div>
+              ) : null}
 
-          <MobileNav
-            session={session}
-            server={catalog.server}
-            servers={servers}
-            libraries={catalog.libraries}
-            channels={catalog.channels}
-            pinnedSectionKeys={pinnedSectionKeys}
-            current={currentRouteVal}
-            pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
-            onNavigate={navigate}
-            onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-            onOpenLiveTv={() => openLibrary("liveTv")}
-            onTogglePin={(library, isPinned) => void togglePin(library, isPinned ? "unpin" : "pin")}
-            onSearch={() => setModal({ kind: "Palette" })}
-            onSettings={() => open({ kind: "Settings" })}
-            onSwitchServer={(id) => void switchServer(id)}
-            onSignOut={signOut}
-          />
-        </SidebarProvider>
-
-        <Dialog
-          open={modal.kind === "Invite"}
-          onOpenChange={(isOpen) => {
-            if (!isOpen) closeModal();
-          }}
-        >
-          <DialogPopup className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle>
-                {modal.kind === "Invite"
-                  ? `Watch Together · ${modal.item.title}`
-                  : "Watch Together"}
-              </DialogTitle>
-            </DialogHeader>
-            <DialogPanel>
-              {modal.kind === "Invite" ? (
-                <Invite
-                  key={modal.item.ratingKey}
+              {stage.kind === "Details" ? (
+                <Details
+                  key={stage.item.ratingKey}
+                  client={client}
+                  catalog={catalog}
+                  item={stage.item}
+                  watchlist={watchlist}
+                  onSelect={openDetails}
+                  onPlay={play}
+                  onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                  onChanged={refresh}
+                  onSetWatchlist={setOnWatchlist}
+                  onRemoveFromContinueWatching={removeFromContinueWatching}
+                />
+              ) : view.kind === "Settings" ? (
+                <SettingsPage
                   client={client}
                   session={session}
-                  item={modal.item}
-                  onStart={(users) => startRoom(modal.item, users)}
+                  server={catalog.server}
+                  servers={servers}
+                  onSwitchServer={(id) => void switchServer(id)}
+                  onSwitchProfile={(token) => switchProfile(client, token)}
+                  onSignOut={signOut}
                 />
-              ) : null}
-            </DialogPanel>
-          </DialogPopup>
-        </Dialog>
+              ) : view.kind === "Library" || view.kind === "Section" ? (
+                <LibraryView
+                  key={catalog.server.machineIdentifier}
+                  client={client}
+                  catalog={catalog}
+                  route={view}
+                  pivot={libraryPivot}
+                  pinSaving={pinSaving}
+                  onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
+                  onTogglePin={(library, action) => void togglePin(library, action)}
+                  onSelect={openDetails}
+                  onPlay={play}
+                  onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                  onTune={tune}
+                />
+              ) : view.kind === "Rooms" ? (
+                <Rooms
+                  client={client}
+                  session={session}
+                  onOpen={(id) => void openRoom(id, "push")}
+                />
+              ) : (
+                <HomeWithRooms
+                  client={client}
+                  session={session}
+                  catalog={catalog}
+                  watchlist={watchlist}
+                  onOpenRoom={(id) => void openRoom(id, "push")}
+                  onSelect={openDetails}
+                  onSelectWatchlist={(entry) => void openWatchlisted(entry)}
+                  onPlay={play}
+                  onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                  onRemoveFromContinueWatching={(item) => void removeFromContinueWatching(item)}
+                  onTune={tune}
+                  onOpenLibrary={openLibrary}
+                  onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+                />
+              )}
+            </SidebarInset>
 
-        {stage.kind === "Playing" ? (
-          <SoloPlayer
-            key={stage.planned.item.ratingKey}
+            <MobileNav
+              session={session}
+              server={catalog.server}
+              servers={servers}
+              libraries={catalog.libraries}
+              channels={catalog.channels}
+              pinnedSectionKeys={pinnedSectionKeys}
+              current={currentRouteVal}
+              pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+              onNavigate={navigate}
+              onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+              onOpenLiveTv={() => openLibrary("liveTv")}
+              onTogglePin={(library, isPinned) =>
+                void togglePin(library, isPinned ? "unpin" : "pin")
+              }
+              onSearch={() => setModal({ kind: "Palette" })}
+              onSettings={() => open({ kind: "Settings" })}
+              onSwitchServer={(id) => void switchServer(id)}
+              onSignOut={signOut}
+            />
+          </SidebarProvider>
+
+          <Dialog
+            open={modal.kind === "Invite"}
+            onOpenChange={(isOpen) => {
+              if (!isOpen) closeModal();
+            }}
+          >
+            <DialogPopup className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle>
+                  {modal.kind === "Invite"
+                    ? `Watch Together · ${modal.item.title}`
+                    : "Watch Together"}
+                </DialogTitle>
+              </DialogHeader>
+              <DialogPanel>
+                {modal.kind === "Invite" ? (
+                  <Invite
+                    key={modal.item.ratingKey}
+                    client={client}
+                    session={session}
+                    item={modal.item}
+                    onStart={(users) => startRoom(modal.item, users)}
+                  />
+                ) : null}
+              </DialogPanel>
+            </DialogPopup>
+          </Dialog>
+
+          <MediaInfoDialog
             client={client}
             server={catalog.server}
-            planned={stage.planned}
-            onClose={() => back()}
-            onPlayNext={(item) => playItem(item, "replace")}
-            onProgressSaved={refresh}
+            item={modal.kind === "Info" ? modal.item : null}
+            open={modal.kind === "Info"}
+            onOpenChange={(isOpen) => {
+              if (!isOpen) closeModal();
+            }}
           />
-        ) : null}
-        {stage.kind === "Together" ? (
-          <ServerImages client={client} server={stage.joined.server}>
-            <TogetherSession
-              key={stage.joined.room.id}
+
+          <AddToPlaylistDialog
+            client={client}
+            server={catalog.server}
+            item={modal.kind === "Playlist" ? modal.item : null}
+            open={modal.kind === "Playlist"}
+            onOpenChange={(isOpen) => {
+              if (!isOpen) closeModal();
+            }}
+          />
+
+          {stage.kind === "Playing" ? (
+            <SoloPlayer
+              key={stage.planned.item.ratingKey}
               client={client}
-              server={stage.joined.server}
-              session={session}
-              room={stage.joined.room}
-              sync={stage.joined.sync}
-              item={stage.joined.item}
-              probe={stage.joined.probe}
-              onLeave={() => back()}
+              server={catalog.server}
+              planned={stage.planned}
+              onClose={() => back()}
+              onPlayNext={(item) => playItem(item, "replace")}
               onProgressSaved={refresh}
             />
-          </ServerImages>
-        ) : null}
-        {modal.kind === "Palette" ? (
-          <CommandPalette
-            client={client}
-            catalog={catalog}
-            actions={actions}
-            onSelectItem={openDetails}
-            onClose={closeModal}
-          />
-        ) : null}
-        {modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={closeModal} /> : null}
-      </div>
+          ) : null}
+          {stage.kind === "Together" ? (
+            <ServerImages client={client} server={stage.joined.server}>
+              <TogetherSession
+                key={stage.joined.room.id}
+                client={client}
+                server={stage.joined.server}
+                session={session}
+                room={stage.joined.room}
+                sync={stage.joined.sync}
+                item={stage.joined.item}
+                probe={stage.joined.probe}
+                onLeave={() => back()}
+                onProgressSaved={refresh}
+              />
+            </ServerImages>
+          ) : null}
+          {modal.kind === "Palette" ? (
+            <CommandPalette
+              client={client}
+              catalog={catalog}
+              actions={actions}
+              onSelectItem={openDetails}
+              onClose={closeModal}
+            />
+          ) : null}
+          {modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={closeModal} /> : null}
+        </div>
+      </PosterActionsProvider>
     </ServerImages>
   );
 }

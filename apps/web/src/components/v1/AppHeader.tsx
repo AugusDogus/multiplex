@@ -1,5 +1,5 @@
 import { Command, Search } from "lucide-react";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useSyncExternalStore } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
 import {
@@ -12,7 +12,7 @@ import {
 } from "~/components/ui/breadcrumb";
 import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
-import { SidebarTrigger } from "~/components/ui/sidebar";
+import { SidebarInput, SidebarTrigger } from "~/components/ui/sidebar";
 import { cn } from "~/lib/utils";
 
 export interface AppHeaderBreadcrumb {
@@ -30,6 +30,15 @@ export interface AppHeaderProps {
   readonly onHome: () => void;
 }
 
+function subscribePlatform(onStoreChange: () => void) {
+  const timer = window.setTimeout(onStoreChange, 0);
+  return () => window.clearTimeout(timer);
+}
+
+function isMacClient() {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+}
+
 export function AppHeader({
   breadcrumbs,
   center,
@@ -38,6 +47,7 @@ export function AppHeader({
   onSearch,
   onHome,
 }: AppHeaderProps) {
+  const isMac = useSyncExternalStore(subscribePlatform, isMacClient, () => false);
   const centerLayout = center !== undefined;
   const hasCustomMobile = mobile !== undefined;
   const hasBreadcrumb = (breadcrumbs?.length ?? 0) > 0;
@@ -65,13 +75,7 @@ export function AppHeader({
 
       {hasBreadcrumb && breadcrumbs ? (
         <>
-          <Separator
-            orientation="vertical"
-            className={cn(
-              "mr-1 hidden h-4 md:block",
-              hasCustomMobile ? "hidden md:block" : "hidden md:block",
-            )}
-          />
+          <Separator orientation="vertical" className="mr-1 hidden h-4 md:block" />
           <Breadcrumb className={cn("min-w-0", hasCustomMobile ? "hidden md:block" : "flex-1")}>
             <BreadcrumbList className="scrollbar-hide flex-nowrap overflow-x-auto md:flex-wrap md:overflow-visible">
               {breadcrumbs.map((crumb, index) => (
@@ -111,21 +115,51 @@ export function AppHeader({
   const search = (
     <div className="flex shrink-0 items-center gap-2">
       {trailing}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label="Search or jump to"
-        aria-keyshortcuts="Meta+K Control+K /"
-        onClick={onSearch}
-        className="text-muted-foreground hover:text-foreground hidden h-8 gap-2 rounded-lg bg-(--toolbar-control) px-2.5 text-sm font-normal md:inline-flex"
-      >
-        <Search className="size-3.5" />
-        <span>Search</span>
-        <kbd className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-[10px]">
-          ⌘K
-        </kbd>
-      </Button>
+      <div className="hidden md:block">
+        {centerLayout ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onSearch}
+            aria-label="Search or jump to"
+            aria-keyshortcuts="Meta+K Control+K /"
+            className="hidden h-8 w-8 p-0 md:inline-flex @5xl/appheader:hidden"
+          >
+            <Search className="size-4" />
+            <span className="sr-only">Search</span>
+          </Button>
+        ) : null}
+
+        <div
+          className={cn(
+            "relative cursor-pointer",
+            centerLayout ? "hidden @5xl/appheader:block" : "block",
+          )}
+        >
+          <button
+            type="button"
+            aria-label="Search or jump to"
+            aria-keyshortcuts="Meta+K Control+K /"
+            className="absolute inset-0 z-10 cursor-pointer rounded-md"
+            onClick={onSearch}
+          />
+          <SidebarInput
+            placeholder="Search"
+            className="h-8 w-56 cursor-pointer border-(--toolbar-border) bg-(--toolbar-control) pr-14 pl-8 lg:w-64 dark:bg-(--toolbar-control)"
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
+          />
+          <Search
+            aria-hidden="true"
+            className="text-icon-muted pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 select-none"
+          />
+          <kbd className="bg-muted text-muted-foreground ring-border pointer-events-none absolute top-1/2 right-1.5 inline-flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-sm px-1.5 font-sans text-[11px] leading-none font-medium ring-1 select-none">
+            {isMac ? "⌘ K" : "Ctrl K"}
+          </kbd>
+        </div>
+      </div>
     </div>
   );
 
@@ -141,7 +175,7 @@ export function AppHeader({
           <div className="flex max-w-[42vw] min-w-0 shrink-0 items-center md:col-start-1 md:w-full md:max-w-none">
             {leading}
           </div>
-          <div className="flex min-w-0 flex-1 justify-start overflow-x-auto md:col-start-2 md:justify-center">
+          <div className="flex min-w-0 flex-1 justify-start overflow-hidden md:col-start-2 md:justify-center">
             {center}
           </div>
           <div className="hidden shrink-0 items-center justify-self-end md:col-start-3 md:flex">

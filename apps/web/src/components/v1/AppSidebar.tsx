@@ -1,20 +1,22 @@
 import {
   ArrowLeft,
-  Check,
+  BadgeCheck,
+  Bell,
   ChevronsUpDown,
   Command,
+  CreditCard,
   Film,
   Home,
   Image as ImageIcon,
-  Keyboard,
   LogOut,
   MoreHorizontal,
   Music,
-  Palette,
   Pin,
   PinOff,
   Radio,
   Server,
+  Settings,
+  Sparkles,
   Tv,
   Users,
 } from "lucide-react";
@@ -65,7 +67,6 @@ export interface AppSidebarProps {
   readonly onTogglePin: (library: Library, pinned: boolean) => void;
   readonly onSwitchServer: (machineIdentifier: string) => void;
   readonly onSettings: () => void;
-  readonly onShortcuts: () => void;
   readonly onSignOut: () => void;
 }
 
@@ -120,19 +121,19 @@ export function AppSidebar({
   onTogglePin,
   onSwitchServer,
   onSettings,
-  onShortcuts,
   onSignOut,
 }: AppSidebarProps) {
   const [page, setPage] = useState<"main" | "all">("main");
-  const { setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const pinnedKeys = new Set(pinned.map((tab) => tab.sectionKey));
   const closeMobile = () => setOpenMobile(false);
 
   const nonEmptyLibraries = libraries.filter((lib) => lib.items.length > 0);
   const avatarUrl = safeAvatarUrl(session.user.thumb);
+  const userInitials = initials(session.user.title);
 
   return (
-    <Sidebar variant="inset" collapsible="icon">
+    <Sidebar variant="inset" collapsible="offcanvas">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -151,7 +152,7 @@ export function AppSidebar({
               }
             >
               <div className="text-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                <Command className="size-5" />
+                <Command className="size-6" />
               </div>
               <div className="grid flex-1 text-left text-sm leading-tight">
                 <span className="truncate font-medium">Multiplex</span>
@@ -170,7 +171,6 @@ export function AppSidebar({
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  tooltip="Home"
                   isActive={current.kind === "Home"}
                   render={
                     <a
@@ -198,7 +198,6 @@ export function AppSidebar({
                 return (
                   <SidebarMenuItem key={tab.sectionKey}>
                     <SidebarMenuButton
-                      tooltip={tab.title}
                       isActive={isActive}
                       render={
                         <a
@@ -216,18 +215,13 @@ export function AppSidebar({
                       <span>{tab.title}</span>
                     </SidebarMenuButton>
                     {lib ? (
-                      <SidebarMenuAction
+                      <SidebarSourceMenu
+                        title={tab.title}
+                        isPinned
+                        isPending={isPending}
                         showOnHover
-                        aria-label={`Unpin ${tab.title}`}
-                        disabled={isPending}
-                        onClick={() => onTogglePin(lib, true)}
-                      >
-                        {isPending ? (
-                          <Spinner className="size-3.5" />
-                        ) : (
-                          <PinOff className="size-3.5" />
-                        )}
-                      </SidebarMenuAction>
+                        onToggle={() => onTogglePin(lib, true)}
+                      />
                     ) : null}
                   </SidebarMenuItem>
                 );
@@ -236,7 +230,6 @@ export function AppSidebar({
               {channels.length > 0 ? (
                 <SidebarMenuItem>
                   <SidebarMenuButton
-                    tooltip="Live TV"
                     isActive={current.kind === "Library" && current.media === "liveTv"}
                     render={
                       <a
@@ -258,7 +251,6 @@ export function AppSidebar({
 
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  tooltip="Watch Together"
                   data-nav="rooms"
                   isActive={current.kind === "Rooms" || current.kind === "Room"}
                   render={
@@ -279,7 +271,7 @@ export function AppSidebar({
               </SidebarMenuItem>
 
               <SidebarMenuItem>
-                <SidebarMenuButton tooltip="More" onClick={() => setPage("all")}>
+                <SidebarMenuButton onClick={() => setPage("all")}>
                   <MoreHorizontal />
                   <span>More</span>
                 </SidebarMenuButton>
@@ -311,7 +303,6 @@ export function AppSidebar({
                   return (
                     <SidebarMenuItem key={lib.section.key}>
                       <SidebarMenuButton
-                        tooltip={lib.section.title}
                         isActive={isActive}
                         render={
                           <a
@@ -328,28 +319,19 @@ export function AppSidebar({
                         <Icon />
                         <span>{lib.section.title}</span>
                       </SidebarMenuButton>
-                      <SidebarMenuAction
-                        aria-label={
-                          isPinned ? `Unpin ${lib.section.title}` : `Pin ${lib.section.title}`
-                        }
-                        disabled={isPending}
-                        onClick={() => onTogglePin(lib, isPinned)}
-                      >
-                        {isPending ? (
-                          <Spinner className="size-3.5" />
-                        ) : isPinned ? (
-                          <PinOff className="size-3.5" />
-                        ) : (
-                          <Pin className="size-3.5" />
-                        )}
-                      </SidebarMenuAction>
+                      <SidebarSourceMenu
+                        title={lib.section.title}
+                        isPinned={isPinned}
+                        isPending={isPending}
+                        showOnHover
+                        onToggle={() => onTogglePin(lib, isPinned)}
+                      />
                     </SidebarMenuItem>
                   );
                 })}
                 {channels.length > 0 ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton
-                      tooltip="Live TV"
                       isActive={current.kind === "Library" && current.media === "liveTv"}
                       render={
                         <a
@@ -373,14 +355,13 @@ export function AppSidebar({
 
             {servers.length > 1 ? (
               <SidebarGroup>
-                <SidebarGroupLabel>Servers</SidebarGroupLabel>
+                <SidebarGroupLabel>Other Servers</SidebarGroupLabel>
                 <SidebarMenu>
-                  {servers.map((entry) => {
-                    const isCurrent = entry.machineIdentifier === server.machineIdentifier;
-                    return (
+                  {servers
+                    .filter((entry) => entry.machineIdentifier !== server.machineIdentifier)
+                    .map((entry) => (
                       <SidebarMenuItem key={entry.machineIdentifier}>
                         <SidebarMenuButton
-                          isActive={isCurrent}
                           onClick={() => {
                             closeMobile();
                             onSwitchServer(entry.machineIdentifier);
@@ -390,8 +371,7 @@ export function AppSidebar({
                           <span>{entry.name}</span>
                         </SidebarMenuButton>
                       </SidebarMenuItem>
-                    );
-                  })}
+                    ))}
                 </SidebarMenu>
               </SidebarGroup>
             ) : null}
@@ -413,9 +393,7 @@ export function AppSidebar({
               >
                 <Avatar className="size-8 rounded-lg">
                   {avatarUrl ? <AvatarImage src={avatarUrl} alt={session.user.title} /> : null}
-                  <AvatarFallback className="rounded-lg">
-                    {initials(session.user.title)}
-                  </AvatarFallback>
+                  <AvatarFallback className="rounded-lg">{userInitials}</AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{session.user.title}</span>
@@ -425,25 +403,85 @@ export function AppSidebar({
                 </div>
                 <ChevronsUpDown className="ml-auto size-4" />
               </MenuTrigger>
-              <MenuPopup side="top" align="start" className="min-w-56">
+              <MenuPopup
+                className="w-(--anchor-width) min-w-56"
+                side={isMobile ? "bottom" : "right"}
+                align="end"
+                sideOffset={4}
+              >
                 <MenuGroup>
-                  <MenuGroupLabel>Server</MenuGroupLabel>
-                  {servers.map((entry) => {
-                    const isCurrent = entry.machineIdentifier === server.machineIdentifier;
-                    return (
-                      <MenuItem
-                        key={entry.machineIdentifier}
-                        onClick={() => {
-                          closeMobile();
-                          onSwitchServer(entry.machineIdentifier);
-                        }}
-                      >
-                        <Server />
-                        <span className="flex-1 truncate">{entry.name}</span>
-                        {isCurrent ? <Check className="size-4" /> : null}
-                      </MenuItem>
-                    );
-                  })}
+                  <MenuGroupLabel className="p-0 font-normal">
+                    <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
+                      <Avatar className="size-8 rounded-lg">
+                        {avatarUrl ? (
+                          <AvatarImage src={avatarUrl} alt={session.user.title} />
+                        ) : null}
+                        <AvatarFallback className="rounded-lg">{userInitials}</AvatarFallback>
+                      </Avatar>
+                      <div className="grid flex-1 text-left text-sm leading-tight">
+                        <span className="text-popover-foreground truncate font-medium">
+                          {session.user.title}
+                        </span>
+                        <span className="text-muted-foreground truncate text-xs">
+                          {session.user.username}
+                        </span>
+                      </div>
+                    </div>
+                  </MenuGroupLabel>
+                </MenuGroup>
+                <MenuSeparator />
+                <MenuGroup>
+                  <MenuItem
+                    render={
+                      <a
+                        href="https://clients.plex.tv/subscription"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    <Sparkles />
+                    Plex Subscription
+                  </MenuItem>
+                </MenuGroup>
+                <MenuSeparator />
+                <MenuGroup>
+                  <MenuItem
+                    render={
+                      <a
+                        href="https://app.plex.tv/desktop/#!/settings/account"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    <BadgeCheck />
+                    Account
+                  </MenuItem>
+                  <MenuItem
+                    render={
+                      <a
+                        href="https://clients.plex.tv/users/payments"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    <CreditCard />
+                    Billing
+                  </MenuItem>
+                  <MenuItem
+                    render={
+                      <a
+                        href="https://app.plex.tv/desktop/#!/settings/notifications"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    <Bell />
+                    Notifications
+                  </MenuItem>
                 </MenuGroup>
                 <MenuSeparator />
                 <MenuItem
@@ -452,20 +490,11 @@ export function AppSidebar({
                     onSettings();
                   }}
                 >
-                  <Palette />
-                  Appearance & Settings
-                </MenuItem>
-                <MenuItem
-                  onClick={() => {
-                    closeMobile();
-                    onShortcuts();
-                  }}
-                >
-                  <Keyboard />
-                  Keyboard shortcuts
+                  <Settings />
+                  Settings
                 </MenuItem>
                 <MenuSeparator />
-                <MenuItem variant="destructive" onClick={onSignOut}>
+                <MenuItem onClick={onSignOut}>
                   <LogOut />
                   Log out
                 </MenuItem>
@@ -475,5 +504,41 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
+  );
+}
+
+function SidebarSourceMenu({
+  title,
+  isPinned,
+  isPending,
+  showOnHover = false,
+  onToggle,
+}: {
+  readonly title: string;
+  readonly isPinned: boolean;
+  readonly isPending: boolean;
+  readonly showOnHover?: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <SidebarMenuAction
+            showOnHover={showOnHover}
+            disabled={isPending}
+            aria-label={`${title} options`}
+          />
+        }
+      >
+        {isPending ? <Spinner className="size-3.5" /> : <MoreHorizontal />}
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuItem onClick={onToggle}>
+          {isPinned ? <PinOff /> : <Pin />}
+          <span>{isPinned ? "Unpin" : "Pin"}</span>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }

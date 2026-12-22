@@ -494,3 +494,17 @@
   --skelly-surface-border: transparent;
   --skelly-radius: var(--radius-md);
 }
+
+/* Smooth page View Transitions */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.01ms;
+  }
+}
