@@ -30,7 +30,7 @@ export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[
   const active = activeGroup(groups, remembered);
   return (
     <div
-      className="animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 grid max-h-[min(22rem,65vh)] w-72 origin-bottom-right grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border border-white/15 bg-black/85 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-8"
+      className="animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 grid max-h-[min(22rem,65vh)] w-72 origin-bottom-right grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border border-white/15 bg-black/85 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-6"
       role="dialog"
       aria-label="Playback settings"
     >

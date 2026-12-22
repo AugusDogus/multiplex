@@ -785,7 +785,7 @@ export function Transport(props: TransportProps) {
         </button>
       ) : null}
       {skipPrompt || upNextShown ? (
-        <div className="pointer-events-none absolute right-4 bottom-28 z-20 flex flex-col items-end gap-3 md:right-8 md:bottom-32">
+        <div className="pointer-events-none absolute right-4 bottom-28 z-20 flex flex-col items-end gap-3 md:right-6 md:bottom-32">
           {skipPrompt ? (
             <button
               type="button"
@@ -849,17 +849,19 @@ export function Transport(props: TransportProps) {
         </div>
       ) : null}
       <header
-        className="pointer-events-auto absolute inset-x-0 top-0 z-10 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-8 transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-8"
+        className="pointer-events-auto absolute inset-x-0 top-0 z-10 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-8 transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-6 md:pt-[max(1.5rem,env(safe-area-inset-top))]"
         data-edge="top"
         {...chromeFocusEvents}
       >
         <div className="min-w-0">
-          <h2 className="truncate text-lg font-semibold tracking-tight">{props.title}</h2>
-          {metaLine ? <p className="truncate text-xs text-white/75">{metaLine}</p> : null}
+          <h2 className="truncate text-lg leading-tight font-semibold tracking-tight">
+            {props.title}
+          </h2>
+          {metaLine ? <p className="mt-0.5 truncate text-xs text-white/75">{metaLine}</p> : null}
         </div>
         <button
           type="button"
-          className={iconButtonClass}
+          className={cn(iconButtonClass, "-mt-2.5 -mr-2.5")}
           aria-label="Close"
           onClick={props.onClose}
         >
@@ -868,7 +870,7 @@ export function Transport(props: TransportProps) {
       </header>
       {intent.kind === "Image" ? null : (
         <div
-          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-4 pt-10 pb-[max(1rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-8"
+          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-4 pt-10 pb-[max(1rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-6 md:pb-[max(1.5rem,env(safe-area-inset-bottom))]"
           data-edge="bottom"
           {...chromeFocusEvents}
         >
