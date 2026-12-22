@@ -3,6 +3,7 @@ import type { Endpoints, PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { type RequestError, SidebarSettingsUnreadable } from "./errors";
 import { requestJson, requestVoid } from "./http";
+import type { MediaKind } from "./library";
 
 /** Provider of every Plex Media Server library section. */
 const libraryProvider = "com.plexapp.plugins.library";
@@ -137,6 +138,28 @@ export const SidebarPins = {
   /** Whether `pin` is library section `sectionKey` on the server `machineIdentifier`. */
   isSection: (pin: PinnedSource, machineIdentifier: string, sectionKey: string) =>
     same(pin, { machineIdentifier, providerIdentifier: libraryProvider, directoryID: sectionKey }),
+
+  /** The media kind a pin was saved as, for drawing it before its server lists its libraries. */
+  mediaKind: (pin: PinnedSource): MediaKind | undefined => {
+    switch (pin.sourceType) {
+      case "movies":
+      case "movie":
+        return "movies";
+      case "tv":
+      case "show":
+        return "tv";
+      case "music":
+      case "artist":
+        return "music";
+      case "photos":
+      case "photo":
+        return "photos";
+      case "livetv":
+        return "liveTv";
+      default:
+        return undefined;
+    }
+  },
 
   /** The pin Plex Web writes for a library section. */
   forSection: (

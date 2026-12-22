@@ -7,9 +7,10 @@ use crate::{
     },
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
-    live::{Command, Controller, LibraryCommand, SectionContent, Update},
+    live::{Command, Controller, Installed, LibraryCommand, SectionContent, Update},
     net::{Client, PinnedSource},
     playback::PlaybackTelemetry,
+    servers::{Libraries, Server, ServerLibrary, SidebarPin},
 };
 use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
 use mpx_protocol::{
@@ -173,6 +174,10 @@ const LIBRARY_ORDER: [MediaKind; 5] = [
     MediaKind::LiveTv,
     MediaKind::Photo,
 ];
+
+fn library_rank(kind: MediaKind) -> Option<usize> {
+    LIBRARY_ORDER.iter().position(|k| *k == kind)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RoomPhase {
@@ -483,7 +488,11 @@ pub struct DesktopState {
     discover_ids: HashMap<String, String>,
     watchlist_request: Arc<()>,
     pub(crate) watchlist: Vec<WatchlistItem>,
+    /// The account's pins on every server, in Plex order.
     pinned_sources: Vec<PinnedSource>,
+    /// Whether a pin change was saved since the catalog loaded, making `pinned_sources` newer
+    /// than what a server switch already in flight has read.
+    pins_edited: bool,
     pub(crate) pending_pin: Option<Arc<PinnedSource>>,
     pub(crate) synopses: crate::catalog::Synopses,
     picked: Option<Box<MediaItem>>,
@@ -491,7 +500,13 @@ pub struct DesktopState {
     pub(crate) pin_expired: bool,
     pub(crate) invitations: Option<Vec<crate::net::Room>>,
     pub(crate) invitation_cursor: usize,
-    pub(crate) servers: Vec<String>,
+    /// Every verified server, owned first, with its libraries for the More page.
+    pub(crate) servers: Vec<Server>,
+    servers_request: Arc<()>,
+    /// Plex account the servers and pins belong to.
+    account: Option<u64>,
+    /// Library on another server being opened, until that server connects or fails.
+    opening: Option<Arc<PinnedSource>>,
     /// Index of the connected server in `servers`. Names are not unique, so never match on them.
     pub(crate) active_server: Option<usize>,
     /// Machine identifier of the connected server.
@@ -556,6 +571,7 @@ impl DesktopState {
             watchlist_request: Arc::new(()),
             watchlist: vec![],
             pinned_sources: vec![],
+            pins_edited: false,
             pending_pin: None,
             synopses: Default::default(),
             picked: None,
@@ -564,6 +580,9 @@ impl DesktopState {
             invitations: None,
             invitation_cursor: 0,
             servers: vec![],
+            servers_request: Arc::new(()),
+            account: None,
+            opening: None,
             active_server: None,
             machine_id: None,
             rooms_request: Arc::new(()),
@@ -904,6 +923,7 @@ impl DesktopState {
                 Update::Status(message) => {
                     if !message.is_empty() {
                         self.joining = None;
+                        self.opening = None;
                     }
                     self.status = message;
                 }
@@ -981,20 +1001,53 @@ impl DesktopState {
                     }
                 }
                 Update::RetrySync => self.sync_downloads(),
-                Update::Library(catalog, art, servers, active) => {
-                    self.servers = servers;
-                    self.active_server = active;
+                Update::Library(installed) => {
+                    let Installed {
+                        catalog,
+                        art,
+                        servers,
+                        active,
+                        account,
+                        open,
+                    } = *installed;
                     let downloads = matches!(self.panel, Panel::Downloads);
-                    self.install(*catalog, art);
+                    let page = self.sidebar_page;
+                    self.adopt_servers(servers, active, account, catalog, art);
                     self.load_watchlist();
                     self.refresh_rooms();
                     if downloads {
                         self.panel = Panel::Downloads;
                     }
                     self.sync_downloads();
+                    if let Some(key) = open {
+                        self.sidebar_page = page;
+                        match self.shelves.iter().position(|s| s.shelf_id == key) {
+                            Some(shelf) => self.open_library(Some(shelf)),
+                            None => {
+                                self.status = format!(
+                                    "That library is no longer on {}. Showing Home instead.",
+                                    self.server_name.as_deref().unwrap_or("this server")
+                                )
+                            }
+                        }
+                    }
                     if let Some(id) = self.pending_room.take() {
                         self.show_room_panel = true;
                         self.send(Command::Join(id));
+                    }
+                }
+                Update::ServerLibraries(request, machine, result) => {
+                    if request.upgrade().is_some()
+                        && let Some(server) =
+                            self.servers.iter_mut().find(|s| s.machine_id == machine)
+                    {
+                        server.libraries = match result {
+                            Ok(mut libraries) => {
+                                libraries.sort_by_key(|l| library_rank(l.kind));
+                                Libraries::Loaded(libraries)
+                            }
+                            Err(error) => Libraries::Failed(error.to_string()),
+                        };
                     }
                 }
                 Update::Section(request, result) => {
@@ -1051,7 +1104,10 @@ impl DesktopState {
                     {
                         self.pending_pin = None;
                         match result {
-                            Ok(pins) => self.pinned_sources = pins,
+                            Ok(pins) => {
+                                self.pinned_sources = pins;
+                                self.pins_edited = true;
+                            }
                             Err(error) => {
                                 self.status =
                                     format!("Could not save library pins. {error}. Try again.")
@@ -1066,6 +1122,9 @@ impl DesktopState {
                     self.server_name = None;
                     self.user_name = None;
                     self.servers.clear();
+                    self.servers_request = Arc::new(());
+                    self.account = None;
+                    self.opening = None;
                     self.active_server = None;
                     self.machine_id = None;
                     self.rooms_request = Arc::new(());
@@ -1231,6 +1290,93 @@ impl DesktopState {
         }
     }
 
+    /// Show a newly connected server. Pins and the other servers' libraries belong to the account,
+    /// so they stay in place unless another profile signed in.
+    fn adopt_servers(
+        &mut self,
+        mut servers: Vec<Server>,
+        active: Option<usize>,
+        account: u64,
+        mut catalog: Catalog,
+        art: crate::artwork::ArtworkCache,
+    ) {
+        let mut pending = None;
+        if self.account == Some(account) {
+            pending = self.pending_pin.take();
+            if self.pins_edited || catalog.pinned_sources.is_none() {
+                catalog.pinned_sources = Some(std::mem::take(&mut self.pinned_sources));
+            }
+            let mut known = self.known_libraries();
+            for server in &mut servers {
+                if let Some(libraries) = known.remove(&server.machine_id) {
+                    server.libraries = Libraries::Loaded(libraries);
+                }
+            }
+        }
+        self.account = Some(account);
+        self.servers = servers;
+        self.active_server = active;
+        self.install(catalog, art);
+        self.pending_pin = pending;
+        self.servers_request = Arc::new(());
+        let missing: Vec<_> = self
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| {
+                Some(*i) != self.active_server && !matches!(s.libraries, Libraries::Loaded(_))
+            })
+            .map(|(_, s)| s.machine_id.clone())
+            .collect();
+        for machine in missing {
+            self.list_libraries(machine);
+        }
+    }
+
+    fn list_libraries(&mut self, machine: String) {
+        self.send_online(Command::ServerLibraries(
+            Arc::downgrade(&self.servers_request),
+            machine,
+        ));
+    }
+
+    /// Library lists already loaded, by machine identifier. The connected server's come from its
+    /// catalog, so it needs no request of its own once another server takes over.
+    fn known_libraries(&mut self) -> HashMap<String, Vec<ServerLibrary>> {
+        let mut known: HashMap<_, _> = std::mem::take(&mut self.servers)
+            .into_iter()
+            .filter_map(|server| match server.libraries {
+                Libraries::Loaded(libraries) => Some((server.machine_id, libraries)),
+                Libraries::Loading | Libraries::Failed(_) => None,
+            })
+            .collect();
+        if let Some(machine) = self.machine_id.clone() {
+            let mut libraries: Vec<_> = self
+                .shelves
+                .iter()
+                .filter_map(|shelf| {
+                    Some(ServerLibrary {
+                        source: self.sections.get(&shelf.shelf_id)?.clone(),
+                        kind: shelf.kind,
+                    })
+                })
+                .collect();
+            libraries.sort_by_key(|l| library_rank(l.kind));
+            known.insert(machine, libraries);
+        }
+        known
+    }
+
+    pub(crate) fn retry_server(&mut self, index: usize) {
+        if let Some(server) = self.servers.get_mut(index)
+            && matches!(server.libraries, Libraries::Failed(_))
+        {
+            server.libraries = Libraries::Loading;
+            let machine = server.machine_id.clone();
+            self.list_libraries(machine);
+        }
+    }
+
     fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
         self.panel = Panel::Closed;
         self.input = Input::Browse;
@@ -1251,8 +1397,10 @@ impl DesktopState {
         self.discover_ids = catalog.discover_ids;
         self.section_browse = Default::default();
         self.watchlist.clear();
-        self.pinned_sources = catalog.pinned_sources;
+        self.pinned_sources = catalog.pinned_sources.unwrap_or_default();
+        self.pins_edited = false;
         self.pending_pin = None;
+        self.opening = None;
         self.synopses = catalog.synopses;
         self.picked = None;
         self.watched = catalog.watched;
@@ -1799,7 +1947,7 @@ impl DesktopState {
         }
     }
 
-    fn section(&self, index: usize) -> Option<&Arc<PinnedSource>> {
+    pub(crate) fn section(&self, index: usize) -> Option<&Arc<PinnedSource>> {
         self.sections.get(&self.shelves.get(index)?.shelf_id)
     }
 
@@ -1823,9 +1971,57 @@ impl DesktopState {
         tabs
     }
 
+    /// The account's pins on every known server, in Plex order. A pin whose server has not
+    /// listed its libraries keeps its saved title; one its server no longer has is dropped.
+    pub(crate) fn sidebar_pins(&self) -> Vec<SidebarPin> {
+        let mut pins: Vec<SidebarPin> = vec![];
+        let shelves = self.pinned_shelves();
+        for (i, pin) in self.pinned_sources.iter().enumerate() {
+            if self.pinned_sources[..i].iter().any(|p| p.same_source(pin)) {
+                continue;
+            }
+            if let Some(&shelf) = shelves
+                .iter()
+                .find(|&&shelf| self.section(shelf).is_some_and(|s| s.same_source(pin)))
+            {
+                pins.push(SidebarPin::Shelf(shelf));
+                continue;
+            }
+            let Some((_, server)) = self.servers.iter().enumerate().find(|(i, s)| {
+                Some(*i) != self.active_server && s.machine_id == pin.machine_identifier
+            }) else {
+                continue;
+            };
+            let library = match &server.libraries {
+                Libraries::Loaded(libraries) => libraries
+                    .iter()
+                    .find(|l| l.source.same_source(pin))
+                    .cloned(),
+                Libraries::Loading | Libraries::Failed(_) => {
+                    pin.media_kind().map(|kind| ServerLibrary {
+                        source: Arc::new(pin.clone()),
+                        kind,
+                    })
+                }
+            };
+            pins.extend(library.map(SidebarPin::Elsewhere));
+        }
+        pins
+    }
+
+    pub(crate) fn is_pinned(&self, source: &PinnedSource) -> bool {
+        self.pinned_sources.iter().any(|p| source.same_source(p))
+    }
+
+    /// Whether a pin change for this library is still being saved to Plex.
+    pub(crate) fn pin_pending(&self, source: &PinnedSource) -> bool {
+        self.pending_pin
+            .as_ref()
+            .is_some_and(|pending| pending.same_source(source))
+    }
+
     pub(crate) fn shelf_pin_state(&self, shelf_idx: usize) -> Option<bool> {
-        let source = self.section(shelf_idx)?;
-        Some(self.pinned_sources.iter().any(|p| source.same_source(p)))
+        Some(self.is_pinned(self.section(shelf_idx)?))
     }
 
     pub(crate) fn active_pin(&self) -> Option<bool> {
@@ -1834,26 +2030,22 @@ impl DesktopState {
 
     /// Whether a pin change for this shelf is still being saved to Plex.
     pub(crate) fn shelf_pin_pending(&self, shelf_idx: usize) -> bool {
-        self.pending_pin
-            .as_ref()
-            .zip(self.section(shelf_idx))
-            .is_some_and(|(pending, source)| Arc::ptr_eq(pending, source))
+        self.section(shelf_idx)
+            .is_some_and(|source| self.pin_pending(source))
     }
 
-    pub(crate) fn toggle_shelf_pin(&mut self, shelf_idx: usize) {
+    /// Pin or unpin a library on any server in the account's synced Plex sidebar.
+    pub(crate) fn toggle_pin(&mut self, source: &Arc<PinnedSource>) {
         if self.pending_pin.is_some() {
             return;
         }
-        let (Some(source), Some(pinned), Mode::Online(controller)) = (
-            self.section(shelf_idx),
-            self.shelf_pin_state(shelf_idx),
-            &self.mode,
-        ) else {
+        let (Some(account), Mode::Online(controller)) = (self.account, &self.mode) else {
             return;
         };
+        let pinned = !self.is_pinned(source);
         if controller
             .commands
-            .send(Command::SetPinned(source.clone(), !pinned))
+            .send(Command::SetPinned(source.clone(), pinned, account))
             .is_ok()
         {
             self.pending_pin = Some(source.clone());
@@ -1866,22 +2058,28 @@ impl DesktopState {
         if self.screen != Screen::Library(LibraryTab::Catalog) {
             return;
         }
-        self.toggle_shelf_pin(self.selection.0);
+        if let Some(source) = self.section(self.selection.0).cloned() {
+            self.toggle_pin(&source);
+        }
     }
 
-    pub(crate) fn switch_server(&mut self, index: usize) {
-        self.sidebar_page = SidebarPage::Main;
+    /// Open a library on another server. Its server connects first, so the current page stays
+    /// until the library is ready.
+    pub(crate) fn open_elsewhere(&mut self, source: &Arc<PinnedSource>) {
+        if self.is_opening(source) {
+            return;
+        }
         self.panel = Panel::Closed;
-        self.send(Command::Switch(index));
+        self.send(Command::OpenLibrary(source.clone()));
+        if !self.is_offline() {
+            self.opening = Some(source.clone());
+        }
     }
 
-    /// Every server except the connected one, with its index for [`Self::switch_server`].
-    pub(crate) fn other_servers(&self) -> impl Iterator<Item = (usize, &str)> {
-        self.servers
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != self.active_server)
-            .map(|(i, name)| (i, name.as_str()))
+    pub(crate) fn is_opening(&self, source: &PinnedSource) -> bool {
+        self.opening
+            .as_ref()
+            .is_some_and(|opening| opening.same_source(source))
     }
 
     pub fn set_sidebar_page(&mut self, page: SidebarPage) {
@@ -1984,11 +2182,7 @@ impl DesktopState {
                     && (!shelf.items.is_empty() || self.section(i).is_some())
             })
             .collect();
-        remaining.sort_by_key(|&i| {
-            LIBRARY_ORDER
-                .iter()
-                .position(|kind| *kind == self.shelves[i].kind)
-        });
+        remaining.sort_by_key(|&i| library_rank(self.shelves[i].kind));
         tabs.extend(remaining);
         tabs
     }
@@ -3587,15 +3781,6 @@ mod tests {
     }
 
     #[test]
-    fn other_servers_excludes_only_the_connected_one() -> Result<(), Box<dyn std::error::Error>> {
-        let mut state = DesktopState::new()?;
-        state.servers = vec!["Plex".into(), "Plex".into()];
-        state.active_server = Some(1);
-        assert_eq!(state.other_servers().collect::<Vec<_>>(), [(0, "Plex")]);
-        Ok(())
-    }
-
-    #[test]
     fn in_progress_items_and_shows_offer_both_mark_watched_and_mark_unwatched()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
@@ -3731,15 +3916,280 @@ mod tests {
         Ok(())
     }
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn pin(machine: &str, key: &str, title: &str) -> PinnedSource {
+        PinnedSource {
+            machine_identifier: machine.into(),
+            provider_identifier: "com.plexapp.plugins.library".into(),
+            directory_id: key.into(),
+            key: String::new(),
+            source_type: "tv".into(),
+            title: title.into(),
+            server_friendly_name: machine.into(),
+            is_full_owned_server: false,
+            extra: Default::default(),
+        }
+    }
+
+    fn library(machine: &str, key: &str, title: &str) -> ServerLibrary {
+        ServerLibrary {
+            source: Arc::new(pin(machine, key, title)),
+            kind: MediaKind::Tv,
+        }
+    }
+
+    /// `haus`, `cabin` and `attic`, with `active` connected. Its section 1 shares its key with
+    /// libraries on the other servers, as real servers do.
+    fn installed(active: usize, account: u64, open: Option<&str>) -> Update {
+        let servers = [("Haus", "haus"), ("Cabin", "cabin"), ("Attic", "attic")];
+        let (name, machine) = servers[active];
+        Update::Library(Box::new(Installed {
+            catalog: Catalog::with_sections(
+                machine,
+                name,
+                &[("1", &format!("{name} One")), ("2", &format!("{name} Two"))],
+            ),
+            art: Default::default(),
+            servers: servers.map(|(name, id)| Server::new(name, id)).into(),
+            active: Some(active),
+            account,
+            open: open.map(Into::into),
+        }))
+    }
+
+    type Requests = Vec<(std::sync::Weak<()>, String)>;
+
+    /// Library-list requests sent since the last call, in order.
+    fn listed(commands: &std::sync::mpsc::Receiver<Command>) -> Requests {
+        commands
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                Command::ServerLibraries(request, machine) => Some((request, machine)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn machines(requests: &Requests) -> Vec<&str> {
+        requests.iter().map(|(_, m)| m.as_str()).collect()
+    }
+
+    type Live = (
+        rune::Runtime<DesktopState>,
+        std::sync::mpsc::Receiver<Command>,
+        std::sync::mpsc::Sender<Update>,
+    );
+
+    /// Haus connected, Cabin listed, Attic unreachable.
+    fn three_servers() -> Result<Live, Box<dyn std::error::Error>> {
+        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+        let (controller, commands, updates) = Controller::test_channels();
+        rt.state.mode = Mode::Online(controller);
+        rt.state.room = WatchTogetherState::empty("desktop", &[]);
+        rt.state.show_room_panel = false;
+        deliver(&mut rt, &updates, installed(0, 7, None))?;
+        let requests = listed(&commands);
+        assert_eq!(machines(&requests), ["cabin", "attic"]);
+        for (request, machine) in requests {
+            let result = if machine == "cabin" {
+                Ok(vec![library("cabin", "1", "Anime")])
+            } else {
+                Err(crate::net::Error::Transport("/library/sections".into()))
+            };
+            deliver(
+                &mut rt,
+                &updates,
+                Update::ServerLibraries(request, machine, result),
+            )?;
+        }
+        Ok((rt, commands, updates))
+    }
+
+    fn deliver(
+        rt: &mut rune::Runtime<DesktopState>,
+        updates: &std::sync::mpsc::Sender<Update>,
+        update: Update,
+    ) -> TestResult {
+        updates.send(update).map_err(|_| "update")?;
+        rt.update(|state, _| {
+            state.poll_live();
+        });
+        rt.frame(0.);
+        Ok(())
+    }
+
     #[test]
-    fn sidebar_uses_offcanvas_collapse_more_page_pins_and_server_switch()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn more_lists_every_server_inline_and_retries_an_offline_one() -> TestResult {
+        let (mut rt, commands, updates) = three_servers()?;
+        rt.click("nav-more");
+        rt.frame(0.);
+        for key in [
+            "nav-more-shelf-1",
+            "nav-more-shelf-2",
+            "nav-more-cabin-1",
+            "sidebar-pin-1",
+            "sidebar-pin-cabin-1",
+            "sidebar-server-retry-2",
+        ] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
+        let tree = rt.accessibility_json().to_string();
+        for text in ["Haus One", "Cabin", "Anime", "Attic is offline"] {
+            assert!(tree.contains(text), "missing {text}");
+        }
+        assert!(!tree.contains("Other Servers"));
+
+        rt.click("sidebar-server-retry-2");
+        rt.frame(0.);
+        assert!(rt.find("sidebar-server-retry-2").is_none());
+        assert!(rt.find("sidebar-server-loading-2").is_some());
+        let mut requests = listed(&commands);
+        assert_eq!(machines(&requests), ["attic"]);
+        let (request, machine) = requests.pop().ok_or("retry request")?;
+        deliver(
+            &mut rt,
+            &updates,
+            Update::ServerLibraries(request, machine, Ok(vec![library("attic", "5", "Records")])),
+        )?;
+        assert!(rt.find("nav-more-attic-5").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn pinning_on_another_server_syncs_its_exact_source_and_joins_the_main_sidebar() -> TestResult {
+        let (mut rt, commands, updates) = three_servers()?;
+        rt.click("nav-more");
+        rt.frame(0.);
+        rt.click("sidebar-pin-cabin-1");
+        rt.frame(0.);
+        let Command::SetPinned(source, true, 7) = commands.try_recv()? else {
+            return Err("expected a pin for the signed-in account".into());
+        };
+        assert_eq!(
+            (&*source.machine_identifier, &*source.directory_id),
+            ("cabin", "1")
+        );
+        // The connected server's section 1 is another library, so only Cabin's row is saving.
+        assert!(rt.state.pin_pending(&source));
+        assert!(!rt.state.shelf_pin_pending(0));
+
+        let saved = (*source).clone();
+        deliver(
+            &mut rt,
+            &updates,
+            Update::PinnedSources(source, Ok(vec![saved])),
+        )?;
+        assert!(rt.state.pinned_shelves().is_empty());
+        rt.click("nav-back");
+        rt.frame(0.);
+        assert!(rt.find("nav-pin-cabin-1").is_some());
+        assert!(rt.find("nav-pin-1").is_none());
+
+        rt.click("nav-more");
+        rt.frame(0.);
+        rt.click("sidebar-pin-cabin-1");
+        assert!(matches!(
+            commands.try_recv()?,
+            Command::SetPinned(source, false, 7) if source.machine_identifier == "cabin"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_library_elsewhere_switches_servers_and_keeps_pins_and_lists() -> TestResult {
+        let (mut rt, commands, updates) = three_servers()?;
+        rt.state.pinned_sources = vec![pin("cabin", "1", "Anime"), pin("haus", "2", "Two")];
+        rt.frame(0.);
+        rt.click("nav-pin-cabin-1");
+        rt.frame(0.);
+        rt.click("nav-pin-cabin-1");
+        let opened: Vec<_> = commands
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                Command::OpenLibrary(source) => Some(source),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened.len(), 1);
+        assert!(rt.state.is_opening(&opened[0]));
+        // The current server stays up until the other one connects.
+        assert_eq!(rt.state.server_name.as_deref(), Some("Haus"));
+
+        // The new catalog could not re-read the pins, so the ones on screen stay.
+        deliver(&mut rt, &updates, installed(1, 7, Some("2")))?;
+        assert_eq!(rt.state.server_name.as_deref(), Some("Cabin"));
+        assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
+        assert_eq!(rt.state.shelves[rt.state.selection.0].shelf_id, "2");
+        assert!(rt.state.opening.is_none());
+        assert!(rt.find("nav-pin-1").is_some());
+        assert!(rt.find("nav-pin-haus-2").is_some());
+        // Haus was listed by its own catalog; only the offline server is asked again.
+        assert_eq!(machines(&listed(&commands)), ["attic"]);
+
+        // Another profile starts from nothing: no borrowed pins or library lists.
+        deliver(&mut rt, &updates, installed(0, 8, None))?;
+        assert!(rt.state.sidebar_pins().is_empty());
+        assert_eq!(machines(&listed(&commands)), ["cabin", "attic"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_or_missing_library_elsewhere_says_so_and_stale_lists_are_dropped() -> TestResult {
+        let (mut rt, commands, updates) = three_servers()?;
+        let anime = library("cabin", "1", "Anime").source;
+        rt.state.open_elsewhere(&anime);
+        deliver(&mut rt, &updates, Update::Status("Cabin timed out.".into()))?;
+        assert!(!rt.state.is_opening(&anime));
+        assert_eq!(rt.state.server_name.as_deref(), Some("Haus"));
+
+        let stale = Arc::downgrade(&rt.state.servers_request);
+        deliver(&mut rt, &updates, installed(1, 7, Some("99")))?;
+        assert_eq!(rt.state.screen, Screen::Home);
+        assert!(rt.state.status.contains("no longer on Cabin"));
+        deliver(
+            &mut rt,
+            &updates,
+            Update::ServerLibraries(
+                stale,
+                "attic".into(),
+                Ok(vec![library("attic", "5", "Records")]),
+            ),
+        )?;
+        assert!(matches!(rt.state.servers[2].libraries, Libraries::Loading));
+        assert_eq!(machines(&listed(&commands)), ["attic"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pin_saved_during_a_server_switch_outlives_the_pins_that_switch_read() -> TestResult {
+        let (mut rt, _commands, updates) = three_servers()?;
+        let source = library("cabin", "1", "Anime").source;
+        rt.state.toggle_pin(&source);
+        let saved = vec![(*source).clone()];
+        deliver(&mut rt, &updates, Update::PinnedSources(source, Ok(saved)))?;
+        let Update::Library(mut catalog) = installed(1, 7, None) else {
+            return Err("library".into());
+        };
+        catalog.catalog.pinned_sources = Some(vec![]);
+        deliver(&mut rt, &updates, Update::Library(catalog))?;
+        assert_eq!(rt.state.pinned_shelves(), [0]);
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_uses_offcanvas_collapse_and_more_page_pins() -> Result<(), Box<dyn std::error::Error>>
+    {
         let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
         let (controller, commands, _updates) = Controller::test_channels();
         rt.state.mode = Mode::Online(controller);
         rt.state.server_name = Some("Primary".into());
-        rt.state.servers = vec!["Primary".into(), "Backup".into()];
+        rt.state.servers = vec![
+            Server::new("Primary", "pms-home-theater-01"),
+            Server::new("Backup", "backup"),
+        ];
         rt.state.active_server = Some(0);
+        rt.state.account = Some(1);
         let movie_source = Arc::new(PinnedSource {
             machine_identifier: "pms-home-theater-01".into(),
             provider_identifier: "com.plexapp.plugins.library".into(),
@@ -3789,7 +4239,7 @@ mod tests {
         assert!(!rt.state.sidebar_collapsed);
         assert!(rt.find("multiplex-sidebar").is_some());
 
-        // More lists all libraries with pin/unpin buttons + other servers.
+        // More lists every library with a pin/unpin button, and servers still listing theirs.
         rt.click("nav-more");
         rt.frame(0.);
         assert_eq!(rt.state.sidebar_page, SidebarPage::All);
@@ -3797,17 +4247,13 @@ mod tests {
         assert!(rt.find("nav-more-shelf-shelf-movies").is_some());
         assert!(rt.find("nav-more-shelf-shelf-tv-live").is_some());
         assert!(rt.find("sidebar-pin-shelf-tv-live").is_some());
-        assert!(rt.find("sidebar-server-1").is_some());
+        assert!(rt.find("sidebar-server-loading-1").is_some());
 
         rt.click("sidebar-pin-shelf-tv-live");
         assert!(matches!(
             commands.try_recv()?,
-            Command::SetPinned(ref source, true) if source.directory_id == "shelf-tv-live"
+            Command::SetPinned(ref source, true, 1) if source.directory_id == "shelf-tv-live"
         ));
-
-        rt.click("sidebar-server-1");
-        assert_eq!(rt.state.sidebar_page, SidebarPage::Main);
-        assert!(matches!(commands.try_recv()?, Command::Switch(1)));
         Ok(())
     }
 }

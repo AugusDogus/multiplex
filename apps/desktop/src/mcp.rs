@@ -211,7 +211,7 @@ impl Call {
                     vec![]
                 };
                 return Ok(
-                    json!({"server":s.server_name,"servers":s.servers,"selection":s.featured_item().map(|item|item.key()),"title":s.active_title,"player":player,"room_visible":s.show_room_panel,"results":results}),
+                    json!({"server":s.server_name,"servers":s.servers.iter().map(|server| &server.name).collect::<Vec<_>>(),"selection":s.featured_item().map(|item|item.key()),"title":s.active_title,"player":player,"room_visible":s.show_room_panel,"results":results}),
                 );
             }
             _ if s.server_name.is_none() => return Err("Sign in and wait for the library"),

@@ -5,28 +5,19 @@ import {
   ChevronsUpDown,
   Command,
   CreditCard,
-  Film,
   Home,
-  Image as ImageIcon,
   LogOut,
   MoreHorizontal,
-  Music,
-  Pin,
-  PinOff,
-  Radio,
-  Server,
   Settings,
   Sparkles,
-  Tv,
 } from "lucide-react";
 import { useState } from "react";
 import type { Destination } from "~/app/Header";
 import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
+import type { LibraryRow } from "~/app/serverLibraries";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
-import type { Channel, Library, MediaKind } from "~/client/library";
-import type { PinnedSource } from "~/client/pinnedSources";
 import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
 import {
   Menu,
@@ -42,55 +33,28 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "~/components/ui/sidebar";
 import { useSidebar } from "~/components/ui/sidebar-context";
-import { Spinner } from "~/components/ui/spinner";
+import {
+  type LibraryRowActions,
+  rowKey,
+  SidebarAll,
+  type SidebarAllProps,
+  SidebarLibraryItem,
+} from "./SidebarAll";
 
-export interface AppSidebarProps {
+export interface AppSidebarProps extends SidebarAllProps {
   readonly session: Session;
   readonly server: VerifiedServer;
-  readonly servers: readonly VerifiedServer[];
-  readonly libraries: readonly Library[];
-  readonly channels: readonly Channel[];
-  readonly pinned: readonly PinnedSource[];
-  readonly current: Route;
-  readonly pinningKey: string | null;
+  /** Pinned libraries on any server, in Plex order. */
+  readonly pins: readonly LibraryRow[];
   readonly onNavigate: (destination: Destination) => void;
-  readonly onOpenSection: (sectionKey: string) => void;
-  readonly onOpenServerSection: (machineIdentifier: string, sectionKey: string) => void;
-  readonly onOpenLiveTv: () => void;
-  readonly onTogglePin: (library: Library, pinned: boolean) => void;
-  readonly onUnpinSource: (source: PinnedSource) => void;
-  readonly onSwitchServer: (machineIdentifier: string) => void;
   readonly onSettings: () => void;
   readonly onSignOut: () => void;
-}
-
-function sourceIcon(kindOrType: MediaKind | string | undefined) {
-  switch (kindOrType) {
-    case "movies":
-    case "movie":
-      return Film;
-    case "tv":
-    case "show":
-      return Tv;
-    case "music":
-    case "artist":
-      return Music;
-    case "liveTv":
-      return Radio;
-    case "photos":
-    case "photo":
-      return ImageIcon;
-    default:
-      return Film;
-  }
 }
 
 function initials(name: string): string {
@@ -117,41 +81,31 @@ function safeAvatarUrl(url: string | undefined): string | undefined {
 export function AppSidebar({
   session,
   server,
-  servers,
-  libraries,
-  channels,
-  pinned,
+  groups,
+  pins,
   current,
-  pinningKey,
+  pinning,
   onNavigate,
-  onOpenSection,
   onOpenServerSection,
   onOpenLiveTv,
   onTogglePin,
-  onUnpinSource,
-  onSwitchServer,
+  onRetryServer,
   onSettings,
   onSignOut,
 }: AppSidebarProps) {
   const [page, setPage] = useState<"main" | "all">("main");
   const { isMobile, setOpenMobile } = useSidebar();
-  const pinnedKeys = new Set(
-    pinned
-      .filter((entry) => entry.machineIdentifier === server.machineIdentifier)
-      .map((entry) => entry.directoryID),
-  );
-  const serverIds = new Set(servers.map((entry) => entry.machineIdentifier));
-  const visiblePins = pinned.filter((entry) => {
-    if (!serverIds.has(entry.machineIdentifier)) return false;
-    if (entry.machineIdentifier === server.machineIdentifier) {
-      const lib = libraries.find((candidate) => candidate.section.key === entry.directoryID);
-      return lib !== undefined && lib.items.length > 0;
-    }
-    return true;
-  });
   const closeMobile = () => setOpenMobile(false);
+  const rowActions: LibraryRowActions = {
+    current,
+    pinning,
+    onTogglePin,
+    onOpenServerSection: (machineIdentifier, sectionKey) => {
+      closeMobile();
+      onOpenServerSection(machineIdentifier, sectionKey);
+    },
+  };
 
-  const nonEmptyLibraries = libraries.filter((lib) => lib.items.length > 0);
   const avatarUrl = safeAvatarUrl(session.user.thumb);
   const userInitials = initials(session.user.title);
 
@@ -212,48 +166,9 @@ export function AppSidebar({
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
-              {visiblePins.map((pin) => {
-                const isCurrentServer = pin.machineIdentifier === server.machineIdentifier;
-                const lib = isCurrentServer
-                  ? libraries.find((entry) => entry.section.key === pin.directoryID)
-                  : undefined;
-                const title = lib?.section.title ?? pin.title ?? `Library ${pin.directoryID}`;
-                const Icon = sourceIcon(lib?.kind ?? pin.sourceType);
-                const isActive =
-                  isCurrentServer &&
-                  current.kind === "Section" &&
-                  current.sectionKey === pin.directoryID;
-                const isPending = pinningKey === pin.directoryID;
-                return (
-                  <SidebarMenuItem key={`${pin.machineIdentifier}:${pin.directoryID}`}>
-                    <SidebarMenuButton
-                      isActive={isActive}
-                      render={
-                        <a
-                          href={Route.format({ kind: "Section", sectionKey: pin.directoryID })}
-                          onClick={(event) =>
-                            InAppLink.follow(event, () => {
-                              closeMobile();
-                              if (isCurrentServer) onOpenSection(pin.directoryID);
-                              else onOpenServerSection(pin.machineIdentifier, pin.directoryID);
-                            })
-                          }
-                        />
-                      }
-                    >
-                      <Icon />
-                      <span className="truncate">{title}</span>
-                    </SidebarMenuButton>
-                    <SidebarSourceMenu
-                      title={title}
-                      isPinned
-                      isPending={isPending}
-                      showOnHover
-                      onToggle={() => (lib ? onTogglePin(lib, true) : onUnpinSource(pin))}
-                    />
-                  </SidebarMenuItem>
-                );
-              })}
+              {pins.map((row) => (
+                <SidebarLibraryItem key={rowKey(row)} row={row} {...rowActions} />
+              ))}
 
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={() => setPage("all")}>
@@ -276,90 +191,15 @@ export function AppSidebar({
               </SidebarMenu>
             </SidebarGroup>
 
-            <SidebarGroup>
-              <SidebarGroupLabel>{server.name}</SidebarGroupLabel>
-              <SidebarMenu>
-                {nonEmptyLibraries.map((lib) => {
-                  const Icon = sourceIcon(lib.kind);
-                  const isPinned = pinnedKeys.has(lib.section.key);
-                  const isActive =
-                    current.kind === "Section" && current.sectionKey === lib.section.key;
-                  const isPending = pinningKey === lib.section.key;
-                  return (
-                    <SidebarMenuItem key={lib.section.key}>
-                      <SidebarMenuButton
-                        isActive={isActive}
-                        render={
-                          <a
-                            href={Route.format({ kind: "Section", sectionKey: lib.section.key })}
-                            onClick={(event) =>
-                              InAppLink.follow(event, () => {
-                                closeMobile();
-                                onOpenSection(lib.section.key);
-                              })
-                            }
-                          />
-                        }
-                      >
-                        <Icon />
-                        <span>{lib.section.title}</span>
-                      </SidebarMenuButton>
-                      <SidebarSourceMenu
-                        title={lib.section.title}
-                        isPinned={isPinned}
-                        isPending={isPending}
-                        showOnHover
-                        onToggle={() => onTogglePin(lib, isPinned)}
-                      />
-                    </SidebarMenuItem>
-                  );
-                })}
-                {channels.length > 0 && !nonEmptyLibraries.some((l) => l.kind === "liveTv") ? (
-                  <SidebarMenuItem>
-                    <SidebarMenuButton
-                      isActive={current.kind === "Library" && current.media === "liveTv"}
-                      render={
-                        <a
-                          href={Route.format({ kind: "Library", media: "liveTv" })}
-                          onClick={(event) =>
-                            InAppLink.follow(event, () => {
-                              closeMobile();
-                              onOpenLiveTv();
-                            })
-                          }
-                        />
-                      }
-                    >
-                      <Radio />
-                      <span>Live TV</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ) : null}
-              </SidebarMenu>
-            </SidebarGroup>
-
-            {servers.length > 1 ? (
-              <SidebarGroup>
-                <SidebarGroupLabel>Other Servers</SidebarGroupLabel>
-                <SidebarMenu>
-                  {servers
-                    .filter((entry) => entry.machineIdentifier !== server.machineIdentifier)
-                    .map((entry) => (
-                      <SidebarMenuItem key={entry.machineIdentifier}>
-                        <SidebarMenuButton
-                          onClick={() => {
-                            closeMobile();
-                            onSwitchServer(entry.machineIdentifier);
-                          }}
-                        >
-                          <Server />
-                          <span>{entry.name}</span>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    ))}
-                </SidebarMenu>
-              </SidebarGroup>
-            ) : null}
+            <SidebarAll
+              groups={groups}
+              onOpenLiveTv={() => {
+                closeMobile();
+                onOpenLiveTv();
+              }}
+              onRetryServer={onRetryServer}
+              {...rowActions}
+            />
           </>
         )}
       </SidebarContent>
@@ -489,41 +329,5 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
-  );
-}
-
-function SidebarSourceMenu({
-  title,
-  isPinned,
-  isPending,
-  showOnHover = false,
-  onToggle,
-}: {
-  readonly title: string;
-  readonly isPinned: boolean;
-  readonly isPending: boolean;
-  readonly showOnHover?: boolean;
-  readonly onToggle: () => void;
-}) {
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <SidebarMenuAction
-            showOnHover={showOnHover}
-            disabled={isPending}
-            aria-label={`${title} options`}
-          />
-        }
-      >
-        {isPending ? <Spinner className="size-3.5" /> : <MoreHorizontal />}
-      </MenuTrigger>
-      <MenuPopup align="end">
-        <MenuItem onClick={onToggle}>
-          {isPinned ? <PinOff /> : <Pin />}
-          <span>{isPinned ? "Unpin" : "Pin"}</span>
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
   );
 }

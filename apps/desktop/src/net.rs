@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mpx_core_rs::{rank_connections, verify_endpoint};
 use mpx_protocol::{
-    ConnectionSchemePolicy, PlexServerResource, ServerConnection, VerifiedEndpoint,
+    ConnectionSchemePolicy, MediaKind, PlexServerResource, ServerConnection, VerifiedEndpoint,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -296,6 +296,18 @@ impl PinnedSource {
 
     fn library_key(kind: &str, machine: &str, directory: &str) -> String {
         format!("source--{kind}--{machine}--{LIBRARY_PROVIDER}--{directory}")
+    }
+
+    /// The kind this pin was saved as, for listing it before its server answers.
+    pub(crate) fn media_kind(&self) -> Option<MediaKind> {
+        match self.source_type.as_str() {
+            "movies" | "movie" => Some(MediaKind::Movie),
+            "tv" | "show" => Some(MediaKind::Tv),
+            "music" | "artist" => Some(MediaKind::Music),
+            "photo" | "photos" => Some(MediaKind::Photo),
+            "livetv" => Some(MediaKind::LiveTv),
+            _ => None,
+        }
     }
 
     // A caller can re-pin a source read from an older client.
@@ -1012,6 +1024,13 @@ impl Session {
         Ok(response.into_body())
     }
 
+    /// Index in `servers` of the server with this machine identifier.
+    pub(crate) fn server_index(&self, machine: &str) -> Option<usize> {
+        self.servers
+            .iter()
+            .position(|s| s.endpoint.machine_identifier == machine)
+    }
+
     pub fn switched(&self, index: usize) -> Result<Self> {
         let choice = self.servers.get(index).ok_or(Error::Discovery)?;
         Ok(Self {
@@ -1509,6 +1528,88 @@ mod tests {
             [1, 2, 4]
         );
         assert!(merge_friends(failed(), failed(), &home).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn each_server_lists_its_libraries_with_its_own_token()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        // One request, answered with a single library titled after the server.
+        let serve = |title: &'static str| -> std::io::Result<_> {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let uri = format!("http://{}", listener.local_addr()?);
+            let peer = std::thread::spawn(move || -> std::io::Result<String> {
+                let (mut stream, _) = listener.accept()?;
+                let mut request = String::new();
+                let mut reader = BufReader::new(&stream);
+                while reader.read_line(&mut request)? > 0 && !request.ends_with("\r\n\r\n") {}
+                let body = json!({"MediaContainer":{"Directory":[
+                    {"key":"1","type":"show","title":title},
+                    {"key":"1","type":"show","title":"Duplicate"},
+                    {"key":"2","type":"unsupported"},
+                    {"key":"3","type":"artist"}
+                ]}})
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+                Ok(request.to_ascii_lowercase())
+            });
+            Ok((uri, peer))
+        };
+        let (haus, haus_peer) = serve("Haus shows")?;
+        let (cabin, cabin_peer) = serve("Cabin shows")?;
+        let candidate = |id: &str, uri: &str| -> serde_json::Result<VerifiedServerCandidate> {
+            Ok(VerifiedServerCandidate {
+                endpoint: VerifiedEndpoint {
+                    machine_identifier: id.into(),
+                    server_name: id.into(),
+                    connection: serde_json::from_value(json!({
+                        "uri":uri, "protocol":"http", "address":"127.0.0.1", "port":1,
+                        "local":true, "relay":false
+                    }))?,
+                    latency_ms: 0,
+                    verified_at_ms: 0,
+                },
+                owned: id == "haus",
+                token: format!("{id}-token"),
+            })
+        };
+        let servers = vec![candidate("haus", &haus)?, candidate("cabin", &cabin)?];
+        let session = Session {
+            client: Client::new(Some(&haus))?,
+            user: serde_json::from_value(json!({"id":1}))?,
+            endpoint: servers[0].endpoint.clone(),
+            server_token: servers[0].token.clone(),
+            account_token: "account".into(),
+            servers,
+        };
+        let index = session.server_index("cabin").ok_or("cabin")?;
+        let listed = session.switched(index)?.libraries()?;
+        let sources: Vec<_> = listed
+            .iter()
+            .map(|l| (&*l.source.directory_id, &*l.source.title, l.kind))
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                ("1", "Cabin shows", MediaKind::Tv),
+                ("3", "Music", MediaKind::Music)
+            ]
+        );
+        assert_eq!(listed[0].source.machine_identifier, "cabin");
+        assert!(!listed[0].source.is_full_owned_server);
+        assert_eq!(listed[0].source.media_kind(), Some(MediaKind::Tv));
+        assert_eq!(session.libraries()?[0].source.title, "Haus shows");
+
+        for (peer, own) in [(haus_peer, "haus-token"), (cabin_peer, "cabin-token")] {
+            let request = peer.join().map_err(|_| "peer")??;
+            assert!(request.starts_with("get /library/sections "));
+            assert!(request.contains(&format!("x-plex-token: {own}\r\n")));
+        }
         Ok(())
     }
 

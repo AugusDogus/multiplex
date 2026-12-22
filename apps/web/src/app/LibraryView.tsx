@@ -13,7 +13,7 @@ import {
   type MediaItem,
   type SectionHub,
 } from "../client/library";
-import { type PinAction, SidebarPins } from "../client/pinnedSources";
+import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -125,7 +125,8 @@ const tabId = (tab: LibraryTab) =>
 
 export type PinSaving =
   | { readonly kind: "Idle" }
-  | { readonly kind: "Saving"; readonly sectionKey: string };
+  /** Section keys repeat across servers, so the whole pin says which library is saving. */
+  | { readonly kind: "Saving"; readonly source: PinnedSource };
 
 export function LibraryView(props: {
   readonly client: WebClient;
@@ -179,7 +180,12 @@ export function LibraryView(props: {
 
           {current?.kind === "Section" ? (
             <div className="ml-auto flex items-center gap-2">
-              <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
+              <PinButton
+                tab={current}
+                server={catalog.server}
+                saving={props.pinSaving}
+                onToggle={props.onTogglePin}
+              />
               <SortSelect sort={sort} onChange={setSort} />
             </div>
           ) : null}
@@ -258,11 +264,15 @@ function SortSelect(props: {
 
 function PinButton(props: {
   readonly tab: Extract<LibraryTab, { readonly kind: "Section" }>;
+  readonly server: VerifiedServer;
   readonly saving: PinSaving;
   readonly onToggle: (library: Library, action: PinAction) => void;
 }) {
   const { tab, saving } = props;
   const busy = saving.kind === "Saving";
+  const savingThis =
+    saving.kind === "Saving" &&
+    SidebarPins.isSection(saving.source, props.server.machineIdentifier, tab.library.section.key);
   const title = sectionTitle(tab.library);
   const label = tab.pinned ? "Unpin" : "Pin";
   return (
@@ -272,7 +282,7 @@ function PinButton(props: {
       size="sm"
       aria-label={tab.pinned ? `Unpin ${title} from the sidebar` : `Pin ${title} to the sidebar`}
       aria-pressed={tab.pinned}
-      aria-busy={busy && saving.sectionKey === tab.library.section.key ? true : undefined}
+      aria-busy={savingThis ? true : undefined}
       disabled={busy}
       onClick={() => props.onToggle(tab.library, tab.pinned ? "unpin" : "pin")}
     >

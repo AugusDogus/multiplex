@@ -5,7 +5,6 @@ import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
-import type { Channel, Library } from "~/client/library";
 import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
 import { Button } from "~/components/ui/button";
 import {
@@ -16,21 +15,13 @@ import {
   DrawerTitle,
 } from "~/components/ui/drawer";
 import { cn } from "~/lib/utils";
-import { LibraryPickerDrawer } from "./LibraryPickerDrawer";
+import { LibraryPickerDrawer, type LibraryPickerProps } from "./LibraryPickerDrawer";
 
-export interface MobileNavProps {
+export interface MobileNavProps extends LibraryPickerProps {
   readonly session: Session;
   readonly server: VerifiedServer;
   readonly servers: readonly VerifiedServer[];
-  readonly libraries: readonly Library[];
-  readonly channels: readonly Channel[];
-  readonly pinnedSectionKeys: readonly string[];
-  readonly current: Route;
-  readonly pinningKey: string | null;
   readonly onNavigate: (destination: Destination) => void;
-  readonly onOpenSection: (sectionKey: string) => void;
-  readonly onOpenLiveTv: () => void;
-  readonly onTogglePin: (library: Library, isPinned: boolean) => void;
   readonly onSearch: () => void;
   readonly onSettings: () => void;
   readonly onSwitchServer: (machineIdentifier: string) => void;
@@ -53,20 +44,14 @@ export function MobileNav({
   session,
   server,
   servers,
-  libraries,
-  channels,
-  pinnedSectionKeys,
-  current,
-  pinningKey,
   onNavigate,
-  onOpenSection,
-  onOpenLiveTv,
-  onTogglePin,
   onSearch,
   onSettings,
   onSwitchServer,
   onSignOut,
+  ...picker
 }: MobileNavProps) {
+  const { current, pins } = picker;
   const [overlay, setOverlay] = useState<NavOverlay | null>(null);
   const avatarUrl = safeAvatarUrl(session.user.thumb);
   const initials =
@@ -86,7 +71,8 @@ export function MobileNav({
     (overlay === null &&
       (current.kind === "Settings" || current.kind === "Rooms" || current.kind === "Room"));
 
-  const firstPinnedKey = pinnedSectionKeys[0];
+  // Only a pin on the server being browsed opens without switching servers.
+  const firstPin = pins.find((row) => row.active)?.source;
 
   return (
     <>
@@ -104,17 +90,15 @@ export function MobileNav({
             onNavigate("Home");
           }}
         />
-        {firstPinnedKey !== undefined &&
-        current.kind !== "Library" &&
-        current.kind !== "Section" ? (
+        {firstPin !== undefined && current.kind !== "Library" && current.kind !== "Section" ? (
           <MobileTabLink
             label="Libraries"
-            href={Route.format({ kind: "Section", sectionKey: firstPinnedKey })}
+            href={Route.format({ kind: "Section", sectionKey: firstPin.directoryID })}
             active={isLibrary}
             icon={LibraryIcon}
             onClick={() => {
               setOverlay(null);
-              onOpenSection(firstPinnedKey);
+              picker.onOpenServerSection(firstPin.machineIdentifier, firstPin.directoryID);
             }}
           />
         ) : (
@@ -161,16 +145,7 @@ export function MobileNav({
       <LibraryPickerDrawer
         open={overlay === "libraries"}
         onOpenChange={(open) => setOverlay(open ? "libraries" : null)}
-        server={server}
-        libraries={libraries}
-        channels={channels}
-        pinnedSectionKeys={pinnedSectionKeys}
-        current={current}
-        pinningKey={pinningKey}
-        initialView={pinnedSectionKeys.length > 0 ? "favorites" : "all"}
-        onOpenSection={onOpenSection}
-        onOpenLiveTv={onOpenLiveTv}
-        onTogglePin={onTogglePin}
+        {...picker}
       />
 
       <Drawer open={overlay === "you"} onOpenChange={(open) => setOverlay(open ? "you" : null)}>

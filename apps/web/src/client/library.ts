@@ -392,11 +392,13 @@ function normalizeChannel(
   };
 }
 
-export type Library = {
+/** A library section Multiplex can present, before any of its items are loaded. */
+export type LibrarySection = {
   readonly kind: MediaKind;
   readonly section: Section;
-  readonly items: readonly MediaItem[];
 };
+
+export type Library = LibrarySection & { readonly items: readonly MediaItem[] };
 
 /** Sort orders offered when browsing a whole section. Values are Plex `sort=` parameters. */
 export type LibrarySort = "addedAt:desc" | "titleSort" | "year:desc" | "rating:desc";
@@ -486,9 +488,15 @@ function airingOn(programs: readonly GridProgram[], channel: Channel, now: numbe
 }
 
 export const Library = {
+  /** The sections Multiplex knows how to present, in the server's order. */
   sections: (ctx: PlexContext, server: VerifiedServer) =>
     pms(ctx, server, "List library sections", "/library/sections", Sections).pipe(
-      Effect.map((r) => r.MediaContainer.Directory ?? []),
+      Effect.map((r): readonly LibrarySection[] =>
+        (r.MediaContainer.Directory ?? []).flatMap((section) => {
+          const kind = MediaKind.fromSectionType(section.type);
+          return kind ? [{ kind, section }] : [];
+        }),
+      ),
     ),
 
   /** One page of a section. Servers that ignore paging still report a consistent total. */
@@ -554,15 +562,12 @@ export const Library = {
       `/library/metadata/${encodeURIComponent(ratingKey)}?includeMarkers=1`,
     ),
 
-  /** Every section Multiplex knows how to present, with its items, fetched concurrently. */
+  /** Every presentable section with its items, fetched concurrently. */
   all: (ctx: PlexContext, server: VerifiedServer) =>
     Library.sections(ctx, server).pipe(
       Effect.flatMap((sections) =>
         Effect.forEach(
-          sections.flatMap((section) => {
-            const kind = MediaKind.fromSectionType(section.type);
-            return kind ? [{ kind, section }] : [];
-          }),
+          sections,
           ({ kind, section }) =>
             Library.items(ctx, server, section.key).pipe(
               Effect.map((items): Library => ({ kind, section, items })),

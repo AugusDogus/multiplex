@@ -14,6 +14,7 @@ use crate::{
     },
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     quality::{Quality, Subtitles},
+    servers::{Server, ServerLibrary},
     state::{WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
 };
@@ -67,7 +68,12 @@ pub(crate) enum Command {
     Watchlist(Weak<()>),
     Children(String, String),
     Switch(usize),
-    SetPinned(Arc<PinnedSource>, bool),
+    /// Connect to the library's server, then open it.
+    OpenLibrary(Arc<PinnedSource>),
+    /// List the libraries of the server with this machine identifier.
+    ServerLibraries(Weak<()>, String),
+    /// Pin or unpin a library on any server, for the account that asked.
+    SetPinned(Arc<PinnedSource>, bool, u64),
     SignOut,
     Close,
     Watched(String, bool),
@@ -84,6 +90,36 @@ pub(crate) enum Command {
     Ready(bool),
     Stop,
 }
+
+/// One server's catalog, now the one being browsed.
+pub(crate) struct Installed {
+    pub catalog: Catalog,
+    pub art: ArtworkCache,
+    pub servers: Vec<Server>,
+    /// Index in `servers` of the server the catalog came from.
+    pub active: Option<usize>,
+    /// Plex account the servers and pins belong to.
+    pub account: u64,
+    /// Section to open first, when a library on this server was chosen from another one.
+    pub open: Option<String>,
+}
+impl Installed {
+    fn new(session: &Session, catalog: Catalog, open: Option<String>) -> Self {
+        Self {
+            catalog,
+            art: take_staged(),
+            servers: session
+                .servers
+                .iter()
+                .map(|s| Server::new(&s.endpoint.server_name, &s.endpoint.machine_identifier))
+                .collect(),
+            active: session.server_index(&session.endpoint.machine_identifier),
+            account: session.user.id,
+            open,
+        }
+    }
+}
+
 pub(crate) enum Update {
     Status(String),
     Downloads(Scope, Vec<Saved>),
@@ -97,8 +133,9 @@ pub(crate) enum Update {
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
     Dismissed,
-    /// The catalog, its artwork, every server name, and the index of the server it came from.
-    Library(Box<Catalog>, ArtworkCache, Vec<String>, Option<usize>),
+    Library(Box<Installed>),
+    /// Libraries of the server with this machine identifier.
+    ServerLibraries(Weak<()>, String, Result<Vec<ServerLibrary>>),
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
     Section(Weak<()>, Result<SectionContent>),
@@ -303,12 +340,11 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     };
     downloads(&session, &send);
     prefetch_artwork(&session, &catalog);
-    send(Update::Library(
-        Box::new(catalog.clone()),
-        take_staged(),
-        server_names(&session),
-        active_server(&session),
-    ));
+    send(Update::Library(Box::new(Installed::new(
+        &session,
+        catalog.clone(),
+        None,
+    ))));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
     let mut retry = Instant::now();
     let mut last_reconnect: Option<Instant> = None;
@@ -410,21 +446,6 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     worker.cancel_download();
     worker.stop();
     Ok(())
-}
-
-fn server_names(session: &Session) -> Vec<String> {
-    session
-        .servers
-        .iter()
-        .map(|s| s.endpoint.server_name.clone())
-        .collect()
-}
-
-fn active_server(session: &Session) -> Option<usize> {
-    session
-        .servers
-        .iter()
-        .position(|s| s.endpoint.machine_identifier == session.endpoint.machine_identifier)
 }
 
 fn nudge_deadline(now: Instant, drift_ms: i64, playback_rate: f64) -> Option<Instant> {
@@ -1005,7 +1026,7 @@ impl Worker {
             plex,
         }
     }
-    fn install(&mut self, session: Session, profile: bool) -> Result<()> {
+    fn install(&mut self, session: Session, profile: bool, open: Option<String>) -> Result<()> {
         let catalog = session.catalog()?;
         self.stop();
         if profile && self.persist_profile {
@@ -1014,12 +1035,11 @@ impl Worker {
         self.cancel_download();
         downloads(&session, &self.send);
         prefetch_artwork(&session, &catalog);
-        (self.send)(Update::Library(
-            Box::new(catalog.clone()),
-            take_staged(),
-            server_names(&session),
-            active_server(&session),
-        ));
+        (self.send)(Update::Library(Box::new(Installed::new(
+            &session,
+            catalog.clone(),
+            open,
+        ))));
         self.session = session;
         self.catalog = catalog;
         Ok(())
@@ -1142,7 +1162,7 @@ impl Worker {
         if self.session.servers[index].endpoint.machine_identifier
             != self.session.endpoint.machine_identifier
         {
-            self.install(self.session.switched(index)?, false)?;
+            self.install(self.session.switched(index)?, false, None)?;
         }
         let item = self
             .catalog
@@ -1268,19 +1288,16 @@ impl Worker {
                 | Command::RoomPosters(..)
                 | Command::Ready(_)
                 | Command::Section(..)
+                | Command::ServerLibraries(..)
                 | Command::Watchlist(_)
         ) {
             (self.send)(Update::Status(String::new()));
         }
         match cmd {
-            Command::SetPinned(source, pinned) => {
-                // An intent queued before a profile/server switch belongs to the old catalog.
-                if self
-                    .catalog
-                    .sections
-                    .get(&source.directory_id)
-                    .is_some_and(|s| Arc::ptr_eq(s, &source))
-                {
+            Command::SetPinned(source, pinned, account) => {
+                // Pins are account-wide, so they survive a server switch. An intent queued before
+                // a profile switch belongs to the previous account.
+                if self.session.user.id == account {
                     let session = self.session.clone();
                     let send = self.send.clone();
                     thread::spawn(move || {
@@ -1289,15 +1306,42 @@ impl Worker {
                     });
                 }
             }
+            Command::ServerLibraries(request, machine) => {
+                // Switching the session scopes the request to that server's own URI and token.
+                if let Some(index) = self.session.server_index(&machine) {
+                    let session = self.session.switched(index)?;
+                    let send = self.send.clone();
+                    thread::spawn(move || {
+                        send(Update::ServerLibraries(
+                            request,
+                            machine,
+                            session.libraries(),
+                        ))
+                    });
+                }
+            }
+            Command::OpenLibrary(source) => {
+                let index = self
+                    .session
+                    .server_index(&source.machine_identifier)
+                    .ok_or(Error::Discovery)?;
+                self.install(
+                    self.session.switched(index)?,
+                    false,
+                    Some(source.directory_id.clone()),
+                )?
+            }
             Command::Next => self.play_next()?,
             Command::Dismiss => {
                 self.details.next = None;
                 (self.send)(Update::Dismissed);
             }
             Command::Profiles => (self.send)(Update::Profiles(self.session.profiles()?)),
-            Command::Profile(id, pin) => {
-                self.install(self.session.switch_profile(&id, pin.as_deref())?, true)?
-            }
+            Command::Profile(id, pin) => self.install(
+                self.session.switch_profile(&id, pin.as_deref())?,
+                true,
+                None,
+            )?,
             // Home refreshes rooms on every visit, so a slow reply must not hold up playback.
             Command::Rooms(request) => {
                 let session = self.session.clone();
@@ -1431,7 +1475,7 @@ impl Worker {
                 (self.send)(Update::Watched(key, watched));
                 self.refresh_recent()?;
             }
-            Command::Switch(index) => self.install(self.session.switched(index)?, false)?,
+            Command::Switch(index) => self.install(self.session.switched(index)?, false, None)?,
             Command::Close | Command::Leave => {
                 self.stop();
                 self.refresh_recent()?;

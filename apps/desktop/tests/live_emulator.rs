@@ -30,12 +30,13 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
         catalog
             .pinned_sources
             .iter()
+            .flatten()
             .map(|s| s.directory_id.as_str())
             .collect::<Vec<_>>(),
         ["1", "2"]
     );
     if !scripted {
-        let tv = &catalog.pinned_sources[1];
+        let tv = &host.fetch_pinned_sources()?[1];
         host.toggle_pinned_source(tv, false)?;
         assert_eq!(host.fetch_pinned_sources()?.len(), 1);
         host.toggle_pinned_source(tv, true)?;

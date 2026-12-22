@@ -43,6 +43,7 @@ import { Invite, Profiles } from "./People";
 import { PosterActionsProvider } from "./posterActions";
 import { Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
+import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
 import { Theme } from "./theme";
@@ -135,7 +136,13 @@ const endpointsOf = (saved: SavedSession) =>
  * Libraries are required; Live TV, Continue Watching and the account's synced pins are
  * optional, so a server or plex.tv hiccup there never blocks browsing.
  */
-function loadCatalog(client: WebClient, session: Session, server: VerifiedServer) {
+function loadCatalog(
+  client: WebClient,
+  session: Session,
+  server: VerifiedServer,
+  /** Pins are account-wide, so what is already shown outlives a failed re-read. */
+  knownPins: readonly PinnedSource[] = [],
+) {
   return Effect.all(
     [
       client.libraries(server),
@@ -153,7 +160,7 @@ function loadCatalog(client: WebClient, session: Session, server: VerifiedServer
         libraries,
         channels: Result.getOrElse(channels, () => []),
         continueWatching: Result.getOrElse(resume, () => []),
-        pinned: Result.getOrElse(pins, (): readonly PinnedSource[] => []),
+        pinned: Result.getOrElse(pins, () => knownPins),
         ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
       };
       // Say what is missing instead of failing the whole sign-in.
@@ -164,7 +171,7 @@ function loadCatalog(client: WebClient, session: Session, server: VerifiedServer
         ...(Result.isFailure(resume)
           ? [`Continue Watching unavailable: ${describe(resume.failure)}`]
           : []),
-        ...(Result.isFailure(pins)
+        ...(Result.isFailure(pins) && knownPins.length === 0
           ? [
               `Pinned libraries unavailable: ${describe(pins.failure)} Every library is still in Library.`,
             ]
@@ -413,6 +420,14 @@ export function App() {
       cancelled = true;
     };
   }, [watchlistClient, watchlistSession?.token, catalogWatchlist]);
+
+  // Counts pin changes, so a server switch never restores pins it read before the latest one.
+  const pinEdits = useRef(0);
+  const serverLibraries = useServerLibraries(
+    signedIn?.client,
+    signedIn?.session.token,
+    signedIn?.servers,
+  );
 
   // Every catalog Plex confirms becomes the next reload's first frame.
   useEffect(() => {
@@ -828,7 +843,17 @@ export function App() {
   }
 
   /** In-app navigation: one Back step per page. */
-  function go(nextView: View, next: Stage, mode: "push" | "replace" = "push") {
+  function go(
+    nextView: View,
+    next: Stage,
+    mode: "push" | "replace" = "push",
+    /** State that must change in the same render as the page, such as the server it is on. */
+    alongside: () => void = () => {},
+  ) {
+    const update = () => {
+      alongside();
+      settle(nextView, next);
+    };
     navSeq.current += 1;
     const transitionable =
       stage.kind !== "Playing" &&
@@ -836,9 +861,9 @@ export function App() {
       next.kind !== "Playing" &&
       next.kind !== "Together";
     if (transitionable) {
-      runViewTransition(() => settle(nextView, next));
+      runViewTransition(update);
     } else {
-      settle(nextView, next);
+      update();
     }
     write(routeOf(nextView, next), mode);
   }
@@ -1149,10 +1174,15 @@ export function App() {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     const token = session.token;
-    setStatus(`Opening ${server.name}`);
-    const result = await runResult(loadCatalog(client, session, server));
+    const seq = ++navSeq.current;
+    const pinEdit = pinEdits.current;
+    const label = `Opening ${server.name}`;
+    setStatus(label);
+    const result = await runResult(loadCatalog(client, session, server, catalog.pinned));
     if (readyRef.current?.session.token !== token) return;
-    setStatus(null);
+    setStatus((now) => (now === label ? null : now));
+    // Opening anything else meanwhile, such as a library on a third server, wins.
+    if (seq !== navSeq.current) return;
     if (Result.isFailure(result))
       return setNotice(
         `Could not open ${server.name}: ${describe(result.failure)} You are still browsing ${catalog.server.name}.`,
@@ -1160,66 +1190,60 @@ export function App() {
     Storage.saveServer(server.machineIdentifier);
     known.current.clear();
     setNotice(result.success.notice);
-    go(nextView, idle, "replace");
-    setScreen((now) =>
-      now.kind === "Ready" && now.ready.session.token === token
-        ? {
-            kind: "Ready",
-            ready: { ...now.ready, catalog: result.success.catalog },
-            freshness: "Live",
-          }
-        : now,
+    // The page and its server change together: a section key means nothing on the old server.
+    go(nextView, idle, "replace", () =>
+      setScreen((now) =>
+        now.kind === "Ready" && now.ready.session.token === token
+          ? {
+              kind: "Ready",
+              ready: {
+                ...now.ready,
+                catalog:
+                  pinEdits.current === pinEdit
+                    ? result.success.catalog
+                    : { ...result.success.catalog, pinned: now.ready.catalog.pinned },
+              },
+              freshness: "Live",
+            }
+          : now,
+      ),
     );
   }
 
-  /** Swap in a pin list, only while the account and server it was changed under are shown. */
-  function setPinned(owner: Owner, pinned: readonly PinnedSource[]) {
+  /** Open a library on any server, switching to that server first when it is another one. */
+  function openServerSection(machineIdentifier: string, sectionKey: string) {
+    const next: View = { kind: "Section", sectionKey };
+    if (machineIdentifier === catalog.server.machineIdentifier) open(next);
+    else void switchServer(machineIdentifier, next);
+  }
+
+  /** Swap in a pin list. Pins are account-wide, so they apply whichever server is shown. */
+  function setPinned(token: string, pinned: readonly PinnedSource[]) {
+    pinEdits.current += 1;
     setScreen((now) =>
-      now.kind === "Ready" && owns(now.ready, owner)
+      now.kind === "Ready" && now.ready.session.token === token
         ? { ...now, ready: { ...now.ready, catalog: { ...now.ready.catalog, pinned } } }
         : now,
     );
   }
 
   /**
-   * Pin or unpin a section in the account's synced Plex sidebar. The header and tabs change at
-   * once; a failed sync puts the pins back and says so.
+   * Pin or unpin a library on any server in the account's synced Plex sidebar. The sidebar
+   * changes at once; a failed sync puts the pins back and says so.
    */
-  async function togglePin(library: Library, action: PinAction) {
+  async function togglePin(source: PinnedSource, action: PinAction) {
     if (pinSaving.kind === "Saving") return;
-    const { server } = catalog;
-    const source = SidebarPins.forSection(
-      server,
-      library.section,
-      server.accessToken === session.token,
-    );
-    const owner = ownerOf(current);
+    const { token } = session;
     const before = catalog.pinned;
-    setPinned(owner, SidebarPins.apply(before, source, action));
-    setPinSaving({ kind: "Saving", sectionKey: library.section.key });
+    setPinned(token, SidebarPins.apply(before, source, action));
+    setPinSaving({ kind: "Saving", source });
     const result = await runResult(client.togglePinnedSource(session, source, action));
     setPinSaving({ kind: "Idle" });
-    if (Result.isSuccess(result)) return setPinned(owner, result.success);
-    if (!owns(readyRef.current, owner)) return;
-    setPinned(owner, before);
+    if (Result.isSuccess(result)) return setPinned(token, result.success);
+    if (readyRef.current?.session.token !== token) return;
+    setPinned(token, before);
     setNotice(
-      `${describe(result.failure)} ${LibraryTabs.title(library)} is shown ${action === "pin" ? "unpinned" : "pinned"} again here; reload to see what Plex has saved.`,
-    );
-  }
-
-  async function unpinSource(source: PinnedSource) {
-    if (pinSaving.kind === "Saving") return;
-    const owner = ownerOf(current);
-    const before = catalog.pinned;
-    setPinned(owner, SidebarPins.apply(before, source, "unpin"));
-    setPinSaving({ kind: "Saving", sectionKey: source.directoryID });
-    const result = await runResult(client.togglePinnedSource(session, source, "unpin"));
-    setPinSaving({ kind: "Idle" });
-    if (Result.isSuccess(result)) return setPinned(owner, result.success);
-    if (!owns(readyRef.current, owner)) return;
-    setPinned(owner, before);
-    setNotice(
-      `${describe(result.failure)} ${source.title ?? `Library ${source.directoryID}`} is shown pinned again here; reload to see what Plex has saved.`,
+      `${describe(result.failure)} ${source.title || `Library ${source.directoryID}`} is shown ${action === "pin" ? "unpinned" : "pinned"} again here; reload to see what Plex has saved.`,
     );
   }
 
@@ -1295,11 +1319,22 @@ export function App() {
 
   const closeModal = () => setModal(closed);
 
-  const pinnedTabs = LibraryTabs.pinned(catalog).map((library) => ({
-    sectionKey: library.section.key,
-    title: LibraryTabs.title(library),
-  }));
-  const pinnedSectionKeys = pinnedTabs.map((tab) => tab.sectionKey);
+  const groups = ServerGroups.of({
+    session,
+    servers,
+    catalog,
+    sections: serverLibraries.sections,
+  });
+  const libraryPicker = {
+    groups,
+    pins: ServerGroups.pins(groups, catalog.pinned),
+    pinning: pinSaving.kind === "Saving" ? pinSaving.source : null,
+    onOpenServerSection: openServerSection,
+    onOpenLiveTv: () => openLibrary("liveTv"),
+    onTogglePin: (source: PinnedSource, isPinned: boolean) =>
+      void togglePin(source, isPinned ? "unpin" : "pin"),
+    onRetryServer: serverLibraries.retry,
+  };
   const activeLibraryTab =
     stage.kind !== "Details" && (view.kind === "Library" || view.kind === "Section")
       ? LibraryTabs.select(LibraryTabs.of(catalog), view)
@@ -1307,8 +1342,11 @@ export function App() {
   const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
   const activeSectionId =
     activeLibraryTab?.kind === "Section" ? activeLibraryTab.library.section.key : null;
-  if (activeSectionId !== pivotSectionId) {
-    setPivotSectionId(activeSectionId);
+  // Section keys repeat across servers, and another server's library starts on its first pivot.
+  const pivotKey =
+    activeSectionId === null ? null : `${catalog.server.machineIdentifier}:${activeSectionId}`;
+  if (pivotKey !== pivotSectionId) {
+    setPivotSectionId(pivotKey);
     setLibraryPivot("recommended");
   }
 
@@ -1391,23 +1429,9 @@ export function App() {
             <AppSidebar
               session={session}
               server={catalog.server}
-              servers={servers}
-              libraries={catalog.libraries}
-              channels={catalog.channels}
-              pinned={catalog.pinned}
               current={currentRouteVal}
-              pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+              {...libraryPicker}
               onNavigate={navigate}
-              onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-              onOpenServerSection={(machineIdentifier, sectionKey) =>
-                void switchServer(machineIdentifier, { kind: "Section", sectionKey })
-              }
-              onOpenLiveTv={() => openLibrary("liveTv")}
-              onTogglePin={(library, isPinned) =>
-                void togglePin(library, isPinned ? "unpin" : "pin")
-              }
-              onUnpinSource={(source) => void unpinSource(source)}
-              onSwitchServer={(id) => void switchServer(id)}
               onSettings={() => open({ kind: "Settings" })}
               onSignOut={signOut}
             />
@@ -1425,16 +1449,8 @@ export function App() {
                     <LibraryHeaderDropdown
                       libraryTitle={activeLibraryTitle}
                       server={catalog.server}
-                      libraries={catalog.libraries}
-                      channels={catalog.channels}
-                      pinnedSectionKeys={pinnedSectionKeys}
                       current={currentRouteVal}
-                      pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
-                      onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-                      onOpenLiveTv={() => openLibrary("liveTv")}
-                      onTogglePin={(library, isPinned) =>
-                        void togglePin(library, isPinned ? "unpin" : "pin")
-                      }
+                      {...libraryPicker}
                     />
                   ) : undefined
                 }
@@ -1488,7 +1504,16 @@ export function App() {
                   pivot={libraryPivot}
                   pinSaving={pinSaving}
                   onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
-                  onTogglePin={(library, action) => void togglePin(library, action)}
+                  onTogglePin={(library, action) =>
+                    void togglePin(
+                      SidebarPins.forSection(
+                        catalog.server,
+                        library.section,
+                        catalog.server.accessToken === session.token,
+                      ),
+                      action,
+                    )
+                  }
                   onSelect={openDetails}
                   onPlay={play}
                   onWatchTogether={(item) => setModal({ kind: "Invite", item })}
@@ -1523,17 +1548,9 @@ export function App() {
               session={session}
               server={catalog.server}
               servers={servers}
-              libraries={catalog.libraries}
-              channels={catalog.channels}
-              pinnedSectionKeys={pinnedSectionKeys}
               current={currentRouteVal}
-              pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+              {...libraryPicker}
               onNavigate={navigate}
-              onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
-              onOpenLiveTv={() => openLibrary("liveTv")}
-              onTogglePin={(library, isPinned) =>
-                void togglePin(library, isPinned ? "unpin" : "pin")
-              }
               onSearch={() => setModal({ kind: "Palette" })}
               onSettings={() => open({ kind: "Settings" })}
               onSwitchServer={(id) => void switchServer(id)}

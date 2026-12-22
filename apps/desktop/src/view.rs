@@ -5,6 +5,7 @@
 //! from the per-title key colors in `crate::artwork`.
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 
 use mpx_protocol::{MediaItem, MediaKind, Participant};
 use mpx_tokens::{Palette, Rgba8, TypeRole, focus, primitive};
@@ -20,6 +21,8 @@ use crate::tokens::{self, space, veil};
 use crate::{
     in_window::Setting,
     live::{Command, LibraryCommand},
+    net::PinnedSource,
+    servers::{Libraries, Server, ServerLibrary, SidebarPin},
     state::Panel,
 };
 
@@ -169,10 +172,15 @@ static ICON_SPINNER: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M21 12a9 9 0 1 1-6.219-8.56" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
 };
-static ICON_SERVER: Icon = Icon {
-    name: "server",
+static ICON_REFRESH: Icon = Icon {
+    name: "refresh-cw",
     view: 24.0,
-    body: r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="6" x2="6.01" y1="6" y2="6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" x2="6.01" y1="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+    body: r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_ALERT: Icon = Icon {
+    name: "triangle-alert",
+    view: 24.0,
+    body: r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3ZM12 9v4M12 17h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 fn kind_icon(kind: MediaKind) -> &'static Icon {
@@ -470,6 +478,16 @@ fn sidebar_item(
     active: bool,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
+    sidebar_row(key, label, icon(ic, space::LG), active, on_press)
+}
+
+fn sidebar_row(
+    key: impl Into<String>,
+    label: &str,
+    glyph: El,
+    active: bool,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
     let fg = if active {
         c(P.text_primary)
     } else {
@@ -494,7 +512,7 @@ fn sidebar_item(
             a(P.surface1, 0.0)
         })
         .hover(c(P.surface2))
-        .child(icon(ic, space::LG).color(fg))
+        .child(glyph.color(fg))
         .child(
             text(label)
                 .font(font(TypeRole::Caption, if active { 250.0 } else { 100.0 }))
@@ -509,27 +527,13 @@ fn instant(e: El) -> El {
     e.chain_on_press(|_: &mut DesktopState, tx: &mut rune::Tx| tx.instant())
 }
 
-/// Pin toggle for one library on the More page: solid while pinned, outline while not.
-fn sidebar_pin_button(s: &DesktopState, shelf_idx: usize, pinned: bool) -> El {
-    let shelf = &s.shelves[shelf_idx];
-    let verb = if pinned { "Unpin" } else { "Pin" };
-    let label = format!("{verb} {}", shelf.title);
-    let glyph = if s.shelf_pin_pending(shelf_idx) {
-        spinner(space::LG).color(c(P.text_secondary))
-    } else if pinned {
-        icon(&ICON_PIN_SOLID, space::LG).color(c(P.text_primary))
-    } else {
-        icon(&ICON_PIN, space::LG)
-            .color(c(P.text_tertiary))
-            .group_color(c(P.text_primary))
-    };
-    el().key(format!("sidebar-pin-{}", shelf.shelf_id))
+/// Icon-only button beside a sidebar row.
+fn sidebar_icon_button(key: String, label: String, glyph: El) -> El {
+    el().key(key)
         .role("button")
         .label(label.clone())
         .help(label)
         .focusable(true)
-        .disabled(s.pending_pin.is_some())
-        .on_press(move |state: &mut DesktopState| state.toggle_shelf_pin(shelf_idx))
         .size(space::XL + space::SM, space::XL + space::SM)
         .radius(space::SM)
         .center()
@@ -539,18 +543,177 @@ fn sidebar_pin_button(s: &DesktopState, shelf_idx: usize, pinned: bool) -> El {
         .child(glyph)
 }
 
+/// Pin toggle for one library on the More page: solid while pinned, outline while not.
+fn sidebar_pin_button(s: &DesktopState, id: &str, title: &str, source: &Arc<PinnedSource>) -> El {
+    let pinned = s.is_pinned(source);
+    let verb = if pinned { "Unpin" } else { "Pin" };
+    let glyph = if s.pin_pending(source) {
+        spinner(space::LG).color(c(P.text_secondary))
+    } else if pinned {
+        icon(&ICON_PIN_SOLID, space::LG).color(c(P.text_primary))
+    } else {
+        icon(&ICON_PIN, space::LG)
+            .color(c(P.text_tertiary))
+            .group_color(c(P.text_primary))
+    };
+    let source = source.clone();
+    sidebar_icon_button(
+        format!("sidebar-pin-{id}"),
+        format!("{verb} {title}"),
+        glyph,
+    )
+    .disabled(s.pending_pin.is_some())
+    .on_press(move |state: &mut DesktopState| state.toggle_pin(&source))
+}
+
+/// Section keys repeat across servers, so rows on another server are keyed by both.
+fn elsewhere_id(source: &PinnedSource) -> String {
+    format!("{}-{}", source.machine_identifier, source.directory_id)
+}
+
+/// A library on a server other than the connected one. A spinner stands in for its icon while
+/// that server connects.
+fn elsewhere_item(s: &DesktopState, prefix: &str, library: &ServerLibrary) -> El {
+    let source = library.source.clone();
+    let title = if source.title.is_empty() {
+        media_kind_badge(library.kind)
+    } else {
+        &source.title
+    };
+    let glyph = if s.is_opening(&source) {
+        spinner(space::LG)
+    } else {
+        icon(kind_icon(library.kind), space::LG)
+    };
+    let key = format!("{prefix}-{}", elsewhere_id(&source));
+    let press = library.source.clone();
+    sidebar_row(key, title, glyph, false, move |state| {
+        state.open_elsewhere(&press)
+    })
+}
+
+/// One sidebar row with its pin toggle beside it.
+fn pinnable(link: El, pin: Option<El>) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .gap(space::XS)
+        .child(link.grow(1.0).min_w(0.0))
+        .children(pin)
+}
+
+/// Heading and rows for one server on the More page: its libraries, a spinner while it lists
+/// them, or a retry button when it could not.
+fn server_group(s: &DesktopState, index: usize, server: &Server) -> Vec<El> {
+    let heading = || {
+        row()
+            .key(format!("sidebar-server-{index}"))
+            .w_full()
+            .items_center()
+            .gap(space::SM)
+            .pl(space::SM + space::XS)
+            .child(sidebar_group_text(&server.name).min_w(0.0))
+    };
+    match &server.libraries {
+        _ if s.active_server == Some(index) => connected_group(s, &server.name),
+        Libraries::Loading => vec![
+            heading().pt(space::MD).pb(space::XS).child(
+                el().key(format!("sidebar-server-loading-{index}"))
+                    .role("status")
+                    .label(format!("Loading {} libraries", server.name))
+                    .child(spinner(space::MD).color(c(P.text_tertiary))),
+            ),
+        ],
+        Libraries::Failed(error) => vec![
+            // The retry button is taller than a heading, so it takes the place of its padding.
+            heading()
+                .pt(space::XS)
+                .child(
+                    el().role("img")
+                        .label(format!("{} is offline. {error}", server.name))
+                        .help(error.clone())
+                        .child(icon(&ICON_ALERT, space::MD).color(c(P.text_tertiary))),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    sidebar_icon_button(
+                        format!("sidebar-server-retry-{index}"),
+                        format!("Retry {}", server.name),
+                        icon(&ICON_REFRESH, space::LG)
+                            .color(c(P.text_tertiary))
+                            .group_color(c(P.text_primary)),
+                    )
+                    .on_press(move |state: &mut DesktopState| state.retry_server(index)),
+                ),
+            sidebar_note("No libraries available"),
+        ],
+        Libraries::Loaded(libraries) if libraries.is_empty() => vec![
+            sidebar_group_label(&server.name),
+            sidebar_note("No libraries found"),
+        ],
+        Libraries::Loaded(libraries) => std::iter::once(sidebar_group_label(&server.name))
+            .chain(libraries.iter().map(|library| {
+                let id = elsewhere_id(&library.source);
+                pinnable(
+                    elsewhere_item(s, "nav-more", library),
+                    Some(sidebar_pin_button(
+                        s,
+                        &id,
+                        &library.source.title,
+                        &library.source,
+                    )),
+                )
+            }))
+            .collect(),
+    }
+}
+
+/// The connected server's group, from the catalog already on screen.
+fn connected_group(s: &DesktopState, name: &str) -> Vec<El> {
+    std::iter::once(sidebar_group_label(name))
+        .chain(s.library_shelves().into_iter().map(|index| {
+            let shelf = &s.shelves[index];
+            let active = s.screen == Screen::Library(LibraryTab::Catalog) && index == s.selection.0;
+            let link = sidebar_item(
+                format!("nav-more-shelf-{}", shelf.shelf_id),
+                &shelf.title,
+                kind_icon(shelf.kind),
+                active,
+                move |state| state.open_library(Some(index)),
+            );
+            let pin = s
+                .section(index)
+                .filter(|_| s.is_live())
+                .map(|source| sidebar_pin_button(s, &shelf.shelf_id, &shelf.title, source));
+            pinnable(link, pin)
+        }))
+        .collect()
+}
+
+fn sidebar_note(note: &str) -> El {
+    text(note)
+        .px(space::SM + space::XS)
+        .pb(space::XS)
+        .font(font(TypeRole::Overline, 0.0))
+        .color(c(P.text_tertiary))
+}
+
 fn sidebar_group_label(label: &str) -> El {
-    text(label)
+    sidebar_group_text(label)
         .px(space::SM + space::XS)
         .pt(space::MD)
         .pb(space::XS)
+}
+
+fn sidebar_group_text(label: &str) -> El {
+    text(label)
         .font(font(TypeRole::Overline, 200.0))
         .color(c(P.text_tertiary))
         .truncate()
 }
 
 /// v1 off-canvas inset left sidebar: Brand header, Home + synced Plex pinned libraries +
-/// More (all libraries with pin/unpin + other servers), and bottom account/server footer.
+/// More (every server's libraries with pin/unpin), and bottom account/server footer.
 fn app_sidebar(s: &DesktopState, width: f32) -> El {
     let server_sub = s.server_name.as_deref().unwrap_or("Plex Media");
 
@@ -605,9 +768,8 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
 
     match s.sidebar_page {
         SidebarPage::Main => {
-            let pins = s.pinned_shelves();
-            let active_pin =
-                s.screen == Screen::Library(LibraryTab::Catalog) && pins.contains(&s.selection.0);
+            let active_pin = s.screen == Screen::Library(LibraryTab::Catalog)
+                && s.pinned_shelves().contains(&s.selection.0);
             nav = nav
                 .child(sidebar_item(
                     "nav-home",
@@ -616,15 +778,18 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
                     s.screen == Screen::Home,
                     DesktopState::open_home,
                 ))
-                .children(pins.into_iter().map(|index| {
-                    let shelf = &s.shelves[index];
-                    sidebar_item(
-                        format!("nav-pin-{}", shelf.shelf_id),
-                        &shelf.title,
-                        kind_icon(shelf.kind),
-                        active_pin && index == s.selection.0,
-                        move |state| state.open_library(Some(index)),
-                    )
+                .children(s.sidebar_pins().into_iter().map(|pin| match pin {
+                    SidebarPin::Shelf(index) => {
+                        let shelf = &s.shelves[index];
+                        sidebar_item(
+                            format!("nav-pin-{}", shelf.shelf_id),
+                            &shelf.title,
+                            kind_icon(shelf.kind),
+                            active_pin && index == s.selection.0,
+                            move |state| state.open_library(Some(index)),
+                        )
+                    }
+                    SidebarPin::Elsewhere(library) => elsewhere_item(s, "nav-pin", &library),
                 }))
                 .child(instant(sidebar_item(
                     "nav-more",
@@ -641,51 +806,23 @@ fn app_sidebar(s: &DesktopState, width: f32) -> El {
             }
         }
         SidebarPage::All => {
-            let libraries = s.library_shelves();
-            nav = nav
-                .child(instant(sidebar_item(
-                    "nav-back",
-                    "Back",
-                    &ICON_ARROW_LEFT,
-                    false,
-                    |state| state.set_sidebar_page(SidebarPage::Main),
-                )))
-                .child(sidebar_group_label(server_sub))
-                .children(libraries.into_iter().map(|index| {
-                    let shelf = &s.shelves[index];
-                    let active =
-                        s.screen == Screen::Library(LibraryTab::Catalog) && index == s.selection.0;
-                    let link = sidebar_item(
-                        format!("nav-more-shelf-{}", shelf.shelf_id),
-                        &shelf.title,
-                        kind_icon(shelf.kind),
-                        active,
-                        move |state| state.open_library(Some(index)),
-                    )
-                    .grow(1.0)
-                    .min_w(0.0);
-                    let mut entry = row().w_full().items_center().gap(space::XS).child(link);
-                    if s.is_live()
-                        && let Some(is_pinned) = s.shelf_pin_state(index)
-                    {
-                        entry = entry.child(sidebar_pin_button(s, index, is_pinned));
-                    }
-                    entry
-                }));
-            let other_servers: Vec<_> = s.other_servers().collect();
-            if !other_servers.is_empty() {
-                nav = nav.child(sidebar_group_label("Other Servers")).children(
-                    other_servers.into_iter().map(|(i, name)| {
-                        sidebar_item(
-                            format!("sidebar-server-{i}"),
-                            name,
-                            &ICON_SERVER,
-                            false,
-                            move |state| state.switch_server(i),
-                        )
-                    }),
-                );
-            }
+            nav = nav.child(instant(sidebar_item(
+                "nav-back",
+                "Back",
+                &ICON_ARROW_LEFT,
+                false,
+                |state| state.set_sidebar_page(SidebarPage::Main),
+            )));
+            nav = if s.servers.is_empty() {
+                nav.children(connected_group(s, server_sub))
+            } else {
+                nav.children(
+                    s.servers
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, server)| server_group(s, i, server)),
+                )
+            };
         }
     }
 
@@ -3125,9 +3262,9 @@ fn panel(s: &DesktopState, root: El) -> El {
                     })
                     .w_full(),
                 );
-            for (i, name) in s.servers.iter().enumerate() {
+            for (i, server) in s.servers.iter().enumerate() {
                 list = list.child(
-                    action(format!("server-{i}"), name.clone(), move |s| {
+                    action(format!("server-{i}"), server.name.clone(), move |s| {
                         s.panel = Panel::Closed;
                         s.send(Command::Switch(i));
                     })

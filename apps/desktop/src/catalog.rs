@@ -2,6 +2,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::net::{Error, PinnedSource, Result, Session, now_ms};
+use crate::servers::ServerLibrary;
 use mpx_protocol::{
     ArtworkRef, AudioCodec, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind,
     MovieItem, MusicTrack, PhotoItem, TvEpisode,
@@ -474,7 +475,8 @@ pub struct Catalog {
     pub shows: Vec<Show>,
     pub(crate) discover_ids: HashMap<String, String>,
     pub(crate) sections: HashMap<String, Arc<PinnedSource>>,
-    pub pinned_sources: Vec<PinnedSource>,
+    /// The account's pins on every server; `None` when plex.tv could not be read.
+    pub pinned_sources: Option<Vec<PinnedSource>>,
     pub synopses: Synopses,
     pub guide: Vec<EpgAiring>,
     pub watched: HashSet<String>,
@@ -506,13 +508,99 @@ pub(crate) fn shelf_display_items(shelf: &LibraryShelf) -> Vec<(usize, &MediaIte
         .collect()
 }
 
+/// Index in [`TABS`] and Plex item type for a section `type` Multiplex can present.
+fn section_slot(kind: &str) -> Option<(usize, u8)> {
+    match kind {
+        "movie" => Some((0, 1)),
+        "show" => Some((1, 2)),
+        "livetv" => Some((2, 0)),
+        "artist" => Some((3, 10)),
+        "photo" => Some((4, 13)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+impl Catalog {
+    /// A loaded server with one empty movie library per `(section key, title)`.
+    pub(crate) fn with_sections(machine: &str, server: &str, sections: &[(&str, &str)]) -> Self {
+        let source = |key: &str, title: &str| {
+            Arc::new(PinnedSource {
+                machine_identifier: machine.into(),
+                provider_identifier: "com.plexapp.plugins.library".into(),
+                directory_id: key.into(),
+                key: String::new(),
+                source_type: "movies".into(),
+                title: title.into(),
+                server_friendly_name: server.into(),
+                is_full_owned_server: false,
+                extra: Default::default(),
+            })
+        };
+        Self {
+            id: uuid::Uuid::new_v4(),
+            machine_identifier: machine.into(),
+            server_name: Some(server.into()),
+            user_name: None,
+            shelves: sections
+                .iter()
+                .map(|(key, title)| LibraryShelf {
+                    shelf_id: (*key).into(),
+                    title: (*title).into(),
+                    kind: MediaKind::Movie,
+                    items: vec![],
+                })
+                .collect(),
+            shows: vec![],
+            discover_ids: HashMap::new(),
+            sections: sections
+                .iter()
+                .map(|(key, title)| ((*key).to_owned(), source(key, title)))
+                .collect(),
+            pinned_sources: None,
+            synopses: Synopses::default(),
+            guide: vec![],
+            watched: HashSet::new(),
+            totals: vec![0; sections.len()],
+            channels: HashMap::new(),
+            tuners: HashMap::new(),
+        }
+    }
+}
+
 impl Session {
+    /// This server's libraries from one light request, without any of their items.
+    pub(crate) fn libraries(&self) -> Result<Vec<ServerLibrary>> {
+        let mut libraries: Vec<ServerLibrary> = vec![];
+        for section in self.pms::<Response>("/library/sections")?.data.directory {
+            let Some((slot, _)) = section_slot(&section.kind) else {
+                continue;
+            };
+            if libraries
+                .iter()
+                .any(|l| l.source.directory_id == section.key)
+            {
+                continue;
+            }
+            let (kind, fallback) = TABS[slot];
+            let title = section
+                .title
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| fallback.into());
+            libraries.push(ServerLibrary {
+                source: Arc::new(self.library_source(section.key, &section.kind, title)),
+                kind,
+            });
+        }
+        Ok(libraries)
+    }
+
     pub fn catalog(&self) -> Result<Catalog> {
         std::thread::scope(|scope| {
             let pins = scope.spawn(|| self.fetch_pinned_sources());
             let mut catalog = self.server_catalog()?;
             // Account settings are optional. An unavailable sidebar must not block PMS browsing.
-            catalog.pinned_sources = pins.join().ok().and_then(Result::ok).unwrap_or_default();
+            catalog.pinned_sources = pins.join().ok().and_then(Result::ok);
             Ok(catalog)
         })
     }
@@ -537,13 +625,8 @@ impl Session {
         let mut watched = HashSet::new();
         let mut totals = vec![0; TABS.len()];
         for section in directories {
-            let (slot, filter) = match section.kind.as_str() {
-                "movie" => (0, 1),
-                "show" => (1, 2),
-                "livetv" => (2, 0),
-                "artist" => (3, 10),
-                "photo" => (4, 13),
-                _ => continue,
+            let Some((slot, filter)) = section_slot(&section.kind) else {
+                continue;
             };
             let key = section
                 .key
@@ -747,7 +830,7 @@ impl Session {
             machine_identifier: self.endpoint.machine_identifier.clone(),
             discover_ids,
             sections,
-            pinned_sources: vec![],
+            pinned_sources: None,
             watched,
             totals,
             shows,

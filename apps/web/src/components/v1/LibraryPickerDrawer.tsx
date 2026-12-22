@@ -1,19 +1,10 @@
-import {
-  ArrowLeft,
-  ChevronDown,
-  Film,
-  Image as PhotoIcon,
-  Music,
-  Pin,
-  PinOff,
-  Radio,
-  TvMinimal,
-} from "lucide-react";
+import { ArrowLeft, ChevronDown, Pin, PinOff, Radio, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
+import type { LibraryRow, ServerGroup } from "~/app/serverLibraries";
 import type { VerifiedServer } from "~/client/discovery";
-import { type Channel, type Library, MediaKind } from "~/client/library";
+import { SidebarPins } from "~/client/pinnedSources";
 import { Button } from "~/components/ui/button";
 import {
   Drawer,
@@ -23,81 +14,60 @@ import {
   DrawerPopup,
   DrawerTitle,
 } from "~/components/ui/drawer";
+import { Skeleton } from "~/components/ui/skeleton";
+import { Spinner } from "~/components/ui/spinner";
 import { cn } from "~/lib/utils";
+import { libraryIcon } from "./libraryIcon";
+import { isCurrentRow, type LibraryRowActions, RetryServerButton, rowKey } from "./SidebarAll";
 
 type View = "favorites" | "all";
 
-export interface LibraryPickerDrawerProps {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly server: VerifiedServer;
-  readonly libraries: readonly Library[];
-  readonly channels: readonly Channel[];
-  readonly pinnedSectionKeys: readonly string[];
-  readonly current: Route;
-  readonly pinningKey: string | null;
-  readonly initialView?: View;
-  readonly onOpenSection: (sectionKey: string) => void;
+export interface LibraryPickerProps extends LibraryRowActions {
+  /** Every discovered server with its libraries. */
+  readonly groups: readonly ServerGroup[];
+  /** Pinned libraries on any server, in Plex order. */
+  readonly pins: readonly LibraryRow[];
   readonly onOpenLiveTv: () => void;
-  readonly onTogglePin: (library: Library, isPinned: boolean) => void;
+  readonly onRetryServer: (machineIdentifier: string) => void;
 }
 
-function libraryIcon(kind: MediaKind) {
-  switch (kind) {
-    case "movies":
-      return Film;
-    case "tv":
-      return TvMinimal;
-    case "music":
-      return Music;
-    case "photos":
-      return PhotoIcon;
-    case "liveTv":
-      return Radio;
-  }
+export interface LibraryPickerDrawerProps extends LibraryPickerProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
 }
+
+const rowClass = (active: boolean) =>
+  cn(
+    "active:bg-accent/60 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-3 text-left text-sm",
+    active ? "bg-accent text-foreground font-semibold" : "text-foreground",
+  );
 
 export function LibraryPickerDrawer({
   open,
   onOpenChange,
-  server,
-  libraries,
-  channels,
-  pinnedSectionKeys,
-  current,
-  pinningKey,
-  initialView = "favorites",
-  onOpenSection,
+  groups,
+  pins,
+  onOpenServerSection,
   onOpenLiveTv,
-  onTogglePin,
+  onRetryServer,
+  ...actions
 }: LibraryPickerDrawerProps) {
-  const [view, setView] = useState<View>(initialView);
-  const pinnedSet = new Set(pinnedSectionKeys);
-  const pinnedLibraries = pinnedSectionKeys
-    .map((key) => libraries.find((lib) => lib.section.key === key))
-    .filter((lib): lib is Library => lib !== undefined);
+  const [view, setView] = useState<View>("favorites");
 
   function handleOpenChange(nextOpen: boolean) {
-    if (!nextOpen) setView(initialView);
+    if (!nextOpen) setView("favorites");
     onOpenChange(nextOpen);
   }
 
-  function selectSection(sectionKey: string) {
+  function openServerSection(machineIdentifier: string, sectionKey: string) {
     handleOpenChange(false);
-    onOpenSection(sectionKey);
+    onOpenServerSection(machineIdentifier, sectionKey);
   }
-
-  function selectLiveTv() {
-    handleOpenChange(false);
-    onOpenLiveTv();
-  }
-
-  const effectiveView = view === "favorites" && pinnedLibraries.length === 0 ? "all" : view;
 
   return (
     <Drawer open={open} onOpenChange={handleOpenChange}>
       <DrawerPopup className="max-h-[85vh]" showBar>
-        {effectiveView === "favorites" ? (
+        {view === "favorites" && pins.length > 0 ? (
           <>
             <DrawerHeader className="border-b text-left">
               <DrawerTitle>Favorite Libraries</DrawerTitle>
@@ -108,45 +78,15 @@ export function LibraryPickerDrawer({
 
             <div className="flex-1 overflow-y-auto px-2 py-2">
               <ul className="flex flex-col">
-                {pinnedLibraries.map((lib) => {
-                  const Icon = libraryIcon(lib.kind);
-                  const active =
-                    current.kind === "Section" && current.sectionKey === lib.section.key;
-                  const title = lib.section.title || MediaKind.label(lib.kind);
-                  return (
-                    <li key={lib.section.key} className="flex items-center gap-1">
-                      <a
-                        href={Route.format({ kind: "Section", sectionKey: lib.section.key })}
-                        onClick={(event) =>
-                          InAppLink.follow(event, () => selectSection(lib.section.key))
-                        }
-                        className={cn(
-                          "active:bg-accent/60 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-3 text-sm",
-                          active ? "bg-accent text-foreground font-semibold" : "text-foreground",
-                        )}
-                      >
-                        <Icon className="text-muted-foreground size-4 shrink-0" />
-                        <div className="grid min-w-0 flex-1 leading-tight">
-                          <span className="truncate">{title}</span>
-                          <span className="text-muted-foreground truncate text-xs">
-                            {server.name}
-                          </span>
-                        </div>
-                      </a>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        loading={pinningKey === lib.section.key}
-                        aria-label={`Unpin ${title}`}
-                        onClick={() => onTogglePin(lib, true)}
-                        className="text-muted-foreground shrink-0"
-                      >
-                        <PinOff className="size-4" />
-                      </Button>
-                    </li>
-                  );
-                })}
+                {pins.map((row) => (
+                  <DrawerLibraryItem
+                    key={rowKey(row)}
+                    row={row}
+                    showServer
+                    onOpenServerSection={openServerSection}
+                    {...actions}
+                  />
+                ))}
               </ul>
             </div>
 
@@ -160,7 +100,7 @@ export function LibraryPickerDrawer({
           <>
             <DrawerHeader className="border-b text-left">
               <div className="flex items-center gap-2">
-                {pinnedLibraries.length > 0 ? (
+                {pins.length > 0 ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -173,69 +113,22 @@ export function LibraryPickerDrawer({
                 ) : null}
                 <div>
                   <DrawerTitle>All Libraries</DrawerTitle>
-                  <DrawerDescription>{server.name}</DrawerDescription>
+                  <DrawerDescription>Browse and pin libraries on every server.</DrawerDescription>
                 </div>
               </div>
             </DrawerHeader>
 
             <div className="flex-1 overflow-y-auto px-2 py-2 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
-              <ul className="flex flex-col">
-                {libraries.map((lib) => {
-                  const Icon = libraryIcon(lib.kind);
-                  const isPinned = pinnedSet.has(lib.section.key);
-                  const active =
-                    current.kind === "Section" && current.sectionKey === lib.section.key;
-                  const title = lib.section.title || MediaKind.label(lib.kind);
-                  return (
-                    <li key={lib.section.key} className="flex items-center gap-1">
-                      <a
-                        href={Route.format({ kind: "Section", sectionKey: lib.section.key })}
-                        onClick={(event) =>
-                          InAppLink.follow(event, () => selectSection(lib.section.key))
-                        }
-                        className={cn(
-                          "active:bg-accent/60 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-3 text-sm",
-                          active ? "bg-accent text-foreground font-semibold" : "text-foreground",
-                        )}
-                      >
-                        <Icon className="text-muted-foreground size-4 shrink-0" />
-                        <span className="truncate">{title}</span>
-                      </a>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        loading={pinningKey === lib.section.key}
-                        aria-label={isPinned ? `Unpin ${title}` : `Pin ${title}`}
-                        onClick={() => onTogglePin(lib, isPinned)}
-                        className={cn(
-                          "shrink-0",
-                          isPinned ? "text-primary" : "text-muted-foreground",
-                        )}
-                      >
-                        {isPinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
-                      </Button>
-                    </li>
-                  );
-                })}
-                {channels.length > 0 ? (
-                  <li>
-                    <a
-                      href={Route.format({ kind: "Library", media: "liveTv" })}
-                      onClick={(event) => InAppLink.follow(event, selectLiveTv)}
-                      className={cn(
-                        "active:bg-accent/60 flex min-w-0 items-center gap-3 rounded-lg px-3 py-3 text-sm",
-                        current.kind === "Library" && current.media === "liveTv"
-                          ? "bg-accent text-foreground font-semibold"
-                          : "text-foreground",
-                      )}
-                    >
-                      <Radio className="text-muted-foreground size-4 shrink-0" />
-                      <span className="truncate">Live TV</span>
-                    </a>
-                  </li>
-                ) : null}
-              </ul>
+              <AllLibraries
+                groups={groups}
+                onOpenServerSection={openServerSection}
+                onOpenLiveTv={() => {
+                  handleOpenChange(false);
+                  onOpenLiveTv();
+                }}
+                onRetryServer={onRetryServer}
+                {...actions}
+              />
             </div>
           </>
         )}
@@ -244,30 +137,136 @@ export function LibraryPickerDrawer({
   );
 }
 
-export interface LibraryHeaderDropdownProps {
+/** Every server's libraries, grouped under the server's name. */
+export function AllLibraries({
+  groups,
+  onOpenLiveTv,
+  onRetryServer,
+  ...actions
+}: Omit<LibraryPickerProps, "pins">) {
+  return groups.map(({ server, content }) => (
+    <section
+      key={server.machineIdentifier}
+      aria-label={server.name}
+      aria-busy={content.kind === "Loading" ? true : undefined}
+      className="pb-2"
+    >
+      <div className="text-muted-foreground flex min-h-9 items-center gap-2 px-3 text-xs font-medium">
+        <h3 className="truncate">{server.name}</h3>
+        {content.kind === "Loading" ? (
+          <Spinner className="size-3" aria-label={`Loading ${server.name} libraries`} />
+        ) : null}
+        {content.kind === "Failed" ? (
+          <>
+            <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="sr-only">Server offline</span>
+            <span className="ml-auto">
+              <RetryServerButton
+                serverName={server.name}
+                retrying={content.retrying}
+                onRetry={() => onRetryServer(server.machineIdentifier)}
+              />
+            </span>
+          </>
+        ) : null}
+      </div>
+      {content.kind === "Loading" ? (
+        <div className="flex items-center gap-3 px-3 py-3">
+          <Skeleton className="size-4 rounded" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+      ) : content.kind === "Failed" ? (
+        <p className="text-muted-foreground px-3 pb-2 text-xs">{content.message}</p>
+      ) : content.rows.length === 0 && !content.liveTv ? (
+        <p className="text-muted-foreground px-3 pb-2 text-xs">No libraries found</p>
+      ) : (
+        <ul className="flex flex-col">
+          {content.rows.map((row) => (
+            <DrawerLibraryItem key={rowKey(row)} row={row} {...actions} />
+          ))}
+          {content.liveTv ? (
+            <li>
+              <a
+                href={Route.format({ kind: "Library", media: "liveTv" })}
+                onClick={(event) => InAppLink.follow(event, onOpenLiveTv)}
+                className={rowClass(
+                  actions.current.kind === "Library" && actions.current.media === "liveTv",
+                )}
+              >
+                <Radio className="text-muted-foreground size-4 shrink-0" />
+                <span className="truncate">Live TV</span>
+              </a>
+            </li>
+          ) : null}
+        </ul>
+      )}
+    </section>
+  ));
+}
+
+function DrawerLibraryItem({
+  row,
+  showServer = false,
+  current,
+  pinning,
+  onOpenServerSection,
+  onTogglePin,
+}: LibraryRowActions & { readonly row: LibraryRow; readonly showServer?: boolean }) {
+  const { source, title, pinned } = row;
+  const Icon = libraryIcon(row.kind);
+  const open = () => onOpenServerSection(source.machineIdentifier, source.directoryID);
+  const className = rowClass(isCurrentRow(row, current));
+  const content = (
+    <>
+      <Icon className="text-muted-foreground size-4 shrink-0" />
+      <span className="grid min-w-0 flex-1 leading-tight">
+        <span className="truncate">{title}</span>
+        {showServer ? (
+          <span className="text-muted-foreground truncate text-xs">{row.serverName}</span>
+        ) : null}
+      </span>
+    </>
+  );
+  return (
+    <li className="flex items-center gap-1">
+      {row.active ? (
+        <a
+          href={Route.format({ kind: "Section", sectionKey: source.directoryID })}
+          onClick={(event) => InAppLink.follow(event, open)}
+          className={className}
+        >
+          {content}
+        </a>
+      ) : (
+        <button type="button" onClick={open} className={className}>
+          {content}
+        </button>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        loading={pinning !== null && SidebarPins.same(pinning, source)}
+        disabled={pinning !== null}
+        aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
+        onClick={() => onTogglePin(source, pinned)}
+        className={cn("shrink-0", pinned ? "text-primary" : "text-muted-foreground")}
+      >
+        {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+      </Button>
+    </li>
+  );
+}
+
+export interface LibraryHeaderDropdownProps extends LibraryPickerProps {
   readonly libraryTitle: string;
   readonly server: VerifiedServer;
-  readonly libraries: readonly Library[];
-  readonly channels: readonly Channel[];
-  readonly pinnedSectionKeys: readonly string[];
-  readonly current: Route;
-  readonly pinningKey: string | null;
-  readonly onOpenSection: (sectionKey: string) => void;
-  readonly onOpenLiveTv: () => void;
-  readonly onTogglePin: (library: Library, isPinned: boolean) => void;
 }
 
 export function LibraryHeaderDropdown({
   libraryTitle,
   server,
-  libraries,
-  channels,
-  pinnedSectionKeys,
-  current,
-  pinningKey,
-  onOpenSection,
-  onOpenLiveTv,
-  onTogglePin,
+  ...picker
 }: LibraryHeaderDropdownProps) {
   const [open, setOpen] = useState(false);
 
@@ -288,20 +287,7 @@ export function LibraryHeaderDropdown({
         <ChevronDown className="text-muted-foreground size-4 shrink-0" />
       </button>
 
-      <LibraryPickerDrawer
-        open={open}
-        onOpenChange={setOpen}
-        server={server}
-        libraries={libraries}
-        channels={channels}
-        pinnedSectionKeys={pinnedSectionKeys}
-        current={current}
-        pinningKey={pinningKey}
-        initialView="favorites"
-        onOpenSection={onOpenSection}
-        onOpenLiveTv={onOpenLiveTv}
-        onTogglePin={onTogglePin}
-      />
+      <LibraryPickerDrawer open={open} onOpenChange={setOpen} {...picker} />
     </>
   );
 }

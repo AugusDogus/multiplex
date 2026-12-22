@@ -14,6 +14,7 @@ pub mod net;
 mod overlays;
 pub mod playback;
 pub mod quality;
+mod servers;
 pub mod state;
 mod subtitles;
 pub mod syncplay_ws;

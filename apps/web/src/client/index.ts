@@ -49,6 +49,8 @@ export function createWebClient(ctx: PlexContext) {
     discover: (session: Session) => Discovery.firstServer(ctx, session.token),
     servers: (session: Session) => Discovery.allServers(ctx, session.token),
     libraries: (server: VerifiedServer) => Library.all(ctx, server),
+    /** One light request: which libraries a server has, without their items. */
+    sections: (server: VerifiedServer) => Library.sections(ctx, server),
     page: (
       server: VerifiedServer,
       sectionKey: string,
