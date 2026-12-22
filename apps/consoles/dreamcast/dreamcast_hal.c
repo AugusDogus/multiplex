@@ -16,6 +16,9 @@
 #endif
 
 #if MPX_DC_HW
+#include "dreamcast_tls.h"
+#include "dreamcast_vmu.h"
+#include <arch/timer.h>
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
 #include <dc/pvr.h>
@@ -24,6 +27,7 @@
 #include <kos/mutex.h>
 #include <kos/net.h>
 #include <kos/thread.h>
+#include <stddef.h>
 #endif
 
 enum { DC_FALLBACK_DIM = 64 };
@@ -47,6 +51,18 @@ enum {
   DC_TRIGGER_THRESHOLD = 96
 };
 
+static MpxDcMedia g_dc_media;
+static MpxDcVmuStorage g_dc_vmu;
+
+/* One buffer is on screen while the other is written. */
+static struct {
+  pvr_ptr_t vram[2];
+  unsigned front;
+  uint32_t shown;        /* serial of the picture in the front buffer */
+  bool pending;
+  MpxDcVideoFrame frame; /* due this frame; its planes belong to g_dc_media */
+} g_dc_video;
+
 static pvr_ptr_t g_dc_vram[MPX_DC_TEX_COUNT];
 static pvr_poly_hdr_t g_dc_headers[MPX_DC_TEX_COUNT];
 
@@ -58,6 +74,7 @@ static struct {
   snd_stream_hnd_t stream;
   bool run, playing;
   MpxPcmRingAudio *ring;
+  volatile uint32_t *nonzero;
 } g_dc_audio = {.lock = MUTEX_INITIALIZER, .stream = SND_STREAM_INVALID};
 static _Alignas(32) int16_t g_dc_pcm[DC_AUDIO_BUFFER_BYTES / sizeof(int16_t)];
 
@@ -113,21 +130,113 @@ static bool dc_pvr_start(MpxDreamcastContext *ctx) {
   dc_compile_header(MPX_DC_TEX_SHEET,
                     PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(0),
                     PVR_FILTER_NONE, &ctx->quads.textures[MPX_DC_TEX_SHEET]);
+  for (size_t i = 0u; i < 2u; ++i) {
+    g_dc_video.vram[i] =
+        pvr_mem_malloc((size_t)MPX_DC_VIDEO_TEX_W * MPX_DC_VIDEO_TEX_H * 2u);
+    if (g_dc_video.vram[i] == NULL) {
+      pvr_shutdown();
+      return false;
+    }
+  }
   ctx->progressive_480p = vid_check_cable() == CT_VGA;
   return true;
 }
 
+/* The PVR expands YUV with full-range BT.601 factors, so broadcast-range
+ * levels are stretched here or video would look washed out. */
+static void dc_level_tables(uint8_t luma[256], uint8_t chroma[256],
+                            bool full_range) {
+  for (int32_t i = 0; i < 256; ++i) {
+    int32_t y = full_range ? i : ((i - 16) * 255 + 109) / 219;
+    int32_t c = full_range ? i : 128 + (i - 128) * 255 / 224;
+    luma[i] = (uint8_t)(y < 0 ? 0 : (y > 255 ? 255 : y));
+    chroma[i] = (uint8_t)(c < 0 ? 0 : (c > 255 ? 255 : c));
+  }
+}
+
+/* Interleaves 4:2:0 planes as U Y0 V Y1. The last pixel pair and row repeat
+ * once so bilinear sampling never reaches unused texels. */
+static void dc_upload_video(const MpxDcVideoFrame *f, pvr_ptr_t vram) {
+  static _Alignas(32) uint32_t row[(MPX_DC_VIDEO_MAX_W + 32) / 2];
+  static uint8_t luma[2][256], chroma[2][256];
+  static bool ready;
+  if (!ready) {
+    dc_level_tables(luma[0], chroma[0], false);
+    dc_level_tables(luma[1], chroma[1], true);
+    ready = true;
+  }
+  const uint8_t *ly = luma[f->full_range], *lc = chroma[f->full_range];
+  size_t pairs = (f->width + 1u) / 2u;
+  size_t bytes = ((pairs + 1u) * 4u + 31u) & ~(size_t)31u;
+  for (uint32_t line = 0u; line <= f->height; ++line) {
+    uint32_t src = line < f->height ? line : f->height - 1u;
+    const uint8_t *y = f->planes[0] + (ptrdiff_t)src * f->strides[0];
+    const uint8_t *u = f->planes[1] + (ptrdiff_t)(src / 2u) * f->strides[1];
+    const uint8_t *v = f->planes[2] + (ptrdiff_t)(src / 2u) * f->strides[2];
+    for (size_t i = 0u; i < pairs; ++i) {
+      size_t next = i * 2u + 1u < f->width ? i * 2u + 1u : i * 2u;
+      row[i] = lc[u[i]] | (uint32_t)ly[y[i * 2u]] << 8 |
+               (uint32_t)lc[v[i]] << 16 | (uint32_t)ly[y[next]] << 24;
+    }
+    uint32_t edge = row[pairs - 1u] >> 24;
+    row[pairs] = (row[pairs - 1u] & UINT32_C(0x00ff00ff)) | edge << 8 |
+                 edge << 24;
+    pvr_txr_load(row, (uint8_t *)vram + line * MPX_DC_VIDEO_TEX_W * 2u, bytes);
+  }
+}
+
+/* Call after pvr_wait_ready(): only the previous scene can still be rendering,
+ * and it samples the front buffer. */
+static void dc_flip_video(MpxDreamcastContext *ctx) {
+  if (!g_dc_video.pending || g_dc_video.frame.serial == g_dc_video.shown)
+    return;
+  g_dc_video.front ^= 1u;
+  pvr_ptr_t vram = g_dc_video.vram[g_dc_video.front];
+  dc_upload_video(&g_dc_video.frame, vram);
+  g_dc_video.shown = g_dc_video.frame.serial;
+  g_dc_vram[MPX_DC_TEX_VIDEO] = vram;
+  dc_compile_header(MPX_DC_TEX_VIDEO,
+                    PVR_TXRFMT_YUV422 | PVR_TXRFMT_NONTWIDDLED,
+                    PVR_FILTER_BILINEAR, &ctx->quads.textures[MPX_DC_TEX_VIDEO]);
+  ctx->video_uploads++;
+}
+
+/* Decodes up to the playback position and publishes the picture that is due. */
+static void dc_pull_video(MpxDreamcastContext *ctx) {
+  MpxDcTexture *t = &ctx->quads.textures[MPX_DC_TEX_VIDEO];
+  g_dc_video.pending =
+      ctx->media != NULL && ctx->media_ctx.state != MPX_PLAYER_IDLE &&
+      mpx_dc_media_pull(ctx->media, ctx->media_ctx.position_ms,
+                        &g_dc_video.frame) == MPX_OK;
+  *t = (MpxDcTexture){.in_use = g_dc_video.pending};
+  if (g_dc_video.pending) {
+    t->width = g_dc_video.frame.width;
+    t->height = g_dc_video.frame.height;
+    t->tex_w = MPX_DC_VIDEO_TEX_W;
+    t->tex_h = MPX_DC_VIDEO_TEX_H;
+    ctx->quads.video_aspect_w = g_dc_video.frame.aspect_w;
+    ctx->quads.video_aspect_h = g_dc_video.frame.aspect_h;
+  }
+}
+
 static void dc_pvr_stop(void) {
+  g_dc_vram[MPX_DC_TEX_VIDEO] = NULL; /* freed with the other buffer below */
   for (uint8_t i = 0u; i < MPX_DC_TEX_COUNT; ++i) {
     dc_free_vram(i);
+  }
+  for (size_t i = 0u; i < 2u; ++i) {
+    pvr_mem_free(g_dc_video.vram[i]);
+    g_dc_video.vram[i] = NULL;
   }
   pvr_shutdown();
 }
 
-static MpxStatus dc_present(const MpxDcQuadList *q) {
+static MpxStatus dc_present(MpxDreamcastContext *ctx) {
+  const MpxDcQuadList *q = &ctx->quads;
   if (pvr_wait_ready() < 0) {
     return MPX_ERR_TIMEOUT;
   }
+  dc_flip_video(ctx);
   pvr_scene_begin();
   pvr_list_begin(PVR_LIST_TR_POLY);
   /* Write straight into the store queues: pvr_prim() locks per vertex. */
@@ -172,6 +281,11 @@ static void *dc_audio_fill(snd_stream_hnd_t stream, int want, int *got) {
   size_t filled =
       mpx_pcm_ring_pop(ring, g_dc_pcm, bytes / frame) * ring->channels;
   memset(g_dc_pcm + filled, 0, bytes - filled * sizeof(int16_t));
+  uint32_t nonzero = 0u;
+  for (size_t i = 0u; i < filled; ++i) {
+    nonzero += g_dc_pcm[i] != 0;
+  }
+  *g_dc_audio.nonzero += nonzero;
   *got = (int)bytes;
   return g_dc_pcm;
 }
@@ -195,6 +309,7 @@ static bool dc_audio_start(MpxDreamcastContext *ctx) {
     return false;
   }
   g_dc_audio.ring = &ctx->audio_ctx;
+  g_dc_audio.nonzero = &ctx->aica_nonzero;
   g_dc_audio.stream = snd_stream_alloc(dc_audio_fill, DC_AUDIO_BUFFER_BYTES);
   if (g_dc_audio.stream == SND_STREAM_INVALID) {
     snd_stream_shutdown();
@@ -315,7 +430,13 @@ static MpxStatus dc_submit_drawlist(void *vctx, const MpxDrawList *list) {
     return MPX_ERR_INVALID_ARG;
   }
   MpxStatus st = mpx_drawlist_validate_safe_area(list);
-  return st == MPX_OK ? mpx_dc_quads_append(&ctx->quads, list) : st;
+  if (st != MPX_OK) {
+    return st;
+  }
+#if MPX_DC_HW
+  dc_pull_video(ctx);
+#endif
+  return mpx_dc_quads_append(&ctx->quads, list);
 }
 
 static MpxStatus dc_end_frame(void *vctx) {
@@ -324,7 +445,7 @@ static MpxStatus dc_end_frame(void *vctx) {
     return MPX_ERR_INVALID_ARG;
   }
 #if MPX_DC_HW
-  MpxStatus st = dc_present(&ctx->quads);
+  MpxStatus st = dc_present(ctx);
   if (st != MPX_OK) {
     return st;
   }
@@ -476,6 +597,27 @@ static MpxStatus dc_input_poll(void *vctx, MpxInputState *out) {
 #endif
 }
 
+#if MPX_DC_HW
+static MpxStatus (*g_dc_player_open)(void *, MpxMediaKind, const char *,
+                                     uint64_t);
+static MpxStatus (*g_dc_player_close)(void *);
+
+/* Asks the server for a transcode this console can decode in time. */
+static MpxStatus dc_media_open(void *player, MpxMediaKind kind, const char *url,
+                               uint64_t start_ms) {
+  static char capped[MPX_HLS_URI_MAX];
+  MpxStatus st = mpx_dc_media_cap_url(url, capped, sizeof(capped));
+  mpx_dc_media_reset(&g_dc_media);
+  return st == MPX_OK ? g_dc_player_open(player, kind, capped, start_ms) : st;
+}
+
+static MpxStatus dc_media_close(void *player) {
+  MpxStatus st = g_dc_player_close(player);
+  mpx_dc_media_reset(&g_dc_media);
+  return st;
+}
+#endif
+
 MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
                                  MpxPlatformHal *out_hal) {
   if (ctx == NULL || out_hal == NULL) {
@@ -498,10 +640,14 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
     st = mpx_pcm_ring_init(&ctx->audio_ctx, &ctx->ring_audio);
   }
   if (st == MPX_OK) {
+#if MPX_DC_HW
+    st = mpx_dc_vmu_storage_init(&g_dc_vmu, &out_hal->storage);
+#else
     st = mpx_kv_storage_init_ram(&ctx->storage_ctx, &out_hal->storage);
+#endif
   }
   if (st == MPX_OK) {
-    st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
+    st = mpx_sock_net_init(&ctx->net_ctx, MPX_DC_NET_TIMEOUT_MS, &out_hal->net);
   }
   out_hal->audio = (MpxAudioHal){ctx, dc_audio_open, dc_audio_submit,
                                  dc_audio_volume, dc_audio_close};
@@ -516,6 +662,13 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
 #endif
     return st;
   }
+#if MPX_DC_HW
+  /* The runner requires media.ctx to stay the player, so only wrap. */
+  g_dc_player_open = out_hal->media.open_stream;
+  g_dc_player_close = out_hal->media.close;
+  out_hal->media.open_stream = dc_media_open;
+  out_hal->media.close = dc_media_close;
+#endif
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 #if MPX_DC_HW
@@ -523,6 +676,9 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
   ctx->network_ready =
       net_default_dev != NULL && net_default_dev->ip_addr[0] != 0u;
   ctx->audio_ready = dc_audio_start(ctx);
+#ifdef MPX_DC_TLS
+  ctx->tls_ready = mpx_dreamcast_tls_init(&ctx->net_ctx) == MPX_OK;
+#endif
 #endif
 
   out_hal->gfx = (MpxGfxHal){ctx,          dc_begin_frame,
@@ -534,7 +690,17 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
 }
 
 MpxStatus mpx_dreamcast_hal_open_video_decoder(MpxDreamcastContext *ctx) {
-  return ctx == NULL ? MPX_ERR_INVALID_ARG : MPX_ERR_UNSUPPORTED;
+  if (ctx == NULL) {
+    return MPX_ERR_INVALID_ARG;
+  }
+#if MPX_DC_HW
+  MpxStatus st =
+      mpx_dc_media_attach(&g_dc_media, &ctx->media_ctx, timer_us_gettime64);
+  ctx->media = st == MPX_OK ? &g_dc_media : NULL;
+  return st;
+#else
+  return MPX_ERR_UNSUPPORTED;
+#endif
 }
 
 MpxStatus mpx_dreamcast_hal_shutdown(MpxDreamcastContext *ctx) {
@@ -552,6 +718,12 @@ MpxStatus mpx_dreamcast_hal_shutdown(MpxDreamcastContext *ctx) {
   }
   mpx_sock_net_shutdown(&ctx->net_ctx);
 #if MPX_DC_HW
+#ifdef MPX_DC_TLS
+  if (ctx->tls_ready) {
+    mpx_dreamcast_tls_shutdown();
+    ctx->tls_ready = false;
+  }
+#endif
   if (ctx->audio_ready) {
     dc_audio_stop();
     ctx->audio_ready = false;

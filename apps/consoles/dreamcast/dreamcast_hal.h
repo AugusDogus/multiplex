@@ -1,6 +1,7 @@
 #ifndef MPX_DREAMCAST_HAL_H
 #define MPX_DREAMCAST_HAL_H
 
+#include "dreamcast_media.h"
 #include "dreamcast_pvr.h"
 #include "mpx_console_io.h"
 #include "mpx_core.h"
@@ -17,12 +18,16 @@ extern "C" {
  *  - PVR2 draws every MpxDrawList quad (no CPU framebuffer), one presorted
  *    translucent list per frame
  *  - Maple controller input, KOS BSD sockets over the Broadband/LAN Adapter
+ *  - Mbed TLS for https/wss (MPX_DC_TLS builds)
  *  - AICA PCM stream fed from the shared ring by one KOS thread
- *  - Video decode is unsupported: a 200 MHz SH-4 has no H.264 hardware
+ *  - Software H.264 / MPEG-2 / AAC decode, shown as a YUV422 texture
+ *  - Credentials in a VMU file, or in RAM without a memory card
  * ============================================================================ */
 
 enum {
-  MPX_DC_MAIN_RAM_BYTES = 16 * 1024 * 1024
+  MPX_DC_MAIN_RAM_BYTES = 16 * 1024 * 1024,
+  /* Covers DNS, a software TLS handshake and one whole HLS segment. */
+  MPX_DC_NET_TIMEOUT_MS = 15000
 };
 
 typedef struct MpxDreamcastContext {
@@ -33,19 +38,24 @@ typedef struct MpxDreamcastContext {
   MpxSockNetContext net_ctx;
   MpxPcmRingAudio audio_ctx;
   MpxAudioHal ring_audio; /* wrapped so AICA stops before open/close */
-  MpxKeyValueStorage storage_ctx;
+  MpxKeyValueStorage storage_ctx; /* host contract builds; else the VMU */
   MpxMediaPlayer media_ctx;
   MpxMediaHal media_hal;
   MpxAudioHal audio_hal;
   /* KOS subsystems (always false in host contract builds) */
   bool network_ready; /* adapter present with a DHCP lease */
   bool audio_ready;
+  bool tls_ready;
   uint32_t last_buttons_held;
+  MpxDcMedia *media; /* NULL until a decoder is open */
+  uint32_t video_uploads;
+  volatile uint32_t aica_nonzero; /* audible samples handed to the AICA */
 } MpxDreamcastContext;
 
 MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
                                  MpxPlatformHal *out_hal);
-/* Always MPX_ERR_UNSUPPORTED: no video decoder is proven on this console. */
+/* Attaches the FFmpeg decoders to the player. MPX_ERR_UNSUPPORTED in host
+ * contract builds, which do not link them. */
 MpxStatus mpx_dreamcast_hal_open_video_decoder(MpxDreamcastContext *ctx);
 MpxStatus mpx_dreamcast_hal_shutdown(MpxDreamcastContext *ctx);
 

@@ -1,5 +1,6 @@
-# KallistiOS (SH-4) toolchain plus Flycast on a private Xvfb with software GL.
-FROM docker.io/library/ubuntu:24.04
+# KallistiOS (SH-4) toolchain with Mbed TLS, FFmpeg and mkdcdisc, plus Flycast
+# for smoke tests on a private Xvfb with software GL.
+FROM docker.io/library/ubuntu:24.04 AS kos
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gawk imagemagick libasound2t64 libegl1 libgl1 \
@@ -18,15 +19,7 @@ RUN set -eu; . /tmp/dc/PINS.env; \
       kos sh-elf kos-ports/include kos-ports/lib; \
     rm /tmp/kos.tar.gz
 
-RUN set -eu; . /tmp/dc/PINS.env; cd /opt; \
-    curl -fsSL --retry 3 -o flycast.AppImage \
-      "https://github.com/flyinghead/flycast/releases/download/$FLYCAST_VERSION/flycast-x86_64.AppImage"; \
-    echo "$FLYCAST_APPIMAGE_SHA256  flycast.AppImage" | sha256sum -c -; \
-    chmod +x flycast.AppImage; ./flycast.AppImage --appimage-extract >/dev/null; \
-    mv squashfs-root flycast; rm flycast.AppImage; chmod -R a+rX flycast; \
-    ! ldd flycast/usr/bin/flycast | grep 'not found'
-
-COPY patches/ /tmp/dc/patches/
+COPY patches/*.patch /tmp/dc/patches/
 
 RUN set -eu; \
     for p in /tmp/dc/patches/*.patch; do \
@@ -34,12 +27,113 @@ RUN set -eu; \
     done; \
     bash -c '. /opt/toolchains/dc/kos/environ.sh && \
       make -C "$KOS_BASE/kernel/net" net_tcp.o && \
+      make -C "$KOS_BASE/kernel/libc/koslib" poll.o && \
       make -C "$KOS_ARCH_DIR/hardware/network" broadband_adapter.o && \
       make -C "$KOS_BASE/kernel"'
 
 # Load the KallistiOS environment for every command run in the image.
 RUN printf '#!/bin/bash\n. /opt/toolchains/dc/kos/environ.sh >/dev/null\nexec "$@"\n' \
       >/usr/local/bin/with-kos && chmod +x /usr/local/bin/with-kos
+
+# Mbed TLS (Apache-2.0) and FFmpeg (LGPL-2.1+, decoders only) for SH-4. The
+# KallistiOS ABI flags must match: -m4-single changes how doubles are passed.
+FROM kos AS libs
+
+RUN apt-get update && apt-get install -y --no-install-recommends bzip2 \
+    diffutils gcc libc6-dev xz-utils && rm -rf /var/lib/apt/lists/*
+
+COPY mbedtls_dreamcast_config.h /opt/dc-libs/include/
+
+RUN set -eu; . /tmp/dc/PINS.env; mkdir -p /tmp/src /opt/dc-libs/lib; cd /tmp/src; \
+    curl -fsSL --retry 3 -o mbedtls.tar.bz2 \
+      "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VERSION/mbedtls-$MBEDTLS_VERSION.tar.bz2"; \
+    echo "$MBEDTLS_SHA256  mbedtls.tar.bz2" | sha256sum -c -; \
+    tar -xjf mbedtls.tar.bz2 --no-same-owner; cd "mbedtls-$MBEDTLS_VERSION"; \
+    with-kos make -C library -j"$(nproc)" CC=kos-cc AR=sh-elf-gcc-ar \
+      CFLAGS='-O2 -I/opt/dc-libs/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_dreamcast_config.h\"' \
+      libmbedcrypto.a libmbedx509.a libmbedtls.a; \
+    cp -r include/mbedtls include/psa /opt/dc-libs/include/; \
+    cp library/libmbed*.a /opt/dc-libs/lib/; rm -rf /tmp/src
+
+# FFmpeg 7.1.1 calls the AOM cleanup from H.264 SEI but lists its object only
+# for HEVC (same fix as the GX image). KallistiOS assert.h lacks static_assert,
+# and int32_t is long here where FFmpeg passes int pointers of the same size.
+# Its static FFT tables reach 2M points and would fill all 16 MiB of RAM; AAC
+# needs at most 1024, so sizes above 4096 are removed.
+RUN set -eu; . /tmp/dc/PINS.env; mkdir -p /tmp/src; cd /tmp/src; \
+    curl -fsSL --retry 3 -o ffmpeg.tar.xz \
+      "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"; \
+    echo "$FFMPEG_SHA256  ffmpeg.tar.xz" | sha256sum -c -; \
+    tar -xJf ffmpeg.tar.xz --no-same-owner; cd "ffmpeg-$FFMPEG_VERSION"; \
+    echo 'OBJS-$(CONFIG_H264_DECODER) += aom_film_grain.o' >>libavcodec/Makefile; \
+    n='(8192|16384|32768|65536|131072|262144|524288|1048576|2097152)'; \
+    sed -Ei "/SR_TABLE\($n\)|DECL_SR_CODELET\($n,|ff_tx_fft${n}_ns_def/d" libavutil/tx_template.c; \
+    with-kos ./configure --prefix=/opt/dc-libs --enable-cross-compile \
+      --arch=sh4 --target-os=none --cc=kos-cc --ld=kos-cc --ar=sh-elf-gcc-ar \
+      --ranlib=sh-elf-gcc-ranlib --nm=sh-elf-gcc-nm --strip=sh-elf-strip \
+      --extra-cflags='-fbuiltin -Dstatic_assert=_Static_assert -Wno-error=incompatible-pointer-types' \
+      --disable-everything --disable-programs --disable-doc --disable-network \
+      --disable-pthreads --disable-os2threads --disable-w32threads \
+      --disable-asm --disable-avdevice --disable-avformat --disable-swresample \
+      --disable-swscale --disable-avfilter --disable-postproc \
+      --enable-decoder=h264,mpeg2video,aac \
+      --enable-parser=h264,mpegvideo \
+      || { tail -n 40 ffbuild/config.log; exit 1; }; \
+    with-kos make -j"$(nproc)"; with-kos make install-libs install-headers; \
+    rm -rf /tmp/src
+
+# Flycast rejects ELF files over 16 MB, and debug information is most of that.
+RUN with-kos sh-elf-strip -g /opt/dc-libs/lib/*.a
+
+FROM docker.io/library/ubuntu:24.04 AS disc
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates g++ git libisofs-dev meson pkg-config && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY PINS.env /tmp/dc/
+
+# A commit id pins the source tree by content.
+RUN set -eu; . /tmp/dc/PINS.env; git init -q /tmp/mkdcdisc; cd /tmp/mkdcdisc; \
+    git fetch -q --depth 1 https://gitlab.com/simulant/mkdcdisc.git "$MKDCDISC_COMMIT"; \
+    git checkout -q FETCH_HEAD; \
+    meson setup --buildtype=release build; meson compile -C build mkdcdisc
+
+# Stock Flycast 2.6 shares its Broadband Adapter, interrupt and picoTCP state
+# between the CPU and network threads without locks. Under steady traffic that
+# interrupts KallistiOS where hardware cannot, or crashes Flycast itself.
+FROM docker.io/library/ubuntu:24.04 AS flycast
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates cmake g++ git libcurl4-openssl-dev libgl-dev libsdl2-dev \
+    libudev-dev libx11-dev libzip-dev ninja-build patch \
+    pkg-config zlib1g-dev && rm -rf /var/lib/apt/lists/*
+
+COPY PINS.env patches/flycast/ /tmp/dc/
+
+RUN set -eu; . /tmp/dc/PINS.env; git init -q /tmp/flycast; cd /tmp/flycast; \
+    git fetch -q --depth 1 https://github.com/flyinghead/flycast.git "$FLYCAST_COMMIT"; \
+    git checkout -q FETCH_HEAD; cd core/deps; \
+    git submodule update -q --init --recursive --depth 1 --jobs 8 asio \
+      DreamPicoPort-API libchdr libjuice libusb-cmake rcheevos websocketpp \
+      xbyak; cd ../..; \
+    patch --batch -p1 </tmp/dc/bba-receive-on-cpu-thread.patch; \
+    cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DUSE_HOST_SDL=ON \
+      -DUSE_VULKAN=OFF -DUSE_BREAKPAD=OFF -DUSE_LUA=OFF -DUSE_ALSA=OFF \
+      -DUSE_LIBAO=OFF -DUSE_PULSEAUDIO=OFF; \
+    cmake --build build; strip build/flycast
+
+FROM kos
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libcurl4t64 libgomp1 libisofs6t64 libsdl2-2.0-0 libzip4t64 && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=libs /opt/dc-libs /opt/dc-libs
+COPY --from=disc /tmp/mkdcdisc/build/mkdcdisc /usr/local/bin/
+COPY --from=flycast /tmp/flycast/build/flycast /usr/local/bin/
+
+RUN ! ldd /usr/local/bin/flycast /usr/local/bin/mkdcdisc | grep 'not found'
 
 ENTRYPOINT ["with-kos"]
 WORKDIR /workspace

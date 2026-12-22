@@ -4,6 +4,7 @@
   "workspaces": {
     ".": {
       "entry": [
+        "apps/consoles/dreamcast/scripts/emulate-tls.ts",
         "perf/*.bench.ts",
         "perf/serve.ts",
         "perf/fixture.ts",

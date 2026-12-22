@@ -1,0 +1,162 @@
+diff --git a/core/hw/bba/bba.cpp b/core/hw/bba/bba.cpp
+index 2b1b49d..69469c1 100644
+--- a/core/hw/bba/bba.cpp
++++ b/core/hw/bba/bba.cpp
+@@ -18,6 +18,10 @@
+ */
+ #include "bba.h"
+ #include "rtl8139c.h"
++#include "hw/sh4/sh4_sched.h"
++#include <deque>
++#include <mutex>
++#include <vector>
+ #include "hw/holly/holly_intc.h"
+ #include "network/netservice.h"
+ #include "serialize.h"
+@@ -50,6 +54,31 @@ static u8 GAPS_regs[GAPSPCI_REGS_SIZE];
+ static u32 dmaOffset;
+ static bool interruptPending;
+ 
++// Frames arrive on the network thread, but the RTL8139 and the interrupt
++// controller belong to the CPU thread. Hand them over through the scheduler.
++constexpr int RX_POLL_CYCLES = SH4_MAIN_CLOCK / 2000;
++constexpr size_t RX_QUEUE_MAX = 64;
++static std::mutex rxMutex;
++static std::deque<std::vector<u8>> rxQueue;
++static int rxSched = -1;
++
++static int rxPoll(int tag, int cycles, int jitter, void *arg)
++{
++	for (;;)
++	{
++		std::vector<u8> frame;
++		{
++			std::lock_guard<std::mutex> _(rxMutex);
++			if (rxQueue.empty() || !rtl8139_can_receive(rtl8139device))
++				break;
++			frame = std::move(rxQueue.front());
++			rxQueue.pop_front();
++		}
++		rtl8139_receive(rtl8139device, frame.data(), frame.size());
++	}
++	return RX_POLL_CYCLES;
++}
++
+ static void setInterrupt()
+ {
+ 	if (interruptPending && GAPS_regs[GAPS_INT_ENABLE] != 0)
+@@ -73,6 +102,7 @@ void bba_Init()
+ 	memset(&GAPS_regs[0], 0, sizeof(GAPS_regs));
+ 	memcpy(&GAPS_regs[0], "GAPSPCI_BRIDGE_2", 0x10);
+ 	memcpy(&GAPS_regs[0x1c], "SEGA", 4);
++	rxSched = sh4_sched_register(0, rxPoll);
+ }
+ 
+ void bba_Term()
+@@ -80,6 +110,12 @@ void bba_Term()
+ 	if (rtl8139device != nullptr)
+ 	{
+ 		net::modbba::stop();
++		sh4_sched_unregister(rxSched);
++		rxSched = -1;
++		{
++			std::lock_guard<std::mutex> _(rxMutex);
++			rxQueue.clear();
++		}
+ 		rtl8139_destroy(rtl8139device);
+ 		rtl8139device = nullptr;
+ 	}
+@@ -209,15 +245,19 @@ void bba_WriteMem(u32 addr, u32 data, u32 sz)
+ ssize_t qemu_send_packet(RTL8139State *s, const uint8_t *buf, int size)
+ {
+ 	net::modbba::receiveEthFrame(buf, size);
++	// Nothing is received before the guest first transmits.
++	if (!sh4_sched_is_scheduled(rxSched))
++		sh4_sched_request(rxSched, RX_POLL_CYCLES);
+ 
+ 	return size;
+ }
+ 
+ int bba_recv_frame(const u8 *data, u32 len)
+ {
+-	if (!rtl8139_can_receive(rtl8139device))
++	std::lock_guard<std::mutex> _(rxMutex);
++	if (rxQueue.size() >= RX_QUEUE_MAX)
+ 		return 0;
+-	rtl8139_receive(rtl8139device, data, len);
++	rxQueue.emplace_back(data, data + len);
+ 
+ 	return 1;
+ }
+diff --git a/core/network/picoppp.cpp b/core/network/picoppp.cpp
+index 79eb16c..3c6a424 100644
+--- a/core/network/picoppp.cpp
++++ b/core/network/picoppp.cpp
+@@ -450,7 +450,10 @@ private:
+ 						if (asio.state == Closed)
+ 							socket.close();
+ 						else
+-							socket.shutdown(asio::socket_base::shutdown_send);
++						{
++							asio::error_code ignored; // the peer may be gone already
++							socket.shutdown(asio::socket_base::shutdown_send, ignored);
++						}
+ 					}
+ 					pico_socket_close(pico_sock);
+ 					pico.state = Closed;
+@@ -512,7 +515,8 @@ private:
+ 				pico.state = Closed;
+ 				if (socket.is_open()) {
+ 					pico_socket_shutdown(pico_sock, PICO_SHUT_RD);
+-					socket.shutdown(asio::socket_base::shutdown_send);
++					asio::error_code ignored; // the peer may be gone already
++					socket.shutdown(asio::socket_base::shutdown_send, ignored);
+ 				}
+ 				else {
+ 					pico_socket_close(pico_sock);
+@@ -1166,17 +1170,6 @@ static void closeDumpFile()
+ 		pcapngDump = nullptr;
+ 	}
+ }
+-static void pico_receive_eth_frame(const u8 *frame, u32 size)
+-{
+-	if (pico_dev == nullptr) {
+-		start_pico();
+-	}
+-	else {
+-		dumpFrame(frame, size);
+-		pico_stack_recv(pico_dev, (u8 *)frame, size);
+-	}
+-}
+-
+ static int send_eth_frame(pico_device *dev, void *data, int len) {
+ 	dumpFrame((const u8 *)data, len);
+ 	return bba_recv_frame((const u8 *)data, len);
+@@ -1212,6 +1205,16 @@ public:
+ 		io_context.reset();
+ 	}
+ 
++	// picoTCP is not thread safe: only its own thread may call into it.
++	void receive(const u8 *frame, u32 size)
++	{
++		asio::post(*io_context, [frame = std::vector<u8>(frame, frame + size)]() mutable {
++			dumpFrame(frame.data(), frame.size());
++			if (pico_dev != nullptr)
++				pico_stack_recv(pico_dev, frame.data(), frame.size());
++		});
++	}
++
+ private:
+ 	void run();
+ 
+@@ -1492,7 +1495,9 @@ int PicoTcpService::modemAvailable() {
+ }
+ 
+ void PicoTcpService::receiveEthFrame(const u8 *frame, u32 size) {
+-	pico_receive_eth_frame(frame, size);
++	if (!pico_thread_running)
++		start_pico();
++	pico_thread.receive(frame, size);
+ }
+ 
+ }

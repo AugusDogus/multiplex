@@ -526,21 +526,49 @@ static void dc_emit_glyphs(MpxDcQuadList *q, const MpxDrawList *list,
   }
 }
 
-/* No decoder is attached on Dreamcast, so the plane is the letterbox color
- * under the same idle backdrop the software renderer paints. */
+/* The decoded picture, fitted inside the plane at its own aspect ratio. */
+static void dc_emit_picture(MpxDcQuadList *q, const DcShape *plane,
+                            DcBox clip) {
+  const MpxDcTexture *t = &q->textures[MPX_DC_TEX_VIDEO];
+  int32_t w = plane->box.x1 - plane->box.x0, h = plane->box.y1 - plane->box.y0;
+  int32_t fit_w = w, fit_h = w * q->video_aspect_h / q->video_aspect_w;
+  if (fit_h > h) {
+    fit_h = h;
+    fit_w = h * q->video_aspect_w / q->video_aspect_h;
+  }
+  DcShape s = *plane;
+  s.box.x0 += (w - fit_w) / 2;
+  s.box.y0 += (h - fit_h) / 2;
+  s.box.x1 = s.box.x0 + fit_w;
+  s.box.y1 = s.box.y0 + fit_h;
+  /* Behind letterbox bars the picture never reaches the rounded corners. */
+  s.radius = fit_w == w && fit_h == h ? plane->radius : 0;
+  DcPaint picture = dc_solid(UINT32_C(0xFFFFFFFF));
+  picture.texture = MPX_DC_TEX_VIDEO;
+  picture.u1 = (float)t->width / (float)t->tex_w;
+  picture.v1 = (float)t->height / (float)t->tex_h;
+  picture.u0 = picture.v0 = 0.0f;
+  dc_emit_shape(q, s, &picture, NULL, clip);
+}
+
+/* Without a picture the plane shows the same idle backdrop the software
+ * renderer paints. */
 static void dc_emit_video_plane(MpxDcQuadList *q, const MpxDrawCmd *cmd,
                                 DcBox clip) {
   DcShape s = {dc_box(cmd->rect), cmd->data.video_plane.radius_px, 0,
                MPX_CORNER_ALL};
   DcPaint letterbox = dc_solid(cmd->data.video_plane.letterbox_color);
   dc_emit_shape(q, s, &letterbox, NULL, clip);
-  MpxDrawCmd idle = *cmd;
-  idle.color = UINT32_C(0xFFFFFFFF);
-  memset(&idle.data, 0, sizeof(idle.data));
-  idle.data.texture_quad.texture_id =
-      1101u + cmd->data.video_plane.plane_id;
-  DcPaint backdrop = dc_image(q, &idle);
-  dc_emit_shape(q, s, &backdrop, NULL, clip);
+  if (q->textures[MPX_DC_TEX_VIDEO].in_use) {
+    dc_emit_picture(q, &s, clip);
+  } else {
+    MpxDrawCmd idle = *cmd;
+    idle.color = UINT32_C(0xFFFFFFFF);
+    memset(&idle.data, 0, sizeof(idle.data));
+    idle.data.texture_quad.texture_id = 1101u + cmd->data.video_plane.plane_id;
+    DcPaint backdrop = dc_image(q, &idle);
+    dc_emit_shape(q, s, &backdrop, NULL, clip);
+  }
   q->video_planes += 1u;
 }
 

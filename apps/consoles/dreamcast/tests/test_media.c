@@ -1,0 +1,179 @@
+/* Decodes the emulator's HLS fixtures through the real player with host FFmpeg.
+ * Run scripts/test-host.sh. */
+#include "dreamcast_media.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+static MpxDcMedia media;
+static MpxMediaPlayer player;
+static MpxPlayerBuffer buffer;
+static MpxMediaHal hal;
+static uint64_t clock_us;
+
+static uint64_t now_us(void) { return clock_us; }
+
+/* Segments 0-3 share one timeline; 4 restarts it like a discontinuity. */
+static MpxStatus fetch(void *ctx, const char *method, const char *url,
+                       const char *headers, const uint8_t *body, size_t len,
+                       uint8_t *out, size_t cap, MpxHttpResponse *response) {
+  (void)ctx, (void)method, (void)headers, (void)body, (void)len;
+  response->status_code = 200;
+  if (strstr(url, ".m3u8") != NULL) {
+    const char *playlist = "#EXTM3U\n"
+                           "#EXTINF:2.000,\nclip0.ts\n#EXTINF:2.000,\nclip1.ts\n"
+                           "#EXTINF:2.000,\nclip2.ts\n#EXTINF:2.000,\nclip3.ts\n"
+                           "#EXT-X-DISCONTINUITY\n#EXTINF:2.000,\nclip0.ts\n"
+                           "#EXT-X-ENDLIST\n";
+    response->body_len = strlen(playlist);
+    assert(response->body_len <= cap);
+    memcpy(out, playlist, response->body_len);
+    return MPX_OK;
+  }
+  char name[] = "clip0.mpegts";
+  name[4] = strstr(url, "clip")[4];
+  FILE *file = fopen(name, "rb");
+  assert(file != NULL);
+  response->body_len = fread(out, 1, cap, file);
+  assert(feof(file) && !ferror(file));
+  fclose(file);
+  return MPX_OK;
+}
+
+static size_t audible;
+static uint64_t submitted;
+static MpxStatus pcm_open(void *ctx, uint32_t rate, uint8_t channels) {
+  (void)ctx;
+  assert(rate == 48000 && channels == 2);
+  return MPX_OK;
+}
+static MpxStatus pcm_submit(void *ctx, const int16_t *s, size_t frames) {
+  (void)ctx;
+  submitted += frames;
+  for (size_t i = 0; i < frames * 2; ++i)
+    audible += s[i] != 0;
+  return MPX_OK;
+}
+static MpxStatus pcm_close(void *ctx) {
+  (void)ctx;
+  return MPX_OK;
+}
+
+static int64_t due(uint64_t pos) {
+  MpxDcVideoFrame f;
+  assert(mpx_dc_media_pull(&media, pos, &f) == MPX_OK);
+  assert(f.width == 160 && f.height == 90 && f.aspect_w == 16 &&
+         f.aspect_h == 9 && f.strides[0] >= 160 && f.strides[1] >= 80);
+  bool flat = true;
+  for (int i = 1; i < 160; ++i)
+    flat = flat && f.planes[0][i] == f.planes[0][0];
+  assert(!flat);
+  assert(f.time_ms <= (int64_t)pos + 100);
+  return f.time_ms;
+}
+
+static void open_at(uint64_t start) {
+  mpx_dc_media_reset(&media);
+  assert(hal.open_stream(&player, MPX_MEDIA_MOVIE, "https://test/a.m3u8",
+                         start) == MPX_OK);
+  assert(hal.play(&player) == MPX_OK);
+}
+
+int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  MpxNetHal net = {.http_request = fetch};
+  MpxAudioHal audio = {.open_pcm = pcm_open,
+                       .submit_pcm16 = pcm_submit,
+                       .close = pcm_close};
+  assert(mpx_player_init(&player, net, &audio, buffer.net_buf,
+                         sizeof(buffer.net_buf), &hal) == MPX_OK);
+  assert(mpx_dc_media_attach(&media, &player, now_us) == MPX_OK);
+
+  /* Ten seconds at 60 Hz: every 12 fps picture is shown on time, across
+   * segment joins and the discontinuity. */
+  open_at(0);
+  int64_t last = -1, worst = 0;
+  unsigned pictures = 0;
+  for (uint64_t pos = 0; pos < 9900; pos += 16) {
+    int64_t t = due(pos);
+    assert(t >= last);
+    pictures += t != last;
+    last = t;
+    if ((int64_t)pos - t > worst)
+      worst = (int64_t)pos - t;
+    assert(mpx_player_step(&player, 16) == MPX_OK);
+    clock_us += 16000;
+  }
+  printf("pictures=%u worst_lag=%" PRId64 "ms underruns=%u errors=%u/%u "
+         "pcm=%" PRIu64 " audible=%zu\n",
+         pictures, worst, media.stats.pcm_underruns, media.stats.video_errors,
+         media.stats.audio_errors, media.stats.pcm_frames, audible);
+  assert(pictures >= 116 && worst < 200);
+  assert(media.stats.video_errors == 0 && media.stats.audio_errors == 0);
+  assert(media.stats.pcm_underruns <= 2); /* at the last join only */
+  assert(audible > submitted); /* more than half of all stereo samples */
+  assert(media.video_fifo.dropped_units == 0 &&
+         media.audio_fifo.dropped_units == 0);
+
+  /* Seeking back and into the middle of a segment lands on the target. */
+  assert(hal.seek_ms(&player, 3000) == MPX_OK);
+  assert(3000 - due(3000) < 100);
+  assert(hal.seek_ms(&player, 0) == MPX_OK);
+  assert(due(0) < 100);
+  audible = 0;
+  assert(mpx_player_step(&player, 80) == MPX_OK && audible > 0);
+
+  /* A resume offset shifts the timeline: nothing is due before it. */
+  open_at(5000);
+  MpxDcVideoFrame f;
+  assert(mpx_dc_media_pull(&media, 4000, &f) == MPX_ERR_NOT_FOUND);
+  assert(due(5030) >= 4950);
+
+  /* Damage costs pictures, never playback. */
+  open_at(0);
+  for (size_t i = 0; i < media.video_fifo.used; i += 97)
+    media.video_bytes[i] ^= 0x55;
+  for (size_t i = 300; i < media.audio_fifo.used; i += 97)
+    media.audio_bytes[i] ^= 0x55;
+  for (uint64_t pos = 0; pos < 6000; pos += 50) {
+    (void)mpx_dc_media_pull(&media, pos, &f);
+    assert(mpx_player_step(&player, 50) == MPX_OK);
+  }
+  assert(due(6000) > 5800);
+
+  /* Overflow drops whole units and keeps the counters exact. */
+  open_at(0);
+  size_t used = media.video_fifo.used;
+  static uint8_t junk[MPX_TS_PACKET_SIZE];
+  for (unsigned pes = 0; pes < 40; ++pes) {
+    player.ts.video_pes_count++;
+    for (unsigned i = 0; i < 200; ++i)
+      player.ts.on_pes(&media, 0x100, true, 0, junk, 184);
+  }
+  size_t total = 0;
+  for (size_t i = 0; i < media.video_fifo.unit_count; ++i)
+    total += media.video_fifo
+                 .units[(media.video_fifo.unit_head + i) % MPX_DC_FIFO_UNITS]
+                 .bytes;
+  assert(media.video_fifo.dropped_units > 0 && total == media.video_fifo.used &&
+         total > used && total <= MPX_DC_VIDEO_FIFO_BYTES);
+
+  char url[256];
+  assert(mpx_dc_media_cap_url("https://s/start.m3u8?maxVideoBitrate=1&protocol="
+                              "hls&maxVideoBitrate=4000&videoQuality=100&"
+                              "videoResolution=1280x720&session=a",
+                              url, sizeof(url)) == MPX_OK);
+  assert(strcmp(url, "https://s/start.m3u8?maxVideoBitrate=1&protocol=hls&"
+                     "maxVideoBitrate=500&videoQuality=100&"
+                     "videoResolution=320x240&session=a") == 0);
+  assert(mpx_dc_media_cap_url("https://s/live.ts", url, sizeof(url)) == MPX_OK &&
+         strcmp(url, "https://s/live.ts") == 0);
+  assert(mpx_dc_media_cap_url("https://s/live.ts", url, 8) ==
+         MPX_ERR_BUFFER_TOO_SMALL);
+
+  assert(hal.close(&player) == MPX_OK);
+  mpx_dc_media_reset(&media);
+  puts("dreamcast media: PASS");
+}

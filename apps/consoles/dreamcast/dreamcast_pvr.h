@@ -34,8 +34,12 @@ enum {
   MPX_DC_TEX_FALLBACK = MPX_DC_TEX_ART + MPX_DC_ART_SLOTS,
   /* mpx_fb_render.c placeholder palettes: 8 posters, then 8 backdrops. */
   MPX_DC_FALLBACK_SLOTS = 16,
-  MPX_DC_TEX_COUNT = MPX_DC_TEX_FALLBACK + MPX_DC_FALLBACK_SLOTS,
-  MPX_DC_TEX_DIM_MAX = 256
+  MPX_DC_TEX_VIDEO = MPX_DC_TEX_FALLBACK + MPX_DC_FALLBACK_SLOTS,
+  MPX_DC_TEX_COUNT = MPX_DC_TEX_VIDEO + 1,
+  MPX_DC_TEX_DIM_MAX = 256,
+  /* The decoded picture sits in the top-left corner of this texture. */
+  MPX_DC_VIDEO_TEX_W = 512,
+  MPX_DC_VIDEO_TEX_H = 256
 };
 
 /* Exclusive x1/y1, normalized UVs, ARGB8888 corners in TL, TR, BL, BR order. */
@@ -63,6 +67,7 @@ typedef struct MpxDcQuadList {
   MpxDcGlyphPos glyphs[MPX_DC_SHEET_FACES][MPX_FONT_GLYPH_COUNT];
   uint32_t quads_dropped;
   uint32_t video_planes;
+  uint16_t video_aspect_w, video_aspect_h; /* of the picture in TEX_VIDEO */
   size_t quad_count;
   MpxDcQuad quads[MPX_DC_MAX_QUADS];
 } MpxDcQuadList;
