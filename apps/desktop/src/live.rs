@@ -1,7 +1,7 @@
 //! One worker owns the blocking TLS, WebSocket and player handles. Rune only
 //! consumes snapshots and sends intent, including while a PIN is being linked.
 use crate::{
-    artwork::{ArtworkCache, prefetch_artwork, take_staged},
+    artwork::{ArtworkCache, TileRequest, prefetch_artwork, take_staged},
     catalog::{
         Catalog, Collection, Entry, PlaybackDetails, Playlist, PlaylistType, SectionHub,
         WatchlistItem, resume_ms,
@@ -15,7 +15,7 @@ use crate::{
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
     quality::{Quality, Subtitles},
     servers::{Server, ServerLibrary},
-    state::{WatchTogetherState, media_item_duration_ms, media_item_title},
+    state::{SignIn, WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
 };
 use mpx_core_rs::SyncplayAction;
@@ -31,9 +31,17 @@ use std::{
 };
 
 pub(crate) enum SectionContent {
-    Hubs(Vec<SectionHub>),
-    Collections(Vec<Collection>),
-    Playlists(Vec<Playlist>),
+    Hubs(Result<Vec<SectionHub>>),
+    Collections(Result<Vec<Collection>>),
+    Playlists(Result<Vec<Playlist>>),
+}
+
+/// Servers without a feature answer 403 or 404 for it, which means there is nothing to list.
+fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
+    match result {
+        Err(Error::Status(_, 403 | 404)) => Ok(vec![]),
+        result => result,
+    }
 }
 
 pub(crate) enum LibraryCommand {
@@ -54,7 +62,13 @@ pub(crate) enum Command {
     Profiles,
     Profile(String, Option<String>),
     RetryPin,
+    /// Stop waiting for the current PIN. `RetryPin` asks for a new one.
+    CancelPin,
     Rooms(Weak<()>),
+    /// Tile images for hubs, collections and playlists.
+    Tiles(Weak<()>, Vec<TileRequest>),
+    /// Posters for Watchlist titles this server does not have.
+    WatchlistTiles(Weak<()>, Vec<TileRequest>),
     /// Posters for rooms whose title is not on a loaded shelf, as `(room id, rating key)`.
     RoomPosters(Weak<()>, Vec<(String, String)>),
     Friends,
@@ -127,9 +141,12 @@ pub(crate) enum Update {
     Downloaded(Scope, Result<Saved>),
     Synced(Saved),
     RetrySync,
-    PinExpired,
+    SignIn(SignIn),
+    /// Sign-in ended on an error that retrying the same request cannot fix.
+    SignInFailed(Client, String),
     Rooms(Weak<()>, Result<Vec<Room>>),
-    RoomPosters(Weak<()>, ArtworkCache),
+    /// Images for a request that may since have been replaced.
+    Artwork(Weak<()>, ArtworkCache),
     Profiles(Vec<crate::net::Profile>),
     Friends(Vec<crate::net::User>),
     Dismissed,
@@ -138,7 +155,7 @@ pub(crate) enum Update {
     ServerLibraries(Weak<()>, String, Result<Vec<ServerLibrary>>),
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
-    Section(Weak<()>, Result<SectionContent>),
+    Section(Weak<()>, SectionContent),
     ChoosePlaylist(String, PlaylistType, Vec<Playlist>),
     PlaylistsChanged(String),
     Watchlist(Weak<()>, Result<Vec<WatchlistItem>>),
@@ -185,8 +202,8 @@ impl Controller {
                     wake()
                 }
             });
-            if let Err(e) = run(client, token, &rx, send.clone()) {
-                send(Update::Status(e.to_string()));
+            if let Err(e) = run(client.clone(), token, &rx, send.clone()) {
+                send(Update::SignInFailed(client, e.to_string()));
             }
         });
         Self {
@@ -210,12 +227,13 @@ fn link_pin(
     rx: &Receiver<Command>,
     send: &dyn Fn(Update),
 ) -> Result<Option<Session>> {
+    send(Update::SignIn(SignIn::RequestingPin));
     let pin = client.pin()?;
     let issued = Instant::now();
     if client.is_emulator() {
         client.approve_local(&pin)?;
     } else {
-        send(Update::Status(pin.prompt()));
+        send(Update::SignIn(SignIn::Pin(pin.code.clone())));
     }
     loop {
         if pin
@@ -229,7 +247,19 @@ fn link_pin(
         }
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            Ok(Command::CancelPin) => return Err(Error::PinCanceled),
             _ => continue,
+        }
+    }
+}
+
+/// Waits for the user to ask for another PIN. `false` means the app is closing.
+fn wait_for_retry(rx: &Receiver<Command>) -> bool {
+    loop {
+        match rx.recv() {
+            Ok(Command::RetryPin) => return true,
+            Ok(Command::Stop) | Err(_) => return false,
+            _ => {}
         }
     }
 }
@@ -305,10 +335,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         {
             session = session.switched(i)?;
         }
-        send(Update::Status(format!(
-            "Loading {}",
-            session.endpoint.server_name
-        )));
+        send(Update::SignIn(SignIn::Connecting));
         let catalog = session.catalog()?;
         Ok(Some((session, catalog)))
     };
@@ -316,14 +343,14 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         match connect() {
             Ok(Some(pair)) => break pair,
             Ok(None) => return Ok(()),
-            Err(Error::PinExpired) => {
-                send(Update::PinExpired);
-                loop {
-                    match rx.recv() {
-                        Ok(Command::RetryPin) => break,
-                        Ok(Command::Stop) | Err(_) => return Ok(()),
-                        _ => {}
-                    }
+            Err(e @ (Error::PinExpired | Error::PinCanceled)) => {
+                send(Update::SignIn(if matches!(e, Error::PinExpired) {
+                    SignIn::PinExpired
+                } else {
+                    SignIn::Idle
+                }));
+                if !wait_for_retry(rx) {
+                    return Ok(());
                 }
             }
             Err(e @ (Error::Transport(_) | Error::Discovery | Error::Status(_, 500..=599))) => {
@@ -332,6 +359,12 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 )));
                 match rx.recv_timeout(Duration::from_secs(10)) {
                     Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                    Ok(Command::CancelPin) => {
+                        send(Update::SignIn(SignIn::Idle));
+                        if !wait_for_retry(rx) {
+                            return Ok(());
+                        }
+                    }
                     _ => continue,
                 }
             }
@@ -570,6 +603,9 @@ struct Worker {
     catalog: Catalog,
     player: Option<Box<dyn LivePlayer>>,
     reported: Instant,
+    /// Whether this title has played at all. A Watch Together lobby holds it paused at 0:00, and
+    /// reporting that would erase the viewer's own resume point.
+    played: bool,
     room: Option<Syncplay>,
     playing: String,
     playing_key: String,
@@ -589,6 +625,7 @@ impl Worker {
             reset_rate: None,
             last_progress: None,
             reported: Instant::now(),
+            played: false,
             send,
             persist_profile,
             details: PlaybackDetails::default(),
@@ -700,10 +737,12 @@ impl Worker {
             self.stop();
             self.refresh_recent()?;
         } else {
+            let started = !self.played && tel.state == TransportState::Playing;
+            self.played |= started;
             tel.media_key.clone_from(&self.playing_key);
             let caption = self.player.as_ref().and_then(|p| p.caption());
             (self.send)(Update::Player(self.playing.clone(), tel, caption));
-            if self.reported.elapsed() >= Duration::from_secs(10) {
+            if started || self.reported.elapsed() >= Duration::from_secs(10) {
                 self.report(false);
             }
         }
@@ -1047,6 +1086,9 @@ impl Worker {
 
     fn report(&mut self, stopped: bool) {
         self.reported = Instant::now();
+        if !self.played {
+            return;
+        }
         let Some(player) = &self.player else {
             return;
         };
@@ -1154,6 +1196,7 @@ impl Worker {
         self.reset_rate = None;
         self.player = Some(player);
         self.playing = media_item_title(item);
+        self.played = !paused;
         self.report(false);
         Ok(())
     }
@@ -1237,6 +1280,24 @@ impl Worker {
             }
         });
     }
+    /// Loads tiles off the worker, a few at a time, until the view that asked has moved on.
+    fn fetch_artwork(
+        &self,
+        request: Weak<()>,
+        tiles: Vec<TileRequest>,
+        fetch: fn(&Session, &[TileRequest]) -> ArtworkCache,
+    ) {
+        let session = self.session.clone();
+        let send = self.send.clone();
+        thread::spawn(move || {
+            for batch in tiles.chunks(4) {
+                if request.strong_count() == 0 {
+                    break;
+                }
+                send(Update::Artwork(request.clone(), fetch(&session, batch)));
+            }
+        });
+    }
     fn cancel_download(&mut self) {
         if let Some(cancel) = self.download.take() {
             cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -1286,6 +1347,8 @@ impl Worker {
             Command::Sync(_)
                 | Command::Rooms(_)
                 | Command::RoomPosters(..)
+                | Command::Tiles(..)
+                | Command::WatchlistTiles(..)
                 | Command::Ready(_)
                 | Command::Section(..)
                 | Command::ServerLibraries(..)
@@ -1353,8 +1416,14 @@ impl Worker {
                 let send = self.send.clone();
                 thread::spawn(move || {
                     let art = crate::artwork::fetch_room_posters(&session, &rooms);
-                    send(Update::RoomPosters(request, art));
+                    send(Update::Artwork(request, art));
                 });
+            }
+            Command::Tiles(request, tiles) => {
+                self.fetch_artwork(request, tiles, crate::artwork::fetch_tiles)
+            }
+            Command::WatchlistTiles(request, tiles) => {
+                self.fetch_artwork(request, tiles, crate::artwork::fetch_discover_tiles)
             }
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
             Command::Invite(id, users) => {
@@ -1437,17 +1506,19 @@ impl Worker {
                 let send = self.send.clone();
                 thread::spawn(move || {
                     let key = &source.directory_id;
-                    let publish = |result| send(Update::Section(request.clone(), result));
+                    let publish = |content| send(Update::Section(request.clone(), content));
                     if request.strong_count() > 0 {
-                        publish(session.section_hubs(key, 12).map(SectionContent::Hubs));
+                        let hubs = or_empty(session.section_hubs(key, 12));
+                        publish(SectionContent::Hubs(hubs));
                     }
                     if request.strong_count() > 0 {
-                        publish(session.collections(key).map(SectionContent::Collections));
+                        let collections = or_empty(session.collections(key));
+                        publish(SectionContent::Collections(collections));
                     }
-                    if request.strong_count() > 0
-                        && let Some(kind) = PlaylistType::for_kind(kind)
-                    {
-                        publish(session.playlists(kind).map(SectionContent::Playlists));
+                    if request.strong_count() > 0 {
+                        let playlists = PlaylistType::for_kind(kind)
+                            .map_or(Ok(vec![]), |kind| or_empty(session.playlists(kind)));
+                        publish(SectionContent::Playlists(playlists));
                     }
                 });
             }
@@ -1476,6 +1547,8 @@ impl Worker {
                 self.refresh_recent()?;
             }
             Command::Switch(index) => self.install(self.session.switched(index)?, false, None)?,
+            // Only Leave Room ends a room. The UI docks the player instead of closing it.
+            Command::Close if self.room.is_some() => {}
             Command::Close | Command::Leave => {
                 self.stop();
                 self.refresh_recent()?;
@@ -1575,7 +1648,7 @@ impl Worker {
                     room.control(position, pause)?;
                 }
             }
-            Command::Stop | Command::SignOut | Command::RetryPin => {}
+            Command::Stop | Command::SignOut | Command::RetryPin | Command::CancelPin => {}
         }
         Ok(())
     }
@@ -1684,6 +1757,60 @@ mod tests {
             .map_err(|_| "fixture thread")?
             .map_err(|e| e.to_string())?;
         result
+    }
+
+    #[test]
+    fn a_title_that_never_played_keeps_its_resume_point() -> TestResult {
+        with_fixture(|worker, _| {
+            let resume = |worker: &Worker| -> Result<Option<u64>> {
+                let recent = worker.session.continue_watching()?.0;
+                Ok(recent.and_then(|shelf| shelf.items.first().map(resume_ms)))
+            };
+            worker.session.timeline("101", "paused", 25_200, 120_000)?;
+            // A lobby holds the player paused at 0:00, then leaving the room stops it.
+            worker.report(false);
+            worker.report(true);
+            assert_eq!(resume(worker)?, Some(25_200));
+
+            // Once the title plays, its position counts.
+            let player = worker.player.as_mut().ok_or("player")?;
+            player.seek_ms(40_000)?;
+            player.play()?;
+            worker.tick()?;
+            assert!(resume(worker)?.is_some_and(|ms| ms >= 40_000));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn sign_in_canceled_while_offline_waits_for_a_retry() -> TestResult {
+        // Nothing listens here once the listener is dropped.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let client = Client::new(Some(&format!("http://{addr}")))?;
+        let (commands, rx) = mpsc::channel();
+        let (tx, updates) = mpsc::channel();
+        let send: Notify = Arc::new(move |update| {
+            let _ = tx.send(update);
+        });
+        let worker = thread::spawn(move || run(client, None, &rx, send));
+        let next = |wanted: &SignIn| -> TestResult {
+            loop {
+                if let Update::SignIn(step) = updates.recv_timeout(Duration::from_secs(5))?
+                    && step == *wanted
+                {
+                    return Ok(());
+                }
+            }
+        };
+        next(&SignIn::RequestingPin)?;
+        commands.send(Command::CancelPin)?;
+        next(&SignIn::Idle)?;
+        assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+        commands.send(Command::RetryPin)?;
+        next(&SignIn::RequestingPin)?;
+        commands.send(Command::Stop)?;
+        worker.join().map_err(|_| "worker")??;
+        Ok(())
     }
 
     #[test]

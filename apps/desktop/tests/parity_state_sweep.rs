@@ -6,7 +6,7 @@ use mpx_desktop::{
     catalog::Catalog,
     net::{Client, Pin, Profile, Room, User},
     playback::PlaybackBackend,
-    state::{DesktopState, RoomPhase, WatchTogetherState},
+    state::{DesktopState, RoomPhase, SignIn, WatchTogetherState},
     syncplay_ws::Frames,
     view::{episode_code, format_minutes, item_count, remaining_time},
 };
@@ -263,8 +263,8 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 state = DesktopState::interactive(Client::new(None)?);
                 let pin: Pin =
                     serde_json::from_value(json!({"code":"HJVP","id":10,"expiresIn":300}))?;
-                state.status = pin.prompt();
-                &["HJVP", "plex.tv/link"]
+                state.sign_in = Some(SignIn::Pin(pin.code));
+                &["HJVP", "plex.tv/link", "Sign in with Plex", "Cancel"]
             }
             "home" => &["First Light", "Watch Together", "Search"],
             "library" => {
@@ -335,16 +335,16 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 &[
                     "Desktop test",
                     "Paused",
-                    "READY",
-                    "BUFFERING",
+                    "Ready",
+                    "Buffering",
                     "Start",
-                    "Invite friends",
+                    "Invite Friends",
                     "Leave Room",
                 ]
             }
             "detail-movie" => {
                 state.select_tile(0, 0);
-                &["First Light", "Download", "Mark watched"]
+                &["First Light", "Watch Together", "Download", "More options"]
             }
             "detail-show" => {
                 state.select_tile(1, 0);
@@ -358,7 +358,7 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     "player-room" => {
                         state.room = active_room(&room);
                         state.show_room_panel = true;
-                        &["First Light", "Leave Room", "Invite friends"]
+                        &["First Light", "Leave Room", "Invite Friends"]
                     }
                     "player-offline" => {
                         state.hydrate_offline_player(player.0, player.1);
@@ -399,7 +399,7 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     title: Some("Robin".into()),
                     username: None,
                 }]);
-                &["Invite friends", "Robin", "Send invites"]
+                &["Invite Friends", "Robin", "Create Room"]
             }
             "profiles" => {
                 state.show_profiles(vec![Profile {
@@ -411,7 +411,7 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
             }
             "shortcuts" => {
                 state.handle_key(&Key::Text("?".into()));
-                &["Keyboard shortcuts", "Seek 15 seconds"]
+                &["Keyboard shortcuts", "Seek 10 seconds"]
             }
             _ => return Err(format!("uncovered desktop screen {screen}").into()),
         };

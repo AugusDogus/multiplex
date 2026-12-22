@@ -143,7 +143,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> LocalResult<()> {
 // The remembered scope is bound to the current login. Signing out or changing
 // tokens cannot open the previous profile's library on a disconnected launch.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Scope {
+pub struct Scope {
     profile: String,
     pub server: String,
     origin: String,
@@ -215,7 +215,7 @@ impl Scope {
 // Each rating key has its own atomic manifest so independent transfers and
 // resume checkpoints never replace unrelated records.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Saved {
+pub struct Saved {
     pub scope: Scope,
     pub key: String,
     pub title: String,

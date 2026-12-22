@@ -4,8 +4,9 @@ use rune::{El, col, el, row, text};
 
 use crate::{
     state::DesktopState,
+    tokens::palette as p,
     tokens::{self, space, veil},
-    view::{P, a, c, font},
+    view::{a, c, font},
 };
 
 #[derive(Default)]
@@ -25,7 +26,7 @@ impl Overlays {
 fn shortcuts() -> El {
     let bindings = [
         ("Space", "Play or pause"),
-        ("←  →", "Seek 15 seconds"),
+        ("←  →", "Seek 10 seconds"),
         ("F", "Toggle fullscreen"),
         ("M", "Mute or unmute"),
         ("/   ⌘K   Ctrl+K", "Search library"),
@@ -34,7 +35,7 @@ fn shortcuts() -> El {
     ];
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .center()
-        .fill(a(P.canvas, veil::GLASS))
+        .fill(a(p().canvas, veil::GLASS))
         .on_press(|s: &mut DesktopState| s.overlays.shortcuts = false)
         .child(
             col()
@@ -45,12 +46,12 @@ fn shortcuts() -> El {
                 .padding(space::XL)
                 .gap(space::MD)
                 .radius(tokens::sheet_radius())
-                .fill(c(P.surface1))
-                .border(space::LINE, a(P.text_primary, veil::RAISED))
+                .fill(c(p().surface1))
+                .border(space::LINE, a(p().text_primary, veil::RAISED))
                 .child(
                     text("Keyboard shortcuts")
                         .font(font(TypeRole::Title, 300.))
-                        .color(c(P.text_primary)),
+                        .color(c(p().text_primary)),
                 )
                 .children(bindings.map(|(keys, label)| {
                     row()
@@ -60,17 +61,17 @@ fn shortcuts() -> El {
                         .child(
                             text(label)
                                 .font(font(TypeRole::Caption, 100.))
-                                .color(c(P.text_secondary)),
+                                .color(c(p().text_secondary)),
                         )
                         .child(
                             el().px(space::SM)
                                 .py(space::XS)
                                 .radius(tokens::tile_radius())
-                                .fill(c(P.surface3))
+                                .fill(c(p().surface3))
                                 .child(
                                     text(keys)
                                         .font(font(TypeRole::Caption, 200.))
-                                        .color(c(P.text_primary)),
+                                        .color(c(p().text_primary)),
                                 ),
                         )
                 })),

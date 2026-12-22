@@ -56,28 +56,7 @@ pub enum ArtSlot {
     Backdrop,
     /// Shelf tile at the media kind's native aspect ratio.
     Tile,
-    /// Continue Watching frame, independent of the same item's poster.
-    Still,
     Episode,
-}
-
-impl ArtSlot {
-    pub(crate) fn for_shelf(shelf: &LibraryShelf) -> Self {
-        if shelf.shelf_id == "recent" {
-            Self::Still
-        } else {
-            Self::Tile
-        }
-    }
-
-    fn shelf_path(self, item: &MediaItem) -> Option<&String> {
-        let art = references(item);
-        match (self, item) {
-            (Self::Still, MediaItem::Movie(_)) => art.art.as_ref().or(art.thumb.as_ref()),
-            (Self::Still, _) => art.thumb.as_ref().or(art.art.as_ref()),
-            _ => art.thumb.as_ref(),
-        }
-    }
 }
 
 const HUES: [Rgba8; 5] = [
@@ -192,7 +171,6 @@ impl Artwork {
     #[must_use]
     pub const fn slot_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
         match slot {
-            ArtSlot::Still => (primitive::TILE_STILL.w * 32, primitive::TILE_STILL.h * 32),
             ArtSlot::Episode => (
                 primitive::HERO_BACKDROP.w * 16,
                 primitive::HERO_BACKDROP.h * 16,
@@ -622,6 +600,8 @@ impl Artwork {
 #[derive(Default)]
 pub struct ArtworkCache {
     images: RefCell<HashMap<(String, ArtSlot), Pixels>>,
+    /// Procedural fallbacks, kept apart so they never pass for artwork the server sent.
+    painted: RefCell<HashMap<(String, ArtSlot), Pixels>>,
 }
 
 impl ArtworkCache {
@@ -653,7 +633,7 @@ impl ArtworkCache {
     pub(crate) fn episode(&self, key: &str) -> Option<Pixels> {
         self.loaded(key, ArtSlot::Episode)
     }
-    /// Artwork already fetched or painted, without painting a fallback.
+    /// Artwork the server sent, never a painted fallback.
     pub(crate) fn loaded(&self, key: &str, slot: ArtSlot) -> Option<Pixels> {
         self.images.borrow().get(&(key.to_owned(), slot)).cloned()
     }
@@ -665,10 +645,14 @@ impl ArtworkCache {
         if let Some(found) = self.images.borrow().get(&cache_key) {
             return found.clone();
         }
-        let (w, h) = Artwork::slot_size(slot, kind);
-        let image = Artwork::new(key, kind).pixels(w, h);
-        self.images.borrow_mut().insert(cache_key, image.clone());
-        image
+        self.painted
+            .borrow_mut()
+            .entry(cache_key)
+            .or_insert_with(|| {
+                let (w, h) = Artwork::slot_size(slot, kind);
+                Artwork::new(key, kind).pixels(w, h)
+            })
+            .clone()
     }
 }
 
@@ -688,10 +672,11 @@ pub fn pixels_for(item: &MediaItem, slot: ArtSlot) -> Pixels {
 pub(crate) fn take_staged() -> ArtworkCache {
     STAGED.with(|cache| ArtworkCache {
         images: RefCell::new(cache.images.take()),
+        ..Default::default()
     })
 }
 
-fn references(item: &MediaItem) -> &ArtworkRef {
+pub(crate) fn references(item: &MediaItem) -> &ArtworkRef {
     match item {
         MediaItem::Movie(m) => &m.artwork,
         MediaItem::Tv(t) => &t.artwork,
@@ -736,10 +721,9 @@ fn shelf_requests(shelf: &LibraryShelf) -> Vec<(&str, MediaKind, ArtSlot, &Strin
             requests.push((hero.key(), hero.media_kind(), ArtSlot::Backdrop, path));
         }
     }
-    let slot = ArtSlot::for_shelf(shelf);
     for (_, item) in display.into_iter().take(PREFETCH_TILES) {
-        if let Some(path) = slot.shelf_path(item) {
-            requests.push((item.key(), item.media_kind(), slot, path));
+        if let Some(path) = &references(item).thumb {
+            requests.push((item.key(), item.media_kind(), ArtSlot::Tile, path));
         }
     }
     requests
@@ -765,11 +749,50 @@ pub(crate) fn fetch_room_posters(session: &Session, rooms: &[(String, String)]) 
     let requests: Vec<_> = items
         .iter()
         .filter_map(|(room, item)| {
-            let path = ArtSlot::Tile.shelf_path(item)?;
+            let path = references(item).thumb.as_ref()?;
             Some((room.as_str(), MediaKind::Movie, ArtSlot::Tile, path))
         })
         .collect();
     fetch_batch(session, &requests);
+    take_staged()
+}
+
+/// One tile image: the key it is stored under, the kind that sets its shape, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TileRequest {
+    pub key: String,
+    pub kind: MediaKind,
+    pub path: String,
+}
+
+/// Tiles for hubs, collections and playlists, from the connected server.
+pub(crate) fn fetch_tiles(session: &Session, tiles: &[TileRequest]) -> ArtworkCache {
+    let requests: Vec<_> = tiles
+        .iter()
+        .map(|t| (t.key.as_str(), t.kind, ArtSlot::Tile, &t.path))
+        .collect();
+    fetch_batch(session, &requests);
+    take_staged()
+}
+
+/// Cache key for a Discover title, whose ids are unrelated to the server's rating keys.
+pub(crate) fn discover_key(id: &str) -> String {
+    format!("discover:{id}")
+}
+
+/// Posters for Watchlist titles the connected server does not have.
+pub(crate) fn fetch_discover_tiles(session: &Session, tiles: &[TileRequest]) -> ArtworkCache {
+    std::thread::scope(|scope| {
+        let downloads: Vec<_> = tiles
+            .iter()
+            .map(|t| (t, scope.spawn(|| session.fetch_discover_image(&t.path))))
+            .collect();
+        for (tile, download) in downloads {
+            if let Ok(Ok(bytes)) = download.join() {
+                insert_encoded(&tile.key, ArtSlot::Tile, &bytes);
+            }
+        }
+    });
     take_staged()
 }
 

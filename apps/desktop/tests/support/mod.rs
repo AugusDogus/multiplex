@@ -554,8 +554,7 @@ pub fn serve_catalog(
             ("GET", "/photo/:/transcode") => {
                 let (width, height) = match query {
                     "width=1920&height=1080&minSize=1&upscale=1&url=%2Fart%2F0" => (16, 9),
-                    "width=512&height=288&minSize=1&upscale=1&url=%2Fart%2F0" => (32, 18),
-                    "width=512&height=288&minSize=1&upscale=1&url=%2Fstill%2F2" => (48, 27),
+                    "width=256&height=384&minSize=1&upscale=1&url=%2Fposter" => (4, 6),
                     "width=256&height=384&minSize=1&upscale=1&url=%2Fthumb%2F0" => (2, 3),
                     "width=256&height=384&minSize=1&upscale=1&url=%2Fthumb%2F1" => {
                         write!(

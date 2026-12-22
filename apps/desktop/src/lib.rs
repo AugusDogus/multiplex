@@ -14,7 +14,7 @@ pub mod net;
 mod overlays;
 pub mod playback;
 pub mod quality;
-mod servers;
+pub mod servers;
 pub mod state;
 mod subtitles;
 pub mod syncplay_ws;
@@ -49,6 +49,16 @@ fn on_key(state: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.scroll_into_view(format!("result-{cursor}"));
     } else if handled && state.screen == state::Screen::Rooms && state.room.room_id.is_empty() {
         tx.scroll_into_view(format!("join-room-{}", state.invitation_cursor));
+    } else if handled
+        && state.focus_visible
+        && !state.details
+        && !state.player_open()
+        && let FocusTarget::ShelfTile {
+            shelf_idx,
+            tile_idx,
+        } = state.focus
+    {
+        tx.scroll_into_view(format!("tile-{shelf_idx}-{tile_idx}"));
     }
     handled
 }

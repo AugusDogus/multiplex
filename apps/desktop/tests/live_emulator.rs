@@ -13,6 +13,13 @@ use std::time::{Duration, Instant};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// Finishes page transitions, so only the current page is in the tree.
+fn settle(rt: &mut rune::Runtime<mpx_desktop::state::DesktopState>) {
+    for _ in 0..2 {
+        rt.frame(1.);
+    }
+}
+
 fn sign_in(origin: &str) -> TestResult<Session> {
     let client = Client::new(Some(origin))?;
     let pin = client.pin()?;
@@ -374,7 +381,7 @@ fn emulator_hls_in_window() -> TestResult {
 }
 
 #[test]
-fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
+fn continue_watching_shows_posters_and_opens_details() -> TestResult {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
     let server = std::thread::spawn(move || support::serve(listener));
@@ -398,13 +405,10 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
         rt.state.art.pixels(&shelf.items[0], ArtSlot::Tile).size(),
         (2, 3)
     );
+    // The episode's tile is its series poster, not its own frame.
     assert_eq!(
-        rt.state.art.pixels(&shelf.items[0], ArtSlot::Still).size(),
-        (32, 18)
-    );
-    assert_eq!(
-        rt.state.art.pixels(&shelf.items[1], ArtSlot::Still).size(),
-        (48, 27)
+        rt.state.art.pixels(&shelf.items[1], ArtSlot::Tile).size(),
+        (4, 6)
     );
     rt.state.browse(tab, 1);
     rt.frame(0.);
@@ -415,19 +419,23 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
         .find(|e| e.key.as_ref() == Some(&key))
         .ok_or("missing still")?
         .rect;
-    assert!((w / h - 16. / 9.).abs() < 0.02);
+    assert!((w / h - 2. / 3.).abs() < 0.02);
     let tree = accessibility_json_string(&rt);
     assert!(tree.contains("S1 · E2 · Orbit"));
-    // The hero reads the episode's own Continue Watching summary, not the series synopsis.
-    assert!(tree.contains("The crew reaches orbit."));
+    assert!(!tree.contains("The crew reaches orbit."));
+    assert!(rt.find("download").is_none());
 
-    // Home keeps only Resume/Watch Together (+ Details); item actions wait for the detail state.
-    assert!(rt.find("hero-info").is_some());
-    assert!(
-        rt.find("download").is_none()
-            && rt.find("mark-watched").is_none()
-            && rt.find("mark-unwatched").is_none()
-    );
+    // Opening the episode replaces Home with its own page and its own summary.
+    rt.click(&format!("tile-{tab}-1"));
+    settle(&mut rt);
+    assert!(rt.find("multiplex-shelves").is_none());
+    assert!(accessibility_json_string(&rt).contains("The crew reaches orbit."));
+    for key in ["detail-title", "detail-play", "detail-together", "download"] {
+        assert!(rt.find(key).is_some(), "missing {key}");
+    }
+    rt.click("crumb-0");
+    settle(&mut rt);
+    assert!(rt.find("multiplex-detail").is_none());
 
     // Library tabs list only kinds this server has, in mobile/Web order, never Continue Watching.
     let tabs: Vec<&str> = rt
@@ -450,9 +458,7 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
     assert_eq!(rt.state.selection.0, movies);
     assert!(rt.find(&format!("library-grid-{movies}")).is_some());
-    assert!(rt.find("library-tab-downloads").is_some());
-    assert!(rt.find("multiplex-hero").is_none());
-    // Web parity: `Library` heading, server item count, and a sort picker over the grid.
+    // Web parity: the library's name, server item count, and a sort picker over the grid.
     assert!(rt.find("library-heading").is_some());
     let count = rt.state.library_count(movies);
     assert!(count >= rt.state.shelves[movies].items.len());
@@ -469,7 +475,7 @@ fn continue_watching_keeps_stills_separate_from_posters() -> TestResult {
         mpx_desktop::state::LibrarySort::TitleAz
     );
     assert!(accessibility_json_string(&rt).contains("Sort by: Title A-Z"));
-    rt.click("library-tab-downloads");
+    rt.click("sidebar-downloads");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Downloads));
     rt.click("nav-home");
@@ -737,10 +743,10 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
         }
     };
     let mut rt = launch()?;
-    // Secondary item actions live behind the hero's Details button, not on the Home hero.
-    wait(&mut rt, |rt| rt.find("hero-info").is_some())?;
+    // Item actions live on the title's own page, not on Home.
+    wait(&mut rt, |rt| rt.find("tile-0-0").is_some())?;
     assert!(rt.find("download").is_none());
-    rt.click("hero-info");
+    rt.click("tile-0-0");
     rt.frame(0.);
     rt.click("download");
     wait(&mut rt, |rt| rt.find("play-download-0").is_some())?;
@@ -862,9 +868,13 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
     rt.click("nav-pin-2");
     rt.frame(0.);
     assert_eq!(rt.state.active_title, "Series 120");
-    assert_eq!(rt.state.library_count(rt.state.selection.0), 241);
-    rt.click("library-tab-0");
-    rt.frame(0.);
+    // The fixture claims 241 items, but its pages hold 121 shows and the grid shows those.
+    assert_eq!(rt.state.library_count(rt.state.selection.0), 121);
+    // Unpinned libraries are listed under More.
+    for key in ["nav-more", "nav-more-shelf-10", "nav-back"] {
+        rt.click(key);
+        rt.frame(0.);
+    }
     assert!(rt.find_by_role("button", "Pin").is_ok());
     rt.click("library-pin");
     wait(&mut rt, |s| s.pinned_shelves().contains(&0))?;
@@ -883,8 +893,11 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
     wait(&mut rt, |s| !s.pinned_shelves().contains(&0))?;
     assert_eq!(keys()?, ["4", "10", "10", "2", "88"]);
     assert!(rt.find("nav-pin-10").is_none());
-    rt.click("library-tab-4");
-    rt.frame(0.);
+    // Unpinned libraries are listed under More.
+    for key in ["nav-more", "nav-more-shelf-12", "nav-back"] {
+        rt.click(key);
+        rt.frame(0.);
+    }
     rt.click("library-pin");
     wait(&mut rt, |s| s.status.contains("503"))?;
     assert!(rt.find("nav-pin-12").is_none());
@@ -996,32 +1009,63 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
     rt.click("watchlist-0");
     rt.frame(0.);
     assert_eq!(rt.state.active_title, "Afterglow");
-    assert!(rt.find_by_role("button", "Remove from Watchlist").is_ok());
+    settle(&mut rt);
+    rt.click("detail-more");
+    rt.frame(0.);
+    assert!(rt.find_by_role("button", "In Watchlist").is_ok());
     rt.click("toggle-watchlist");
+    settle(&mut rt);
+    rt.click("crumb-0");
+    settle(&mut rt);
     wait(&mut rt, "watchlist", false)?;
+    rt.click("nav-pin-1");
+    settle(&mut rt);
+    let tile = rt
+        .find_by_role("img", "Afterglow artwork")
+        .map_err(|e| format!("{e:?}"))?;
+    rt.click(&tile.key.ok_or("tile key")?);
+    settle(&mut rt);
+    rt.click("detail-more");
+    rt.frame(0.);
     assert!(rt.find_by_role("button", "Add to Watchlist").is_ok());
     rt.click("toggle-watchlist");
+    settle(&mut rt);
+    rt.click("crumb-0");
+    settle(&mut rt);
     wait(&mut rt, "watchlist-0", true)?;
-    rt.click("shelf-open-0");
+    rt.click("nav-pin-1");
+    settle(&mut rt);
+    rt.click("library-pivot-recommended");
+    wait(&mut rt, "hub-0", true)?;
+    rt.click("library-pivot-playlists");
     wait(&mut rt, "playlist-801", true)?;
-    assert!(rt.find("hub-0").is_some());
+    rt.click("library-pivot-collections");
+    wait(&mut rt, "collection-901", true)?;
+    settle(&mut rt);
     rt.click("collection-901");
     wait(&mut rt, "result-1", true)?;
     rt.click("result-0");
     rt.frame(0.);
     assert_eq!(rt.state.active_title, "First Light");
+    settle(&mut rt);
+    rt.click("detail-more");
+    rt.frame(0.);
     rt.click("add-playlist");
     wait(&mut rt, "add-to-801", true)?;
     rt.click("new-playlist");
     rt.state.handle_key(&rune::Key::Text("Weekend".into()));
     rt.state.handle_key(&rune::Key::Enter);
+    settle(&mut rt);
+    rt.click("crumb-1");
+    settle(&mut rt);
+    rt.click("library-pivot-playlists");
     let deadline = Instant::now() + Duration::from_secs(8);
     let id = loop {
         rt.update(|s, _| {
             s.poll_live();
         });
         rt.frame(0.);
-        if let Ok(row) = rt.find_by_role("button", "Playlist · Weekend") {
+        if let Ok(row) = rt.find_by_role("button", "Weekend") {
             break row.key.ok_or("playlist key")?;
         }
         assert!(

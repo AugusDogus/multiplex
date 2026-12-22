@@ -397,6 +397,7 @@ pub struct Collection {
     pub title: String,
     #[serde(default, deserialize_with = "optional_count")]
     pub child_count: Option<usize>,
+    pub thumb: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -410,6 +411,15 @@ pub enum PlaylistType {
 impl PlaylistType {
     pub fn for_item(item: &MediaItem) -> Option<Self> {
         Self::for_kind(item.media_kind())
+    }
+
+    /// Media kind whose tile shape a playlist of this type takes.
+    pub(crate) const fn kind(self) -> MediaKind {
+        match self {
+            Self::Video => MediaKind::Movie,
+            Self::Audio => MediaKind::Music,
+            Self::Photo => MediaKind::Photo,
+        }
     }
 
     pub(crate) fn for_kind(kind: MediaKind) -> Option<Self> {
@@ -440,6 +450,7 @@ pub struct Playlist {
     pub smart: bool,
     #[serde(default, deserialize_with = "optional_count")]
     pub leaf_count: Option<usize>,
+    pub composite: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -450,6 +461,7 @@ pub struct WatchlistItem {
     #[serde(rename = "type")]
     pub kind: String,
     pub year: Option<u16>,
+    pub thumb: Option<String>,
 }
 
 fn discover_id(guid: &str) -> Option<&str> {
@@ -461,7 +473,7 @@ fn discover_id(guid: &str) -> Option<&str> {
 }
 
 /// Episode synopses from Continue Watching, keyed by rating key. `TvEpisode` carries no
-/// summary, so the hero reads the episode's own copy here before falling back to the series.
+/// summary, so details read the episode's own copy here before falling back to the series.
 pub type Synopses = HashMap<String, String>;
 
 #[derive(Clone)]
@@ -1166,9 +1178,9 @@ impl Item {
         self.view_count.unwrap_or_default() > 0 && self.view_offset.unwrap_or_default() == 0
     }
 
-    // Regular TV shelves use the series poster. Continue Watching needs the episode frame.
+    /// Continue Watching rows can carry empty artwork paths, which would hide a usable fallback.
     fn recent(mut self, machine: &str) -> Option<MediaItem> {
-        self.grandparent_thumb = None;
+        self.grandparent_thumb = self.grandparent_thumb.filter(|path| !path.is_empty());
         self.thumb = self.thumb.filter(|path| !path.is_empty());
         self.art = self
             .art

@@ -43,6 +43,8 @@ pub enum Error {
     Frame,
     #[error("This Plex PIN expired. Request a new code to sign in.")]
     PinExpired,
+    #[error("Sign-in was canceled. Nothing was changed.")]
+    PinCanceled,
     #[error("Only the host can start playback once everyone is ready.")]
     Lobby,
     #[error("Only the room host can invite friends.")]
@@ -114,12 +116,6 @@ pub struct Pin {
     pub code: String,
     auth_token: Option<String>,
     pub expires_in: Option<u64>,
-}
-
-impl Pin {
-    pub fn prompt(&self) -> String {
-        format!("Enter {} at plex.tv/link", self.code)
-    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -1289,6 +1285,37 @@ impl Session {
                 Some(&self.server_token),
                 None,
             )?
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| Error::Invalid("artwork".into()))
+    }
+
+    /// A Watchlist poster. Discover links to public image hosts, so the request carries no Plex
+    /// token or client identifier.
+    pub(crate) fn fetch_discover_image(&self, thumb: &str) -> Result<Vec<u8>> {
+        let url = match self.client.emulator.as_deref() {
+            Some(origin) => {
+                let base = Url::parse(origin).map_err(|_| Error::Media)?;
+                base.join(thumb)
+                    .ok()
+                    .filter(|url| url.origin() == base.origin())
+            }
+            None => Url::parse(thumb).ok().filter(|url| url.scheme() == "https"),
+        }
+        .ok_or(Error::Media)?;
+        let failed = || Error::Transport("Watchlist artwork".into());
+        let response = self
+            .client
+            .agent
+            .get(url.as_str())
+            .call()
+            .map_err(|_| failed())?;
+        if !response.status().is_success() {
+            return Err(failed());
+        }
+        response
+            .into_body()
             .with_config()
             .limit(8 * 1024 * 1024)
             .read_to_vec()

@@ -7,19 +7,19 @@ use crate::net::PinnedSource;
 
 /// One library section, with the exact pin Plex Web writes for it.
 #[derive(Clone)]
-pub(crate) struct ServerLibrary {
+pub struct ServerLibrary {
     pub source: Arc<PinnedSource>,
     pub kind: MediaKind,
 }
 
 /// What a server's `/library/sections` answered. The connected server uses its catalog instead.
-pub(crate) enum Libraries {
+pub enum Libraries {
     Loading,
     Loaded(Vec<ServerLibrary>),
     Failed(String),
 }
 
-pub(crate) struct Server {
+pub struct Server {
     pub name: String,
     pub machine_id: String,
     pub libraries: Libraries,

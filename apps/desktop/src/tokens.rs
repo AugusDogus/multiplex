@@ -7,6 +7,7 @@ use mpx_tokens::{
     Palette, Rgba8, Tier, TierCapabilities, TypeRole, focus, motion, primitive, typography,
 };
 use rune::{Color, Spring, TextStyle};
+use std::cell::Cell;
 
 /// Converts a compiled DTCG [`Rgba8`] token into a Rune sRGB [`Color`].
 #[must_use]
@@ -26,6 +27,25 @@ pub fn rgba_with_opacity(c: Rgba8, opacity: f32) -> Color {
 #[must_use]
 pub const fn desktop_palette(prefers_light: bool) -> Palette {
     mpx_tokens::palette(Tier::Tier1, prefers_light)
+}
+
+thread_local! {
+    static ACTIVE: Cell<Palette> = const { Cell::new(desktop_palette(false)) };
+}
+
+/// Palette of the view being built, set by [`with_palette`]. Dark outside of one.
+#[must_use]
+pub fn palette() -> Palette {
+    ACTIVE.get()
+}
+
+/// Builds a view, or one part of it, in `palette`. Element helpers read [`palette`] instead of
+/// taking it as an argument, so nested parts such as the always-dark player can switch it.
+pub fn with_palette<T>(palette: Palette, build: impl FnOnce() -> T) -> T {
+    let outer = ACTIVE.replace(palette);
+    let built = build();
+    ACTIVE.set(outer);
+    built
 }
 
 /// Returns Tier 1 desktop capabilities from `mpx-tokens`.

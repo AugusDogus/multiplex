@@ -15,7 +15,7 @@ use mpx_desktop::playback::{
     MockVideoSurface, MpvHwdecMode, MpvPlaybackBackend, MpvRenderContextConfig, PlaybackBackend,
     PlaybackError, TransportState, VideoSurface, ZeroCopyInteropHandle,
 };
-use mpx_desktop::state::{FocusTarget, LibraryTab, Screen, TransportControl};
+use mpx_desktop::state::{FocusTarget, LibraryPivot, LibraryTab, Screen, TransportControl};
 use mpx_desktop::{DEFAULT_WINDOW_SIZE, headless_runtime};
 use mpx_protocol::MediaKind;
 use rune::{Key, KeyEvent, Mods};
@@ -66,8 +66,6 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
     for key in [
         "multiplex-root",
         "multiplex-header",
-        "multiplex-hero",
-        "hero-cta",
         "multiplex-shelves",
         "tile-0-0",
         "tile-0-1",
@@ -102,8 +100,6 @@ fn headless_renders_multiplex_home_room_and_verifies_element_tree() -> Result<()
     let json = accessibility_json_string(&rt);
     for expected in [
         "Multiplex Desktop",
-        "Featured Hero",
-        "Play Featured",
         "Library Shelves",
         "Watch Together Room",
         "Seat Augie",
@@ -159,8 +155,12 @@ fn header_nav_switches_between_home_library_and_rooms() {
     assert!(rt.find("library-tabs").is_some());
     assert!(rt.find("library-pin").is_none());
     assert!(rt.find("library-grid-0").is_some());
-    assert!(rt.find("multiplex-hero").is_none());
-    rt.click("library-tab-1");
+    rt.click("library-pivot-collections");
+    rt.frame(0.);
+    assert_eq!(rt.state.library_pivot, LibraryPivot::Collections);
+    assert!(rt.find("library-grid-0").is_none());
+    // Another library starts on its own Library view.
+    rt.click("nav-more-shelf-shelf-tv-live");
     rt.frame(0.);
     assert_eq!(rt.state.selection.0, 1);
     assert!(rt.find("library-grid-1").is_some());
@@ -186,7 +186,7 @@ fn header_nav_switches_between_home_library_and_rooms() {
     rt.click("nav-home");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Home);
-    assert!(rt.find("multiplex-hero").is_some());
+    assert!(rt.find("multiplex-shelves").is_some());
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn room_readiness_is_read_only() {
         rt.state.room.participants[0].is_ready = ready;
         rt.frame(0.);
         assert!(rt.find("room-ready").is_none());
-        for label in ["I'm ready", "Not ready", "READY", "BUFFERING"] {
+        for label in ["I'm ready", "Not ready", "Ready", "Buffering"] {
             assert!(rt.find_by_role("button", label).is_err());
         }
     }
@@ -208,7 +208,7 @@ fn only_the_host_can_invite_friends_and_no_link_is_copied() {
     let board = rune::clipboard::memory();
     rt.use_clipboard(&board);
     rt.frame(0.);
-    assert!(rt.find_by_role("button", "Invite friends").is_ok());
+    assert!(rt.find_by_role("button", "Invite Friends").is_ok());
     rt.click("invite-friends");
     assert!(board.content().is_none());
     rt.update(|s, _| s.room.local_user_id = 1002);
@@ -237,7 +237,7 @@ fn transport_dock_centers_playback_and_keeps_audio_local() -> Result<(), String>
     let position = rt.state.video.telemetry().position_ms;
     send_key(&mut rt, Key::Left);
     send_key(&mut rt, Key::Enter);
-    assert_eq!(rt.state.video.telemetry().position_ms, position - 15_000);
+    assert_eq!(rt.state.video.telemetry().position_ms, position - 10_000);
     rt.click("transport-seek-forward");
     assert_eq!(rt.state.video.telemetry().position_ms, position);
     rt.click("transport-scrubber");
@@ -416,7 +416,7 @@ fn full_window_player_keeps_buffered_time_separate_from_playback() -> Result<(),
     tel.buffered_ms = 10_000;
     rt.state.player = Some(("First Light".into(), tel.clone()));
     rt.frame(0.);
-    assert!(rt.find("multiplex-hero").is_none());
+    assert!(rt.find("multiplex-shelves").is_none());
     assert!(rt.find("video-surface").is_some());
     assert!(rt.find("transport-buffered").is_some());
     assert!(rt.find("transport-played").is_none());
@@ -457,7 +457,45 @@ fn idle_home_and_solo_player_only_show_relevant_controls() {
     rt.click("player-settings");
     rt.frame(0.);
     assert!(rt.find("quality-original").is_some());
-    assert!(rt.accessibility_json().to_string().contains("✓   Original"));
+    let nodes = accessibility_dump(&rt).nodes;
+    let checked: Vec<_> = nodes
+        .iter()
+        .filter(|(_, node)| node.toggled() == Some(rune::a11y::Toggled::True))
+        .filter_map(|(_, node)| node.label())
+        .collect();
+    assert!(checked.contains(&"Original"), "{checked:?}");
+    assert!(!checked.iter().any(|label| label.starts_with("720p")));
+}
+
+#[test]
+fn sheets_sit_flush_with_the_window_and_the_theme_only_restyles() {
+    let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
+    rt.state.player = Some(("Solo".into(), rt.state.video.telemetry()));
+    rt.frame(0.);
+    rt.click("player-settings");
+    rt.frame(1.);
+    rt.frame(1.);
+    let [x, y, w, h] = rect_of(&rt, "picker");
+    assert_eq!((y, h), (0., DEFAULT_WINDOW_SIZE.1));
+    assert!((x + w - DEFAULT_WINDOW_SIZE.0).abs() < 0.5);
+
+    let fill = |rt: &rune::Runtime<mpx_desktop::state::DesktopState>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.fill)
+    };
+    // The player stays dark, while the library follows the theme.
+    let player = fill(&rt, "multiplex-root");
+    rt.update(|s, _| s.toggle_theme());
+    rt.frame(1.);
+    assert_eq!(fill(&rt, "multiplex-root"), player);
+    rt.update(|s, _| s.player = None);
+    rt.frame(1.);
+    let light = fill(&rt, "multiplex-content");
+    rt.update(|s, _| s.toggle_theme());
+    rt.frame(1.);
+    assert_ne!(fill(&rt, "multiplex-content"), light);
 }
 
 fn rect_of(rt: &rune::Runtime<mpx_desktop::state::DesktopState>, key: &str) -> [f32; 4] {
