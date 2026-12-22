@@ -31,9 +31,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.RoomStart
+import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.Seat
 import gg.multiplex.tokens.MultiplexTokens
@@ -48,6 +48,7 @@ import gg.multiplex.tokens.MultiplexTokens
 fun MultiplexRoom(
     title: String,
     snapshot: RoomSnapshot,
+    sync: SyncStatus,
     hostUsername: String?,
     onStart: () -> Unit,
     onWatch: (() -> Unit)?,
@@ -63,8 +64,8 @@ fun MultiplexRoom(
         verticalArrangement = Arrangement.spacedBy(spacing.gutter),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            LinkStatus(snapshot.link)
+            Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            SyncStatusLabel(sync)
         }
         if (snapshot.seats.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
@@ -84,27 +85,28 @@ fun MultiplexRoom(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-                OutlinedButton(onClick = onInvite, modifier = Modifier.weight(1f)) { ButtonLabel("Invite friends", Icons.Default.PersonAdd) }
+                OutlinedButton(onClick = onInvite, modifier = Modifier.weight(1f)) { ButtonLabel("Invite Friends", Icons.Default.PersonAdd) }
                 TextButton(onClick = onLeave, colors = ButtonDefaults.textButtonColors(contentColor = palette.warning), modifier = Modifier.weight(1f)) {
-                    ButtonLabel("Leave room", Icons.AutoMirrored.Filled.Logout)
+                    ButtonLabel("Leave Room", Icons.AutoMirrored.Filled.Logout)
                 }
             }
         }
     }
 }
 
-/** The SyncPlay link as a colored dot and one word. */
+/** The room's sync state as a colored dot and one word, in the room and over the player. */
 @Composable
-private fun LinkStatus(link: LinkState) {
+fun SyncStatusLabel(sync: SyncStatus) {
     val palette = Multiplex.palette
-    val color = when (link) {
-        LinkState.Open -> palette.syncActive
-        LinkState.Connecting -> palette.warning
-        LinkState.Idle, LinkState.Closed -> palette.offline
+    val color = when (sync) {
+        SyncStatus.InSync -> palette.syncActive
+        SyncStatus.Syncing, SyncStatus.Connecting, SyncStatus.Reconnecting -> palette.warning
+        SyncStatus.Paused, SyncStatus.Connected -> palette.textSecondary
+        SyncStatus.Offline -> palette.offline
     }
     Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(LinkDotSize).background(color, CircleShape))
-        Text(WatchTogether.linkLabel(link), style = MaterialTheme.typography.labelMedium, color = color)
+        Text(sync.label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, softWrap = false)
     }
 }
 

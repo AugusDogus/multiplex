@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -40,6 +42,7 @@ import gg.multiplex.android.playback.CueLayout
 import gg.multiplex.android.playback.SubtitleCue
 import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.playback.TrackRequest
+import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
@@ -59,15 +62,14 @@ fun PromptPill(prompt: PlayerPrompt, onSkipTo: (Long) -> Unit, onPlayNext: (Medi
     when (prompt) {
         PlayerPrompt.None -> Unit
         is PlayerPrompt.SkipIntro -> Button(onClick = { onSkipTo(prompt.marker.endTimeOffset) }, modifier = modifier) {
-            Icon(Icons.Default.FastForward, null)
-            Text("Skip Intro")
+            ButtonLabel("Skip Intro", Icons.Default.FastForward)
         }
         is PlayerPrompt.SkipCredits -> Button(onClick = { onSkipTo(prompt.marker.endTimeOffset) }, modifier = modifier) {
-            Icon(Icons.Default.FastForward, null)
-            Text("Skip Credits")
+            ButtonLabel("Skip Credits", Icons.Default.FastForward)
         }
         is PlayerPrompt.UpNext -> Button(onClick = { onPlayNext(prompt.next) }, modifier = modifier) {
             Icon(Icons.Default.SkipNext, null)
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
             Text(
                 listOfNotNull("Up next:", episodeNumber(prompt.next), prompt.next.title).joinToString(" "),
                 maxLines = 1,

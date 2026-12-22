@@ -84,6 +84,8 @@ data class RoomSnapshot(
     val link: LinkState,
     /** The last arbiter state the server confirmed; a dropped claim rolls [machine] back to it. */
     val confirmed: SyncplayMachine = machine,
+    /** Whether the link has opened before, so a later [LinkState.Connecting] is a reconnect. */
+    val joinedBefore: Boolean = false,
 ) {
     /** Advances the arbiter, remembering every server-confirmed state. */
     fun withMachine(next: SyncplayMachine): RoomSnapshot =
@@ -451,7 +453,7 @@ class SyncPlaySession(
             if (frame is InboundFrame.Hello) welcomed = true
             // The server answers Hello with the room's current State; then we are in sync.
             if (welcomed && frame is InboundFrame.State && current()) {
-                _state.update { it.copy(link = LinkState.Open) }
+                _state.update { it.copy(link = LinkState.Open, joinedBefore = true) }
                 pending.getAndSet(null)?.complete(PlexResult.ok(Unit))
                 arm(mine)
             }

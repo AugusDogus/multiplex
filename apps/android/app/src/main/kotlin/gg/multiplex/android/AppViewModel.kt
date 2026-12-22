@@ -208,6 +208,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _roomMedia = MutableStateFlow<Map<String, RoomMedia>>(emptyMap())
     val roomMedia: StateFlow<Map<String, RoomMedia>> = _roomMedia.asStateFlow()
 
+    /** The title whose Watch Together friend picker is open; the room is made once it is confirmed. */
+    private val _friendPicker = MutableStateFlow<MediaItem?>(null)
+    val friendPicker: StateFlow<MediaItem?> = _friendPicker.asStateFlow()
+
     private val _lightbox = MutableStateFlow<Lightbox?>(null)
     val lightbox: StateFlow<Lightbox?> = _lightbox.asStateFlow()
 
@@ -262,6 +266,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var resumeJob: Job? = null
     private var nudgeReset: Job? = null
     private var connectJob: Job? = null
+    private var linkJob: Job? = null
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
     private val playbackRequests = PlaybackRequests(viewModelScope)
@@ -271,7 +276,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var progress: ProgressTracker = ProgressTracker.Idle
     private var playbackServer: VerifiedServer? = null
-    private var progressFailedFor: DownloadKey? = null
 
     init {
         exo.connect()
@@ -331,8 +335,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** PIN flow: show the short code, poll plex.tv until the user links it at plex.tv/link. */
     fun startLink() {
+        linkJob?.cancel()
         _phase.value = Phase.SignIn(SignInStep.Requesting)
-        viewModelScope.launch {
+        linkJob = viewModelScope.launch {
             val pin = when (val created = graph.auth.createPin()) {
                 is PlexResult.Err -> return@launch fail(created.error, Retry.SignIn)
                 is PlexResult.Ok -> created.value
@@ -344,6 +349,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Ok -> signInWithToken(token.value)
             }
         }
+    }
+
+    /** Stops waiting for the code to be linked and goes back to the sign-in button; an unlinked code just expires. */
+    fun cancelLink() {
+        if (_phase.value !is Phase.SignIn) return
+        linkJob?.cancel()
+        _phase.value = Phase.SignIn(SignInStep.Idle)
     }
 
     /** Stores a plex.tv token and connects with it. Also the debug-build `mpx_debug_token` entry point. */
@@ -370,6 +382,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resetAccountLists() {
         _notice.value = null
+        _friendPicker.value = null
         _profiles.value = Remote.Idle
         _profilePinError.value = null
         _friends.value = Remote.Idle
@@ -941,11 +954,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun progressSample(): ProgressSample? {
         val active = engine.status.value as? PlaybackStatus.Active ?: return null
         if (active.nowPlaying.live) return null
-        val state = when {
-            active.buffering -> TimelineState.Buffering
-            active.paused -> TimelineState.Paused
-            else -> TimelineState.Playing
-        }
+        val state = if (active.paused) TimelineState.Paused else TimelineState.Playing
         val now = SystemClock.elapsedRealtime()
         return ProgressSample(active.nowPlaying.ratingKey, state, active.positionAt(now), active.durationMs, now)
     }
@@ -988,15 +997,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is ProgressAction.Scrobble -> graph.library.scrobble(server, key.ratingKey)
         }
         when (result) {
-            is PlexResult.Err -> {
-                if (!downloaded) saveProgress { it.record(key, action) }
-                if (progressFailedFor != key && home?.scope == key.scope) {
-                    progressFailedFor = key
-                    notify("Progress sync will retry. ${result.error.message}")
-                }
-            }
+            // The report stays queued and [monitorProgressSync] retries it, so there is nothing for the viewer to do.
+            is PlexResult.Err -> if (!downloaded) saveProgress { it.record(key, action) }
             is PlexResult.Ok -> {
-                if (progressFailedFor == key) progressFailedFor = null
                 saveProgress { it.acknowledge(key, action) }
                 val settled = action is ProgressAction.Scrobble || (action is ProgressAction.Timeline && action.state == TimelineState.Stopped)
                 if (settled && home?.scope == key.scope) refreshContinueWatching()
@@ -1033,10 +1036,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             saveProgress { it.without(result.synced) }
                             refreshContinueWatching()
                         }
-                        result.failures.firstOrNull()?.let {
-                            servers = emptyList()
-                            notify("Progress sync will retry. ${it.message}")
-                        }
+                        // Undelivered entries stay queued; rediscover servers before the next silent retry.
+                        if (result.failures.isNotEmpty()) servers = emptyList()
                     }
                 }
                 if (offlineProgress.value.entries.any { it.key.profileUuid == profile }) delay(SYNC_RETRY_MS)
@@ -1259,13 +1260,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun startWatchTogether(item: MediaItem) {
+    /** Watch Together on [item]: pick friends first, then the room opens. */
+    fun pickFriends(item: MediaItem) {
+        loadFriends()
+        _friendPicker.value = item
+    }
+
+    fun closeFriendPicker() {
+        _friendPicker.value = null
+    }
+
+    /** Creates a room for [item] with [invited] friends. The picker stays open, picks intact, if Plex refuses. */
+    fun startWatchTogether(item: MediaItem, invited: Set<Long>) {
         val h = home ?: return
         requestRoom(RoomRequest.Starting(item.ratingKey)) {
-            val input = WatchTogether.creation(item.title, SourceUri(h.server.machineIdentifier, item.key))
+            val input = WatchTogether.creation(item.title, SourceUri(h.server.machineIdentifier, item.key), invited)
             when (val created = graph.together.create(h.session, input)) {
                 is PlexResult.Err -> _notice.value = created.error.message
-                is PlexResult.Ok -> enter(h, created.value, RoomMedia(h.server, item), hostUsername = h.session.user.username)
+                is PlexResult.Ok -> {
+                    _friendPicker.value = null
+                    enter(h, created.value, RoomMedia(h.server, item), hostUsername = h.session.user.username)
+                }
             }
         }
     }

@@ -8,11 +8,14 @@ import gg.multiplex.android.ui.screens.roomParticipants
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.LinkState
+import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.together.Room as TogetherRoom
 import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.CoroutineStart
@@ -102,6 +105,26 @@ class WatchTogetherTest {
     }
 
     @Test
+    fun `In sync means measured playback on the room's timeline, not just an open link`() {
+        val playing = SyncplayMachine("augie", commandId = 3, paused = false, positionMs = 60_000, lastUpdateMs = 1_000)
+        val onTime = active(bufferedPositionMs = 90_000).copy(positionMs = 60_000, paused = false, sampledAtMs = 500)
+        fun status(machine: SyncplayMachine = playing, playback: PlaybackStatus = onTime, link: LinkState = LinkState.Open, joinedBefore: Boolean = true) =
+            WatchTogether.syncStatus(RoomSnapshot(machine, emptyMap(), link, joinedBefore = joinedBefore), playback, roomItem.ratingKey, wallMs = 3_000, elapsedMs = 2_500)
+
+        assertEquals(SyncStatus.InSync, status())
+        assertEquals("one second behind", SyncStatus.Syncing, status(playback = onTime.copy(positionMs = 59_000)))
+        assertEquals("nudging small drift", SyncStatus.Syncing, status(machine = playing.copy(playbackRate = 1.02)))
+        assertEquals("our command is unconfirmed", SyncStatus.Syncing, status(machine = playing.copy(authority = Authority.Claimed)))
+        assertEquals(SyncStatus.Syncing, status(playback = onTime.copy(buffering = true)))
+        assertEquals("the room plays while this player is paused", SyncStatus.Syncing, status(playback = onTime.copy(paused = true)))
+        assertEquals(SyncStatus.Paused, status(machine = playing.copy(paused = true)))
+        assertEquals("not playing the room's video", SyncStatus.Connected, status(playback = PlaybackStatus.Idle))
+        assertEquals(SyncStatus.Connecting, status(link = LinkState.Connecting, joinedBefore = false))
+        assertEquals(SyncStatus.Reconnecting, status(link = LinkState.Connecting))
+        listOf(LinkState.Idle, LinkState.Closed).forEach { assertEquals(SyncStatus.Offline, status(link = it)) }
+    }
+
+    @Test
     fun `the room UI has no manual ready toggle`() {
         val sources = File(System.getProperty("multiplex.appSources") ?: error("multiplex.appSources system property is not set by Gradle"))
         val all = sources.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
@@ -167,6 +190,7 @@ class WatchTogetherTest {
 
         room.listener.onClosed(1006, "dropped")
         assertEquals(LinkState.Closed, room.session.state.value.link)
+        assertTrue("the next connect is a reconnect", room.session.state.value.joinedBefore)
         with(room) { connect() }
         assertEquals(listOf(notReady, ready, notReady, ready, ready), room.readyFrames)
     }

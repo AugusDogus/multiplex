@@ -244,7 +244,7 @@ class FeatureUnitTest {
         assertEquals(HeroCopy("Silo", "S1 · E1 · Pilot"), HeroCopy.of(ep))
         assertEquals(HeroCopy("Silo", "E1 · Pilot"), HeroCopy.of(ep.copy(parentIndex = null)))
         assertEquals(HeroCopy("Pilot", "S1 · E1"), HeroCopy.of(ep.copy(grandparentTitle = null)))
-        assertEquals(HeroCopy("Silo", "S1 · E1 · Pilot · 12m left"), HeroCopy.of(ep.copy(duration = 50 * 60_000L, viewOffset = 38 * 60_000L)))
+        assertEquals(HeroCopy("Silo", "S1 · E1 · 12m left · Pilot"), HeroCopy.of(ep.copy(duration = 50 * 60_000L, viewOffset = 38 * 60_000L)))
         assertEquals(HeroCopy("Pilot", "1957 · 1h 36m"), HeroCopy.of(movie))
         assertEquals(HeroCopy("Pilot", "1957 · 1h 6m left"), HeroCopy.of(movie.copy(viewOffset = 30 * 60_000L)))
         assertEquals("/still", continueWatchingArt(ep))

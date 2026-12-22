@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Forward10
@@ -24,7 +25,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.playback.Skip
@@ -63,14 +65,55 @@ fun formatClock(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
-/** Player transport: header with clock, scrubber, centered skip and play controls, then an even action bar, over a canvas scrim. */
+/** The start inset of the arrow glyph inside its 48dp button, taken back so it lines up with the scrubber's start edge. */
+private val BackGlyphInset = 14.dp
+
+/** The player's top bar, as on Web: back, the title, then how a Watch Together room is doing ([sync] is null when solo). */
+@Composable
+fun MultiplexPlayerHeader(title: String, sync: SyncStatus?, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(0f to palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity), 1f to palette.canvas.copy(alpha = 0f)))
+            .statusBarsPadding()
+            .displayCutoutPadding()
+            .padding(start = spacing.gutter, top = spacing.half, end = spacing.gutter, bottom = spacing.gutter),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.half),
+    ) {
+        // Offset by the glyph's inset on both sides, so the title keeps its gap to the arrow.
+        IconButton(onClick = onClose, modifier = Modifier.offset(x = -BackGlyphInset)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = palette.textPrimary)
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).offset(x = -BackGlyphInset),
+        )
+        if (sync != null) SyncStatusLabel(sync)
+    }
+}
+
+@Composable
+private fun ClockText(ms: Long) {
+    Text(formatClock(ms), style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1, softWrap = false)
+}
+
+/**
+ * Player transport: the scrubber between its elapsed and total times, centered skip and play
+ * controls, then an even action bar, over a canvas scrim. The title is in [MultiplexPlayerHeader].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MultiplexTransport(
     status: PlaybackStatus.Active,
-    synced: Boolean,
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
-    onClose: () -> Unit,
     onScrubbing: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
@@ -90,38 +133,38 @@ fun MultiplexTransport(
             .padding(start = spacing.gutter, top = spacing.half, end = spacing.gutter, bottom = spacing.gutter),
         verticalArrangement = Arrangement.spacedBy(spacing.quarter),
     ) {
-        // The clock shares the header with the title, so it never competes with the controls for width.
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            IconButton(onClick = onClose, modifier = Modifier.offset(x = -spacing.half)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = palette.textPrimary) }
-            Text(status.nowPlaying.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (synced) Icon(Icons.Default.Sync, "Synced with Watch Together", tint = palette.syncActive)
-            if (status.nowPlaying.live) Text("LIVE", style = MaterialTheme.typography.labelMedium, color = palette.live)
-            Text(
-                if (duration != null) "${formatClock(status.positionMs)} / ${formatClock(duration)}" else formatClock(status.positionMs),
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.textSecondary,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
         if (duration != null) {
             val slider = remember { SliderState() }
             val progress = (status.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+            val colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.surface4)
             SideEffect { if (scrubbing == null) slider.value = progress }
-            Slider(
-                state = slider,
-                onValueChange = {
-                    onScrubbing(true)
-                    scrubbing = it
-                    slider.value = it
-                },
-                onValueChangeFinished = {
-                    scrubbing?.let { onSeek((it * duration).toLong()) }
-                    scrubbing = null
-                    onScrubbing(false)
-                },
-                colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.surface4),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                // While dragging, the elapsed time previews where the playhead will land.
+                ClockText(scrubbing?.let { (it * duration).toLong() } ?: status.positionMs)
+                Slider(
+                    state = slider,
+                    onValueChange = {
+                        onScrubbing(true)
+                        scrubbing = it
+                        slider.value = it
+                    },
+                    onValueChangeFinished = {
+                        scrubbing?.let { onSeek((it * duration).toLong()) }
+                        scrubbing = null
+                        onScrubbing(false)
+                    },
+                    colors = colors,
+                    // Material's end stop dot reads as a stray mark on a video scrubber.
+                    track = { SliderDefaults.Track(sliderState = it, colors = colors, drawStopIndicator = null) },
+                    modifier = Modifier.weight(1f),
+                )
+                ClockText(duration)
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                if (status.nowPlaying.live) Text("LIVE", style = MaterialTheme.typography.labelMedium, color = palette.live)
+                ClockText(status.positionMs)
+            }
         }
         val canSkip = duration != null && !status.nowPlaying.live
         Row(

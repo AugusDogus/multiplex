@@ -1,5 +1,6 @@
 package gg.multiplex.android.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -19,8 +20,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -54,7 +56,10 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.RoomRequest
+import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.WatchTogether
+import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.ImageResolver
 import gg.multiplex.android.ui.primitives.LocalImages
@@ -67,8 +72,10 @@ import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.together.Room
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /** Rooms shown on Home's Watch Together shelf: open lobby rooms, or the room this device is in. */
@@ -152,9 +159,6 @@ private fun RoomCard(room: Room, media: RoomMedia?, people: List<String>, joined
             badge = { RoomBadge(joined) },
             overlay = {
                 val palette = Multiplex.palette
-                if (artwork == null) {
-                    Icon(Icons.Default.PlayArrow, null, Modifier.align(Alignment.Center).size(PlaceholderSize), tint = palette.textTertiary)
-                }
                 AvatarStack(people, Modifier.align(Alignment.BottomStart))
                 val fade = tween<Float>(MultiplexTokens.Motion.LiftMs, easing = MultiplexTokens.Motion.Easing)
                 AnimatedVisibility(opening, Modifier.matchParentSize(), enter = fadeIn(fade), exit = fadeOut(fade)) {
@@ -167,7 +171,6 @@ private fun RoomCard(room: Room, media: RoomMedia?, people: List<String>, joined
     }
 }
 
-private val PlaceholderSize = 40.dp
 private const val OPENING_SCRIM_ALPHA = 0.6f
 
 /** Up to three overlapping initials over a vignette. The names are in the caption, so TalkBack skips these. */
@@ -230,7 +233,7 @@ private fun FriendChips(
     selected: Set<Long>,
     onToggle: (Friend) -> Unit,
     onRetry: () -> Unit,
-    footer: @Composable (picked: List<Friend>) -> Unit,
+    footer: @Composable (picked: List<Friend>) -> Unit = {},
 ) {
     val palette = Multiplex.palette
     when (friends) {
@@ -268,7 +271,7 @@ private fun InviteSheet(viewModel: AppViewModel, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { viewModel.loadFriends() }
     MultiplexSheet(onDismiss = onDismiss) {
         Column(Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-            Text("Invite friends", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+            Text("Invite Friends", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
             FriendChips(friends, picked, onToggle = { friend -> picked = if (friend.id in picked) picked - friend.id else picked + friend.id }, onRetry = viewModel::retryFriends) { chosen ->
                 FilledTonalButton(
                     enabled = chosen.isNotEmpty() && !sending,
@@ -286,6 +289,39 @@ private fun InviteSheet(viewModel: AppViewModel, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * Watch Together's first step, as on Web and iOS: pick who to invite, or nobody, then the room is
+ * made and its lobby opens. The sheet and its picks stay while the room is made, so a refusal can
+ * be retried.
+ */
+@Composable
+fun StartRoomSheet(item: MediaItem, viewModel: AppViewModel) {
+    val friends by viewModel.friends.collectAsStateWithLifecycle()
+    val request by viewModel.roomRequest.collectAsStateWithLifecycle()
+    var picked by remember(item.ratingKey) { mutableStateOf(emptySet<Long>()) }
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    MultiplexSheet(onDismiss = viewModel::closeFriendPicker) {
+        Column(
+            Modifier.padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter),
+            verticalArrangement = Arrangement.spacedBy(spacing.half),
+        ) {
+            Text("Watch Together", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+            Text(
+                "Invite friends to watch ${item.title} with you.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            FriendChips(friends, picked, onToggle = { friend -> picked = if (friend.id in picked) picked - friend.id else picked + friend.id }, onRetry = viewModel::retryFriends)
+            Button(onClick = { viewModel.startWatchTogether(item, picked) }, enabled = request == null, modifier = Modifier.fillMaxWidth()) {
+                ButtonLabel(WatchTogether.startRoomLabel(picked.size), Icons.Default.Groups, busy = request == RoomRequest.Starting(item.ratingKey))
+            }
+        }
+    }
+}
+
 @Composable
 private fun FriendChip(friend: Friend, selected: Boolean, onToggle: () -> Unit) {
     val palette = Multiplex.palette
@@ -297,10 +333,15 @@ private fun FriendChip(friend: Friend, selected: Boolean, onToggle: () -> Unit) 
             selected -> {
                 { Icon(Icons.Default.Check, "Invited", Modifier.size(FilterChipDefaults.IconSize)) }
             }
-            friend.thumb != null -> {
-                { AsyncImage(model = friend.thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(FilterChipDefaults.IconSize).clip(CircleShape)) }
+            // The person glyph stays when there is no photo or it fails, so a chip never has a blank gap.
+            else -> {
+                {
+                    Box(Modifier.size(FilterChipDefaults.IconSize).clip(CircleShape)) {
+                        Icon(Icons.Default.Person, null, Modifier.matchParentSize(), tint = palette.textTertiary)
+                        if (friend.thumb != null) AsyncImage(model = friend.thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                    }
+                }
             }
-            else -> null
         },
         colors = FilterChipDefaults.filterChipColors(
             containerColor = palette.surface2,
@@ -321,6 +362,20 @@ fun RoomSheet(viewModel: AppViewModel, onDismiss: () -> Unit, onWatch: (() -> Un
     }
 }
 
+/** How this device is doing against [room], measured from its session and the player. */
+@Composable
+internal fun roomSyncStatus(viewModel: AppViewModel, room: TogetherState.InRoom): SyncStatus {
+    val measure = remember(room) {
+        { snapshot: RoomSnapshot, playback: PlaybackStatus ->
+            WatchTogether.syncStatus(snapshot, playback, room.itemRatingKey, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        }
+    }
+    val status = viewModel.engine.status
+    val sync by remember(room) { combine(room.session.state, status, measure) }
+        .collectAsStateWithLifecycle(remember(room) { measure(room.session.state.value, status.value) })
+    return sync
+}
+
 @Composable
 private fun RoomPanel(viewModel: AppViewModel, room: TogetherState.InRoom, onWatch: (() -> Unit)?) {
     val snapshot by room.session.state.collectAsStateWithLifecycle()
@@ -328,6 +383,7 @@ private fun RoomPanel(viewModel: AppViewModel, room: TogetherState.InRoom, onWat
     MultiplexRoom(
         title = room.room.title,
         snapshot = snapshot,
+        sync = roomSyncStatus(viewModel, room),
         hostUsername = room.hostUsername,
         onStart = {
             viewModel.startRoom()

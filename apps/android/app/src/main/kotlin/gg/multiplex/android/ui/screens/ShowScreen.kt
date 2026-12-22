@@ -53,12 +53,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.downloads.DownloadState
@@ -68,6 +66,7 @@ import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
@@ -206,7 +205,7 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
                         download = downloads[episode.ratingKey],
                         onPlay = { play(episode) },
                         startingRoom = roomRequest == RoomRequest.Starting(episode.ratingKey),
-                        onWatchTogether = { viewModel.startWatchTogether(episode) },
+                        onWatchTogether = { viewModel.pickFriends(episode) },
                         onSetWatched = { watched -> setWatched(episode, watched) },
                         onDownload = { viewModel.download(episode) },
                         onDeleteDownload = { viewModel.deleteDownload(episode) },
@@ -247,7 +246,7 @@ private fun EpisodeRow(
         horizontalArrangement = Arrangement.spacedBy(spacing.half),
     ) {
         Box(Modifier.width(width).aspectRatio(aspect.ratio).clip(Multiplex.tileShape).background(palette.surface3)) {
-            if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+            MultiplexArtwork(url, aspect, contentDescription = null, modifier = Modifier.matchParentSize())
             episode.progress?.takeIf { !watched && it > 0f }?.let { progress ->
                 LinearProgressIndicator(
                     progress = { progress },

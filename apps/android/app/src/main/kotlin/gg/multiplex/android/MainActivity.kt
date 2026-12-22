@@ -31,6 +31,12 @@ class MainActivity : ComponentActivity() {
         inPictureInPicture = isInPictureInPictureMode
     }
 
+    /** Dark mode switches in place: Compose re-reads the theme, and the system bar icons are restyled here. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableEdgeToEdge()
+    }
+
     private fun pipParams(playing: Boolean) = PictureInPictureParams.Builder().apply {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setAutoEnterEnabled(playing)
     }.build()

@@ -2,14 +2,16 @@ package gg.multiplex.android
 
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.core.discovery.VerifiedServer
-import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.syncplay.Authority
+import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.together.RoomInput
 import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlin.math.abs
 
 /** What the room's primary action offers this seat. */
 sealed interface RoomStart {
@@ -23,6 +25,25 @@ sealed interface RoomStart {
     data object WaitingForHost : RoomStart
 }
 
+/** How this device's playback relates to the room right now, in the words the room and player show. */
+enum class SyncStatus(val label: String) {
+    /** The room is playing and this player is on its timeline. */
+    InSync("In sync"),
+
+    /** A command is unconfirmed, or this player is buffering or correcting drift. */
+    Syncing("Syncing"),
+    Paused("Paused"),
+
+    /** The room is playing, but this device is not playing the room's video. */
+    Connected("Connected"),
+    Connecting("Connecting"),
+    Reconnecting("Reconnecting"),
+    Offline("Offline"),
+}
+
+/** Where entering a room lands. */
+enum class RoomEntry { Player, Lobby }
+
 /** Pure Watch Together rules shared by [AppViewModel] and the room UI, so both decide the same way. */
 object WatchTogether {
     /** Playback is room-synced only while the playing item is the active room's item; solo media stays solo. */
@@ -31,8 +52,27 @@ object WatchTogether {
         return room.itemRatingKey != null && room.itemRatingKey == nowPlayingRatingKey
     }
 
-    /** The `POST /rooms` body for what [source] plays. Friends are invited from inside the room. */
-    fun creation(title: String, source: SourceUri): RoomInput = RoomInput(title, source.toString())
+    /** The `POST /rooms` body for what [source] plays, inviting the picked friends (plex.tv user ids). */
+    fun creation(title: String, source: SourceUri, invited: Set<Long> = emptySet()): RoomInput =
+        RoomInput(title, source.toString(), invited.sorted())
+
+    /**
+     * Where opening [room] lands: its host waits for friends in the lobby, a guest goes to the video.
+     * A room whose video is unavailable only has its lobby. Null when [lastEntered] is this room, so a
+     * recreated activity stays where the viewer was.
+     */
+    fun entry(room: TogetherState.InRoom, lastEntered: String?): RoomEntry? = when {
+        room.room.id == lastEntered -> null
+        room.itemRatingKey == null || room.hostUsername != null -> RoomEntry.Lobby
+        else -> RoomEntry.Player
+    }
+
+    /** The picker's action: `Start room`, or `Start room with 2 friends`, as on Web. */
+    fun startRoomLabel(invited: Int): String = when (invited) {
+        0 -> "Start room"
+        1 -> "Start room with 1 friend"
+        else -> "Start room with $invited friends"
+    }
 
     /** The discovered server a room's `sourceUri` names, whichever one is selected. */
     fun serverFor(source: SourceUri, servers: List<VerifiedServer>): VerifiedServer? =
@@ -95,11 +135,28 @@ object WatchTogether {
         null -> "Waiting"
     }
 
-    /** The room's link state as one word. */
-    fun linkLabel(link: LinkState): String = when (link) {
-        LinkState.Open -> "In sync"
-        LinkState.Connecting -> "Connecting"
-        LinkState.Idle, LinkState.Closed -> "Offline"
+    /**
+     * The room's sync state from measured playback, never from an open socket alone. [wallMs] is on
+     * the arbiter's clock and [elapsedMs] on the player's; both are read at the same moment.
+     */
+    fun syncStatus(snapshot: RoomSnapshot, status: PlaybackStatus, roomRatingKey: String?, wallMs: Long, elapsedMs: Long): SyncStatus {
+        when (snapshot.link) {
+            LinkState.Idle, LinkState.Closed -> return SyncStatus.Offline
+            LinkState.Connecting -> return if (snapshot.joinedBefore) SyncStatus.Reconnecting else SyncStatus.Connecting
+            LinkState.Open -> Unit
+        }
+        val machine = snapshot.machine
+        val local = (status as? PlaybackStatus.Active)?.takeIf { roomRatingKey != null && it.nowPlaying.ratingKey == roomRatingKey }
+        return when {
+            machine.authority == Authority.Claimed -> SyncStatus.Syncing
+            machine.paused -> SyncStatus.Paused
+            local == null -> SyncStatus.Connected
+            local.paused || local.buffering || local.error != null -> SyncStatus.Syncing
+            // Small drift shows as the arbiter's rate nudge; past the hard threshold the player is about to seek.
+            machine.playbackRate != 1.0 -> SyncStatus.Syncing
+            abs(machine.projectedPositionMs(wallMs) - local.positionAt(elapsedMs)) > machine.drift.hardSeekThresholdMs -> SyncStatus.Syncing
+            else -> SyncStatus.InSync
+        }
     }
 
     /** The line under the room's Start action. */

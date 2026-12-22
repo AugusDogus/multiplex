@@ -241,6 +241,31 @@ class DailyDriverTest {
     }
 
     @Test
+    fun `nothing is reported until the player knows a positive duration`() {
+        var tracker: ProgressTracker = ProgressTracker.Idle
+        fun feed(durationMs: Long?, nowMs: Long): List<ProgressAction> =
+            tracker.step(ProgressSample("1", TimelineState.Playing, 5_000, durationMs, nowMs)).also { tracker = it.tracker }.actions
+
+        assertTrue(feed(null, 0).isEmpty())
+        assertTrue(feed(0, 1_000).isEmpty())
+        assertTrue("unloading an unprepared item has nothing to stop", tracker.step(null).actions.isEmpty())
+        assertEquals(listOf(ProgressAction.Timeline("1", TimelineState.Playing, 5_000, 100_000)), feed(100_000, 2_000))
+        assertTrue("a later gap keeps the known duration", feed(null, 3_000).isEmpty())
+        assertEquals(listOf(ProgressAction.Timeline("1", TimelineState.Stopped, 5_000, 100_000)), tracker.step(null).actions)
+    }
+
+    @Test
+    fun `timeline only names states PMS accepts and never sends an empty duration`() = runTest {
+        assertEquals(listOf("playing", "paused", "stopped"), TimelineState.entries.map { it.wire })
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(200).build())
+            ok(library.timeline(server.verified(), "42", TimelineState.Playing, 0, 0))
+            assertEquals(null, server.takeRequest().url.queryParameter("duration"))
+        }
+    }
+
+    @Test
     fun `auto scrobble fires once at ninety percent and switching items stops the previous one`() {
         var tracker: ProgressTracker = ProgressTracker.Idle
         fun feed(sample: ProgressSample?): List<ProgressAction> = tracker.step(sample).also { tracker = it.tracker }.actions

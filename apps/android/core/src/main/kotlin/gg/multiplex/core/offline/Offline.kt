@@ -6,6 +6,8 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.flatMap
+import gg.multiplex.core.net.map
 import gg.multiplex.core.playback.ProgressAction
 import kotlinx.serialization.Serializable
 
@@ -103,14 +105,17 @@ object OfflineSync {
     /**
      * Sends every pending entry of [profileUuid] whose server is in [servers] as a `stopped`
      * `/:/timeline` at the saved position, then `/:/scrobble` when the item was finished.
-     * Entries for other profiles or unreachable servers stay queued untouched.
+     * Entries for other profiles or unreachable servers stay queued untouched. An entry saved before
+     * the player knew the duration takes it from the server, since PMS refuses a report without one.
      */
     suspend fun flush(library: LibraryClient, queue: ProgressQueue, profileUuid: String, servers: List<VerifiedServer>): SyncResult {
         val synced = mutableListOf<PendingProgress>()
         val failures = mutableListOf<PlexError>()
         queue.entries.filter { it.key.profileUuid == profileUuid }.forEach { entry ->
             val server = servers.firstOrNull { it.machineIdentifier == entry.key.serverMachineId } ?: return@forEach
-            val timeline = library.timeline(server, entry.key.ratingKey, TimelineState.Stopped, entry.positionMs, entry.durationMs)
+            val duration = entry.durationMs?.takeIf { it > 0 }?.let { PlexResult.ok(it) }
+                ?: library.metadata(server, entry.key.ratingKey).map { it.duration }
+            val timeline = duration.flatMap { library.timeline(server, entry.key.ratingKey, TimelineState.Stopped, entry.positionMs, it) }
             val outcome = if (timeline is PlexResult.Ok && entry.scrobbled) library.scrobble(server, entry.key.ratingKey) else timeline
             when (outcome) {
                 is PlexResult.Ok -> synced += entry

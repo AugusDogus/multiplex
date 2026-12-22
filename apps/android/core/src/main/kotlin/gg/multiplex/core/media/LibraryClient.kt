@@ -90,11 +90,10 @@ private data class TuneBody(
 @Serializable
 private data class ChannelBody(@SerialName("Channel") val channels: List<RawChannel> = emptyList())
 
-/** `/:/timeline` playback states. */
+/** `/:/timeline` playback states, as on Web: a stall is still `playing`, so buffering is never its own report. */
 enum class TimelineState(val wire: String) {
     Playing("playing"),
     Paused("paused"),
-    Buffering("buffering"),
     Stopped("stopped"),
 }
 
@@ -215,10 +214,13 @@ class LibraryClient(private val http: PlexHttp) {
         pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=0", HubsBody.serializer())
             .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
 
-    /** Reports the playhead to PMS so resume points, Continue Watching and "Now Playing" stay current. */
+    /**
+     * Reports the playhead to PMS so resume points, Continue Watching and "Now Playing" stay current.
+     * PMS answers HTTP 400 to a zero duration, so only a positive [durationMs] is sent.
+     */
     suspend fun timeline(server: VerifiedServer, ratingKey: String, state: TimelineState, timeMs: Long, durationMs: Long?): PlexResult<Unit> {
         val key = encode("/library/metadata/$ratingKey")
-        val duration = durationMs?.let { "&duration=$it" } ?: ""
+        val duration = durationMs?.takeIf { it > 0 }?.let { "&duration=$it" } ?: ""
         return pmsAction(
             server,
             "Report playback progress for $ratingKey",

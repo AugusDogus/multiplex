@@ -78,6 +78,9 @@ val LocalMultiplex = staticCompositionLocalOf<MultiplexEnvironment> {
 object Multiplex {
     val env: MultiplexEnvironment @Composable get() = LocalMultiplex.current
     val palette: MultiplexPalette @Composable get() = LocalMultiplex.current.palette
+
+    /** The dark palette whatever the theme: scrims and video always sit on black, as on Web. */
+    val darkPalette: MultiplexPalette get() = MultiplexTokens.palette(AppTier, prefersLight = false)
     val viewport: Viewport @Composable get() = LocalMultiplex.current.viewport
     val spacing: Spacing @Composable get() = LocalMultiplex.current.spacing
 
@@ -189,6 +192,16 @@ fun MultiplexTheme(content: @Composable () -> Unit) {
                 content = content,
             )
         }
+    }
+}
+
+/** The dark theme for [content] in either system theme: the player's chrome sits on black letterboxing. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun MultiplexDarkTheme(content: @Composable () -> Unit) {
+    val palette = Multiplex.darkPalette
+    CompositionLocalProvider(LocalMultiplex provides Multiplex.env.copy(palette = palette)) {
+        MaterialExpressiveTheme(colorScheme = palette.toColorScheme(dark = true), content = content)
     }
 }
 

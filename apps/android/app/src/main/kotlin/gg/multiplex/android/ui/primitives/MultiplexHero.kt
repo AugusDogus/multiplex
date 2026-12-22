@@ -126,7 +126,7 @@ fun MultiplexHero(
             ),
         )
         Column(
-            Modifier.align(Alignment.BottomStart).padding(spacing.gutter).fillMaxWidth(),
+            Modifier.align(Alignment.BottomStart).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.quarter).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(spacing.quarter),
         ) {
             overline?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -48,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -329,7 +331,7 @@ private fun KindChip(label: String, icon: ImageVector, onClick: () -> Unit) {
     AssistChip(
         onClick = onClick,
         label = { Text(label) },
-        leadingIcon = { Icon(icon, null) },
+        leadingIcon = { Icon(icon, null, Modifier.size(AssistChipDefaults.IconSize)) },
         colors = AssistChipDefaults.assistChipColors(containerColor = palette.surface2, labelColor = palette.textPrimary, leadingIconContentColor = palette.textPrimary),
         interactionSource = interaction,
         modifier = Modifier.pressScale(interaction),
@@ -357,7 +359,7 @@ private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, o
                 onPlay()
             }
             if (item.type != "track" && item.type != "photo") {
-                HeroGlassButton("Watch Together", Icons.Default.Groups, busy = roomRequest == RoomRequest.Starting(item.ratingKey)) { viewModel.startWatchTogether(item) }
+                HeroGlassButton("Watch Together", Icons.Default.Groups, busy = roomRequest == RoomRequest.Starting(item.ratingKey)) { viewModel.pickFriends(item) }
             }
             if (expanded) HeroGlassButton("Details", Icons.Outlined.Info) { onOpen(item) }
         } else {
@@ -495,7 +497,7 @@ fun LibraryScreen(
 /** Gap between grid cells on phones, in both directions. */
 private val PhoneGridGap = 12.dp
 
-/** Layout height of `869 items`, so the count sits close under the tabs; the sort button overflows it. */
+/** Layout height of `869 items`, so the count sits close over the grid; the sort button overflows it. */
 private val UtilityRowHeight = 28.dp
 private const val PHONE_GRID_COLUMNS = 3
 
@@ -506,8 +508,8 @@ private fun phoneGridTileWidth(): Dp =
 
 /**
  * Libraries on a phone as a 3-across vertical grid that fills the screen: Continue Watching
- * (Movies and TV) as a full-bleed shelf on top, then every library's items, headed by the
- * library's title when there are several.
+ * (Movies and TV) and the library's own shelves full-bleed on top, then the count and sort row over
+ * every library's items, headed by the library's title when there are several.
  */
 @Composable
 private fun PhoneLibraryGrid(
@@ -527,22 +529,28 @@ private fun PhoneLibraryGrid(
     val sorted = remember(ofKind, order) { ofKind.map { it to order.sort(it.items) } }
     val photos = if (kind == MediaKind.Photos) sorted.flatMap { it.second } else emptyList()
     val headed = ofKind.size > 1
+    val shelved = resume.isNotEmpty() || !curation.isEmpty
+    val grid = rememberLazyGridState()
+    // The grid anchors to its first item by key, so shelves that load later would land above it, out of
+    // view. At the top, hold the index instead, and they push the grid down.
+    DisposableEffect(shelved) {
+        if (grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0) grid.requestScrollToItem(0)
+        onDispose {}
+    }
     LazyVerticalGrid(
+        state = grid,
         columns = GridCells.Fixed(PHONE_GRID_COLUMNS),
         contentPadding = PaddingValues(
             start = spacing.gutter,
             end = spacing.gutter,
-            // The utility row sits ~12dp under the tab divider, as on iOS and Web.
-            top = LocalChromePadding.current.calculateTopPadding(),
+            // A shelf title needs air under the tab divider; the count row brings its own.
+            top = LocalChromePadding.current.calculateTopPadding() + if (shelved) spacing.half else 0.dp,
             bottom = bottomClearance(),
         ),
         horizontalArrangement = Arrangement.spacedBy(PhoneGridGap),
         verticalArrangement = Arrangement.spacedBy(PhoneGridGap),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item(key = "utility", span = { GridItemSpan(maxLineSpan) }) {
-            LibraryUtilityRow(ofKind.sumOf { it.items.size }, order, onOrder = { order = it }, pin = pin)
-        }
         if (resume.isNotEmpty()) {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 // The shelf scrolls edge to edge and pads itself, so it bleeds out of the grid's gutters.
@@ -561,6 +569,10 @@ private fun PhoneLibraryGrid(
             item(key = "curation", span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.bleed(spacing.gutter).padding(bottom = spacing.half)) { curation.Shelves(onOpen) }
             }
+        }
+        // Right above the grid it counts and sorts; the shelves keep their own order.
+        item(key = "utility", span = { GridItemSpan(maxLineSpan) }) {
+            LibraryUtilityRow(ofKind.sumOf { it.items.size }, order, onOrder = { order = it }, pin = pin)
         }
         sorted.forEach { (library, items) ->
             if (headed) {
@@ -786,8 +798,9 @@ fun heroMetadata(item: MediaItem): String? {
 
 /**
  * The Home hero's editorial copy, as on Web, Desktop and iOS: the show (or movie) as the headline
- * and one metadata line under it, `S10 · E10 · The White Hole · 12m left` for episodes and
- * `2019 · 1h 59m` for movies. Resuming items show the time left instead of the runtime.
+ * and one metadata line under it, `S10 · E10 · 12m left · The White Hole` for episodes and
+ * `2019 · 1h 59m` for movies. Resuming items show the time left instead of the runtime; the episode
+ * title comes last, so a long one never truncates the time.
  */
 data class HeroCopy(val title: String, val meta: String?) {
     companion object {
@@ -799,7 +812,7 @@ data class HeroCopy(val title: String, val meta: String?) {
             val show = item.grandparentTitle?.takeIf { it.isNotEmpty() }
             // Without a show title the episode name is already the headline.
             val episodeTitle = item.title.takeIf { show != null && it.isNotEmpty() }
-            return HeroCopy(show ?: item.title, listOfNotNull(episodeNumber(item), episodeTitle, time).joinToString(" · ").ifEmpty { null })
+            return HeroCopy(show ?: item.title, listOfNotNull(episodeNumber(item), time, episodeTitle).joinToString(" · ").ifEmpty { null })
         }
     }
 }

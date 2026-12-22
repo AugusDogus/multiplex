@@ -7,6 +7,7 @@ import gg.multiplex.android.ui.screens.detailsMeta
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.heroMetadata
 import gg.multiplex.android.ui.screens.linkPrompt
+import gg.multiplex.android.ui.screens.openLinkLabel
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
@@ -113,21 +114,22 @@ class UiStateParityTest {
         "sign-in" to listOf(
             linkPrompt(Endpoints.Live.linkUrl),
             linkPrompt(Endpoints.Emulator("http://127.0.0.1:32401").linkUrl),
+            openLinkLabel(Endpoints.Live.linkUrl),
         ),
         "home" to home.continueWatching.flatMap { listOfNotNull(HeroCopy.of(it).title, HeroCopy.of(it).meta) } +
             listOfNotNull(HeroCopy.of(movie).meta),
         "libraries" to LibraryTab.available(home, pins = emptyList(), hasDownloads = false).map { it.label } +
             home.libraries.map { MediaFormat.itemCount(it.items.size) } +
             listOf(true, false).map(LibraryPin::label),
-        "rooms-empty" to listOf(WatchTogether.linkLabel(LinkState.Idle)),
-        "rooms-active" to LinkState.entries.map(WatchTogether::linkLabel) +
+        "rooms-empty" to listOf(SyncStatus.Offline.label) + (0..2).map(WatchTogether::startRoomLabel),
+        "rooms-active" to SyncStatus.entries.map { it.label } +
             listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost).map(WatchTogether::startHint) +
             listOf(true, false, null).map(WatchTogether::seatStatus) +
             room.title,
         "details-movie" to listOfNotNull(detailsMeta(movie), heroMetadata(movie), timeLeft(movie)),
         "details-show" to listOfNotNull(heroMetadata(show), detailsMeta(episode), episodeNumber(episode), timeLeft(episode)),
         "player-solo" to listOfNotNull(HeroCopy.of(movie).meta),
-        "player-room" to listOf(room.title, WatchTogether.linkLabel(LinkState.Open)),
+        "player-room" to listOf(room.title, SyncStatus.InSync.label),
         "search" to listOfNotNull(episodeNumber(episode)?.let { "${episode.grandparentTitle} · $it" }, movie.year?.toString()),
         "account-sheet" to home.servers.map { it.name } + session.user.title,
     )
@@ -182,13 +184,15 @@ class UiStateParityTest {
     fun `sign-in sends the user to the configured endpoint's link page`() {
         assertEquals("Go to plex.tv/link and enter", linkPrompt(Endpoints.Live.linkUrl))
         assertEquals("Go to http://127.0.0.1:32401/link and enter", linkPrompt(Endpoints.Emulator("http://127.0.0.1:32401/").linkUrl))
+        assertEquals("Copy code & open plex.tv/link", openLinkLabel(Endpoints.Live.linkUrl))
+        assertEquals("Copy code & open http://127.0.0.1:32401/link", openLinkLabel(Endpoints.Emulator("http://127.0.0.1:32401/").linkUrl))
     }
 
     // home, details, show: one set of formats
 
     @Test
     fun `hero, show and details copy use the contract formats`() {
-        assertEquals(HeroCopy("Silo", "S1 · E1 · Freedom Day · 24m left"), HeroCopy.of(episode))
+        assertEquals(HeroCopy("Silo", "S1 · E1 · 24m left · Freedom Day"), HeroCopy.of(episode))
         assertEquals(HeroCopy("Heat", "1995 · 2h 50m"), HeroCopy.of(movie))
         assertEquals("1995 · 2h 50m", heroMetadata(movie))
         assertEquals("Silo · S1 · E1", heroMetadata(episode))
@@ -218,6 +222,32 @@ class UiStateParityTest {
         assertEquals("Heat", creation.title)
         assertEquals("server://machine-den/com.plexapp.plugins.library/library/metadata/1", creation.sourceUri)
         assertEquals(emptyList<Long>(), creation.users)
+    }
+
+    @Test
+    fun `friends picked before the room is made are invited with it`() {
+        val creation = WatchTogether.creation(movie.title, SourceUri(den.machineIdentifier, movie.key), setOf(9L, 4L))
+        assertEquals(listOf(4L, 9L), creation.users)
+        assertEquals(listOf("Start room", "Start room with 1 friend", "Start room with 2 friends"), (0..2).map(WatchTogether::startRoomLabel))
+    }
+
+    @Test
+    fun `a host lands in the lobby, a guest on the video, and a recreated activity stays put`() {
+        val hosted = inRoom(host = session.user.username)
+        val joined = inRoom(host = null)
+        assertEquals(RoomEntry.Lobby, WatchTogether.entry(hosted, lastEntered = null))
+        assertEquals(RoomEntry.Player, WatchTogether.entry(joined, lastEntered = null))
+        assertEquals(RoomEntry.Player, WatchTogether.entry(joined, lastEntered = "another-room"))
+        assertEquals(RoomEntry.Lobby, WatchTogether.entry(joined.copy(itemRatingKey = null), lastEntered = null))
+        assertNull(WatchTogether.entry(joined, lastEntered = room.id))
+    }
+
+    @Test
+    fun `no app source renders text with a trailing ellipsis`() {
+        val trailing = Regex(""""[^"\n]*(\.\.\.|…)"""")
+        appSources.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "xml") }.forEach { file ->
+            assertNull("${file.name} holds ellipsis text", trailing.find(file.readText())?.value)
+        }
     }
 
     @Test

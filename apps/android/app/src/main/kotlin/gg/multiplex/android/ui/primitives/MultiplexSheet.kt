@@ -1,20 +1,26 @@
 package gg.multiplex.android.ui.primitives
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.tokens.MultiplexTokens
 
-/** Native Material bottom sheet (predictive back aware) with Multiplex shape, scrim and max height. */
+/**
+ * Native Material bottom sheet (predictive back aware) with Multiplex shape, scrim and max height.
+ * It is its own window above the app, so it shows the current [LocalNotice] itself.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MultiplexSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -27,9 +33,12 @@ fun MultiplexSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() ->
         shape = RoundedCornerShape(topStart = radius, topEnd = radius),
         containerColor = Multiplex.palette.surface2,
         contentColor = Multiplex.palette.textPrimary,
-        scrimColor = Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity),
+        scrimColor = Multiplex.darkPalette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity),
     ) {
         // Capping the sheet itself would also cap the space it is anchored in, and float it above the bottom edge.
-        Column(Modifier.heightIn(max = maxHeight), content = content)
+        Box {
+            Column(Modifier.heightIn(max = maxHeight), content = content)
+            LocalNotice.current?.let { MultiplexNotice(it, Modifier.align(Alignment.BottomCenter).padding(Multiplex.spacing.half)) }
+        }
     }
 }

@@ -32,16 +32,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.compose.LocalPlatformContext
-import coil3.request.ImageRequest
-import coil3.request.allowHardware
-import coil3.request.crossfade
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
@@ -116,18 +110,7 @@ fun MultiplexTile(
                 ),
         ) {
             Surface(color = Multiplex.palette.surface3, modifier = Modifier.matchParentSize()) {}
-            if (url != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalPlatformContext.current)
-                        .data(url)
-                        .allowHardware(true)
-                        .crossfade(MultiplexTokens.Motion.LiftMs)
-                        .build(),
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
+            MultiplexArtwork(url, aspect, contentDescription = title, modifier = Modifier.matchParentSize())
             overlay?.invoke(this)
             badge?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }
             progress?.let { TileProgress(it, Modifier.align(Alignment.BottomCenter)) }

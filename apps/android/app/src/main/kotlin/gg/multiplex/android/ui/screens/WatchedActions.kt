@@ -72,24 +72,29 @@ fun WatchedActionButtons(ratingKey: String, actions: WatchedActions, onSetWatche
     if (actions.markUnwatched) Action(MARK_UNWATCHED, watched = false)
 }
 
+/** One named action in a menu. */
+@Composable
+internal fun MenuAction(label: String, icon: ImageVector, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, onClick = onClick)
+}
+
+/** The same actions as menu entries. */
+@Composable
+internal fun WatchedMenuActions(actions: WatchedActions, onSetWatched: (Boolean) -> Unit) {
+    if (actions.markWatched) MenuAction(MARK_WATCHED, iconFor(watched = true)) { onSetWatched(true) }
+    if (actions.markUnwatched) MenuAction(MARK_UNWATCHED, iconFor(watched = false)) { onSetWatched(false) }
+}
+
+@Composable
+internal fun RemoveFromContinueWatchingAction(onRemove: () -> Unit) =
+    MenuAction(REMOVE_FROM_CONTINUE_WATCHING, Icons.Default.VisibilityOff, onRemove)
+
 /** The same actions as a menu, with Remove from Continue Watching where [onRemove] applies. */
 @Composable
 fun WatchedMenu(expanded: Boolean, actions: WatchedActions, onDismiss: () -> Unit, onSetWatched: (Boolean) -> Unit, onRemove: (() -> Unit)? = null) {
-    @Composable
-    fun Entry(label: String, icon: ImageVector, onClick: () -> Unit) {
-        DropdownMenuItem(
-            text = { Text(label) },
-            leadingIcon = { Icon(icon, null) },
-            onClick = {
-                onDismiss()
-                onClick()
-            },
-        )
-    }
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        if (actions.markWatched) Entry(MARK_WATCHED, iconFor(watched = true)) { onSetWatched(true) }
-        if (actions.markUnwatched) Entry(MARK_UNWATCHED, iconFor(watched = false)) { onSetWatched(false) }
-        if (onRemove != null) Entry(REMOVE_FROM_CONTINUE_WATCHING, Icons.Default.VisibilityOff, onRemove)
+        WatchedMenuActions(actions) { onDismiss(); onSetWatched(it) }
+        if (onRemove != null) RemoveFromContinueWatchingAction { onDismiss(); onRemove() }
     }
 }
 

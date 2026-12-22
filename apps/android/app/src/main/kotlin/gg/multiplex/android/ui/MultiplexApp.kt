@@ -13,17 +13,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -39,15 +44,12 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.WideNavigationRail
@@ -67,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +92,8 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.MainActivity
 import gg.multiplex.android.Phase
+import gg.multiplex.android.RoomEntry
+import gg.multiplex.android.SyncStatus
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.downloads.DownloadManager
@@ -98,10 +103,15 @@ import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.ui.primitives.ImageResolver
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.primitives.LocalNotice
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.MultiplexMiniPlayer
+import gg.multiplex.android.ui.primitives.MultiplexNotice
+import gg.multiplex.android.ui.primitives.MultiplexPlayerHeader
 import gg.multiplex.android.ui.primitives.MultiplexSkipFlash
 import gg.multiplex.android.ui.primitives.MultiplexTransport
+import gg.multiplex.android.ui.primitives.Notice
+import gg.multiplex.android.ui.primitives.NoticeTimeout
 import gg.multiplex.android.ui.primitives.heroHeight
 import gg.multiplex.android.ui.screens.AccountSheet
 import gg.multiplex.android.ui.screens.DetailsSheet
@@ -124,13 +134,16 @@ import gg.multiplex.android.ui.screens.ServerSheet
 import gg.multiplex.android.ui.screens.ShowScreen
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SpeedSheet
+import gg.multiplex.android.ui.screens.StartRoomSheet
 import gg.multiplex.android.ui.screens.SubtitleOverlay
 import gg.multiplex.android.ui.screens.TrackSheet
 import gg.multiplex.android.ui.screens.featuredItem
 import gg.multiplex.android.ui.screens.hasDownloads
 import gg.multiplex.android.ui.screens.qualityLabel
+import gg.multiplex.android.ui.screens.roomSyncStatus
 import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.android.ui.theme.MultiplexDarkTheme
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Section
@@ -156,32 +169,54 @@ private sealed interface Page {
     data class Show(val show: MediaItem) : Page
 }
 
+/** What the bottom chrome on screen covers, in px and with system insets, so a notice floats right above it. */
+private class BottomChrome {
+    /** The navigation bar and mini-player. */
+    var shellPx by mutableIntStateOf(0)
+
+    /** The player's controls; null while no video is on screen. */
+    var playerPx by mutableStateOf<Int?>(null)
+}
+
+private val LocalBottomChrome = staticCompositionLocalOf { BottomChrome() }
+
 @Composable
 fun MultiplexApp(viewModel: AppViewModel) {
-    val phase by viewModel.phase.collectAsStateWithLifecycle()
-    Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
-        when (val p = phase) {
-            Phase.Starting -> LoadingScreen("Starting Multiplex")
-            is Phase.Connecting -> LoadingScreen(p.message)
-            is Phase.SignIn -> SignInScreen(p.step, onStart = viewModel::startLink)
-            is Phase.Failed -> FailedConnection(viewModel, p)
-            is Phase.Ready -> key(p.home.scope) {
-                val states by viewModel.downloads.collectAsStateWithLifecycle()
-                val scoped = remember(states, p.home.scope) { DownloadManager.scoped(states, p.home.scope) }
-                CompositionLocalProvider(LocalDownloads provides scoped) { Shell(viewModel, p.home) }
+    val message by viewModel.notice.collectAsStateWithLifecycle()
+    val notice = remember(message) { message?.let { Notice(it, viewModel::dismissNotice) } }
+    val chrome = remember { BottomChrome() }
+    CompositionLocalProvider(LocalNotice provides notice, LocalBottomChrome provides chrome) {
+        Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
+            Screens(viewModel)
+            // Picture-in-picture has no room for a notice; it waits, unread, for the full app.
+            if (notice != null && (LocalActivity.current as? MainActivity)?.inPictureInPicture != true) {
+                val system = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues().calculateBottomPadding()
+                val covered = with(LocalDensity.current) { (chrome.playerPx ?: chrome.shellPx).toDp() }
+                NoticeTimeout(notice)
+                MultiplexNotice(
+                    notice,
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .displayCutoutPadding()
+                        .padding(start = Multiplex.spacing.half, end = Multiplex.spacing.half, bottom = maxOf(system, covered) + Multiplex.spacing.half),
+                )
             }
         }
-        val notice by viewModel.notice.collectAsStateWithLifecycle()
-        if ((LocalActivity.current as? MainActivity)?.inPictureInPicture != true) {
-            notice?.let { message ->
-                Snackbar(
-                    modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(Multiplex.spacing.half),
-                    // The default action color is the scheme's primary, which vanishes on the inverse surface.
-                    action = {
-                        TextButton(onClick = viewModel::dismissNotice, colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.contentColor)) { Text("Dismiss") }
-                    },
-                ) { Text(message) }
-            }
+    }
+}
+
+@Composable
+private fun Screens(viewModel: AppViewModel) {
+    val phase by viewModel.phase.collectAsStateWithLifecycle()
+    when (val p = phase) {
+        Phase.Starting -> LoadingScreen("Starting Multiplex")
+        is Phase.Connecting -> LoadingScreen(p.message)
+        is Phase.SignIn -> SignInScreen(p.step, onStart = viewModel::startLink, onCancel = viewModel::cancelLink)
+        is Phase.Failed -> FailedConnection(viewModel, p)
+        is Phase.Ready -> key(p.home.scope) {
+            val states by viewModel.downloads.collectAsStateWithLifecycle()
+            val scoped = remember(states, p.home.scope) { DownloadManager.scoped(states, p.home.scope) }
+            CompositionLocalProvider(LocalDownloads provides scoped) { Shell(viewModel, p.home) }
         }
     }
 }
@@ -216,8 +251,10 @@ private fun FailedConnection(viewModel: AppViewModel, failure: Phase.Failed) {
 private fun Shell(viewModel: AppViewModel, home: Home) {
     var destination by rememberSaveable { mutableStateOf(Destination.Home) }
     var libraryTabId by rememberSaveable { mutableStateOf<String?>(null) }
-    var playerOpen by remember { mutableStateOf(false) }
-    var roomSheetOpen by remember { mutableStateOf(false) }
+    // Saved, so a recreated activity comes back to the same place instead of re-entering its room.
+    var playerOpen by rememberSaveable { mutableStateOf(false) }
+    var roomSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var lastAutoOpenedRoomId by rememberSaveable { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf<Page?>(null) }
     var details by remember { mutableStateOf<MediaItem?>(null) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -225,9 +262,11 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     var profilesOpen by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
     var topChromePx by remember { mutableIntStateOf(0) }
-    var bottomChromePx by remember { mutableIntStateOf(0) }
+    val bottomChrome = LocalBottomChrome.current
+    DisposableEffect(bottomChrome) { onDispose { bottomChrome.shellPx = 0 } }
     val haze = rememberHazeState()
     val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
+    val friendPicker by viewModel.friendPicker.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
     val spacing = Multiplex.spacing
     val density = LocalDensity.current
@@ -265,30 +304,29 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
 
     BackHandler(enabled = destination != Destination.Home) { destination = Destination.Home }
 
-    // Opening a room, from a card, a title or a link, plays its video, or shows its sheet when the
-    // video is unavailable. Home waits underneath, with the room's card in view to come back to.
+    // Joining a room, from a card or a link, plays its video; a room you start, or one whose video is
+    // unavailable, opens its lobby. Home waits underneath, with the room's card in view to come back to.
     val activeRoom = together as? TogetherState.InRoom
     val roomId = activeRoom?.room?.id
     LaunchedEffect(roomId) {
-        if (roomId != null) {
-            page = null
-            details = null
-            closeSearch()
-            destination = Destination.Home
-            homeList.scrollToItem(0)
-            if (activeRoom.itemRatingKey != null) {
-                playerOpen = true
-                roomSheetOpen = false
-            } else {
-                roomSheetOpen = true
-            }
-        } else {
+        if (roomId == null) {
+            lastAutoOpenedRoomId = null
             roomSheetOpen = false
+            return@LaunchedEffect
         }
+        val entry = WatchTogether.entry(activeRoom, lastAutoOpenedRoomId) ?: return@LaunchedEffect
+        lastAutoOpenedRoomId = roomId
+        page = null
+        details = null
+        closeSearch()
+        destination = Destination.Home
+        playerOpen = entry == RoomEntry.Player
+        roomSheetOpen = entry == RoomEntry.Lobby
+        homeList.scrollToItem(0)
     }
 
     // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
-    val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.quarter, bottom = bottomChromePx.toDp()) }
+    val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.quarter, bottom = bottomChrome.shellPx.toDp()) }
 
     CompositionLocalProvider(LocalImages provides images) {
     Box(Modifier.fillMaxSize()) {
@@ -350,7 +388,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height },
                         below = libraryStrip,
                     )
-                    Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomChromePx = it.height }.navigationBarsPadding().padding(spacing.half)) {
+                    Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomChrome.shellPx = it.height }.navigationBarsPadding().padding(spacing.half)) {
                         MiniPlayerSlot(viewModel, onOpen = openPlayer)
                     }
                 }
@@ -381,7 +419,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 // capsule and are fully hidden below it, so nothing shows beside the system gesture pill.
                 // The capsule frosts the content itself, so its blur still carries poster color.
                 BottomProtection(
-                    height = with(density) { bottomChromePx.toDp() } + spacing.gutter,
+                    height = with(density) { bottomChrome.shellPx.toDp() } + spacing.gutter,
                     solid = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FloatingNavBarLift,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
@@ -389,7 +427,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .onSizeChanged { bottomChromePx = it.height },
+                        .onSizeChanged { bottomChrome.shellPx = it.height },
                 ) {
                     MiniPlayerSlot(
                         viewModel,
@@ -456,6 +494,8 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                 },
             )
         }
+
+        friendPicker?.let { StartRoomSheet(it, viewModel) }
 
         if (serversOpen) {
             ServerSheet(
@@ -528,8 +568,9 @@ private fun PlayerSlot(viewModel: AppViewModel, serverName: String, together: To
     val status by viewModel.engine.status.collectAsStateWithLifecycle()
     (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.track == MediaTrack.Video }?.let {
         // Only the room's own item is synced; solo media in a room keeps speed and Up Next.
-        val synced = together != null && WatchTogether.syncs(together, it.nowPlaying.ratingKey)
-        PlayerOverlay(viewModel, it, serverName, synced, onClose = { onClose(synced) })
+        val room = (together as? TogetherState.InRoom)?.takeIf { room -> WatchTogether.syncs(room, it.nowPlaying.ratingKey) }
+        val sync = if (room == null) null else roomSyncStatus(viewModel, room)
+        MultiplexDarkTheme { PlayerOverlay(viewModel, it, serverName, sync, onClose = { onClose(sync != null) }) }
     }
 }
 
@@ -637,10 +678,14 @@ private data class SkipFlash(val skip: Skip, val serial: Int)
  * Full-screen video with the shared transport; predictive back shrinks the surface as you swipe.
  * Adds on-screen subtitles, Skip Intro / Credits and Up Next prompts from Plex markers, an audio
  * and subtitle picker, a quality picker wired to the PMS transcoder, a speed picker that is
- * hidden in Watch Together (SyncPlay owns the rate), and error recovery.
+ * hidden in Watch Together (SyncPlay owns the rate), and error recovery. [sync] is null for solo
+ * playback. Always inside [MultiplexDarkTheme]: letterboxing and chrome are dark in light mode too.
  */
 @Composable
-private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, serverName: String, synced: Boolean, onClose: () -> Unit) {
+private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active, serverName: String, sync: SyncStatus?, onClose: () -> Unit) {
+    val synced = sync != null
+    val bottomChrome = LocalBottomChrome.current
+    DisposableEffect(bottomChrome) { onDispose { bottomChrome.playerPx = null } }
     var backProgress by remember { mutableFloatStateOf(0f) }
     var sheet by remember(synced) { mutableStateOf<PlayerSheet?>(null) }
     val details by viewModel.playing.collectAsStateWithLifecycle()
@@ -741,7 +786,11 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 modifier = Modifier.align(Alignment.Center).safeDrawingPadding(),
             )
         }
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), horizontalAlignment = Alignment.End) {
+        if (!pip && (chrome || pinned)) MultiplexPlayerHeader(status.nowPlaying.title, sync, onClose, Modifier.align(Alignment.TopCenter))
+        Column(
+            Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomChrome.playerPx = it.height }.navigationBarsPadding(),
+            horizontalAlignment = Alignment.End,
+        ) {
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = spacing.half))
             if (pip || (!chrome && !pinned)) return@Column
             PromptPill(
@@ -752,10 +801,8 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             )
             MultiplexTransport(
                 status = status,
-                synced = synced,
                 onPlayPause = { viewModel.setPaused(!status.paused, status.positionMs) },
                 onSeek = viewModel::seek,
-                onClose = onClose,
                 onScrubbing = { scrubbing = it },
             ) {
                 if (activity?.supportsPip == true) {
@@ -774,6 +821,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                 if (!synced && !status.nowPlaying.live) {
                     TextButton(onClick = { sheet = PlayerSheet.Speed }) {
                         Icon(Icons.Default.Speed, null)
+                        Spacer(Modifier.width(spacing.quarter))
                         Text(speedLabel(status.rate.toDouble()), maxLines = 1, softWrap = false)
                     }
                 }

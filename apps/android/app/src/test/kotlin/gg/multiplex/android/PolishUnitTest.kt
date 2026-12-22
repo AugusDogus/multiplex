@@ -4,14 +4,28 @@ import gg.multiplex.android.playback.PlayerTracks
 import gg.multiplex.android.playback.TrackLabels
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
+import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.core.media.Stream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PolishUnitTest {
     private fun option(index: Int, type: TrackType, label: String, codec: String? = null, channels: Int? = null, forced: Boolean = false, hearingImpaired: Boolean = false) =
         TrackOption(type, groupIndex = index, trackIndex = 0, label = label, language = null, selected = false, codec = codec, channels = channels, forced = forced, hearingImpaired = hearingImpaired)
+
+    // Notices
+
+    @Test
+    fun `a long notice stays up longer and moves its action under the text`() {
+        val short = Notice("Invites sent.") {}
+        val long = Notice("Skip Intro, subtitles and track names are unavailable for this title.") {}
+        assertFalse(short.isLong)
+        assertTrue(long.isLong)
+        assertTrue(long.durationMs > short.durationMs)
+    }
 
     // Track disambiguation
 

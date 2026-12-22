@@ -239,6 +239,22 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
+    fun `a saved position without a duration takes it from the server before syncing`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            pms.enqueue(MockResponse.Builder().code(200).body("""{"MediaContainer":{"Metadata":[{"ratingKey":"42","key":"/library/metadata/42","type":"movie","title":"Heat","duration":100000}]}}""").build())
+            pms.enqueue(MockResponse.Builder().code(200).build())
+            val entry = PendingProgress(kid.key("42"), 5_000, null, scrobbled = false)
+            val result = OfflineSync.flush(LibraryClient(PlexHttp(OkHttpClient(), identity)), ProgressQueue(listOf(entry)), "kid-uuid", listOf(pms.verified()))
+            assertEquals(listOf(entry), result.synced)
+            assertEquals("/library/metadata/42", pms.takeRequest().url.encodedPath)
+            val timeline = pms.takeRequest().url
+            assertEquals("5000", timeline.queryParameter("time"))
+            assertEquals("100000", timeline.queryParameter("duration"))
+        }
+    }
+
+    @Test
     fun `a failed sync keeps the entry queued and reports why`() = runTest {
         MockWebServer().use { pms ->
             pms.start()
