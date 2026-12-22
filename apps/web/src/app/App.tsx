@@ -1145,7 +1145,7 @@ export function App() {
     );
   }
 
-  async function switchServer(machineIdentifier: string) {
+  async function switchServer(machineIdentifier: string, nextView: View = home) {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     const token = session.token;
@@ -1160,7 +1160,7 @@ export function App() {
     Storage.saveServer(server.machineIdentifier);
     known.current.clear();
     setNotice(result.success.notice);
-    go(home, idle, "replace");
+    go(nextView, idle, "replace");
     setScreen((now) =>
       now.kind === "Ready" && now.ready.session.token === token
         ? {
@@ -1204,6 +1204,22 @@ export function App() {
     setPinned(owner, before);
     setNotice(
       `${describe(result.failure)} ${LibraryTabs.title(library)} is shown ${action === "pin" ? "unpinned" : "pinned"} again here; reload to see what Plex has saved.`,
+    );
+  }
+
+  async function unpinSource(source: PinnedSource) {
+    if (pinSaving.kind === "Saving") return;
+    const owner = ownerOf(current);
+    const before = catalog.pinned;
+    setPinned(owner, SidebarPins.apply(before, source, "unpin"));
+    setPinSaving({ kind: "Saving", sectionKey: source.directoryID });
+    const result = await runResult(client.togglePinnedSource(session, source, "unpin"));
+    setPinSaving({ kind: "Idle" });
+    if (Result.isSuccess(result)) return setPinned(owner, result.success);
+    if (!owns(readyRef.current, owner)) return;
+    setPinned(owner, before);
+    setNotice(
+      `${describe(result.failure)} ${source.title ?? `Library ${source.directoryID}`} is shown pinned again here; reload to see what Plex has saved.`,
     );
   }
 
@@ -1340,12 +1356,11 @@ export function App() {
     return [];
   })();
 
-  async function toggleWatched(item: MediaItem) {
-    const watched = Library.isWatched(item);
+  async function setWatched(item: MediaItem, watched: boolean) {
     const result = await runResult(
       watched
-        ? client.unscrobble(catalog.server, item.ratingKey)
-        : client.scrobble(catalog.server, item.ratingKey),
+        ? client.scrobble(catalog.server, item.ratingKey)
+        : client.unscrobble(catalog.server, item.ratingKey),
     );
     if (Result.isFailure(result)) {
       setNotice(describe(result.failure));
@@ -1356,7 +1371,8 @@ export function App() {
 
   const posterActions = {
     isWatched: (item: MediaItem) => Library.isWatched(item),
-    onToggleWatched: (item: MediaItem) => void toggleWatched(item),
+    hasWatchProgress: (item: MediaItem) => Library.hasWatchProgress(item),
+    onSetWatched: (item: MediaItem, watched: boolean) => void setWatched(item, watched),
     isOnWatchlist: (item: MediaItem) => {
       if (watchlist.kind !== "Known" || item.type === "episode") return undefined;
       const key = Watchlist.keyOf(item);
@@ -1378,15 +1394,19 @@ export function App() {
               servers={servers}
               libraries={catalog.libraries}
               channels={catalog.channels}
-              pinned={pinnedTabs}
+              pinned={catalog.pinned}
               current={currentRouteVal}
               pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
               onNavigate={navigate}
               onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+              onOpenServerSection={(machineIdentifier, sectionKey) =>
+                void switchServer(machineIdentifier, { kind: "Section", sectionKey })
+              }
               onOpenLiveTv={() => openLibrary("liveTv")}
               onTogglePin={(library, isPinned) =>
                 void togglePin(library, isPinned ? "unpin" : "pin")
               }
+              onUnpinSource={(source) => void unpinSource(source)}
               onSwitchServer={(id) => void switchServer(id)}
               onSettings={() => open({ kind: "Settings" })}
               onSignOut={signOut}

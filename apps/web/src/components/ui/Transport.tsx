@@ -935,7 +935,7 @@ export function Transport(props: TransportProps) {
                 aria-label={time.paused ? "Play" : "Pause"}
                 onClick={togglePlay}
               >
-                <PlayerIcon name={time.paused ? "play" : "pause"} />
+                <PlayerIcon name={time.paused ? "play" : "pause"} className="size-6" />
               </button>
               <button
                 type="button"

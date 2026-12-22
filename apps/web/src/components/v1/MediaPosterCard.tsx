@@ -3,6 +3,7 @@ import {
   BookmarkCheck,
   Check,
   CirclePlay,
+  EyeOff,
   FileText,
   Info,
   ListPlus,
@@ -38,8 +39,8 @@ export interface MediaPosterCardProps {
   readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
   readonly onPlay?: (() => void) | undefined;
   readonly onWatchTogether?: (() => void) | undefined;
-  readonly onToggleWatched?: (() => void) | undefined;
-  readonly watched?: boolean | undefined;
+  readonly onMarkWatched?: (() => void) | undefined;
+  readonly onMarkUnwatched?: (() => void) | undefined;
   readonly onToggleWatchlist?: (() => void) | undefined;
   readonly onWatchlist?: boolean | undefined;
   readonly onAddToPlaylist?: (() => void) | undefined;
@@ -77,8 +78,8 @@ export function MediaPosterCard({
   onNavigateClick,
   onPlay,
   onWatchTogether,
-  onToggleWatched,
-  watched,
+  onMarkWatched,
+  onMarkUnwatched,
   onToggleWatchlist,
   onWatchlist,
   onAddToPlaylist,
@@ -95,7 +96,8 @@ export function MediaPosterCard({
     onWatchTogether ||
     onRemoveFromContinueWatching ||
     onPlay ||
-    onToggleWatched ||
+    onMarkWatched ||
+    onMarkUnwatched ||
     onToggleWatchlist ||
     onAddToPlaylist ||
     onGetInfo,
@@ -264,10 +266,16 @@ export function MediaPosterCard({
                     Watch Together
                   </MenuItem>
                 ) : null}
-                {onToggleWatched ? (
-                  <MenuItem onClick={onToggleWatched}>
+                {onMarkWatched ? (
+                  <MenuItem onClick={onMarkWatched}>
                     <Check />
-                    {watched ? "Mark as Unplayed" : "Mark as Played"}
+                    Mark as Watched
+                  </MenuItem>
+                ) : null}
+                {onMarkUnwatched ? (
+                  <MenuItem onClick={onMarkUnwatched}>
+                    <EyeOff />
+                    Mark as Unwatched
                   </MenuItem>
                 ) : null}
                 {onToggleWatchlist ? (
@@ -308,7 +316,7 @@ export function MediaPosterCard({
               onClick={onPlay}
               aria-label={`Play ${title}`}
             >
-              <Play className="fill-current" />
+              <Play className="ml-0.5 fill-current" />
             </Button>
           </div>
         ) : null}

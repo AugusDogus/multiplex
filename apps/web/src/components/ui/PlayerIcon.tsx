@@ -1,13 +1,19 @@
 import type { ReactNode } from "react";
 import { cn } from "~/lib/utils";
 
-/** Lucide stroke icons (ISC), inlined so the player needs no icon dependency. */
+/** Lucide stroke icons (ISC), plus solid optically-centered transport glyphs for play/pause. */
 const paths = {
-  play: <polygon points="6 3 20 12 6 21 6 3" />,
+  play: (
+    <path
+      d="M7.75 6.35Q7.75 4.75 9.14 5.54L19.11 11.21Q20.5 12 19.11 12.79L9.14 18.46Q7.75 19.25 7.75 17.65Z"
+      fill="currentColor"
+      stroke="none"
+    />
+  ),
   pause: (
     <>
-      <rect x="14" y="4" width="4" height="16" rx="1" />
-      <rect x="6" y="4" width="4" height="16" rx="1" />
+      <rect x="6.5" y="4.75" width="4" height="14.5" rx="1.25" fill="currentColor" stroke="none" />
+      <rect x="13.5" y="4.75" width="4" height="14.5" rx="1.25" fill="currentColor" stroke="none" />
     </>
   ),
   skipBack: (
@@ -139,10 +145,18 @@ const paths = {
 export type PlayerIconName = keyof typeof paths;
 
 /** Decorative: the owning button carries the accessible label. Sized by `.mpx-player-icon`. */
-export function PlayerIcon(props: { readonly name: PlayerIconName; readonly small?: boolean }) {
+export function PlayerIcon(props: {
+  readonly name: PlayerIconName;
+  readonly small?: boolean;
+  readonly className?: string;
+}) {
   return (
     <svg
-      className={cn("mpx-player-icon shrink-0", props.small === true ? "size-4" : "size-5")}
+      className={cn(
+        "mpx-player-icon shrink-0",
+        props.small === true ? "size-4" : "size-5",
+        props.className,
+      )}
       data-size={props.small === true ? "small" : undefined}
       viewBox="0 0 24 24"
       fill="none"

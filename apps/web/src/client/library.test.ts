@@ -272,9 +272,14 @@ describe("streams and markers", () => {
     expect(Library.isWatched({ ...movie("1"), viewCount: 1 })).toBe(true);
     expect(Library.isWatched({ ...movie("1"), viewCount: 1, viewOffset: 5 })).toBe(false);
     expect(Library.isWatched(movie("1"))).toBe(false);
+    expect(Library.hasWatchProgress(movie("1"))).toBe(false);
+    expect(Library.hasWatchProgress({ ...movie("1"), viewOffset: 5 })).toBe(true);
+    expect(Library.hasWatchProgress({ ...movie("1"), viewCount: 1 })).toBe(true);
     const show = { ...movie("2"), type: "show" };
     expect(Library.isWatched({ ...show, leafCount: 4, viewedLeafCount: 4 })).toBe(true);
     expect(Library.isWatched({ ...show, leafCount: 4, viewedLeafCount: 3 })).toBe(false);
+    expect(Library.hasWatchProgress({ ...show, leafCount: 4, viewedLeafCount: 0 })).toBe(false);
+    expect(Library.hasWatchProgress({ ...show, leafCount: 4, viewedLeafCount: 3 })).toBe(true);
     expect(Library.episodeCode({ ...movie("3"), type: "episode", parentIndex: 1, index: 2 })).toBe(
       "S1 · E2",
     );

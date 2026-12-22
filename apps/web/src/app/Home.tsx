@@ -149,10 +149,18 @@ export function ItemTile(props: {
           ? () => props.onWatchTogether?.(item)
           : undefined
       }
-      onToggleWatched={
-        actions && Library.canMarkWatched(item) ? () => actions.onToggleWatched(item) : undefined
+      onMarkWatched={
+        actions && Library.canMarkWatched(item) && !actions.isWatched(item)
+          ? () => actions.onSetWatched(item, true)
+          : undefined
       }
-      watched={actions?.isWatched(item)}
+      onMarkUnwatched={
+        actions &&
+        Library.canMarkWatched(item) &&
+        (actions.isWatched(item) || actions.hasWatchProgress(item))
+          ? () => actions.onSetWatched(item, false)
+          : undefined
+      }
       onToggleWatchlist={
         actions && watchlisted !== undefined
           ? () => actions.onToggleWatchlist(item, !watchlisted)
@@ -295,12 +303,19 @@ export function Home(props: HomeProps) {
                 onWatchTogether={
                   !loading && canWatchTogether(item) ? () => props.onWatchTogether(item) : undefined
                 }
-                onToggleWatched={
-                  !loading && actions && Library.canMarkWatched(item)
-                    ? () => actions.onToggleWatched(item)
+                onMarkWatched={
+                  !loading && actions && Library.canMarkWatched(item) && !actions.isWatched(item)
+                    ? () => actions.onSetWatched(item, true)
                     : undefined
                 }
-                watched={!loading ? actions?.isWatched(item) : undefined}
+                onMarkUnwatched={
+                  !loading &&
+                  actions &&
+                  Library.canMarkWatched(item) &&
+                  (actions.isWatched(item) || actions.hasWatchProgress(item))
+                    ? () => actions.onSetWatched(item, false)
+                    : undefined
+                }
                 onToggleWatchlist={
                   !loading && actions && actions.isOnWatchlist(item) !== undefined
                     ? () => actions.onToggleWatchlist(item, !actions.isOnWatchlist(item))
@@ -431,12 +446,19 @@ export function Home(props: HomeProps) {
                       ? () => props.onWatchTogether(item)
                       : undefined
                   }
-                  onToggleWatched={
-                    !loading && actions && Library.canMarkWatched(item)
-                      ? () => actions.onToggleWatched(item)
+                  onMarkWatched={
+                    !loading && actions && Library.canMarkWatched(item) && !actions.isWatched(item)
+                      ? () => actions.onSetWatched(item, true)
                       : undefined
                   }
-                  watched={!loading ? actions?.isWatched(item) : undefined}
+                  onMarkUnwatched={
+                    !loading &&
+                    actions &&
+                    Library.canMarkWatched(item) &&
+                    (actions.isWatched(item) || actions.hasWatchProgress(item))
+                      ? () => actions.onSetWatched(item, false)
+                      : undefined
+                  }
                   onToggleWatchlist={
                     !loading && actions && actions.isOnWatchlist(item) !== undefined
                       ? () => actions.onToggleWatchlist(item, !actions.isOnWatchlist(item))

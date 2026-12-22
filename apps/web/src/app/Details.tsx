@@ -535,35 +535,54 @@ function WatchedToggle(props: {
 }) {
   const { client, server, item } = props;
   const [watched, setWatched] = useState(() => Library.isWatched(item));
+  const [hasProgress, setHasProgress] = useState(() => Library.hasWatchProgress(item));
   const [state, setState] = useState<
     | { readonly kind: "Idle" }
-    | { readonly kind: "Saving" }
+    | { readonly kind: "Saving"; readonly target: boolean }
     | { readonly kind: "Failed"; readonly message: string }
   >({ kind: "Idle" });
-  async function toggle() {
-    setState({ kind: "Saving" });
+  async function set(target: boolean) {
+    setState({ kind: "Saving", target });
     const result = await runResult(
-      watched ? client.unscrobble(server, item.ratingKey) : client.scrobble(server, item.ratingKey),
+      target ? client.scrobble(server, item.ratingKey) : client.unscrobble(server, item.ratingKey),
     );
     if (Result.isFailure(result))
       return setState({ kind: "Failed", message: describe(result.failure) });
-    setWatched(!watched);
+    setWatched(target);
+    setHasProgress(target);
     setState({ kind: "Idle" });
     props.onChanged();
   }
+  const showMarkWatched = !watched;
+  const showMarkUnwatched = watched || hasProgress;
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-pressed={watched}
-        loading={state.kind === "Saving"}
-        onClick={toggle}
-      >
-        <Check />
-        {watched ? "Mark Unwatched" : "Mark Watched"}
-      </Button>
+      {showMarkWatched ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={state.kind === "Saving"}
+          loading={state.kind === "Saving" && state.target}
+          onClick={() => void set(true)}
+        >
+          <Check />
+          Mark Watched
+        </Button>
+      ) : null}
+      {showMarkUnwatched ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={state.kind === "Saving"}
+          loading={state.kind === "Saving" && !state.target}
+          onClick={() => void set(false)}
+        >
+          <EyeOff />
+          Mark Unwatched
+        </Button>
+      ) : null}
       {state.kind === "Failed" ? (
         <p className="text-destructive text-sm" role="alert">
           {state.message}

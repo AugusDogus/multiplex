@@ -3,7 +3,8 @@ import type { MediaItem } from "../client/library";
 
 export interface PosterActionsContextValue {
   readonly isWatched: (item: MediaItem) => boolean;
-  readonly onToggleWatched: (item: MediaItem) => void;
+  readonly hasWatchProgress: (item: MediaItem) => boolean;
+  readonly onSetWatched: (item: MediaItem, watched: boolean) => void;
   readonly isOnWatchlist: (item: MediaItem) => boolean | undefined;
   readonly onToggleWatchlist: (item: MediaItem, on: boolean) => void;
   readonly onAddToPlaylist: (item: MediaItem) => void;

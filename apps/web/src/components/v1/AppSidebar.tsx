@@ -21,12 +21,13 @@ import {
   Users,
 } from "lucide-react";
 import { useState } from "react";
-import type { Destination, PinnedTab } from "~/app/Header";
+import type { Destination } from "~/app/Header";
 import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
 import type { Channel, Library, MediaKind } from "~/client/library";
+import type { PinnedSource } from "~/client/pinnedSources";
 import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
 import {
   Menu,
@@ -58,30 +59,38 @@ export interface AppSidebarProps {
   readonly servers: readonly VerifiedServer[];
   readonly libraries: readonly Library[];
   readonly channels: readonly Channel[];
-  readonly pinned: readonly PinnedTab[];
+  readonly pinned: readonly PinnedSource[];
   readonly current: Route;
   readonly pinningKey: string | null;
   readonly onNavigate: (destination: Destination) => void;
   readonly onOpenSection: (sectionKey: string) => void;
+  readonly onOpenServerSection: (machineIdentifier: string, sectionKey: string) => void;
   readonly onOpenLiveTv: () => void;
   readonly onTogglePin: (library: Library, pinned: boolean) => void;
+  readonly onUnpinSource: (source: PinnedSource) => void;
   readonly onSwitchServer: (machineIdentifier: string) => void;
   readonly onSettings: () => void;
   readonly onSignOut: () => void;
 }
 
-function libraryIcon(kind: MediaKind) {
-  switch (kind) {
+function sourceIcon(kindOrType: MediaKind | string | undefined) {
+  switch (kindOrType) {
     case "movies":
+    case "movie":
       return Film;
     case "tv":
+    case "show":
       return Tv;
     case "music":
+    case "artist":
       return Music;
     case "liveTv":
       return Radio;
     case "photos":
+    case "photo":
       return ImageIcon;
+    default:
+      return Film;
   }
 }
 
@@ -117,15 +126,30 @@ export function AppSidebar({
   pinningKey,
   onNavigate,
   onOpenSection,
+  onOpenServerSection,
   onOpenLiveTv,
   onTogglePin,
+  onUnpinSource,
   onSwitchServer,
   onSettings,
   onSignOut,
 }: AppSidebarProps) {
   const [page, setPage] = useState<"main" | "all">("main");
   const { isMobile, setOpenMobile } = useSidebar();
-  const pinnedKeys = new Set(pinned.map((tab) => tab.sectionKey));
+  const pinnedKeys = new Set(
+    pinned
+      .filter((entry) => entry.machineIdentifier === server.machineIdentifier)
+      .map((entry) => entry.directoryID),
+  );
+  const serverIds = new Set(servers.map((entry) => entry.machineIdentifier));
+  const visiblePins = pinned.filter((entry) => {
+    if (!serverIds.has(entry.machineIdentifier)) return false;
+    if (entry.machineIdentifier === server.machineIdentifier) {
+      const lib = libraries.find((candidate) => candidate.section.key === entry.directoryID);
+      return lib !== undefined && lib.items.length > 0;
+    }
+    return true;
+  });
   const closeMobile = () => setOpenMobile(false);
 
   const nonEmptyLibraries = libraries.filter((lib) => lib.items.length > 0);
@@ -189,40 +213,51 @@ export function AppSidebar({
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
-              {pinned.map((tab) => {
-                const lib = libraries.find((entry) => entry.section.key === tab.sectionKey);
-                const Icon = libraryIcon(lib?.kind ?? "movies");
+              {visiblePins.map((pin) => {
+                const isCurrentServer = pin.machineIdentifier === server.machineIdentifier;
+                const lib = isCurrentServer
+                  ? libraries.find((entry) => entry.section.key === pin.directoryID)
+                  : undefined;
+                const title = lib?.section.title ?? pin.title ?? `Library ${pin.directoryID}`;
+                const Icon = sourceIcon(lib?.kind ?? pin.sourceType);
                 const isActive =
-                  current.kind === "Section" && current.sectionKey === tab.sectionKey;
-                const isPending = pinningKey === tab.sectionKey;
+                  isCurrentServer &&
+                  current.kind === "Section" &&
+                  current.sectionKey === pin.directoryID;
+                const isPending = pinningKey === pin.directoryID;
                 return (
-                  <SidebarMenuItem key={tab.sectionKey}>
+                  <SidebarMenuItem key={`${pin.machineIdentifier}:${pin.directoryID}`}>
                     <SidebarMenuButton
                       isActive={isActive}
                       render={
                         <a
-                          href={Route.format({ kind: "Section", sectionKey: tab.sectionKey })}
+                          href={Route.format({ kind: "Section", sectionKey: pin.directoryID })}
                           onClick={(event) =>
                             InAppLink.follow(event, () => {
                               closeMobile();
-                              onOpenSection(tab.sectionKey);
+                              if (isCurrentServer) onOpenSection(pin.directoryID);
+                              else onOpenServerSection(pin.machineIdentifier, pin.directoryID);
                             })
                           }
                         />
                       }
                     >
                       <Icon />
-                      <span>{tab.title}</span>
+                      <span className="truncate">{title}</span>
                     </SidebarMenuButton>
-                    {lib ? (
-                      <SidebarSourceMenu
-                        title={tab.title}
-                        isPinned
-                        isPending={isPending}
-                        showOnHover
-                        onToggle={() => onTogglePin(lib, true)}
-                      />
-                    ) : null}
+                    <SidebarMenuAction
+                      showOnHover
+                      disabled={isPending}
+                      aria-label={`Unpin ${title}`}
+                      title={`Unpin ${title}`}
+                      onClick={() => (lib ? onTogglePin(lib, true) : onUnpinSource(pin))}
+                    >
+                      {isPending ? (
+                        <Spinner className="size-3.5" />
+                      ) : (
+                        <PinOff className="size-3.5" />
+                      )}
+                    </SidebarMenuAction>
                   </SidebarMenuItem>
                 );
               })}
@@ -295,7 +330,7 @@ export function AppSidebar({
               <SidebarGroupLabel>{server.name}</SidebarGroupLabel>
               <SidebarMenu>
                 {nonEmptyLibraries.map((lib) => {
-                  const Icon = libraryIcon(lib.kind);
+                  const Icon = sourceIcon(lib.kind);
                   const isPinned = pinnedKeys.has(lib.section.key);
                   const isActive =
                     current.kind === "Section" && current.sectionKey === lib.section.key;
@@ -319,13 +354,23 @@ export function AppSidebar({
                         <Icon />
                         <span>{lib.section.title}</span>
                       </SidebarMenuButton>
-                      <SidebarSourceMenu
-                        title={lib.section.title}
-                        isPinned={isPinned}
-                        isPending={isPending}
-                        showOnHover
-                        onToggle={() => onTogglePin(lib, isPinned)}
-                      />
+                      <SidebarMenuAction
+                        disabled={isPending}
+                        aria-label={
+                          isPinned ? `Unpin ${lib.section.title}` : `Pin ${lib.section.title}`
+                        }
+                        title={isPinned ? `Unpin ${lib.section.title}` : `Pin ${lib.section.title}`}
+                        className={isPinned ? "text-primary" : "text-muted-foreground"}
+                        onClick={() => onTogglePin(lib, isPinned)}
+                      >
+                        {isPending ? (
+                          <Spinner className="size-3.5" />
+                        ) : isPinned ? (
+                          <PinOff className="size-3.5" />
+                        ) : (
+                          <Pin className="size-3.5" />
+                        )}
+                      </SidebarMenuAction>
                     </SidebarMenuItem>
                   );
                 })}
@@ -504,41 +549,5 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
-  );
-}
-
-function SidebarSourceMenu({
-  title,
-  isPinned,
-  isPending,
-  showOnHover = false,
-  onToggle,
-}: {
-  readonly title: string;
-  readonly isPinned: boolean;
-  readonly isPending: boolean;
-  readonly showOnHover?: boolean;
-  readonly onToggle: () => void;
-}) {
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <SidebarMenuAction
-            showOnHover={showOnHover}
-            disabled={isPending}
-            aria-label={`${title} options`}
-          />
-        }
-      >
-        {isPending ? <Spinner className="size-3.5" /> : <MoreHorizontal />}
-      </MenuTrigger>
-      <MenuPopup align="end">
-        <MenuItem onClick={onToggle}>
-          {isPinned ? <PinOff /> : <Pin />}
-          <span>{isPinned ? "Unpin" : "Pin"}</span>
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
   );
 }
