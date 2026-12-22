@@ -1972,7 +1972,7 @@ static void test_pms_history(void) {
   assert(app.active_shelf == MPX_APP_CONTINUE_SHELF &&
          has_label(&app, "Continue Watching"));
   press_button(&app, MPX_BTN_ACCEPT);
-  assert(has_label(&app, "Resume") && has_label(&app, "Remove from Continue"));
+  assert(has_label(&app, "Resume") && has_label(&app, "Remove from Continue Watching"));
   press_button(&app, MPX_BTN_ACCEPT);
   assert(app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms == 5123);
 
@@ -2025,7 +2025,7 @@ static void test_pms_history(void) {
   press_button(&app, MPX_BTN_ACCEPT);
   assert(has_label(&app, "Mark Unwatched") &&
          !has_label(&app, "Mark Watched") &&
-         has_label(&app, "Remove from Continue"));
+         has_label(&app, "Remove from Continue Watching"));
   press_button(&app, MPX_BTN_DOWN);
   press_button(&app, MPX_BTN_DOWN);
   press_button(&app, MPX_BTN_DOWN);
@@ -2041,7 +2041,7 @@ static void test_pms_history(void) {
   press_button(&app, MPX_BTN_ACCEPT);
   assert(has_label(&app, "Mark Watched") &&
          has_label(&app, "Mark Unwatched") &&
-         has_label(&app, "Remove from Continue"));
+         has_label(&app, "Remove from Continue Watching"));
   press_button(&app, MPX_BTN_DOWN);
   press_button(&app, MPX_BTN_DOWN);
   f.method = "GET";
@@ -2054,7 +2054,7 @@ static void test_pms_history(void) {
   press_button(&app, MPX_BTN_ACCEPT);
   assert(has_label(&app, "Mark Unwatched") &&
          !has_label(&app, "Mark Watched") &&
-         !has_label(&app, "Remove from Continue"));
+         !has_label(&app, "Remove from Continue Watching"));
   for (unsigned i = 0; i < 3; ++i)
     press_button(&app, MPX_BTN_DOWN);
   f.path = "/:/unscrobble?identifier=com.plexapp.plugins.library&key=42";
@@ -2066,7 +2066,7 @@ static void test_pms_history(void) {
   press_button(&app, MPX_BTN_ACCEPT);
   assert(has_label(&app, "Mark Watched") &&
          !has_label(&app, "Mark Unwatched") &&
-         !has_label(&app, "Remove from Continue"));
+         !has_label(&app, "Remove from Continue Watching"));
   press_button(&app, MPX_BTN_BACK);
 
   /* Partially watched item in a pinned library + Continue Watching (all 7
@@ -2083,7 +2083,7 @@ static void test_pms_history(void) {
          has_label(&app, "Unpin Library") &&
          has_label(&app, "Mark Watched") &&
          has_label(&app, "Mark Unwatched") &&
-         has_label(&app, "Remove from Continue") &&
+         has_label(&app, "Remove from Continue Watching") &&
          has_label(&app, "Back to Library"));
   for (unsigned i = 0; i < 4; ++i)
     press_button(&app, MPX_BTN_DOWN);

@@ -1162,6 +1162,84 @@ static bool has_room_label(const MpxDrawList *list, const char *text) {
   return false;
 }
 
+static size_t count_focus_rings(const MpxDrawList *list) {
+  size_t rings = 0u;
+  for (size_t i = 0u; i < list->cmd_count; ++i) {
+    const MpxDrawCmd *c = &list->cmds[i];
+    rings += c->type == MPX_DRAW_ROUND_RECT_9SLICE && c->color == 0u &&
+             c->data.round_rect.border_color == MPX_FOCUS_OUTLINE_RGBA8;
+  }
+  return rings;
+}
+
+static const MpxDrawCmd *find_label(const MpxDrawList *list, const char *text) {
+  for (size_t i = 0u; i < list->cmd_count; ++i) {
+    const MpxDrawCmd *c = &list->cmds[i];
+    if (c->type == MPX_DRAW_GLYPH_RUN &&
+        strcmp(&list->text_arena[c->data.glyph_run.text_offset], text) == 0) {
+      return c;
+    }
+  }
+  return NULL;
+}
+
+/* Full-bleed picture and scrim, a clock that fits, a ringed skip button and a
+ * header that stays put between Home and the Room. Takes a copy of the app. */
+static void run_solo_hud_checks(MpxApp app) {
+  static MpxDrawList list;
+  const MpxTier tiers[] = {MPX_TIER_4, MPX_TIER_3, MPX_TIER_2};
+  for (size_t i = 0; i < 3u; ++i) {
+    const unsigned tier = (unsigned)tiers[i];
+    app.tier = tiers[i];
+    app.screen = MPX_SCREEN_PLAYER;
+    app.player_pos_ms = 1420000u;
+    app.player_dur_ms = 7680000u;
+    app.player_paused = false;
+    app.marker_count = 1u;
+    app.markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0u, 1500000u};
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render solo HUD");
+    const MpxRect vp = list.layout.viewport;
+    const MpxRect safe = list.layout.safe_rect;
+    EXPECT(list.cmds[0].type == MPX_DRAW_VIDEO_PLANE &&
+               list.cmds[0].flags == MPX_DRAW_FLAG_FULL_BLEED &&
+               list.cmds[0].rect.w == vp.w && list.cmds[0].rect.h == vp.h,
+           "solo video covers viewport, tier %u", tier);
+    int32_t scrim_bottom = 0;
+    for (size_t c = 0u; c < list.cmd_count; ++c) {
+      const MpxDrawCmd *cmd = &list.cmds[c];
+      if (cmd->type == MPX_DRAW_GRADIENT_QUAD) {
+        EXPECT(cmd->flags == MPX_DRAW_FLAG_FULL_BLEED && cmd->rect.w == vp.w,
+               "HUD scrim spans viewport, tier %u", tier);
+        scrim_bottom = cmd->rect.y + cmd->rect.h;
+      }
+    }
+    EXPECT(scrim_bottom == vp.h, "HUD scrim reaches the bottom, tier %u", tier);
+    const MpxDrawCmd *skip = find_label(&list, "Skip Intro");
+    EXPECT(skip != NULL && skip->rect.x + skip->rect.w == safe.x + safe.w - 16 &&
+               count_focus_rings(&list) == 1u,
+           "Skip Intro is ringed, 16px from the safe edge, tier %u", tier);
+    EXPECT(find_label(&list, "23:40 / 2:08:00") != NULL, "solo clock");
+    app.player_paused = true;
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render paused HUD");
+    const MpxDrawCmd *clock = find_label(&list, "Paused · 23:40 / 2:08:00");
+    EXPECT(clock != NULL &&
+               mpx_measure_text_px(app.tier, "Paused · 23:40 / 2:08:00",
+                                   clock->data.glyph_run.font_size_px) <=
+                   clock->rect.w,
+           "paused clock fits, tier %u", tier);
+
+    app.screen = MPX_SCREEN_HOME;
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render home header");
+    const MpxDrawCmd *brand = find_label(&list, "⌘ Multiplex");
+    MpxRect home = brand != NULL ? brand->rect : (MpxRect){0};
+    app.screen = MPX_SCREEN_ROOM;
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render room header");
+    brand = find_label(&list, "⌘ Multiplex");
+    EXPECT(brand != NULL && memcmp(&brand->rect, &home, sizeof(home)) == 0,
+           "header does not move between Home and Room, tier %u", tier);
+  }
+}
+
 static void run_app_controller_tests(void) {
   static MpxApp app;
   static MpxDrawList list;
@@ -1261,6 +1339,9 @@ static void run_app_controller_tests(void) {
   /* PIN Auth -> Home transition */
   EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH) == MPX_OK, "pin screen");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render pin");
+  EXPECT(has_room_label(&list, "Waiting for approval") &&
+             count_focus_rings(&list) == 1u,
+         "PIN shows its waiting state and rings only the focused button");
   MpxInputState inp = {0, MPX_BTN_ACCEPT, 0, 0};
   EXPECT(mpx_app_tick(&app, &inp, 1100u) == MPX_OK &&
              app.screen == MPX_SCREEN_HOME,
@@ -1304,6 +1385,7 @@ static void run_app_controller_tests(void) {
              app.player_kind == MPX_MEDIA_MOVIE && !app.player_in_room,
          "player vod started");
   EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render player vod");
+  run_solo_hud_checks(app);
 
   /* Switch to Live TV channel & test channel switcher */
   app.player_kind = MPX_MEDIA_LIVE_TV;
@@ -1373,13 +1455,13 @@ static void run_app_controller_tests(void) {
                has_room_label(&list, "Playing · Everyone is ready") &&
                has_room_label(&list, "23:40") &&
                has_room_label(&list, "2:08:00") &&
-               has_room_label(&list, "Pause") && has_room_label(&list, "Leave"),
+               has_room_label(&list, "Pause") && has_room_label(&list, "Leave Room"),
            "synced room title, presence, transport and clocks");
     app.sync.paused = true;
     app.seats[2].ready = false;
     EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
                has_room_label(&list, "Buffering: Maya") &&
-               has_room_label(&list, "Paused · Waiting for 1 viewer…") &&
+               has_room_label(&list, "Paused · Waiting for 1 viewer") &&
                has_room_label(&list, "▶ Play") &&
                !has_room_label(&list, "Offline") && !has_room_label(&list, "K"),
            "room reports only the present buffering viewer");
@@ -1392,7 +1474,7 @@ static void run_app_controller_tests(void) {
       int32_t width =
           mpx_measure_text_px(app.tier, txt, c->data.glyph_run.font_size_px);
       EXPECT(width <= c->rect.w, "room text '%s' fits", txt);
-      if (strcmp(txt, "▶ Play") == 0 || strcmp(txt, "Leave") == 0) {
+      if (strcmp(txt, "▶ Play") == 0 || strcmp(txt, "Leave Room") == 0) {
         EXPECT(c->rect.w <= width + 2 * c->rect.h, "compact control '%s'", txt);
       }
     }
@@ -2101,6 +2183,48 @@ static MpxStatus sidebar_http(void *ctx, const char *method, const char *url,
   return MPX_OK;
 }
 
+/* Default libraries, by demo and by Plex name, plus Continue Watching: at 480i
+ * no tab may be shortened. The wordmark gives way to the logo instead. */
+static void run_tier4_nav_tests(void) {
+  static MpxApp app;
+  static MpxDrawList list;
+  MpxAppConfig cfg = {"gamecube", "gc-01", MPX_TIER_4,
+                      UINT64_C(24) * 1024u * 1024u};
+  for (unsigned plex_names = 0; plex_names < 2u; ++plex_names) {
+    for (unsigned tabs = 5; tabs <= 6u; ++tabs) {
+      EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK &&
+                 mpx_app_seed_demo(&app) == MPX_OK,
+             "seed nav test");
+      if (plex_names)
+        strcpy(app.shelves[1].heading, "TV Shows");
+      if (tabs == 6u) {
+        app.shelves[MPX_APP_CONTINUE_SHELF] = app.shelves[0];
+        strcpy(app.shelves[MPX_APP_CONTINUE_SHELF].heading,
+               "Continue Watching");
+        app.active_shelf = MPX_APP_CONTINUE_SHELF;
+      }
+      EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK, "render nav");
+      unsigned seen = 0;
+      for (size_t i = 0; i < list.cmd_count; ++i) {
+        const MpxDrawCmd *cmd = &list.cmds[i];
+        if (cmd->type != MPX_DRAW_GLYPH_RUN || cmd->layer != 6u ||
+            cmd->rect.y != list.layout.safe_rect.y + 6)
+          continue;
+        const char *label = list.text_arena + cmd->data.glyph_run.text_offset;
+        EXPECT(strstr(label, "…") == NULL, "%u-tab nav shortened '%s'", tabs,
+               label);
+        ++seen;
+      }
+      EXPECT(seen == tabs, "expected %u nav tabs, got %u", tabs, seen);
+      EXPECT(tabs == 5u || (has_room_label(&list, "Continue") &&
+                            has_room_label(&list, "Continue Watching") &&
+                            has_room_label(&list, "⌘")),
+             "six tabs use the short tab, full heading and compact logo");
+    }
+  }
+  printf("  [PASS] Tier 4 nav fits five and six default tabs\n");
+}
+
 static void check_tabs(MpxApp *app, const char *const *names, size_t count) {
   static MpxDrawList list;
   EXPECT(mpx_app_render(app, &list, 16667) == MPX_OK, "render library tabs");
@@ -2628,7 +2752,7 @@ static void run_detail_watch_state_tests(void) {
              has_room_label(&list, "Unpin Library") &&
              has_room_label(&list, "Mark Watched") &&
              has_room_label(&list, "Mark Unwatched") &&
-             has_room_label(&list, "Remove from Continue") &&
+             has_room_label(&list, "Remove from Continue Watching") &&
              has_room_label(&list, "Back to Library"),
          "partially watched item renders all 7 detail options");
   const MpxTier tiers[] = {MPX_TIER_1, MPX_TIER_2, MPX_TIER_3, MPX_TIER_4};
@@ -2722,6 +2846,7 @@ int main(int argc, char **argv) {
   run_sidebar_tests();
   run_artwork_tests();
   run_artwork_pool_tests();
+  run_tier4_nav_tests();
   run_fb_render_tests();
 
   free(raw);

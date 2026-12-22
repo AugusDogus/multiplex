@@ -52,12 +52,16 @@ GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS)
 
 
 def deflicker_480i_column(
-    bitmap: List[List[int]], max_peak_delta: int = 16, lift_dot: bool = False
+    bitmap: List[List[int]],
+    max_peak_delta: int = 16,
+    lift_dot: bool = False,
+    on_baseline: bool = False,
 ) -> List[List[int]]:
     """
     Guarantee zero 1-scanline isolated vertical peaks or valleys exceeding
     max_peak_delta for CRT 480i interlace safety, while preserving clean Inter
-    letterforms and open dots on i/j.
+    letterforms and open dots on i/j. With on_baseline, the last input row sits
+    on the baseline and shares its contrast upward only, so no ink drops below.
     """
     h = len(bitmap)
     if h == 0:
@@ -66,6 +70,7 @@ def deflicker_480i_column(
     # Pad top/bottom by 2 rows so strokes/dots can expand outward without clipping
     out = [[0] * w for _ in range(2)] + [row[:] for row in bitmap] + [[0] * w for _ in range(2)]
     ph = len(out)
+    baseline_row = h + 1 if on_baseline else ph
 
     # Pass 0 (dotted glyphs only): expand narrow 1px gap under the dot of i/j by
     # shifting the entire dot upward 1px uniformly rather than filling the gap.
@@ -84,7 +89,7 @@ def deflicker_480i_column(
             out[gap_y - 1] = [0] * w
 
     # Convergent vertical peak & valley relaxation (strictly <= max_peak_delta)
-    for _ in range(48):
+    for _ in range(96):
         changed = False
         for x in range(w):
             for y in range(1, ph - 1):
@@ -98,7 +103,11 @@ def deflicker_480i_column(
                 valley = min(u, d) - c > max_peak_delta
                 if not (peak or valley):
                     continue
-                above = abs(c - u) < abs(c - d) or (u == d and y < ph // 2)
+                above = (
+                    y >= baseline_row
+                    or abs(c - u) < abs(c - d)
+                    or (u == d and y < ph // 2)
+                )
                 other = y - 1 if above else y + 1
                 diff = c - out[other][x]
                 shift = (abs(diff) - max_peak_delta + 1) // 2
@@ -352,24 +361,29 @@ def rasterize_glyph(
     if bbox is None:
         return (0, 0, 0, 0, max(1, advance), b"")
 
-    # Include 1px top/bottom margin before deflicker so expansion doesn't clip
+    # Include a 1px margin so expansion doesn't clip. Glyphs standing on the
+    # baseline end exactly there, which the deflicker pass must not cross.
+    on_baseline = deflicker and bbox[3] == base_y
     x0 = max(0, bbox[0] - 1)
     y0 = max(0, bbox[1] - 1)
     x1 = min(cw, bbox[2] + 1)
-    y1 = min(ch_px, bbox[3] + 1)
+    y1 = bbox[3] if on_baseline else min(ch_px, bbox[3] + 1)
 
     rows = [[img.getpixel((x, y)) for x in range(x0, x1)] for y in range(y0, y1)]
     y_pad = 0
     if deflicker:
         # At an 8px x-height, three horizontal strokes leave two single-row
-        # counters. Give each counter a second scanline, sharing the extra
-        # height evenly above and below the ink (optical overshoot).
+        # counters. Give the one that identifies the letter (the bowl of a, the
+        # upper counter of e and s) a second scanline, growing 1px above the
+        # x-height so the baseline stays level.
         if ch in "aes" and bbox[3] - bbox[1] == 8:
-            rows.insert(7, rows[6][:])
-            rows.insert(4, rows[3][:])
+            counter = 6 if ch == "a" else 3
+            rows.insert(counter + 1, rows[counter][:])
             y0 -= 1
         lift_dot = codepoint in (ord("i"), ord("j"))
-        rows = deflicker_480i_column(rows, max_peak_delta=16, lift_dot=lift_dot)
+        rows = deflicker_480i_column(
+            rows, max_peak_delta=16, lift_dot=lift_dot, on_baseline=on_baseline
+        )
         y_pad = 2
 
     # Re-trim fully zero rows/cols

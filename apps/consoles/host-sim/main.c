@@ -1491,6 +1491,22 @@ static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
   double rad = (double)radius;
   uint8_t cmask = corner_mask == 0u ? (uint8_t)MPX_CORNER_ALL : corner_mask;
 
+  /* Aspect-preserving cover crop, as in mpx_fb_render.c draw_texture_quad:
+   * full-bleed artwork (not UI) keeps the top 20% bias, the rest is centered. */
+  double full_w = (double)rc.w / (u1 - u0);
+  double full_h = (double)rc.h / (v1 - v0);
+  double fill = ((double)tex->w * full_h) / ((double)tex->h * full_w);
+  if (fill > 1.0) {
+    double span = 1.0 / fill;
+    double start = (1.0 - span) * 0.5;
+    u0 = start + span * u0;
+    u1 = start + span * u1;
+  } else {
+    double start = (1.0 - fill) * (mark_ui ? 0.5 : 0.2);
+    v0 = start + fill * v0;
+    v1 = start + fill * v1;
+  }
+
   for (int32_t dy = 0; dy < rc.h; ++dy) {
     int32_t y = (int32_t)rc.y + dy;
     double py = (double)dy + 0.5;
@@ -1514,6 +1530,36 @@ static void draw_textured_quad_cmd(SimRaster *r, MpxRect rc, uint32_t tex_id,
       put_pixel_clipped_dither(r, x, y, cf.r, cf.g, cf.b, cov * 255.0, mark_ui);
     }
   }
+}
+
+/* Letterboxes the decoded picture inside its plane, as in mpx_fb_render.c
+ * draw_video_plane: the picture's own dimensions decide the fit. */
+static void draw_video_plane_cmd(SimRaster *r, const MpxDrawCmd *cmd) {
+  const uint32_t plane_id = cmd->data.video_plane.plane_id;
+  const SimTexture *tex = sim_get_texture(r, plane_id, true);
+  if (tex == NULL) {
+    return;
+  }
+  const MpxRect rc = cmd->rect;
+  const bool mark_ui = (cmd->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u;
+  uint16_t radius = cmd->data.video_plane.radius_px;
+  draw_rect_aa(r, rc, cmd->data.video_plane.letterbox_color, 0u, 0u, radius,
+               mark_ui);
+
+  int32_t fit_w = rc.w;
+  int32_t fit_h = (int32_t)(((int64_t)rc.w * tex->h) / tex->w);
+  if (fit_h > rc.h) {
+    fit_h = rc.h;
+    fit_w = (int32_t)(((int64_t)rc.h * tex->w) / tex->h);
+  }
+  if (fit_w != rc.w || fit_h != rc.h) {
+    radius = 0u; /* The bars, not the picture, meet the rounded corners. */
+  }
+  MpxRect fit = {(int16_t)(rc.x + (rc.w - fit_w) / 2),
+                 (int16_t)(rc.y + (rc.h - fit_h) / 2), (int16_t)fit_w,
+                 (int16_t)fit_h};
+  draw_textured_quad_cmd(r, fit, plane_id, true, 0u, 0u, 4096u, 4096u, radius,
+                         MPX_CORNER_ALL, mark_ui);
 }
 
 /* ============================================================================
@@ -1719,10 +1765,7 @@ static MpxStatus sim_gfx_submit(void *ctx, const MpxDrawList *list) {
             (c->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u);
         break;
       case MPX_DRAW_VIDEO_PLANE:
-        draw_textured_quad_cmd(r, c->rect, c->data.video_plane.plane_id, true,
-                               0u, 0u, 4096u, 4096u,
-                               c->data.video_plane.radius_px, MPX_CORNER_ALL,
-                               (c->flags & MPX_DRAW_FLAG_FULL_BLEED) == 0u);
+        draw_video_plane_cmd(r, c);
         break;
       case MPX_DRAW_GLYPH_RUN:
         draw_glyph_run_cmd(r, list, c);
@@ -2593,7 +2636,8 @@ int main(int argc, char **argv) {
 
   /* Verify remaining Tier 4 screens through the 480i gate */
   (void)mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH);
-  if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-pin")) {
+  snprintf(path_buf, sizeof(path_buf), "%s/tier4-pin.png", out_dir);
+  if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-pin")) {
     all_ok = false;
   }
   (void)mpx_app_set_screen(&app, MPX_SCREEN_DETAIL);
@@ -2602,14 +2646,14 @@ int main(int argc, char **argv) {
   }
   (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
   snprintf(path_buf, sizeof(path_buf), "%s/tier4-player.png", out_dir);
-  if (!render_scene(&app, &list, &r_t4, use_live_server ? path_buf : NULL,
-                    true, "tier4-player")) {
+  if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-player")) {
     all_ok = false;
   }
   if (app.is_demo_mode) {
     app.marker_count = 1;
     app.markers[0] = (MpxMarker){MPX_MARKER_INTRO, 0, 1500000};
-    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-intro"))
+    snprintf(path_buf, sizeof(path_buf), "%s/tier4-intro.png", out_dir);
+    if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-intro"))
       all_ok = false;
     app.markers[0].type = MPX_MARKER_CREDITS;
     if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-credits"))
@@ -2619,7 +2663,8 @@ int main(int argc, char **argv) {
     seed_partially_watched(&app);
     app.active_shelf = MPX_APP_CONTINUE_SHELF;
     (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
-    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-continue"))
+    snprintf(path_buf, sizeof(path_buf), "%s/tier4-continue.png", out_dir);
+    if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-continue"))
       all_ok = false;
     open_longest_detail(&app);
     snprintf(path_buf, sizeof(path_buf), "%s/tier4-detail.png", out_dir);
@@ -2684,6 +2729,16 @@ int main(int argc, char **argv) {
   (void)mpx_app_set_screen(&app, MPX_SCREEN_ROOM);
   snprintf(path_buf, sizeof(path_buf), "%s/tier2-room.png", out_dir);
   if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-room")) {
+    all_ok = false;
+  }
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_PIN_AUTH);
+  snprintf(path_buf, sizeof(path_buf), "%s/tier2-pin.png", out_dir);
+  if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-pin")) {
+    all_ok = false;
+  }
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_PLAYER);
+  snprintf(path_buf, sizeof(path_buf), "%s/tier2-player.png", out_dir);
+  if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-player")) {
     all_ok = false;
   }
   if (app.is_demo_mode) {
