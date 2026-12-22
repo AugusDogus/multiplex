@@ -1,4 +1,17 @@
-import { CirclePlay, Info, MoreHorizontal, Play, Radio, Trash2, Users } from "lucide-react";
+import {
+  Bookmark,
+  BookmarkCheck,
+  Check,
+  CirclePlay,
+  FileText,
+  Info,
+  ListPlus,
+  MoreHorizontal,
+  Play,
+  Radio,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { useServerImage } from "~/app/serverImages";
@@ -25,6 +38,12 @@ export interface MediaPosterCardProps {
   readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
   readonly onPlay?: (() => void) | undefined;
   readonly onWatchTogether?: (() => void) | undefined;
+  readonly onToggleWatched?: (() => void) | undefined;
+  readonly watched?: boolean | undefined;
+  readonly onToggleWatchlist?: (() => void) | undefined;
+  readonly onWatchlist?: boolean | undefined;
+  readonly onAddToPlaylist?: (() => void) | undefined;
+  readonly onGetInfo?: (() => void) | undefined;
   readonly onRemoveFromContinueWatching?: (() => void) | undefined;
 }
 
@@ -58,6 +77,12 @@ export function MediaPosterCard({
   onNavigateClick,
   onPlay,
   onWatchTogether,
+  onToggleWatched,
+  watched,
+  onToggleWatchlist,
+  onWatchlist,
+  onAddToPlaylist,
+  onGetInfo,
   onRemoveFromContinueWatching,
 }: MediaPosterCardProps) {
   const imageSrc = useServerImage(thumb);
@@ -66,7 +91,15 @@ export function MediaPosterCard({
 
   const progressPercent =
     progress !== undefined && progress > 0 ? Math.min(progress * 100, 100) : 0;
-  const hasMenu = Boolean(onWatchTogether || onRemoveFromContinueWatching || onPlay);
+  const hasMenu = Boolean(
+    onWatchTogether ||
+    onRemoveFromContinueWatching ||
+    onPlay ||
+    onToggleWatched ||
+    onToggleWatchlist ||
+    onAddToPlaylist ||
+    onGetInfo,
+  );
 
   const openAriaLabel = subtitle ? `${title}, ${subtitle}` : `View details for ${title}`;
 
@@ -210,6 +243,15 @@ export function MediaPosterCard({
                 <MoreHorizontal />
               </MenuTrigger>
               <MenuPopup align="end">
+                {onRemoveFromContinueWatching ? (
+                  <>
+                    <MenuItem variant="destructive" onClick={onRemoveFromContinueWatching}>
+                      <Trash2 />
+                      Remove from Continue Watching
+                    </MenuItem>
+                    <MenuSeparator />
+                  </>
+                ) : null}
                 {onPlay ? (
                   <MenuItem onClick={onPlay}>
                     <Play />
@@ -222,18 +264,34 @@ export function MediaPosterCard({
                     Watch Together
                   </MenuItem>
                 ) : null}
+                {onToggleWatched ? (
+                  <MenuItem onClick={onToggleWatched}>
+                    <Check />
+                    {watched ? "Mark as Unplayed" : "Mark as Played"}
+                  </MenuItem>
+                ) : null}
+                {onToggleWatchlist ? (
+                  <MenuItem onClick={onToggleWatchlist}>
+                    {onWatchlist ? <BookmarkCheck /> : <Bookmark />}
+                    {onWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}
+                  </MenuItem>
+                ) : null}
+                {onAddToPlaylist ? (
+                  <MenuItem onClick={onAddToPlaylist}>
+                    <ListPlus />
+                    Add to Playlist
+                  </MenuItem>
+                ) : null}
+                <MenuSeparator />
                 <MenuItem onClick={onOpen}>
                   <Info />
                   Details
                 </MenuItem>
-                {onRemoveFromContinueWatching ? (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem variant="destructive" onClick={onRemoveFromContinueWatching}>
-                      <Trash2 />
-                      Remove from Continue Watching
-                    </MenuItem>
-                  </>
+                {onGetInfo ? (
+                  <MenuItem onClick={onGetInfo}>
+                    <FileText />
+                    Get Info
+                  </MenuItem>
                 ) : null}
               </MenuPopup>
             </Menu>

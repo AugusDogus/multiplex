@@ -51,6 +51,16 @@ const Stream = S.Struct({
   codec: S.optionalKey(S.String),
   /** Audio channel count: 2 is stereo, 6 is 5.1. */
   channels: S.optionalKey(S.Int),
+  audioChannelLayout: S.optionalKey(S.String),
+  samplingRate: S.optionalKey(S.Finite),
+  bitrate: S.optionalKey(S.Finite),
+  bitDepth: S.optionalKey(S.Int),
+  width: S.optionalKey(S.Int),
+  height: S.optionalKey(S.Int),
+  frameRate: S.optionalKey(S.Finite),
+  profile: S.optionalKey(S.String),
+  colorSpace: S.optionalKey(S.String),
+  colorTrc: S.optionalKey(S.String),
   displayTitle: S.optionalKey(S.String),
   extendedDisplayTitle: S.optionalKey(S.String),
   title: S.optionalKey(S.String),
@@ -65,6 +75,17 @@ const Stream = S.Struct({
 });
 export type Stream = typeof Stream.Type;
 
+const MetadataTag = S.Struct({
+  tag: S.String,
+});
+
+const MetadataRole = S.Struct({
+  tag: S.String,
+  role: S.optionalKey(S.String),
+  thumb: S.optionalKey(S.String),
+});
+export type MetadataRole = typeof MetadataRole.Type;
+
 /** Intro and credits markers from `includeMarkers=1`; offsets are milliseconds. */
 const Marker = S.Struct({
   type: S.String,
@@ -76,14 +97,26 @@ export type Marker = typeof Marker.Type;
 const Part = S.Struct({
   id: S.optionalKey(S.Int),
   key: S.String,
+  file: S.optionalKey(S.String),
+  size: S.optionalKey(S.Finite),
+  duration: S.optionalKey(S.Finite),
   container: S.optionalKey(S.String),
+  videoProfile: S.optionalKey(S.String),
+  audioProfile: S.optionalKey(S.String),
   Stream: S.optionalKey(S.Array(Stream)),
 });
 const Media = S.Struct({
+  id: S.optionalKey(S.Int),
   container: S.optionalKey(S.String),
   duration: S.optionalKey(S.Finite),
   videoCodec: S.optionalKey(S.String),
+  videoResolution: S.optionalKey(S.String),
+  videoFrameRate: S.optionalKey(S.String),
+  videoProfile: S.optionalKey(S.String),
   audioCodec: S.optionalKey(S.String),
+  audioChannels: S.optionalKey(S.Int),
+  audioProfile: S.optionalKey(S.String),
+  aspectRatio: S.optionalKey(S.Finite),
   width: S.optionalKey(S.Int),
   height: S.optionalKey(S.Int),
   bitrate: S.optionalKey(S.Finite),
@@ -97,7 +130,14 @@ export const MediaItem = S.Struct({
   guid: S.optionalKey(S.String),
   type: S.String,
   title: S.String,
+  tagline: S.optionalKey(S.String),
   summary: S.optionalKey(S.String),
+  contentRating: S.optionalKey(S.String),
+  studio: S.optionalKey(S.String),
+  rating: S.optionalKey(S.Finite),
+  audienceRating: S.optionalKey(S.Finite),
+  originallyAvailableAt: S.optionalKey(S.String),
+  librarySectionTitle: S.optionalKey(S.String),
   thumb: S.optionalKey(S.String),
   art: S.optionalKey(S.String),
   year: S.optionalKey(S.Int),
@@ -108,6 +148,7 @@ export const MediaItem = S.Struct({
   viewCount: S.optionalKey(S.Finite),
   leafCount: S.optionalKey(S.Finite),
   viewedLeafCount: S.optionalKey(S.Finite),
+  childCount: S.optionalKey(S.Finite),
   parentRatingKey: S.optionalKey(S.String),
   parentTitle: S.optionalKey(S.String),
   grandparentRatingKey: S.optionalKey(S.String),
@@ -115,6 +156,11 @@ export const MediaItem = S.Struct({
   grandparentArt: S.optionalKey(S.String),
   grandparentThumb: S.optionalKey(S.String),
   parentThumb: S.optionalKey(S.String),
+  Genre: S.optionalKey(S.Array(MetadataTag)),
+  Director: S.optionalKey(S.Array(MetadataTag)),
+  Writer: S.optionalKey(S.Array(MetadataTag)),
+  Country: S.optionalKey(S.Array(MetadataTag)),
+  Role: S.optionalKey(S.Array(MetadataRole)),
   Media: S.optionalKey(S.Array(Media)),
   Marker: S.optionalKey(S.Array(Marker)),
 });

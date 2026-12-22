@@ -13,6 +13,7 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { InAppLink } from "./inAppLink";
+import { usePosterActions } from "./posterActions";
 import { Route } from "./router";
 
 export type Catalog = {
@@ -131,6 +132,8 @@ export function ItemTile(props: {
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
 }) {
   const { item } = props;
+  const actions = usePosterActions();
+  const watchlisted = actions?.isOnWatchlist(item);
   return (
     <MediaPosterCard
       title={itemDisplayTitle(item)}
@@ -146,6 +149,18 @@ export function ItemTile(props: {
           ? () => props.onWatchTogether?.(item)
           : undefined
       }
+      onToggleWatched={
+        actions && Library.canMarkWatched(item) ? () => actions.onToggleWatched(item) : undefined
+      }
+      watched={actions?.isWatched(item)}
+      onToggleWatchlist={
+        actions && watchlisted !== undefined
+          ? () => actions.onToggleWatchlist(item, !watchlisted)
+          : undefined
+      }
+      onWatchlist={watchlisted}
+      onAddToPlaylist={actions ? () => actions.onAddToPlaylist(item) : undefined}
+      onGetInfo={actions && Library.isPlayable(item) ? () => actions.onGetInfo(item) : undefined}
     />
   );
 }
@@ -196,6 +211,7 @@ const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 8 }, (_, in
 
 export function Home(props: HomeProps) {
   const { catalog, loading = false } = props;
+  const actions = usePosterActions();
   const [drawerItem, setDrawerItem] = useState<MediaItem | null>(null);
   const rooms = props.rooms ?? [];
   const allItems = catalog.libraries.flatMap((l) => l.items);
@@ -278,6 +294,26 @@ export function Home(props: HomeProps) {
                 onPlay={loading ? undefined : () => props.onPlay(item)}
                 onWatchTogether={
                   !loading && canWatchTogether(item) ? () => props.onWatchTogether(item) : undefined
+                }
+                onToggleWatched={
+                  !loading && actions && Library.canMarkWatched(item)
+                    ? () => actions.onToggleWatched(item)
+                    : undefined
+                }
+                watched={!loading ? actions?.isWatched(item) : undefined}
+                onToggleWatchlist={
+                  !loading && actions && actions.isOnWatchlist(item) !== undefined
+                    ? () => actions.onToggleWatchlist(item, !actions.isOnWatchlist(item))
+                    : undefined
+                }
+                onWatchlist={!loading ? actions?.isOnWatchlist(item) : undefined}
+                onAddToPlaylist={
+                  !loading && actions ? () => actions.onAddToPlaylist(item) : undefined
+                }
+                onGetInfo={
+                  !loading && actions && Library.isPlayable(item)
+                    ? () => actions.onGetInfo(item)
+                    : undefined
                 }
                 onRemoveFromContinueWatching={
                   !loading && props.onRemoveFromContinueWatching
@@ -393,6 +429,26 @@ export function Home(props: HomeProps) {
                   onWatchTogether={
                     !loading && canWatchTogether(item)
                       ? () => props.onWatchTogether(item)
+                      : undefined
+                  }
+                  onToggleWatched={
+                    !loading && actions && Library.canMarkWatched(item)
+                      ? () => actions.onToggleWatched(item)
+                      : undefined
+                  }
+                  watched={!loading ? actions?.isWatched(item) : undefined}
+                  onToggleWatchlist={
+                    !loading && actions && actions.isOnWatchlist(item) !== undefined
+                      ? () => actions.onToggleWatchlist(item, !actions.isOnWatchlist(item))
+                      : undefined
+                  }
+                  onWatchlist={!loading ? actions?.isOnWatchlist(item) : undefined}
+                  onAddToPlaylist={
+                    !loading && actions ? () => actions.onAddToPlaylist(item) : undefined
+                  }
+                  onGetInfo={
+                    !loading && actions && Library.isPlayable(item)
+                      ? () => actions.onGetInfo(item)
                       : undefined
                   }
                 />

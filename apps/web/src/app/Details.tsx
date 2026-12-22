@@ -5,17 +5,21 @@ import {
   Check,
   Download,
   EyeOff,
+  FileText,
   ListPlus,
   Play,
+  Share2,
+  Star,
   Users,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
-import { Library, type MediaItem } from "../client/library";
+import { Library, type MediaItem, type MetadataRole } from "../client/library";
 import { type Playlist, Playlists } from "../client/playlists";
 import { Watchlist } from "../client/watchlist";
+import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -25,6 +29,7 @@ import { MediaProgressBar } from "../components/v1/MediaProgressBar";
 import { cn } from "../lib/utils";
 import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
 import { ListSkelly, Spinner } from "./Loading";
+import { usePosterActions } from "./posterActions";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 
@@ -74,6 +79,7 @@ export function Details(
   },
 ) {
   const { client, catalog, item } = props;
+  const posterActions = usePosterActions();
   const actions: Actions = {
     onSelect: props.onSelect,
     onPlay: props.onPlay,
@@ -86,7 +92,23 @@ export function Details(
     item.viewOffset && item.duration && item.viewOffset < item.duration
       ? Format.remainingTime(item.duration, item.viewOffset)
       : undefined;
-  const media = item.Media?.[0];
+  const ratingScore = item.audienceRating ?? item.rating;
+  const directors = item.Director?.map((d) => d.tag).filter(Boolean) ?? [];
+  const genres = item.Genre?.map((g) => g.tag).filter(Boolean) ?? [];
+  const episodeCode = item.type === "episode" ? Library.episodeCode(item) : undefined;
+  const summaryFacts = [
+    item.year === undefined ? undefined : String(item.year),
+    item.contentRating,
+    runtime(item.duration),
+    episodeCode && episodeCode.length > 0 ? episodeCode : undefined,
+    item.studio,
+  ].filter((v): v is string => v !== undefined && v.length > 0);
+  const secondaryTitle =
+    item.type === "episode" && item.grandparentTitle
+      ? item.grandparentTitle
+      : item.tagline && item.tagline.length > 0
+        ? item.tagline
+        : undefined;
 
   return (
     <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-8 px-4 py-6 pb-24 md:px-8 lg:pb-12">
@@ -135,26 +157,65 @@ export function Details(
             ) : null}
           </div>
 
-          {/* Title & Metadata */}
-          <div className="flex min-w-0 flex-col justify-center gap-1.5 self-center lg:self-start">
-            {item.grandparentTitle ? (
-              <p className="text-muted-foreground text-xs font-medium lg:text-sm">
-                {item.grandparentTitle}
-                {Library.episodeCode(item) ? ` · ${Library.episodeCode(item)}` : ""}
-              </p>
-            ) : null}
+          {/* Title & Rich Metadata */}
+          <div className="flex min-w-0 flex-col justify-center gap-1.5 self-center lg:gap-2 lg:self-start">
+            <div className="hidden flex-wrap items-center gap-2 lg:flex">
+              <Badge variant="secondary" className="capitalize">
+                {item.type}
+              </Badge>
+              {item.librarySectionTitle ? (
+                <Badge variant="outline">{item.librarySectionTitle}</Badge>
+              ) : null}
+              <Badge variant="outline">{catalog.server.name}</Badge>
+            </div>
             <h1 className="text-xl font-semibold tracking-tight text-balance sm:text-2xl lg:text-4xl lg:font-bold">
               {item.title}
             </h1>
-            <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5 text-xs lg:mt-1 lg:gap-2 lg:text-sm">
-              {item.year !== undefined ? <Badge variant="secondary">{item.year}</Badge> : null}
-              {runtime(item.duration) ? (
-                <Badge variant="secondary">{runtime(item.duration)}</Badge>
-              ) : null}
-              <Badge variant="outline" className="capitalize">
-                {item.type}
-              </Badge>
-            </div>
+            {secondaryTitle ? (
+              <p className="text-muted-foreground text-sm sm:text-base lg:text-lg">
+                {secondaryTitle}
+              </p>
+            ) : null}
+            {directors.length > 0 ? (
+              <p className="text-muted-foreground text-xs sm:text-sm">
+                Directed by {directors.slice(0, 3).join(", ")}
+              </p>
+            ) : null}
+            {summaryFacts.length > 0 ? (
+              <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm">
+                {summaryFacts.map((fact, index) => (
+                  <span key={`${fact}-${index}`} className="inline-flex items-center gap-2">
+                    {index > 0 ? <span aria-hidden="true">·</span> : null}
+                    <span>{fact}</span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {genres.length > 0 ? (
+              <>
+                <p className="text-muted-foreground hidden text-sm lg:block">
+                  {genres.slice(0, 5).join(" · ")}
+                </p>
+                <div className="scrollbar-hide -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 lg:hidden">
+                  {genres.slice(0, 5).map((genre) => (
+                    <Badge
+                      key={genre}
+                      variant="secondary"
+                      className="shrink-0 text-[11px] font-normal"
+                    >
+                      {genre}
+                    </Badge>
+                  ))}
+                </div>
+              </>
+            ) : null}
+            {ratingScore !== undefined ? (
+              <div className="flex items-center gap-1.5 text-xs font-medium sm:text-sm">
+                <Star className="fill-primary text-primary size-3.5 sm:size-4" />
+                <span>{ratingScore.toFixed(1)}</span>
+                <span className="text-muted-foreground">/ 10</span>
+              </div>
+            ) : null}
           </div>
 
           {/* Actions & Summary */}
@@ -206,6 +267,18 @@ export function Details(
                   listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
                   onRemove={props.onRemoveFromContinueWatching}
                 />
+                <ShareButton title={item.title} />
+                {posterActions && (item.Media?.length ?? 0) > 0 ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => posterActions.onGetInfo(item)}
+                  >
+                    <FileText />
+                    Get Info
+                  </Button>
+                ) : null}
                 <DownloadButton client={client} server={catalog.server} item={item} />
               </div>
             </div>
@@ -223,35 +296,8 @@ export function Details(
         </div>
       </section>
 
-      {/* v1 TechnicalDetails */}
-      {media ? (
-        <section className="bg-card/60 flex flex-wrap items-center gap-2 rounded-xl border px-4 py-3 text-xs">
-          <span className="text-muted-foreground mr-2 font-medium">Technical</span>
-          {media.width && media.height ? (
-            <Badge variant="outline">
-              {media.width}×{media.height}
-            </Badge>
-          ) : null}
-          {media.videoCodec ? (
-            <Badge variant="outline" className="uppercase">
-              {media.videoCodec}
-            </Badge>
-          ) : null}
-          {media.audioCodec ? (
-            <Badge variant="outline" className="uppercase">
-              {media.audioCodec}
-            </Badge>
-          ) : null}
-          {media.container ? (
-            <Badge variant="outline" className="uppercase">
-              {media.container}
-            </Badge>
-          ) : null}
-          {media.bitrate ? (
-            <Badge variant="outline">{Math.round(media.bitrate / 1000)} Mbps</Badge>
-          ) : null}
-        </section>
-      ) : null}
+      {/* v1 TechnicalDetails 3-column grid */}
+      <TechnicalDetails item={item} />
 
       {/* Children (Seasons / Episodes / Tracks) */}
       {item.type === "show" ? (
@@ -261,6 +307,166 @@ export function Details(
       ) : playable ? null : (
         <Children client={client} catalog={catalog} item={item} onSelect={props.onSelect} />
       )}
+
+      {/* v1 Cast & Crew */}
+      <CastGrid roles={item.Role} />
+    </div>
+  );
+}
+
+function ShareButton({ title }: { readonly title: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  async function copyLink() {
+    if (typeof window === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard denials.
+    }
+  }
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      aria-label={`Share ${title}`}
+      onClick={() => void copyLink()}
+    >
+      {copied ? <Check /> : <Share2 />}
+      {copied ? "Link copied" : "Share"}
+    </Button>
+  );
+}
+
+function TechnicalDetails({ item }: { readonly item: MediaItem }) {
+  const media = item.Media?.[0];
+  const part = media?.Part[0];
+  const streams = part?.Stream ?? [];
+  const rows: { readonly label: string; readonly value: string }[] = [];
+
+  if (media) {
+    const videoParts = [
+      media.videoResolution
+        ? media.videoResolution.toUpperCase()
+        : media.width && media.height
+          ? `${media.width}×${media.height}`
+          : undefined,
+      media.videoCodec?.toUpperCase(),
+      media.bitrate ? `${(media.bitrate / 1000).toFixed(1)} Mbps` : undefined,
+    ].filter((v): v is string => Boolean(v));
+    if (videoParts.length > 0) rows.push({ label: "Video", value: videoParts.join(" · ") });
+
+    const audioParts = [
+      media.audioCodec?.toUpperCase(),
+      media.audioChannels
+        ? media.audioChannels === 6
+          ? "5.1"
+          : media.audioChannels === 8
+            ? "7.1"
+            : `${media.audioChannels}.0`
+        : undefined,
+    ].filter((v): v is string => Boolean(v));
+    if (audioParts.length > 0) rows.push({ label: "Audio", value: audioParts.join(" · ") });
+
+    const containerParts = [
+      media.container?.toUpperCase(),
+      part?.size ? `${(part.size / (1024 * 1024 * 1024)).toFixed(2)} GB` : undefined,
+    ].filter((v): v is string => Boolean(v));
+    if (containerParts.length > 0)
+      rows.push({ label: "Container", value: containerParts.join(" · ") });
+  }
+
+  const subtitles = Array.from(
+    new Set(
+      streams
+        .filter((s) => s.streamType === 3)
+        .map((s) => s.language ?? s.displayTitle)
+        .filter((v): v is string => Boolean(v)),
+    ),
+  );
+  if (subtitles.length > 0) {
+    rows.push({ label: "Subtitles", value: subtitles.slice(0, 5).join(", ") });
+  }
+  if (item.studio) rows.push({ label: "Studio", value: item.studio });
+  if (item.originallyAvailableAt)
+    rows.push({ label: "Released", value: item.originallyAvailableAt });
+
+  if (rows.length === 0) return null;
+
+  return (
+    <section className="bg-card grid gap-4 rounded-xl border p-4 text-sm sm:grid-cols-3">
+      {rows.map((row) => (
+        <div key={row.label} className="flex flex-col gap-1">
+          <span className="text-muted-foreground text-xs">{row.label}</span>
+          <span className="font-medium">{row.value}</span>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function CastGrid({ roles }: { readonly roles: readonly MetadataRole[] | undefined }) {
+  if (!roles || roles.length === 0) return null;
+
+  return (
+    <section className="flex flex-col gap-4">
+      <h2 className="text-2xl font-semibold tracking-tight">Cast &amp; Crew</h2>
+      <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:mx-0 md:px-0">
+        {roles.slice(0, 18).map((person) => (
+          <CastMember
+            key={`${person.tag}-${person.role ?? "role"}`}
+            name={person.tag}
+            role={person.role}
+            thumb={person.thumb}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CastMember({
+  name,
+  role,
+  thumb,
+}: {
+  readonly name: string;
+  readonly role?: string | undefined;
+  readonly thumb?: string | undefined;
+}) {
+  const imageSrc = useServerImage(thumb);
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+
+  return (
+    <div className="flex w-28 shrink-0 flex-col items-center gap-2.5 text-center sm:w-32">
+      <Avatar className="size-20">
+        {imageSrc ? <AvatarImage src={imageSrc} alt={name} /> : null}
+        <AvatarFallback>{initials}</AvatarFallback>
+      </Avatar>
+      <div className="flex w-full flex-col gap-1">
+        <p className="line-clamp-2 text-sm leading-5 font-medium">{name}</p>
+        {role ? (
+          <p className="text-muted-foreground line-clamp-2 text-xs leading-4">{role}</p>
+        ) : null}
+      </div>
     </div>
   );
 }

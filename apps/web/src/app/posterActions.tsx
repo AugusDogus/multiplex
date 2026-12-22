@@ -1,0 +1,27 @@
+import { createContext, type ReactNode, useContext } from "react";
+import type { MediaItem } from "../client/library";
+
+export interface PosterActionsContextValue {
+  readonly isWatched: (item: MediaItem) => boolean;
+  readonly onToggleWatched: (item: MediaItem) => void;
+  readonly isOnWatchlist: (item: MediaItem) => boolean | undefined;
+  readonly onToggleWatchlist: (item: MediaItem, on: boolean) => void;
+  readonly onAddToPlaylist: (item: MediaItem) => void;
+  readonly onGetInfo: (item: MediaItem) => void;
+}
+
+const PosterActionsContext = createContext<PosterActionsContextValue | null>(null);
+
+export function PosterActionsProvider({
+  value,
+  children,
+}: {
+  readonly value: PosterActionsContextValue;
+  readonly children: ReactNode;
+}) {
+  return <PosterActionsContext.Provider value={value}>{children}</PosterActionsContext.Provider>;
+}
+
+export function usePosterActions(): PosterActionsContextValue | null {
+  return useContext(PosterActionsContext);
+}
