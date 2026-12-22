@@ -193,7 +193,7 @@ describe("ServerLibraries", () => {
     for (const { url, token } of seen) expect(token).toBe(`${url.hostname.split(".")[0]}-token`);
 
     // The same servers from a refreshed discovery are not asked again.
-    store.track(servers.map((s) => ({ ...s })));
+    store.track(structuredClone(servers));
     expect(seen).toHaveLength(3);
 
     atticOnline = true;
