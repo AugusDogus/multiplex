@@ -62,15 +62,18 @@ export function playbackHistory(fixture: EmulateFixture = "default") {
       if (
         time === undefined ||
         !duration ||
-        !["playing", "paused", "stopped"].includes(state ?? "")
+        !["playing", "paused", "buffering", "stopped"].includes(state ?? "")
       )
         return Response.json(
           {
             error:
-              "Provide playing, paused or stopped, nonnegative time and positive duration in milliseconds.",
+              "Provide playing, paused, buffering or stopped, nonnegative time and positive duration in milliseconds.",
           },
           { status: 400 },
         );
+      // Buffering says the player is alive, not that anything more was watched: Plex accepts it and
+      // the resume point, watched state and session ordering stay as the last real report left them.
+      if (state === "buffering") return Response.json({ MediaContainer: { size: 0 } });
       completed = time * 10 >= duration * 9;
       if (!completed) viewOffset = time;
       // Without ordering information only an explicit play from zero signals a restart.

@@ -178,6 +178,8 @@ export type TransportProps = {
   readonly command?: SyncCommand;
   readonly drift: DriftStatus;
   readonly seats?: readonly SeatView[];
+  /** Watch Together room management, opened from the Room button beside the seats. */
+  readonly roomPanel?: ReactNode;
   readonly onSeek: (positionMs: number) => void;
   readonly onPlayPause: (paused: boolean, positionMs: number) => void;
   readonly onClose: () => void;
@@ -204,6 +206,8 @@ type Clock = {
   readonly buffered: number;
   readonly paused: boolean;
 };
+/** The one popover open above the bottom bar, if any. */
+type Popover = "None" | "Settings" | "Room";
 type Volume = { readonly level: number; readonly muted: boolean };
 /** Fraction of the Up Next countdown still to run, for its draining meter. */
 type MeterVars = CSSProperties & Record<"--left", number>;
@@ -249,7 +253,9 @@ export function Transport(props: TransportProps) {
   const [failure, setFailure] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [waiting, setWaiting] = useState(true);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [popover, setPopover] = useState<Popover>("None");
+  const toggle = (target: Exclude<Popover, "None">) =>
+    setPopover((open) => (open === target ? "None" : target));
   const lastSubtitle = useRef<string | undefined>(undefined);
   const [rate, setRate] = useState(1);
   const [upNextDismissed, setUpNextDismissed] = useState(false);
@@ -602,7 +608,7 @@ export function Transport(props: TransportProps) {
         break;
       }
       case "Escape":
-        if (settingsOpen) setSettingsOpen(false);
+        if (popover !== "None") setPopover("None");
         else props.onClose();
         break;
       default:
@@ -622,7 +628,7 @@ export function Transport(props: TransportProps) {
     !video ||
     time.paused ||
     scrub !== null ||
-    settingsOpen ||
+    popover !== "None" ||
     awake ||
     chromeFocus ||
     blocked ||
@@ -875,7 +881,10 @@ export function Transport(props: TransportProps) {
           {...chromeFocusEvents}
         >
           {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
-          {hasSettings && settingsOpen ? <PlayerSettings groups={settingsGroups} /> : null}
+          {hasSettings && popover === "Settings" ? (
+            <PlayerSettings groups={settingsGroups} />
+          ) : null}
+          {popover === "Room" ? props.roomPanel : null}
           {failure ? (
             <p className="rounded-lg bg-red-500/20 px-3 py-2 text-sm text-red-200" role="alert">
               {failure}
@@ -902,11 +911,31 @@ export function Transport(props: TransportProps) {
           )}
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
             <div className="flex min-w-0 items-center gap-2.5" data-side="start">
-              {props.seats && props.seats.length > 0 ? <SeatDots seats={props.seats} /> : null}
+              {props.roomPanel ? (
+                <button
+                  type="button"
+                  className={cn(
+                    iconButtonClass,
+                    "-ml-2.5 w-auto shrink-0 gap-2 px-2.5 aria-expanded:bg-white/15",
+                  )}
+                  aria-expanded={popover === "Room"}
+                  aria-label="Room"
+                  onClick={() => toggle("Room")}
+                >
+                  <PlayerIcon name="users" />
+                  {/* Phones have no room for the dots; the panel lists every seat. */}
+                  <span className="hidden sm:inline-flex">
+                    <SeatDots seats={props.seats ?? []} />
+                  </span>
+                </button>
+              ) : props.seats && props.seats.length > 0 ? (
+                <SeatDots seats={props.seats} />
+              ) : null}
               {props.drift.kind !== "Solo" ? (
                 <span
                   className={cn(
-                    "rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums",
+                    // Phones have no room for it beside Play, so it sits above the scrubber there.
+                    "rounded-full px-2.5 whitespace-nowrap max-sm:absolute max-sm:top-3 max-sm:left-4 py-0.5 text-[11px] font-semibold tabular-nums",
                     props.drift.kind === "InSync"
                       ? "bg-emerald-500/20 text-emerald-300"
                       : props.drift.kind === "Seeking"
@@ -970,9 +999,9 @@ export function Transport(props: TransportProps) {
                   <button
                     type="button"
                     className={cn(iconButtonClass, "aria-expanded:bg-white/15")}
-                    aria-expanded={settingsOpen}
+                    aria-expanded={popover === "Settings"}
                     aria-label="Settings"
-                    onClick={() => setSettingsOpen((open) => !open)}
+                    onClick={() => toggle("Settings")}
                   >
                     <PlayerIcon name="settings" small />
                   </button>

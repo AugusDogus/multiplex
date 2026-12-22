@@ -26,6 +26,19 @@
       { "count": 42, "expected": "42 items" }
     ]
   },
+  "actionLabels": {
+    "description": "Canonical user-facing label for each shared action, used verbatim (Title Case) on every client. Web v1 is the visual oracle; a label may be followed by context, such as \"Resume S1 · E1\".",
+    "signIn": "Sign in with Plex",
+    "library": "Library",
+    "resume": "Resume",
+    "watchTogether": "Watch Together",
+    "markWatched": "Mark Watched",
+    "markUnwatched": "Mark Unwatched",
+    "addToPlaylist": "Add to Playlist",
+    "inviteFriends": "Invite Friends",
+    "copyRoomLink": "Copy Room Link",
+    "leaveRoom": "Leave Room"
+  },
   "plexTogether": {
     "liveBaseUrl": "https://together.plex.tv",
     "liveEndpoints": [

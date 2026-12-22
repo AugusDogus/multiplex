@@ -2,7 +2,15 @@ export { type ImageSource, ImageSourceContext } from "./Img";
 export { MultiplexLogo, multiplexLogoPath } from "./MultiplexLogo";
 export { PlayerIcon } from "./PlayerIcon";
 export { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
-export { Room, type CopyOutcome, type RoomPhase, type RoomProps, type SeatView } from "./Room";
+export {
+  Room,
+  type CopyOutcome,
+  RoomPanel,
+  type RoomPanelProps,
+  type RoomPhase,
+  type RoomProps,
+  type SeatView,
+} from "./Room";
 export {
   DriftStatus,
   Transport,

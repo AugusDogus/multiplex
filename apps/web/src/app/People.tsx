@@ -210,11 +210,8 @@ export function InviteFriendsForm(props: {
   }
 
   return (
-    <section
-      className="frost shadow-glass mx-auto flex w-full max-w-4xl flex-col gap-4 rounded-2xl border bg-(--glass-card) p-6"
-      aria-label="Invite friends"
-    >
-      <h2 className="text-lg font-semibold">Invite friends</h2>
+    <section className="flex flex-col gap-4" aria-label="Invite Friends">
+      <h2 className="text-lg font-semibold">Invite Friends</h2>
       {friends.kind === "Loading" ? (
         <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />
       ) : friends.kind === "Failed" ? (

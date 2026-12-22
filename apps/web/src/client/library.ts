@@ -982,7 +982,7 @@ export const Library = {
     );
   },
 
-  /** Any recorded watch state (in progress or watched), so "Mark as Unwatched" applies. */
+  /** Any recorded watch state (in progress or watched), so "Mark Unwatched" applies. */
   hasWatchProgress: (item: MediaItem) => {
     if (leafTypes.has(item.type)) return (item.viewCount ?? 0) > 0 || (item.viewOffset ?? 0) > 0;
     return (item.viewedLeafCount ?? 0) > 0;

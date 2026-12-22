@@ -92,7 +92,7 @@ export function MobileNav({
         />
         {firstPin !== undefined && current.kind !== "Library" && current.kind !== "Section" ? (
           <MobileTabLink
-            label="Libraries"
+            label="Library"
             href={Route.format({ kind: "Section", sectionKey: firstPin.directoryID })}
             active={isLibrary}
             icon={LibraryIcon}
@@ -112,7 +112,7 @@ export function MobileNav({
             )}
           >
             <LibraryIcon aria-hidden="true" className="size-5" />
-            <span>Libraries</span>
+            <span>Library</span>
           </button>
         )}
         <button

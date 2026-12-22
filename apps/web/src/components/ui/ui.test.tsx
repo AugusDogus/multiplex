@@ -10,6 +10,8 @@ import {
   multiplexLogoPath,
   PlayerSettings,
   Room,
+  RoomPanel,
+  type RoomPanelProps,
   type RoomProps,
   type SeatView,
   Transport,
@@ -390,6 +392,85 @@ describe("Room", () => {
   });
 });
 
+/** The text nodes of rendered markup, in order. */
+const textNodes = (html: string) =>
+  html
+    .replace(/<[^>]*>/g, "|")
+    .split("|")
+    .filter((part) => part.trim() !== "");
+
+describe("Room during playback", () => {
+  const panel: RoomPanelProps = {
+    seats,
+    link: { url: "https://app.multiplex.gg/room/room-1", copy: async () => "Copied" },
+    onLeave: noop,
+  };
+  test("the transport swaps its bare seat dots for a Room button, closed at first", () => {
+    const transport: TransportProps = {
+      title: "Orbit 1",
+      intent: {
+        kind: "Hls",
+        engine: "hls.js",
+        media: "video",
+        url: "http://pms/video.m3u8",
+        live: false,
+        startSeconds: 0,
+      },
+      startAtSeconds: 0,
+      autoplay: false,
+      drift: { kind: "InSync" },
+      seats,
+      onSeek: noop,
+      onPlayPause: noop,
+      onClose: noop,
+    };
+    const html = renderToStaticMarkup(
+      <Transport {...transport} roomPanel={<RoomPanel {...panel} />} />,
+    );
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-label="Room"/);
+    expect(html.match(/mpx-seat-dots/g)).toHaveLength(1);
+    expect(html).not.toContain("Leave Room");
+    expect(renderToStaticMarkup(<Transport {...transport} />)).not.toContain('aria-label="Room"');
+  });
+
+  test("the panel lists each participant's role and buffer state above the room actions", () => {
+    const html = renderToStaticMarkup(<RoomPanel {...panel} invite={() => null} />);
+    expect(textNodes(html)).toEqual([
+      "Room",
+      "2 viewers",
+      "A",
+      "alice (you)",
+      "Host",
+      "Ready",
+      "B",
+      "bob",
+      "Guest",
+      "Buffering",
+      "Invite Friends",
+      "Copy Room Link",
+      "Copied",
+      "Leave Room",
+    ]);
+  });
+
+  test("a guest cannot invite, and an unseated host makes nobody else a guess", () => {
+    const guest = textNodes(
+      renderToStaticMarkup(
+        <RoomPanel
+          {...panel}
+          seats={[
+            { name: "bob", host: false, you: true, ready: true },
+            { name: "cleo", host: false, you: false, ready: true },
+          ]}
+        />,
+      ),
+    );
+    expect(guest).not.toContain("Invite Friends");
+    expect(guest).toContain("Leave Room");
+    expect(guest.filter((part) => part === "Guest")).toHaveLength(1);
+  });
+});
+
 describe("styling discipline", () => {
   const root = new URL("../../../", import.meta.url).pathname;
   const sources = async (pattern: string) =>
@@ -480,7 +561,7 @@ describe("Watch Together invite", () => {
     expect(html).toContain("mpx-button mpx-copy");
     expect(html).toContain('data-state="Idle"');
     expect(html).toMatch(
-      /<span[^>]*aria-hidden="false">Copy room link<\/span><span[^>]*aria-hidden="true">Copied<\/span>/,
+      /<span[^>]*aria-hidden="false">Copy Room Link<\/span><span[^>]*aria-hidden="true">Copied<\/span>/,
     );
     expect(html).not.toContain("mpx-toast");
     expect(renderToStaticMarkup(<Room {...lobby} />)).not.toContain("mpx-copy");
@@ -488,10 +569,10 @@ describe("Watch Together invite", () => {
 
   test("only the host can invite more friends, and the lobby never shows a room code", () => {
     const host = renderToStaticMarkup(<Room {...lobby} onInviteFriends={noop} />);
-    expect(host).toContain(">Invite friends</button>");
+    expect(host).toContain(">Invite Friends</button>");
     expect(host).not.toContain("room-1");
     expect(
       renderToStaticMarkup(<Room {...lobby} isHost={false} onInviteFriends={noop} />),
-    ).not.toContain("Invite friends");
+    ).not.toContain("Invite Friends");
   });
 });

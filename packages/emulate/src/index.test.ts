@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Schema as S } from "effect";
+import { crc32, inflateSync } from "node:zlib";
+import { catalogFor } from "./catalog";
 import { startEmulator, Status } from "./index";
 
 let server: ReturnType<typeof startEmulator>;
@@ -293,9 +295,52 @@ test("real segment bytes, precise offsets, tuner, live window, music and photos"
   await reader?.cancel();
   expect((await request("/fixtures/tone.mp3")).headers.get("Content-Type")).toContain("audio/mpeg");
   expect((await (await request("/fixtures/still.png")).bytes())[0]).toBe(137);
-  expect(await (await request("/photo/:/transcode?width=99&height=55&blur=4")).text()).toMatch(
-    /width="99" height="55".*stdDeviation="4"/,
+  const svg = await request("/fixtures/photo.svg?width=99&height=55&blur=4");
+  expect(svg.headers.get("Content-Type")).toBe("image/svg+xml");
+  expect(await svg.text()).toMatch(/width="99" height="55".*stdDeviation="4"/);
+});
+/** Decodes as a client would: signature, chunk checksums, dimensions and one index per pixel. */
+const size = (data: Buffer) => {
+  expect(data.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const chunks = new Map<string, Buffer>();
+  for (let at = 8; at < data.length;) {
+    const end = at + 8 + data.readUInt32BE(at);
+    expect(data.readUInt32BE(end)).toBe(crc32(data.subarray(at + 4, end)));
+    chunks.set(data.toString("latin1", at + 4, at + 8), data.subarray(at + 8, end));
+    at = end + 4;
+  }
+  expect([...chunks.keys()]).toEqual(["IHDR", "PLTE", "IDAT", "IEND"]);
+  const header = chunks.get("IHDR") ?? Buffer.alloc(8);
+  const [width, height] = [header.readUInt32BE(0), header.readUInt32BE(4)];
+  expect(inflateSync(chunks.get("IDAT") ?? Buffer.alloc(0))).toHaveLength((width + 1) * height);
+  return [width, height];
+};
+
+test("photo transcodes are deterministic PNGs at the requested size, distinct per item", async () => {
+  const transcoded = async (source: string, width = 200, height = 300) => {
+    const query = new URLSearchParams({ url: source, width: `${width}`, height: `${height}` });
+    const response = await request(`/photo/:/transcode?${query}`);
+    expect(response.headers.get("Content-Type")).toBe("image/png");
+    return Buffer.from(await response.arrayBuffer());
+  };
+  const thumbs = catalogFor("stress").map((entry) => entry.thumb);
+  const art = await Promise.all(thumbs.map((source) => transcoded(source)));
+  expect(new Set(thumbs).size).toBe(thumbs.length);
+  expect(new Set(art.map((data) => data.toString("base64"))).size).toBe(thumbs.length);
+  for (const data of art) expect(size(data)).toEqual([200, 300]);
+
+  const source = "/library/metadata/101/thumb/1700000000";
+  expect(await transcoded(source)).toEqual(await transcoded(source));
+  // A token or absolute address on the source names the same artwork.
+  expect(await transcoded(`http://127.0.0.1:32401${source}?X-Plex-Token=t`)).toEqual(
+    await transcoded(source),
   );
+  expect(size(await transcoded(source, 99, 55))).toEqual([99, 55]);
+  expect(size(await transcoded(source, 8192, 4096))).toEqual([1280, 640]);
+  const direct = await request(source);
+  expect(direct.headers.get("Content-Type")).toBe("image/png");
+  expect(size(Buffer.from(await direct.arrayBuffer()))).toEqual([400, 600]);
+  expect((await request("/photo/:/transcode?width=0&height=55")).status).toBe(400);
 });
 test("user experience sidebarSettings.pinnedSources reads and updates via /api/v2/user/settings", async () => {
   const token = await approve();
@@ -438,6 +483,42 @@ test("timeline persists progress, orders recent items and marks watched at 90%",
   expect(await (await request("/hubs/continueWatching", await approve())).json()).toMatchObject({
     MediaContainer: { size: 1, Metadata: [{ ratingKey: "101" }] },
   });
+});
+
+test("a buffering report is accepted and changes no progress, completion or order", async () => {
+  const token = await approve();
+  const tick = (key: string, state: string, time: number, extra = "") =>
+    request(
+      `/:/timeline?ratingKey=${key}&state=${state}&time=${time}&duration=100&session=A${extra}`,
+      token,
+    );
+  const progress = async (viewCount: number, viewOffset: number) => {
+    expect(await (await request("/library/metadata/101", token)).json()).toMatchObject({
+      MediaContainer: { Metadata: [{ viewCount, viewOffset }] },
+    });
+  };
+  await tick("101", "playing", 40, "&sequence=1");
+  await tick("102", "playing", 10);
+  for (const time of [0, 40, 95]) {
+    // oxlint-disable-next-line no-await-in-loop
+    expect((await tick("101", "buffering", time, "&sequence=2")).status).toBe(200);
+    // oxlint-disable-next-line no-await-in-loop
+    await progress(0, 40);
+  }
+  expect(await (await request("/hubs/continueWatching", token)).json()).toMatchObject({
+    MediaContainer: { Metadata: [{ ratingKey: "102" }, { ratingKey: "101" }] },
+  });
+  // Playback carries on from the buffering report, and a finished item stays finished.
+  await tick("101", "playing", 50, "&sequence=3");
+  await progress(0, 50);
+  await tick("101", "stopped", 95, "&sequence=4");
+  await progress(1, 0);
+  expect((await tick("101", "buffering", 30, "&sequence=5")).status).toBe(200);
+  await progress(1, 0);
+  expect((await tick("101", "rewinding", 30)).status).toBe(400);
+  expect((await request("/:/timeline?ratingKey=101&state=buffering&time=1", token)).status).toBe(
+    400,
+  );
 });
 
 test.each([
@@ -745,8 +826,8 @@ test("sections sort before paging and episodes expose streams, art and markers",
       Metadata: [
         {
           ratingKey: "206",
-          grandparentThumb: "/fixtures/still.png",
-          grandparentArt: "/fixtures/still.png",
+          grandparentThumb: "/library/metadata/201/thumb/1700000000",
+          grandparentArt: "/library/metadata/201/thumb/1700000000",
           Marker,
         },
         { ratingKey: "207", Marker },

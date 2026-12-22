@@ -1,5 +1,5 @@
 import { Result, Schema as S } from "effect";
-import type { EmulateFixture } from "./catalog";
+import { artworkOf, type EmulateFixture } from "./catalog";
 import { machineIdentifier } from "./media";
 
 const SettingEntry = S.Struct({
@@ -36,8 +36,8 @@ function defaultWatchlist(fixture: EmulateFixture = "default"): StoredWatchlistI
       type: "movie",
       title: "Afterglow",
       year: 2025,
-      thumb: "/fixtures/still.png",
-      art: "/fixtures/still.png",
+      thumb: artworkOf("metadata", "102"),
+      art: artworkOf("metadata", "102"),
     },
   ];
   if (fixture !== "stress") return base;
@@ -49,8 +49,8 @@ function defaultWatchlist(fixture: EmulateFixture = "default"): StoredWatchlistI
       type: "movie",
       title: "X",
       year: 1999,
-      thumb: "/fixtures/still.png",
-      art: "/fixtures/still.png",
+      thumb: artworkOf("metadata", "103"),
+      art: artworkOf("metadata", "103"),
     },
     {
       ratingKey: "999",
@@ -58,8 +58,8 @@ function defaultWatchlist(fixture: EmulateFixture = "default"): StoredWatchlistI
       type: "movie",
       title: "Distant Horizon: The Long Unavailable Watchlist Title",
       year: 2027,
-      thumb: "/fixtures/still.png",
-      art: "/fixtures/still.png",
+      thumb: artworkOf("metadata", "999"),
+      art: artworkOf("metadata", "999"),
     },
   ];
 }
@@ -331,8 +331,8 @@ export function auth(fixture: EmulateFixture = "default") {
             type: "movie",
             title: ratingKey === "101" ? "First Light" : `Title ${ratingKey}`,
             year: 2024,
-            thumb: "/fixtures/still.png",
-            art: "/fixtures/still.png",
+            thumb: artworkOf("metadata", ratingKey),
+            art: artworkOf("metadata", ratingKey),
           });
         }
       } else {

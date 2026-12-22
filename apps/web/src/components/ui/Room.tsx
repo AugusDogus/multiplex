@@ -1,5 +1,5 @@
 import { Check, Link2, LogOut, Play, UserPlus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { cn } from "~/lib/utils";
 import { Avatar, AvatarFallback } from "./avatar";
 import { Badge } from "./badge";
@@ -129,12 +129,12 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
         }}
       >
         {copied ? <Check className="size-4" /> : <Link2 className="size-4" />}
-        <span className="mpx-copy__labels grid">
+        <span className="mpx-copy__labels grid text-left">
           <span
             className={cn("col-start-1 row-start-1", copied && "invisible")}
             aria-hidden={copied}
           >
-            Copy room link
+            Copy Room Link
           </span>
           <span
             className={cn("col-start-1 row-start-1", !copied && "invisible")}
@@ -162,6 +162,102 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
         </p>
       )}
     </>
+  );
+}
+
+/**
+ * "Host" or "Guest", or nothing while the host is unknown (not seated, so any other seat could
+ * only be guessed at).
+ */
+function seatRole(seat: SeatView, seats: readonly SeatView[]) {
+  if (seat.host) return "Host";
+  return seat.you || seats.some((s) => s.host) ? "Guest" : undefined;
+}
+
+export type RoomPanelProps = {
+  readonly seats: readonly SeatView[];
+  readonly link: RoomLink;
+  readonly onLeave: () => void;
+  /** The host's friend picker, shown in place of the roster until `done` runs. */
+  readonly invite?: (done: () => void) => ReactNode;
+};
+
+/**
+ * The room during playback, opened from the transport's Room button: who is here, Invite Friends
+ * (host only), Copy Room Link and Leave Room. Always dark, since it floats over the video.
+ */
+export function RoomPanel(props: RoomPanelProps) {
+  const [inviting, setInviting] = useState(false);
+  const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
+  return (
+    <div
+      className="dark text-foreground animate-in fade-in-0 zoom-in-95 absolute bottom-[calc(100%-0.5rem)] left-4 z-20 max-h-[min(26rem,65vh)] w-80 max-w-[calc(100%-2rem)] origin-bottom-left overflow-y-auto rounded-xl border border-white/15 bg-black/85 shadow-2xl backdrop-blur-xl duration-150 md:left-6"
+      role="dialog"
+      aria-label="Room"
+    >
+      {inviting && props.invite ? (
+        <div className="p-4">{props.invite(() => setInviting(false))}</div>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-4 px-4 pt-3.5 pb-1.5">
+            <h3 className="text-sm font-semibold">Room</h3>
+            <span className="text-muted-foreground text-xs">
+              {props.seats.length} {props.seats.length === 1 ? "viewer" : "viewers"}
+            </span>
+          </div>
+          <ul className="flex flex-col px-4 pb-2" aria-label="Participants">
+            {shown.map((seat) => {
+              const role = seatRole(seat, props.seats);
+              return (
+                <li key={seat.name} className="flex items-center gap-3 py-2">
+                  <Avatar className="size-8">
+                    <AvatarFallback className="text-xs font-medium">
+                      {initial(seat.name)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">
+                      {seat.name}
+                      {seat.you ? " (you)" : ""}
+                    </p>
+                    {role ? <p className="text-muted-foreground text-xs">{role}</p> : null}
+                  </div>
+                  <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1.5 text-xs">
+                    <span
+                      className={cn(
+                        "size-2 rounded-full",
+                        seat.ready === true ? "bg-emerald-400" : "bg-amber-400",
+                      )}
+                      aria-hidden="true"
+                    />
+                    {seat.ready === true ? "Ready" : "Buffering"}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex flex-wrap gap-2 border-t p-3 [&>button]:grow [&>button]:justify-center">
+            {props.invite ? (
+              <Button type="button" variant="secondary" size="lg" onClick={() => setInviting(true)}>
+                <UserPlus />
+                Invite Friends
+              </Button>
+            ) : null}
+            <CopyLinkButton link={props.link} />
+            <Button
+              type="button"
+              variant="ghost"
+              size="lg"
+              className="basis-full"
+              onClick={props.onLeave}
+            >
+              <LogOut />
+              Leave Room
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -225,7 +321,7 @@ export function Room(props: RoomProps) {
           {props.isHost && props.onInviteFriends ? (
             <Button type="button" variant="secondary" size="lg" onClick={props.onInviteFriends}>
               <UserPlus />
-              Invite friends
+              Invite Friends
             </Button>
           ) : null}
           {props.link ? <CopyLinkButton link={props.link} /> : null}
@@ -237,7 +333,7 @@ export function Room(props: RoomProps) {
             onClick={props.onLeave}
           >
             <LogOut />
-            Leave
+            Leave Room
           </Button>
           {props.isHost && buffering !== null ? (
             <p className="text-muted-foreground order-last basis-full text-sm" role="status">

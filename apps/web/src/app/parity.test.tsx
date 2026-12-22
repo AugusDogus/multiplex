@@ -15,6 +15,7 @@ import { SyncPlayWire } from "../client/syncplay/frames";
 import { BufferReadiness, type BufferSnapshot, ReadyPublisher } from "../client/syncplay/readiness";
 import { connectSyncPlay, type SyncPlaySession } from "../client/syncplay/session";
 import type { Room } from "../client/together";
+import { RoomPanel } from "../components/ui";
 import { Connect, RoomsView, Settings } from "./App";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details } from "./Details";
@@ -35,6 +36,18 @@ const Contract = S.Struct({
     ),
     itemCount: S.Array(S.Struct({ count: S.Int, expected: S.String })),
   }),
+  actionLabels: S.Struct({
+    signIn: S.String,
+    library: S.String,
+    resume: S.String,
+    watchTogether: S.String,
+    markWatched: S.String,
+    markUnwatched: S.String,
+    addToPlaylist: S.String,
+    inviteFriends: S.String,
+    copyRoomLink: S.String,
+    leaveRoom: S.String,
+  }),
   syncplayWire: S.Struct({
     liveAllowedTopLevelKeys: S.Array(S.String),
     liveBannedTopLevelKeys: S.Array(S.String),
@@ -50,6 +63,8 @@ const contract = S.decodeUnknownSync(Contract)(
     new URL("../../../../spec/conformance/parity.contract.json", import.meta.url),
   ).json(),
 );
+
+const labels = contract.actionLabels;
 
 const noop = () => {};
 const resolved = () => Promise.resolve();
@@ -490,7 +505,7 @@ const screens: readonly Screen[] = [
   {
     name: "connect",
     element: <Connect error={null} pendingRoom={liveRoom.id} onLive={noop} onEmulator={noop} />,
-    controls: ["Multiplex", "Continue with Plex", "Sign in to open Watch Together"],
+    controls: ["Multiplex", labels.signIn, "Sign in to open Watch Together"],
   },
   {
     name: "home",
@@ -545,7 +560,33 @@ const screens: readonly Screen[] = [
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
-    controls: ["Play", "Watch Together", "Mark Watched", "More options for", "2005", "2h 1m"],
+    controls: [
+      "Play",
+      labels.watchTogether,
+      labels.markWatched,
+      labels.addToPlaylist,
+      "More options for",
+      "2005",
+      "2h 1m",
+    ],
+  },
+  {
+    name: "details-movie",
+    element: (
+      <Details
+        client={client}
+        catalog={catalog()}
+        item={movie("m2", { viewOffset: 600_000 })}
+        onSelect={noop}
+        onPlay={noop}
+        onWatchTogether={noop}
+        onChanged={noop}
+        watchlist={{ kind: "Unknown" }}
+        onSetWatchlist={() => Promise.resolve(true)}
+        onRemoveFromContinueWatching={() => Promise.resolve(true)}
+      />
+    ),
+    controls: [labels.resume, labels.watchTogether],
   },
   {
     name: "details-show",
@@ -563,7 +604,7 @@ const screens: readonly Screen[] = [
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
-    controls: ["Mark Watched", "Loading seasons"],
+    controls: [labels.markWatched, "Loading seasons"],
   },
   {
     name: "watch-solo",
@@ -604,6 +645,7 @@ const screens: readonly Screen[] = [
         sync={lobby}
         item={movie("101")}
         probe={{ current: () => undefined }}
+        onClose={noop}
         onLeave={noop}
         onProgressSaved={noop}
       />
@@ -614,9 +656,25 @@ const screens: readonly Screen[] = [
       "Host · Ready",
       "Buffering",
       "Start",
-      "Invite friends",
-      "Copy room link",
+      labels.inviteFriends,
+      labels.copyRoomLink,
+      labels.leaveRoom,
     ],
+  },
+  {
+    name: "watch-room",
+    element: (
+      <RoomPanel
+        seats={[
+          { name: "augie", host: true, you: true, ready: true },
+          { name: "sam", host: false, you: false, ready: null },
+        ]}
+        link={{ url: "https://app.multiplex.gg/room/8f2c1a", copy: async () => "Copied" }}
+        onLeave={noop}
+        invite={() => null}
+      />
+    ),
+    controls: [labels.inviteFriends, labels.copyRoomLink, labels.leaveRoom],
   },
   {
     name: "command-palette",

@@ -17,6 +17,7 @@ import {
   type CopyOutcome,
   type PlaybackSample,
   Room,
+  RoomPanel,
   type SettingsGroup,
   type SkipPrompt,
   type TextTrackSource,
@@ -643,6 +644,9 @@ export function TogetherSession(props: {
   readonly sync: SyncPlaySession;
   readonly item: MediaItem;
   readonly probe: PositionProbe;
+  /** Close the player and stay in the room, to rejoin from Home. */
+  readonly onClose: () => void;
+  /** Give up the seat; a host's room ends for everyone. */
   readonly onLeave: () => void;
   readonly onProgressSaved: () => void;
 }) {
@@ -709,9 +713,9 @@ export function TogetherSession(props: {
       setNotice(Result.isFailure(result) ? describe(result.failure) : null),
     );
 
-  function leave() {
+  function exit(then: () => void) {
     void progress.stop().then(props.onProgressSaved);
-    props.onLeave();
+    then();
   }
 
   const banner = notice ? (
@@ -723,6 +727,17 @@ export function TogetherSession(props: {
   ) : null;
 
   const roomUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
+  const link = { url: roomUrl, copy: () => copyText(roomUrl) };
+  const inviteFriends = (onDone: () => void) => (
+    <InviteFriends
+      client={client}
+      session={props.session}
+      roomId={props.room.id}
+      members={members}
+      onInvited={(users) => setMembers((current) => new Set([...current, ...users]))}
+      onDone={onDone}
+    />
+  );
   const lobby =
     live && planned ? null : (
       <div
@@ -738,20 +753,13 @@ export function TogetherSession(props: {
             seats={view.seats}
             isHost={view.isHost}
             onStart={() => act(sync.setPaused(false, 0))}
-            onLeave={leave}
-            link={{ url: roomUrl, copy: () => copyText(roomUrl) }}
+            onLeave={() => exit(props.onLeave)}
+            link={link}
             onInviteFriends={() => setPicking(true)}
           />
           {view.isHost && picking ? (
-            <div className="bg-card mx-auto w-full max-w-lg rounded-2xl border p-5 shadow-xl">
-              <InviteFriends
-                client={client}
-                session={props.session}
-                roomId={props.room.id}
-                members={members}
-                onInvited={(users) => setMembers((current) => new Set([...current, ...users]))}
-                onDone={() => setPicking(false)}
-              />
+            <div className="frost shadow-glass mx-auto w-full max-w-lg rounded-2xl border bg-(--glass-card) p-6">
+              {inviteFriends(() => setPicking(false))}
             </div>
           ) : null}
           {!planned ? (
@@ -778,6 +786,14 @@ export function TogetherSession(props: {
         {...(view.command ? { command: view.command } : {})}
         drift={view.drift}
         seats={view.seats}
+        roomPanel={
+          <RoomPanel
+            seats={view.seats}
+            link={link}
+            onLeave={() => exit(props.onLeave)}
+            {...(view.isHost ? { invite: inviteFriends } : {})}
+          />
+        }
         handle={handle}
         settings={settings.groups}
         {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
@@ -786,7 +802,7 @@ export function TogetherSession(props: {
         onReadiness={ready.report}
         onSeek={(ms) => act(sync.seek(ms))}
         onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
-        onClose={leave}
+        onClose={() => exit(props.onClose)}
       >
         {lobby ? null : banner}
       </Transport>

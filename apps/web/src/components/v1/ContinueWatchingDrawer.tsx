@@ -164,7 +164,7 @@ export function ContinueWatchingDrawer({
           <div className="flex flex-col gap-2.5">
             <Button onClick={handlePlay} className="min-h-11 w-full" disabled={!canPlay}>
               <Play className="size-4 fill-current" />
-              {hasProgress ? "Continue Watching" : "Play"}
+              {hasProgress ? "Resume" : "Play"}
             </Button>
 
             <div

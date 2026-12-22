@@ -302,6 +302,7 @@ function HeroActions(props: DetailsProps) {
   const watched = useWatched(client, server, item, props.onChanged);
   const download = useDownload(client, server, item);
   const share = useShareLink();
+  const listing = useWatchlistToggle(props.watchlist, item, props.onSetWatchlist);
   const [removing, setRemoving] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
 
@@ -322,12 +323,22 @@ function HeroActions(props: DetailsProps) {
   }
 
   const overflow: OverflowAction[] = [];
-  if (watchTogether)
+  if (primary && watched.canMarkWatched)
     overflow.push({
-      id: "watch-together",
-      label: "Watch Together",
-      icon: <Users />,
-      run: () => props.onWatchTogether(item),
+      id: "watched",
+      label: "Mark Watched",
+      icon: <Check />,
+      run: () => void watched.set(true),
+      busy: watched.state.kind === "Saving" && watched.state.target,
+      mobileOnly: true,
+    });
+  if (listing)
+    overflow.push({
+      id: "watchlist",
+      label: listing.label,
+      icon: listing.icon,
+      run: () => void listing.toggle(),
+      busy: listing.saving,
       mobileOnly: true,
     });
   if (canAddToPlaylist)
@@ -380,7 +391,8 @@ function HeroActions(props: DetailsProps) {
 
   return (
     <div className="flex flex-col gap-2.5 pt-0.5 lg:order-2 lg:pt-1">
-      {/* One row on mobile; from md up, primary actions sit above the secondary ones. */}
+      {/* On mobile, Play, Watch Together and the overflow menu share one row; from md up, primary
+          actions sit above the secondary ones. */}
       <div className="flex flex-wrap items-center gap-2 md:flex-col md:items-start md:gap-2.5">
         {primary || watchTogether ? (
           <div className="contents md:flex md:flex-wrap md:items-center md:gap-2.5">
@@ -388,7 +400,7 @@ function HeroActions(props: DetailsProps) {
               <Button
                 type="button"
                 size="lg"
-                className="min-h-11 flex-1 md:flex-none"
+                className="min-h-11 flex-1 max-[359px]:px-2! max-[359px]:text-sm md:flex-none"
                 onClick={() => props.onPlay(primary.target)}
               >
                 <Play className="fill-current" />
@@ -400,10 +412,10 @@ function HeroActions(props: DetailsProps) {
                 type="button"
                 variant="secondary"
                 size="lg"
-                className="hidden min-h-11 md:inline-flex"
+                className="min-h-11 max-md:px-3 max-md:text-sm max-[359px]:px-2!"
                 onClick={() => props.onWatchTogether(item)}
               >
-                <Users />
+                <Users className="max-[359px]:hidden" />
                 Watch Together
               </Button>
             ) : null}
@@ -415,16 +427,32 @@ function HeroActions(props: DetailsProps) {
               type="button"
               variant="outline"
               size="sm"
-              className={cn(secondaryButton, !primary && "flex-1 md:flex-none")}
+              className={cn(
+                secondaryButton,
+                primary ? "hidden md:inline-flex" : "flex-1 md:flex-none",
+              )}
               disabled={watched.state.kind === "Saving"}
               loading={watched.state.kind === "Saving" && watched.state.target}
               onClick={() => void watched.set(true)}
             >
               <Check />
-              <span className={cn(primary && "sr-only md:not-sr-only")}>Mark Watched</span>
+              Mark Watched
             </Button>
           ) : null}
-          <WatchlistToggle watchlist={props.watchlist} item={item} onSet={props.onSetWatchlist} />
+          {listing ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="hidden md:inline-flex"
+              aria-pressed={listing.listed}
+              loading={listing.saving}
+              onClick={listing.toggle}
+            >
+              {listing.icon}
+              {listing.label}
+            </Button>
+          ) : null}
           {canAddToPlaylist ? (
             <Button
               type="button"
@@ -596,41 +624,28 @@ function useWatched(
   };
 }
 
-function WatchlistToggle(props: {
-  readonly watchlist: WatchlistState;
-  readonly item: MediaItem;
-  readonly onSet: (item: MediaItem, on: boolean) => Promise<boolean>;
-}) {
+/** The item's watchlist state and toggle, or `undefined` where Plex Discover cannot list it. */
+function useWatchlistToggle(
+  watchlist: WatchlistState,
+  item: MediaItem,
+  onSet: (item: MediaItem, on: boolean) => Promise<boolean>,
+) {
   const [saving, setSaving] = useState(false);
-  const discoverKey = Watchlist.keyOf(props.item);
-  if (
-    props.watchlist.kind !== "Known" ||
-    discoverKey === undefined ||
-    props.item.type === "episode"
-  )
-    return null;
-  const listed = Watchlist.has(props.watchlist.entries, discoverKey);
-  async function toggle() {
-    setSaving(true);
-    await props.onSet(props.item, !listed);
-    setSaving(false);
-  }
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      className={secondaryButton}
-      aria-pressed={listed}
-      loading={saving}
-      onClick={toggle}
-    >
-      {listed ? <BookmarkCheck /> : <Bookmark />}
-      <span className="sr-only md:not-sr-only">
-        {listed ? "Remove from Watchlist" : "Add to Watchlist"}
-      </span>
-    </Button>
-  );
+  const discoverKey = Watchlist.keyOf(item);
+  if (watchlist.kind !== "Known" || discoverKey === undefined || item.type === "episode")
+    return undefined;
+  const listed = Watchlist.has(watchlist.entries, discoverKey);
+  return {
+    listed,
+    saving,
+    label: listed ? "Remove from Watchlist" : "Add to Watchlist",
+    icon: listed ? <BookmarkCheck /> : <Bookmark />,
+    toggle: async () => {
+      setSaving(true);
+      await onSet(item, !listed);
+      setSaving(false);
+    },
+  };
 }
 
 function TechnicalDetails({ item }: { readonly item: MediaItem }) {
@@ -895,7 +910,7 @@ export function PlaylistForm(props: {
           loading={state.kind === "Saving"}
           disabled={target === undefined && name === ""}
         >
-          Add to playlist
+          Add to Playlist
         </Button>
       </form>
       {state.kind === "Added" ? (

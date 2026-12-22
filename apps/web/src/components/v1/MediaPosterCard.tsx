@@ -174,7 +174,7 @@ export function MediaPosterCard({
           <MediaProgressBar
             value={progressPercent}
             className={cn(
-              "absolute right-0 bottom-0 left-0 h-1",
+              "absolute inset-x-2 bottom-2 h-1 overflow-hidden rounded-full",
               artworkSrc ? "bg-white/30" : "bg-foreground/15",
             )}
             fillClassName={cn(
@@ -297,13 +297,13 @@ export function MediaPosterCard({
                 {onMarkWatched ? (
                   <MenuItem onClick={onMarkWatched}>
                     <Check />
-                    Mark as Watched
+                    Mark Watched
                   </MenuItem>
                 ) : null}
                 {onMarkUnwatched ? (
                   <MenuItem onClick={onMarkUnwatched}>
                     <EyeOff />
-                    Mark as Unwatched
+                    Mark Unwatched
                   </MenuItem>
                 ) : null}
                 {onToggleWatchlist ? (

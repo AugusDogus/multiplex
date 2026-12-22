@@ -1,4 +1,6 @@
+import { artworkPng } from "./artwork";
 import {
+  artworkOf,
   catalogFor,
   channel,
   type EmulateFixture,
@@ -168,7 +170,7 @@ export function library(fixture: EmulateFixture = "default") {
       type: "collection",
       title: "Sci-Fi Classics",
       sectionId: "1",
-      thumb,
+      thumb: artworkOf("collections", "901"),
       childCount: 2,
       itemKeys: ["101", "102"],
     },
@@ -180,7 +182,7 @@ export function library(fixture: EmulateFixture = "default") {
             type: "collection",
             title: "Late Night Cyberpunk & Long-Form Sci-Fi Marathon Collection",
             sectionId: "1",
-            thumb,
+            thumb: artworkOf("collections", "902"),
             childCount: 4,
             itemKeys: ["103", "104", "105", "106"],
           },
@@ -244,8 +246,8 @@ export function library(fixture: EmulateFixture = "default") {
       smart: pl.smart,
       leafCount: entries.length,
       duration,
-      composite: thumb,
-      thumb,
+      composite: artworkOf("metadata", pl.ratingKey),
+      thumb: artworkOf("metadata", pl.ratingKey),
       addedAt: 1700000000,
     };
   }
@@ -457,7 +459,9 @@ export function library(fixture: EmulateFixture = "default") {
 
 const fixture = (name: string) => Bun.file(new URL("../fixtures/" + name, import.meta.url));
 const clip = (i: number) => fixture(`clip${i % 4}.mpegts`);
-function photo(q: URLSearchParams) {
+const png = (data: Buffer<ArrayBuffer>) =>
+  new Response(data, { headers: { "Content-Type": "image/png" } });
+function photo(q: URLSearchParams, format: "png" | "svg") {
   const width = Number(q.get("width") ?? 320),
     height = Number(q.get("height") ?? 180),
     blur = Number(q.get("blur") ?? 0);
@@ -468,6 +472,7 @@ function photo(q: URLSearchParams) {
     blur > 100
   )
     return Response.json({ error: "Invalid dimensions or blur" }, { status: 400 });
+  if (format === "png") return png(artworkPng(q.get("url") ?? "", width, height, blur));
   return new Response(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 320 180"><filter id="b"><feGaussianBlur stdDeviation="${blur}"/></filter><circle cx="160" cy="90" r="72" filter="url(#b)"/></svg>`,
     { headers: { "Content-Type": "image/svg+xml" } },
@@ -536,8 +541,10 @@ export async function streams(url: URL, transcodes?: Set<string>) {
     return new Response(clip(Number(index)), { headers: tsHeaders });
   if (path === "/livetv/301/live.ts")
     return new Response(tunerStream(clip), { headers: tsHeaders });
-  if (path === "/photo/:/transcode" || path === "/fixtures/photo.svg")
-    return photo(url.searchParams);
+  if (path === "/photo/:/transcode") return photo(url.searchParams, "png");
+  if (path === "/fixtures/photo.svg") return photo(url.searchParams, "svg");
+  if (/^\/library\/(?:metadata|collections)\/[^/]+\/thumb\/\d+$/.test(path))
+    return png(artworkPng(path, 400, 600));
   if (path === "/fixtures/still.png") return new Response(fixture("still.png"));
   if (path === "/fixtures/tone.mp3")
     return new Response(fixture("tone.mp3"), { headers: { "Content-Type": "audio/mpeg" } });

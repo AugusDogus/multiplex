@@ -176,6 +176,27 @@ describe("Details: Continue Watching and watchlist", () => {
   });
 });
 
+/** The opening tag of the button whose text ends in `label`. */
+const button = (page: string, label: string) =>
+  [...page.matchAll(/(<button[^>]*>)(.*?)<\/button>/gs)].find((m) =>
+    m[2]?.replace(/<[^>]*>/g, "").endsWith(label),
+  )?.[1];
+
+describe("Details: the mobile action row", () => {
+  test("Play and Watch Together stay on the row; the rest moves into the overflow menu", () => {
+    const page = details(movie("1", { guid: "plex://movie/abc" }), catalog(), known());
+    for (const label of ["Play", "Watch Together"])
+      expect(button(page, label)).not.toMatch(/[" ]hidden[" ]/);
+    for (const label of ["Mark Watched", "Add to Watchlist", "Add to Playlist"])
+      expect(button(page, label)).toMatch(/[" ]hidden md:inline-flex|md:inline-flex.*[" ]hidden/);
+  });
+
+  test("with nothing to play, Mark Watched keeps its place on the row", () => {
+    const page = details(movie("9", { type: "show" }), catalog(), known());
+    expect(button(page, "Mark Watched")).not.toMatch(/[" ]hidden[" ]/);
+  });
+});
+
 describe("Add to playlist", () => {
   test("offers the playlists that accept the item, then a new one", () => {
     const page = form(movie("1"), [
@@ -188,14 +209,14 @@ describe("Add to playlist", () => {
     expect(page).not.toContain("Songs");
     expect(page).toContain("New playlist");
     expect(page).not.toContain('aria-label="New playlist name"');
-    expect(page).toMatch(/type="submit"[^>]*>Add to playlist</);
+    expect(page).toMatch(/type="submit"[^>]*>Add to Playlist</);
   });
 
   test("with nothing to add to, it names a new playlist and waits for a title", () => {
     const page = form(movie("1"), [playlist("803", { playlistType: "audio" })]);
     expect(page).toContain('<option value="new" selected="">New playlist</option>');
     expect(page).toContain('aria-label="New playlist name"');
-    expect(page).toMatch(/type="submit"[^>]*disabled=""[^>]*>Add to playlist</);
+    expect(page).toMatch(/type="submit"[^>]*disabled=""[^>]*>Add to Playlist</);
   });
 });
 

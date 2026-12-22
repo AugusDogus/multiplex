@@ -17,7 +17,10 @@ export type RoomView = {
 /** React view of one SyncPlay session. Only remote decisions become player commands. */
 export function useRoom(sync: SyncPlaySession, room: Room, session: Session): RoomView {
   const seq = useRef(0);
-  const isHost = room.users[0]?.id === session.user.id;
+  const host = room.users[0];
+  const isHost = host?.id === session.user.id;
+  // Seats carry usernames only, so a guest knows the host by the name the room lists first.
+  const hostName = isHost ? sync.username : host?.title;
   const [seats, setSeats] = useState(() => sync.seats());
   const [live, setLive] = useState(() => sync.hasAuthoritativeState());
   const [connected, setConnected] = useState(() => sync.isOpen());
@@ -78,10 +81,10 @@ export function useRoom(sync: SyncPlaySession, room: Room, session: Session): Ro
       Array.from(seats.values(), (seat) => ({
         name: seat.username,
         you: seat.username === sync.username,
-        host: isHost && seat.username === sync.username,
+        host: seat.username === hostName,
         ready: seat.isReady,
       })),
-    [seats, sync.username, isHost],
+    [seats, sync.username, hostName],
   );
 
   return {

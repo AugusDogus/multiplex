@@ -43,6 +43,7 @@ import { Invite, Profiles } from "./People";
 import { PosterActionsProvider } from "./posterActions";
 import { Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
+import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
@@ -364,6 +365,10 @@ export function App() {
   const readyRef = useRef<Ready | undefined>(undefined);
   readyRef.current = screen.kind === "Ready" ? screen.ready : undefined;
   const navSeq = useRef(0);
+  /** The room whose player was closed without leaving it, still seated over SyncPlay. */
+  const [roomLinks] = useState(() => RoomLinks.make<Joined>());
+  /** Bumped when this account's rooms may have changed, so room lists read them again. */
+  const [roomsRevision, setRoomsRevision] = useState(0);
   /** Items seen this session by rating key, so Back/Forward reopen them without a fetch. */
   const known = useRef(new Map<string, MediaItem>());
   /** Applies an address to the Ready app; set during render so it always sees the latest state. */
@@ -665,25 +670,37 @@ export function App() {
     else await finish(client, token.success);
   }
 
-  /** Leave whatever the stage held that outlives a re-render: a room's socket and seat. */
+  /** Plex or SyncPlay answered a room change: say so if it failed, and read the rooms again. */
+  function roomChanged(result: Result.Result<void, { readonly message: string }>) {
+    if (Result.isFailure(result)) setNotice(describe(result.failure));
+    setRoomsRevision((n) => n + 1);
+  }
+
+  /**
+   * End what the stage held that outlives a re-render. A closed room player keeps its seat, shown
+   * as buffering because nothing plays here now; Leave Room gives the seat up (a host's room ends).
+   */
   function teardown(previous: Stage, next: Stage, session: Session, client: WebClient) {
     if (previous.kind !== "Together") return;
     if (next.kind === "Together" && next.joined.room.id === previous.joined.room.id) return;
     const { joined } = previous;
-    joined.sync.close();
+    if (roomLinks.exit(joined) === "Kept") {
+      if (joined.sync.isOpen()) void runResult(joined.sync.setReady(false)).then(roomChanged);
+      else setRoomsRevision((n) => n + 1);
+      return;
+    }
     const isHost = joined.room.users[0]?.id === session.user.id;
     void runResult(
       isHost
         ? client.rooms.remove(session, joined.room.id)
         : client.rooms.leave(session, joined.room.id),
-    ).then((result) => {
-      if (Result.isFailure(result)) setNotice(describe(result.failure));
-    });
+    ).then(roomChanged);
   }
 
   function signOut() {
     const current = stageRef.current;
     if (current.kind === "Together") current.joined.sync.close();
+    roomLinks.drop();
     Storage.forget();
     write(Route.home, "replace");
     routed.current = false;
@@ -699,6 +716,7 @@ export function App() {
   function switchProfile(client: WebClient, token: string) {
     const current = stageRef.current;
     if (current.kind === "Together") current.joined.sync.close();
+    roomLinks.drop();
     Storage.saveServer(null);
     Storage.clearCachedCatalog();
     write(Route.home, "replace");
@@ -840,6 +858,8 @@ export function App() {
   /** Move to a view and stage together, ending whatever the old stage held open. */
   function settle(nextView: View, next: Stage) {
     teardown(stageRef.current, next, session, client);
+    // One room at a time: opening another closes the kept link, but its room stays on Home.
+    if (next.kind === "Together") roomLinks.drop();
     stageRef.current = next;
     setView(nextView);
     setStage(next);
@@ -942,7 +962,7 @@ export function App() {
     ]);
     if (seen) return openDetails(seen);
     const seq = ++navSeq.current;
-    setStatus(`Looking for ${entry.title} on ${server.name}…`);
+    setStatus(`Looking for ${entry.title} on ${server.name}`);
     const result = await runResult(client.search(server, entry.title));
     if (seq !== navSeq.current) return;
     setStatus(null);
@@ -1049,6 +1069,11 @@ export function App() {
     mode: "push" | "replace",
     seq: number,
   ) {
+    const kept = roomLinks.resume(room.id);
+    if (kept) {
+      go(view, { kind: "Together", joined: { ...kept, room, item, server } }, mode);
+      return true;
+    }
     const probe: PositionProbe = { current: () => undefined };
     const sync = await runResult(
       client.syncplay(session, room, { localPositionMs: () => probe.current() }),
@@ -1528,12 +1553,14 @@ export function App() {
                 <Rooms
                   client={client}
                   session={session}
+                  revision={roomsRevision}
                   onOpen={(id) => void openRoom(id, "push")}
                 />
               ) : (
                 <HomeWithRooms
                   client={client}
                   session={session}
+                  revision={roomsRevision}
                   catalog={catalog}
                   watchlist={watchlist}
                   onOpenRoom={(id) => void openRoom(id, "push")}
@@ -1634,7 +1661,11 @@ export function App() {
                 sync={stage.joined.sync}
                 item={stage.joined.item}
                 probe={stage.joined.probe}
-                onLeave={() => back()}
+                onClose={() => back()}
+                onLeave={() => {
+                  roomLinks.leave(stage.joined.room.id);
+                  back();
+                }}
                 onProgressSaved={refresh}
               />
             </ServerImages>
@@ -1658,6 +1689,8 @@ export function App() {
 function HomeWithRooms(props: {
   readonly client: WebClient;
   readonly session: Session;
+  /** Changes when the rooms should be read again. */
+  readonly revision: number;
   readonly catalog: Catalog;
   readonly watchlist: WatchlistState;
   readonly onOpenRoom: (roomId: string) => void;
@@ -1670,7 +1703,7 @@ function HomeWithRooms(props: {
   readonly onOpenLibrary: (kind: MediaKind) => void;
   readonly onOpenSection: (sectionKey: string) => void;
 }) {
-  const { client, session } = props;
+  const { client, session, revision } = props;
   const [rooms, setRooms] = useState<readonly RoomData[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -1680,7 +1713,7 @@ function HomeWithRooms(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, session]);
+  }, [client, session, revision]);
   return (
     <Home
       catalog={props.catalog}
@@ -1786,9 +1819,11 @@ const members = (count: number) => (count === 1 ? "1 member" : `${count} members
 function Rooms(props: {
   readonly client: WebClient;
   readonly session: Session;
+  /** Changes when the rooms should be read again. */
+  readonly revision: number;
   readonly onOpen: (id: string) => void;
 }) {
-  const { client, session } = props;
+  const { client, session, revision } = props;
   const [rooms, setRooms] = useState<RoomList>({ kind: "Loading" });
   useEffect(() => {
     let cancelled = false;
@@ -1803,7 +1838,7 @@ function Rooms(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, session]);
+  }, [client, session, revision]);
   return <RoomsView rooms={rooms} onOpen={props.onOpen} />;
 }
 

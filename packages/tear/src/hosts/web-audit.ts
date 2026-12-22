@@ -304,7 +304,7 @@ function createWebAuditHost(viewport: { readonly width: number; readonly height:
         case "open-mobile-libraries":
           await page
             .locator('nav[aria-label="Primary"] button, nav[aria-label="Primary"] a', {
-              hasText: /Libraries/i,
+              hasText: /Librar(?:y|ies)/i,
             })
             .first()
             .click();

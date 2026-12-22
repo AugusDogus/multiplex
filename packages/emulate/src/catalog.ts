@@ -1,4 +1,7 @@
 export const thumb = "/fixtures/still.png";
+/** An item's own artwork path, shaped as Plex sends it, so every title draws different art. */
+export const artworkOf = (kind: "metadata" | "collections", id: string) =>
+  `/library/${kind}/${id}/thumb/1700000000`;
 export const transcode = "/video/:/transcode/universal/start.m3u8";
 const videoStreams = () => [
   {
@@ -85,7 +88,7 @@ export function item(id: string, type: string, title: string, parentRatingKey?: 
     guid: `plex://${type}/${id}`,
     type,
     title,
-    thumb,
+    thumb: artworkOf("metadata", id),
     addedAt: 1700000000,
     ...(parentRatingKey ? { parentRatingKey } : {}),
   };
@@ -133,8 +136,8 @@ function episode(id: string, season: string, parentIndex: number, index: number)
     ),
     grandparentRatingKey: "201",
     grandparentTitle: "Orbital",
-    grandparentThumb: thumb,
-    grandparentArt: thumb,
+    grandparentThumb: artworkOf("metadata", "201"),
+    grandparentArt: artworkOf("metadata", "201"),
     parentIndex,
     index,
   };
@@ -190,8 +193,8 @@ function showEpisode(
     ),
     grandparentRatingKey: showId,
     grandparentTitle: showTitle,
-    grandparentThumb: thumb,
-    grandparentArt: thumb,
+    grandparentThumb: artworkOf("metadata", showId),
+    grandparentArt: artworkOf("metadata", showId),
     parentIndex,
     index,
     addedAt,
