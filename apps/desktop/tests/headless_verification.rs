@@ -494,11 +494,13 @@ fn home_shelves_scroll_to_the_window_bottom_edge() {
     rt.state.show_room_panel = false;
     rt.state.show_transport_overlay = false;
     rt.frame(0.);
+    let [_, inset_y, _, inset_h] = rect_of(&rt, "multiplex-content");
+    let inset_bottom = inset_y + inset_h;
     let [_, y, _, h] = rect_of(&rt, "multiplex-shelves");
     assert!(
-        (y + h - DEFAULT_WINDOW_SIZE.1).abs() < 0.5,
-        "shelves end at {} instead of the window bottom {}",
+        (y + h - inset_bottom).abs() < 1.5,
+        "shelves end at {} instead of the inset canvas bottom {}",
         y + h,
-        DEFAULT_WINDOW_SIZE.1
+        inset_bottom
     );
 }

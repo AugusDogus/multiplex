@@ -26,14 +26,7 @@ use crate::{
 pub(crate) const P: Palette = tokens::desktop_palette(false);
 const VIEW_W: f32 = crate::DEFAULT_WINDOW_SIZE.0;
 const VIEW_H: f32 = crate::DEFAULT_WINDOW_SIZE.1;
-/// Full-bleed backdrop height from `primitive::HERO_HEIGHT_VH`.
-const HERO_H: f32 = VIEW_H * primitive::HERO_HEIGHT_VH / 100.0;
 const HEADER_H: f32 = space::XL + space::LG;
-/// Home backdrop height: its bottom scrim reaches solid canvas exactly where the shelves start,
-/// so Continue Watching never sits on bright artwork.
-const HERO_FADE_H: f32 = HERO_H * 0.75;
-/// Home hero copy block, sized so the shelves begin at [`HERO_FADE_H`] below the header.
-const HERO_BLOCK_H: f32 = HERO_FADE_H - space::MD * 2.0 - HEADER_H - space::XL;
 /// Hero synopsis measure: the token hero copy width (~60ch at the caption size, as on Web).
 const HERO_SYNOPSIS_W: f32 = VIEW_W * primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.0;
 /// Watch Together drawer width: seven tenths of the token hero copy measure (28% of the window).
@@ -102,6 +95,61 @@ static ICON_USERS: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+const SIDEBAR_W: f32 = space::XL * 9.5;
+const SIDEBAR_ICON_W: f32 = space::XL * 2.3;
+const COMPACT_HERO_H: f32 = space::XL * 7.2;
+
+static ICON_PANEL_LEFT: Icon = Icon {
+    name: "panel-left",
+    view: 24.0,
+    body: r#"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_HOME: Icon = Icon {
+    name: "home",
+    view: 24.0,
+    body: r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_FILM: Icon = Icon {
+    name: "film",
+    view: 24.0,
+    body: r#"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 3v18M17 3v18M3 12h18M3 7.5h4M3 16.5h4M17 7.5h4M17 16.5h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_TV: Icon = Icon {
+    name: "tv",
+    view: 24.0,
+    body: r#"<rect width="20" height="15" x="2" y="7" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="17 2 12 7 7 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_MUSIC: Icon = Icon {
+    name: "music",
+    view: 24.0,
+    body: r#"<path d="M9 18V5l12-2v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="16" r="3" fill="none" stroke="currentColor" stroke-width="2"/>"#,
+};
+static ICON_RADIO: Icon = Icon {
+    name: "radio",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_IMAGE: Icon = Icon {
+    name: "image",
+    view: 24.0,
+    body: r#"<rect width="18" height="18" x="3" y="3" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="9" r="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_LIBRARY: Icon = Icon {
+    name: "library",
+    view: 24.0,
+    body: r#"<path d="m16 6 4 14M12 6v14M8 8v12M4 4v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn kind_icon(kind: MediaKind) -> &'static Icon {
+    match kind {
+        MediaKind::Movie => &ICON_FILM,
+        MediaKind::Tv => &ICON_TV,
+        MediaKind::Music => &ICON_MUSIC,
+        MediaKind::LiveTv => &ICON_RADIO,
+        MediaKind::Photo => &ICON_IMAGE,
+    }
+}
 
 pub(crate) fn c(token: Rgba8) -> Color {
     tokens::rgba(token)
@@ -182,24 +230,24 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     {
         return player_view(s, title, tel, cx.is_full_screen());
     }
+    let sidebar_w = if s.sidebar_collapsed {
+        SIDEBAR_ICON_W
+    } else {
+        SIDEBAR_W
+    };
     let drawer_w = ROOM_DRAWER_W;
     let drawer = s.show_room_panel && s.screen != Screen::Rooms;
+    let inset_w = (cx.window_size().0 - sidebar_w - space::MD).max(320.0);
     let width =
-        cx.window_size().0 - space::GUTTER * 2. - if drawer { drawer_w + space::XL } else { 0. };
+        (inset_w - space::XL * 2.0 - if drawer { drawer_w + space::XL } else { 0.0 }).max(240.0);
+
     let main = match s.screen {
         Screen::Home => col()
             .key("multiplex-catalog")
             .grow(1.0)
             .min_w(0.0)
             .gap(space::XL)
-            .child(
-                col()
-                    .key("hero-block")
-                    .w_full()
-                    .min_h(HERO_BLOCK_H)
-                    .justify_end()
-                    .child(hero_section(s)),
-            )
+            .child(featured_card(s, width))
             .child(shelves_section(s, width)),
         Screen::Library(tab) => col()
             .key("multiplex-catalog")
@@ -212,7 +260,7 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             .min_w(0.0)
             .h_full()
             .justify_center()
-            .child(room_panel(s, drawer_w * 2.)),
+            .child(room_panel(s, drawer_w * 2.0)),
     };
 
     let mut body = row()
@@ -220,6 +268,8 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .px(space::XL)
+        .pt(space::LG)
         .gap(space::XL)
         .child(main);
     if drawer {
@@ -228,270 +278,298 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 
     let prompt = s.is_live() && s.has_active_prompt();
     let transport = s.show_transport_overlay && (s.player.is_some() || !s.room.room_id.is_empty());
-    // Scroll areas run to the window's bottom edge; only trailing status rows need a bottom inset.
-    let mut content = col()
+
+    let mut inset = col()
         .key("multiplex-content")
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
-        .px(space::GUTTER)
-        .pt(space::MD)
-        .pb(if prompt || transport { space::LG } else { 0.0 })
-        .gap(space::MD)
-        .child(header_bar(s, cx.window_size().0))
+        .radius(space::LG)
+        .fill(c(P.canvas))
+        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .clip_rounded(space::LG)
+        .pb(if prompt || transport { space::MD } else { 0.0 })
+        .child(header_bar(s))
+        .child(
+            el().w_full()
+                .h(space::LINE)
+                .fill(a(P.text_primary, veil::FAINT)),
+        )
         .child(body);
 
     if s.pin_expired {
-        content = content.child(action(
+        inset = inset.child(row().px(space::XL).pt(space::SM).child(action(
             "retry-pin",
             "Request new PIN  ·  Enter",
             DesktopState::retry_pin,
-        ));
+        )));
     }
     if prompt {
         let prompt = s.prompt();
-        content = content.child(
-            text(prompt.clone())
-                .key("live-status")
-                .role("status")
-                .label(prompt)
-                .font(font(TypeRole::Caption, 100.0))
-                .color(c(P.text_secondary))
-                .truncate(),
+        inset = inset.child(
+            row()
+                .key("live-status-row")
+                .px(space::XL)
+                .pt(space::XS)
+                .child(
+                    text(prompt.clone())
+                        .key("live-status")
+                        .role("status")
+                        .label(prompt)
+                        .font(font(TypeRole::Caption, 100.0))
+                        .color(c(P.text_secondary))
+                        .truncate(),
+                ),
         );
     }
     if transport {
-        content = content.child(transport_overlay(s));
+        inset = inset.child(
+            row()
+                .px(space::XL)
+                .pt(space::SM)
+                .child(transport_overlay(s)),
+        );
     }
 
-    let root = col()
+    let root = row()
         .key("multiplex-root")
         .role("main")
         .label("Multiplex Desktop")
         .w_full()
         .h_full()
-        .fill(c(P.canvas));
-    let hero_visible = match s.screen {
-        Screen::Home => true,
-        Screen::Library(tab) => tab == LibraryTab::Catalog && s.details,
-        Screen::Rooms => false,
-    };
-    let root = if hero_visible {
-        root.child(hero_backdrop(s, cx.window_size().0))
-    } else {
-        root
-    };
-    let root = root.child(content);
+        .fill(c(P.surface1))
+        .child(app_sidebar(s, sidebar_w))
+        .child(
+            el().key("multiplex-inset-wrap")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .padding(space::SM)
+                .pl(0.0)
+                .child(inset),
+        );
     s.overlays.draw(panel(s, root))
 }
 
-fn hero_backdrop(s: &DesktopState, window_w: f32) -> El {
+/// Compact v1 rounded featured hero card inside the inset canvas so Continue Watching & shelves
+/// sit cleanly above the fold while keeping artwork atmosphere and Play / Watch Together actions.
+fn featured_card(s: &DesktopState, width: f32) -> El {
     let (id, kind) = if let Some(item) = s.featured_item() {
         (item.key(), item.media_kind())
     } else if let Some(show) = s.featured_show() {
         (show.key.as_str(), MediaKind::Tv)
     } else {
-        return el()
-            .key("hero-backdrop")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h(HERO_FADE_H);
+        return col().key("hero-block").w_full().child(hero_section(s));
     };
     let art = Artwork::new(id, kind);
     let key = art.keys.key;
     let full = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-    // Lay the art out at its own aspect across the window, top-aligned like Web, so the frame
-    // crops only the bottom (under the scrim) and faces sit below the header pills.
-    let aspect = primitive::HERO_BACKDROP;
-    let art_h = (window_w * aspect.h as f32 / aspect.w as f32).max(HERO_FADE_H);
-    el().key("hero-backdrop")
+    let backdrop = el()
+        .key("hero-backdrop")
         .role("img")
         .label(format!("Featured artwork: {}", s.active_title))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h(HERO_FADE_H)
-        .clip_rounded(0.0)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .clip_rounded(space::LG)
         .child(
             el().key("hero-art")
-                .absolute(0.0, 0.0)
-                .size(window_w, art_h)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .pixels_fit(&s.art.by_key(id, kind, ArtSlot::Backdrop), SurfaceFit::Fill),
         )
-        // Left-to-right scrim keeps the title legible over bright skies.
         .child(full(el()).linear_gradient(
             FRAC_PI_2,
             [
-                (0.0, a(P.canvas, veil::SCRIM)),
-                (
-                    primitive::HERO_LOGO_MAX_WIDTH_PCT / 100.,
-                    a(P.canvas, veil::GLASS),
-                ),
-                (0.62, a(P.canvas, veil::FAINT)),
-                (1.0, a(P.canvas, 0.0)),
+                (0.0, a(P.surface1, 0.94)),
+                (0.58, a(P.surface1, 0.78)),
+                (1.0, a(P.surface1, 0.35)),
             ],
         ))
-        // Soft key-color wash pooled behind the copy.
         .child(full(el()).radial_gradient(
-            [0.18, 0.72],
-            [VIEW_W * 0.55, HERO_FADE_H * 0.75],
-            [(0.0, a(key, veil::RAISED)), (1.0, a(key, 0.0))],
-        ))
-        // Fade to solid canvas by the bottom edge, where the shelves begin.
-        .child(full(el()).linear_gradient(
-            PI,
-            [
-                (0.0, a(P.canvas, 0.0)),
-                (0.4, a(P.canvas, veil::FAINT)),
-                (0.66, a(P.canvas, veil::GLASS)),
-                (0.86, a(P.canvas, veil::SCRIM)),
-                (1.0, c(P.canvas)),
-            ],
-        ))
+            [0.14, 0.72],
+            [width * 0.55, COMPACT_HERO_H * 0.9],
+            [(0.0, a(key, veil::SOFT)), (1.0, a(key, 0.0))],
+        ));
+
+    el().key("hero-block")
+        .w_full()
+        .min_h(COMPACT_HERO_H)
+        .radius(space::LG)
+        .fill(c(P.surface1))
+        .border(space::LINE, a(P.text_primary, veil::FAINT))
+        .clip_rounded(space::LG)
+        .child(backdrop)
         .child(
-            el().absolute(0., 0.)
+            col()
                 .w_full()
-                .h(HEADER_H * 3.)
-                .linear_gradient(PI, [(0., a(P.canvas, veil::SCRIM)), (1., a(P.canvas, 0.))]),
+                .min_h(COMPACT_HERO_H)
+                .px(space::XL)
+                .py(space::LG)
+                .justify_end()
+                .child(hero_section(s)),
         )
 }
 
-fn nav_tab(
+fn sidebar_item(
     key: impl Into<String>,
     label: &str,
+    ic: &'static Icon,
     active: bool,
-    press: impl Fn(&mut DesktopState) + 'static,
+    collapsed: bool,
+    on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut pill = el()
+    let fg = if active {
+        c(P.text_primary)
+    } else {
+        c(P.text_secondary)
+    };
+    let mut item = row()
         .key(key.into())
         .role("tab")
-        .label(label.to_owned())
+        .label(label)
+        .a11y_selected(active)
         .focusable(true)
-        .on_press(press)
-        .px(space::LG)
-        .py(space::XS + space::XS / 2.0)
-        .radius(PILL)
-        .hover(a(P.text_primary, veil::SOFT))
-        .child(
-            text(label.to_owned())
-                .font(font(TypeRole::Caption, if active { 300.0 } else { 100.0 }))
-                .color(if active {
-                    c(P.text_primary)
-                } else {
-                    c(P.text_secondary)
-                }),
-        );
-    if active {
-        pill = pill
-            .fill(a(P.text_primary, veil::RAISED))
-            .border(space::LINE, a(P.text_primary, veil::SOFT));
-    }
-    pill
-}
-
-fn header_bar(s: &DesktopState, width: f32) -> El {
-    let brand = row()
-        .key("multiplex-brand")
-        .grow(1.0)
-        .flex_basis(0.0)
+        .on_press(on_press)
+        .w_full()
         .items_center()
         .gap(space::SM + space::XS / 2.0)
+        .px(space::SM + space::XS)
+        .py(space::SM)
+        .radius(space::SM)
+        .fill(if active {
+            c(P.surface3)
+        } else {
+            a(P.surface1, 0.0)
+        })
+        .hover(c(P.surface2))
+        .child(icon(ic, space::LG).color(fg));
+    if !collapsed {
+        item = item.child(
+            text(label)
+                .font(font(TypeRole::Caption, if active { 250.0 } else { 100.0 }))
+                .color(fg)
+                .truncate(),
+        );
+    }
+    item
+}
+
+/// v1 collapsible inset left sidebar: Brand header, Home + synced Plex pinned libraries +
+/// Library + Watch Together navigation, and bottom account/server footer.
+fn app_sidebar(s: &DesktopState, width: f32) -> El {
+    let collapsed = s.sidebar_collapsed;
+    let server_sub = s.server_name.as_deref().unwrap_or("Plex Media");
+
+    let mut brand = row()
+        .key("multiplex-brand")
+        .role("button")
+        .label("Multiplex Home")
+        .focusable(true)
+        .on_press(DesktopState::open_home)
+        .w_full()
+        .items_center()
+        .gap(space::SM + space::XS / 2.0)
+        .px(space::SM + space::XS)
+        .py(space::SM)
+        .radius(space::SM)
+        .hover(c(P.surface2))
         .child(
             icon(&MULTIPLEX_LOGO, space::XL)
                 .key("multiplex-brand-mark")
                 .role("img")
                 .label("Multiplex logo")
                 .color(c(P.text_primary)),
-        )
-        .child(
-            text("Multiplex")
-                .font(font(TypeRole::Body, 300.0))
-                .color(c(P.text_primary)),
         );
+    if !collapsed {
+        brand = brand.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(space::LINE)
+                .child(
+                    text("Multiplex")
+                        .font(font(TypeRole::Caption, 300.0))
+                        .color(c(P.text_primary))
+                        .truncate(),
+                )
+                .child(
+                    text(server_sub)
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(c(P.text_tertiary))
+                        .truncate(),
+                ),
+        );
+    }
 
     let pins = s.pinned_shelves();
     let active_pin =
         s.screen == Screen::Library(LibraryTab::Catalog) && pins.contains(&s.selection.0);
-    let nav = row()
+
+    let mut nav = col()
         .key("multiplex-nav")
         .role("tablist")
         .label("Multiplex Navigation")
-        .items_center()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .gap(space::XS)
-        .padding(space::XS)
-        .radius(PILL)
-        .fill(a(P.canvas, veil::GLASS))
-        .backdrop_blur(space::XL)
-        .border(space::LINE, a(P.text_primary, veil::RAISED))
-        .max_w(width / 2.)
-        .scroll_x()
-        .scroll_x_wheel(true)
-        .child(nav_tab(
+        .scroll(rune::ScrollSpec::default())
+        .child(sidebar_item(
             "nav-home",
             "Home",
+            &ICON_HOME,
             s.screen == Screen::Home,
+            collapsed,
             DesktopState::open_home,
         ))
         .children(pins.into_iter().map(|index| {
             let shelf = &s.shelves[index];
-            nav_tab(
+            sidebar_item(
                 format!("nav-pin-{}", shelf.shelf_id),
                 &shelf.title,
+                kind_icon(shelf.kind),
                 active_pin && index == s.selection.0,
+                collapsed,
                 move |state| state.open_library(Some(index)),
             )
         }))
-        .child(nav_tab(
+        .child(sidebar_item(
             "nav-library",
             "Library",
+            &ICON_LIBRARY,
             matches!(s.screen, Screen::Library(_)) && !active_pin,
+            collapsed,
             |state| state.open_library(None),
         ))
-        .child(nav_tab(
+        .child(sidebar_item(
             "nav-rooms",
             "Rooms",
+            &ICON_USERS,
             s.screen == Screen::Rooms,
+            collapsed,
             DesktopState::open_rooms,
         ));
+    if s.is_live() && s.shelves.is_empty() && !collapsed {
+        nav = nav.child(action("downloads", "Downloads", |state| {
+            state.panel = Panel::Downloads;
+        }));
+    }
 
+    // Bottom account / server / Watch Together footer (v1 NavUser)
     let sync_snap = s.room.syncplay.snapshot();
     let in_room = !s.room.room_id.is_empty();
-    let avatars =
-        row()
-            .items_center()
-            .children(
-                s.room
-                    .participants
-                    .iter()
-                    .take(3)
-                    .enumerate()
-                    .map(|(idx, pt)| {
-                        let mut badge = el()
-                            .radius(PILL)
-                            .border(space::LINE * 2.0, c(P.surface1))
-                            .child(avatar(&pt.display_name, seat_color(idx), space::XL));
-                        if idx > 0 {
-                            badge = badge.ml(-space::XS);
-                        }
-                        badge
-                    }),
-            );
     let (headline, detail) = if in_room {
         (s.room.room_title.clone(), s.room.sync_status().into())
-    } else if let Some(server) = &s.server_name {
+    } else if let Some(user) = &s.user_name {
         (
-            server.clone(),
-            s.user_name.clone().unwrap_or_else(|| "Connected".into()),
+            user.clone(),
+            s.server_name.clone().unwrap_or_else(|| "Connected".into()),
         )
+    } else if let Some(server) = &s.server_name {
+        (server.clone(), String::from("Connected"))
     } else {
         (String::from("Watch Together"), String::from("Press R"))
     };
     let sync_tint = sync_color(s.room.sync_status());
-    let status_dot = |tint: Rgba8| {
-        el().size(space::XS + space::LINE * 2.0, space::XS + space::LINE * 2.0)
-            .radius(PILL)
-            .fill(c(tint))
-            .shadow(0.0, space::SM, a(tint, veil::GLASS))
-    };
-    let presence = row()
+    let mut footer = row()
         .key("header-sync-status")
         .role("button")
         .label(if s.servers.is_empty() {
@@ -507,62 +585,99 @@ fn header_bar(s: &DesktopState, width: f32) -> El {
                 state.panel = Panel::Servers;
             }
         })
+        .w_full()
         .items_center()
         .gap(space::SM + space::XS / 2.0)
-        .py(space::XS + space::XS / 2.0)
-        .radius(PILL)
-        .fill(a(P.canvas, veil::GLASS))
-        .backdrop_blur(space::XL)
-        .border(space::LINE, a(P.text_primary, veil::RAISED))
-        .hover(a(P.surface3, veil::GLASS));
-    // Signed in and idle: one quiet `● Server ⌄` line, matching the mobile and Web account pill.
-    let presence = if !in_room && s.server_name.is_some() {
-        presence
-            .px(space::LG)
-            .py(space::SM + space::XS / 2.0)
-            // Neutral: green is reserved for active Watch Together sync.
-            .child(status_dot(P.text_secondary))
-            .child(
-                text(headline)
-                    .font(font(TypeRole::Caption, 200.0))
-                    .color(c(P.text_primary))
-                    .truncate(),
-            )
-            .child(icon(&ICON_CHEVRON_DOWN, space::LG).color(c(P.text_secondary)))
-    } else {
-        presence
-            .pl(space::XS + space::XS / 2.0)
-            .pr(space::LG)
-            .child(avatars)
+        .px(space::SM)
+        .py(space::SM)
+        .radius(space::SM)
+        .hover(c(P.surface2))
+        .child(avatar(
+            &headline,
+            if in_room { sync_tint } else { P.surface4 },
+            space::XL + space::XS,
+        ));
+    if !collapsed {
+        footer = footer
             .child(
                 col()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .gap(space::LINE)
                     .child(
                         text(headline)
-                            .font(font(TypeRole::Overline, 200.0))
-                            .color(c(P.text_primary)),
+                            .font(font(TypeRole::Caption, 200.0))
+                            .color(c(P.text_primary))
+                            .truncate(),
                     )
                     .child(
-                        row()
-                            .items_center()
-                            .gap(space::XS + space::LINE)
-                            .child(status_dot(sync_tint))
-                            .child(
-                                text(detail)
-                                    .font(font(TypeRole::Overline, 0.0))
-                                    .color(c(sync_tint)),
-                            ),
+                        text(detail)
+                            .font(font(TypeRole::Overline, 0.0))
+                            .color(if in_room {
+                                c(sync_tint)
+                            } else {
+                                c(P.text_tertiary)
+                            })
+                            .truncate(),
                     ),
             )
+            .child(icon(&ICON_CHEVRON_DOWN, space::MD).color(c(P.text_tertiary)));
+    }
+
+    col()
+        .key("multiplex-sidebar")
+        .w(width)
+        .h_full()
+        .px(space::SM)
+        .py(space::MD)
+        .gap(space::MD)
+        .child(brand)
+        .child(nav)
+        .child(footer)
+}
+
+/// v1 sticky top bar inside the inset canvas: sidebar toggle + breadcrumb on the left,
+/// bordered Search trigger on the right.
+fn header_bar(s: &DesktopState) -> El {
+    let crumb_label: String = match s.screen {
+        Screen::Home => String::from("Home"),
+        Screen::Library(LibraryTab::Downloads) => String::from("Home  ›  Downloads"),
+        Screen::Library(LibraryTab::Catalog) => s.shelves.get(s.selection.0).map_or_else(
+            || String::from("Home  ›  Library"),
+            |shelf| format!("Home  ›  {}", shelf.title),
+        ),
+        Screen::Rooms => String::from("Home  ›  Watch Together"),
     };
 
-    // Web header grammar: `Search` sits at the right, beside the account pill.
-    let mut end = row()
-        .grow(1.0)
-        .flex_basis(0.0)
+    let toggle = el()
+        .key("sidebar-toggle")
+        .role("button")
+        .label("Toggle Sidebar")
+        .focusable(true)
+        .on_press(DesktopState::toggle_sidebar)
+        .size(space::XL + space::SM, space::XL + space::SM)
+        .radius(space::SM)
+        .center()
+        .hover(c(P.surface2))
+        .child(icon(&ICON_PANEL_LEFT, space::LG).color(c(P.text_secondary)));
+
+    let leading = row()
         .items_center()
-        .justify_end()
-        .gap(space::MD);
+        .gap(space::MD)
+        .child(toggle)
+        .child(
+            el().w(space::LINE)
+                .h(space::LG)
+                .fill(a(P.text_primary, veil::FAINT)),
+        )
+        .child(
+            text(crumb_label)
+                .font(font(TypeRole::Caption, 200.0))
+                .color(c(P.text_primary))
+                .truncate(),
+        );
+
+    let mut end = row().items_center().gap(space::SM);
     if s.is_live() && s.server_name.is_some() {
         let shortcut = if cfg!(target_os = "macos") {
             "⌘K"
@@ -578,26 +693,27 @@ fn header_bar(s: &DesktopState, width: f32) -> El {
             .on_press(DesktopState::begin_search)
             .items_center()
             .gap(space::SM)
-            .px(space::LG)
-            .py(space::SM + space::XS / 2.0)
-            .max_w(VIEW_W / 5.)
-            .radius(PILL)
-            .fill(a(P.canvas, veil::GLASS))
-            .backdrop_blur(space::XL)
+            .px(space::MD)
+            .py(space::XS + space::XS / 2.0)
+            .max_w(VIEW_W / 4.5)
+            .radius(space::SM)
+            .fill(c(P.surface1))
             .border(space::LINE, a(P.text_primary, veil::RAISED))
-            .hover(a(P.surface3, veil::GLASS))
-            .child(icon(&ICON_SEARCH, space::LG).color(c(P.text_secondary)))
+            .hover(c(P.surface2))
+            .child(icon(&ICON_SEARCH, space::MD + space::XS).color(c(P.text_secondary)))
             .child(
                 text(query.map_or_else(|| "Search".to_owned(), |q| format!("{q}_")))
-                    .font(font(TypeRole::Caption, 200.0))
-                    .color(c(P.text_primary))
+                    .font(font(TypeRole::Caption, 100.0))
+                    .color(c(P.text_secondary))
                     .truncate(),
             );
         if query.is_none() {
             search = search.child(
                 el().px(space::XS + space::XS / 2.0)
+                    .py(space::LINE)
                     .radius(space::XS)
-                    .border(space::LINE, a(P.text_primary, veil::TRACK))
+                    .fill(c(P.surface2))
+                    .border(space::LINE, a(P.text_primary, veil::FAINT))
                     .child(
                         text(shortcut)
                             .font(font(TypeRole::Overline, 100.0))
@@ -607,23 +723,18 @@ fn header_bar(s: &DesktopState, width: f32) -> El {
         }
         end = end.child(search);
     }
-    let brand = if s.is_live() && s.shelves.is_empty() {
-        brand.child(action("downloads", "Downloads", |s| {
-            s.panel = Panel::Downloads
-        }))
-    } else {
-        brand
-    };
+
     row()
         .key("multiplex-header")
         .role("banner")
         .label("Multiplex Navigation Header")
         .w_full()
-        .h(HEADER_H)
+        .h(HEADER_H + space::SM)
+        .px(space::XL)
         .items_center()
-        .child(brand)
-        .child(nav)
-        .child(end.child(presence))
+        .justify_between()
+        .child(leading)
+        .child(end)
 }
 
 /// Episode code with middot spacing (`S1 · E1`, `S10 · E10`), matching the mobile and Web clients.

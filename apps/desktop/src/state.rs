@@ -478,6 +478,7 @@ pub struct DesktopState {
     pub library_sort: LibrarySort,
     pub screen: Screen,
     pub show_room_panel: bool,
+    pub sidebar_collapsed: bool,
     pub show_transport_overlay: bool,
     pub active_title: String,
     pub active_subtitle: String,
@@ -538,6 +539,7 @@ impl DesktopState {
             library_sort: LibrarySort::RecentlyAdded,
             screen: Screen::Home,
             show_room_panel: true,
+            sidebar_collapsed: false,
             show_transport_overlay: true,
             active_title: String::from("Blade Runner 2049"),
             active_subtitle: String::from("4K HDR10 · Direct Play · SyncPlay Active"),
@@ -2152,6 +2154,10 @@ impl DesktopState {
         let next = target.resolve(&self.video.telemetry());
         let _ = self.video.seek_ms(next);
         let _ = self.room.local_seek(next);
+    }
+
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
     }
 
     pub fn toggle_room_panel(&mut self) {
