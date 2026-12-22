@@ -1,5 +1,5 @@
 import { CirclePlay, Info, MoreHorizontal, Play, Radio, Trash2, Users } from "lucide-react";
-import { useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { useServerImage } from "~/app/serverImages";
 import { Button } from "~/components/ui/button";
@@ -22,6 +22,7 @@ export interface MediaPosterCardProps {
   readonly skeleton?: boolean;
   readonly className?: string;
   readonly onOpen: () => void;
+  readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
   readonly onPlay?: (() => void) | undefined;
   readonly onWatchTogether?: (() => void) | undefined;
   readonly onRemoveFromContinueWatching?: (() => void) | undefined;
@@ -54,6 +55,7 @@ export function MediaPosterCard({
   skeleton = false,
   className,
   onOpen,
+  onNavigateClick,
   onPlay,
   onWatchTogether,
   onRemoveFromContinueWatching,
@@ -67,6 +69,22 @@ export function MediaPosterCard({
   const hasMenu = Boolean(onWatchTogether || onRemoveFromContinueWatching || onPlay);
 
   const openAriaLabel = subtitle ? `${title}, ${subtitle}` : `View details for ${title}`;
+
+  function handleLinkClick(event: MouseEvent) {
+    if (onNavigateClick) {
+      onNavigateClick(event);
+      if (event.defaultPrevented) return;
+    }
+    InAppLink.follow(event, onOpen);
+  }
+
+  function handleButtonClick(event: MouseEvent) {
+    if (onNavigateClick) {
+      onNavigateClick(event);
+      if (event.defaultPrevented) return;
+    }
+    onOpen();
+  }
 
   const artContent = (
     <>
@@ -131,13 +149,16 @@ export function MediaPosterCard({
   );
 
   return (
-    <div className={cn("mpx-tile flex shrink-0 flex-col gap-2", className)} data-shape={shape}>
+    <div
+      className={cn("mpx-tile flex shrink-0 flex-col gap-2", LABEL_WIDTH_CLASSES[shape], className)}
+      data-shape={shape}
+    >
       <div className={cn("group relative", SIZE_CLASSES[shape])}>
         {href ? (
           <a
             href={href}
             aria-label={openAriaLabel}
-            onClick={(event) => InAppLink.follow(event, onOpen)}
+            onClick={handleLinkClick}
             className="bg-muted relative block size-full overflow-hidden rounded-md shadow-lg transition-[transform,box-shadow] duration-200 ease-out group-hover:shadow-xl active:scale-[0.98] md:active:scale-100"
           >
             {artContent}
@@ -146,7 +167,7 @@ export function MediaPosterCard({
           <button
             type="button"
             aria-label={openAriaLabel}
-            onClick={onOpen}
+            onClick={handleButtonClick}
             className="bg-muted relative block size-full cursor-pointer overflow-hidden rounded-md text-left shadow-lg transition-[transform,box-shadow] duration-200 ease-out group-hover:shadow-xl active:scale-[0.98] md:active:scale-100"
           >
             {artContent}
@@ -159,17 +180,17 @@ export function MediaPosterCard({
               "absolute top-2 right-2 z-20 flex items-center gap-1 transition-opacity duration-150 ease-out",
               menuOpen
                 ? "opacity-100"
-                : "md:pointer-events-none md:opacity-0 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:group-hover:pointer-events-auto md:group-hover:opacity-100",
+                : "md:pointer-fine:pointer-events-none md:pointer-fine:opacity-0 md:pointer-fine:group-focus-within:pointer-events-auto md:pointer-fine:group-focus-within:opacity-100 md:pointer-fine:group-hover:pointer-events-auto md:pointer-fine:group-hover:opacity-100",
             )}
           >
             {onWatchTogether ? (
               <Button
                 type="button"
-                variant="ghost"
-                size="icon"
+                variant="glass"
+                size="icon-sm"
                 aria-label={`Watch Together ${title}`}
                 onClick={onWatchTogether}
-                className="size-7 rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/75 hover:text-white"
+                className="hidden rounded-full shadow-lg transition-transform duration-150 ease-out active:scale-[0.97] md:inline-flex"
               >
                 <Users className="size-3.5" />
               </Button>
@@ -179,14 +200,14 @@ export function MediaPosterCard({
                 render={
                   <Button
                     type="button"
-                    variant="ghost"
-                    size="icon"
+                    variant="glass"
+                    size="icon-sm"
                     aria-label={`Options for ${title}`}
-                    className="size-7 rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/75 hover:text-white"
+                    className="rounded-full shadow-lg transition-transform duration-150 ease-out active:scale-[0.97]"
                   />
                 }
               >
-                <MoreHorizontal className="size-4" />
+                <MoreHorizontal />
               </MenuTrigger>
               <MenuPopup align="end">
                 {onPlay ? (
@@ -238,7 +259,7 @@ export function MediaPosterCard({
       {href ? (
         <a
           href={href}
-          onClick={(event) => InAppLink.follow(event, onOpen)}
+          onClick={handleLinkClick}
           className={cn(
             "focus-visible:ring-ring flex flex-col gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none",
             LABEL_WIDTH_CLASSES[shape],
@@ -249,7 +270,7 @@ export function MediaPosterCard({
       ) : (
         <button
           type="button"
-          onClick={onOpen}
+          onClick={handleButtonClick}
           className={cn(
             "focus-visible:ring-ring flex cursor-pointer flex-col gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none",
             LABEL_WIDTH_CLASSES[shape],

@@ -171,7 +171,7 @@
 
   /* ---------- Tile ---------- */
 
-  .mpx-tile {
+  button.mpx-tile {
     --tile-aspect: var(--mpx-tile-poster-aspect);
     --tile-width: var(--mpx-poster-width);
     display: grid;
@@ -186,18 +186,18 @@
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
-  .mpx-tile[data-shape="still"] {
+  button.mpx-tile[data-shape="still"] {
     --tile-aspect: var(--mpx-tile-still-aspect);
     --tile-width: calc(var(--mpx-poster-width) * 1.6);
   }
-  .mpx-tile[data-shape="channel"] {
+  button.mpx-tile[data-shape="channel"] {
     --tile-aspect: var(--mpx-tile-channel-aspect);
     --tile-width: calc(var(--mpx-poster-width) * 1.6);
   }
-  .mpx-tile[data-shape="square"] {
+  button.mpx-tile[data-shape="square"] {
     --tile-aspect: var(--mpx-tile-album-aspect);
   }
-  .mpx-tile[data-shape="photo"] {
+  button.mpx-tile[data-shape="photo"] {
     --tile-aspect: var(--mpx-tile-photo-aspect);
     --tile-width: calc(var(--mpx-poster-width) * 1.2);
   }

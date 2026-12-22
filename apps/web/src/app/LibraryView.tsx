@@ -145,7 +145,11 @@ export function LibraryView(props: {
   return (
     <main className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-6 pb-24 md:px-8 md:pb-10">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2" role="navigation" aria-label="Libraries">
+        <div
+          className="hidden flex-wrap items-center gap-2 md:flex"
+          role="navigation"
+          aria-label="Libraries"
+        >
           {tabs.map((tab) => {
             const active = current !== undefined && tabId(tab) === tabId(current);
             return (
@@ -168,7 +172,7 @@ export function LibraryView(props: {
         </div>
 
         {current?.kind === "Section" ? (
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-2">
             <PinButton tab={current} saving={props.pinSaving} onToggle={props.onTogglePin} />
             <label className="sr-only" htmlFor="library-sort">
               Sort by
@@ -448,7 +452,7 @@ function SectionBrowser(props: {
                 <Badge variant="secondary">{Format.itemCount(count)}</Badge>
               </div>
               <ul
-                className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4"
+                className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4"
                 data-shape={shape}
                 aria-label={`${sectionTitle(library)} items`}
               >

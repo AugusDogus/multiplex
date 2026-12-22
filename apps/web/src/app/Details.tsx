@@ -90,114 +90,135 @@ export function Details(
 
   return (
     <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-8 px-4 py-6 pb-24 md:px-8 lg:pb-12">
-      {/* v1 DetailsHero */}
-      <section className="bg-card relative overflow-hidden rounded-2xl border shadow-lg">
+      {/* v1 DetailsHero: edge-to-edge compact grid on mobile, lush inset hero card on desktop */}
+      <section className="lg:bg-card relative -mx-4 -mt-6 overflow-hidden md:-mx-8 lg:mx-0 lg:mt-0 lg:rounded-2xl lg:border lg:shadow-lg">
         {backdropSrc ? (
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             <img
               src={backdropSrc}
               alt=""
-              className="size-full scale-105 object-cover opacity-25 blur-xl"
+              className="size-full scale-105 object-cover opacity-30 blur-md lg:opacity-25 lg:blur-xl"
               decoding="async"
             />
-            <div className="from-background via-background/85 to-background/60 absolute inset-0 bg-linear-to-t" />
+            <div className="from-background via-background/95 to-background/65 lg:via-background/85 lg:to-background/60 absolute inset-0 bg-linear-to-t" />
           </div>
         ) : null}
 
-        <div className="relative flex flex-col gap-6 p-6 md:flex-row md:items-end md:gap-8 md:p-8">
+        <div className="relative grid grid-cols-[108px_minmax(0,1fr)] items-center gap-x-4 gap-y-4 px-4 py-5 md:px-8 lg:grid-cols-[210px_minmax(0,1fr)] lg:items-start lg:gap-x-8 lg:gap-y-5 lg:p-8">
           {/* Poster */}
-          <div className="bg-muted relative h-[270px] w-[180px] shrink-0 overflow-hidden rounded-xl shadow-xl md:h-[315px] md:w-[210px]">
-            {posterSrc ? (
-              <img
-                src={posterSrc}
-                alt={item.title}
-                className="size-full rounded-[inherit] object-cover"
-                decoding="async"
-              />
-            ) : (
-              <div className="flex size-full items-center justify-center">
-                <Play className="text-muted-foreground size-12" />
+          <div className="flex flex-col gap-2 self-start lg:row-span-2">
+            <div className="bg-muted ring-border relative aspect-2/3 w-full overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl">
+              {posterSrc ? (
+                <img
+                  src={posterSrc}
+                  alt={item.title}
+                  className="size-full rounded-[inherit] object-cover"
+                  decoding="async"
+                />
+              ) : (
+                <div className="flex size-full items-center justify-center">
+                  <Play className="text-muted-foreground size-10 lg:size-12" />
+                </div>
+              )}
+              {Library.progress(item) !== undefined ? (
+                <MediaProgressBar
+                  value={(Library.progress(item) ?? 0) * 100}
+                  className="absolute right-0 bottom-0 left-0 h-1.5 bg-black/40"
+                  fillClassName="bg-primary"
+                />
+              ) : null}
+            </div>
+            {remaining ? (
+              <div className="bg-primary text-primary-foreground lg:bg-muted lg:text-foreground rounded-md px-2 py-1.5 text-center text-xs font-semibold shadow-sm lg:px-3 lg:py-2 lg:text-sm lg:font-medium">
+                {remaining}
               </div>
-            )}
-            {Library.progress(item) !== undefined ? (
-              <MediaProgressBar
-                value={(Library.progress(item) ?? 0) * 100}
-                className="absolute right-0 bottom-0 left-0 h-1.5 bg-black/40"
-                fillClassName="bg-primary"
-              />
             ) : null}
           </div>
 
-          {/* Info & Actions */}
-          <div className="flex min-w-0 flex-1 flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              {item.grandparentTitle ? (
-                <p className="text-muted-foreground text-sm font-medium">
-                  {item.grandparentTitle}
-                  {Library.episodeCode(item) ? ` · ${Library.episodeCode(item)}` : ""}
-                </p>
+          {/* Title & Metadata */}
+          <div className="flex min-w-0 flex-col justify-center gap-1.5 self-center lg:self-start">
+            {item.grandparentTitle ? (
+              <p className="text-muted-foreground text-xs font-medium lg:text-sm">
+                {item.grandparentTitle}
+                {Library.episodeCode(item) ? ` · ${Library.episodeCode(item)}` : ""}
+              </p>
+            ) : null}
+            <h1 className="text-xl font-semibold tracking-tight text-balance sm:text-2xl lg:text-4xl lg:font-bold">
+              {item.title}
+            </h1>
+            <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5 text-xs lg:mt-1 lg:gap-2 lg:text-sm">
+              {item.year !== undefined ? <Badge variant="secondary">{item.year}</Badge> : null}
+              {runtime(item.duration) ? (
+                <Badge variant="secondary">{runtime(item.duration)}</Badge>
               ) : null}
-              <h1 className="text-3xl font-bold tracking-tight text-balance md:text-4xl">
-                {item.title}
-              </h1>
-              <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-sm">
-                {item.year !== undefined ? <Badge variant="secondary">{item.year}</Badge> : null}
-                {runtime(item.duration) ? (
-                  <Badge variant="secondary">{runtime(item.duration)}</Badge>
+              <Badge variant="outline" className="capitalize">
+                {item.type}
+              </Badge>
+            </div>
+          </div>
+
+          {/* Actions & Summary */}
+          <div className="col-span-2 flex min-w-0 flex-col gap-4 lg:col-span-1">
+            <div className="flex flex-col gap-2.5 pt-0.5 lg:order-2 lg:pt-1">
+              {playable || canWatchTogether(item) ? (
+                <div className="flex flex-wrap items-center gap-2 lg:gap-2.5">
+                  {playable ? (
+                    <Button
+                      type="button"
+                      size="lg"
+                      className="min-h-11 flex-1 sm:flex-none"
+                      onClick={() => props.onPlay(item)}
+                    >
+                      <Play className="fill-current" />
+                      {item.viewOffset ? "Resume" : "Play"}
+                    </Button>
+                  ) : null}
+                  {canWatchTogether(item) ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
+                      className="min-h-11 flex-1 sm:flex-none"
+                      onClick={() => props.onWatchTogether(item)}
+                    >
+                      <Users />
+                      Watch Together
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {Library.canMarkWatched(item) ? (
+                  <WatchedToggle
+                    client={client}
+                    server={catalog.server}
+                    item={item}
+                    onChanged={props.onChanged}
+                  />
                 ) : null}
-                {remaining ? <Badge variant="outline">{remaining}</Badge> : null}
-                <Badge variant="outline" className="capitalize">
-                  {item.type}
-                </Badge>
+                <WatchlistToggle
+                  watchlist={props.watchlist}
+                  item={item}
+                  onSet={props.onSetWatchlist}
+                />
+                <RemoveFromContinueWatching
+                  item={item}
+                  listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
+                  onRemove={props.onRemoveFromContinueWatching}
+                />
+                <DownloadButton client={client} server={catalog.server} item={item} />
               </div>
             </div>
 
             {item.summary ? (
-              <p className="text-muted-foreground max-w-3xl text-sm leading-6 text-pretty md:text-base">
+              <p className="text-muted-foreground max-w-3xl text-sm leading-6 text-pretty lg:order-1 lg:text-base">
                 {item.summary}
               </p>
             ) : null}
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              {playable ? (
-                <Button type="button" size="lg" onClick={() => props.onPlay(item)}>
-                  <Play className="fill-current" />
-                  {item.viewOffset ? "Resume" : "Play"}
-                </Button>
-              ) : null}
-              {canWatchTogether(item) ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="lg"
-                  onClick={() => props.onWatchTogether(item)}
-                >
-                  <Users />
-                  Watch Together
-                </Button>
-              ) : null}
-              {Library.canMarkWatched(item) ? (
-                <WatchedToggle
-                  client={client}
-                  server={catalog.server}
-                  item={item}
-                  onChanged={props.onChanged}
-                />
-              ) : null}
-              <WatchlistToggle
-                watchlist={props.watchlist}
-                item={item}
-                onSet={props.onSetWatchlist}
-              />
-              <RemoveFromContinueWatching
-                item={item}
-                listed={catalog.continueWatching.some((i) => i.ratingKey === item.ratingKey)}
-                onRemove={props.onRemoveFromContinueWatching}
-              />
-              <DownloadButton client={client} server={catalog.server} item={item} />
+            <div className="lg:order-3">
+              <AddToPlaylist client={client} server={catalog.server} item={item} />
             </div>
-
-            <AddToPlaylist client={client} server={catalog.server} item={item} />
           </div>
         </div>
       </section>
@@ -283,7 +304,7 @@ function DownloadButton(props: {
       <Button
         type="button"
         variant="outline"
-        size="lg"
+        size="sm"
         aria-label={`Download ${item.title}`}
         loading={state.kind === "Downloading"}
         onClick={save}
@@ -329,7 +350,7 @@ function WatchedToggle(props: {
       <Button
         type="button"
         variant="outline"
-        size="lg"
+        size="sm"
         aria-pressed={watched}
         loading={state.kind === "Saving"}
         onClick={toggle}
@@ -359,7 +380,7 @@ function RemoveFromContinueWatching(props: {
     setSaving(false);
   }
   return (
-    <Button type="button" variant="outline" size="lg" loading={saving} onClick={remove}>
+    <Button type="button" variant="outline" size="sm" loading={saving} onClick={remove}>
       <EyeOff />
       Remove from Continue Watching
     </Button>
@@ -389,7 +410,7 @@ function WatchlistToggle(props: {
     <Button
       type="button"
       variant="outline"
-      size="lg"
+      size="sm"
       aria-pressed={listed}
       loading={saving}
       onClick={toggle}

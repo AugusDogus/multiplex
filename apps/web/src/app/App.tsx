@@ -23,6 +23,7 @@ import {
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
 import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
+import { LibraryHeaderDropdown } from "../components/v1/LibraryPickerDrawer";
 import { LoginForm } from "../components/v1/LoginForm";
 import { MobileNav } from "../components/v1/MobileNav";
 import { SettingsView } from "../components/v1/SettingsView";
@@ -1246,6 +1247,13 @@ export function App() {
     sectionKey: library.section.key,
     title: LibraryTabs.title(library),
   }));
+  const pinnedSectionKeys = pinnedTabs.map((tab) => tab.sectionKey);
+  const activeLibraryTitle = (() => {
+    if (stage.kind === "Details") return undefined;
+    if (view.kind !== "Library" && view.kind !== "Section") return undefined;
+    const selected = LibraryTabs.select(LibraryTabs.of(catalog), view);
+    return selected ? LibraryTabs.label(selected) : "Library";
+  })();
 
   const currentRouteVal: Route =
     stage.kind === "Details"
@@ -1317,6 +1325,24 @@ export function App() {
           <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
             <AppHeader
               breadcrumbs={breadcrumbs}
+              mobile={
+                activeLibraryTitle ? (
+                  <LibraryHeaderDropdown
+                    libraryTitle={activeLibraryTitle}
+                    server={catalog.server}
+                    libraries={catalog.libraries}
+                    channels={catalog.channels}
+                    pinnedSectionKeys={pinnedSectionKeys}
+                    current={currentRouteVal}
+                    pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
+                    onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+                    onOpenLiveTv={() => openLibrary("liveTv")}
+                    onTogglePin={(library, isPinned) =>
+                      void togglePin(library, isPinned ? "unpin" : "pin")
+                    }
+                  />
+                ) : undefined
+              }
               trailing={status ? <Spinner label={status} /> : undefined}
               onSearch={() => setModal({ kind: "Palette" })}
               onHome={() => navigate("Home")}
@@ -1397,8 +1423,15 @@ export function App() {
             session={session}
             server={catalog.server}
             servers={servers}
+            libraries={catalog.libraries}
+            channels={catalog.channels}
+            pinnedSectionKeys={pinnedSectionKeys}
             current={currentRouteVal}
+            pinningKey={pinSaving.kind === "Saving" ? pinSaving.sectionKey : null}
             onNavigate={navigate}
+            onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+            onOpenLiveTv={() => openLibrary("liveTv")}
+            onTogglePin={(library, isPinned) => void togglePin(library, isPinned ? "unpin" : "pin")}
             onSearch={() => setModal({ kind: "Palette" })}
             onSettings={() => open({ kind: "Settings" })}
             onSwitchServer={(id) => void switchServer(id)}

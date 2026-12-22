@@ -1,4 +1,5 @@
 import { ChevronRight } from "lucide-react";
+import { useState } from "react";
 import { Skelly } from "use-skelly/react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
@@ -7,6 +8,7 @@ import type { PinnedSource } from "../client/pinnedSources";
 import type { Room } from "../client/together";
 import { Together } from "../client/together";
 import type { WatchlistEntry } from "../client/watchlist";
+import { ContinueWatchingDrawer } from "../components/v1/ContinueWatchingDrawer";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
@@ -194,6 +196,7 @@ const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 8 }, (_, in
 
 export function Home(props: HomeProps) {
   const { catalog, loading = false } = props;
+  const [drawerItem, setDrawerItem] = useState<MediaItem | null>(null);
   const rooms = props.rooms ?? [];
   const allItems = catalog.libraries.flatMap((l) => l.items);
   const itemByKey = new Map(
@@ -259,6 +262,19 @@ export function Home(props: HomeProps) {
                 priority={index < 6}
                 skeleton={loading}
                 onOpen={() => props.onSelect(item)}
+                onNavigateClick={
+                  loading
+                    ? undefined
+                    : (event) => {
+                        if (
+                          typeof window !== "undefined" &&
+                          window.matchMedia("(max-width: 767px)").matches
+                        ) {
+                          event.preventDefault();
+                          setDrawerItem(item);
+                        }
+                      }
+                }
                 onPlay={loading ? undefined : () => props.onPlay(item)}
                 onWatchTogether={
                   !loading && canWatchTogether(item) ? () => props.onWatchTogether(item) : undefined
@@ -392,6 +408,20 @@ export function Home(props: HomeProps) {
           <div className="text-muted-foreground px-4 text-sm md:px-8">
             No libraries are available on {catalog.server.name}.
           </div>
+        ) : null}
+
+        {!loading ? (
+          <ContinueWatchingDrawer
+            item={drawerItem}
+            open={drawerItem !== null}
+            onOpenChange={(open) => {
+              if (!open) setDrawerItem(null);
+            }}
+            onPlay={props.onPlay}
+            onWatchTogether={props.onWatchTogether}
+            onViewDetails={props.onSelect}
+            onRemove={props.onRemoveFromContinueWatching}
+          />
         ) : null}
       </div>
     </Skelly>
