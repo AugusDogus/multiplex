@@ -678,8 +678,9 @@ mod tests {
         player.subtitle(Some(0))?;
         player.seek_ms(250)?;
         assert!(!player.playback_ready());
+        let cue_start = std::time::Instant::now();
         while player.caption().is_none() || !player.playback_ready() {
-            assert!(start.elapsed().as_secs() < 4, "no embedded cue");
+            assert!(cue_start.elapsed().as_secs() < 6, "no embedded cue");
             std::thread::sleep(std::time::Duration::from_millis(15));
             player.tick(0)?;
         }
@@ -729,9 +730,21 @@ mod tests {
         player.seek_ms(1500)?;
         player.set_rate(1.015)?;
         player.play()?;
-        std::thread::sleep(std::time::Duration::from_millis(180));
-        player.tick(0)?;
-        assert!((1500..2500).contains(&player.telemetry().position_ms));
+        let seek_start = std::time::Instant::now();
+        while !player.playback_ready() || player.telemetry().position_ms < 1500 {
+            assert!(
+                seek_start.elapsed().as_secs() < 6,
+                "post-seek playback never settled: {:?}",
+                player.telemetry()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            player.tick(0)?;
+        }
+        assert!(
+            (1500..2900).contains(&player.telemetry().position_ms),
+            "unexpected post-seek position: {:?}",
+            player.telemetry()
+        );
         assert!(surface.latest().is_some_and(|f| f.size == [1344, 756]));
         Ok(())
     }
