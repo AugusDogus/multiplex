@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { ArrowLeft, Pin, PinOff, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, Pin, PinOff, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
@@ -17,6 +17,7 @@ import { type PinAction, SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import type { LibraryPivotId } from "../components/v1/LibraryPivotTabs";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
@@ -226,27 +227,32 @@ function SortSelect(props: {
   readonly onChange: (next: LibrarySort) => void;
 }) {
   return (
-    <>
-      <label className="sr-only" htmlFor="library-sort">
-        Sort by
-      </label>
-      <select
-        id="library-sort"
-        aria-label="Sort by"
-        className="border-input bg-background text-foreground focus-visible:ring-ring h-8 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2"
-        value={props.sort}
-        onChange={(e) => {
-          const next = LibrarySort.all.find((s) => s === e.target.value);
-          if (next) props.onChange(next);
-        }}
+    <Menu>
+      <MenuTrigger
+        render={
+          <button
+            type="button"
+            aria-label="Sort by"
+            className="hover:bg-accent/60 focus-visible:ring-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium transition-colors outline-none focus-visible:ring-2"
+          />
+        }
       >
+        <ArrowDown className="text-muted-foreground size-4" aria-hidden="true" />
+        <span>By {LibrarySort.label(props.sort)}</span>
+      </MenuTrigger>
+      <MenuPopup align="start">
         {LibrarySort.all.map((option) => (
-          <option key={option} value={option}>
-            {LibrarySort.label(option)}
-          </option>
+          <MenuItem
+            key={option}
+            onClick={() => props.onChange(option)}
+            className="flex items-center justify-between gap-4"
+          >
+            <span>{LibrarySort.label(option)}</span>
+            {option === props.sort ? <Check className="size-4" /> : null}
+          </MenuItem>
         ))}
-      </select>
-    </>
+      </MenuPopup>
+    </Menu>
   );
 }
 
