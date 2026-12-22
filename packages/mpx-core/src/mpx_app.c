@@ -574,6 +574,24 @@ static size_t continue_index(const MpxApp *app, const char *key) {
   return sh->item_count;
 }
 
+static bool has_watch_progress(const MpxCatalogItem *it) {
+  return it != NULL && (it->view_offset_ms > 0u || it->progress_pct > 0u);
+}
+
+/* Drops the trailing " · 1h 10m left" segment and keeps the rest, such as the
+ * show title that an episode's subtitle does not repeat. */
+static void strip_remaining_time(char *metadata) {
+  static const char sep[] = " \xC2\xB7 ";
+  static const char suffix[] = " left";
+  char *tail = NULL;
+  for (char *p = strstr(metadata, sep); p != NULL; p = strstr(p + 1, sep))
+    tail = p;
+  size_t len = strlen(metadata);
+  if (tail != NULL && len >= sizeof(suffix) - 1u &&
+      strcmp(metadata + len - (sizeof(suffix) - 1u), suffix) == 0)
+    *tail = '\0';
+}
+
 void mpx_app_apply_history(MpxApp *app, const char *key,
                            MpxHistoryAction action) {
   if (!app || !key || !key[0] || action == MPX_HISTORY_NONE)
@@ -586,8 +604,8 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
         continue;
       if (action != MPX_HISTORY_REMOVE)
         item->watched = action == MPX_HISTORY_WATCHED;
-      if (item->view_offset_ms)
-        copy_cstr(item->metadata, sizeof(item->metadata), item->subtitle);
+      if (has_watch_progress(item))
+        strip_remaining_time(item->metadata);
       item->view_offset_ms = item->progress_pct = 0;
     }
   }
@@ -632,7 +650,7 @@ static size_t detail_options(const MpxApp *app, DetailOption *opts) {
   const MpxCatalogItem *it =
       app->detail_col < sh->item_count ? &sh->items[app->detail_col] : NULL;
   size_t n = 0;
-  bool resume = it && (it->view_offset_ms || it->progress_pct);
+  bool resume = has_watch_progress(it);
   opts[n++] = (DetailOption){resume ? "Resume" : "Play Now", DETAIL_PLAY,
                              MPX_HISTORY_NONE};
   opts[n++] =
@@ -645,10 +663,14 @@ static size_t detail_options(const MpxApp *app, DetailOption *opts) {
     opts[n++] = (DetailOption){label, DETAIL_PIN, MPX_HISTORY_NONE};
   }
   if (it && it->rating_key[0] && !app->is_demo_mode) {
-    if (it->kind == MPX_MEDIA_MOVIE || it->kind == MPX_MEDIA_TV)
-      opts[n++] = (DetailOption){
-          it->watched ? "Mark Unwatched" : "Mark Watched", DETAIL_HISTORY,
-          it->watched ? MPX_HISTORY_UNWATCHED : MPX_HISTORY_WATCHED};
+    if (it->kind == MPX_MEDIA_MOVIE || it->kind == MPX_MEDIA_TV) {
+      if (!it->watched)
+        opts[n++] = (DetailOption){"Mark Watched", DETAIL_HISTORY,
+                                   MPX_HISTORY_WATCHED};
+      if (it->watched || has_watch_progress(it))
+        opts[n++] = (DetailOption){"Mark Unwatched", DETAIL_HISTORY,
+                                   MPX_HISTORY_UNWATCHED};
+    }
     if (it->view_offset_ms ||
         continue_index(app, it->rating_key) <
             app->shelves[MPX_APP_CONTINUE_SHELF].item_count)
@@ -2002,14 +2024,17 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
   const MpxRect safe = list->layout.safe_rect;
   const bool is_t4 = app->tier == MPX_TIER_4;
   const MpxTypeScale ts = type_scale_for_tier(app->tier);
-  int16_t sheet_w = even_i16((safe.w * 64) / 100);
+  /* The sheet hugs its rows, so all MPX_APP_DETAIL_OPTIONS fit every tier and
+   * short menus leave no dead space. HD needs a smaller share of the width. */
+  int16_t sheet_w = even_i16((safe.w * (is_t4 ? 64 : 44)) / 100);
   int16_t row_h = is_t4 ? 34 : 54;
   int16_t row_gap = is_t4 ? 6 : 10;
-  int16_t sheet_h = even_i16((safe.h * 68) / 100);
-  int16_t needed = even_i16(16 + (is_t4 ? 26 + 12 : 40 + 20) +
-                            (int)count * (row_h + row_gap) - row_gap + 12);
-  if (sheet_h < needed)
-    sheet_h = needed;
+  int16_t inset = 16;
+  int16_t text_pad = is_t4 ? 12 : 16;
+  int16_t title_h = is_t4 ? 26 : 40;
+  int16_t title_gap = is_t4 ? 12 : 20;
+  int16_t sheet_h = (int16_t)(inset + title_h + title_gap +
+                              (int)count * (row_h + row_gap) - row_gap + inset);
   MpxRect panel = {(int16_t)(safe.x + (safe.w - sheet_w) / 2),
                    even_i16(safe.y + (safe.h - sheet_h) / 2), sheet_w, sheet_h};
 
@@ -2028,15 +2053,17 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
   }
 
   int16_t mark_w = is_t4 ? 24 : 36;
-  MpxRect title_r = {(int16_t)(panel.x + 18), even_i16(panel.y + 16),
-                     (int16_t)(panel.w - 36 - mark_w), is_t4 ? 26 : 40};
+  /* Title and row labels share one left edge. */
+  int16_t text_inset = (int16_t)(inset + text_pad);
+  MpxRect title_r = {(int16_t)(panel.x + text_inset), (int16_t)(panel.y + inset),
+                     (int16_t)(panel.w - 2 * text_inset - mark_w), title_h};
   st = mpx_draw_glyph_run_ellipsized(
       list, title_r, it != NULL ? it->title : "No Item Selected",
       MPX_COLOR_TEXT_PRIMARY_RGBA8, ts.title, MPX_ALIGN_LEFT, 25u);
   if (st != MPX_OK) {
     return st;
   }
-  MpxRect mark_r = {(int16_t)(panel.x + panel.w - 18 - mark_w), title_r.y,
+  MpxRect mark_r = {(int16_t)(panel.x + panel.w - text_inset - mark_w), title_r.y,
                     mark_w, title_r.h};
   st = mpx_draw_glyph_run(list, mark_r, "\xE2\x8C\x98",
                           MPX_COLOR_TEXT_SECONDARY_RGBA8, ts.title,
@@ -2045,13 +2072,11 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
     return st;
   }
 
-  int16_t ry = even_i16(title_r.y + title_r.h + (is_t4 ? 12 : 20));
+  int16_t ry = (int16_t)(title_r.y + title_r.h + title_gap);
   for (size_t i = 0u; i < count; ++i) {
-    if (ry + row_h > panel.y + panel.h - 12) {
-      break;
-    }
     bool sel = (i == app->detail_option_idx);
-    MpxRect rr = {(int16_t)(panel.x + 16), ry, (int16_t)(panel.w - 32), row_h};
+    MpxRect rr = {(int16_t)(panel.x + inset), ry,
+                  (int16_t)(panel.w - 2 * inset), row_h};
     st = mpx_draw_round_rect(
         list, rr, sel ? MPX_COLOR_ACCENT_RGBA8 : MPX_COLOR_SURFACE2_RGBA8,
         sel ? MPX_COLOR_ACCENT_RGBA8
@@ -2060,7 +2085,8 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
     if (st != MPX_OK) {
       return st;
     }
-    MpxRect tr = {(int16_t)(rr.x + 12), rr.y, (int16_t)(rr.w - 24), rr.h};
+    MpxRect tr = {(int16_t)(rr.x + text_pad), rr.y,
+                  (int16_t)(rr.w - 2 * text_pad), rr.h};
     st = mpx_draw_glyph_run_ellipsized(
         list, tr,
         opts[i].action == DETAIL_HISTORY &&
@@ -2072,7 +2098,7 @@ static MpxStatus render_detail(MpxApp *app, MpxDrawList *list) {
     if (st != MPX_OK) {
       return st;
     }
-    ry = even_i16(ry + row_h + row_gap);
+    ry = (int16_t)(ry + row_h + row_gap);
   }
   return MPX_OK;
 }

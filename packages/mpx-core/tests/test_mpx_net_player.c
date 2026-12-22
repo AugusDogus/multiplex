@@ -2024,6 +2024,7 @@ static void test_pms_history(void) {
   press_button(&app, MPX_BTN_RIGHT);
   press_button(&app, MPX_BTN_ACCEPT);
   assert(has_label(&app, "Mark Unwatched") &&
+         !has_label(&app, "Mark Watched") &&
          has_label(&app, "Remove from Continue"));
   press_button(&app, MPX_BTN_DOWN);
   press_button(&app, MPX_BTN_DOWN);
@@ -2038,6 +2039,9 @@ static void test_pms_history(void) {
   OK(mpx_plex_apply_detail_history(&c, &app));
   assert(hub->item_count == 1 && mpx_app_focused_item(&app) == movie);
   press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Mark Watched") &&
+         has_label(&app, "Mark Unwatched") &&
+         has_label(&app, "Remove from Continue"));
   press_button(&app, MPX_BTN_DOWN);
   press_button(&app, MPX_BTN_DOWN);
   f.method = "GET";
@@ -2049,6 +2053,7 @@ static void test_pms_history(void) {
          !library->items[0].progress_pct);
   press_button(&app, MPX_BTN_ACCEPT);
   assert(has_label(&app, "Mark Unwatched") &&
+         !has_label(&app, "Mark Watched") &&
          !has_label(&app, "Remove from Continue"));
   for (unsigned i = 0; i < 3; ++i)
     press_button(&app, MPX_BTN_DOWN);
@@ -2056,6 +2061,55 @@ static void test_pms_history(void) {
   press_button(&app, MPX_BTN_ACCEPT);
   OK(mpx_plex_apply_detail_history(&c, &app));
   assert(!library->items[0].watched);
+
+  /* Unwatched item with 0 progress -> only Mark Watched. */
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Mark Watched") &&
+         !has_label(&app, "Mark Unwatched") &&
+         !has_label(&app, "Remove from Continue"));
+  press_button(&app, MPX_BTN_BACK);
+
+  /* Partially watched item in a pinned library + Continue Watching (all 7
+   * detail options): offers both Mark Watched and Mark Unwatched, and invoking
+   * Mark Unwatched sends /:/unscrobble and clears local progress + Continue. */
+  library->items[0].watched = false;
+  library->items[0].view_offset_ms = 30000;
+  library->items[0].progress_pct = 25;
+  hub->items[0] = library->items[0];
+  hub->item_count = 1;
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Resume") &&
+         has_label(&app, "Start Watch Together") &&
+         has_label(&app, "Unpin Library") &&
+         has_label(&app, "Mark Watched") &&
+         has_label(&app, "Mark Unwatched") &&
+         has_label(&app, "Remove from Continue") &&
+         has_label(&app, "Back to Library"));
+  for (unsigned i = 0; i < 4; ++i)
+    press_button(&app, MPX_BTN_DOWN);
+  f.method = "GET";
+  f.path = "/:/unscrobble?identifier=com.plexapp.plugins.library&key=42";
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(app.history_request == MPX_HISTORY_UNWATCHED);
+  OK(mpx_plex_apply_detail_history(&c, &app));
+  assert(app.screen == MPX_SCREEN_HOME && !hub->item_count &&
+         !library->items[0].watched && !library->items[0].view_offset_ms &&
+         !library->items[0].progress_pct);
+
+  /* Partially watched via progress_pct alone (view_offset_ms == 0) also offers
+   * both Mark Watched and Mark Unwatched and clears progress on unscrobble. */
+  library->items[0].watched = false;
+  library->items[0].view_offset_ms = 0;
+  library->items[0].progress_pct = 15;
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(has_label(&app, "Mark Watched") && has_label(&app, "Mark Unwatched"));
+  for (unsigned i = 0; i < 4; ++i)
+    press_button(&app, MPX_BTN_DOWN);
+  press_button(&app, MPX_BTN_ACCEPT);
+  assert(app.history_request == MPX_HISTORY_UNWATCHED);
+  OK(mpx_plex_apply_detail_history(&c, &app));
+  assert(!library->items[0].watched && !library->items[0].view_offset_ms &&
+         !library->items[0].progress_pct);
 
   MpxPlexListItem rows[1];
   size_t count = 0;

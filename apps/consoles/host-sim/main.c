@@ -2427,6 +2427,30 @@ static bool ensure_out_dir(const char *path) {
   }
 }
 
+/* Turns the demo catalog's first movie into a live, partially watched one that
+ * is also in Continue Watching. */
+static void seed_partially_watched(MpxApp *app) {
+  MpxCatalogShelf *library = &app->shelves[0];
+  MpxCatalogShelf *hub = &app->shelves[MPX_APP_CONTINUE_SHELF];
+  app->is_demo_mode = false;
+  strcpy(library->section_key, "1");
+  strcpy(library->items[0].rating_key, "101");
+  library->items[0].view_offset_ms = library->items[0].duration_ms / 5u;
+  *hub = *library;
+  strcpy(hub->heading, "Continue Watching");
+  hub->section_key[0] = '\0';
+  hub->pinned = false;
+}
+
+/* All MPX_APP_DETAIL_OPTIONS at once, with Mark Unwatched focused. */
+static void open_longest_detail(MpxApp *app) {
+  app->active_shelf = 0u;
+  app->detail_shelf = 0u;
+  app->detail_col = 0u;
+  app->detail_option_idx = 4u;
+  (void)mpx_app_set_screen(app, MPX_SCREEN_DETAIL);
+}
+
 int main(int argc, char **argv) {
   const char *out_dir = "out";
   const char *live_bundle_dir = NULL;
@@ -2592,22 +2616,14 @@ int main(int argc, char **argv) {
       all_ok = false;
 
     /* Exercise a full six-tab Home and the longest live Detail menu. */
-    app.is_demo_mode = false;
-    strcpy(app.shelves[0].section_key, "1");
-    strcpy(app.shelves[0].items[0].rating_key, "101");
-    app.shelves[0].items[0].view_offset_ms = (uint32_t)app.player_pos_ms;
-    app.shelves[MPX_APP_CONTINUE_SHELF] = app.shelves[0];
-    strcpy(app.shelves[MPX_APP_CONTINUE_SHELF].heading, "Continue Watching");
-    app.shelves[MPX_APP_CONTINUE_SHELF].section_key[0] = 0;
-    app.shelves[MPX_APP_CONTINUE_SHELF].pinned = false;
+    seed_partially_watched(&app);
     app.active_shelf = MPX_APP_CONTINUE_SHELF;
     (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
     if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-continue"))
       all_ok = false;
-    app.active_shelf = 0;
-    app.detail_option_idx = 4;
-    (void)mpx_app_set_screen(&app, MPX_SCREEN_DETAIL);
-    if (!render_scene(&app, &list, &r_t4, NULL, true, "tier4-history"))
+    open_longest_detail(&app);
+    snprintf(path_buf, sizeof(path_buf), "%s/tier4-detail.png", out_dir);
+    if (!render_scene(&app, &list, &r_t4, path_buf, true, "tier4-history"))
       all_ok = false;
   }
   sim_free(&r_t4);
@@ -2636,6 +2652,12 @@ int main(int argc, char **argv) {
   if (!render_scene(&app, &list, &r_t3, NULL, false, "tier3-room")) {
     all_ok = false;
   }
+  if (app.is_demo_mode) {
+    seed_partially_watched(&app);
+    open_longest_detail(&app);
+    if (!render_scene(&app, &list, &r_t3, NULL, false, "tier3-detail"))
+      all_ok = false;
+  }
   sim_free(&r_t3);
 
   /* 3. Tier 2 (1920x1080) - Switch Docked / PS4 / PS5 / Xbox One / One X */
@@ -2663,6 +2685,13 @@ int main(int argc, char **argv) {
   snprintf(path_buf, sizeof(path_buf), "%s/tier2-room.png", out_dir);
   if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-room")) {
     all_ok = false;
+  }
+  if (app.is_demo_mode) {
+    seed_partially_watched(&app);
+    open_longest_detail(&app);
+    snprintf(path_buf, sizeof(path_buf), "%s/tier2-detail.png", out_dir);
+    if (!render_scene(&app, &list, &r_t2, path_buf, false, "tier2-detail"))
+      all_ok = false;
   }
   sim_free(&r_t2);
   host_av_decoder_free(&g_live_av);

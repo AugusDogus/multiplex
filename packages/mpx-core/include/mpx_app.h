@@ -28,7 +28,7 @@ enum {
   MPX_APP_META_MAX = 72,
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
-  MPX_APP_DETAIL_OPTIONS = 6
+  MPX_APP_DETAIL_OPTIONS = 7
 };
 
 typedef enum MpxScreen {

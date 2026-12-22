@@ -1359,7 +1359,26 @@ int main(int argc, char **argv) {
   press(&g_a, MPX_BTN_L1);
   size_t before = app->shelves[MPX_APP_CONTINUE_SHELF].item_count;
   press(&g_a, MPX_BTN_ACCEPT);
+  /* Partially watched Continue item: 0=Resume, 1=Room, 2=Mark Watched,
+   * 3=Mark Unwatched, 4=Remove from Continue, 5=Back. */
   for (unsigned i = 0; i < 3; ++i)
+    press(&g_a, MPX_BTN_DOWN);
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(app->screen == MPX_SCREEN_HOME && !app->shelves[1].items[0].watched &&
+            app->shelves[1].items[0].view_offset_ms == 0u &&
+            app->shelves[1].items[0].progress_pct == 0u &&
+            app->shelves[MPX_APP_CONTINUE_SHELF].item_count + 1 == before &&
+            mpx_plex_load_continue_watching(plex, app) == MPX_OK &&
+            app->shelves[MPX_APP_CONTINUE_SHELF].item_count + 1 == before,
+        "Mark Unwatched on partial item clears progress on Home and PMS");
+  CHECK(mpx_plex_report_timeline(plex, "101", "paused", 20000, 120000) ==
+                MPX_OK &&
+            mpx_console_load_catalog(g_a.s) == MPX_OK,
+        "restore partial play for Remove from Continue");
+  press(&g_a, MPX_BTN_L1);
+  before = app->shelves[MPX_APP_CONTINUE_SHELF].item_count;
+  press(&g_a, MPX_BTN_ACCEPT);
+  for (unsigned i = 0; i < 4; ++i)
     press(&g_a, MPX_BTN_DOWN);
   press(&g_a, MPX_BTN_ACCEPT);
   CHECK(app->screen == MPX_SCREEN_HOME &&

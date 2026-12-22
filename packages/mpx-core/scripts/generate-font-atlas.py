@@ -122,11 +122,15 @@ def deflicker_480i_column(
     return out
 
 
-def rasterize_play_triangle(px_size: int, deflicker: bool) -> Tuple[int, int, int, int, int, bytes]:
+def rasterize_play_triangle(
+    px_size: int, cap_height: int, deflicker: bool
+) -> Tuple[int, int, int, int, int, bytes]:
     """Synthesize a razor-sharp supersampled Apple TV play triangle glyph."""
-    ss = 4
+    ss = 8
     tri_h = max(6, int(round(px_size * 0.62)))
-    if deflicker and (tri_h & 1) == 1:
+    # CRT: an even height gives the tip two scanlines, so it never flickers.
+    # HD: sharing the cap height's parity centers the triangle exactly.
+    if (tri_h - (0 if deflicker else cap_height)) & 1:
         tri_h += 1
     tri_w = max(5, int(round(tri_h * 0.85)))
     pad = 1
@@ -135,17 +139,21 @@ def rasterize_play_triangle(px_size: int, deflicker: bool) -> Tuple[int, int, in
 
     img = Image.new("L", (cw * ss, ch * ss), 0)
     draw = ImageDraw.Draw(img)
-    x0 = pad * ss + ss * 0.4
+    x0 = pad * ss  # On the pixel grid, for a hard vertical edge.
     y0 = pad * ss + ss * 0.2
     y1 = (pad + tri_h) * ss - ss * 0.2
     x1 = (pad + tri_w) * ss - ss * 0.3
     ym = (y0 + y1) * 0.5
     draw.polygon([(x0, y0), (x1, ym), (x0, y1)], fill=255)
-    small = img.resize((cw, ch), Image.Resampling.LANCZOS)
-
-    rows = [[small.getpixel((x, y)) for x in range(cw)] for y in range(ch)]
+    # Box coverage has no ringing. Mirror it, as polygon fill rounds unevenly.
+    small = img.resize((cw, ch), Image.Resampling.BOX)
+    rows = [
+        [small.getpixel((x, min(y, ch - 1 - y))) for x in range(cw)]
+        for y in range(ch)
+    ]
     if deflicker:
         rows = deflicker_480i_column(rows, max_peak_delta=20)
+        ch = len(rows)  # The filter pads the bitmap vertically.
 
     # Trim empty borders
     min_x, min_y = cw, ch
@@ -169,7 +177,7 @@ def rasterize_play_triangle(px_size: int, deflicker: bool) -> Tuple[int, int, in
 
     # Place vertically centered on cap height
     bearing_x = 0
-    bearing_y = -int(round(px_size * 0.36 + h * 0.5))
+    bearing_y = -((cap_height + h) // 2)
     advance = w + max(2, px_size // 6)
     return (w, h, bearing_x, bearing_y, advance, bytes(data))
 
@@ -317,7 +325,7 @@ def rasterize_glyph(
     deflicker: bool,
 ) -> Tuple[int, int, int, int, int, bytes]:
     if codepoint == 0x25B6:
-        return rasterize_play_triangle(px_size, deflicker)
+        return rasterize_play_triangle(px_size, cap_height, deflicker)
     if codepoint == 0x2318:
         return rasterize_multiplex_logo(px_size, cap_height, deflicker)
 

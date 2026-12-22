@@ -1126,6 +1126,29 @@ static void run_atlas_tests(void) {
                       MPX_FONT_GLYPH_COUNT * sizeof(MpxFontGlyph)) <=
              450u * 1024u,
          "atlas and metrics fit within 450 KiB");
+
+  /* The play triangle is whole, mirrored about its axis, and sits level with
+   * the capitals beside it on every face. */
+  const uint8_t crt[] = {14, 18, 28};
+  for (size_t i = 0; i < sizeof(hd) + sizeof(crt); ++i) {
+    const bool is_crt = i >= sizeof(hd);
+    const uint8_t px = is_crt ? crt[i - sizeof(hd)] : hd[i];
+    const MpxFontFace *face =
+        mpx_font_atlas_select(px, is_crt ? 1u : 0u, NULL);
+    const MpxFontGlyph *g = &face->glyphs[mpx_font_atlas_slot(0x25B6u)];
+    const uint8_t *ink = mpx_font_atlas_pixels() + g->offset;
+    bool mirrored = true;
+    for (size_t y = 0; y < g->height; ++y)
+      mirrored = mirrored && memcmp(ink + y * g->width,
+                                    ink + (g->height - 1u - y) * g->width,
+                                    g->width) == 0;
+    EXPECT(mirrored, "%s %u play triangle is lopsided", is_crt ? "CRT" : "HD",
+           (unsigned)px);
+    /* Twice the distance between glyph centre and cap-height centre. */
+    int off = 2 * g->bearing_y + g->height + face->cap_height;
+    EXPECT(off >= -1 && off <= 1, "%s %u play triangle is %d/2 px off centre",
+           is_crt ? "CRT" : "HD", (unsigned)px, off);
+  }
 }
 
 static bool has_room_label(const MpxDrawList *list, const char *text) {
@@ -2501,6 +2524,176 @@ static void run_fb_render_tests(void) {
          "uploaded textures, cover+clip UVs, YUV420p VIDEO_PLANE, ARGB8/PS2 CT32)\n");
 }
 
+/* The sheet must hug its rows: every option drawn, whole, inside the safe area,
+ * with the same inset below the last row as beside it. */
+static void expect_detail_sheet_hugs_rows(const MpxDrawList *list,
+                                          size_t options) {
+  const MpxDrawCmd *panel = NULL;
+  size_t rows = 0u;
+  int32_t inset = 0, last_bottom = 0;
+  for (size_t i = 0u; i < list->cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list->cmds[i];
+    if (cmd->type != MPX_DRAW_ROUND_RECT_9SLICE)
+      continue;
+    if (cmd->layer == 24u) {
+      panel = cmd;
+    } else if (cmd->layer == 25u && panel != NULL) {
+      ++rows;
+      inset = cmd->rect.x - panel->rect.x;
+      EXPECT(rows == 1u || cmd->rect.y > last_bottom, "detail rows overlap");
+      last_bottom = cmd->rect.y + cmd->rect.h;
+    }
+  }
+  EXPECT(panel != NULL && rows == options, "tier %u drew %zu of %zu rows",
+         (unsigned)list->layout.tier, rows, options);
+  if (panel == NULL)
+    return;
+  const MpxRect safe = list->layout.safe_rect;
+  EXPECT(panel->rect.y >= safe.y &&
+             panel->rect.y + panel->rect.h <= safe.y + safe.h,
+         "tier %u sheet leaves the safe area", (unsigned)list->layout.tier);
+  EXPECT(panel->rect.y + panel->rect.h - last_bottom == inset,
+         "tier %u sheet bottom inset %d != side inset %d",
+         (unsigned)list->layout.tier,
+         (int)(panel->rect.y + panel->rect.h - last_bottom), (int)inset);
+}
+
+static void run_detail_watch_state_tests(void) {
+  MpxApp app;
+  MpxDrawList list;
+  MpxAppConfig cfg = {"gamecube", "gc-01", MPX_TIER_4,
+                      UINT64_C(24) * 1024u * 1024u};
+  EXPECT(mpx_app_init(&app, &cfg, 1000u) == MPX_OK, "init detail watch test");
+  EXPECT(mpx_app_set_screen(&app, MPX_SCREEN_HOME) == MPX_OK, "enter home");
+
+  MpxCatalogShelf *movies = &app.shelves[0];
+  movies->kind = MPX_MEDIA_MOVIE;
+  strcpy(movies->heading, "Movies");
+  strcpy(movies->section_key, "1");
+  movies->pinned = true;
+  movies->item_count = 1u;
+
+  MpxCatalogItem *it = &movies->items[0];
+  memset(it, 0, sizeof(*it));
+  it->kind = MPX_MEDIA_MOVIE;
+  it->duration_ms = 6000000u;
+  strcpy(it->title, "Solaris Drift");
+  strcpy(it->subtitle, "2026 \xC2\xB7 1h 40m");
+  strcpy(it->metadata, "2026 \xC2\xB7 1h 40m");
+  strcpy(it->rating_key, "101");
+
+  MpxInputState accept = {.buttons_pressed = MPX_BTN_ACCEPT};
+  MpxInputState down = {.buttons_pressed = MPX_BTN_DOWN};
+  MpxInputState back = {.buttons_pressed = MPX_BTN_BACK};
+
+  /* 1. Unwatched item with 0 progress -> only Mark Watched. */
+  it->watched = false;
+  it->view_offset_ms = 0u;
+  it->progress_pct = 0u;
+  EXPECT(mpx_app_tick(&app, &accept, 1016u) == MPX_OK &&
+             app.screen == MPX_SCREEN_DETAIL,
+         "open detail for unwatched item");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+             mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+         "render detail for unwatched item");
+  EXPECT(has_room_label(&list, "Mark Watched") &&
+             !has_room_label(&list, "Mark Unwatched"),
+         "unwatched 0-progress item shows only Mark Watched");
+  EXPECT(mpx_app_tick(&app, &back, 1032u) == MPX_OK &&
+             app.screen == MPX_SCREEN_HOME,
+         "return home from unwatched detail");
+
+  /* 2. Partially watched item (watched == false, view_offset_ms & progress > 0)
+   *    on a library shelf AND Continue Watching (max 7 detail options) ->
+   *    shows BOTH Mark Watched and Mark Unwatched, and invoking Mark Unwatched
+   *    emits MPX_HISTORY_UNWATCHED and clears progress via apply_history. */
+  it->watched = false;
+  it->view_offset_ms = 1800000u;
+  it->progress_pct = 30u;
+  strcpy(it->metadata, "2026 \xC2\xB7 1h 40m \xC2\xB7 1h 10m left");
+  MpxCatalogShelf *cont = &app.shelves[MPX_APP_CONTINUE_SHELF];
+  cont->kind = MPX_MEDIA_MOVIE;
+  strcpy(cont->heading, "Continue Watching");
+  cont->items[0] = *it;
+  cont->item_count = 1u;
+
+  EXPECT(mpx_app_tick(&app, &accept, 1048u) == MPX_OK &&
+             app.screen == MPX_SCREEN_DETAIL,
+         "open detail for partially watched item");
+  EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+             mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+         "render 7-option detail within Tier 4 CRT safe area");
+  EXPECT(has_room_label(&list, "Resume") &&
+             has_room_label(&list, "Start Watch Together") &&
+             has_room_label(&list, "Unpin Library") &&
+             has_room_label(&list, "Mark Watched") &&
+             has_room_label(&list, "Mark Unwatched") &&
+             has_room_label(&list, "Remove from Continue") &&
+             has_room_label(&list, "Back to Library"),
+         "partially watched item renders all 7 detail options");
+  const MpxTier tiers[] = {MPX_TIER_1, MPX_TIER_2, MPX_TIER_3, MPX_TIER_4};
+  for (size_t i = 0u; i < sizeof(tiers) / sizeof(tiers[0]); ++i) {
+    app.tier = tiers[i];
+    EXPECT(mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+               mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+           "render longest detail menu, tier %u", (unsigned)tiers[i]);
+    expect_detail_sheet_hugs_rows(&list, MPX_APP_DETAIL_OPTIONS);
+  }
+  /* Options: 0=Resume, 1=Room, 2=Unpin, 3=Mark Watched, 4=Mark Unwatched */
+  for (unsigned i = 0u; i < 4u; ++i)
+    EXPECT(mpx_app_tick(&app, &down, 1064u + i * 16u) == MPX_OK,
+           "navigate to Mark Unwatched");
+  EXPECT(mpx_app_tick(&app, &accept, 1140u) == MPX_OK &&
+             app.history_request == MPX_HISTORY_UNWATCHED,
+         "invoking Mark Unwatched on partial item emits MPX_HISTORY_UNWATCHED");
+  app.history_request = MPX_HISTORY_NONE;
+  mpx_app_apply_history(&app, it->rating_key, MPX_HISTORY_UNWATCHED);
+  EXPECT(!it->watched && it->view_offset_ms == 0u && it->progress_pct == 0u &&
+             strcmp(it->metadata, it->subtitle) == 0 && cont->item_count == 0u,
+         "apply_history(MPX_HISTORY_UNWATCHED) clears progress and Continue");
+  EXPECT(mpx_app_tick(&app, &back, 1156u) == MPX_OK &&
+             app.screen == MPX_SCREEN_HOME,
+         "return home from partial detail");
+
+  /* Clearing an episode drops only the remaining time, never the show title
+   * (its metadata is not its subtitle plus a suffix). */
+  strcpy(it->subtitle, "S01E02 \xC2\xB7 1h 40m");
+  strcpy(it->metadata,
+         "Night Kitchen \xC2\xB7 S01E02 \xC2\xB7 1h 10m left");
+  it->view_offset_ms = 1800000u;
+  mpx_app_apply_history(&app, it->rating_key, MPX_HISTORY_UNWATCHED);
+  EXPECT(strcmp(it->metadata, "Night Kitchen \xC2\xB7 S01E02") == 0 &&
+             it->view_offset_ms == 0u,
+         "episode metadata after unwatched: '%s'", it->metadata);
+
+  /* 3. Partially watched with progress_pct > 0 only (view_offset_ms == 0). */
+  it->watched = false;
+  it->view_offset_ms = 0u;
+  it->progress_pct = 20u;
+  EXPECT(mpx_app_tick(&app, &accept, 1172u) == MPX_OK &&
+             mpx_app_render(&app, &list, 16667u) == MPX_OK,
+         "render detail for progress_pct-only item");
+  EXPECT(has_room_label(&list, "Mark Watched") &&
+             has_room_label(&list, "Mark Unwatched"),
+         "progress_pct-only partial item offers both Mark Watched and Unwatched");
+  EXPECT(mpx_app_tick(&app, &back, 1188u) == MPX_OK,
+         "return home from progress_pct-only detail");
+
+  /* 4. Fully watched item -> only Mark Unwatched. */
+  it->watched = true;
+  it->view_offset_ms = 0u;
+  it->progress_pct = 0u;
+  EXPECT(mpx_app_tick(&app, &accept, 1204u) == MPX_OK &&
+             mpx_app_render(&app, &list, 16667u) == MPX_OK &&
+             mpx_drawlist_validate_safe_area(&list) == MPX_OK,
+         "render detail for fully watched item");
+  EXPECT(!has_room_label(&list, "Mark Watched") &&
+             has_room_label(&list, "Mark Unwatched"),
+         "fully watched item shows only Mark Unwatched");
+
+  printf("  [PASS] Detail menu watch-state options (unwatched, partial, watched)\n");
+}
+
 int main(int argc, char **argv) {
   const char *vectors_path =
       argc > 1 ? argv[1] : "spec/conformance/syncplay.vectors.json";
@@ -2523,6 +2716,7 @@ int main(int argc, char **argv) {
   run_hls_tests();
   run_atlas_tests();
   run_app_controller_tests();
+  run_detail_watch_state_tests();
   run_live_mode_parity_sweep_tests();
   run_jpeg_tests();
   run_sidebar_tests();
