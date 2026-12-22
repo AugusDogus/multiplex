@@ -185,14 +185,11 @@ public struct HomeView: View {
         }
     }
 
-    /// Joining opens the player with the room's lobby. Taps while a join is running are ignored
-    /// rather than disabling the tiles, which would throw focus off the shelf on Apple TV.
+    /// Joining opens the player with the room's lobby; the room already joined reopens its player.
+    /// Taps while a join is running are ignored rather than disabling the tiles, which would throw
+    /// focus off the shelf on Apple TV.
     private func openRoom(_ room: Room) {
         guard !app.room.isConnecting else { return }
-        if app.room.room?.id == room.id {
-            app.player.isFullScreen = true
-            return
-        }
         Task { await app.room.join(room.id) }
     }
 
@@ -444,6 +441,8 @@ struct DownloadActionButton: View {
         self.iconOnly = iconOnly
     }
 
+    private var shape: MultiplexGlassButtonShape { iconOnly ? .circle : .capsule }
+
     var body: some View {
         if let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier) {
             switch entry.status {
@@ -458,7 +457,7 @@ struct DownloadActionButton: View {
                         Label("\(Int((progress * 100).rounded()))%", systemImage: "stop.circle")
                     }
                 }
-                .multiplexGlassButton()
+                .multiplexGlassButton(shape: shape)
             case .completed:
                 Menu {
                     Button("Play Offline", systemImage: "play.fill") {
@@ -475,7 +474,7 @@ struct DownloadActionButton: View {
                         Label("Downloaded", systemImage: "checkmark.circle.fill")
                     }
                 }
-                .multiplexGlassButton()
+                .multiplexGlassButton(shape: shape)
             case .failed:
                 Button {
                     if let server = app.server {
@@ -489,7 +488,7 @@ struct DownloadActionButton: View {
                         Label("Retry Download", systemImage: "arrow.clockwise.circle")
                     }
                 }
-                .multiplexGlassButton()
+                .multiplexGlassButton(shape: shape)
             }
         } else if item.firstPart != nil, item.playable == .video || item.playable == .audio, let server = app.server {
             Button {
@@ -502,7 +501,7 @@ struct DownloadActionButton: View {
                     Label("Download", systemImage: "arrow.down.circle")
                 }
             }
-            .multiplexGlassButton()
+            .multiplexGlassButton(shape: shape)
         }
     }
 }

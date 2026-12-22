@@ -84,13 +84,15 @@ public struct AVPlayerSurface: UIViewRepresentable {
     }
 }
 
-/// System AirPlay route picker.
+/// System AirPlay route picker, drawn clear so the host's own icon shows through. The system
+/// still draws its highlighted icon while a route is active.
 public struct AirPlayButton: UIViewRepresentable {
     public init() {}
 
     public func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.prioritizesVideoDevices = true
+        picker.tintColor = .clear
         return picker
     }
 

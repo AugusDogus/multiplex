@@ -38,6 +38,8 @@ public final class RoomModel {
     /// `Invited 2 friends` for ~2s after a successful in-room invite.
     public private(set) var inviteConfirmation: String?
     private var roster: [Seat] = []
+    /// What the active room plays, for reopening its player after it was closed.
+    @ObservationIgnored private var roomItem: MediaItem?
     /// Loaded room media by `sourceUri`.
     private var mediaBySource: [String: Media] = [:]
 
@@ -87,7 +89,7 @@ public final class RoomModel {
         do throws(PlexError) {
             let loaded = try await Together.list(context, session: session)
             guard self.session == session else { return }
-            rooms = loaded
+            rooms = WatchTogether.listedRooms(loaded, active: room)
             loadMedia()
         } catch {
             Self.log.error("Watch Together rooms unavailable: \(error.description, privacy: .public)")
@@ -145,6 +147,11 @@ public final class RoomModel {
     }
 
     public func join(_ id: String) async {
+        if isActive, room?.id == id {
+            // Rejoining would leave first, and a host leaving ends the room for everyone.
+            reopenPlayer()
+            return
+        }
         guard let session else { return }
         joiningRoomID = id
         defer { if joiningRoomID == id { joiningRoomID = nil } }
@@ -207,6 +214,8 @@ public final class RoomModel {
             try await syncPlay.connect()
             self.room = room
             self.syncPlay = syncPlay
+            roomItem = item
+            list(room, playing: Media(item: item, server: roomServer))
             link = .connected
             player?.isRoomActive = true
             error = nil
@@ -219,6 +228,36 @@ public final class RoomModel {
             self.error = error
             resetLocalState()
         }
+    }
+
+    /// Shows the joined room on Home at once, without waiting for the next room list from Plex.
+    private func list(_ room: Room, playing media: Media) {
+        rooms = WatchTogether.listedRooms(rooms, active: room)
+        if let uri = room.sourceUri { mediaBySource[uri] = media }
+    }
+
+    /// The player is closing while the room stays open: room state is only recorded until
+    /// `reopenPlayer`, and the empty player reports this seat as not ready.
+    func detachPlayer() {
+        guard isActive else { return }
+        playerReady = false
+        readiness?.cancel()
+        readiness = nil
+        nudgeReset?.cancel()
+        nudgeReset = nil
+        if case .correcting = sync { sync = .inSync }
+    }
+
+    /// Returns to the active room's video. A closed player loads it again and, once ready, moves
+    /// to where the room is now.
+    public func reopenPlayer() {
+        guard let player, let syncPlay, let roomItem else { return }
+        if player.current?.ratingKey == roomItem.ratingKey {
+            player.isFullScreen = true
+            return
+        }
+        player.prepareForRoom(roomItem)
+        awaitReadiness(of: player, then: syncPlay)
     }
 
     private func loadRoomItem(room: Room, source: SourceURI, from roomServer: VerifiedServer) async throws(PlexError) -> MediaItem {
@@ -356,6 +395,7 @@ public final class RoomModel {
         if syncPlay != nil { player?.controller.setRate(1) }
         syncPlay = nil
         room = nil
+        roomItem = nil
         player?.isRoomActive = false
         seats = []
         roster = []

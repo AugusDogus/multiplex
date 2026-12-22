@@ -2,8 +2,9 @@
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Native sheet with Multiplex detents and radius. On iOS 26 the system sheet is already
-/// Liquid Glass; an opaque surface is only supplied when the glass gate is closed.
+/// Native sheet with Multiplex detents. On iOS 26 the system sheet is already Liquid Glass with
+/// corners concentric to the display; an opaque surface with the token radius is only supplied
+/// when the glass gate is closed.
 private struct MultiplexSheetModifier<Sheet: View>: ViewModifier {
     @Binding var isPresented: Bool
     let sheet: () -> Sheet
@@ -16,11 +17,11 @@ private struct MultiplexSheetModifier<Sheet: View>: ViewModifier {
                 .environment(\.multiplexTheme, theme)
                 #if os(iOS)
                 .presentationDetents([.medium, .fraction(MultiplexTokens.Primitive.sheetMaxHeightPct / 100)])
-                .presentationCornerRadius(theme.sheetRadius)
                 .presentationDragIndicator(.visible)
                 .modifier(OpaqueSheetBackground(
                     enabled: !MultiplexDesignTokens.Glass.isAvailable(on: theme.tier) || reduceTransparency,
-                    color: theme.palette.surface1.color
+                    color: theme.palette.surface1.color,
+                    cornerRadius: theme.sheetRadius
                 ))
                 #endif
         }
@@ -31,9 +32,16 @@ private struct MultiplexSheetModifier<Sheet: View>: ViewModifier {
 private struct OpaqueSheetBackground: ViewModifier {
     let enabled: Bool
     let color: Color
+    let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        if enabled { content.presentationBackground(color) } else { content }
+        if enabled {
+            content
+                .presentationBackground(color)
+                .presentationCornerRadius(cornerRadius)
+        } else {
+            content
+        }
     }
 }
 #endif

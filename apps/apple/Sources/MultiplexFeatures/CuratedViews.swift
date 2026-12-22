@@ -144,11 +144,12 @@ struct WatchlistToggleButton: View {
         if app.canWatchlist(item) {
             let isOn = app.isOnWatchlist(item)
             let hint: String = isOn ? "Removes it from your Plex Watchlist" : "Saves it to your Plex Watchlist"
-            Button(isOn ? "On Watchlist" : "Add to Watchlist", systemImage: isOn ? "bookmark.fill" : "bookmark") {
+            Button(isOn ? "On Watchlist" : "Watchlist", systemImage: isOn ? "bookmark.fill" : "bookmark") {
                 Task { await app.toggleWatchlist(item) }
             }
             .multiplexGlassButton()
             .disabled(app.watchlistChangeInFlight != nil)
+            .accessibilityLabel(isOn ? "On Watchlist" : "Add to Watchlist")
             .accessibilityHint(hint)
         }
     }

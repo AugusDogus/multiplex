@@ -20,6 +20,17 @@ public struct MultiplexTile: View {
             case .photo: MultiplexTokens.Primitive.tilePhoto
             }
         }
+
+        /// Stands in for missing or failed artwork, matching Web's icon placeholders.
+        var placeholderSymbol: String {
+            switch self {
+            case .poster: "film"
+            case .still: "tv"
+            case .channel: "dot.radiowaves.left.and.right"
+            case .album: "music.note"
+            case .photo: "photo"
+            }
+        }
     }
 
     public enum Badge: Sendable, Equatable {
@@ -121,7 +132,7 @@ public struct MultiplexTile: View {
                 AsyncImage(url: artwork) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
-                    Text(title.prefix(1))
+                    Image(systemName: shape.placeholderSymbol)
                         .font(theme.font(.title))
                         .foregroundStyle(theme.palette.textTertiary.color)
                 }
@@ -170,12 +181,14 @@ public struct MultiplexTile: View {
         .padding(theme.gap / 3)
     }
 
-    /// Crisp 4pt monochrome progress pill (solid `textPrimary` fill on a translucent track) inset
-    /// over an eased canvas vignette deep enough to read on the brightest posters.
+    /// Crisp 4pt monochrome progress pill (solid white fill on a translucent track) inset over an
+    /// eased dark vignette deep enough to read on the brightest posters. Artwork does not follow
+    /// the color scheme, so both use the dark palette in light mode too.
     private func progressOverlay(_ fraction: CGFloat) -> some View {
         let barHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
         let inset = theme.gap / 3
-        let canvas = theme.palette.canvas.color
+        let canvas = MultiplexTokens.dark.canvas.color
+        let fill = MultiplexTokens.dark.textPrimary.color
         let scrim = MultiplexTokens.Primitive.heroScrimOpacity
         return ZStack(alignment: .bottom) {
             LinearGradient(
@@ -189,12 +202,12 @@ public struct MultiplexTile: View {
             )
             .frame(height: barHeight + inset * 8)
             Capsule()
-                .fill(theme.palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha))
+                .fill(fill.opacity(MultiplexTokens.Focus.glowColor.alpha))
                 .frame(height: barHeight)
                 .overlay(alignment: .leading) {
                     GeometryReader { proxy in
                         Capsule()
-                            .fill(theme.palette.textPrimary.color)
+                            .fill(fill)
                             .frame(width: max(barHeight, proxy.size.width * fraction))
                     }
                 }

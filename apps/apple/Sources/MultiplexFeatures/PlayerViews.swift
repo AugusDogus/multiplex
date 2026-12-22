@@ -16,6 +16,10 @@ public struct PlayerScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
     @State private var chromeVisible = true
     @State private var roomDrawer = RoomDrawer.hidden
     @State private var roomInviteVisible = false
@@ -23,7 +27,7 @@ public struct PlayerScreen: View {
     @State private var startRoomVisible = false
     @State private var doubleTapIndicator: DoubleTapSkip?
 
-    /// The room panel beside the video. The lobby opens by itself while the room waits to start
+    /// The room panel over the video. The lobby opens by itself while the room waits to start
     /// and closes once playback begins; a panel the viewer opened stays until they close it.
     private enum RoomDrawer {
         case hidden
@@ -111,7 +115,16 @@ public struct PlayerScreen: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                Spacer(minLength: 0)
+                if roomDrawer != .hidden, docksRoomPanel {
+                    // Takes the space between the top chrome and the deck, so it never covers the scrubber.
+                    roomPanel
+                        .padding(.horizontal, theme.edgeInset)
+                        .padding(.vertical, theme.gap / 2)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    Spacer(minLength: 0)
+                }
 
                 VStack(alignment: .trailing, spacing: theme.gap / 2) {
                     if app.player.shouldShowUpNext, let next = app.player.upNextEpisode {
@@ -141,6 +154,7 @@ public struct PlayerScreen: View {
                             durationMs: resolvedDurationMs,
                             isLive: isLive,
                             isPlaying: state.status == .playing,
+                            playIsProminent: !lobbyShowsStart,
                             sync: app.room.isActive ? app.room.sync : .solo,
                             onTogglePlay: { app.togglePlay() },
                             onSeek: { app.seek(to: $0) }
@@ -167,10 +181,9 @@ public struct PlayerScreen: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if roomDrawer != .hidden {
-                RoomPanel(onInvite: { roomInviteVisible = true })
+            if roomDrawer != .hidden, !docksRoomPanel {
+                roomPanel
                     .frame(maxWidth: CGFloat(theme.capabilities.posterWidth) * 1.8)
-                    .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
                     .padding(theme.edgeInset)
                     #if os(tvOS)
                     .focusSection()
@@ -226,7 +239,7 @@ public struct PlayerScreen: View {
         #else
         .onPlayPauseCommand { app.togglePlay() }
         .onExitCommand {
-            // Back closes the room panel first: closing the player also leaves the room.
+            // Back closes the room panel first, then the player. The room itself stays open.
             if roomDrawer != .hidden {
                 roomDrawer = .hidden
             } else if chromeVisible {
@@ -239,8 +252,32 @@ public struct PlayerScreen: View {
         #endif
     }
 
+    /// Upright iPhones have no room beside the video, so the panel docks between the player's
+    /// chrome; every wider layout keeps the trailing drawer.
+    private var docksRoomPanel: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact && verticalSizeClass == .regular
+        #else
+        return false
+        #endif
+    }
+
+    /// True while the open room panel offers Start, which then outranks the deck's Play.
+    private var lobbyShowsStart: Bool {
+        guard roomDrawer != .hidden, case .host = app.roomStartControl else { return false }
+        return true
+    }
+
+    /// A canvas scrim between the glass and the text keeps the roster legible over bright video.
+    private var roomPanel: some View {
+        let shape = RoundedRectangle(cornerRadius: theme.sheetRadius)
+        return RoomPanel(onInvite: { roomInviteVisible = true })
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity), in: shape)
+            .multiplexGlass(in: shape)
+    }
+
     private func topChromeOverlay(state: PlaybackState, controller: PlaybackController) -> some View {
-        let topButtonSize = MultiplexDeckCircleIcon.diameter(for: theme)
         let disabledControlOpacity = MultiplexTokens.Primitive.sheetScrimOpacity * 0.75
         let topScrimOpacity = (MultiplexTokens.Primitive.sheetScrimOpacity + MultiplexTokens.Primitive.heroScrimOpacity) / 2
         let titleSpacing = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx) * 0.5
@@ -273,10 +310,12 @@ public struct PlayerScreen: View {
                 Spacer(minLength: 0)
 
                 #if os(iOS)
-                AirPlayButton()
-                    .frame(width: topButtonSize, height: topButtonSize)
-                    .multiplexGlass(in: Circle(), interactive: true)
-                    .accessibilityLabel("AirPlay")
+                MultiplexDeckCircleIcon(systemImage: "airplayvideo")
+                    .accessibilityHidden(true)
+                    .overlay {
+                        AirPlayButton()
+                            .accessibilityLabel("AirPlay")
+                    }
                 #endif
 
                 if app.room.isActive {
@@ -568,7 +607,7 @@ private struct UpNextCard: View {
                         .multiplexGlassButton(prominent: true)
                     Button("Dismiss", systemImage: "xmark", action: onDismiss)
                         .labelStyle(.iconOnly)
-                        .multiplexGlassButton()
+                        .multiplexGlassButton(shape: .circle)
                 }
                 .font(theme.font(.caption))
             }
@@ -770,6 +809,7 @@ private struct FriendPickerSheet: View {
                     Section("Watching") {
                         Text(heading)
                             .font(theme.font(.body))
+                            .lineLimit(2)
                     }
                 }
                 Section(WatchTogetherCopy.inviteFriends) {
@@ -785,20 +825,37 @@ private struct FriendPickerSheet: View {
                 }
             }
             .navigationTitle(WatchTogetherCopy.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: dismiss)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(confirmLabel(selectedIDs.count)) {
-                        let invited = selectedIDs.sorted()
-                        dismiss()
-                        onConfirm(invited)
-                    }
-                    .disabled(!allowsEmptySelection && selectedIDs.isEmpty)
+                    confirmButton
                 }
             }
         }
+    }
+
+    private var confirmButton: some View {
+        let isDisabled = !allowsEmptySelection && selectedIDs.isEmpty
+        return Button {
+            let invited = selectedIDs.sorted()
+            dismiss()
+            onConfirm(invited)
+        } label: {
+            Text(confirmLabel(selectedIDs.count))
+                #if os(iOS)
+                .foregroundStyle(isDisabled ? theme.palette.textTertiary.color : theme.palette.onAccent.color)
+                #endif
+        }
+        #if os(iOS)
+        .buttonStyle(.glassProminent)
+        .tint(theme.palette.accent.color)
+        #endif
+        .disabled(isDisabled)
     }
 
     private func friendRow(_ friend: PlexFriend) -> some View {
@@ -846,14 +903,15 @@ struct RoomPanel: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        if let room = app.room.room {
+        if app.room.room != nil {
+            // No title: the player's header already names what is playing.
             MultiplexRoom(
-                title: room.title,
+                title: nil,
                 sync: app.room.sync,
                 seats: app.room.seats,
                 notice: app.room.inviteConfirmation,
                 isActive: app.room.isActive,
-                startControl: startControl,
+                startControl: app.roomStartControl,
                 onInvite: onInvite,
                 onReconnect: { Task { await app.room.reconnect() } },
                 onLeave: { app.room.leave() }
@@ -870,13 +928,15 @@ struct RoomPanel: View {
             .padding(theme.gap)
         }
     }
+}
 
+private extension AppModel {
     /// Start shows while the room is paused: enabled for the host once everyone is ready,
     /// a waiting hint for guests.
-    private var startControl: MultiplexRoom.StartControl {
-        guard app.room.link == .connected, app.player.controller.state.status != .playing else { return .hidden }
-        guard app.room.isHost else { return .waitingForHost }
-        return .host(enabled: app.room.canStart, start: { app.room.startForEveryone() })
+    var roomStartControl: MultiplexRoom.StartControl {
+        guard room.link == .connected, player.controller.state.status != .playing else { return .hidden }
+        guard room.isHost else { return .waitingForHost }
+        return .host(enabled: room.canStart, start: { self.room.startForEveryone() })
     }
 }
 

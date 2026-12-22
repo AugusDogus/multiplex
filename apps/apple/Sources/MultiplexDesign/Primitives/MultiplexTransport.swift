@@ -28,6 +28,7 @@ public struct MultiplexTransport<Accessory: View>: View {
     let durationMs: UInt64?
     let isLive: Bool
     let isPlaying: Bool
+    let playIsProminent: Bool
     let sync: SyncState
     let onTogglePlay: () -> Void
     let onSeek: (UInt64) -> Void
@@ -42,12 +43,15 @@ public struct MultiplexTransport<Accessory: View>: View {
     /// Skip interval for the back/forward buttons and tvOS left/right presses.
     public static var skipMs: UInt64 { 10_000 }
 
+    /// - Parameter playIsProminent: `false` quiets Play to a glass circle like its neighbours, for
+    ///   while a room lobby's Start is the primary action.
     public init(
         title: String = "",
         positionMs: UInt64,
         durationMs: UInt64?,
         isLive: Bool = false,
         isPlaying: Bool,
+        playIsProminent: Bool = true,
         sync: SyncState = .solo,
         onTogglePlay: @escaping () -> Void,
         onSeek: @escaping (UInt64) -> Void,
@@ -58,6 +62,7 @@ public struct MultiplexTransport<Accessory: View>: View {
         self.durationMs = durationMs
         self.isLive = isLive
         self.isPlaying = isPlaying
+        self.playIsProminent = playIsProminent
         self.sync = sync
         self.onTogglePlay = onTogglePlay
         self.onSeek = onSeek
@@ -232,9 +237,7 @@ public struct MultiplexTransport<Accessory: View>: View {
 
     private func transportTrio(playSize: CGFloat, sideSize: CGFloat) -> some View {
         let sideIconSize = sideSize * 0.375
-        let playIconSize = playSize * 0.425
         let disabledOpacity = MultiplexTokens.Focus.glowColor.alpha
-        let trackHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
 
         return HStack(spacing: theme.gap * 1.4) {
             Button { skip(back: true) } label: {
@@ -250,16 +253,10 @@ public struct MultiplexTransport<Accessory: View>: View {
             .opacity(isLive ? disabledOpacity : 1)
 
             Button(action: onTogglePlay) {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: playIconSize, weight: .semibold))
-                    .foregroundStyle(theme.palette.onAccent.color)
+                playIcon(playSize: playSize, sideSize: sideSize)
+                    // The quiet circle keeps the prominent one's footprint, so the deck never shifts.
                     .frame(width: playSize, height: playSize)
-                    .background(theme.palette.accent.color, in: Circle())
-                    .shadow(
-                        color: theme.palette.canvas.color.opacity(disabledOpacity),
-                        radius: theme.tileRadius,
-                        y: trackHeight * 0.5
-                    )
+                    .contentShape(Circle())
             }
             .multiplexPressStyle()
             .accessibilityLabel(isPlaying ? "Pause" : "Play")
@@ -275,6 +272,32 @@ public struct MultiplexTransport<Accessory: View>: View {
             .accessibilityLabel("Forward 10 seconds")
             .disabled(isLive)
             .opacity(isLive ? disabledOpacity : 1)
+        }
+    }
+
+    @ViewBuilder private func playIcon(playSize: CGFloat, sideSize: CGFloat) -> some View {
+        let symbol = Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+        if playIsProminent {
+            symbol
+                .font(.system(size: playSize * 0.425, weight: .semibold))
+                .foregroundStyle(theme.palette.onAccent.color)
+                .frame(width: playSize, height: playSize)
+                .background {
+                    // The shadow belongs to the disc: on the whole icon it halos the glyph too.
+                    Circle()
+                        .fill(theme.palette.accent.color)
+                        .shadow(
+                            color: theme.palette.canvas.color.opacity(MultiplexTokens.Focus.glowColor.alpha),
+                            radius: theme.tileRadius,
+                            y: CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx) * 0.5
+                        )
+                }
+        } else {
+            symbol
+                .font(.system(size: sideSize * 0.375, weight: .semibold))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .frame(width: sideSize, height: sideSize)
+                .multiplexGlass(in: Circle(), interactive: true)
         }
     }
 

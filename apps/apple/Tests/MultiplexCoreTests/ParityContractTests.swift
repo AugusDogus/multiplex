@@ -321,6 +321,25 @@ struct ParityTogetherTests {
         #expect(await http.requests.map { "\($0.method.rawValue) \($0.url.path)" } == ["DELETE /rooms/room-1"])
     }
 
+    @Test func activeRoomStaysListedWhenPlexLeavesItOut() throws {
+        let active = try Self.room()
+        let other = try JSONDecoder().decode(Room.self, from: Data(#"{"id":"room-2","title":"Other","users":[]}"#.utf8))
+        #expect(WatchTogether.listedRooms([other], active: active).map(\.id) == ["room-1", "room-2"])
+        #expect(WatchTogether.listedRooms([other, active], active: active).map(\.id) == ["room-2", "room-1"])
+        #expect(WatchTogether.listedRooms([other], active: nil).map(\.id) == ["room-2"])
+    }
+
+    /// Closing the player keeps the room open; only Leave Room leaves it.
+    @Test func closingThePlayerNeverLeavesTheRoom() throws {
+        let features = ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources/MultiplexFeatures")
+        let app = try String(contentsOf: features.appendingPathComponent("AppModel.swift"), encoding: .utf8)
+        let start = try #require(app.range(of: "public func closePlayer() {"))
+        let end = try #require(app.range(of: "\n    }", range: start.upperBound..<app.endIndex))
+        let body = app[start.upperBound..<end.lowerBound]
+        #expect(body.contains("room.detachPlayer()"))
+        #expect(!body.contains("leave"))
+    }
+
     @Test func hostStartUnlocksOnlyWhenEveryoneIsReady() {
         #expect(!WatchTogether.canStart(seats: []))
         #expect(!WatchTogether.canStart(seats: [Seat(username: "augie", isReady: true), Seat(username: "sam", isReady: nil)]))
@@ -429,6 +448,29 @@ struct ParityBannedStringTests {
                 #expect(!text.isEmpty, "\(name) renders an empty string")
                 for banned in contract.bannedLiveUiStrings {
                     #expect(!text.contains(banned), "\(name) renders banned \"\(banned)\" in \"\(text)\"")
+                }
+            }
+        }
+    }
+
+    @Test func linkScreenNamesTheAddressAndSaysTheCodeIsCopied() throws {
+        let address = AppleScreenCopy.linkAddress(try #require(URL(string: "https://plex.tv/link")))
+        #expect(address == "plex.tv/link")
+        #expect(AppleScreenCopy.linkPrompt(address: address) == "Enter this code at plex.tv/link")
+        #expect(AppleScreenCopy.linkButton(address: address) == "Copy code & open plex.tv/link")
+    }
+
+    /// Progress is shown with a spinner or skeleton, never copy trailing off in an ellipsis.
+    @Test func appleSourcesRenderNoEllipsisLoadingText() throws {
+        let sources = ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources")
+        let enumerator = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let file as URL in enumerator where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for (offset, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                guard !line.drop(while: { $0 == " " }).hasPrefix("//") else { continue }
+                // A word before the dots tells copy apart from a range such as "0"..."9".
+                if line.range(of: #"\w(\.\.\.|…)""#, options: .regularExpression) != nil {
+                    Issue.record("\(file.lastPathComponent):\(offset + 1) renders ellipsis text")
                 }
             }
         }

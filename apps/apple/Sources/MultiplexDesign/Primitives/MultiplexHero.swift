@@ -13,6 +13,7 @@ public struct MultiplexHero<Actions: View>: View {
     let backdrop: URL?
     let bleedTop: Bool
     let summaryWhenCompact: Bool
+    let titleLineLimit: Int
     let actions: Actions
     @Environment(\.multiplexTheme) private var theme
     #if os(iOS)
@@ -21,6 +22,8 @@ public struct MultiplexHero<Actions: View>: View {
 
     /// - Parameter summaryWhenCompact: `false` keeps compact iPhone heroes calm (Home) by leaving
     ///   the synopsis to Details; wide screens always show it.
+    /// - Parameter titleLineLimit: Detail pages raise it to show long titles whole; the hero grows
+    ///   past its usual height to fit them.
     public init(
         title: String,
         metadata: String? = nil,
@@ -28,6 +31,7 @@ public struct MultiplexHero<Actions: View>: View {
         backdrop: URL?,
         bleedTop: Bool = false,
         summaryWhenCompact: Bool = true,
+        titleLineLimit: Int = 2,
         @ViewBuilder actions: () -> Actions
     ) {
         self.title = title
@@ -36,6 +40,7 @@ public struct MultiplexHero<Actions: View>: View {
         self.backdrop = backdrop
         self.bleedTop = bleedTop
         self.summaryWhenCompact = summaryWhenCompact
+        self.titleLineLimit = titleLineLimit
         self.actions = actions()
     }
 
@@ -54,9 +59,48 @@ public struct MultiplexHero<Actions: View>: View {
             ? nil
             : baseHeight * CGFloat(MultiplexTokens.Primitive.heroBackdrop.ratio)
                 * CGFloat(MultiplexTokens.Primitive.heroLogoMaxWidthPct / 100)
-        let topScrimMax = MultiplexTokens.Primitive.sheetScrimOpacity
 
-        ZStack(alignment: .bottomLeading) {
+        // Text sets the height, so a long title grows the hero; the artwork fills whatever results.
+        VStack(alignment: .leading, spacing: isCompact ? theme.gap / 3 : theme.gap / 2) {
+            Text(title)
+                .font(isCompact ? theme.font(.title).weight(.bold) : theme.font(.display))
+                .lineLimit(titleLineLimit)
+                .accessibilityAddTraits(.isHeader)
+            // Metadata sits under the headline in a quiet secondary line, matching Web and Desktop.
+            if let metadata, !metadata.isEmpty {
+                Text(metadata)
+                    .font(theme.font(.caption).weight(.medium))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .lineLimit(1)
+            }
+            // Compact Home heroes stay calm: the synopsis lives in Details, not over artwork.
+            if !isCompact || summaryWhenCompact, let summary, !summary.isEmpty {
+                Text(summary)
+                    .font(theme.font(.body))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .lineLimit(isCompact ? 2 : 3)
+            }
+            // One line per button on the narrowest iPhones: labels tighten before they truncate.
+            HStack(spacing: theme.gap / 2) { actions }
+                .font(isCompact ? theme.font(.caption).weight(.semibold) : nil)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.top, isCompact ? theme.gap / 3 : 0)
+                #if os(tvOS)
+                .focusSection()
+                #endif
+        }
+        .frame(maxWidth: contentMaxWidth ?? .infinity, alignment: .leading)
+        .padding(.top, bleedTop ? topInset + theme.size(.display) : theme.edgeInset)
+        .padding(.horizontal, theme.edgeInset)
+        .padding(.bottom, theme.edgeInset)
+        .frame(maxWidth: .infinity, minHeight: totalHeight, alignment: .bottomLeading)
+        .background { backdropLayer(isCompact: isCompact) }
+    }
+
+    private func backdropLayer(isCompact: Bool) -> some View {
+        let topScrimMax = MultiplexTokens.Primitive.sheetScrimOpacity
+        return ZStack {
             Color.clear
                 .overlay {
                     AsyncImage(url: backdrop) { image in
@@ -81,7 +125,6 @@ public struct MultiplexHero<Actions: View>: View {
                 endPoint: .bottom
             )
             .ignoresSafeArea(edges: bleedTop ? .top : Edge.Set())
-            .allowsHitTesting(false)
 
             // Bottom-up scrim preserving a clear artwork window in the middle, then easing through
             // many stops so the artwork melts into pure canvas with no visible band or seam.
@@ -90,41 +133,8 @@ public struct MultiplexHero<Actions: View>: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .allowsHitTesting(false)
-
-            VStack(alignment: .leading, spacing: isCompact ? theme.gap / 3 : theme.gap / 2) {
-                Text(title)
-                    .font(isCompact ? theme.font(.title).weight(.bold) : theme.font(.display))
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                // Metadata sits under the headline in a quiet secondary line, matching Web and Desktop.
-                if let metadata, !metadata.isEmpty {
-                    Text(metadata)
-                        .font(theme.font(.caption).weight(.medium))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .lineLimit(1)
-                }
-                // Compact Home heroes stay calm: the synopsis lives in Details, not over artwork.
-                if !isCompact || summaryWhenCompact, let summary, !summary.isEmpty {
-                    Text(summary)
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .lineLimit(isCompact ? 2 : 3)
-                }
-                HStack(spacing: theme.gap / 2) { actions }
-                    .font(isCompact ? theme.font(.caption).weight(.semibold) : nil)
-                    .padding(.top, isCompact ? theme.gap / 3 : 0)
-                    #if os(tvOS)
-                    .focusSection()
-                    #endif
-            }
-            .frame(maxWidth: contentMaxWidth ?? .infinity, alignment: .leading)
-            .padding(.top, bleedTop ? topInset + theme.size(.display) : theme.edgeInset)
-            .padding(.horizontal, theme.edgeInset)
-            .padding(.bottom, theme.edgeInset)
         }
-        .frame(height: totalHeight)
-        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
     }
 
     /// Eased bottom fade (opacity ramps along a smooth curve) ending in opaque canvas.

@@ -187,7 +187,7 @@ public struct LibraryView: View {
             .font(theme.font(.overline).weight(.semibold))
             .foregroundStyle(theme.palette.textPrimary.color)
             .padding(.horizontal, theme.gap * 0.6)
-            .padding(.vertical, theme.gap * 0.35)
+            .frame(minHeight: theme.headerControlHeight)
             .multiplexGlass(in: Capsule(), interactive: true)
             .opacity(isSaving ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
             .contentShape(Capsule())
@@ -349,7 +349,8 @@ struct LibraryGrid: View {
                 // Group applies the inset to each row; shelves above bring their own.
                 .padding(.horizontal, theme.edgeInset)
             }
-            .padding(.vertical, theme.gap / 2)
+            .padding(.top, theme.gap)
+            .padding(.bottom, theme.gap / 2)
         }
         .refreshable { await app.refresh() }
         .navigationTitle(section?.title ?? kind.label)

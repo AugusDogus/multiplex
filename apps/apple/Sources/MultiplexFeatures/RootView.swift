@@ -43,13 +43,24 @@ struct SignInView: View {
 
     var body: some View {
         VStack(spacing: theme.gap) {
-            MultiplexLogo(size: theme.size(.display) * 1.5)
-                .foregroundStyle(theme.palette.textPrimary.color)
-            Text("Multiplex").font(theme.font(.display))
+            BrandMark()
             Button(AppleScreenCopy.signInButton) { app.beginSignIn() }
                 .multiplexGlassButton(prominent: true)
         }
         .padding(theme.edgeInset)
+    }
+}
+
+/// Logo and name shared by the signed-out screens.
+private struct BrandMark: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: theme.gap) {
+            MultiplexLogo(size: theme.size(.display) * 1.5)
+                .foregroundStyle(theme.palette.textPrimary.color)
+            Text("Multiplex").font(theme.font(.display))
+        }
     }
 }
 
@@ -61,23 +72,25 @@ struct LinkCodeView: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
+        let address = AppleScreenCopy.linkAddress(link)
         VStack(spacing: theme.gap) {
-            Text("Go to \(link.host() ?? "plex.tv")\(link.path()) and enter")
-                .font(theme.font(.title))
+            BrandMark()
+            Text(AppleScreenCopy.linkPrompt(address: address))
+                .font(theme.font(.body))
+                .foregroundStyle(theme.palette.textSecondary.color)
                 .multilineTextAlignment(.center)
             codeLabel
-            ProgressView()
-                .accessibilityLabel("Waiting for plex.tv")
-            HStack(spacing: theme.gap) {
-                #if os(iOS)
-                Button("Open plex.tv/link") {
-                    UIPasteboard.general.string = code
-                    openURL(link)
-                }
-                #endif
-                Button("Cancel", role: .cancel) { app.cancelSignIn() }
+            #if os(iOS)
+            Button(AppleScreenCopy.linkButton(address: address)) {
+                UIPasteboard.general.string = code
+                openURL(link)
             }
-            .multiplexGlassButton()
+            .multiplexGlassButton(prominent: true)
+            #endif
+            ProgressView()
+                .accessibilityLabel(AppleScreenCopy.linkWaiting)
+            Button("Cancel", role: .cancel) { app.cancelSignIn() }
+                .multiplexGlassButton()
         }
         .padding(theme.edgeInset)
     }

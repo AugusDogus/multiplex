@@ -60,7 +60,7 @@ public struct ShowDetailView: View {
             }
             .padding(.bottom, theme.edgeInset)
         }
-        .navigationTitle(activeShow.title)
+        .modifier(DetailPageChrome(title: activeShow.title))
         .task(id: show.ratingKey) {
             await loadSeasons()
             await reloadShow()
@@ -81,7 +81,7 @@ public struct ShowDetailView: View {
             return false
             #endif
         }()
-        let heroHeight = theme.heroHeight(isCompact: isCompact)
+        let heroHeight = theme.heroHeight(isCompact: isCompact) + theme.topSafeAreaInset
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         let effectiveWidth = heroContainerWidth > 0 ? heroContainerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
@@ -90,7 +90,9 @@ public struct ShowDetailView: View {
             title: activeShow.title,
             metadata: activeShow.heroMetadataLine,
             summary: activeShow.summary,
-            backdrop: app.artwork(activeShow.art ?? activeShow.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+            backdrop: app.artwork(activeShow.art ?? activeShow.thumb, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
+            bleedTop: true,
+            titleLineLimit: DetailPageChrome.titleLineLimit
         ) {
             if let episode = primaryEpisode {
                 Button(playLabel(for: episode), systemImage: "play.fill") {
@@ -102,7 +104,6 @@ public struct ShowDetailView: View {
                 }
                 .multiplexGlassButton()
             }
-            WatchlistToggleButton(item: activeShow)
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -114,6 +115,8 @@ public struct ShowDetailView: View {
     private var showActions: some View {
         ScrollView(.horizontal) {
             HStack(spacing: theme.gap / 2) {
+                // Beside Play and Watch Together it would run off the edge of an iPhone.
+                WatchlistToggleButton(item: activeShow)
                 WatchedStateButtons(item: activeShow) { watched in
                     Task { await setShowWatched(watched) }
                 }
@@ -352,12 +355,12 @@ private struct EpisodeRow: View {
                 .multiplexGlassButton(prominent: true)
             Button(WatchTogetherCopy.title, systemImage: "person.2.fill", action: onWatchTogether)
                 .labelStyle(.iconOnly)
-                .multiplexGlassButton()
+                .multiplexGlassButton(shape: .circle)
                 .accessibilityLabel("Watch Together \(episode.title)")
             DownloadActionButton(item: episode, iconOnly: true)
             WatchedStateButtons(item: episode, onSet: onSetWatched)
                 .labelStyle(.iconOnly)
-                .multiplexGlassButton()
+                .multiplexGlassButton(shape: .circle)
         }
         .font(theme.font(.caption))
         #if os(tvOS)

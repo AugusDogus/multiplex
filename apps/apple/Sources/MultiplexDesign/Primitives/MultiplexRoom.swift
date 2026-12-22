@@ -76,12 +76,7 @@ public struct MultiplexRoom: View {
                 reconnectRow
             }
             rosterSection
-            if !isDisconnected {
-                startRow
-            }
-            if onLeave != nil {
-                actionsRow
-            }
+            actionsRow
         }
         .padding(theme.gap)
         .overlay(alignment: .top) {
@@ -104,24 +99,36 @@ public struct MultiplexRoom: View {
     }
 
     private var headerSection: some View {
-        HStack(alignment: .top, spacing: theme.gap / 2) {
-            VStack(alignment: .leading, spacing: theme.gap / 3) {
-                if let title, !title.isEmpty {
-                    Text(title)
-                        .font(theme.font(.title))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                        .lineLimit(2)
-                }
-                syncStatusBadge
+        VStack(alignment: .leading, spacing: theme.gap / 3) {
+            if let title, !title.isEmpty {
+                Text(title)
+                    .font(theme.font(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(2)
             }
-            Spacer(minLength: 0)
-            if let onInvite, !isDisconnected {
-                Button(action: onInvite) {
-                    Label("Invite Friends", systemImage: "person.badge.plus")
-                        .font(theme.font(.caption).weight(.semibold))
+            // Status and invite share a line where both fit whole; otherwise they stack.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: theme.gap / 2) {
+                    syncStatusBadge
+                    Spacer(minLength: 0)
+                    inviteButton
                 }
-                .multiplexGlassButton()
+                VStack(alignment: .leading, spacing: theme.gap / 2) {
+                    syncStatusBadge
+                    inviteButton
+                }
             }
+            .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder private var inviteButton: some View {
+        if let onInvite, !isDisconnected {
+            Button(action: onInvite) {
+                Label("Invite Friends", systemImage: "person.badge.plus")
+                    .font(theme.font(.caption).weight(.semibold))
+            }
+            .multiplexGlassButton()
         }
     }
 
@@ -172,7 +179,7 @@ public struct MultiplexRoom: View {
         }
     }
 
-    @ViewBuilder private var startRow: some View {
+    @ViewBuilder private var startAction: some View {
         switch startControl {
         case .hidden:
             EmptyView()
@@ -184,6 +191,7 @@ public struct MultiplexRoom: View {
             Button(action: start) {
                 Label("Start", systemImage: "play.fill")
                     .font(theme.font(.caption).weight(.semibold))
+                    .lineLimit(1)
             }
             .multiplexGlassButton(prominent: enabled)
             .disabled(!enabled)
@@ -231,11 +239,19 @@ public struct MultiplexRoom: View {
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)
             } else {
-                VStack(alignment: .leading, spacing: theme.gap / 2) {
-                    ForEach(visibleSeats) { seat in
-                        seatRow(seat)
-                    }
+                // Hugs a short roster; one taller than the panel scrolls instead of overflowing.
+                ViewThatFits(in: .vertical) {
+                    seatList(visibleSeats)
+                    ScrollView { seatList(visibleSeats) }
                 }
+            }
+        }
+    }
+
+    private func seatList(_ visibleSeats: [Seat]) -> some View {
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            ForEach(visibleSeats) { seat in
+                seatRow(seat)
             }
         }
     }
@@ -278,10 +294,13 @@ public struct MultiplexRoom: View {
 
     private var actionsRow: some View {
         HStack(spacing: theme.gap / 2) {
+            if !isDisconnected { startAction }
             Spacer(minLength: 0)
             if let onLeave {
                 Button("Leave Room", role: .destructive, action: onLeave)
                     .font(theme.font(.caption).weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
                     .multiplexGlassButton()
             }
         }

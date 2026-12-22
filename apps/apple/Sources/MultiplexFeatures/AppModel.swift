@@ -910,22 +910,24 @@ public final class AppModel {
 
     // MARK: Playback (routes through Watch Together when a room is active)
 
-    /// Plays `item`. A title other than the active room's leaves the room first, so solo
-    /// playback never routes play, pause or seek to an old room.
+    /// Plays `item`. The active room's own title returns to the room; any other title leaves the
+    /// room first, so solo playback never routes play, pause or seek to an old room.
     public func play(_ item: MediaItem, queue: [MediaItem] = [], episodeQueue: [MediaItem] = []) {
-        if room.isActive, room.room?.source?.key != item.key {
+        if room.isActive {
+            if room.room?.source?.key == item.key {
+                room.reopenPlayer()
+                return
+            }
             room.leave()
         }
         player.play(item, queue: queue, episodeQueue: episodeQueue)
     }
 
-    /// Closes the player. Closing ends Watch Together too: the room is left (and deleted when
-    /// hosting), so nothing played afterwards is sent to it.
+    /// Closes the player. A Watch Together room stays open, one tap away on Home's Watch Together
+    /// shelf; only Leave Room ends it.
     public func closePlayer() {
+        room.detachPlayer()
         player.stop()
-        if room.room != nil {
-            room.leave()
-        }
     }
 
     /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,

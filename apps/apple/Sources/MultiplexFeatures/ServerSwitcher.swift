@@ -69,7 +69,7 @@ public struct ServerSwitcherMenu: View {
                 .font(theme.font(.overline).weight(.semibold))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .padding(.horizontal, theme.gap * 0.6)
-                .padding(.vertical, theme.gap * 0.35)
+                .frame(minHeight: theme.headerControlHeight)
                 .multiplexGlass(in: Capsule(), interactive: true)
             } else {
                 HStack(spacing: theme.gap / 3) {
@@ -265,7 +265,7 @@ private struct HomePinSheet: View {
                     }
                 }
                 Section {
-                    Button(isSubmitting ? "Switching..." : "Switch Profile") {
+                    Button {
                         guard let valid = HomePin.normalized(pin) else {
                             pinError = PlexError.homePinMalformed.userFacingMessage
                             return
@@ -283,7 +283,14 @@ private struct HomePinSheet: View {
                                 if case .homePinRejected = error { pin = "" }
                             }
                         }
+                    } label: {
+                        HStack {
+                            Text("Switch Profile")
+                            Spacer(minLength: 0)
+                            if isSubmitting { ProgressView() }
+                        }
                     }
+                    .accessibilityLabel(isSubmitting ? "Switching profile" : "Switch Profile")
                     .disabled(HomePin.normalized(pin) == nil || isSubmitting)
                 }
             }
@@ -314,7 +321,7 @@ struct FloatingHeroHeader: View {
                 // it fades out once the header itself becomes a glass bar.
                 MultiplexLogo(size: theme.size(.body))
                     .foregroundStyle(theme.palette.textPrimary.color)
-                    .padding(theme.gap * 0.35)
+                    .frame(width: theme.headerControlHeight, height: theme.headerControlHeight)
                     .background {
                         Circle()
                             .fill(.clear)

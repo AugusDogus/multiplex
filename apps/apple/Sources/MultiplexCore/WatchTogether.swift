@@ -14,6 +14,13 @@ public enum WatchTogether {
         !seats.isEmpty && seats.allSatisfy { $0.isReady == true }
     }
 
+    /// Rooms to list on Home: what Plex returned, led by the active room when Plex left it out.
+    /// Its card is the way back into a room whose player was closed, so it never drops off.
+    public static func listedRooms(_ loaded: [Room], active: Room?) -> [Room] {
+        guard let active, !loaded.contains(where: { $0.id == active.id }) else { return loaded }
+        return [active] + loaded
+    }
+
     /// What leaving a room asks of `together.plex.tv`.
     public enum Departure: Sendable, Equatable {
         /// Host leaves: `DELETE /rooms/{id}` ends the room for everyone.
@@ -133,14 +140,25 @@ public enum AppleScreen: String, CaseIterable, Sendable {
 /// Fixed copy each Apple screen renders, so parity tests can sweep it for banned strings.
 public enum AppleScreenCopy {
     public static let signInButton = "Sign in with Plex"
+    public static let linkWaiting = "Waiting for plex.tv"
     public static let searchPrompt = "Movies, shows, episodes, music, photos"
     public static let homePinPrompt = "4-digit PIN"
     public static let homePinHint = "Enter the profile's 4-digit PIN."
 
+    /// `plex.tv/link`: where the sign-in code is entered, as people type it.
+    public static func linkAddress(_ link: URL) -> String {
+        "\(link.host ?? "plex.tv")\(link.path)"
+    }
+
+    public static func linkPrompt(address: String) -> String { "Enter this code at \(address)" }
+
+    /// Says that the code is copied, so it only needs pasting once the page opens.
+    public static func linkButton(address: String) -> String { "Copy code & open \(address)" }
+
     public static func strings(for screen: AppleScreen) -> [String] {
         switch screen {
         case .signIn:
-            ["Multiplex", signInButton, "Waiting for plex.tv", "Open plex.tv/link"]
+            ["Multiplex", signInButton, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")]
         case .home:
             ["Home", "Continue Watching", "Live TV On Now", "Downloaded", "Details", "Mark Watched", "Mark Unwatched", WatchTogetherCopy.title, WatchTogetherCopy.badge, WatchTogetherCopy.joining]
         case .library:

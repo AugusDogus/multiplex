@@ -95,6 +95,9 @@ public struct MultiplexTheme: Sendable, Equatable {
         palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha / 4)
     }
 
+    /// Shared height of the quiet controls in screen headers: the server pill, Pin and the logo disc.
+    public var headerControlHeight: CGFloat { size(.body) + gap * 0.7 }
+
     public var tileRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.tileRadiusPx) }
     public var sheetRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.sheetRadiusPx) }
     public var posterWidth: CGFloat { CGFloat(capabilities.posterWidth) * scale }

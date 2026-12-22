@@ -187,6 +187,7 @@ struct FeaturedHero: View {
     let item: MediaItem
     let bleedTop: Bool
     let summaryWhenCompact: Bool
+    let titleLineLimit: Int
     /// Opens a container item; `nil` when the hero already shows that item's detail page.
     let reveal: ((MediaItem) -> Void)?
     @State private var containerWidth: CGFloat = 0
@@ -202,11 +203,13 @@ struct FeaturedHero: View {
         item: MediaItem,
         bleedTop: Bool = false,
         summaryWhenCompact: Bool = true,
+        titleLineLimit: Int = 2,
         reveal: ((MediaItem) -> Void)?
     ) {
         self.item = item
         self.bleedTop = bleedTop
         self.summaryWhenCompact = summaryWhenCompact
+        self.titleLineLimit = titleLineLimit
         self.reveal = reveal
     }
 
@@ -234,7 +237,8 @@ struct FeaturedHero: View {
             summary: item.summary,
             backdrop: app.artwork(backdropPath, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
             bleedTop: bleedTop,
-            summaryWhenCompact: summaryWhenCompact
+            summaryWhenCompact: summaryWhenCompact,
+            titleLineLimit: titleLineLimit
         ) {
             if item.playable != nil {
                 Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {
@@ -263,10 +267,10 @@ struct FeaturedHero: View {
                         inContinueWatching: app.continueWatching.contains { $0.ratingKey == item.ratingKey }
                     )
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    Label("More", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                 }
-                .multiplexGlassButton()
+                .multiplexGlassButton(shape: .circle)
             }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -278,6 +282,27 @@ struct FeaturedHero: View {
             WatchTogetherInviteSheet(item: item, dismiss: { inviteSheetVisible = false })
                 .environment(app)
         }
+    }
+}
+
+/// Page chrome for a detail screen: the hero's artwork runs behind the status and navigation bars
+/// on the app canvas. The title stays set for the back button and history, but only the hero shows it.
+struct DetailPageChrome: ViewModifier {
+    /// Detail heroes show long titles whole.
+    static let titleLineLimit = 4
+
+    let title: String
+    @Environment(\.multiplexTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .ignoresSafeArea(edges: .top)
+            .background(theme.palette.canvas.color.ignoresSafeArea())
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
+            #endif
     }
 }
 
@@ -301,9 +326,14 @@ struct DetailView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap) {
                     // Already on this item's page: no "Open" that would push it again.
-                    FeaturedHero(item: activeItem, reveal: nil)
+                    FeaturedHero(
+                        item: activeItem,
+                        bleedTop: true,
+                        titleLineLimit: DetailPageChrome.titleLineLimit,
+                        reveal: nil
+                    )
                     if activeItem.playable == .video {
-                        metadataBar
+                        if activeItem.isWatched { watchedBadge }
                         secondaryActions
                     }
                     if children.contains(where: { $0.type == "track" }) {
@@ -324,7 +354,7 @@ struct DetailView: View {
                     }
                 }
             }
-            .navigationTitle(activeItem.title)
+            .modifier(DetailPageChrome(title: activeItem.title))
             .task(id: item.ratingKey) {
                 if item.playable == .video {
                     detailedItem = await app.metadata(for: item.ratingKey)
@@ -335,39 +365,26 @@ struct DetailView: View {
         }
     }
 
-    private var metadataBar: some View {
-        HStack(spacing: theme.gap / 2) {
-            if let year = activeItem.year {
-                Text(String(year))
-                    .font(theme.font(.caption))
-                    .foregroundStyle(theme.palette.textSecondary.color)
-            }
-            if let duration = activeItem.runtimeLabel {
-                Text(duration)
-                    .font(theme.font(.caption))
-                    .foregroundStyle(theme.palette.textSecondary.color)
-            }
-            if activeItem.isWatched {
-                Label("Watched", systemImage: "checkmark.circle.fill")
-                    .font(theme.font(.caption))
-                    .foregroundStyle(theme.palette.textSecondary.color)
-            }
-            Spacer()
-            DownloadActionButton(item: activeItem)
-                .font(theme.font(.caption))
-        }
-        .padding(.horizontal, theme.edgeInset)
+    /// Year and runtime are already in the hero, so only the watched state is worth a line here.
+    private var watchedBadge: some View {
+        Label("Watched", systemImage: "checkmark.circle.fill")
+            .font(theme.font(.caption))
+            .foregroundStyle(theme.palette.textSecondary.color)
+            .padding(.horizontal, theme.edgeInset)
     }
 
-    /// Watched state, Continue Watching, Watchlist and playlist actions, scrolling sideways when
-    /// they do not fit.
+    /// Download, Watchlist, watched state, playlist and Continue Watching actions, most used and
+    /// shortest first, scrolling sideways when they do not fit.
     private var secondaryActions: some View {
         ScrollView(.horizontal) {
             HStack(spacing: theme.gap / 2) {
+                DownloadActionButton(item: activeItem)
+                WatchlistToggleButton(item: activeItem)
                 WatchedStateButtons(item: activeItem) { watched in
                     Task { await updateWatched(watched) }
                 }
                 .multiplexGlassButton()
+                PlaylistMenu(item: activeItem)
                 if (activeItem.viewOffset ?? 0) > 0 {
                     Button("Remove from Continue Watching", systemImage: "xmark.circle") {
                         Task { await clearResumePoint() }
@@ -375,8 +392,6 @@ struct DetailView: View {
                     .multiplexGlassButton()
                     .disabled(isClearingResume)
                 }
-                WatchlistToggleButton(item: activeItem)
-                PlaylistMenu(item: activeItem)
             }
             .font(theme.font(.caption))
             .padding(.vertical, theme.gap / 4)
