@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,8 +12,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import gg.multiplex.android.RoomStart
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.theme.Multiplex
@@ -31,9 +39,10 @@ import gg.multiplex.core.syncplay.Seat
 import gg.multiplex.tokens.MultiplexTokens
 
 /**
- * Shared room controls for the Rooms tab and the player sheet: seats and the host's Start, which
- * unlocks once everyone present is ready (as on Web and Desktop). Readiness is SyncPlay's automatic
- * `Set.ready` buffer signal, reported by [gg.multiplex.android.AppViewModel]; seats only show it.
+ * The Watch Together room sheet, from Home or the player: who is here, then what to do. The host's
+ * Start unlocks once everyone present is ready (as on Web and Desktop). Readiness is SyncPlay's
+ * automatic `Set.ready` buffer signal, reported by [gg.multiplex.android.AppViewModel]; seats only
+ * show it. [onWatch] is null where the player is already on screen or the room has no video.
  */
 @Composable
 fun MultiplexRoom(
@@ -41,41 +50,65 @@ fun MultiplexRoom(
     snapshot: RoomSnapshot,
     hostUsername: String?,
     onStart: () -> Unit,
+    onWatch: (() -> Unit)?,
+    onInvite: () -> Unit,
     onLeave: () -> Unit,
-    actions: @Composable () -> Unit,
 ) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val localUsername = snapshot.machine.localDeviceId
     val start = WatchTogether.start(snapshot, hostUsername)
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(spacing.gutter),
-        verticalArrangement = Arrangement.spacedBy(spacing.half),
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter),
+        verticalArrangement = Arrangement.spacedBy(spacing.gutter),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                val color = when (snapshot.link) {
-                    LinkState.Open -> palette.syncActive
-                    LinkState.Connecting -> palette.warning
-                    LinkState.Idle, LinkState.Closed -> palette.offline
+        Column(verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            LinkStatus(snapshot.link)
+        }
+        if (snapshot.seats.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+                snapshot.seats.values.forEach { seat ->
+                    SeatView(seat, isLocal = seat.username == localUsername, isHost = seat.username == hostUsername)
                 }
-                Text(WatchTogether.linkLabel(snapshot.link), style = MaterialTheme.typography.labelMedium, color = color)
             }
-            TextButton(onClick = onLeave) { Text("Leave room") }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            if (start != RoomStart.WaitingForHost) {
-                Button(onClick = onStart, enabled = start == RoomStart.Ready) { Text("Start") }
+        Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+            Text(WatchTogether.startHint(start), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                if (start != RoomStart.WaitingForHost) {
+                    Button(onClick = onStart, enabled = start == RoomStart.Ready, modifier = Modifier.weight(1f)) { ButtonLabel("Start", Icons.Default.PlayArrow) }
+                }
+                if (onWatch != null) {
+                    FilledTonalButton(onClick = onWatch, modifier = Modifier.weight(1f)) { ButtonLabel("Open player", Icons.Default.Fullscreen) }
+                }
             }
-            actions()
-        }
-        Text(WatchTogether.startHint(start), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
-        snapshot.seats.values.forEach { seat ->
-            SeatView(seat, isLocal = seat.username == localUsername, isHost = seat.username == hostUsername)
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                OutlinedButton(onClick = onInvite, modifier = Modifier.weight(1f)) { ButtonLabel("Invite friends", Icons.Default.PersonAdd) }
+                TextButton(onClick = onLeave, colors = ButtonDefaults.textButtonColors(contentColor = palette.warning), modifier = Modifier.weight(1f)) {
+                    ButtonLabel("Leave room", Icons.AutoMirrored.Filled.Logout)
+                }
+            }
         }
     }
 }
+
+/** The SyncPlay link as a colored dot and one word. */
+@Composable
+private fun LinkStatus(link: LinkState) {
+    val palette = Multiplex.palette
+    val color = when (link) {
+        LinkState.Open -> palette.syncActive
+        LinkState.Connecting -> palette.warning
+        LinkState.Idle, LinkState.Closed -> palette.offline
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(LinkDotSize).background(color, CircleShape))
+        Text(WatchTogether.linkLabel(link), style = MaterialTheme.typography.labelMedium, color = color)
+    }
+}
+
+private val LinkDotSize = 8.dp
 
 @Composable
 private fun SeatView(seat: Seat, isLocal: Boolean, isHost: Boolean) {

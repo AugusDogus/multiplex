@@ -165,6 +165,10 @@ data class MediaItem(
             return if (leaves != null && leaves > 0) (viewedLeafCount ?: 0) >= leaves else (viewCount ?: 0) > 0
         }
 
+    /** Any recorded watch state (in progress or watched), so Mark Unwatched applies. */
+    val hasWatchProgress: Boolean
+        get() = isWatched || (viewOffset ?: 0L) > 0L || (viewCount ?: 0) > 0 || (viewedLeafCount ?: 0) > 0
+
     /** The intro or credits marker covering [positionMs], if any. */
     fun activeMarker(positionMs: Long): Marker? =
         markers.firstOrNull { it.kind != MarkerKind.Other && it.contains(positionMs) }

@@ -2,11 +2,12 @@ package gg.multiplex.android.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,9 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -57,13 +60,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.isWithin
 import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.pressScale
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexHero
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.android.withWatched
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.tokens.MultiplexTokens
@@ -108,8 +116,27 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
         }
     }
     val list = episodes
+    // The loaded seasons or episodes are newer than the show this screen was opened with.
+    val showActions = when (current) {
+        is ShowLayout.Seasons -> WatchedActions.ofAll(current.seasons)
+        is ShowLayout.Flat -> if (current.episodes.isEmpty()) WatchedActions.of(show) else WatchedActions.ofAll(current.episodes)
+        ShowLayout.Loading -> WatchedActions.of(show)
+    }
+    // Shows an accepted mark at once; the reload it triggers then brings the server's own counts.
+    val setWatched: suspend (MediaItem, Boolean) -> Unit = { marked, watched ->
+        if (viewModel.setWatched(marked, watched)) {
+            val update = { items: List<MediaItem> -> items.map { if (it.isWithin(marked.ratingKey)) it.withWatched(watched) else it } }
+            layout = when (val shown = layout) {
+                ShowLayout.Loading -> shown
+                is ShowLayout.Seasons -> ShowLayout.Seasons(update(shown.seasons))
+                is ShowLayout.Flat -> ShowLayout.Flat(update(shown.episodes))
+            }
+            episodes = episodes?.let(update)
+        }
+    }
+    val roomRequest by viewModel.roomRequest.collectAsStateWithLifecycle()
     // Resume the episode in progress, else the first unwatched one, else start from the top.
-    val upNext = list?.firstOrNull { it.progress != null && !it.isWatched } ?: list?.firstOrNull { !it.isWatched } ?: list?.firstOrNull()
+    val upNext = list?.firstOrNull { timeLeft(it) != null && !it.isWatched } ?: list?.firstOrNull { !it.isWatched } ?: list?.firstOrNull()
     val play: (MediaItem) -> Unit = { episode ->
         viewModel.open(episode, list ?: listOf(episode))
         onPlay()
@@ -126,11 +153,19 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
                     upNext?.let { episode ->
                         val press = remember { MutableInteractionSource() }
                         Button(onClick = { play(episode) }, interactionSource = press, modifier = Modifier.pressScale(press)) {
-                            Icon(Icons.Default.PlayArrow, null)
-                            Text(listOfNotNull(if (episode.progress != null) "Resume" else "Play", episodeNumber(episode)).joinToString(" "))
+                            ButtonLabel(listOfNotNull(if (timeLeft(episode) != null) "Resume" else "Play", episodeNumber(episode)).joinToString(" "), Icons.Default.PlayArrow)
                         }
                     }
                     HeroWatchlistButton(show, viewModel)
+                }
+            }
+            item(key = "show-watched") {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = spacing.gutter),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.half),
+                    verticalArrangement = Arrangement.spacedBy(spacing.half),
+                ) {
+                    WatchedActionButtons(show.ratingKey, showActions) { setWatched(show, it) }
                 }
             }
             if (current is ShowLayout.Seasons) {
@@ -170,8 +205,9 @@ fun ShowScreen(show: MediaItem, viewModel: AppViewModel, onBack: () -> Unit, onP
                         episode = episode,
                         download = downloads[episode.ratingKey],
                         onPlay = { play(episode) },
+                        startingRoom = roomRequest == RoomRequest.Starting(episode.ratingKey),
                         onWatchTogether = { viewModel.startWatchTogether(episode) },
-                        onToggleWatched = { watched -> viewModel.setWatched(episode, watched) },
+                        onSetWatched = { watched -> setWatched(episode, watched) },
                         onDownload = { viewModel.download(episode) },
                         onDeleteDownload = { viewModel.deleteDownload(episode) },
                     )
@@ -189,15 +225,17 @@ private fun EpisodeRow(
     episode: MediaItem,
     download: DownloadState?,
     onPlay: () -> Unit,
+    startingRoom: Boolean,
     onWatchTogether: () -> Unit,
-    onToggleWatched: suspend (Boolean) -> Boolean,
+    onSetWatched: suspend (Boolean) -> Unit,
     onDownload: () -> Unit,
     onDeleteDownload: () -> Unit,
 ) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val scope = rememberCoroutineScope()
-    var pending by remember(episode.ratingKey) { mutableStateOf(false) }
+    var saving by remember(episode.ratingKey) { mutableStateOf(false) }
+    var menu by remember(episode.ratingKey) { mutableStateOf(false) }
     val width = posterWidth()
     val aspect = MultiplexTokens.Primitive.TileStill
     val height = width / aspect.ratio
@@ -205,12 +243,12 @@ private fun EpisodeRow(
     val watched = episode.isWatched
 
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(horizontal = spacing.gutter, vertical = spacing.quarter),
+        Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = MORE_ACTIONS, onLongClick = { menu = true }, onClick = onPlay).padding(horizontal = spacing.gutter, vertical = spacing.quarter),
         horizontalArrangement = Arrangement.spacedBy(spacing.half),
     ) {
         Box(Modifier.width(width).aspectRatio(aspect.ratio).clip(Multiplex.tileShape).background(palette.surface3)) {
             if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-            episode.progress?.takeIf { !watched }?.let { progress ->
+            episode.progress?.takeIf { !watched && it > 0f }?.let { progress ->
                 LinearProgressIndicator(
                     progress = { progress },
                     color = palette.accent,
@@ -238,24 +276,23 @@ private fun EpisodeRow(
             episode.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textTertiary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalIconButton(onClick = onPlay) { Icon(Icons.Default.PlayArrow, "Play ${episode.title}") }
-                IconButton(onClick = onWatchTogether) { Icon(Icons.Default.Groups, "Watch ${episode.title} together", tint = palette.textPrimary) }
-                IconButton(
-                    enabled = !pending,
-                    onClick = {
-                        pending = true
-                        scope.launch {
-                            onToggleWatched(!watched)
-                            pending = false
-                        }
-                    },
-                ) {
-                    Icon(
-                        if (watched) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        if (watched) "Mark unwatched" else "Mark watched",
-                        tint = if (watched) palette.textPrimary else palette.textTertiary,
-                    )
+                IconButton(onClick = onWatchTogether) {
+                    if (startingRoom) BusySpinner(Modifier.size(ButtonDefaults.IconSize)) else Icon(Icons.Default.Groups, "Watch ${episode.title} together", tint = palette.textPrimary)
                 }
                 DownloadAction(download, episode.title, onDownload = onDownload, onDelete = onDeleteDownload)
+                // Named actions in a menu: two more bare glyphs would overflow narrow phones and guess at their meaning.
+                Box {
+                    IconButton(onClick = { menu = true }, enabled = !saving) {
+                        if (saving) BusySpinner(Modifier.size(ButtonDefaults.IconSize)) else Icon(Icons.Default.MoreVert, "More actions for ${episode.title}", tint = palette.textPrimary)
+                    }
+                    WatchedMenu(menu, WatchedActions.of(episode), onDismiss = { menu = false }, onSetWatched = { mark ->
+                        saving = true
+                        scope.launch {
+                            onSetWatched(mark)
+                            saving = false
+                        }
+                    })
+                }
             }
         }
     }

@@ -213,13 +213,11 @@ class UiStateParityTest {
     // rooms-empty -> rooms-active
 
     @Test
-    fun `creating a room invites the picked friends once, then clears the picks`() {
-        val creation = WatchTogether.creation(movie.title, SourceUri(den.machineIdentifier, movie.key), setOf(9L, 7L))
-        assertEquals(listOf(7L, 9L), creation.input.users)
-        assertEquals("server://machine-den/com.plexapp.plugins.library/library/metadata/1", creation.input.sourceUri)
-        assertEquals(emptySet<Long>(), creation.remainingInvitees)
-        val next = WatchTogether.creation(show.title, SourceUri(den.machineIdentifier, show.key), creation.remainingInvitees)
-        assertEquals(emptyList<Long>(), next.input.users)
+    fun `a new room names its video and starts with nobody invited`() {
+        val creation = WatchTogether.creation(movie.title, SourceUri(den.machineIdentifier, movie.key))
+        assertEquals("Heat", creation.title)
+        assertEquals("server://machine-den/com.plexapp.plugins.library/library/metadata/1", creation.sourceUri)
+        assertEquals(emptyList<Long>(), creation.users)
     }
 
     @Test
@@ -246,7 +244,7 @@ class UiStateParityTest {
 
     @Test
     fun `only the room item plays synced, so solo media in a room keeps speed and Up Next`() {
-        val lobby = TogetherState.Lobby(emptyList(), loading = false)
+        val lobby = TogetherState.Lobby(emptyList())
         val active = inRoom(host = session.user.username)
         assertFalse("player-solo outside a room", WatchTogether.syncs(lobby, movie.ratingKey))
         assertTrue("player-room plays the room's item", WatchTogether.syncs(active, movie.ratingKey))

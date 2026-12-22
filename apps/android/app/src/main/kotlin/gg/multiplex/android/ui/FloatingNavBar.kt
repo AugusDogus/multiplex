@@ -48,11 +48,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
@@ -107,8 +110,38 @@ private const val EDGE_ALPHA = 0.2f
 
 private const val SWELL = 1.06f
 
+/** How far each edge of the selector grows under a finger, kept inside [CapsuleInset]. */
+private val SelectorSwell: Dp = 2.dp
+
+/** How far a moving selector's ends reach out, and its long edges pull in, at full speed. */
+private val SelectorStretch: Dp = 8.dp
+private val SelectorSquash: Dp = 2.dp
+
+/** Tabs per second at which the stretch is at its longest. */
+private const val STRETCH_SPEED = 2f
+
 /**
- * Phone navigation, as in whisp: Home, Library and Rooms on a compact frosted capsule ([floatingGlass])
+ * The selector pill over [count] equal tabs in a row of [size]. [press] (0..1) grows it by [swell]
+ * and [speed] (0..1) stretches it, both by fixed distances: scaled by its width, a pill half the
+ * capsule wide would poke out of the glass. Its ends never pass the row by more than [swell].
+ */
+internal fun selectorBounds(size: Size, count: Int, position: Float, rtl: Boolean, press: Float, speed: Float, swell: Float, stretch: Float, squash: Float): Rect {
+    val cell = size.width / count
+    val start = cell * position
+    val left = if (rtl) size.width - start - cell else start
+    val grow = swell * press
+    val reach = grow + stretch * speed
+    val pinch = grow - squash * speed
+    return Rect(
+        left = (left - reach).coerceAtLeast(-swell),
+        top = 0f - pinch,
+        right = (left + cell + reach).coerceAtMost(size.width + swell),
+        bottom = size.height + pinch,
+    )
+}
+
+/**
+ * Phone navigation, as in whisp: Home and Library on a compact frosted capsule ([floatingGlass])
  * floating 10dp above the system navigation inset, 4 + 56 + 4 = 64dp tall, 20dp from each side,
  * with a matching 64dp Search circle detached 10dp to its right.
  *
@@ -142,8 +175,6 @@ internal fun FloatingNavBar(
     val settle: AnimationSpec<Float> = if (reducedMotion) snap() else spring(dampingRatio = 0.8f, stiffness = 400f)
     LaunchedEffect(selected) { position.animateTo(selected.ordinal.toFloat(), settle) }
 
-    val selectorScaleX = { lerp(1f, SWELL, press.value) * (1f + (abs(velocity.value) * 0.08f).coerceAtMost(0.16f)) }
-    val selectorScaleY = { lerp(1f, SWELL, press.value) * (1f - (abs(velocity.value) * 0.04f).coerceAtMost(0.08f)) }
     val lift = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FloatingNavBarLift
     val pill = palette.textPrimary.copy(alpha = Multiplex.SELECTION_ALPHA)
     val stateLayer = palette.textPrimary
@@ -188,35 +219,32 @@ internal fun FloatingNavBar(
                     .padding(CapsuleInset),
             ) {
                 Box(Modifier.fillMaxWidth().height(TabHeight)) {
-                    // The selector's outline, scaled about its centre as the selector is.
+                    // One outline draws the pill and clips the glyphs, so they always agree. It is
+                    // read only while drawing, so a swipe never recomposes or relayouts.
                     val selectorPath = remember { Path() }
-                    val selectorOutline = { width: Float, height: Float ->
-                        val cellPx = width / count
-                        val center = cellPx * (position.value + 0.5f)
-                        val cx = if (direction < 0f) width - center else center
-                        val cy = height / 2f
-                        val w = cellPx * selectorScaleX()
-                        val h = height * selectorScaleY()
+                    val selectorOutline: DrawScope.() -> Path = {
+                        val bounds = selectorBounds(
+                            size,
+                            count,
+                            position.value,
+                            rtl = direction < 0f,
+                            press = press.value,
+                            speed = (abs(velocity.value) / STRETCH_SPEED).coerceAtMost(1f),
+                            swell = SelectorSwell.toPx(),
+                            stretch = SelectorStretch.toPx(),
+                            squash = SelectorSquash.toPx(),
+                        )
                         selectorPath.reset()
-                        selectorPath.addRoundRect(RoundRect(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f, CornerRadius(h / 2f)))
+                        selectorPath.addRoundRect(RoundRect(bounds, CornerRadius(bounds.height / 2f)))
                         selectorPath
                     }
-                    // Sized to one tab and slid in the graphics layer, so a swipe never relayouts.
                     Box(
-                        Modifier
-                            .fillMaxWidth(1f / count)
-                            .height(TabHeight)
-                            .graphicsLayer {
-                                translationX = direction * size.width * position.value
-                                scaleX = selectorScaleX()
-                                scaleY = selectorScaleY()
-                            }
-                            .drawBehind {
-                                val r = CornerRadius(size.height / 2f)
-                                drawRoundRect(pill, cornerRadius = r)
-                                // Pressed state layer.
-                                drawRoundRect(stateLayer, cornerRadius = r, alpha = 0.10f * press.value)
-                            },
+                        Modifier.matchParentSize().drawBehind {
+                            val outline = selectorOutline()
+                            drawPath(outline, pill)
+                            // Pressed state layer.
+                            drawPath(outline, stateLayer, alpha = 0.10f * press.value)
+                        },
                     )
                     // Outside the selector: outlined, dim glyphs. These carry the taps and semantics.
                     Tabs(
@@ -224,7 +252,7 @@ internal fun FloatingNavBar(
                         onSelect = onSelect,
                         filled = false,
                         modifier = Modifier.drawWithContent {
-                            clipPath(selectorOutline(size.width, size.height), ClipOp.Difference) { this@drawWithContent.drawContent() }
+                            clipPath(selectorOutline(), ClipOp.Difference) { this@drawWithContent.drawContent() }
                         },
                     )
                     // Inside the selector: filled, bright glyphs, a little larger under a finger.
@@ -236,7 +264,7 @@ internal fun FloatingNavBar(
                         modifier = Modifier
                             .clearAndSetSemantics {}
                             .drawWithContent {
-                                clipPath(selectorOutline(size.width, size.height), ClipOp.Intersect) { this@drawWithContent.drawContent() }
+                                clipPath(selectorOutline(), ClipOp.Intersect) { this@drawWithContent.drawContent() }
                             },
                     )
                 }

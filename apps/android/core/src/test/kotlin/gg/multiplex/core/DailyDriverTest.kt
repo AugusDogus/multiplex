@@ -299,4 +299,17 @@ class DailyDriverTest {
         assertTrue(next.copy(type = "season", leafCount = 10, viewedLeafCount = 10).isWatched)
         assertFalse(next.copy(type = "season", leafCount = 10, viewedLeafCount = 9, viewCount = 3).isWatched)
     }
+
+    @Test
+    fun `hasWatchProgress is true for watched or partially watched leaves and containers`() {
+        assertFalse(next.hasWatchProgress)
+        assertFalse(next.copy(viewOffset = 0, viewCount = 0).hasWatchProgress)
+        assertTrue(next.copy(viewOffset = 5_000, duration = 60_000).hasWatchProgress)
+        assertFalse(next.copy(viewOffset = 5_000, duration = 60_000).isWatched)
+        assertTrue(next.copy(viewCount = 1).hasWatchProgress)
+        assertFalse(next.copy(type = "show", leafCount = 10, viewedLeafCount = 0).hasWatchProgress)
+        assertTrue(next.copy(type = "show", leafCount = 10, viewedLeafCount = 3).hasWatchProgress)
+        assertFalse(next.copy(type = "show", leafCount = 10, viewedLeafCount = 3).isWatched)
+        assertTrue(next.copy(type = "show", leafCount = 10, viewedLeafCount = 10).hasWatchProgress)
+    }
 }

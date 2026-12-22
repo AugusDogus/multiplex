@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -61,6 +62,9 @@ fun MultiplexTile(
     subtitle: String? = null,
     progress: Float? = null,
     badge: (@Composable () -> Unit)? = null,
+    /** Drawn over the artwork and under the hairline, inside the tile's shape. */
+    overlay: (@Composable BoxScope.() -> Unit)? = null,
+    onClickLabel: String? = null,
     /** A secondary action on long press, such as a tile's context menu; [onLongClickLabel] names it for accessibility. */
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = null,
@@ -105,6 +109,7 @@ fun MultiplexTile(
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = null,
+                    onClickLabel = onClickLabel,
                     onLongClickLabel = onLongClickLabel,
                     onLongClick = onLongClick,
                     onClick = onClick,
@@ -123,6 +128,7 @@ fun MultiplexTile(
                     modifier = Modifier.matchParentSize(),
                 )
             }
+            overlay?.invoke(this)
             badge?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }
             progress?.let { TileProgress(it, Modifier.align(Alignment.BottomCenter)) }
             // Specular hairline so dark artwork never melts into the canvas.

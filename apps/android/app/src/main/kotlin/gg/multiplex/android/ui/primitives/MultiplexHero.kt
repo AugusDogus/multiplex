@@ -8,17 +8,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -157,15 +153,13 @@ fun HeroPrimaryButton(label: String, icon: ImageVector, onClick: () -> Unit) {
         interactionSource = interaction,
         modifier = Modifier.pressScale(interaction),
     ) {
-        Icon(icon, null, Modifier.size(ButtonDefaults.IconSize))
-        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-        Text(label, maxLines = 1)
+        ButtonLabel(label, icon)
     }
 }
 
-/** The signature translucent glass pill (Watch Together): dark canvas tint with a hairline edge. */
+/** The signature translucent glass pill (Watch Together): dark canvas tint with a hairline edge. It spins while [busy]. */
 @Composable
-fun HeroGlassButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+fun HeroGlassButton(label: String, icon: ImageVector, busy: Boolean = false, onClick: () -> Unit) {
     val palette = Multiplex.palette
     val interaction = remember { MutableInteractionSource() }
     Button(
@@ -175,9 +169,7 @@ fun HeroGlassButton(label: String, icon: ImageVector, onClick: () -> Unit) {
         interactionSource = interaction,
         modifier = Modifier.pressScale(interaction),
     ) {
-        Icon(icon, null, Modifier.size(ButtonDefaults.IconSize))
-        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-        Text(label, maxLines = 1)
+        ButtonLabel(label, icon, busy)
     }
 }
 

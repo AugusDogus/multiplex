@@ -32,7 +32,7 @@ cd apps/android
 ```
 
 - `:core:test` loads `spec/conformance/syncplay.vectors.json` (path passed by Gradle as the `multiplex.vectors` system property) and requires every SyncPlay and leader-election vector to pass. It also covers PIN status, HTTPS-only ranking, machine-ID mismatch rejection (MockWebServer), the playback planner, EPG layout and audio queue repeat modes.
-- `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting, room deep links, track label disambiguation, the five tabs and their Continue Watching filters, and the download manager (MockWebServer).
+- `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting, room deep links, track label disambiguation, the two tabs and their Continue Watching filters, the navigation selector geometry, Home room cards, watched-state updates across shelves, and the download manager (MockWebServer).
 - The APK lands in `app/build/outputs/apk/debug/multiplex-debug.apk`.
 
 ## Run on the Android Emulator
@@ -51,7 +51,7 @@ Plain HTTP to a media server is allowed only when an emulator origin is configur
 adb shell am start -n gg.multiplex.android/.MainActivity --es mpx_debug_token "$PLEX_TOKEN"
 ```
 
-After that, check the five tabs (Home with Live TV and Photos chips, Movies, TV, Music, Rooms), Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from the Rooms tab or a link). Room links open the app directly:
+After that, check both tabs (Home with open Watch Together rooms under the hero, and Library with a tab per Plex library), Live TV guide tuning, Music background playback (notification controls and mini-player), and Watch Together (create from a details sheet, join from its card on Home or a link). Room links open the app directly:
 
 ```sh
 adb shell am start -a android.intent.action.VIEW -d "multiplex://room/<id>"

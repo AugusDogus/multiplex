@@ -75,6 +75,16 @@ data class ProgressQueue(
         }
     }
 
+    /**
+     * Forgets the saved position of [key] after an explicit Mark Watched or Mark Unwatched, so a late
+     * sync cannot undo it. A [downloaded] copy keeps a zero resume point: its stored metadata may
+     * still carry the old offset.
+     */
+    fun reset(key: DownloadKey, downloaded: Boolean): ProgressQueue = ProgressQueue(
+        entries = entries.filterNot { it.key == key },
+        resumes = resumes.filterNot { it.key == key } + listOfNotNull(PendingProgress(key, 0, null, scrobbled = false).takeIf { downloaded }),
+    )
+
     /** Drops entries that were synced, unless they changed while the sync was in flight. */
     fun without(synced: List<PendingProgress>): ProgressQueue = copy(entries = entries.filterNot { it in synced })
 

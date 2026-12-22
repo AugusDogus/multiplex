@@ -51,12 +51,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Remote
+import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.HeroGlassButton
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.android.withWatched
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
@@ -71,8 +74,13 @@ import gg.multiplex.core.media.PlaylistType
 fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit, onPlay: () -> Unit, onOpenShow: (MediaItem) -> Unit) {
     var stack by remember(root.ratingKey) { mutableStateOf(listOf(root)) }
     val item = stack.last()
+    val version by viewModel.progressVersion.collectAsStateWithLifecycle()
     var children by remember(item.ratingKey) { mutableStateOf<List<MediaItem>?>(null) }
-    LaunchedEffect(item.ratingKey) { if (!item.isPlayable) children = viewModel.children(item) }
+    LaunchedEffect(item.ratingKey, version) { if (!item.isPlayable) children = viewModel.children(item) }
+    val roomRequest by viewModel.roomRequest.collectAsStateWithLifecycle()
+    val replace: (MediaItem) -> Unit = { fresh -> stack = stack.map { if (it.ratingKey == fresh.ratingKey) fresh else it } }
+    // The tapped tile may be older than the server: shelves, hubs and search keep their own copies.
+    LaunchedEffect(item.ratingKey, version) { if (WatchedActions.canMark(item)) viewModel.latest(item)?.let(replace) }
     val downloads = LocalDownloads.current
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
@@ -86,13 +94,12 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
             if (item.isPlayable) {
                 Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { viewModel.open(item, children ?: listOf(item)); onPlay() }) {
-                        Icon(Icons.Default.PlayArrow, null)
-                        Text(if (timeLeft(item) != null) "Resume" else "Play")
+                        ButtonLabel(if (timeLeft(item) != null) "Resume" else "Play", Icons.Default.PlayArrow)
                     }
                     if (item.type != "track" && item.type != "photo") {
-                        FilledTonalButton(onClick = { viewModel.startWatchTogether(item); onDismiss() }) {
-                            Icon(Icons.Default.Groups, null)
-                            Text("Watch Together")
+                        // The sheet stays up while the room is made; the shell closes it once the room opens.
+                        FilledTonalButton(onClick = { viewModel.startWatchTogether(item) }) {
+                            ButtonLabel("Watch Together", Icons.Default.Groups, busy = roomRequest == RoomRequest.Starting(item.ratingKey))
                         }
                     }
                     if (item.type in DOWNLOADABLE) {
@@ -103,7 +110,7 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
                     Text(failed.error.message, style = MaterialTheme.typography.bodyMedium, color = palette.warning)
                 }
             }
-            SecondaryActions(item, viewModel, onDismiss)
+            SecondaryActions(item, viewModel, onWatchedChange = { replace(item.withWatched(it)) }, onDismiss)
         }
         val list = children.orEmpty()
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = spacing.half)) {
@@ -146,17 +153,19 @@ fun DetailsSheet(root: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit
  * playlist, and Delete for an open playlist. Each shows only when it applies to [item].
  */
 @Composable
-private fun SecondaryActions(item: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit) {
+private fun SecondaryActions(item: MediaItem, viewModel: AppViewModel, onWatchedChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val spacing = Multiplex.spacing
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     var removed by remember(item.ratingKey) { mutableStateOf(false) }
     val targets = playlistTargets(item, playlists)
     val openPlaylist = (playlists as? Remote.Loaded)?.value?.firstOrNull { item.type == Playlist.TYPE && it.ratingKey == item.ratingKey }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+        WatchedActionButtons(item.ratingKey, WatchedActions.of(item)) { watched ->
+            if (viewModel.setWatched(item, watched)) onWatchedChange(watched)
+        }
         if (canRemoveFromContinueWatching(item) && !removed) {
             OutlinedButton(onClick = { viewModel.removeFromContinueWatching(item); removed = true }) {
-                Icon(Icons.Default.VisibilityOff, null)
-                Text(REMOVE_FROM_CONTINUE_WATCHING)
+                ButtonLabel(REMOVE_FROM_CONTINUE_WATCHING, Icons.Default.VisibilityOff)
             }
         }
         WatchlistButton(item, viewModel)
@@ -165,16 +174,13 @@ private fun SecondaryActions(item: MediaItem, viewModel: AppViewModel, onDismiss
     }
 }
 
-const val REMOVE_FROM_CONTINUE_WATCHING = "Remove from Continue Watching"
-
 /** Add to Watchlist / Remove from Watchlist for a movie or show Discover knows; disabled while saving. */
 @Composable
 fun WatchlistButton(item: MediaItem, viewModel: AppViewModel) {
     val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
     val toggle = WatchlistToggle.of(item, watchlist) ?: return
     OutlinedButton(onClick = { viewModel.toggleWatchlist(toggle.entry) }, enabled = !toggle.saving) {
-        Icon(if (toggle.onList) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd, null)
-        Text(toggle.label)
+        ButtonLabel(toggle.label, if (toggle.onList) Icons.Default.BookmarkAdded else Icons.Default.BookmarkAdd, busy = toggle.saving)
     }
 }
 
@@ -195,8 +201,7 @@ private fun AddToPlaylist(item: MediaItem, targets: List<Playlist>, viewModel: A
     var naming by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { menu = true }) {
-            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null)
-            Text("Add to playlist")
+            ButtonLabel("Add to playlist", Icons.AutoMirrored.Filled.PlaylistAdd)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             targets.forEach { playlist ->

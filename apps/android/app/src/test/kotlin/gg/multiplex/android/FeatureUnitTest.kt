@@ -86,8 +86,8 @@ class FeatureUnitTest {
     // Navigation
 
     @Test
-    fun `three tabs, with movies resuming only movies and home resuming everything`() {
-        assertEquals(listOf("Home", "Library", "Rooms"), Destination.entries.map { it.label })
+    fun `two tabs, with movies resuming only movies and home resuming everything`() {
+        assertEquals(listOf("Home", "Library"), Destination.entries.map { it.label })
         val movie = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat")
         val episode = MediaItem(ratingKey = "2", key = "/library/metadata/2", type = "episode", title = "Pilot")
         val resume = listOf(episode, movie)

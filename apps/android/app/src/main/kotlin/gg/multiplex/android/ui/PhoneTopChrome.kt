@@ -43,7 +43,7 @@ private val PillHeight: Dp = 40.dp
 private val PillMaxWidth: Dp = 220.dp
 
 /**
- * Phone top chrome, matching iOS: the `⌘` mark on Home or the tab's title on Library and Rooms,
+ * Phone top chrome, matching iOS: the `⌘` mark on Home or the tab's title on Library,
  * and one frosted server pill that opens the server and profile switcher. [glassAlpha] fades the
  * bar's canvas glass in, so on Home it starts clear over the hero and frosts once scrolled past
  * it. [below] hosts a strip under the bar (the Library tabs) on the same glass.

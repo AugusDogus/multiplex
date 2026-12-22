@@ -2,6 +2,10 @@ package gg.multiplex.android
 
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.ui.screens.homeRooms
+import gg.multiplex.android.ui.screens.roomArtwork
+import gg.multiplex.android.ui.screens.roomParticipants
+import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.LinkState
@@ -9,6 +13,8 @@ import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
 import gg.multiplex.core.syncplay.SyncPlaySocketListener
+import gg.multiplex.core.together.Room as TogetherRoom
+import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -163,5 +169,36 @@ class WatchTogetherTest {
         assertEquals(LinkState.Closed, room.session.state.value.link)
         with(room) { connect() }
         assertEquals(listOf(notReady, ready, notReady, ready, ready), room.readyFrames)
+    }
+
+    @Test
+    fun `home rooms shelf surfaces lobby or active rooms and hides when empty`() {
+        val roomA = TogetherRoom("room-a", "Heat", sourceUri = SourceUri("machine-den", "/library/metadata/1").toString())
+        val roomB = TogetherRoom("room-b", "Pilot", sourceUri = SourceUri("machine-den", "/library/metadata/2").toString())
+        assertEquals(emptyList<TogetherRoom>(), homeRooms(TogetherState.Lobby(emptyList())))
+        assertEquals(listOf(roomA, roomB), homeRooms(TogetherState.Lobby(listOf(roomA, roomB))))
+        val active = TogetherState.InRoom(roomA, Room().session, itemRatingKey = "1", hostUsername = "augie")
+        assertEquals(listOf(roomA), homeRooms(active))
+    }
+
+    @Test
+    fun `room cards show the show or movie poster, or a backdrop when wide`() {
+        val movie = MediaItem("1", "/library/metadata/1", "movie", "Heat", thumb = "/thumb/heat", art = "/art/heat")
+        val episode = MediaItem("2", "/library/metadata/2", "episode", "Pilot", thumb = "/still/ep", grandparentThumb = "/thumb/show", grandparentArt = "/art/show")
+        assertEquals("/thumb/heat", roomArtwork(movie, wide = false))
+        assertEquals("/art/heat", roomArtwork(movie, wide = true))
+        assertEquals("/thumb/show", roomArtwork(episode, wide = false))
+        assertEquals("/art/show", roomArtwork(episode, wide = true))
+        assertEquals("/thumb/heat", roomArtwork(movie.copy(art = null), wide = true))
+        assertNull(roomArtwork(movie.copy(art = null, thumb = null), wide = false))
+    }
+
+    @Test
+    fun `room cards name the people in the room`() {
+        assertEquals("Watch Together", roomParticipants(emptyList()))
+        assertEquals("Watch Together", roomParticipants(listOf(" ")))
+        assertEquals("Alex", roomParticipants(listOf("Alex")))
+        assertEquals("Alex and Sam", roomParticipants(listOf("Alex", "Sam")))
+        assertEquals("Alex and 2 others", roomParticipants(listOf("Alex", "Sam", "Jo")))
     }
 }

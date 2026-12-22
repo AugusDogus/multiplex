@@ -37,9 +37,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.WideNavigationRail
@@ -124,7 +125,6 @@ import gg.multiplex.android.ui.screens.ShowScreen
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SpeedSheet
 import gg.multiplex.android.ui.screens.SubtitleOverlay
-import gg.multiplex.android.ui.screens.TogetherScreen
 import gg.multiplex.android.ui.screens.TrackSheet
 import gg.multiplex.android.ui.screens.featuredItem
 import gg.multiplex.android.ui.screens.hasDownloads
@@ -142,14 +142,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
- * Three top-level destinations, as on iOS, Web and Desktop: Home, every library (Movies, TV, Music,
- * Live TV, Photos, Downloads) behind one tab strip, and Watch Together rooms as a first-class tab.
+ * Two top-level destinations: Home (with Watch Together rooms surfaced at the top when active)
+ * and every library (Movies, TV, Music, Live TV, Photos, Downloads) behind one tab strip.
  * Inactive items use outlined glyphs so the filled active glyph reads at a glance.
  */
 enum class Destination(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     Home("Home", Icons.Outlined.Home, Icons.Filled.Home),
     Library("Library", Icons.Outlined.VideoLibrary, Icons.Filled.VideoLibrary),
-    Rooms("Rooms", Icons.Outlined.Groups, Icons.Filled.Groups),
 }
 
 /** Full-screen pages layered over the tabs. */
@@ -177,7 +176,10 @@ fun MultiplexApp(viewModel: AppViewModel) {
             notice?.let { message ->
                 Snackbar(
                     modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(Multiplex.spacing.half),
-                    action = { TextButton(onClick = viewModel::dismissNotice) { Text("Dismiss") } },
+                    // The default action color is the scheme's primary, which vanishes on the inverse surface.
+                    action = {
+                        TextButton(onClick = viewModel::dismissNotice, colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.contentColor)) { Text("Dismiss") }
+                    },
                 ) { Text(message) }
             }
         }
@@ -215,6 +217,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
     var destination by rememberSaveable { mutableStateOf(Destination.Home) }
     var libraryTabId by rememberSaveable { mutableStateOf<String?>(null) }
     var playerOpen by remember { mutableStateOf(false) }
+    var roomSheetOpen by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf<Page?>(null) }
     var details by remember { mutableStateOf<MediaItem?>(null) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -262,15 +265,25 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
 
     BackHandler(enabled = destination != Destination.Home) { destination = Destination.Home }
 
-    // Starting or joining a room opens its video; the Rooms tab keeps the roster one tap away.
-    val roomId = (together as? TogetherState.InRoom)?.room?.id
+    // Opening a room, from a card, a title or a link, plays its video, or shows its sheet when the
+    // video is unavailable. Home waits underneath, with the room's card in view to come back to.
+    val activeRoom = together as? TogetherState.InRoom
+    val roomId = activeRoom?.room?.id
     LaunchedEffect(roomId) {
         if (roomId != null) {
             page = null
             details = null
-            searching = false
-            destination = Destination.Rooms
-            playerOpen = true
+            closeSearch()
+            destination = Destination.Home
+            homeList.scrollToItem(0)
+            if (activeRoom.itemRatingKey != null) {
+                playerOpen = true
+                roomSheetOpen = false
+            } else {
+                roomSheetOpen = true
+            }
+        } else {
+            roomSheetOpen = false
         }
     }
 
@@ -290,6 +303,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         onLiveTv = { openLibrary(LibraryTab.LiveTv) },
                         onPhotos = { libraryTabs.firstOrNull { it is LibraryTab.Section && it.kind == MediaKind.Photos }?.let(openLibrary) },
                         onOpenLibrary = openSection,
+                        onOpenRoom = { roomSheetOpen = true },
                         pinned = pinnedOnServer,
                         listState = homeList,
                     )
@@ -301,7 +315,6 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         onOpen = openItem,
                         onTune = { airing, channel -> viewModel.tune(airing, channel); playerOpen = true },
                     )
-                    Destination.Rooms -> TogetherScreen(viewModel, onWatch = openPlayer)
                 }
             }
         }
@@ -321,7 +334,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                         WideNavigationRailItem(
                             selected = destination == d,
                             onClick = { destination = d },
-                            icon = { Icon(d.icon, contentDescription = null) },
+                            icon = { Icon(if (destination == d) d.selectedIcon else d.icon, contentDescription = null) },
                             label = { Text(d.label) },
                             railExpanded = false,
                         )
@@ -409,9 +422,21 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
         if (playerOpen) {
             PlayerSlot(viewModel, serverName = home.server.name, together = together, onClose = { synced ->
                 playerOpen = false
-                // The room's video only hides, so Open player brings it back; solo media stops.
-                if (!synced) viewModel.stopPlayback()
+                // The room's video only hides, so the room sheet keeps seats, invites and Open player one tap away; solo media stops.
+                if (synced) roomSheetOpen = true else viewModel.stopPlayback()
             })
+        }
+
+        if (roomSheetOpen && activeRoom != null) {
+            RoomSheet(
+                viewModel,
+                onWatch = {
+                    viewModel.reopenRoomVideo()
+                    roomSheetOpen = false
+                    playerOpen = true
+                },
+                onDismiss = { roomSheetOpen = false },
+            )
         }
 
         lightbox?.let { LightboxOverlay(it, viewModel) }
@@ -440,6 +465,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     page = null
                     details = null
                     playerOpen = false
+                    roomSheetOpen = false
                     viewModel.switchServer(it)
                 },
                 onSignOut = {
@@ -459,6 +485,7 @@ private fun Shell(viewModel: AppViewModel, home: Home) {
                     page = null
                     details = null
                     playerOpen = false
+                    roomSheetOpen = false
                     viewModel.switchServer(it)
                 },
                 onSignOut = {

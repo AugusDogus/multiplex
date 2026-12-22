@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,11 +62,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
+import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.SectionExtras
+import gg.multiplex.android.TogetherState
 import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.LocalDownloads
@@ -88,6 +94,7 @@ import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.core.media.Section
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.delay
 
 fun aspectFor(kind: MediaKind): MultiplexAspect = when (kind) {
     MediaKind.Movies, MediaKind.Tv -> MultiplexTokens.Primitive.TilePoster
@@ -95,6 +102,9 @@ fun aspectFor(kind: MediaKind): MultiplexAspect = when (kind) {
     MediaKind.Music -> MultiplexTokens.Primitive.TileAlbum
     MediaKind.Photos -> MultiplexTokens.Primitive.TilePhoto
 }
+
+/** How often Home looks for rooms friends opened or closed. */
+private const val ROOM_REFRESH_MS = 30_000L
 
 /** Which Continue Watching entries a tab resumes: Movies only movies, TV only episodes, Home everything. */
 fun resumeFor(kind: MediaKind?, continueWatching: List<MediaItem>): List<MediaItem> = when (kind) {
@@ -165,10 +175,10 @@ fun sectionPlaylists(kind: MediaKind, playlists: Remote<List<Playlist>>): List<P
 }
 
 /**
- * Home: a full-bleed featured hero behind the status bar and floating top chrome, the libraries
- * pinned in Plex's synced sidebar as quick-access chips, unified Continue Watching across Movies
- * and TV, offline downloads, a shelf per Movies, TV and Music library, then quick access to Live
- * TV and Photos.
+ * Home: a full-bleed featured hero behind the status bar and floating top chrome, active Watch
+ * Together rooms when present, the libraries pinned in Plex's synced sidebar as quick-access
+ * chips, unified Continue Watching across Movies and TV, offline downloads, a shelf per Movies,
+ * TV and Music library, then quick access to Live TV and Photos.
  */
 @Composable
 fun HomeScreen(
@@ -179,6 +189,7 @@ fun HomeScreen(
     onLiveTv: () -> Unit,
     onPhotos: () -> Unit,
     onOpenLibrary: (Section) -> Unit = {},
+    onOpenRoom: () -> Unit = {},
     pinned: List<Library> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
 ) {
@@ -186,6 +197,20 @@ fun HomeScreen(
     val offline = downloads.values.filterIsInstance<DownloadState.Done>().map { it.item }
     val watchlistState by viewModel.watchlist.collectAsStateWithLifecycle()
     val watchlist = watchlistShelf(watchlistState)
+    val together by viewModel.together.collectAsStateWithLifecycle()
+    val rooms = homeRooms(together)
+    val roomRequest by viewModel.roomRequest.collectAsStateWithLifecycle()
+    val roomMedia by viewModel.roomMedia.collectAsStateWithLifecycle()
+    // Friends open and close rooms while Home is on screen, and there is no push to say so.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, home.scope) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                viewModel.refreshRooms()
+                delay(ROOM_REFRESH_MS)
+            }
+        }
+    }
     val shelves = home.libraries.filter { it.kind == MediaKind.Movies || it.kind == MediaKind.Tv || it.kind == MediaKind.Music }
     val hasLiveTv = home.liveTv?.channels?.isNotEmpty() == true
     val hasPhotos = home.libraries.any { it.kind == MediaKind.Photos && it.items.isNotEmpty() }
@@ -206,6 +231,19 @@ fun HomeScreen(
         if (hero != null) {
             item(key = "hero") { Hero(hero, viewModel, onPlay, onOpen) }
         }
+        if (rooms.isNotEmpty()) {
+            item(key = "watch-together") {
+                WatchTogetherShelf(
+                    rooms = rooms,
+                    active = together as? TogetherState.InRoom,
+                    media = roomMedia,
+                    request = roomRequest,
+                    onJoin = viewModel::joinRoom,
+                    onOpenActiveRoom = onOpenRoom,
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
         if (pinned.isNotEmpty()) {
             item(key = "pinned") {
                 LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
@@ -216,7 +254,15 @@ fun HomeScreen(
             }
         }
         if (resume.isNotEmpty()) {
-            item(key = "continue") { ContinueWatchingShelf(resume, posterOnly = !expanded, onResume = { viewModel.open(it); onPlay() }, onRemove = viewModel::removeFromContinueWatching) }
+            item(key = "continue") {
+                ContinueWatchingShelf(
+                    resume,
+                    posterOnly = !expanded,
+                    onResume = { viewModel.open(it); onPlay() },
+                    onRemove = viewModel::removeFromContinueWatching,
+                    onSetWatched = viewModel::markWatched,
+                )
+            }
         }
         if (watchlist.isNotEmpty()) {
             item(key = "watchlist") {
@@ -254,6 +300,7 @@ fun HomeScreen(
                 serverName = home.server.name,
                 onOpen = onOpen,
                 onHeaderClick = { onOpenLibrary(library.section) },
+                onSetWatched = viewModel::markWatched,
             )
         }
         if (hasLiveTv || hasPhotos) {
@@ -297,6 +344,7 @@ private fun KindChip(label: String, icon: ImageVector, onClick: () -> Unit) {
 private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, onOpen: (MediaItem) -> Unit) {
     val expanded = Multiplex.viewport.isExpanded
     val copy = HeroCopy.of(item)
+    val roomRequest by viewModel.roomRequest.collectAsStateWithLifecycle()
     MultiplexHero(
         copy.title,
         item.art ?: item.grandparentArt ?: item.thumb,
@@ -309,7 +357,7 @@ private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, o
                 onPlay()
             }
             if (item.type != "track" && item.type != "photo") {
-                HeroGlassButton("Watch Together", Icons.Default.Groups) { viewModel.startWatchTogether(item) }
+                HeroGlassButton("Watch Together", Icons.Default.Groups, busy = roomRequest == RoomRequest.Starting(item.ratingKey)) { viewModel.startWatchTogether(item) }
             }
             if (expanded) HeroGlassButton("Details", Icons.Outlined.Info) { onOpen(item) }
         } else {
@@ -322,6 +370,7 @@ private fun Hero(item: MediaItem, viewModel: AppViewModel, onPlay: () -> Unit, o
 private fun LibraryShelf(
     library: Library,
     onOpen: (MediaItem) -> Unit,
+    onSetWatched: (MediaItem, Boolean) -> Unit,
     serverName: String? = null,
     onHeaderClick: (() -> Unit)? = null,
 ) {
@@ -336,9 +385,24 @@ private fun LibraryShelf(
         subtitle = serverName,
         onHeaderClick = onHeaderClick,
     ) { item ->
-        MultiplexTile(item.title, item.thumb, aspect, width, onClick = { onOpen(item) }, subtitle = item.year?.toString() ?: item.parentTitle)
+        WatchedMenuBox(item, onSetWatched) { onLongClick ->
+            MultiplexTile(
+                item.title,
+                item.thumb,
+                aspect,
+                width,
+                onClick = { onOpen(item) },
+                subtitle = item.year?.toString() ?: item.parentTitle,
+                progress = item.resumeProgress,
+                onLongClick = onLongClick,
+                onLongClickLabel = MORE_ACTIONS,
+            )
+        }
     }
 }
+
+/** The resume bar on library posters: only while there is a place to resume. */
+private val MediaItem.resumeProgress: Float? get() = progress?.takeIf { it > 0f }
 
 /**
  * Phones: a 3-across grid of the given libraries ([PhoneLibraryGrid]). Wide screens: a hero +
@@ -411,14 +475,19 @@ fun LibraryScreen(
             }
             if (resume.isNotEmpty()) {
                 item(key = "continue") {
-                    ContinueWatchingShelf(resume, onResume = { item ->
-                        viewModel.open(item)
-                        onPlay()
-                    }, onRemove = viewModel::removeFromContinueWatching)
+                    ContinueWatchingShelf(
+                        resume,
+                        onResume = { item ->
+                            viewModel.open(item)
+                            onPlay()
+                        },
+                        onRemove = viewModel::removeFromContinueWatching,
+                        onSetWatched = viewModel::markWatched,
+                    )
                 }
             }
             if (!curation.isEmpty) item(key = "curation") { curation.Shelves(onOpen) }
-            items(ofKind, key = { it.section.key }) { library -> LibraryShelf(library, onOpen) }
+            items(ofKind, key = { it.section.key }) { library -> LibraryShelf(library, onOpen, onSetWatched = viewModel::markWatched) }
         }
     }
 }
@@ -478,7 +547,13 @@ private fun PhoneLibraryGrid(
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 // The shelf scrolls edge to edge and pads itself, so it bleeds out of the grid's gutters.
                 Box(Modifier.bleed(spacing.gutter).padding(bottom = spacing.half)) {
-                    ContinueWatchingShelf(resume, posterOnly = true, onResume = { viewModel.open(it); onPlay() }, onRemove = viewModel::removeFromContinueWatching)
+                    ContinueWatchingShelf(
+                        resume,
+                        posterOnly = true,
+                        onResume = { viewModel.open(it); onPlay() },
+                        onRemove = viewModel::removeFromContinueWatching,
+                        onSetWatched = viewModel::markWatched,
+                    )
                 }
             }
         }
@@ -499,16 +574,21 @@ private fun PhoneLibraryGrid(
                 }
             }
             items(items, key = { "${library.section.key}/${it.ratingKey}" }) { item ->
-                MultiplexTile(
-                    item.title,
-                    item.thumb,
-                    aspect,
-                    width,
-                    onClick = {
-                        if (kind == MediaKind.Photos && item.isPlayable) viewModel.open(item, photos) else onOpen(item)
-                    },
-                    subtitle = if (kind == MediaKind.Photos) null else item.year?.toString() ?: item.parentTitle,
-                )
+                WatchedMenuBox(item, viewModel::markWatched) { onLongClick ->
+                    MultiplexTile(
+                        item.title,
+                        item.thumb,
+                        aspect,
+                        width,
+                        onClick = {
+                            if (kind == MediaKind.Photos && item.isPlayable) viewModel.open(item, photos) else onOpen(item)
+                        },
+                        subtitle = if (kind == MediaKind.Photos) null else item.year?.toString() ?: item.parentTitle,
+                        progress = item.resumeProgress,
+                        onLongClick = onLongClick,
+                        onLongClickLabel = MORE_ACTIONS,
+                    )
+                }
             }
         }
     }
@@ -594,7 +674,13 @@ private fun Modifier.bleed(amount: Dp): Modifier = layout { measurable, constrai
 
 /** Continue Watching: crisp 2:3 posters on compact phones (3 across), 16:9 stills on expanded screens. */
 @Composable
-private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) -> Unit, onRemove: (MediaItem) -> Unit, posterOnly: Boolean = false) {
+private fun ContinueWatchingShelf(
+    items: List<MediaItem>,
+    onResume: (MediaItem) -> Unit,
+    onRemove: (MediaItem) -> Unit,
+    onSetWatched: (MediaItem, Boolean) -> Unit,
+    posterOnly: Boolean = false,
+) {
     val aspect = if (posterOnly) MultiplexTokens.Primitive.TilePoster else MultiplexTokens.Primitive.TileStill
     val width = if (posterOnly) posterWidth(MultiplexTokens.Primitive.TilePoster) else posterWidth() * 2
     MultiplexShelf("Continue Watching", items, key = { it.ratingKey }) { item ->
@@ -608,9 +694,8 @@ private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) 
         } else {
             episodeNumber(item)?.let { "$it · ${item.title}" } ?: item.year?.toString()
         }
-        // Long press offers Remove from Continue Watching, as Plex's own apps do.
-        var menu by remember(item.ratingKey) { mutableStateOf(false) }
-        Box {
+        // Long press offers watch-state actions and Remove from Continue Watching, as Plex's own apps do.
+        WatchedMenuBox(item, onSetWatched, onRemove = { onRemove(item) }) { onLongClick ->
             MultiplexTile(
                 title = item.grandparentTitle ?: item.title,
                 imagePath = art,
@@ -619,12 +704,9 @@ private fun ContinueWatchingShelf(items: List<MediaItem>, onResume: (MediaItem) 
                 onClick = { onResume(item) },
                 subtitle = sub,
                 progress = item.progress,
-                onLongClick = { menu = true },
-                onLongClickLabel = REMOVE_FROM_CONTINUE_WATCHING,
+                onLongClick = onLongClick,
+                onLongClickLabel = MORE_ACTIONS,
             )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text(REMOVE_FROM_CONTINUE_WATCHING) }, onClick = { menu = false; onRemove(item) })
-            }
         }
     }
 }

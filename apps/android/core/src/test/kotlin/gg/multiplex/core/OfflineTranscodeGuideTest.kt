@@ -198,6 +198,20 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
+    fun `marking an item forgets its saved position, and a downloaded copy restarts from zero`() {
+        val key = DownloadKey("uuid", "server", "1")
+        val other = PendingProgress(DownloadKey("uuid", "server", "2"), 9_000, 60_000, scrobbled = false)
+        val saved = PendingProgress(key, 30_000, 60_000, scrobbled = true)
+        val queue = ProgressQueue(entries = listOf(saved, other), resumes = listOf(saved, other))
+        val streamed = queue.reset(key, downloaded = false)
+        assertEquals(ProgressQueue(listOf(other), listOf(other)), streamed)
+        val downloaded = queue.reset(key, downloaded = true)
+        assertEquals(listOf(other), downloaded.entries)
+        assertEquals(0L, downloaded.resume(key)?.positionMs)
+        assertEquals(9_000L, downloaded.resume(other.key)?.positionMs)
+    }
+
+    @Test
     fun `sync flushes only this profile's reachable entries as stopped timelines plus scrobbles`() = runTest {
         MockWebServer().use { pms ->
             pms.start()

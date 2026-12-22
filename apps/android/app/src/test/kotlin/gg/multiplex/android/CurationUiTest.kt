@@ -1,7 +1,10 @@
 package gg.multiplex.android
 
 import gg.multiplex.android.ui.screens.CurationShelves
+import gg.multiplex.android.ui.screens.MARK_UNWATCHED
+import gg.multiplex.android.ui.screens.MARK_WATCHED
 import gg.multiplex.android.ui.screens.REMOVE_FROM_CONTINUE_WATCHING
+import gg.multiplex.android.ui.screens.WatchedActions
 import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.canRemoveFromContinueWatching
 import gg.multiplex.android.ui.screens.deletePlaylistLabel
@@ -81,6 +84,112 @@ class CurationUiTest {
         assertFalse(canRemoveFromContinueWatching(movie))
         assertFalse(canRemoveFromContinueWatching(movie.copy(viewOffset = 0)))
         assertEquals("Remove from Continue Watching", REMOVE_FROM_CONTINUE_WATCHING)
+    }
+
+    @Test
+    fun `partially watched items offer both Mark Watched and Mark Unwatched`() {
+        assertEquals("Mark Watched", MARK_WATCHED)
+        assertEquals("Mark Unwatched", MARK_UNWATCHED)
+        // Unwatched leaf: only Mark Watched
+        assertEquals(WatchedActions(markWatched = true, markUnwatched = false), WatchedActions.of(movie))
+        // Partially watched leaf (viewOffset > 0): BOTH Mark Watched and Mark Unwatched
+        assertEquals(WatchedActions(markWatched = true, markUnwatched = true), WatchedActions.of(episode))
+        // Fully watched leaf: only Mark Unwatched
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = true), WatchedActions.of(movie.copy(viewCount = 1)))
+        // Partially watched container (viewedLeafCount > 0 && < leafCount): BOTH
+        val partialShow = show.copy(leafCount = 10, viewedLeafCount = 3)
+        assertEquals(WatchedActions(markWatched = true, markUnwatched = true), WatchedActions.of(partialShow))
+        // Fully watched container: only Mark Unwatched
+        val watchedShow = show.copy(leafCount = 10, viewedLeafCount = 10)
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = true), WatchedActions.of(watchedShow))
+        // Non-watchable items (photos, channels, playlists, collections): neither
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = "photo")))
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = "channel")))
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = Playlist.TYPE)))
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = MediaCollection.TYPE)))
+    }
+
+    @Test
+    fun `withWatched updates local leaf and container watch progress`() {
+        val watchedEpisode = episode.withWatched(true)
+        assertTrue(watchedEpisode.isWatched)
+        assertTrue(watchedEpisode.hasWatchProgress)
+        assertNull(watchedEpisode.viewOffset)
+
+        val unwatchedEpisode = episode.withWatched(false)
+        assertFalse(unwatchedEpisode.isWatched)
+        assertFalse(unwatchedEpisode.hasWatchProgress)
+        assertNull(unwatchedEpisode.viewOffset)
+
+        val partialShow = show.copy(leafCount = 8, viewedLeafCount = 2)
+        assertTrue(partialShow.withWatched(true).isWatched)
+        val resetShow = partialShow.withWatched(false)
+        assertFalse(resetShow.isWatched)
+        assertFalse(resetShow.hasWatchProgress)
+    }
+
+    @Test
+    fun `a show's actions follow its loaded seasons`() {
+        val season = show.copy(ratingKey = "s1", type = "season", leafCount = 2, viewedLeafCount = 0)
+        val done = season.copy(ratingKey = "s2", viewedLeafCount = 2)
+        assertEquals(WatchedActions(markWatched = true, markUnwatched = false), WatchedActions.ofAll(listOf(season)))
+        assertEquals(WatchedActions(markWatched = true, markUnwatched = true), WatchedActions.ofAll(listOf(season, done)))
+        assertEquals(WatchedActions(markWatched = false, markUnwatched = true), WatchedActions.ofAll(listOf(done)))
+    }
+
+    private val shelfShow = MediaItem("show", "/library/metadata/show", "show", "Silo", leafCount = 3, viewedLeafCount = 1)
+    private val shelfMovie = MediaItem("film", "/library/metadata/film", "movie", "Heat", duration = 100, viewOffset = 40)
+    private val resuming = MediaItem("ep", "/library/metadata/ep", "episode", "Pilot", duration = 100, viewOffset = 20, parentRatingKey = "season", grandparentRatingKey = "show")
+
+    private fun homeWith(vararg resume: MediaItem): Home {
+        val den = VerifiedServer("Den", "machine-den", "https://den.plex.direct:32400", "t", local = true, relay = false, owned = true)
+        return Home(
+            Session(PlexUser(1, "uuid-1", "augie", "Augie"), "token"),
+            den,
+            listOf(den),
+            libraries = listOf(
+                Library(MediaKind.Movies, Section("1", "movie", "Movies"), listOf(shelfMovie)),
+                Library(MediaKind.Tv, Section("2", "show", "TV"), listOf(shelfShow)),
+            ),
+            continueWatching = resume.toList(),
+            liveTv = null,
+        )
+    }
+
+    private fun Home.item(ratingKey: String): MediaItem = libraries.flatMap { it.items }.single { it.ratingKey == ratingKey }
+
+    @Test
+    fun `marking an episode clears Continue Watching and recounts its show`() {
+        val home = homeWith(resuming, shelfMovie)
+        val watched = home.withWatched(resuming, watched = true)
+        assertEquals(listOf(shelfMovie), watched.continueWatching)
+        assertEquals(2, watched.item("show").viewedLeafCount)
+        assertEquals(shelfMovie, watched.item("film"))
+        // It was not watched yet, so unwatching only drops its resume point.
+        assertEquals(1, home.withWatched(resuming, watched = false).item("show").viewedLeafCount)
+        assertEquals(0, home.withWatched(resuming.copy(viewCount = 1), watched = false).item("show").viewedLeafCount)
+    }
+
+    @Test
+    fun `marking a show or season takes its episodes off Continue Watching`() {
+        val home = homeWith(resuming, shelfMovie)
+        val watched = home.withWatched(shelfShow, watched = true)
+        assertEquals(listOf(shelfMovie), watched.continueWatching)
+        assertTrue(watched.item("show").isWatched)
+        assertFalse(home.withWatched(shelfShow, watched = false).item("show").hasWatchProgress)
+        val season = MediaItem("season", "/library/metadata/season", "season", "Season 1", leafCount = 2, viewedLeafCount = 1, parentRatingKey = "show")
+        val seasonWatched = home.withWatched(season, watched = true)
+        assertEquals(listOf(shelfMovie), seasonWatched.continueWatching)
+        assertEquals(2, seasonWatched.item("show").viewedLeafCount)
+    }
+
+    @Test
+    fun `a Continue Watching reload brings its resume points to library shelves`() {
+        val home = homeWith().withContinueWatching(listOf(shelfMovie.copy(viewOffset = 70)))
+        assertEquals(70L, home.item("film").viewOffset)
+        assertEquals(shelfShow, home.item("show"))
+        assertEquals(1, home.continueWatching.size)
+        assertNull(home.withContinueWatching(emptyList()).item("film").viewOffset)
     }
 
     // Section hubs and collections

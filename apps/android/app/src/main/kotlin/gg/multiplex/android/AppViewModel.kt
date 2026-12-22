@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.playback.AndroidDecoderSupport
 import gg.multiplex.android.playback.ExoPlayerEngine
@@ -118,8 +119,17 @@ sealed interface Phase {
     data class Failed(val error: PlexError, val retry: Retry, val offlineProfile: String?) : Phase
 }
 
+/** A room being opened: its card or title shows progress until the room's video is ready or Plex refuses. */
+sealed interface RoomRequest {
+    data class Joining(val roomId: String) : RoomRequest
+    data class Starting(val ratingKey: String) : RoomRequest
+}
+
+/** What a room plays, on whichever server of the account its source names. */
+data class RoomMedia(val server: VerifiedServer, val item: MediaItem)
+
 sealed interface TogetherState {
-    data class Lobby(val rooms: List<Room>, val loading: Boolean) : TogetherState
+    data class Lobby(val rooms: List<Room>) : TogetherState
     data class InRoom(
         val room: Room,
         val session: SyncPlaySession,
@@ -187,8 +197,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _phase = MutableStateFlow<Phase>(Phase.Starting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
-    private val _together = MutableStateFlow<TogetherState>(TogetherState.Lobby(emptyList(), loading = false))
+    private val _together = MutableStateFlow<TogetherState>(TogetherState.Lobby(emptyList()))
     val together: StateFlow<TogetherState> = _together.asStateFlow()
+
+    /** One room opens at a time, so a second tap never creates or joins another. */
+    private val _roomRequest = MutableStateFlow<RoomRequest?>(null)
+    val roomRequest: StateFlow<RoomRequest?> = _roomRequest.asStateFlow()
+
+    /** Resolved room media by room id, for card artwork and for reopening the room's video. */
+    private val _roomMedia = MutableStateFlow<Map<String, RoomMedia>>(emptyMap())
+    val roomMedia: StateFlow<Map<String, RoomMedia>> = _roomMedia.asStateFlow()
 
     private val _lightbox = MutableStateFlow<Lightbox?>(null)
     val lightbox: StateFlow<Lightbox?> = _lightbox.asStateFlow()
@@ -234,23 +252,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _playlists = MutableStateFlow<Remote<List<Playlist>>>(Remote.Idle)
     val playlists: StateFlow<Remote<List<Playlist>>> = _playlists.asStateFlow()
 
-    /** Friends invited to the next room this device starts; cleared once that room is created. */
-    private val _invitees = MutableStateFlow<Set<Long>>(emptySet())
-    val invitees: StateFlow<Set<Long>> = _invitees.asStateFlow()
-
     val downloads = graph.downloads.states
     val offlineProgress = graph.progress.queue
     private val reporting = Mutex()
     private var playbackScope: OfflineScope? = null
 
     private var roomJob: Job? = null
+    private var roomsJob: Job? = null
+    private var resumeJob: Job? = null
     private var nudgeReset: Job? = null
     private var connectJob: Job? = null
     private var searchJob: Job? = null
     private var detailsJob: Job? = null
     private val playbackRequests = PlaybackRequests(viewModelScope)
 
-    /** A room link that arrived before sign-in finished; joined as soon as a server is ready. */
+    /** A room link that arrived before sign-in, or while another room was opening; joined next. */
     private var pendingRoomId: String? = null
 
     private var progress: ProgressTracker = ProgressTracker.Idle
@@ -357,11 +373,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _profiles.value = Remote.Idle
         _profilePinError.value = null
         _friends.value = Remote.Idle
-        _invitees.value = emptySet()
         _pinnedLibraries.value = PinnedLibraries.None
         watchlistJob?.cancel()
         _watchlist.value = Remote.Idle
         _playlists.value = Remote.Idle
+        roomsJob?.cancel()
+        _roomMedia.value = emptyMap()
+        if (_together.value !is TogetherState.InRoom) _together.value = TogetherState.Lobby(emptyList())
     }
 
     private fun fail(error: PlexError, retry: Retry) {
@@ -417,10 +435,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, loadLiveTv(server)))
         refreshPlaylists()
-        pendingRoomId?.let { id ->
-            pendingRoomId = null
-            joinRoomById(id)
-        }
+        roomsJob?.cancel()
+        refreshRooms()
+        joinPendingRoom()
     }
 
     // Discover Watchlist
@@ -549,10 +566,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A room link parsed by [RoomDeepLink]: join now, or once signed in. */
     fun openRoomDeepLink(roomId: String) {
+        pendingRoomId = roomId
         if (home != null) {
-            joinRoomById(roomId)
+            joinPendingRoom()
         } else {
-            pendingRoomId = roomId
             if (_phase.value is Phase.SignIn) _notice.value = "Sign in with Plex to join the Watch Together room you opened."
         }
     }
@@ -625,10 +642,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         loadFriends()
     }
 
-    fun toggleInvitee(friend: Friend) {
-        _invitees.value = _invitees.value.let { if (friend.id in it) it - friend.id else it + friend.id }
-    }
-
     // Offline downloads
 
     /** Downloads the original file of a movie, episode or track into app storage. */
@@ -688,12 +701,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshContinueWatching() {
         _progressVersion.value += 1
         val source = home ?: return
-        viewModelScope.launch {
+        // Only the newest answer may land: an older one would bring back an item just marked or removed.
+        resumeJob?.cancel()
+        resumeJob = viewModelScope.launch {
             val loaded = graph.library.continueWatching(source.server)
             val current = home ?: return@launch
             if (current.scope != source.scope) return@launch
             when (loaded) {
-                is PlexResult.Ok -> _phase.value = Phase.Ready(current.copy(continueWatching = loaded.value))
+                is PlexResult.Ok -> _phase.value = Phase.Ready(current.withContinueWatching(loaded.value))
                 is PlexResult.Err -> _notice.value = "Continue Watching could not refresh: ${loaded.error.message}"
             }
         }
@@ -734,12 +749,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Marks an item watched or unwatched on the server; returns whether the server accepted it. */
+    /**
+     * [item] as its server holds it now, so details opened from an older list show current watch
+     * state. Null keeps the copy on screen: it is still valid, only possibly older.
+     */
+    suspend fun latest(item: MediaItem): MediaItem? = home?.let { graph.library.metadata(it.server, item.ratingKey).valueOrNull() }
+
+    /**
+     * Marks an item watched or unwatched on the server; returns whether the server accepted it.
+     * Every open shelf updates at once, then Continue Watching reloads for what comes next.
+     */
     suspend fun setWatched(item: MediaItem, watched: Boolean): Boolean {
         val h = home ?: return false
         val result = if (watched) graph.library.scrobble(h.server, item.ratingKey) else graph.library.unscrobble(h.server, item.ratingKey)
         return when (result) {
             is PlexResult.Ok -> {
+                home?.takeIf { it.scope == h.scope }?.let { current ->
+                    _phase.value = Phase.Ready(current.withWatched(item, watched))
+                }
+                resetLocalProgress(h.scope, item)
                 refreshContinueWatching()
                 true
             }
@@ -748,6 +776,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 false
             }
         }
+    }
+
+    /** Drops local resume points under [item], so neither a replay nor a later sync restores them. */
+    private suspend fun resetLocalProgress(scope: OfflineScope, item: MediaItem) {
+        val copies = DownloadManager.scoped(graph.downloads.states.value, scope).values
+            .filterIsInstance<DownloadState.Done>().map { it.item }.filter { it.isWithin(item.ratingKey) }.map { it.ratingKey }.toSet()
+        saveProgress { queue -> (copies + item.ratingKey).fold(queue) { q, key -> q.reset(scope.key(key), downloaded = key in copies) } }
+    }
+
+    /** Fire-and-forget wrapper around [setWatched] for poster and shelf context menus. */
+    fun markWatched(item: MediaItem, watched: Boolean) {
+        viewModelScope.launch { setWatched(item, watched) }
     }
 
     /**
@@ -1177,61 +1217,121 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Watch Together
 
+    /**
+     * Reloads the open rooms behind Home's shelf. It runs in the background, so a failure keeps the
+     * last known rooms and says nothing; the next refresh tries again.
+     */
     fun refreshRooms() {
         val h = home ?: return
-        _together.value = TogetherState.Lobby((_together.value as? TogetherState.Lobby)?.rooms.orEmpty(), loading = true)
-        viewModelScope.launch {
-            when (val rooms = graph.together.list(h.session)) {
-                is PlexResult.Ok -> _together.value = TogetherState.Lobby(rooms.value, loading = false)
-                is PlexResult.Err -> {
-                    _notice.value = rooms.error.message
-                    _together.value = TogetherState.Lobby(emptyList(), loading = false)
+        if (_together.value is TogetherState.InRoom || roomsJob?.isActive == true) return
+        roomsJob = viewModelScope.launch {
+            val rooms = graph.together.list(h.session).valueOrNull() ?: return@launch
+            if (_together.value is TogetherState.InRoom || home?.scope != h.scope) return@launch
+            _together.value = TogetherState.Lobby(rooms)
+            _roomMedia.value = _roomMedia.value.filterKeys { id -> rooms.any { it.id == id } }
+            rooms.filterNot { it.id in _roomMedia.value }.forEach { room ->
+                launch {
+                    val media = resolveMedia(h, room) ?: return@launch
+                    if (home?.scope == h.scope) _roomMedia.value += room.id to media
                 }
             }
         }
+    }
+
+    /** The room may play from any server on the account, not only the selected one. */
+    private suspend fun resolveMedia(h: Home, room: Room): RoomMedia? {
+        val source = room.sourceUri?.let(SourceUri::parse) ?: return null
+        val server = WatchTogether.serverFor(source, h.servers) ?: return null
+        return graph.library.item(server, source.key).valueOrNull()?.let { RoomMedia(server, it) }
+    }
+
+    /** Runs [block] unless a room is already opening, showing [request] until it settles. */
+    private fun requestRoom(request: RoomRequest, block: suspend () -> Unit): Boolean {
+        if (!_roomRequest.compareAndSet(null, request)) return false
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                _roomRequest.compareAndSet(request, null)
+                joinPendingRoom()
+            }
+        }
+        return true
     }
 
     fun startWatchTogether(item: MediaItem) {
         val h = home ?: return
-        viewModelScope.launch {
-            val creation = WatchTogether.creation(item.title, SourceUri(h.server.machineIdentifier, item.key), _invitees.value)
-            when (val created = graph.together.create(h.session, creation.input)) {
+        requestRoom(RoomRequest.Starting(item.ratingKey)) {
+            val input = WatchTogether.creation(item.title, SourceUri(h.server.machineIdentifier, item.key))
+            when (val created = graph.together.create(h.session, input)) {
                 is PlexResult.Err -> _notice.value = created.error.message
-                is PlexResult.Ok -> {
-                    // Those friends are invited now; later rooms must not silently invite them again.
-                    _invitees.value = creation.remainingInvitees
-                    enter(h, created.value, item, h.server, hostUsername = h.session.user.username)
-                }
+                is PlexResult.Ok -> enter(h, created.value, RoomMedia(h.server, item), hostUsername = h.session.user.username)
             }
         }
     }
 
-    fun joinRoom(room: Room) = joinRoomById(room.id)
+    fun joinRoom(room: Room) {
+        joinRoomById(room.id)
+    }
 
-    private fun joinRoomById(roomId: String) {
-        val h = home ?: return
-        viewModelScope.launch {
+    private fun joinPendingRoom() {
+        val id = pendingRoomId ?: return
+        if (home != null && joinRoomById(id)) pendingRoomId = null
+    }
+
+    /** False when another room is still opening. */
+    private fun joinRoomById(roomId: String): Boolean {
+        val h = home ?: return false
+        if ((_together.value as? TogetherState.InRoom)?.room?.id == roomId) {
+            // Rejoining would leave first, and a host leaving ends the room for everyone.
+            _notice.value = "You are already in this Watch Together room. Open it from Home."
+            return true
+        }
+        return requestRoom(RoomRequest.Joining(roomId)) {
             val joined = when (val result = graph.together.join(h.session, roomId)) {
-                is PlexResult.Err -> return@launch run { _notice.value = result.error.message }
+                is PlexResult.Err -> {
+                    _notice.value = result.error.message
+                    // The room may have ended; its card goes with the reload.
+                    refreshRooms()
+                    return@requestRoom
+                }
                 is PlexResult.Ok -> result.value
             }
             val source = joined.sourceUri?.let(SourceUri::parse)
-            // The room may play from any server on the account, not only the selected one.
-            val server = source?.let { WatchTogether.serverFor(it, h.servers) }
-            val item = if (source != null && server != null) graph.library.item(server, source.key).valueOrNull() else null
-            if (item == null && source != null) {
+            val media = resolveMedia(h, joined)
+            if (media == null && source != null) {
+                val server = WatchTogether.serverFor(source, h.servers)
                 _notice.value = if (server == null) {
                     "This room plays from a server your Plex account cannot reach. Ask the host to share that server, then rejoin the room."
                 } else {
                     "This room’s video is unavailable on ${server.name}. Check your server access and rejoin the room."
                 }
             }
-            enter(h, joined, item, server, hostUsername = null)
+            enter(h, joined, media, hostUsername = null)
         }
     }
 
-    private suspend fun enter(h: Home, room: Room, item: MediaItem?, server: VerifiedServer?, hostUsername: String?) {
+    /**
+     * Brings the room's video back to the player. When other media has replaced it since, it is
+     * loaded again and moved to where the room is now.
+     */
+    fun reopenRoomVideo() {
+        val room = _together.value as? TogetherState.InRoom ?: return
+        val media = _roomMedia.value[room.room.id] ?: return
+        if (isPlayingRoomMedia(room)) return
+        playbackRequests.open {
+            val machine = room.session.state.value.machine
+            val position = if (room.session.hasAuthoritativeState) machine.projectedPositionMs(System.currentTimeMillis()) else 0L
+            play(media.item, listOf(media.item), autoPlay = false, startMs = position, server = media.server)
+            // A paused room is already where it should be; a playing one moved on while this loaded.
+            if (_together.value === room && !room.session.state.value.machine.paused) applyRoomSnapshot(room.session)
+        }
+    }
+
+    private suspend fun enter(h: Home, room: Room, media: RoomMedia?, hostUsername: String?) {
+        val item = media?.item
         if (home?.scope != h.scope) return
+        roomsJob?.cancel()
         leaveRoom()
         val url = when (val resolved = graph.together.syncplayUrl(room)) {
             is PlexResult.Err -> return run { _notice.value = resolved.error.message }
@@ -1259,6 +1359,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             },
         )
         val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hostUsername)
+        if (media != null) _roomMedia.value += room.id to media
         _together.value = inRoom
         roomJob = viewModelScope.launch {
             launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
@@ -1278,10 +1379,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         // Prepare the room's item paused at zero; the room, not personal resume state, decides where to play.
-        if (item != null) {
+        if (media != null) {
             playbackRequests.cancel()
-            play(item, listOf(item), autoPlay = false, startMs = 0, server = server)
+            play(media.item, listOf(media.item), autoPlay = false, startMs = 0, server = media.server)
         }
+        // The room is open; connecting to SyncPlay shows in the room itself.
+        _roomRequest.value = null
         when (val connected = session.connect()) {
             is PlexResult.Err -> _notice.value = connected.error.message
             is PlexResult.Ok -> if (item != null) applyRoomSnapshot(session)
@@ -1367,13 +1470,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         nudgeReset?.cancel()
         current.session.close()
         if (isPlayingRoomMedia(current)) stopPlayback()
-        _together.value = TogetherState.Lobby(emptyList(), loading = false)
+        _together.value = TogetherState.Lobby(emptyList())
         val h = home ?: return
         val hosting = current.hostUsername != null && current.hostUsername == h.session.user.username
         val live = graph.plex.endpoints !is Endpoints.Emulator
         graph.appScope.launch(Dispatchers.Main.immediate) {
             val left = if (live && hosting) graph.together.remove(h.session, current.room.id) else graph.together.leave(h.session, current.room.id)
-            if (left is PlexResult.Err && home?.scope == h.scope) _notice.value = left.error.message
+            if (home?.scope == h.scope) {
+                if (left is PlexResult.Err) _notice.value = left.error.message
+                refreshRooms()
+            }
         }
     }
 
@@ -1386,4 +1492,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val PROGRESS_TICK_MS = 1_000L
         const val SEARCH_DEBOUNCE_MS = 300L
     }
+}
+
+/** Local watched-state projection so open shelves reflect a confirmed scrobble or unscrobble at once. */
+internal fun MediaItem.withWatched(watched: Boolean): MediaItem = if (watched) {
+    copy(
+        viewCount = maxOf(viewCount ?: 0, 1),
+        viewOffset = null,
+        viewedLeafCount = leafCount ?: viewedLeafCount,
+    )
+} else {
+    copy(
+        viewCount = 0,
+        viewOffset = null,
+        viewedLeafCount = if (leafCount != null) 0 else null,
+    )
+}
+
+/** Whether this item is [ratingKey] itself, or an episode, season or track somewhere under it. */
+internal fun MediaItem.isWithin(ratingKey: String): Boolean =
+    this.ratingKey == ratingKey || parentRatingKey == ratingKey || grandparentRatingKey == ratingKey
+
+/** How many watched leaves marking this item adds to (or, when negative, takes from) what contains it. */
+private fun MediaItem.leafChange(watched: Boolean): Int {
+    val leaves = leafCount ?: 1
+    val seen = if (leafCount != null) viewedLeafCount ?: 0 else if (isWatched) 1 else 0
+    return (if (watched) leaves else 0) - seen
+}
+
+/**
+ * Home once [marked] is watched or unwatched: the item and everything under it take the new state,
+ * the show, artist or album containing it recounts its leaves, and nothing marked stays on Continue
+ * Watching, since neither state has a resume point.
+ */
+internal fun Home.withWatched(marked: MediaItem, watched: Boolean): Home {
+    fun update(item: MediaItem): MediaItem {
+        val leaves = item.leafCount
+        return when {
+            item.isWithin(marked.ratingKey) -> item.withWatched(watched)
+            leaves != null && marked.isWithin(item.ratingKey) ->
+                item.copy(viewedLeafCount = ((item.viewedLeafCount ?: 0) + marked.leafChange(watched)).coerceIn(0, leaves))
+            else -> item
+        }
+    }
+    return copy(
+        libraries = libraries.map { library -> library.copy(items = library.items.map(::update)) },
+        continueWatching = continueWatching.filterNot { it.isWithin(marked.ratingKey) },
+    )
+}
+
+/**
+ * Takes a fresh Continue Watching list, and its resume points into the same titles on library
+ * shelves. A title that just left the list no longer has one.
+ */
+internal fun Home.withContinueWatching(items: List<MediaItem>): Home {
+    val resuming = items.associateBy { it.ratingKey }
+    val left = continueWatching.map { it.ratingKey }.toSet() - resuming.keys
+    fun update(item: MediaItem): MediaItem {
+        val fresh = resuming[item.ratingKey]
+        return when {
+            fresh != null -> item.copy(viewOffset = fresh.viewOffset, viewCount = fresh.viewCount)
+            item.ratingKey in left -> item.copy(viewOffset = null)
+            else -> item
+        }
+    }
+    return copy(
+        continueWatching = items,
+        libraries = libraries.map { library -> library.copy(items = library.items.map(::update)) },
+    )
 }

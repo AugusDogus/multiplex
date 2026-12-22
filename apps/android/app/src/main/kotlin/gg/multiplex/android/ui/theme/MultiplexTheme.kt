@@ -135,7 +135,7 @@ private fun typeStyle(spec: TypeSpec, viewport: Viewport): TextStyle {
 private fun tokenTypography(viewport: Viewport): Typography {
     val regular = FontWeight(MultiplexTokens.Typography.weight(AppTier))
     fun style(spec: TypeSpec) = typeStyle(spec, viewport)
-    // Hero titles and phone screen titles (Library, Rooms).
+    // Hero titles and phone screen titles (Library).
     val display = style(TypeSpec(MultiplexTypeRole.Display, 28f, 34f, FontWeight.Bold, trackingSp = -0.5f))
     val headline = style(TypeSpec(MultiplexTypeRole.Title, 22f, 28f, FontWeight.SemiBold, trackingSp = -0.4f))
     return Typography(

@@ -11,9 +11,6 @@ import gg.multiplex.core.together.SourceUri
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 
-/** A room to create, and the invitee selection left once it is sent: each pick invites one room only. */
-data class RoomCreation(val input: RoomInput, val remainingInvitees: Set<Long>)
-
 /** What the room's primary action offers this seat. */
 sealed interface RoomStart {
     /** The host, once everyone present is ready (buffered on an open link) and the link is open. */
@@ -34,9 +31,8 @@ object WatchTogether {
         return room.itemRatingKey != null && room.itemRatingKey == nowPlayingRatingKey
     }
 
-    /** The `POST /rooms` body for what [source] plays, inviting [invitees] once. */
-    fun creation(title: String, source: SourceUri, invitees: Set<Long>): RoomCreation =
-        RoomCreation(RoomInput(title, source.toString(), users = invitees.sorted()), remainingInvitees = emptySet())
+    /** The `POST /rooms` body for what [source] plays. Friends are invited from inside the room. */
+    fun creation(title: String, source: SourceUri): RoomInput = RoomInput(title, source.toString())
 
     /** The discovered server a room's `sourceUri` names, whichever one is selected. */
     fun serverFor(source: SourceUri, servers: List<VerifiedServer>): VerifiedServer? =
