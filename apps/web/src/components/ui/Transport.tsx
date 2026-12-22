@@ -2,13 +2,14 @@ import {
   type CSSProperties,
   type FocusEvent,
   type ReactNode,
-  type SyntheticEvent,
   type Ref,
+  type SyntheticEvent,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from "react";
+import { cn } from "~/lib/utils";
 import type { PlaybackIntent } from "../../client/playback";
 import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
@@ -703,10 +704,13 @@ export function Transport(props: TransportProps) {
     },
   };
 
+  const iconButtonClass =
+    "inline-flex size-10 cursor-pointer items-center justify-center rounded-full text-white/90 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:pointer-events-none disabled:opacity-40";
+
   return (
     <section
       ref={root}
-      className="mpx-transport"
+      className="group/transport fixed inset-0 z-50 flex flex-col bg-black text-white select-none"
       data-media={intent.kind === "Image" ? "photo" : intent.media}
       data-chrome={chromeShown ? "shown" : "hidden"}
       aria-label={`Now playing: ${props.title}`}
@@ -718,19 +722,28 @@ export function Transport(props: TransportProps) {
         if (event.pointerType !== "touch") wake();
       }}
     >
-      <div className="mpx-transport__stage">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
         {intent.kind === "Image" ? (
-          <Img className="mpx-transport__photo" src={intent.url} alt={props.title} />
+          <Img
+            className="mpx-transport__photo max-h-full max-w-full object-contain"
+            src={intent.url}
+            alt={props.title}
+          />
         ) : intent.media === "audio" ? (
           <>
             {props.artworkUrl ? (
-              <Img className="mpx-transport__artwork" src={props.artworkUrl} alt="" />
+              <Img
+                className="size-64 rounded-2xl object-cover shadow-2xl ring-1 ring-white/10 sm:size-80"
+                src={props.artworkUrl}
+                alt=""
+              />
             ) : null}
             <audio ref={media} preload="auto" {...mediaEvents} />
           </>
         ) : (
           <video
             ref={media}
+            className="size-full object-contain"
             playsInline
             // Buffer ahead even while paused: a Watch Together lobby waits on it.
             preload="auto"
@@ -756,7 +769,7 @@ export function Transport(props: TransportProps) {
       </div>
       {intent.kind === "Image" ? null : (
         <span
-          className="mpx-transport__spinner"
+          className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full border-2 border-white/25 border-t-white data-[visible=false]:hidden"
           data-visible={waiting && failure === null && !blocked}
           aria-hidden="true"
         />
@@ -764,7 +777,7 @@ export function Transport(props: TransportProps) {
       {blocked ? (
         <button
           type="button"
-          className="mpx-button mpx-transport__unblock"
+          className="absolute top-1/2 left-1/2 z-20 -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full bg-white px-6 py-3 text-sm font-semibold text-black shadow-2xl transition-transform hover:bg-white/90 active:scale-95"
           data-variant="primary"
           onClick={togglePlay}
         >
@@ -772,35 +785,51 @@ export function Transport(props: TransportProps) {
         </button>
       ) : null}
       {skipPrompt || upNextShown ? (
-        <div className="mpx-transport__prompts">
+        <div className="pointer-events-none absolute right-4 bottom-28 z-20 flex flex-col items-end gap-3 md:right-8 md:bottom-32">
           {skipPrompt ? (
             <button
               type="button"
-              className="mpx-button mpx-transport__skip"
+              className="pointer-events-auto cursor-pointer rounded-full border border-white/20 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-xl backdrop-blur-md transition-colors hover:bg-white/20"
               onClick={() => seekTo(skipPrompt.endMs / 1000)}
             >
               {skipPrompt.label}
             </button>
           ) : null}
           {upNextShown ? (
-            <section className="mpx-up-next" aria-label="Up next">
-              <p className="mpx-up-next__label">Up Next</p>
-              <p className="mpx-up-next__title">{upNext.title}</p>
-              {upNext.detail ? <p className="mpx-up-next__detail">{upNext.detail}</p> : null}
+            <section
+              className="pointer-events-auto flex w-72 flex-col gap-2.5 rounded-2xl border border-white/15 bg-black/85 p-4 text-white shadow-2xl backdrop-blur-xl sm:w-80"
+              aria-label="Up next"
+            >
+              <p className="text-[11px] font-semibold tracking-wider text-white/60 uppercase">
+                Up Next
+              </p>
+              <p className="text-base leading-tight font-semibold">{upNext.title}</p>
+              {upNext.detail ? <p className="text-xs text-white/70">{upNext.detail}</p> : null}
               {countdown !== null && autoplaySeconds !== undefined ? (
-                <p className="mpx-up-next__countdown" role="timer" aria-live="polite">
-                  Playing in {countdown}s
+                <p
+                  className="flex flex-col gap-1.5 text-xs text-white/80 tabular-nums"
+                  role="timer"
+                  aria-live="polite"
+                >
+                  <span>Playing in {countdown}s</span>
                   <span
-                    className="mpx-up-next__meter"
+                    className="relative block h-1 w-full overflow-hidden rounded-full bg-white/20"
                     aria-hidden="true"
                     style={meter(countdown / autoplaySeconds)}
-                  />
+                  >
+                    <span
+                      className="block h-full rounded-full bg-white transition-[width] duration-300"
+                      style={{
+                        width: `${Math.max(0, Math.min(1, countdown / autoplaySeconds)) * 100}%`,
+                      }}
+                    />
+                  </span>
                 </p>
               ) : null}
-              <div className="mpx-up-next__actions">
+              <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  className="mpx-button"
+                  className="flex-1 cursor-pointer rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black transition-colors hover:bg-white/90"
                   data-variant="primary"
                   onClick={upNext.onPlay}
                 >
@@ -808,7 +837,7 @@ export function Transport(props: TransportProps) {
                 </button>
                 <button
                   type="button"
-                  className="mpx-button"
+                  className="cursor-pointer rounded-lg px-3 py-2 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white"
                   data-variant="ghost"
                   onClick={() => setUpNextDismissed(true)}
                 >
@@ -819,14 +848,18 @@ export function Transport(props: TransportProps) {
           ) : null}
         </div>
       ) : null}
-      <header className="mpx-transport__chrome" data-edge="top" {...chromeFocusEvents}>
-        <div className="mpx-transport__heading">
-          <h2 className="mpx-transport__title">{props.title}</h2>
-          {metaLine ? <p className="mpx-transport__meta">{metaLine}</p> : null}
+      <header
+        className="pointer-events-auto absolute inset-x-0 top-0 z-10 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-8 transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-8"
+        data-edge="top"
+        {...chromeFocusEvents}
+      >
+        <div className="min-w-0">
+          <h2 className="truncate text-lg font-semibold tracking-tight">{props.title}</h2>
+          {metaLine ? <p className="truncate text-xs text-white/75">{metaLine}</p> : null}
         </div>
         <button
           type="button"
-          className="mpx-icon-button"
+          className={iconButtonClass}
           aria-label="Close"
           onClick={props.onClose}
         >
@@ -834,21 +867,27 @@ export function Transport(props: TransportProps) {
         </button>
       </header>
       {intent.kind === "Image" ? null : (
-        <div className="mpx-transport__chrome" data-edge="bottom" {...chromeFocusEvents}>
+        <div
+          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-4 pt-10 pb-[max(1rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-8"
+          data-edge="bottom"
+          {...chromeFocusEvents}
+        >
           {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
           {hasSettings && settingsOpen ? <PlayerSettings groups={settingsGroups} /> : null}
           {failure ? (
-            <p className="mpx-transport__error" role="alert">
+            <p className="rounded-lg bg-red-500/20 px-3 py-2 text-sm text-red-200" role="alert">
               {failure}
             </p>
           ) : null}
           {live ? (
-            <div className="mpx-transport__progress">
-              <span className="mpx-live-badge">
-                <span className="mpx-live-dot" aria-hidden="true" />
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white uppercase">
+                <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
                 Live
               </span>
-              <span className="mpx-transport__time">{clock(time.current)}</span>
+              <span className="font-mono text-xs text-white/80 tabular-nums">
+                {clock(time.current)}
+              </span>
             </div>
           ) : (
             <SeekBar
@@ -859,19 +898,30 @@ export function Transport(props: TransportProps) {
               onCommit={seekTo}
             />
           )}
-          <div className="mpx-transport__controls">
-            <div className="mpx-transport__side" data-side="start">
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2.5" data-side="start">
               {props.seats && props.seats.length > 0 ? <SeatDots seats={props.seats} /> : null}
               {props.drift.kind !== "Solo" ? (
-                <span className="mpx-drift" data-state={props.drift.kind} role="status">
+                <span
+                  className={cn(
+                    "rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums",
+                    props.drift.kind === "InSync"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : props.drift.kind === "Seeking"
+                        ? "bg-amber-500/20 text-amber-300"
+                        : "bg-sky-500/20 text-sky-300",
+                  )}
+                  data-state={props.drift.kind}
+                  role="status"
+                >
                   {DriftStatus.label(props.drift)}
                 </span>
               ) : null}
             </div>
-            <div className="mpx-transport__center">
+            <div className="flex items-center justify-center gap-2">
               <button
                 type="button"
-                className="mpx-icon-button"
+                className={iconButtonClass}
                 aria-label={`Skip back ${Player.skipSeconds} seconds`}
                 disabled={live}
                 onClick={() => skip(-Player.skipSeconds)}
@@ -880,7 +930,7 @@ export function Transport(props: TransportProps) {
               </button>
               <button
                 type="button"
-                className="mpx-icon-button"
+                className="inline-flex size-12 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-lg transition-transform hover:scale-105 active:scale-95 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:outline-none"
                 data-size="large"
                 aria-label={time.paused ? "Play" : "Pause"}
                 onClick={togglePlay}
@@ -889,7 +939,7 @@ export function Transport(props: TransportProps) {
               </button>
               <button
                 type="button"
-                className="mpx-icon-button"
+                className={iconButtonClass}
                 aria-label={`Skip forward ${Player.skipSeconds} seconds`}
                 disabled={live}
                 onClick={() => skip(Player.skipSeconds)}
@@ -897,11 +947,11 @@ export function Transport(props: TransportProps) {
                 <PlayerIcon name="skipForward" />
               </button>
             </div>
-            <div className="mpx-transport__side" data-side="end">
-              <div className="mpx-transport__volume">
+            <div className="flex items-center justify-end gap-1.5" data-side="end">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  className="mpx-icon-button"
+                  className={iconButtonClass}
                   aria-label={volume.muted ? "Unmute" : "Mute"}
                   onClick={toggleMute}
                 >
@@ -913,10 +963,10 @@ export function Transport(props: TransportProps) {
                 <VolumeSlider level={volume.level} muted={volume.muted} onChange={changeVolume} />
               </div>
               {hasSettings ? (
-                <div className="mpx-transport__react">
+                <div className="relative">
                   <button
                     type="button"
-                    className="mpx-icon-button"
+                    className={iconButtonClass}
                     aria-expanded={settingsOpen}
                     aria-label="Settings"
                     onClick={() => setSettingsOpen((open) => !open)}
@@ -927,7 +977,7 @@ export function Transport(props: TransportProps) {
               ) : null}
               <button
                 type="button"
-                className="mpx-icon-button"
+                className={iconButtonClass}
                 aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
                 onClick={toggleFullscreen}
               >

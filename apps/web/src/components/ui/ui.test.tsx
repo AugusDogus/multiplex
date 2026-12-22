@@ -2,22 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { Glob } from "bun";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
-import { FocusMemory, ShelfNav } from "./focus";
 import { activeGroup, type SettingsGroup } from "./PlayerSettings";
 import { Captions, ScrollLock, StreamStart } from "./Transport";
 import {
   DriftStatus,
-  Hero,
   MultiplexLogo,
   multiplexLogoPath,
   PlayerSettings,
   Room,
   type RoomProps,
   type SeatView,
-  Sheet,
-  Shelf,
-  ShelfFocusProvider,
-  Tile,
   Transport,
   type TransportProps,
   UpNext,
@@ -44,117 +38,6 @@ describe("MultiplexLogo", () => {
   });
 });
 
-describe("Tile", () => {
-  test("shapes, progress, channel badge and seat slot", () => {
-    const poster = renderToStaticMarkup(
-      <Tile
-        shape={{ kind: "poster" }}
-        title="First Light"
-        subtitle="2024"
-        progress={0.25}
-        onSelect={noop}
-      />,
-    );
-    expect(poster).toContain('data-shape="poster"');
-    expect(poster).toContain('aria-label="First Light, 2024"');
-    expect(poster).toContain('aria-valuenow="25"');
-    // Progress is an inset rounded pill over a vignette, not a flush edge line.
-    expect(poster).toMatch(
-      /class="mpx-tile__progress"[^>]*><span class="mpx-tile__track"><span style="inline-size:25%"><\/span>/,
-    );
-
-    const channel = renderToStaticMarkup(
-      <Tile
-        shape={{ kind: "channel", badge: "1", live: true }}
-        title="Multiplex TV"
-        seats={<span data-testid="dots" />}
-        onSelect={noop}
-      />,
-    );
-    expect(channel).toContain('data-shape="channel"');
-    expect(channel).toContain('class="mpx-tile__badge" data-live="true"');
-    expect(channel).toContain('data-testid="dots"');
-    expect(channel).not.toContain("progressbar");
-  });
-});
-
-describe("Shelf", () => {
-  const items = ["a", "b", "c"];
-  const render = (memory: FocusMemory) =>
-    renderToStaticMarkup(
-      <ShelfFocusProvider value={memory}>
-        <Shelf
-          id="movies"
-          title="Movies"
-          items={items}
-          itemKey={(i) => i}
-          renderTile={(i, nav) => (
-            <Tile shape={{ kind: "poster" }} title={i} onSelect={noop} {...nav} />
-          )}
-        />
-      </ShelfFocusProvider>,
-    );
-
-  test("one roving tab stop, restored from focus memory", () => {
-    const fresh = render(FocusMemory.create());
-    expect(fresh.match(/tabindex="0"/g)).toHaveLength(1);
-    expect(fresh).toMatch(/data-index="0" tabindex="0"/);
-    const memory = FocusMemory.create();
-    memory.set("movies", 2);
-    expect(render(memory)).toMatch(/data-index="2" tabindex="0"/);
-  });
-
-  test("arrow keys clamp within a shelf and step across shelves", () => {
-    expect(ShelfNav.within(0, "ArrowLeft", 3)).toBeUndefined();
-    expect(ShelfNav.within(0, "ArrowRight", 3)).toBe(1);
-    expect(ShelfNav.within(2, "ArrowRight", 3)).toBeUndefined();
-    expect(ShelfNav.within(1, "End", 3)).toBe(2);
-    expect(ShelfNav.within(2, "Home", 3)).toBe(0);
-    expect(ShelfNav.across(["a", "b", "c"], "b", "ArrowUp")).toBe("a");
-    expect(ShelfNav.across(["a", "b", "c"], "b", "ArrowDown")).toBe("c");
-    expect(ShelfNav.across(["a", "b", "c"], "c", "ArrowDown")).toBeUndefined();
-  });
-});
-
-test("Hero renders key-colour wash, two actions and active seats", () => {
-  const html = renderToStaticMarkup(
-    <Hero
-      title="First Light"
-      meta={["S1 · E2", "Orbit", "4m left"]}
-      synopsis="A crew sets out."
-      keyColor="rgb(1 2 3)"
-      primary={{ label: "Play", onPress: noop }}
-      secondary={{ label: "Watch Together", onPress: noop }}
-      seats={seats}
-    />,
-  );
-  expect(html).toContain("--hero-key:rgb(1 2 3)");
-  expect(html.match(/class="mpx-button"/g)).toHaveLength(2);
-  expect(html).toContain("2 watching together");
-  // Title leads, then the meta line, then the synopsis, as on Android, iOS and Desktop.
-  const order = ["mpx-hero__title", "mpx-hero__meta", "mpx-hero__synopsis", "mpx-hero__actions"];
-  const positions = order.map((name) => html.indexOf(name));
-  expect(positions).toEqual(positions.toSorted((a, b) => a - b));
-  expect(html).toContain("S1 · E2 · Orbit · 4m left");
-});
-
-test("Sheet only renders its panel while open", () => {
-  const closed = renderToStaticMarkup(
-    <Sheet open={false} title="Details" placement="bottom" onClose={noop}>
-      body
-    </Sheet>,
-  );
-  expect(closed).not.toContain("body");
-  const open = renderToStaticMarkup(
-    <Sheet open title="Settings" placement="side" onClose={noop}>
-      body
-    </Sheet>,
-  );
-  expect(open).toContain('data-placement="side"');
-  expect(open).toContain("Settings");
-  expect(open).toContain("body");
-});
-
 describe("Transport", () => {
   const base: Omit<TransportProps, "intent"> = {
     title: "Multiplex TV",
@@ -177,16 +60,16 @@ describe("Transport", () => {
 
   test("live video shows the live badge, drift and seats, and no scrubber", () => {
     const html = renderToStaticMarkup(<Transport {...base} intent={live} />);
-    expect(html).toContain("mpx-live-badge");
+    expect(html).toContain(">Live<");
     expect(html).toContain("Catching up 180ms");
     expect(html).toContain("mpx-seat-dots");
-    expect(html).not.toContain("mpx-scrubber");
+    expect(html).not.toContain('aria-label="Seek"');
   });
 
   test("VOD shows a scrubber; photos show no media controls", () => {
     expect(
       renderToStaticMarkup(<Transport {...base} intent={{ ...live, live: false }} />),
-    ).toContain("mpx-scrubber");
+    ).toContain('aria-label="Seek"');
     const photo = renderToStaticMarkup(
       <Transport {...base} intent={{ kind: "Image", url: "http://pms/photo.jpg" }} />,
     );
@@ -456,36 +339,6 @@ describe("Player settings, skips and up next", () => {
   });
 });
 
-describe("Watched and See all", () => {
-  test("completed tiles carry a checkmark badge", () => {
-    const html = renderToStaticMarkup(
-      <Tile shape={{ kind: "poster" }} title="First Light" watched onSelect={noop} />,
-    );
-    expect(html).toContain("mpx-tile__watched");
-    expect(html).toContain('aria-label="First Light, watched"');
-    expect(
-      renderToStaticMarkup(<Tile shape={{ kind: "poster" }} title="New" onSelect={noop} />),
-    ).not.toContain("mpx-tile__watched");
-  });
-
-  test("a shelf with See all links its title and ends with a See all cap", () => {
-    const html = renderToStaticMarkup(
-      <Shelf
-        id="movies"
-        title="Movies"
-        items={["a", "b"]}
-        itemKey={(i) => i}
-        renderTile={(i, nav) => (
-          <Tile shape={{ kind: "poster" }} title={i} onSelect={noop} {...nav} />
-        )}
-        onSeeAll={noop}
-      />,
-    );
-    expect(html).toContain('class="mpx-shelf__link"');
-    expect(html).toMatch(/class="mpx-shelf__more" data-index="2" tabindex="-1"[^>]*>See all</);
-  });
-});
-
 /** Each seat's status line in rendered Room markup. */
 const seatStates = (html: string) =>
   [...html.matchAll(/<(?:span|p) class="mpx-seat__state[^"]*">(.*?)<\/(?:span|p)>/g)].map(
@@ -537,7 +390,7 @@ describe("Room", () => {
   });
 });
 
-describe("token discipline", () => {
+describe("styling discipline", () => {
   const root = new URL("../../../", import.meta.url).pathname;
   const sources = async (pattern: string) =>
     Promise.all(
@@ -547,27 +400,9 @@ describe("token discipline", () => {
       })),
     );
 
-  test("CSS uses only defined Multiplex variables and no raw colours, lengths or timings", async () => {
-    const generated = await Bun.file(
-      new URL("../../../../../packages/tokens/generated/multiplex.css", import.meta.url),
-    ).text();
-    const defined = new Set(Array.from(generated.matchAll(/(--mpx-[\w-]+):/g), (m) => m[1]));
-    const sheets = (await sources("src/**/*.css")).filter(
-      (s) => s.path !== "src/styles/globals.css",
-    );
-    expect(sheets.map((s) => s.path).toSorted()).toEqual(["src/components/ui/ui.css"]);
-    for (const { path, text } of sheets) {
-      const css = text.replace(/\/\*[\s\S]*?\*\//g, "");
-      const used = Array.from(css.matchAll(/var\((--mpx-[\w-]+)/g), (m) => m[1] ?? "");
-      expect({ path, undefined: used.filter((name) => !defined.has(name)) }).toEqual({
-        path,
-        undefined: [],
-      });
-      expect({ path, hex: css.match(/#[0-9a-f]{3,8}\b/gi) }).toEqual({ path, hex: null });
-      expect({ path, fn: css.match(/\b(rgba?|hsla?|oklch)\(/g) }).toEqual({ path, fn: null });
-      expect({ path, px: css.match(/\b\d+(\.\d+)?(px|rem)\b/g) }).toEqual({ path, px: null });
-      expect({ path, ms: css.match(/\b(\d+ms|[1-9]\d*(\.\d+)?s)\b/g) }).toEqual({ path, ms: null });
-    }
+  test("only the single Tailwind v4 entrypoint stylesheet exists", async () => {
+    const sheets = await sources("src/**/*.css");
+    expect(sheets.map((s) => s.path)).toEqual(["src/styles/globals.css"]);
   });
 
   test("components carry no raw hex colours", async () => {
@@ -579,7 +414,7 @@ describe("token discipline", () => {
   });
 
   test("motion respects prefers-reduced-motion", async () => {
-    const css = await Bun.file(new URL("./ui.css", import.meta.url)).text();
+    const css = await Bun.file(new URL("../../styles/globals.css", import.meta.url)).text();
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });
@@ -600,19 +435,17 @@ describe("settings popover polish", () => {
   test("choices carry an SVG checkmark slot, shown only on the selected row", () => {
     const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
     expect(html).not.toMatch(/[○•]/);
-    expect(html.match(/class="mpx-settings__check"/g)).toHaveLength(3);
+    expect(html.match(/class="mpx-settings__check[^"]*"/g)).toHaveLength(3);
     expect(html).toMatch(
-      /aria-checked="true"[^>]*>English \(SRT\)<span class="mpx-settings__check" aria-hidden="true"><svg class="mpx-player-icon"/,
+      /aria-checked="true"[^>]*>English \(SRT\)<span class="mpx-settings__check[^"]*" aria-hidden="true"><svg class="mpx-player-icon[^"]*"/,
     );
   });
 
-  test("the popover grows from its trigger corner, never from nothing", async () => {
-    const css = await Bun.file(new URL("./ui.css", import.meta.url)).text();
-    const popover = css.slice(css.indexOf(".mpx-settings {"), css.indexOf(".mpx-settings__group"));
-    expect(popover).toContain("transform-origin: bottom right");
-    expect(popover).toContain("transform: scale(var(--web-press-scale))");
-    expect(popover).toContain("var(--mpx-duration-lift) var(--mpx-ease)");
-    expect(popover).not.toContain("scale(0)");
+  test("the popover grows from its trigger corner, never from nothing", () => {
+    const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
+    expect(html).toContain("origin-bottom-right");
+    expect(html).toContain("zoom-in-95");
+    expect(html).not.toContain("scale-0");
   });
 
   test("C turns subtitles off, then back on to the same track", () => {

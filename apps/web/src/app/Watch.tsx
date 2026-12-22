@@ -18,7 +18,6 @@ import {
   type PlaybackSample,
   Room,
   type SettingsGroup,
-  Sheet,
   type SkipPrompt,
   type TextTrackSource,
   Transport,
@@ -26,6 +25,7 @@ import {
   UpNext,
   type UpNextPrompt,
 } from "../components/ui";
+import { Spinner } from "./Loading";
 import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
 import { Route } from "./router";
@@ -725,29 +725,42 @@ export function TogetherSession(props: {
   const roomUrl = Route.href({ kind: "Room", roomId: props.room.id }, window.location.origin);
   const lobby =
     live && planned ? null : (
-      <Sheet open title="Watch Together" placement="bottom" onClose={leave}>
-        {banner}
-        <Room
-          title={item.title}
-          seats={view.seats}
-          isHost={view.isHost}
-          onStart={() => act(sync.setPaused(false, 0))}
-          onLeave={leave}
-          link={{ url: roomUrl, copy: () => copyText(roomUrl) }}
-          onInviteFriends={() => setPicking(true)}
-        />
-        {view.isHost && picking ? (
-          <InviteFriends
-            client={client}
-            session={props.session}
-            roomId={props.room.id}
-            members={members}
-            onInvited={(users) => setMembers((current) => new Set([...current, ...users]))}
-            onDone={() => setPicking(false)}
+      <div
+        role="dialog"
+        aria-label="Watch Together"
+        aria-modal="true"
+        className="bg-background/90 fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto p-4 backdrop-blur-xl"
+      >
+        <div className="flex w-full max-w-4xl flex-col gap-4">
+          {banner}
+          <Room
+            title={item.title}
+            seats={view.seats}
+            isHost={view.isHost}
+            onStart={() => act(sync.setPaused(false, 0))}
+            onLeave={leave}
+            link={{ url: roomUrl, copy: () => copyText(roomUrl) }}
+            onInviteFriends={() => setPicking(true)}
           />
-        ) : null}
-        {!planned ? <p className="web-muted">Preparing playback…</p> : null}
-      </Sheet>
+          {view.isHost && picking ? (
+            <div className="bg-card mx-auto w-full max-w-lg rounded-2xl border p-5 shadow-xl">
+              <InviteFriends
+                client={client}
+                session={props.session}
+                roomId={props.room.id}
+                members={members}
+                onInvited={(users) => setMembers((current) => new Set([...current, ...users]))}
+                onDone={() => setPicking(false)}
+              />
+            </div>
+          ) : null}
+          {!planned ? (
+            <div className="flex justify-center py-2">
+              <Spinner label="Preparing playback" />
+            </div>
+          ) : null}
+        </div>
+      </div>
     );
   if (!planned) return lobby;
 

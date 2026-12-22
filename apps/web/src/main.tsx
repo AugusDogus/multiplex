@@ -1,6 +1,4 @@
-import "@multiplex/tokens/multiplex.css";
 import "use-skelly/style.css";
-import "./components/ui/ui.css";
 import "./styles/globals.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

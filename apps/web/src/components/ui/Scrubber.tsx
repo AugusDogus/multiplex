@@ -15,9 +15,12 @@ export function clock(seconds: number) {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-type Vars<K extends string> = CSSProperties & Record<`--${K}`, number>;
-const fill = (fraction: number): Vars<"fill"> => ({ "--fill": clamp(fraction, 0, 1) });
-const at = (fraction: number): Vars<"at"> => ({ "--at": clamp(fraction, 0, 1) });
+const widthPct = (fraction: number): CSSProperties => ({
+  width: `${clamp(fraction, 0, 1) * 100}%`,
+});
+const leftPct = (fraction: number): CSSProperties => ({
+  left: `${clamp(fraction, 0, 1) * 100}%`,
+});
 
 function fractionAt(track: HTMLElement, clientX: number) {
   const rect = track.getBoundingClientRect();
@@ -111,12 +114,15 @@ export function SeekBar(props: SeekBarProps) {
   }
 
   return (
-    <div className="mpx-transport__progress">
-      <span className="mpx-transport__time" data-align="end">
+    <div className="grid grid-cols-[auto_1fr_auto] items-center gap-3">
+      <span
+        className="min-w-10 text-right font-mono text-xs text-white/80 tabular-nums select-none"
+        data-align="end"
+      >
         {clock(current)}
       </span>
       <div
-        className="mpx-scrubber"
+        className="group relative flex h-5 cursor-pointer touch-none items-center focus-visible:outline-none aria-disabled:cursor-default aria-disabled:opacity-50"
         role="slider"
         tabIndex={ready ? 0 : -1}
         aria-label="Seek"
@@ -135,23 +141,31 @@ export function SeekBar(props: SeekBarProps) {
         }}
         onPointerLeave={() => setHover(null)}
       >
-        <span
-          className="mpx-pill__fill"
-          data-layer="buffered"
-          style={fill(ready ? props.buffered / duration : 0)}
-        />
-        <span
-          className="mpx-pill__fill"
-          data-layer="played"
-          style={fill(ready ? current / duration : 0)}
-        />
+        <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 group-hover:h-2 group-focus-visible:ring-2 group-focus-visible:ring-white/80 group-data-[dragging=true]:h-2">
+          <span
+            className="absolute inset-y-0 left-0 rounded-full bg-white/40"
+            data-layer="buffered"
+            style={widthPct(ready ? props.buffered / duration : 0)}
+          />
+          <span
+            className="absolute inset-y-0 left-0 rounded-full bg-white"
+            data-layer="played"
+            style={widthPct(ready ? current / duration : 0)}
+          />
+        </div>
         {hover !== null && !dragging ? (
-          <span className="mpx-scrubber__tooltip" style={at(hover)} aria-hidden="true">
+          <span
+            className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded-md bg-black/85 px-2 py-0.5 font-mono text-[11px] whitespace-nowrap text-white tabular-nums shadow-md"
+            style={leftPct(hover)}
+            aria-hidden="true"
+          >
             {clock(toSeconds(hover))}
           </span>
         ) : null}
       </div>
-      <span className="mpx-transport__time">{clock(duration)}</span>
+      <span className="min-w-10 font-mono text-xs text-white/80 tabular-nums select-none">
+        {clock(duration)}
+      </span>
     </div>
   );
 }
@@ -193,7 +207,7 @@ export function VolumeSlider(props: VolumeSliderProps) {
   const percent = Math.round(heard * 100);
   return (
     <div
-      className="mpx-volume"
+      className="group pointer-coarse:hidden relative hidden h-5 w-24 cursor-pointer touch-none items-center focus-visible:outline-none sm:flex"
       role="slider"
       tabIndex={0}
       aria-label="Volume"
@@ -204,7 +218,13 @@ export function VolumeSlider(props: VolumeSliderProps) {
       onKeyDown={onKeyDown}
       {...drag}
     >
-      <span className="mpx-pill__fill" data-layer="played" style={fill(heard)} />
+      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 group-focus-visible:ring-2 group-focus-visible:ring-white/80">
+        <span
+          className="absolute inset-y-0 left-0 rounded-full bg-white"
+          data-layer="played"
+          style={widthPct(heard)}
+        />
+      </div>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { cn } from "~/lib/utils";
 import { PlayerIcon } from "./PlayerIcon";
 
 type SettingsChoice = { readonly id: string; readonly label: string };
@@ -28,20 +29,33 @@ export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[
   const [remembered, setRemembered] = useState<string | undefined>(undefined);
   const active = activeGroup(groups, remembered);
   return (
-    <div className="mpx-settings" role="dialog" aria-label="Playback settings">
+    <div
+      className="animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 grid max-h-[min(22rem,65vh)] w-72 origin-bottom-right grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl border border-white/15 bg-black/85 text-white shadow-2xl backdrop-blur-xl duration-150 md:right-8"
+      role="dialog"
+      aria-label="Playback settings"
+    >
       {active === undefined ? (
-        <p className="mpx-settings__empty">No other tracks or qualities for this item.</p>
+        <p className="p-4 text-sm text-white/70">No other tracks or qualities for this item.</p>
       ) : (
         <>
           {groups.length > 1 ? (
-            <div className="mpx-settings__tabs" role="tablist" aria-label="Setting">
+            <div
+              className="flex items-center gap-1 border-b border-white/10 p-1.5"
+              role="tablist"
+              aria-label="Setting"
+            >
               {groups.map((group) => (
                 <button
                   key={group.id}
                   type="button"
                   role="tab"
                   id={`mpx-settings-tab-${group.id}`}
-                  className="mpx-settings__tab"
+                  className={cn(
+                    "flex-1 cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                    group.id === active.id
+                      ? "bg-white/15 text-white"
+                      : "text-white/65 hover:bg-white/10 hover:text-white",
+                  )}
                   aria-selected={group.id === active.id}
                   aria-controls={`mpx-settings-${group.id}`}
                   onClick={() => setRemembered(group.id)}
@@ -51,32 +65,53 @@ export function PlayerSettings(props: { readonly groups: readonly SettingsGroup[
               ))}
             </div>
           ) : (
-            <h3 className="mpx-settings__label" id={`mpx-settings-tab-${active.id}`}>
+            <h3
+              className="border-b border-white/10 px-3.5 py-2.5 text-xs font-semibold tracking-wide text-white/70 uppercase"
+              id={`mpx-settings-tab-${active.id}`}
+            >
               {active.label}
             </h3>
           )}
           <div
-            className="mpx-settings__panel"
+            className="overflow-y-auto p-1.5"
             id={`mpx-settings-${active.id}`}
             role={groups.length > 1 ? "tabpanel" : undefined}
             aria-labelledby={`mpx-settings-tab-${active.id}`}
           >
-            <div role="radiogroup" aria-labelledby={`mpx-settings-tab-${active.id}`}>
-              {active.choices.map((choice) => (
-                <button
-                  key={choice.id}
-                  type="button"
-                  role="radio"
-                  className="mpx-settings__choice"
-                  aria-checked={choice.id === active.selected}
-                  onClick={() => active.onSelect(choice.id)}
-                >
-                  {choice.label}
-                  <span className="mpx-settings__check" aria-hidden="true">
-                    <PlayerIcon name="check" small />
-                  </span>
-                </button>
-              ))}
+            <div
+              className="flex flex-col gap-0.5"
+              role="radiogroup"
+              aria-labelledby={`mpx-settings-tab-${active.id}`}
+            >
+              {active.choices.map((choice) => {
+                const selected = choice.id === active.selected;
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    role="radio"
+                    className={cn(
+                      "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
+                      selected
+                        ? "bg-white/12 font-medium text-white"
+                        : "text-white/80 hover:bg-white/10 hover:text-white",
+                    )}
+                    aria-checked={selected}
+                    onClick={() => active.onSelect(choice.id)}
+                  >
+                    {choice.label}
+                    <span
+                      className={cn(
+                        "mpx-settings__check shrink-0 transition-opacity",
+                        selected ? "opacity-100" : "opacity-0",
+                      )}
+                      aria-hidden="true"
+                    >
+                      <PlayerIcon name="check" small />
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </>

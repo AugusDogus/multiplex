@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cn } from "~/lib/utils";
 
 /** Lucide stroke icons (ISC), inlined so the player needs no icon dependency. */
 const paths = {
@@ -141,7 +142,7 @@ export type PlayerIconName = keyof typeof paths;
 export function PlayerIcon(props: { readonly name: PlayerIconName; readonly small?: boolean }) {
   return (
     <svg
-      className="mpx-player-icon"
+      className={cn("mpx-player-icon shrink-0", props.small === true ? "size-4" : "size-5")}
       data-size={props.small === true ? "small" : undefined}
       viewBox="0 0 24 24"
       fill="none"

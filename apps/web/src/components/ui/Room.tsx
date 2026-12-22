@@ -20,11 +20,18 @@ export type SeatView = {
 export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
   const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
   return (
-    <span className="mpx-seat-dots" role="img" aria-label={`${props.seats.length} in room`}>
+    <span
+      className="mpx-seat-dots inline-flex items-center gap-1.5"
+      role="img"
+      aria-label={`${props.seats.length} in room`}
+    >
       {shown.map((seat) => (
         <span
           key={seat.name}
-          className="mpx-seat-dot"
+          className={cn(
+            "mpx-seat-dot size-2.5 rounded-full ring-1 ring-white/20",
+            seat.ready === true ? "bg-emerald-400" : "bg-amber-400",
+          )}
           data-host={seat.host}
           data-ready={seat.ready === true}
         />
