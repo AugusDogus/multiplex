@@ -119,13 +119,13 @@ public struct MultiplexTransport<Accessory: View>: View {
                     .padding(.vertical, theme.gap * 0.85)
                     .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
                     .padding(.horizontal, theme.edgeInset)
-                    .padding(.bottom, theme.gap * 0.5)
+                    .padding(.bottom, theme.edgeInset)
             } else {
                 // Docked portrait deck: open pure-black cinema theater canvas with NO enclosing card.
                 deckContent
                     .padding(.horizontal, theme.edgeInset)
                     .padding(.top, theme.gap * 0.5)
-                    .padding(.bottom, theme.gap)
+                    .padding(.bottom, theme.edgeInset)
             }
         }
         #if os(tvOS)

@@ -326,7 +326,7 @@ public struct PlayerScreen: View {
             )
         }
         .padding(.horizontal, theme.edgeInset)
-        .padding(.top, theme.gap * 0.5)
+        .padding(.top, theme.edgeInset)
         .padding(.bottom, theme.gap * 1.5)
         .background(
             LinearGradient(

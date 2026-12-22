@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -84,12 +86,13 @@ fun MultiplexTransport(
             .fillMaxWidth()
             .heightIn(min = Multiplex.viewport.vh(MultiplexTokens.Primitive.TransportBarHeightVh))
             .background(Brush.verticalGradient(0f to palette.canvas.copy(alpha = 0f), 1f to palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity)))
-            .padding(horizontal = spacing.gutter, vertical = spacing.half),
+            .displayCutoutPadding()
+            .padding(start = spacing.gutter, top = spacing.half, end = spacing.gutter, bottom = spacing.gutter),
         verticalArrangement = Arrangement.spacedBy(spacing.quarter),
     ) {
         // The clock shares the header with the title, so it never competes with the controls for width.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = palette.textPrimary) }
+            IconButton(onClick = onClose, modifier = Modifier.offset(x = -spacing.half)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = palette.textPrimary) }
             Text(status.nowPlaying.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (synced) Icon(Icons.Default.Sync, "Synced with Watch Together", tint = palette.syncActive)
             if (status.nowPlaying.live) Text("LIVE", style = MaterialTheme.typography.labelMedium, color = palette.live)
