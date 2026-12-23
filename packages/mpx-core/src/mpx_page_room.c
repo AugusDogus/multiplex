@@ -174,11 +174,11 @@ void mpx_page_room_render(MpxUi *ui) {
     int16_t text_y = (int16_t)((r.y + size + 8) & ~1);
     const int16_t wide = (int16_t)(size + ui->gap);
     const int16_t left = (int16_t)(r.x - ui->gap / 2);
-    mpx_ui_text(ui, (MpxRect){left < ui->x ? ui->x : left, text_y, wide, line},
+    mpx_ui_text(ui, (MpxRect){left, text_y, wide, line},
                 name, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body,
                 MPX_ALIGN_CENTER);
     mpx_ui_text(ui,
-                (MpxRect){left < ui->x ? ui->x : left,
+                (MpxRect){left,
                           (int16_t)((text_y + line) & ~1), wide,
                           mpx_ui_line(ui->font.caption)},
                 !here           ? "Invited"

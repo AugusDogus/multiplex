@@ -1342,6 +1342,71 @@ static void run_live_parity_tests(void) {
   printf("  [PASS] formatting vectors and live SyncPlay wire\n");
 }
 
+/* Plex apps announce an account and a device as JSON. People are matched by
+ * account, and shown by the name the room gave them. */
+static void run_roster_tests(void) {
+  static MpxApp app;
+  LiveWireCapture wire = {0};
+  uint8_t io[2048];
+  MpxNetHal net = {.ctx = &wire,
+                   .http_request = cap_http_unused,
+                   .ws_connect = cap_ws_connect,
+                   .ws_send = cap_ws_send,
+                   .ws_poll = cap_ws_poll,
+                   .ws_close = cap_ws_close};
+  MpxPlexClient plex;
+  EXPECT(mpx_app_init(&app, NULL, 0u) == MPX_OK &&
+             mpx_plex_init(&plex, net, (MpxStorageHal){0}, "https://plex.tv",
+                           "ps4-1", io, sizeof(io)) == MPX_OK,
+         "roster setup");
+  strcpy(plex.token, "t");
+  plex.account_id = 8u;
+  const MpxPlexRoom room = {.code = "r",
+                            .users = {{7u, "maya", "Maya"}, {8u, "sam", "Sam"}},
+                            .user_count = 2u};
+  mpx_plex_apply_room_users(&room, &app, plex.client_id, plex.account_id);
+  EXPECT(app.seat_count == 2u && app.local_seat_index == 1u,
+         "this account's seat is this console's, not one more (%zu)",
+         app.seat_count);
+  EXPECT(mpx_plex_ws_connect(&plex, "r") == MPX_OK, "roster connect");
+  char name[256] = "";
+  MpxStrSlice hello;
+  EXPECT(mpx_json_find_value(mpx_slice_from_cstr(wire.frames[0]), "Hello",
+                             &hello) == MPX_OK &&
+             mpx_json_find_str(hello, "username", name, sizeof(name)) ==
+                 MPX_OK &&
+             !strcmp(name, "{\"userID\":\"8\",\"deviceIdentifier\":\"ps4-1\","
+                           "\"deviceName\":\"Multiplex\"}"),
+         "Hello names the account and device: %s", wire.frames[0]);
+  MpxSyncEvent event;
+  wire.next_rx =
+      "{\"List\":{\"r\":{"
+      "\"{\\\"userID\\\":\\\"7\\\",\\\"deviceIdentifier\\\":"
+      "\\\"0123456789abcdef0123456789abcdef-android\\\","
+      "\\\"deviceName\\\":\\\"Living Room Chromecast HD\\\"}\":"
+      "{\"isReady\":true},"
+      "\"{\\\"userID\\\":\\\"8\\\",\\\"deviceIdentifier\\\":\\\"ps4-1\\\","
+      "\\\"deviceName\\\":\\\"Multiplex\\\"}\":{\"isReady\":false}}}}";
+  EXPECT(mpx_plex_ws_poll_room(&plex, &app, 1u, &event) == MPX_ERR_INCOMPLETE,
+         "roster frame");
+  EXPECT(app.seat_count == 2u && app.seats[0].ready && !app.seats[1].ready &&
+             app.seats[0].participant.is_present &&
+             app.seats[1].participant.is_present &&
+             !strcmp(app.seats[0].display_name, "Maya") &&
+             app.local_seat_index == 1u,
+         "Plex names update the people already here (%zu seats)",
+         app.seat_count);
+  wire.next_rx = "{\"Set\":{\"user\":{\"{\\\"userID\\\":\\\"9\\\","
+                 "\\\"deviceIdentifier\\\":\\\"x\\\"}\":"
+                 "{\"event\":{\"joined\":true}}}}}";
+  (void)mpx_plex_ws_poll_room(&plex, &app, 2u, &event);
+  EXPECT(app.seat_count == 3u && !strcmp(app.seats[2].display_name, "Viewer") &&
+             app.seats[2].participant.plex_user_id == 9u,
+         "someone the room did not list never shows as raw JSON: %s",
+         app.seats[2].display_name);
+  EXPECT(mpx_plex_ws_close(&plex) == MPX_OK, "roster close");
+}
+
 typedef struct TestVideoPattern {
   uint8_t y[16 * 16];
   uint8_t u[8 * 8];
@@ -2044,6 +2109,7 @@ int main(int argc, char **argv) {
   run_hls_tests();
   run_atlas_tests();
   run_live_parity_tests();
+  run_roster_tests();
   run_jpeg_tests();
   run_sidebar_tests();
   run_artwork_tests();

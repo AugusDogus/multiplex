@@ -618,7 +618,7 @@ static void take_room(const MpxPlexClient *c, MpxApp *app, bool created) {
     if (app->room.users[i].plex_user_id == host)
       mpx_copy_text(app->room_host_name, sizeof(app->room_host_name),
                     app->room.users[i].display_name);
-  mpx_plex_apply_room_users(&app->room, app, c->client_id);
+  mpx_plex_apply_room_users(&app->room, app, c->client_id, c->account_id);
   mpx_copy_text(app->room_code, sizeof(app->room_code), app->room.code);
 }
 

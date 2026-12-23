@@ -303,7 +303,7 @@ static void room(MpxApp *app) {
   app->sync.position_ms = 0u;
   strcpy(app->playing.rating_key, "101");
   app->screen = MPX_SCREEN_ROOM;
-  app->seats[2].ready = false;
+  app->seats[1].ready = app->seats[2].ready = false;
   rest(app);
 }
 

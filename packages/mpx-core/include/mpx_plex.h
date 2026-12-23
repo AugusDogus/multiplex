@@ -203,8 +203,10 @@ MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *client,
                                         char *out_url, size_t out_cap);
 /* Plex account of the room's host, or 0. */
 uint64_t mpx_plex_room_host(const MpxPlexRoom *room);
+/* Seats the room's people. The one with account_id is this console. */
 void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
-                               const char *local_device_id);
+                               const char *local_device_id,
+                               uint64_t account_id);
 /* Calls DELETE /rooms/{id} on live together.plex.tv or POST /rooms/{id}/leave
  * on local emulator hosts. */
 MpxStatus mpx_plex_leave_room(MpxPlexClient *client, const char *together_url,

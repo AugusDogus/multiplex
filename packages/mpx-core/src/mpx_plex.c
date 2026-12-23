@@ -965,7 +965,8 @@ uint64_t mpx_plex_room_host(const MpxPlexRoom *room) {
 }
 
 void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
-                               const char *local_device_id) {
+                               const char *local_device_id,
+                               uint64_t account_id) {
   if (!app)
     return;
   memset(app->seats, 0, sizeof(app->seats));
@@ -986,7 +987,8 @@ void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
                    u->display_name[0] ? u->display_name : u->username);
       seat->ready = false;
       if (local_device_id && local_device_id[0] &&
-          (!strcmp(seat->participant.device_id, local_device_id) ||
+          ((account_id != 0u && u->plex_user_id == account_id) ||
+           !strcmp(seat->participant.device_id, local_device_id) ||
            !strcmp(seat->display_name, local_device_id))) {
         app->local_seat_index = app->seat_count;
         found_local = true;
@@ -999,8 +1001,9 @@ void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
     MpxRoomSeat *seat = &app->seats[app->seat_count];
     mpx_copy_text(seat->participant.device_id,
                  sizeof(seat->participant.device_id), local_device_id);
+    seat->participant.plex_user_id = account_id;
     mpx_copy_text(seat->display_name, sizeof(seat->display_name),
-                 local_device_id);
+                 app->profile_name[0] ? app->profile_name : "You");
     seat->participant.can_create_room = (app->seat_count == 0u);
     seat->participant.is_present = true;
     seat->ready = false;
@@ -1145,7 +1148,7 @@ MpxStatus mpx_plex_ws_connect_for_media(MpxPlexClient *c, const char *room,
     return MPX_ERR_INVALID_ARG;
   if (source_uri && strlen(source_uri) >= sizeof(c->ws_source_uri))
     return MPX_ERR_BUFFER_TOO_SMALL;
-  char url[560], hello[256];
+  char url[560], hello[384], name[192];
   const char *base = c->syncplay_base_url;
   MpxUrlParts target, auth;
   if (!parse_origin(base, &target) || !parse_origin(c->auth_base_url, &auth))
@@ -1159,10 +1162,21 @@ MpxStatus mpx_plex_ws_connect_for_media(MpxPlexClient *c, const char *room,
                    plex ? "" : "?X-Plex-Token=", plex ? "" : mpx_px_account_token(c));
   if (n < 0 || (size_t)n >= sizeof(url))
     return MPX_ERR_BUFFER_TOO_SMALL;
+  /* As Plex apps do, so others can tell who joined and from what. */
+  if (c->account_id)
+    n = snprintf(name, sizeof(name),
+                 "{\\\"userID\\\":\\\"%" PRIu64
+                 "\\\",\\\"deviceIdentifier\\\":\\\"%s\\\","
+                 "\\\"deviceName\\\":\\\"Multiplex\\\"}",
+                 c->account_id, c->client_id);
+  else
+    n = snprintf(name, sizeof(name), "%s", c->client_id);
+  if (n < 0 || (size_t)n >= sizeof(name))
+    return MPX_ERR_BUFFER_TOO_SMALL;
   n = snprintf(hello, sizeof(hello),
                "{\"Hello\":{\"version\":\"1.6.4\",\"username\":\"%s\",\"room\":"
                "{\"name\":\"%s\"}}}",
-               c->client_id, room);
+               name, room);
   if (n < 0 || (size_t)n >= sizeof(hello))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxStatus st = c->net.ws_connect(c->net.ctx, url, &c->ws_handle);
@@ -1282,13 +1296,32 @@ static MpxStatus milliseconds(MpxStrSlice value, uint64_t *out) {
   return MPX_OK;
 }
 
+enum { WS_NAME_MAX = 256 };
+
+/* Plex apps join as {"userID","deviceIdentifier","deviceName"}; anything else
+ * is a plain name. */
+static bool plex_name(const char *username, uint64_t *id, char *device,
+                      size_t cap) {
+  if (username[0] != '{')
+    return false;
+  MpxStrSlice json = mpx_slice_from_cstr(username);
+  if (mpx_json_find_str(json, "deviceIdentifier", device, cap) != MPX_OK)
+    device[0] = '\0';
+  return mpx_json_find_u64_or_string(json, "userID", id) == MPX_OK && *id != 0u;
+}
+
 static MpxRoomSeat *find_seat(MpxApp *app, const char *username) {
   if (!app || !username || !username[0])
     return NULL;
+  uint64_t id = 0;
+  char device[MPX_DEVICE_ID_MAX];
+  const bool plex = plex_name(username, &id, device, sizeof(device));
   for (size_t i = 0; i < app->seat_count && i < 8u; ++i) {
-    if (!strcmp(app->seats[i].participant.device_id, username) ||
-        !strcmp(app->seats[i].display_name, username))
-      return &app->seats[i];
+    MpxRoomSeat *seat = &app->seats[i];
+    if (plex ? seat->participant.plex_user_id == id
+             : !strcmp(seat->participant.device_id, username) ||
+                   !strcmp(seat->display_name, username))
+      return seat;
   }
   return NULL;
 }
@@ -1297,23 +1330,27 @@ static MpxRoomSeat *find_or_add_seat(MpxPlexClient *c, MpxApp *app,
                                      const char *username) {
   if (!app || !username || !username[0])
     return NULL;
-  bool is_local = c && c->client_id[0] && !strcmp(username, c->client_id);
-  for (size_t i = 0; i < app->seat_count && i < 8u; ++i) {
-    if (!strcmp(app->seats[i].participant.device_id, username) ||
-        !strcmp(app->seats[i].display_name, username)) {
-      if (is_local)
-        app->local_seat_index = i;
-      return &app->seats[i];
-    }
+  uint64_t id = 0;
+  char device[MPX_DEVICE_ID_MAX];
+  const bool plex = plex_name(username, &id, device, sizeof(device));
+  bool is_local = c && c->client_id[0] &&
+                  !strcmp(plex ? device : username, c->client_id);
+  MpxRoomSeat *found = find_seat(app, username);
+  if (found) {
+    if (is_local)
+      app->local_seat_index = (size_t)(found - app->seats);
+    return found;
   }
   if (app->seat_count >= 8u)
     return NULL;
   size_t idx = app->seat_count++;
   MpxRoomSeat *seat = &app->seats[idx];
   memset(seat, 0, sizeof(*seat));
+  seat->participant.plex_user_id = id;
   mpx_copy_text(seat->participant.device_id, sizeof(seat->participant.device_id),
-               username);
-  mpx_copy_text(seat->display_name, sizeof(seat->display_name), username);
+               plex ? device : username);
+  mpx_copy_text(seat->display_name, sizeof(seat->display_name),
+               plex ? "Viewer" : username);
   seat->participant.can_create_room = (idx == 0u);
   seat->participant.is_present = true;
   if (is_local)
@@ -1344,7 +1381,7 @@ static void apply_ws_list(MpxPlexClient *c, MpxApp *app, MpxStrSlice list_obj) {
   for (size_t i = 0; i < app->seat_count && i < 8u; ++i)
     app->seats[i].participant.is_present = false;
   bool ufirst = true;
-  char username[MPX_DEVICE_ID_MAX];
+  char username[WS_NAME_MAX];
   MpxStrSlice uval;
   while (mpx_json_object_next(&room_users, &ufirst, username, sizeof(username),
                               &uval) == MPX_OK) {
@@ -1369,7 +1406,7 @@ static void apply_ws_set(MpxPlexClient *c, MpxApp *app, MpxStrSlice set_obj) {
     return;
   MpxStrSlice ready_obj;
   if (mpx_json_find_value(set_obj, "ready", &ready_obj) == MPX_OK) {
-    char username[MPX_DEVICE_ID_MAX] = {0};
+    char username[WS_NAME_MAX] = {0};
     if (mpx_json_find_str(ready_obj, "username", username, sizeof(username)) ==
             MPX_OK &&
         username[0]) {
@@ -1387,7 +1424,7 @@ static void apply_ws_set(MpxPlexClient *c, MpxApp *app, MpxStrSlice set_obj) {
   MpxStrSlice user_obj;
   if (mpx_json_find_value(set_obj, "user", &user_obj) == MPX_OK) {
     bool ufirst = true;
-    char username[MPX_DEVICE_ID_MAX];
+    char username[WS_NAME_MAX];
     MpxStrSlice info;
     while (mpx_json_object_next(&user_obj, &ufirst, username, sizeof(username),
                                 &info) == MPX_OK) {
