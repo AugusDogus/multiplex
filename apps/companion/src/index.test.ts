@@ -307,7 +307,7 @@ test("well-known files associate share paths with the native apps", async () => 
       details: [
         {
           appIDs: ["TEAM123456.gg.multiplex.app", "TEAM123456.gg.multiplex.ios"],
-          components: [{ "/": "/r/*" }, { "/": "/watch/*" }],
+          components: [{ "/": "/room/*" }, { "/": "/r/*" }, { "/": "/watch/*" }],
         },
       ],
     },

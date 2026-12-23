@@ -5,7 +5,7 @@ const appleBundleIds = ["gg.multiplex.app", "gg.multiplex.ios"];
 const androidPackage = "gg.multiplex.android";
 /** Apple's documented example team ID. Replace it with APPLE_TEAM_ID before shipping a signed app. */
 const placeholderTeamId = "ABCDE12345";
-const linkPaths = ["/r/*", "/watch/*"];
+const linkPaths = ["/room/*", "/r/*", "/watch/*"];
 
 const TeamId = S.String.check(S.isPattern(/^[A-Z0-9]{10}$/));
 const fingerprint = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/i;

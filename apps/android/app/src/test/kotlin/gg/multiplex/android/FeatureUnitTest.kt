@@ -50,6 +50,8 @@ class FeatureUnitTest {
     @Test
     fun `room deep links parse both the custom scheme and the verified app link`() {
         assertEquals("abc-123", RoomDeepLink.parse("multiplex://room/abc-123"))
+        assertEquals("https://multiplex.gg/room/abc_123", RoomDeepLink.of("abc_123"))
+        assertEquals("abc_123", RoomDeepLink.parse(RoomDeepLink.of("abc_123")))
         assertEquals("abc_123", RoomDeepLink.parse("https://multiplex.gg/r/abc_123"))
         assertEquals("abc_123", RoomDeepLink.parse("https://multiplex.gg/watch/abc_123?utm=x"))
         assertNull(RoomDeepLink.parse("https://multiplex.gg/watch/abc/extra"))

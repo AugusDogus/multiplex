@@ -50,7 +50,8 @@ const server = Bun.serve({
         headers: { "cache-control": cacheControl, ...securityHeaders },
       });
     }
-    if (extname(pathname) !== "") {
+    // A page here would tell iOS and Android the app-link files exist but are broken.
+    if (extname(pathname) !== "" || pathname.startsWith("/.well-known/")) {
       return new Response("Not Found", { status: 404, headers: securityHeaders });
     }
     return new Response(Bun.file(indexPath), {
