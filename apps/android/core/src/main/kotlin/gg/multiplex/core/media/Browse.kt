@@ -1,5 +1,6 @@
 package gg.multiplex.core.media
 
+import gg.multiplex.core.net.LenientInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.net.URLDecoder
@@ -65,6 +66,31 @@ internal data class FilterValuesBody(@SerialName("Directory") val values: List<F
 
 @Serializable
 internal data class CategoriesBody(@SerialName("Directory") val categories: List<LibraryCategory> = emptyList())
+
+@Serializable
+internal data class RawLetter(val title: String, @Serializable(with = LenientInt::class) val size: Int = 0)
+
+@Serializable
+internal data class LettersBody(@SerialName("Directory") val letters: List<RawLetter> = emptyList())
+
+/** One letter, and the position of its first title in the listing. */
+data class LetterStart(val letter: String, val start: Int)
+
+/** The alphabet of a listing in title order, for jumping through it. */
+data class LetterIndex(val starts: List<LetterStart>) {
+    /** The letter the title at [position] is under. */
+    fun at(position: Int): LetterStart? = starts.lastOrNull { it.start <= position }
+
+    companion object {
+        /** Only a listing from A to Z has letters to jump to. */
+        fun applies(query: LibraryQuery): Boolean = query.sort == LibraryQuery.ByTitle
+
+        internal fun of(letters: List<RawLetter>): LetterIndex {
+            var start = 0
+            return LetterIndex(letters.filter { it.size > 0 }.map { letter -> LetterStart(letter.title, start).also { start += letter.size } })
+        }
+    }
+}
 
 private const val TYPE = "type"
 private const val SORT = "sort"

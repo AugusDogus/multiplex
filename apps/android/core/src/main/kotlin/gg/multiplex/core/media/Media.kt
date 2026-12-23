@@ -161,7 +161,29 @@ data class MediaInfo(
 
 /** A Plex tag: a genre, a director, or a cast member with the [role] they play. */
 @Serializable
-data class Tag(val tag: String, val role: String? = null, val thumb: String? = null)
+data class Tag(
+    val tag: String,
+    val role: String? = null,
+    val thumb: String? = null,
+    /** The listing parameter for everything with this tag, such as `actor=5`. */
+    val filter: String? = null,
+)
+
+/** One picture of an item by what it is for: `coverPoster`, `background`, `clearLogo`. */
+@Serializable
+data class ItemImage(val type: String, val url: String)
+
+/** `Chapter` from `?includeChapters=1`, offsets in milliseconds on the media timeline. */
+@Serializable
+data class Chapter(
+    val startTimeOffset: Long,
+    val endTimeOffset: Long? = null,
+    val index: Int? = null,
+    val tag: String? = null,
+    val thumb: String? = null,
+) {
+    val label: String get() = tag?.takeIf(String::isNotBlank) ?: index?.let { "Chapter $it" } ?: "Chapter"
+}
 
 @Serializable
 data class MediaItem(
@@ -210,6 +232,8 @@ data class MediaItem(
     @SerialName("Role") val roles: List<Tag> = emptyList(),
     @SerialName("Media") val media: List<MediaInfo> = emptyList(),
     @SerialName("Marker") val markers: List<Marker> = emptyList(),
+    @SerialName("Chapter") val chapters: List<Chapter> = emptyList(),
+    @SerialName("Image") val images: List<ItemImage> = emptyList(),
 ) {
     val firstPart: Part? get() = media.firstOrNull()?.parts?.firstOrNull()
 
@@ -246,6 +270,10 @@ data class MediaItem(
 /** A presented library: one Plex section mapped to a Multiplex media kind. */
 data class Library(val kind: MediaKind, val section: Section, val items: List<MediaItem>)
 
+/** Someone search found. [key] lists what they are in. */
+@Serializable
+data class HubPerson(val tag: String? = null, val key: String? = null, val thumb: String? = null, val librarySectionTitle: String? = null)
+
 /** A `/hubs/...` row (Continue Watching, or one search result type such as `movie` or `episode`). */
 @Serializable
 data class Hub(
@@ -258,6 +286,8 @@ data class Hub(
     /** Whether [key] holds more than [items]. */
     @Serializable(with = LenientBoolean::class) val more: Boolean = false,
     @SerialName("Metadata") val items: List<MediaItem> = emptyList(),
+    /** People and tags, which search lists instead of items. */
+    @SerialName("Directory") val people: List<HubPerson> = emptyList(),
 ) {
     /** The path of the full grid, when there is more to see than the row shows. */
     val fullKey: String? get() = key?.takeIf { items.isNotEmpty() && (more || (size ?: 0) > items.size) }
@@ -331,6 +361,8 @@ data class EpgAiring(
     val endsAtMs: Long,
     val onAir: Boolean,
     val partKey: String?,
+    /** What is on, as the guide describes it; null when all that is known is the title. */
+    val program: MediaItem? = null,
 ) {
     companion object {
         /** Builds airings from a Plex `/{epg}/grid` response; entries without timing are dropped. */
@@ -346,7 +378,7 @@ data class EpgAiring(
                 val begins = media.beginsAt?.times(1_000) ?: fallback?.start ?: return@mapNotNull null
                 val ends = media.endsAt?.times(1_000) ?: fallback?.endExclusive ?: return@mapNotNull null
                 if (ends <= begins) return@mapNotNull null
-                EpgAiring(item.ratingKey, channel, item.title, begins, ends, media.onAir ?: (fallback != null), media.parts.firstOrNull()?.key)
+                EpgAiring(item.ratingKey, channel, item.title, begins, ends, media.onAir ?: (fallback != null), media.parts.firstOrNull()?.key, item)
             }
         }
     }

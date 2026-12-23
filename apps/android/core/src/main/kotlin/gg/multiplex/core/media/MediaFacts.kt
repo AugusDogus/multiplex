@@ -95,6 +95,15 @@ object MediaFacts {
     /** The art behind a page; a title without any uses its poster. */
     fun backdrop(item: MediaItem): String? = item.art ?: item.grandparentArt ?: poster(item)
 
+    /** The title drawn as art over a clear background, when the server has it. */
+    fun titleArt(item: MediaItem): String? = item.images.firstOrNull { it.type == "clearLogo" }?.url
+
+    /** The listing of everything [person] is in, in the same library as [item]. */
+    fun castPath(item: MediaItem, person: Tag): String? {
+        val section = item.librarySectionID ?: return null
+        return person.filter?.takeIf(String::isNotBlank)?.let { "/library/sections/$section/all?$it" }
+    }
+
     /** The lines under a card's title. An episode gives its name and number; an undated item says what it is. */
     fun cardLines(item: MediaItem): List<String> = when (item.type) {
         "episode" -> listOfNotNull(item.title.takeIf { it != title(item) }, MediaFormat.episodeCode(item.parentIndex, item.index))

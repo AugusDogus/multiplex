@@ -10,12 +10,17 @@ import kotlinx.coroutines.coroutineScope
 /** One result and the server that has it. */
 data class SearchHit(val server: VerifiedServer, val item: MediaItem)
 
+/** A person found on [server]; [path] lists what they are in there. */
+data class PersonHit(val server: VerifiedServer, val name: String, val path: String, val thumb: String?, val library: String?)
+
 data class SearchGroup(val title: String, val hits: List<SearchHit>)
 
 /** What every connected server found. A server that could not answer is named in [failures] and hides nothing. */
-data class SearchResults(val groups: List<SearchGroup>, val failures: List<PlexError>) {
+data class SearchResults(val groups: List<SearchGroup>, val failures: List<PlexError>, val people: List<PersonHit> = emptyList()) {
     companion object {
         private const val PER_GROUP = 10
+
+        private val PEOPLE = setOf("actor", "director")
 
         private val GROUPS = listOf(
             "Movies" to setOf("movie"),
@@ -35,6 +40,12 @@ data class SearchResults(val groups: List<SearchGroup>, val failures: List<PlexE
                     hits.filter { it.item.type in types }.take(PER_GROUP).ifEmpty { null }?.let { SearchGroup(title, it) }
                 },
                 failures = answers.mapNotNull { (_, answer) -> (answer as? PlexResult.Err)?.error },
+                people = answers.flatMap { (server, answer) ->
+                    (answer as? PlexResult.Ok)?.value.orEmpty().filter { it.type in PEOPLE }.flatMap { it.people }.mapNotNull { person ->
+                        val name = person.tag ?: return@mapNotNull null
+                        person.key?.let { PersonHit(server, name, it, person.thumb, person.librarySectionTitle) }
+                    }
+                }.distinctBy { it.server.machineIdentifier to it.path }.take(PER_GROUP),
             )
         }
 

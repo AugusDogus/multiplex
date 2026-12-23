@@ -150,7 +150,7 @@ class LibraryClient(private val http: PlexHttp) {
 
     /** Full metadata for one item, including `Media.Part.Stream` tracks and intro / credits markers. */
     suspend fun metadata(server: VerifiedServer, ratingKey: String): PlexResult<MediaItem> =
-        item(server, "/library/metadata/${encode(ratingKey)}?includeMarkers=1")
+        item(server, "/library/metadata/${encode(ratingKey)}?includeMarkers=1&includeChapters=1")
 
     /** In-progress items across every library, newest first, from `/hubs/continueWatching`. */
     suspend fun continueWatching(server: VerifiedServer): PlexResult<List<MediaItem>> =
@@ -205,6 +205,18 @@ class LibraryClient(private val http: PlexHttp) {
     /** The values [filter] offers, such as every genre in the section. */
     suspend fun filterValues(server: VerifiedServer, filter: BrowseFilter): PlexResult<List<FilterValue>> =
         pms(server, "Load ${filter.title} values", filter.key, FilterValuesBody.serializer()).map { it.values }
+
+    /** Where each letter starts in the listing [query] gives, in title order. */
+    suspend fun letters(server: VerifiedServer, sectionKey: String, query: LibraryQuery): PlexResult<LetterIndex> {
+        val parameters = query.parameters.joinToString("&") { (name, value) -> "${encode(name)}=${encode(value)}" }
+        return pms(server, "List letters in library section $sectionKey", "/library/sections/${encode(sectionKey)}/firstCharacter?$parameters", LettersBody.serializer())
+            .map { LetterIndex.of(it.letters) }
+    }
+
+    /** The rows of titles like [ratingKey]: similar ones, and more with its cast. */
+    suspend fun related(server: VerifiedServer, ratingKey: String, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
+        pms(server, "Load titles related to $ratingKey", "/library/metadata/${encode(ratingKey)}/related?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
+            .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
 
     /** The section's genres as art tiles; each opens the Library tab filtered to it. */
     suspend fun categories(server: VerifiedServer, sectionKey: String): PlexResult<List<LibraryCategory>> =
@@ -267,7 +279,7 @@ class LibraryClient(private val http: PlexHttp) {
     /** Global search; each non-empty hub is one result type (movies, shows, episodes, artists, photos...). */
     suspend fun search(server: VerifiedServer, query: String): PlexResult<List<Hub>> =
         pms(server, "Search ${server.name}", "/hubs/search?query=${encode(query)}&limit=$SEARCH_LIMIT&includeCollections=0", HubsBody.serializer())
-            .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
+            .map { body -> body.hubs.filter { it.items.isNotEmpty() || it.people.isNotEmpty() } }
 
     /**
      * Reports the playhead to PMS so resume points, Continue Watching and "Now Playing" stay current.
@@ -434,6 +446,18 @@ class LibraryClient(private val http: PlexHttp) {
                 url.newBuilder().setQueryParameter("download", "1").setQueryParameter("X-Plex-Token", server.accessToken).build().toString()
             }
         }
+
+        /** Title art scaled to fit, as PNG: the default JPEG would fill its clear background. */
+        fun titleArtUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? =
+            server.uri.toHttpUrlOrNull()?.newBuilder()
+                ?.encodedPath("/photo/:/transcode")
+                ?.addQueryParameter("width", width.roundToInt().toString())
+                ?.addQueryParameter("height", height.roundToInt().toString())
+                ?.addQueryParameter("format", "png")
+                ?.addQueryParameter("url", path)
+                ?.addQueryParameter("X-Plex-Token", server.accessToken)
+                ?.build()
+                ?.toString()
 
         /** Server-side image transcode for posters, stills, album art and photos. */
         fun imageUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? =
