@@ -59,6 +59,8 @@ cd apps/apple
 swift test                                                                                   # core on the host
 xcodebuild -project MultiplexApp.xcodeproj -scheme MultiplexiOS \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+xcodebuild -project MultiplexApp.xcodeproj -scheme MultiplexTVApp \
+  -destination 'platform=tvOS Simulator,name=Apple TV 4K (3rd generation)' build
 ```
 
 If you regenerate the project with [XcodeGen](https://github.com/yonaskolb/XcodeGen):

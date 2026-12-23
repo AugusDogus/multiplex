@@ -4,7 +4,9 @@
    version = "1.7">
    <BuildAction
       parallelizeBuildables = "YES"
-      buildImplicitDependencies = "YES">
+      buildImplicitDependencies = "YES"
+      buildArchitectures = "Automatic"
+      runPostActionsOnFailure = "NO">
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
@@ -14,8 +16,8 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "FF0000010000000000000001"
-               BuildableName = "Multiplex.app"
+               BlueprintIdentifier = "C1CF90CE5C3F45B75CD4231C"
+               BuildableName = "MultiplexiOS.app"
                BlueprintName = "MultiplexiOS"
                ReferencedContainer = "container:MultiplexApp.xcodeproj">
             </BuildableReference>
@@ -27,7 +29,20 @@
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES"
-      shouldAutocreateTestPlan = "YES">
+      onlyGenerateCoverageForSpecifiedTargets = "NO">
+      <MacroExpansion>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "C1CF90CE5C3F45B75CD4231C"
+            BuildableName = "MultiplexiOS.app"
+            BlueprintName = "MultiplexiOS"
+            ReferencedContainer = "container:MultiplexApp.xcodeproj">
+         </BuildableReference>
+      </MacroExpansion>
+      <Testables>
+      </Testables>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
@@ -43,12 +58,14 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "FF0000010000000000000001"
-            BuildableName = "Multiplex.app"
+            BlueprintIdentifier = "C1CF90CE5C3F45B75CD4231C"
+            BuildableName = "MultiplexiOS.app"
             BlueprintName = "MultiplexiOS"
             ReferencedContainer = "container:MultiplexApp.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
@@ -60,12 +77,14 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "FF0000010000000000000001"
-            BuildableName = "Multiplex.app"
+            BlueprintIdentifier = "C1CF90CE5C3F45B75CD4231C"
+            BuildableName = "MultiplexiOS.app"
             BlueprintName = "MultiplexiOS"
             ReferencedContainer = "container:MultiplexApp.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </ProfileAction>
    <AnalyzeAction
       buildConfiguration = "Debug">
