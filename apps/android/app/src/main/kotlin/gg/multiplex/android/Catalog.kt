@@ -6,6 +6,7 @@ import gg.multiplex.core.media.FilterValue
 import gg.multiplex.core.media.BrowseFilter
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.ItemsPage
+import gg.multiplex.core.media.LetterIndex
 import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.LibraryQuery
@@ -52,11 +53,22 @@ class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (
         if (_state.value.error != null) load()
     }
 
-    private fun load() {
+    /** Loads everything up to and including [position] in one request, for jumping ahead. False when it could not be reached. */
+    suspend fun reach(position: Int): Boolean {
+        job?.join()
+        val current = _state.value
+        if (position < current.items.size) return true
+        if (current.done) return false
+        load(maxOf(PAGE_SIZE, position + PAGE_SIZE - current.items.size))
+        job?.join()
+        return position < _state.value.items.size
+    }
+
+    private fun load(size: Int = PAGE_SIZE) {
         _state.update { it.copy(loading = true, error = null) }
         job = scope.launch {
             val start = _state.value.items.size
-            when (val page = fetch(Page(start, PAGE_SIZE))) {
+            when (val page = fetch(Page(start, size))) {
                 is PlexResult.Err -> _state.update { it.copy(loading = false, error = page.error) }
                 is PlexResult.Ok -> _state.update { state ->
                     val items = (state.items + page.value.items).distinctBy { it.ratingKey }
@@ -118,6 +130,27 @@ class LibraryBrowser(
 
     private val _items = MutableStateFlow(listing(_query.value))
     val items: StateFlow<PagedItems> = _items.asStateFlow()
+
+    /** The alphabet of the listing on screen; empty when it is not in title order, or the server does not say. */
+    private val _letters = MutableStateFlow(LetterIndex(emptyList()))
+    val letters: StateFlow<LetterIndex> = _letters.asStateFlow()
+
+    fun loadLetters() {
+        val query = _query.value
+        _letters.value = LetterIndex(emptyList())
+        if (!LetterIndex.applies(query)) return
+        scope.launch {
+            val loaded = client.letters(server, section.key, query)
+            if (loaded is PlexResult.Ok && query == _query.value) _letters.value = loaded.value
+        }
+    }
+
+    /** Loads every tab, for screens that only show the ones with something in them. */
+    fun loadAll() {
+        load(_hubs) { client.sectionHubs(server, section.key) }
+        load(_collections) { client.collections(server, section.key) }
+        load(_categories) { client.categories(server, section.key) }
+    }
 
     private fun listing(query: LibraryQuery) = PagedItems(scope) { page -> client.browse(server, section.key, query, page) }
 
@@ -186,6 +219,8 @@ data class ItemDetails(
     val item: MediaItem,
     /** Null until they load; empty for items that hold nothing. */
     val children: List<MediaItem>? = null,
+    /** Rows of titles like it, for screens that ask for them. */
+    val related: List<Hub> = emptyList(),
     val target: PlayState = PlayState.Loading,
     val error: PlexError? = null,
 )
@@ -258,6 +293,12 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
                 is PlexResult.Ok -> current.copy(target = target.value?.let(PlayState::Ready) ?: PlayState.Nothing)
             }
         }
+    }
+
+    /** Adds what is like [item] to its page. Extra rows are not worth a message when they fail. */
+    suspend fun loadRelated(server: VerifiedServer, item: MediaItem) {
+        val related = client.related(server, item.ratingKey)
+        if (related is PlexResult.Ok) entry(server, item).update { it.copy(related = related.value) }
     }
 
     /** Applies a confirmed change on [server] to everything already loaded from it. */

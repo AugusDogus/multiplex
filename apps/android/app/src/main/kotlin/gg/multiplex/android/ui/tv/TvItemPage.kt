@@ -1,0 +1,206 @@
+package gg.multiplex.android.ui.tv
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.ItemDetails
+import gg.multiplex.android.PlayState
+import gg.multiplex.android.ui.screens.listSummary
+import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.MediaFormat
+import gg.multiplex.core.media.MediaItem
+import kotlinx.coroutines.launch
+
+/** How many of the cast a page lists. */
+private const val MAX_CAST = 20
+private const val CAST = "cast"
+private const val RETRY = "retry"
+
+/** The rows under a title's actions that are cards: seasons or albums, then the cast, then titles like it. */
+internal fun itemShelves(server: VerifiedServer, details: ItemDetails): List<TvShelf> {
+    val item = details.item
+    val children = details.children.orEmpty()
+    val seasons = children.filter { it.type == "season" }.map { season ->
+        TvCardModel.Title(server, season, captions = listOfNotNull(season.leafCount?.takeIf { it > 0 }?.let(MediaFacts::episodeCount)))
+    }
+    val albums = children.filter { it.type == "album" }.map { TvCardModel.Title(server, it, captions = listOfNotNull(it.year?.toString())) }
+    val cast = item.roles.take(MAX_CAST).mapIndexed { index, person -> TvCardModel.Person(server, person.tag, person.role, person.thumb, MediaFacts.castPath(item, person), key = "$index:${person.tag}") }
+    return (
+        listOf(
+            TvShelf("seasons", MediaFacts.seasonCount(seasons.size).replaceFirstChar(Char::uppercaseChar).takeIf { seasons.size == 1 } ?: "Seasons", seasons, captioned = true),
+            TvShelf("albums", "Albums", albums, captioned = true),
+            TvShelf(CAST, "Cast", cast, captioned = true),
+        ) + hubShelves(details.related, server, prefix = "related:")
+    ).filter { it.cards.isNotEmpty() }
+}
+
+/** Items that hold others which are listed one under another, and those shown as a grid. */
+private val LISTS = setOf("album", "playlist")
+private val GRIDS = setOf("collection", "photoalbum")
+
+/** One title's page. A season has its own, built around its episodes. */
+@Composable
+internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    if (page.item.type == "season") return TvSeasonPage(page, viewModel, nav, active)
+    val server = page.server
+    val version by viewModel.progressVersion.collectAsStateWithLifecycle()
+    val details by remember(page.key) { viewModel.catalog.details(server, page.item) }.collectAsStateWithLifecycle()
+    LaunchedEffect(page.key, version) { viewModel.loadDetails(server, page.item) }
+    LaunchedEffect(page.key) { if (page.item.type == "movie" || page.item.type == "show" || page.item.type == "episode") viewModel.catalog.loadRelated(server, page.item) }
+    val scope = rememberCoroutineScope()
+    val item = details.item
+    val watchlist = rememberWatchlistToggle(item, viewModel)
+    val actions = itemActions(item, details.target, watchlist)
+    val children = details.children.orEmpty()
+    val shelves = remember(details) { itemShelves(server, details) }
+    val grid = remember(children, item.type) { if (item.type in GRIDS) TvGridModel.of(cardsOf(server, children)) else null }
+    val tracks = if (item.type in LISTS) children else emptyList()
+    val failed = details.error?.takeIf { details.children == null }
+    val focus = nav.focus(page)
+    val stage = TvStage.of(server, item, page = true)
+    OnStage(stage)
+
+    val rows = listOf(actionsRow(actions)) +
+        listOfNotNull(FocusRow(RETRY, listOf(RETRY)).takeIf { failed != null }) +
+        tracks.mapIndexed { index, track -> trackRow(index, track) } +
+        grid?.rows.orEmpty().map { it.copy(start = false) } +
+        shelves.map { it.row.copy(start = false) }
+    TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+        TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabbed = false)))
+        Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
+            TvColumn(rows.map { it.key }) {
+                item(key = ACTIONS) { TvActions(server, item, details.target, actions, watchlist, viewModel, nav, siblings = children) }
+                if (failed != null) {
+                    item(key = RETRY) {
+                        Column(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.half)) {
+                            Text(failed.message, Modifier.width(Tv.copyWidth), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.warning)
+                            TvButton(FocusSpot(RETRY, RETRY), "Retry", { scope.launch { viewModel.loadDetails(server, page.item) } })
+                        }
+                    }
+                }
+                if (details.children == null && failed == null && !plays(item)) item(key = SKELETON) { ChildrenSkeleton() }
+                tracks.forEachIndexed { index, track -> item(key = trackRow(index, track).key) { TrackRow(index, track, item, onPlay = { nav.play(server, track, children) }, onOptions = { nav.openPanel(TvPanel.Options(server, track, onPage = false)) }) } }
+                if (grid != null) gridLines(grid, { Tv.safeX }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
+                shelves(shelves, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
+                if (details.children?.isEmpty() == true && !plays(item) && shelves.isEmpty()) {
+                    item(key = "empty") { Text("Nothing in ${item.title} yet.", Modifier.padding(start = Tv.inset), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChildrenSkeleton() {
+    androidx.compose.foundation.layout.Row(Modifier.padding(start = Tv.inset, top = shelfHeader), Arrangement.spacedBy(Tv.gap)) { repeat(MultiplexColumns) { TvSkeletonShape(CardShape.Poster) } }
+}
+
+private const val MultiplexColumns = 6
+
+private fun trackRow(index: Int, track: MediaItem) = "$index:${track.ratingKey}".let { FocusRow("track:$it", listOf(it)) }
+
+/** A song on an album, or an entry in a playlist. Pressing it plays from there on. */
+@Composable
+private fun TrackRow(index: Int, track: MediaItem, parent: MediaItem, onPlay: () -> Unit, onOptions: () -> Unit) {
+    val row = trackRow(index, track)
+    val album = parent.type == "album"
+    TvRowItem(
+        FocusSpot(row.key, row.items.single()),
+        MediaFacts.title(track),
+        onPlay,
+        Modifier.padding(start = Tv.inset - Tv.gap + Tv.quarter, end = Tv.safeX).fillMaxWidth().height(if (album) Tv.menuItem else Tv.menuItem + Tv.half).onMenuKey(onOptions),
+        detail = if (album) null else MediaFacts.cardLines(track).joinToString(" · ").takeIf(String::isNotBlank),
+        value = track.duration?.takeIf { it > 0 }?.let(MediaFormat::duration),
+        leading = { Text((if (album) track.index ?: (index + 1) else index + 1).toString(), Modifier.width(Tv.railItem), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1) },
+        onLongClick = onOptions,
+    )
+}
+
+private const val EPISODES = "episodes"
+
+/**
+ * A season: tabs for every season, one row of episode stills, and the focused episode's actions
+ * right below it. The title block follows the episode, so nothing here opens a further page.
+ */
+@Composable
+private fun TvSeasonPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    val server = page.server
+    val version by viewModel.progressVersion.collectAsStateWithLifecycle()
+    var open by rememberSaveable(page.key) { mutableStateOf(page.item.ratingKey) }
+    val show = remember(page.key) {
+        page.item.parentRatingKey?.let { MediaItem(it, "/library/metadata/$it", "show", page.item.parentTitle ?: page.item.title) }
+    }
+    val siblings = show?.let { remember(it) { viewModel.catalog.details(server, it) }.collectAsStateWithLifecycle().value.children }.orEmpty().filter { it.type == "season" }
+    LaunchedEffect(page.key, version) { show?.let { viewModel.loadDetails(server, it) } }
+    val season = siblings.firstOrNull { it.ratingKey == open } ?: page.item
+    val details by remember(open) { viewModel.catalog.details(server, season) }.collectAsStateWithLifecycle()
+    LaunchedEffect(open, version) { viewModel.loadDetails(server, season) }
+
+    val focus = nav.focus(page)
+    val row = "$EPISODES:$open"
+    val episodes = details.children?.filter { it.type == "episode" }
+    // A season opens on the episode to watch next.
+    val next = (details.target as? PlayState.Ready)?.item?.ratingKey
+    LaunchedEffect(row, next) { if (next != null) focus.prefer(FocusSpot(row, next)) }
+    LaunchedEffect(open) { focus.remember(FocusSpot(TABS, open)) }
+    // Reading what is focused keeps the title block and the actions on the same episode.
+    val inRow = focus.current?.takeIf { it.row == row }?.item ?: focus.itemIn(row)
+    val episode = episodes?.firstOrNull { it.ratingKey == inRow } ?: episodes?.firstOrNull()
+    val watchlist = null
+    val actions = episode?.let { itemActions(it, PlayState.Ready(it), watchlist) }.orEmpty()
+    val tabs = siblings.map { TvTab(it.ratingKey, it.title) }
+    val stage = episode?.let { TvStage.of(server, it) }?.copy(titleArt = MediaFacts.titleArt(season) ?: MediaFacts.titleArt(episode)) ?: TvStage.of(server, season)
+    OnStage(stage)
+
+    val content = when {
+        episodes == null && details.error == null -> SkeletonRows
+        episodes.isNullOrEmpty() -> MessageRows
+        else -> listOf(FocusRow(row, episodes.map { it.ratingKey }, start = true), actionsRow(actions, start = false))
+    }
+    val scope = rememberCoroutineScope()
+    TvFocusScope(
+        focus,
+        listOfNotNull(tabsRow(tabs).takeIf { tabs.size > 1 }) + content,
+        active,
+        Modifier.fillMaxSize(),
+        onEdge = menuEdge(nav),
+    ) {
+        if (tabs.size > 1) PageTabs(TvTabSet(tabs, open) { open = it })
+        TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs.size > 1)))
+        Column(Modifier.padding(top = Tv.shelfTop), verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+            when {
+                episodes == null && details.error == null -> TvShelvesSkeleton("Loading ${season.title}", shape = CardShape.Still)
+                episodes.isNullOrEmpty() -> TvMessage(details.error?.message ?: "No episodes in ${season.title} yet.", { scope.launch { viewModel.loadDetails(server, season) } })
+                else -> {
+                    ShelfTitle(MediaFacts.episodeCount(episodes.size).replaceFirstChar(Char::uppercaseChar), Modifier.padding(start = Tv.inset))
+                    TvRow(row, episodes, key = { it.ratingKey }) { entry ->
+                        val card = TvCardModel.Title(server, entry, CardShape.Still)
+                        TvModelCard(FocusSpot(row, entry.ratingKey), card, captioned = false, onOpen = { nav.play(server, entry) }, onOptions = { nav.openOptions(card) })
+                    }
+                    if (episode != null) TvActions(server, episode, PlayState.Ready(episode), actions, watchlist, viewModel, nav, Modifier.padding(top = Tv.gap - Tv.quarter))
+                }
+            }
+        }
+    }
+}

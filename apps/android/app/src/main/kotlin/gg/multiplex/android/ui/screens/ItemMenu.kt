@@ -47,6 +47,7 @@ import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discover.WatchlistItem
+import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.PlaylistType
@@ -134,6 +135,23 @@ data class WatchlistToggle(val entry: WatchlistItem, val onList: Boolean, val sa
 
 const val CONFIRM_DELETE = "Tap again to delete"
 
+/** Does what [action] says to [item]. Playlists and info open in a sheet of their own through [onSheet]. */
+internal fun runItemAction(action: ItemAction, server: VerifiedServer, item: MediaItem, watchlist: WatchlistToggle?, viewModel: AppViewModel, onSheet: (ItemSheet) -> Unit) {
+    when (action) {
+        ItemAction.WatchTogether -> viewModel.pickFriends(server, item)
+        ItemAction.PlayNext -> viewModel.queue(server, item, next = true)
+        ItemAction.AddToQueue -> viewModel.queue(server, item, next = false)
+        ItemAction.AddToPlaylist -> onSheet(ItemSheet.Playlists(server, item))
+        ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
+        ItemAction.MarkWatched -> viewModel.markWatched(server, item, true)
+        ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
+        ItemAction.Download -> viewModel.download(server, item)
+        ItemAction.CancelDownload, ItemAction.DeleteDownload -> viewModel.deleteDownload(server, item)
+        ItemAction.GetInfo -> onSheet(ItemSheet.Info(server, item))
+        ItemAction.RemoveFromContinueWatching -> viewModel.removeFromContinueWatching(server, item)
+    }
+}
+
 /** [item]'s menu, anchored to its caller. It reads what is playing only when it opens. */
 @Composable
 internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit, onPage: Boolean = false) {
@@ -152,19 +170,7 @@ internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolea
                 return
             }
             onDismiss()
-            when (action) {
-                ItemAction.WatchTogether -> viewModel.pickFriends(server, item)
-                ItemAction.PlayNext -> viewModel.queue(server, item, next = true)
-                ItemAction.AddToQueue -> viewModel.queue(server, item, next = false)
-                ItemAction.AddToPlaylist -> nav.sheet = ItemSheet.Playlists(server, item)
-                ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
-                ItemAction.MarkWatched -> viewModel.markWatched(server, item, true)
-                ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
-                ItemAction.Download -> viewModel.download(server, item)
-                ItemAction.CancelDownload, ItemAction.DeleteDownload -> viewModel.deleteDownload(server, item)
-                ItemAction.GetInfo -> nav.sheet = ItemSheet.Info(server, item)
-                ItemAction.RemoveFromContinueWatching -> viewModel.removeFromContinueWatching(server, item)
-            }
+            runItemAction(action, server, item, watchlist, viewModel) { nav.sheet = it }
         }
         itemMenu(item, watchlist, canQueue, download, onPage).forEach { (action, enabled) ->
             val warn = action == ItemAction.DeleteDownload && confirming

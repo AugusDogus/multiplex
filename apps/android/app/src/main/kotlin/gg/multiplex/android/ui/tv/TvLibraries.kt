@@ -1,0 +1,165 @@
+package gg.multiplex.android.ui.tv
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.Home
+import gg.multiplex.android.LibrarySource
+import gg.multiplex.android.Remote
+import gg.multiplex.android.ServerShelf
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.screens.downloadedItems
+import gg.multiplex.android.ui.screens.episodeNumber
+import gg.multiplex.android.ui.screens.timeLeft
+import gg.multiplex.android.ui.theme.Multiplex
+
+private const val LIBRARIES_ACROSS = 4
+
+/** The focus rows of every server's libraries, and the way to try one that did not answer again. */
+internal fun libraryRows(shelves: List<ServerShelf>): List<FocusRow> = shelves.flatMap { shelf ->
+    when (val libraries = shelf.libraries) {
+        is Remote.Loaded -> libraries.value.map { it.ref.saved }.chunked(LIBRARIES_ACROSS).mapIndexed { index, line -> FocusRow("${shelf.id}:$index", line, line = true) }
+        is Remote.Failed -> listOf(FocusRow("${shelf.id}:retry", listOf("retry"), line = true))
+        else -> emptyList()
+    }
+}
+
+/** Every library on every server. A long press pins one to the menu, here and in every Plex app. */
+@Composable
+internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
+    val rows = libraryRows(shelves)
+    OnStage(null)
+    TvFocusScope(nav.focus(TvPage.AllLibraries), rows.ifEmpty { SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+        PageTitle("All Libraries")
+        Box(Modifier.fillMaxSize().padding(top = gridTop)) {
+            if (rows.isEmpty()) return@Box Box(Modifier.padding(start = Tv.inset)) { TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading libraries", Modifier.size(gridCardWidth(LIBRARIES_ACROSS, Tv.safeX), Tv.action * 2)) }
+            // Server names ride along with their first line, so scrolling to a line shows whose it is.
+            TvColumn(rows.map { it.key }, rest = shelfHeader) {
+                shelves.forEach { shelf ->
+                    val libraries = shelf.libraries
+                    if (libraries is Remote.Loading || libraries is Remote.Idle) item(key = shelf.id) { ServerName(shelf.name) { BusySpinner(Modifier.size(Tv.gap).semantics { contentDescription = "Connecting to ${shelf.name}" }) } }
+                    if (libraries is Remote.Failed) {
+                        item(key = "${shelf.id}:retry") {
+                            Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+                                ServerName(shelf.name)
+                                Row(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.gap), Alignment.CenterVertically) {
+                                    TvButton(FocusSpot("${shelf.id}:retry", "retry"), "Retry", { viewModel.retryShelf(shelf.id) })
+                                    Text("This server did not answer. Its libraries are unchanged.", style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                    if (libraries is Remote.Loaded) {
+                        libraries.value.chunked(LIBRARIES_ACROSS).forEachIndexed { index, line ->
+                            item(key = "${shelf.id}:$index") {
+                                Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+                                    if (index == 0) ServerName(shelf.name)
+                                    Row(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.gap)) {
+                                        line.forEach { source ->
+                                            LibraryTile(FocusSpot("${shelf.id}:$index", source.ref.saved), source, pinned = source.pin?.let { pins.isPinned(it.identity) } == true, onOpen = { nav.select(libraryPage(source)) }) { nav.openPanel(TvPanel.LibraryOptions(source)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerName(name: String, trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.padding(start = Tv.inset).height(Tv.railItem), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
+        Text(name, style = MaterialTheme.typography.titleMedium, color = Multiplex.palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        trailing()
+    }
+}
+
+@Composable
+private fun LibraryTile(spot: FocusSpot, source: LibrarySource.OnServer, pinned: Boolean, onOpen: () -> Unit, onOptions: () -> Unit) {
+    TvPressable(spot, onOpen, Modifier.width(gridCardWidth(LIBRARIES_ACROSS, Tv.safeX)).onMenuKey(onOptions), shape = Tv.panelShape, container = Multiplex.palette.surface2, onLongClick = onOptions) {
+        Row(Modifier.fillMaxWidth().height(Tv.action + Tv.gap).padding(horizontal = Tv.gap), Arrangement.spacedBy(Tv.half + Tv.quarter), Alignment.CenterVertically) {
+            Icon(libraryIcon(source.kind), null, Modifier.size(Tv.gap + Tv.quarter))
+            Text(source.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (pinned) Icon(Icons.Default.PushPin, "Pinned", Modifier.size(Tv.gap - Tv.quarter), tint = LocalContentColor.current)
+        }
+    }
+}
+
+/** Finished downloads, which play from this device. */
+@Composable
+internal fun TvDownloadsPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    val copies = downloadedItems(home, viewModel)
+    val grid = remember(copies) { TvGridModel.of(copies.map { (server, item) -> TvCardModel.Title(server, item, key = "${server.machineIdentifier}/${item.ratingKey}") }) }
+    OnStage(null)
+    TvFocusScope(nav.focus(TvPage.Downloads), grid.rows.ifEmpty { MessageRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+        PageTitle("Downloads", "On this device")
+        Box(Modifier.fillMaxSize().padding(top = gridTop)) {
+            if (grid.lines.isEmpty()) return@Box TvMessage("Nothing downloaded yet. Choose Download in a movie or episode's options to keep it on this device.", { nav.select(TvPage.Home) }, action = "Go to Home")
+            TvGridColumn(grid.lines.map { it.key }) {
+                gridLines(grid, { Tv.safeX }, onOpen = { card -> (card as? TvCardModel.Title)?.let { nav.play(it.server, it.item) } }, onOptions = nav::openOptions)
+            }
+        }
+    }
+}
+
+/** This profile's copies when no server can be reached: a list, since there is no artwork to draw. */
+@Composable
+internal fun TvOfflineLibrary(copies: List<DownloadState.Done>, viewModel: AppViewModel, active: Boolean, onPlay: (DownloadState.Done) -> Unit, onBack: () -> Unit) {
+    val progress by viewModel.offlineProgress.collectAsStateWithLifecycle()
+    val focus = remember { TvFocus() }
+    BackHandler(enabled = active, onBack = onBack)
+    val rows = copies.map { it.file.absolutePath }.map { FocusRow(it, listOf(it)) }
+    TvFocusScope(focus, rows, active, Modifier.fillMaxSize()) {
+        PageTitle("Offline Downloads")
+        Box(Modifier.fillMaxSize().padding(top = gridTop)) {
+            TvColumn(rows.map { it.key }, rest = gridRest, gap = Tv.quarter) {
+                copies.forEach { copy ->
+                    val key = copy.file.absolutePath
+                    item(key = key) {
+                        val item = copy.record.item
+                        val position = progress.resume(copy.record.key)?.positionMs ?: item.viewOffset
+                        TvRowItem(
+                            FocusSpot(key, key),
+                            listOfNotNull(item.grandparentTitle, item.title).joinToString(" · "),
+                            { onPlay(copy) },
+                            Modifier.padding(start = Tv.inset, end = Tv.safeX).fillMaxWidth().height(Tv.menuItem + Tv.half),
+                            detail = listOfNotNull(copy.record.serverName, episodeNumber(item), position?.let { timeLeft(item.copy(viewOffset = it)) }).joinToString(" · "),
+                            leading = { Icon(Icons.Default.PlayArrow, null, Modifier.size(Tv.gap)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

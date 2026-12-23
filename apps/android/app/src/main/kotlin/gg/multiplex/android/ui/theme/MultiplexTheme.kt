@@ -34,6 +34,7 @@ import gg.multiplex.tokens.MultiplexTypeRole
 import gg.multiplex.tokens.toColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 /** Phones and tablets are Tier 1: blur, alpha layers, springs, light mode. */
 val AppTier = MultiplexTier.Tier1
@@ -126,9 +127,13 @@ private data class TypeSpec(
  * screens use these phone proportions instead, floored at the tier's minimum text size so no
  * caption drops below the token floor (12 on Tier 1).
  */
-private fun typeStyle(spec: TypeSpec, viewport: Viewport): TextStyle {
+private fun typeStyle(spec: TypeSpec, viewport: Viewport, tier: MultiplexTier): TextStyle {
     val floor = MultiplexTokens.Typography.minTextPx(AppTier).toFloat()
-    val size = if (viewport.isExpanded) {
+    val size = if (tier != AppTier) {
+        // Ten-foot tiers floor text in pixels of their logical screen, so the size is found there and scaled.
+        val caps = MultiplexTokens.capabilities(tier)
+        viewport.logical(MultiplexTokens.Typography.size(spec.role, caps.logicalHeight.dp, tier).value.roundToInt(), caps).value
+    } else if (viewport.isExpanded) {
         MultiplexTokens.Typography.size(spec.role, viewport.height, AppTier).value
     } else {
         maxOf(spec.compactSp, floor)
@@ -143,9 +148,9 @@ private fun typeStyle(spec: TypeSpec, viewport: Viewport): TextStyle {
     )
 }
 
-private fun tokenTypography(viewport: Viewport): Typography {
-    val regular = FontWeight(MultiplexTokens.Typography.weight(AppTier))
-    fun style(spec: TypeSpec) = typeStyle(spec, viewport)
+internal fun tokenTypography(viewport: Viewport, tier: MultiplexTier = AppTier): Typography {
+    val regular = FontWeight(MultiplexTokens.Typography.weight(tier))
+    fun style(spec: TypeSpec) = typeStyle(spec, viewport, tier)
     // Hero titles and phone screen titles (Library).
     val display = style(TypeSpec(MultiplexTypeRole.Display, 28f, 34f, FontWeight.Bold, trackingSp = -0.5f))
     val headline = style(TypeSpec(MultiplexTypeRole.Title, 24f, 30f, FontWeight.SemiBold, trackingSp = -0.5f))
@@ -177,7 +182,7 @@ private fun tokenTypography(viewport: Viewport): Typography {
 }
 
 @Composable
-private fun rememberReducedMotion(): Boolean {
+internal fun rememberReducedMotion(): Boolean {
     val resolver = LocalContext.current.contentResolver
     return remember(resolver) { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
 }

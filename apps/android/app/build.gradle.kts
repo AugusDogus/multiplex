@@ -61,7 +61,10 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // The TV focus tests lay real Compose trees out on the JVM.
+        unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
+            test.maxParallelForks = 4
             val contract = rootProject.layout.projectDirectory.file("../../spec/conformance/parity.contract.json")
             test.inputs.file(contract).withPropertyName("parityContract")
             // The parity sweep also reads the app's own sources for banned copy.
@@ -91,6 +94,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
+    implementation(libs.tv.material)
     implementation(libs.compose.material.icons.extended)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
@@ -111,6 +115,10 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(libs.robolectric)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)

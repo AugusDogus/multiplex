@@ -81,7 +81,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-data class LiveTv(val dvr: Dvr, val channels: List<Channel>, val guide: List<EpgAiring>, val windowStartMs: Long, val windowEndMs: Long)
+data class LiveTv(val dvr: Dvr, val channels: List<Channel>, val guide: List<EpgAiring>, val windowStartMs: Long, val windowEndMs: Long) {
+    /** Whether the guide still starts at the present half hour; an app left open all evening outlives it. */
+    fun isCurrent(nowMs: Long): Boolean = nowMs - windowStartMs in 0 until 2 * MultiplexTokens.Primitive.EpgSlotMinutes * 60_000L
+}
 
 data class Home(
     val session: Session,
@@ -127,6 +130,12 @@ sealed interface Phase {
 sealed interface RoomRequest {
     data class Joining(val roomId: String) : RoomRequest
     data class Starting(val ratingKey: String) : RoomRequest
+}
+
+/** Something on its way to the player: a title being looked up, or a channel being tuned, which can take over ten seconds. */
+sealed interface Opening {
+    data class Title(val ratingKey: String) : Opening
+    data class Channel(val airing: EpgAiring) : Opening
 }
 
 /** What a room plays, on whichever server of the account its source names. */
@@ -227,6 +236,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _playing = MutableStateFlow<PlayingDetails?>(null)
     val playing: StateFlow<PlayingDetails?> = _playing.asStateFlow()
+
+    /** What is on its way to the player; null once it plays or could not. */
+    private val _opening = MutableStateFlow<Opening?>(null)
+    val opening: StateFlow<Opening?> = _opening.asStateFlow()
 
     /** Bumps whenever watch state may have changed on the server, so open lists can reload. */
     private val _progressVersion = MutableStateFlow(0)
@@ -835,7 +848,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The guide of [server]: the current server's is already loaded. */
     suspend fun liveTv(server: VerifiedServer): LiveTv? =
-        home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }?.liveTv ?: loadLiveTv(server)
+        home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }?.liveTv?.takeIf { it.isCurrent(System.currentTimeMillis()) } ?: loadLiveTv(server)
 
     /** Loads everything [item]'s page shows. */
     suspend fun loadDetails(server: VerifiedServer, item: MediaItem) = catalog.load(server, item)
@@ -941,7 +954,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val key = scope.key(item.ratingKey)
         val resume = offlineProgress.value.of(key)?.positionMs
             ?: offlineProgress.value.resume(key)?.positionMs?.takeIf { graph.downloads.local(key)?.item == item }
-        playbackRequests.open { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0, server = server) }
+        playbackRequests.open { opening(Opening.Title(item.ratingKey)) { play(item, siblings, autoPlay, startMs ?: resume ?: item.viewOffset ?: 0, server = server) } }
+    }
+
+    private suspend fun opening(what: Opening, block: suspend () -> Unit) {
+        _opening.value = what
+        try {
+            block()
+        } finally {
+            _opening.compareAndSet(what, null)
+        }
     }
 
     /** Only a verified, persisted identity may play its own copies after a cold-start failure. */
@@ -1198,11 +1220,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val tuned = graph.library.tune(server, dvr, airing.channelIdentifier)
-            if (scopeOn(server) != scope) return@launch
-            when (tuned) {
-                is PlexResult.Ok -> playChannel(server, airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
-                is PlexResult.Err -> _notice.value = tuned.error.message
+            opening(Opening.Channel(airing)) {
+                val tuned = graph.library.tune(server, dvr, airing.channelIdentifier)
+                if (scopeOn(server) != scope) return@opening
+                when (tuned) {
+                    is PlexResult.Ok -> playChannel(server, airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
+                    is PlexResult.Err -> _notice.value = tuned.error.message
+                }
             }
         }
     }

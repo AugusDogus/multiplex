@@ -242,41 +242,6 @@ private fun Rail(home: Home, nav: Navigator) {
     }
 }
 
-/** Opens a room's lobby once when it is created or joined, and closes it when the room is left. */
-@Composable
-private fun EnterRoom(room: TogetherState.InRoom?, nav: Navigator) {
-    val id = room?.room?.id
-    LaunchedEffect(id) {
-        if (id == null) {
-            nav.enteredRoom = null
-            nav.closeLobby()
-        } else if (nav.enteredRoom != id) {
-            nav.enteredRoom = id
-            nav.sheet = null
-            nav.youOpen = false
-            nav.playerOpen = false
-            nav.push(Page.Lobby)
-        }
-    }
-}
-
-/**
- * Takes a waiting lobby into the player when the room starts, whoever started it. Leaving the
- * player while the room goes on stays left: only the room starting again opens it.
- */
-@Composable
-private fun FollowRoom(room: TogetherState.InRoom, viewModel: AppViewModel, nav: Navigator) {
-    val snapshot by room.session.state.collectAsStateWithLifecycle()
-    // The snapshot is read first: it is what recomposes this, and the session flag alone would not.
-    val playing = !snapshot.machine.paused && room.session.hasAuthoritativeState
-    LaunchedEffect(room.session, playing) {
-        if (playing && room.itemRatingKey != null && nav.page == Page.Lobby && !nav.playerOpen) {
-            viewModel.reopenRoomVideo()
-            nav.playerOpen = true
-        }
-    }
-}
-
 /**
  * Non-interactive canvas fade at the bottom edge of phone screens, [height] tall: clear at the
  * top, [BOTTOM_PROTECTION_CAPSULE_ALPHA] at the floating capsule's middle, and solid canvas over

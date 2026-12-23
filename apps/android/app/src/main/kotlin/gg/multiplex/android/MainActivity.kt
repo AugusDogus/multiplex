@@ -19,6 +19,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.theme.MultiplexTheme
+import gg.multiplex.android.ui.tv.TvApp
+import gg.multiplex.android.ui.tv.TvTheme
+import gg.multiplex.android.ui.tv.isTelevision
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
@@ -75,8 +78,9 @@ class MainActivity : ComponentActivity() {
         inPictureInPicture = isInPictureInPictureMode
         // A recreated activity replays its launch intent; the token and room link were already consumed then.
         if (savedInstanceState == null) handle(intent)
+        val television = isTelevision(this)
         setContent {
-            MultiplexTheme { MultiplexApp(viewModel) }
+            if (television) TvTheme { TvApp(viewModel) } else MultiplexTheme { MultiplexApp(viewModel) }
         }
     }
 

@@ -1,0 +1,259 @@
+package gg.multiplex.android.ui.tv
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.DrawerValue
+import androidx.tv.material3.ModalNavigationDrawer
+import androidx.tv.material3.rememberDrawerState
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.Home
+import gg.multiplex.android.Phase
+import gg.multiplex.android.Remote
+import gg.multiplex.android.TogetherState
+import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.ui.EnterRoom
+import gg.multiplex.android.ui.FollowRoom
+import gg.multiplex.android.ui.OFFLINE
+import gg.multiplex.android.ui.primitives.Notice
+import gg.multiplex.android.ui.primitives.NoticeTimeout
+import gg.multiplex.android.ui.screens.LocalPhotoOrigin
+import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.tokens.MultiplexTokens
+
+/** Multiplex on a television: the phone's view model and playback under a ten-foot interface. */
+@Composable
+internal fun TvApp(viewModel: AppViewModel) {
+    val phase by viewModel.phase.collectAsStateWithLifecycle()
+    // The picker follows signing in, never an ordinary launch, and goes once someone is chosen.
+    var askWho by rememberSaveable { mutableStateOf(false) }
+    CompositionLocalProvider(LocalPhotoOrigin provides viewModel.photoOrigin) {
+        Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
+            when (val p = phase) {
+                Phase.Starting -> TvConnecting("Starting Multiplex")
+                is Phase.Connecting -> TvConnecting(p.message)
+                is Phase.SignIn -> {
+                    LaunchedEffect(Unit) { askWho = true }
+                    TvSignIn(p.step, viewModel::startLink)
+                }
+                is Phase.Failed -> TvFailure(viewModel, p)
+                // Everything under the shell belongs to one profile and one selected server.
+                is Phase.Ready -> key(p.home.scope) { TvShell(viewModel, p.home, askWho) { askWho = false } }
+            }
+            TvNotices(viewModel, Modifier.align(Alignment.BottomStart))
+        }
+    }
+}
+
+@Composable
+private fun TvFailure(viewModel: AppViewModel, failure: Phase.Failed) {
+    val states by viewModel.downloads.collectAsStateWithLifecycle()
+    val copies = remember(states, failure) { failure.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
+    var browsing by rememberSaveable(failure.offlineProfile) { mutableStateOf(false) }
+    val nav = remember { TvNavigator(viewModel) }
+    if (!browsing || copies.isEmpty()) {
+        TvFailed(failure.error.message, onRetry = { viewModel.retry(failure.retry) }, onSignOut = viewModel::signOut, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
+        return
+    }
+    val playing = nav.playerOpen || nav.musicOpen
+    TvOfflineLibrary(
+        copies,
+        viewModel,
+        active = !playing,
+        onPlay = { copy ->
+            viewModel.openOffline(copy.record.key)
+            if (copy.item.type == "track") nav.musicOpen = true else nav.playerOpen = true
+        },
+        onBack = {
+            viewModel.stopPlayback()
+            browsing = false
+        },
+    )
+    if (nav.musicOpen) TvMusicPlayer(viewModel, nav, active = true)
+    if (nav.playerOpen) TvPlayer(viewModel, nav, TogetherState.Lobby(emptyList()), active = true)
+}
+
+/** What the app has to say, where it covers nothing that is focused. It leaves on its own: there is no button to reach. */
+@Composable
+private fun TvNotices(viewModel: AppViewModel, modifier: Modifier) {
+    val message by viewModel.notice.collectAsStateWithLifecycle()
+    val online by viewModel.online.collectAsStateWithLifecycle()
+    val notice = remember(message) { message?.let { Notice(it, viewModel::dismissNotice) } }
+    if (notice != null) NoticeTimeout(notice)
+    Column(modifier.padding(start = Tv.safeX, bottom = Tv.safeY), Arrangement.spacedBy(Tv.half)) {
+        listOfNotNull(OFFLINE.takeIf { !online }, message).forEach { text ->
+            AnimatedVisibility(true, enter = fadeIn(Multiplex.fadeSpec()), exit = fadeOut(Multiplex.fadeSpec())) {
+                Text(
+                    text,
+                    Modifier.widthIn(max = Tv.copyWidth).background(Multiplex.palette.surface3, Tv.panelShape).padding(horizontal = Tv.gap, vertical = Tv.half + Tv.quarter).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Multiplex.palette.textPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnswered: () -> Unit) {
+    val nav = remember { TvNavigator(viewModel) }
+    val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
+    val together by viewModel.together.collectAsStateWithLifecycle()
+    val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
+    val picker by viewModel.friendPicker.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val status by viewModel.engine.status.collectAsStateWithLifecycle()
+    val opening by viewModel.opening.collectAsStateWithLifecycle()
+    var stage by remember { mutableStateOf<TvStage?>(null) }
+
+    val room = together as? TogetherState.InRoom
+    EnterRoom(room, nav)
+    if (room != null) FollowRoom(room, viewModel, nav)
+    // The view model opens and closes the friend picker; here it is one of the panels.
+    LaunchedEffect(picker) {
+        if (picker != null && TvPanel.StartRoom !in nav.panels) nav.openPanel(TvPanel.StartRoom)
+        if (picker == null && nav.panels.lastOrNull() == TvPanel.StartRoom) nav.popPanel()
+    }
+    val top = nav.panels.lastOrNull()
+    LaunchedEffect(top) { if (picker != null && TvPanel.StartRoom !in nav.panels) viewModel.closeFriendPicker() }
+
+    val active = status as? PlaybackStatus.Active
+    // A recreated activity finds its video still playing, and shows it.
+    LaunchedEffect(Unit) { if (active != null && active.nowPlaying.track == MediaTrack.Video && room == null) nav.playerOpen = true }
+    // A channel can take over ten seconds. The guide stays up until it plays or the server gives up.
+    val awaited = nav.awaiting
+    LaunchedEffect(awaited, active?.nowPlaying?.ratingKey, opening) {
+        if (awaited == null) return@LaunchedEffect
+        if (active?.nowPlaying?.ratingKey == awaited) nav.tuned(playing = true) else if (opening == null) {
+            kotlinx.coroutines.delay(TUNE_SETTLE_MS)
+            nav.tuned(playing = false)
+        }
+    }
+
+    val people = (profiles as? Remote.Loaded)?.value
+    val choosing = askWho && (profiles is Remote.Loading || profiles is Remote.Idle || (people != null && people.size > 1))
+    LaunchedEffect(choosing) { if (askWho && !choosing) onAnswered() }
+
+    val layer = when {
+        lightbox != null -> TvLayer.Photos
+        top != null -> TvLayer.Panel
+        nav.playerOpen -> TvLayer.Player
+        nav.musicOpen -> TvLayer.Music
+        nav.menuOpen -> TvLayer.Menu
+        else -> TvLayer.Page
+    }
+    val step = nav.back()
+    BackHandler(enabled = layer in setOf(TvLayer.Page, TvLayer.Menu) && step != BackStep.Exit) { nav.run(nav.back()) }
+
+    if (choosing) {
+        val asked = remember { TvFocus() }
+        if (people == null) TvConnecting("Finding who watches here") else TvProfilePicker(people, home.session.user.uuid, asked, active = top == null) { user ->
+            when {
+                user.uuid == home.session.user.uuid -> onAnswered()
+                user.pinProtected -> nav.openPanel(TvPanel.ProfilePin(user))
+                else -> {
+                    onAnswered()
+                    viewModel.switchProfile(user, null)
+                }
+            }
+        }
+    } else {
+        val items = remember(shelves, pins, home.server) { menuItems(home.server, shelves, pins.sources) }
+        Box(Modifier.fillMaxSize()) {
+            TvBackdrop(stage)
+            ModalNavigationDrawer(
+                drawerContent = {
+                    TvMenu(
+                        items,
+                        nav.root,
+                        home.session.user,
+                        nowPlaying = active?.nowPlaying?.takeIf { it.track == MediaTrack.Audio }?.title,
+                        open = nav.menuOpen,
+                        nav.menuFocus,
+                        onSelect = nav::select,
+                        onProfile = { nav.openPanel(TvPanel.Account) },
+                        onNowPlaying = {
+                            nav.closeMenu()
+                            nav.musicOpen = true
+                        },
+                        onClose = nav::closeMenu,
+                    )
+                },
+                drawerState = rememberDrawerState(DrawerValue.Closed),
+                scrimBrush = SolidColor(Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity)),
+            ) {
+                CompositionLocalProvider(LocalStage provides { stage = it }) { CurrentPage(viewModel, home, nav, layer == TvLayer.Page) }
+            }
+            if (nav.musicOpen) TvMusicPlayer(viewModel, nav, layer == TvLayer.Music)
+            if (nav.playerOpen) TvPlayer(viewModel, nav, together, layer == TvLayer.Player)
+        }
+    }
+    if (top != null) {
+        // Above the player's own Back, which would otherwise leave the video from inside its settings.
+        BackHandler(enabled = layer == TvLayer.Panel, onBack = nav::popPanel)
+        TvPanelHost(top, home, viewModel, nav, layer == TvLayer.Panel)
+    }
+    lightbox?.let { TvPhotoViewer(it, viewModel) }
+}
+
+/** Time for a tuned channel to reach the player before the wait counts as over. */
+private const val TUNE_SETTLE_MS = 2_000L
+
+/** The page on top, fading in. What it was scrolled to is kept until it is left for good. */
+@Composable
+private fun CurrentPage(viewModel: AppViewModel, home: Home, nav: TvNavigator, active: Boolean) {
+    val saved = rememberSaveableStateHolder()
+    val page = nav.page
+    key(page.key) {
+        val shown = remember { Animatable(0f) }
+        val fade = Multiplex.fadeSpec()
+        LaunchedEffect(Unit) { shown.animateTo(1f, fade) }
+        saved.SaveableStateProvider(page.key) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }) {
+                when (page) {
+                    TvPage.Home -> TvHomePage(home, viewModel, nav, active)
+                    TvPage.Search -> TvSearchPage(home, viewModel, nav, active)
+                    is TvPage.Library -> TvLibraryPage(page, viewModel, nav, active)
+                    is TvPage.LiveTv -> TvLiveTvPage(page, viewModel, nav, active)
+                    TvPage.AllLibraries -> TvAllLibrariesPage(viewModel, nav, active)
+                    TvPage.Downloads -> TvDownloadsPage(home, viewModel, nav, active)
+                    is TvPage.Item -> TvItemPage(page, viewModel, nav, active)
+                    is TvPage.Grid -> TvGridPage(page, viewModel, nav, active)
+                    TvPage.Lobby -> TvLobbyPage(home, viewModel, nav, active)
+                }
+            }
+        }
+    }
+}

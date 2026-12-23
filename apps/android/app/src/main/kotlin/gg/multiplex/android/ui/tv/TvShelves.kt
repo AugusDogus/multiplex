@@ -1,0 +1,142 @@
+package gg.multiplex.android.ui.tv
+
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.theme.Multiplex
+
+/** A row of cards as data, so a page is laid out, focused and tested from the same list. */
+internal data class TvShelf(
+    val key: String,
+    val title: String,
+    val cards: List<TvCardModel>,
+    /** Whether cards carry their own captions; otherwise the title block speaks for the focused one. */
+    val captioned: Boolean = false,
+) {
+    val row: FocusRow get() = FocusRow(key, cards.map { it.key }, start = true)
+}
+
+/** The height of a shelf's title and the gap under it: how far below its top a focused card rests. */
+internal val shelfHeader: Dp @Composable get() = Tv.railItem + Tv.half
+
+/**
+ * A grid that scrolls: its first line already rests where every other line will, with room above to lift.
+ */
+@Composable
+internal fun TvGridColumn(lines: List<String>, content: LazyListScope.() -> Unit) = TvColumn(lines, rest = gridRest, top = gridRest, content = content)
+
+/**
+ * The part of a page that scrolls. The focused row always rests at the same height, so moving
+ * down brings the next shelf into the same place.
+ */
+@Composable
+internal fun TvColumn(rows: List<String>, modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), rest: Dp = shelfHeader, gap: Dp = Tv.gap, top: Dp = Tv.px(0), content: LazyListScope.() -> Unit) {
+    val pinned = with(LocalDensity.current) { rest.toPx() }
+    RevealRows(rows, state)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(pinned) { PinnedScroll(pinned) }) {
+        LazyColumn(
+            modifier.fillMaxSize(),
+            state = state,
+            // Room for the last row to rest where every other one does.
+            contentPadding = PaddingValues(top = top, bottom = Multiplex.viewport.height),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            content = content,
+        )
+    }
+}
+
+/** One row that scrolls sideways under a fixed focus: the focused card stays at the content edge. */
+@Composable
+internal fun <T> TvRow(row: String, items: List<T>, key: (T) -> String, modifier: Modifier = Modifier, inset: Dp = Tv.inset, gap: Dp = Tv.gap, card: @Composable (T) -> Unit) {
+    val state = rememberLazyListState()
+    val keys = remember(items) { items.map(key) }
+    val start = with(LocalDensity.current) { inset.toPx() }
+    val edge = with(LocalDensity.current) { gap.toPx() }
+    RevealItems(row, keys, state)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(start) { PinnedScroll(start) }) {
+        LazyRow(
+            modifier.fillMaxWidth().drawWithContent {
+                // Cards that have gone past stop short of the rail. A lifted card still has room to grow.
+                clipRect(left = start - edge, top = -size.height, right = size.width, bottom = size.height * 2) { this@drawWithContent.drawContent() }
+            },
+            state = state,
+            contentPadding = PaddingValues(start = inset, end = Tv.safeX),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) { itemsIndexed(items, key = { index, _ -> keys[index] }) { _, item -> card(item) } }
+    }
+}
+
+@Composable
+internal fun ShelfTitle(title: String, modifier: Modifier = Modifier) {
+    Box(modifier.height(Tv.railItem), contentAlignment = Alignment.CenterStart) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+    }
+}
+
+@Composable
+internal fun TvShelfRow(shelf: TvShelf, onOpen: (TvCardModel) -> Unit, onOptions: (TvCardModel) -> Unit, modifier: Modifier = Modifier, inset: Dp = Tv.inset) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+        ShelfTitle(shelf.title, Modifier.padding(start = inset))
+        TvRow(shelf.key, shelf.cards, key = { it.key }, inset = inset) { card ->
+            TvModelCard(FocusSpot(shelf.key, card.key), card, shelf.captioned, onOpen = { onOpen(card) }, onOptions = { onOptions(card) })
+        }
+    }
+}
+
+internal fun LazyListScope.shelves(shelves: List<TvShelf>, onOpen: (TvCardModel) -> Unit, onOptions: (TvCardModel) -> Unit) {
+    shelves.forEach { shelf -> item(key = shelf.key) { TvShelfRow(shelf, onOpen, onOptions) } }
+}
+
+internal const val SKELETON = "skeleton"
+
+/** The rows of a page whose shelves are still on their way: one placeholder that holds focus. */
+internal val SkeletonRows = listOf(FocusRow(SKELETON, listOf("0"), start = true))
+
+/** Two shelves of card shapes in the place of what is loading. The first card holds focus. */
+@Composable
+internal fun TvShelvesSkeleton(label: String, modifier: Modifier = Modifier, shape: CardShape = CardShape.Poster) {
+    Column(modifier.padding(start = Tv.inset, top = shelfHeader), verticalArrangement = Arrangement.spacedBy(Tv.gap + shelfHeader)) {
+        repeat(2) { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
+                repeat(SKELETON_CARDS) { index -> if (line == 0 && index == 0) TvSkeletonCard(FocusSpot(SKELETON, "0"), shape, label) else TvSkeletonShape(shape) }
+            }
+        }
+    }
+}
+
+private const val SKELETON_CARDS = 7
+
+@Composable
+internal fun TvSkeletonShape(shape: CardShape) {
+    val width = shape.width
+    Skeleton(Modifier.size(width, width / shape.aspect.ratio))
+}

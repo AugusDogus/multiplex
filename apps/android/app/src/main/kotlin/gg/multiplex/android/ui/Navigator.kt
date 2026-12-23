@@ -66,12 +66,12 @@ internal sealed interface ItemSheet {
 
 /** Where the viewer is, and every way to get somewhere else. */
 @Stable
-internal class Navigator(private val viewModel: AppViewModel, destination: Destination = Destination.Home, playerOpen: Boolean = false, enteredRoom: String? = null) {
+internal class Navigator(private val viewModel: AppViewModel, destination: Destination = Destination.Home, playerOpen: Boolean = false, enteredRoom: String? = null) : RoomNavigation {
     var destination by mutableStateOf(destination)
         private set
     var pages by mutableStateOf<List<Page>>(emptyList())
         private set
-    var playerOpen by mutableStateOf(playerOpen)
+    override var playerOpen by mutableStateOf(playerOpen)
     var sheet by mutableStateOf<ItemSheet?>(null)
     var youOpen by mutableStateOf(false)
     var switcherOpen by mutableStateOf(false)
@@ -80,8 +80,8 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
     var library by mutableStateOf<LibrarySource?>(null)
         private set
 
-    /** The room whose lobby has already opened by itself, so coming back never reopens it. */
-    var enteredRoom by mutableStateOf(enteredRoom)
+    override var enteredRoom by mutableStateOf(enteredRoom)
+    override val inLobby: Boolean get() = page == Page.Lobby
 
     /** Pages scrolled past their artwork, whose top bar frosts. */
     val scrolled = mutableStateMapOf<String, Boolean>()
@@ -103,7 +103,13 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
         pages = pages.dropLast(1)
     }
 
-    fun closeLobby() {
+    override fun openLobby() {
+        sheet = null
+        youOpen = false
+        push(Page.Lobby)
+    }
+
+    override fun closeLobby() {
         pages = pages - Page.Lobby
     }
 

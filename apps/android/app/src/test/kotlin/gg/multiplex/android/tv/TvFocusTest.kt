@@ -1,0 +1,240 @@
+package gg.multiplex.android.tv
+
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.unit.dp
+import gg.multiplex.android.ui.tv.Direction
+import gg.multiplex.android.ui.tv.FocusRow
+import gg.multiplex.android.ui.tv.FocusSpot
+import gg.multiplex.android.ui.tv.ShelfTitle
+import gg.multiplex.android.ui.tv.Tv
+import gg.multiplex.android.ui.tv.TvColumn
+import gg.multiplex.android.ui.tv.TvFocus
+import gg.multiplex.android.ui.tv.TvFocusScope
+import gg.multiplex.android.ui.tv.TvRow
+import gg.multiplex.android.ui.tv.TvTheme
+import gg.multiplex.android.ui.tv.focusSpot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Real Compose focus, laid out on a 1080p television and driven with remote keys. After every
+ * press exactly one element has focus, and it is the one the page's rows say.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class TvFocusTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun shelf(key: String, count: Int) = key to (0 until count).map { "$key$it" }
+
+    @Composable
+    private fun Page(focus: TvFocus, shelves: List<Pair<String, List<String>>>, active: Boolean = true, onEdge: (Direction) -> Unit = {}) {
+        TvFocusScope(focus, shelves.map { FocusRow(it.first, it.second, start = true) }, active, Modifier.fillMaxSize(), onEdge) {
+            TvColumn(shelves.map { it.first }) {
+                shelves.forEach { (row, items) ->
+                    item(key = row) {
+                        Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+                            ShelfTitle(row)
+                            TvRow(row, items, key = { it }) { Box(Modifier.size(120.dp, 180.dp).focusSpot(row, it).testTag(it).focusable()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun press(vararg directions: Direction) = directions.forEach { direction ->
+        compose.onNode(isFocused()).performKeyInput { pressKey(KEYS.getValue(direction)) }
+        compose.waitForIdle()
+        assertOneFocus()
+    }
+
+    private fun assertOneFocus() = assertEquals("exactly one element has focus", 1, compose.onAllNodes(isFocused()).fetchSemanticsNodes().size)
+
+    private fun node(tag: String): SemanticsNodeInteraction = compose.onNodeWithTag(tag)
+
+    @Test
+    fun `the page starts focused and each shelf remembers its item`() {
+        compose.setContent { TvTheme { Page(TvFocus(), listOf(shelf("a", 12), shelf("b", 12), shelf("c", 3))) } }
+        node("a0").assertIsFocused()
+        press(Direction.Right, Direction.Right)
+        node("a2").assertIsFocused()
+        press(Direction.Down)
+        node("b0").assertIsFocused()
+        press(Direction.Right, Direction.Up)
+        node("a2").assertIsFocused()
+        press(Direction.Down)
+        node("b1").assertIsFocused()
+    }
+
+    @Test
+    fun `the focused row rests at the same height all the way down`() {
+        compose.setContent { TvTheme { Page(TvFocus(), (0 until 8).map { shelf("row$it-", 6) }) } }
+        val rest = node("row0-0").getUnclippedBoundsInRoot().top
+        (1 until 8).forEach { row ->
+            press(Direction.Down)
+            node("row$row-0").assertIsFocused()
+            assertEquals("row $row", rest.value, node("row$row-0").getUnclippedBoundsInRoot().top.value, 1f)
+        }
+    }
+
+    @Test
+    fun `the focused card rests at the content edge however far along the shelf`() {
+        compose.setContent { TvTheme { Page(TvFocus(), listOf(shelf("a", 40))) } }
+        val rest = node("a0").getUnclippedBoundsInRoot().left
+        repeat(20) { press(Direction.Right) }
+        assertEquals(rest.value, node("a20").getUnclippedBoundsInRoot().left.value, 1f)
+        repeat(20) { press(Direction.Left) }
+        node("a0").assertIsFocused()
+    }
+
+    @Test
+    fun `a refresh that removes the focused item gives focus to its neighbor`() {
+        val focus = TvFocus()
+        var shelves by mutableStateOf(listOf(shelf("a", 5), shelf("b", 5)))
+        compose.setContent { TvTheme { Page(focus, shelves) } }
+        press(Direction.Down, Direction.Right, Direction.Right)
+        shelves = listOf(shelf("a", 5), "b" to listOf("b0", "b1", "b3", "b4"))
+        compose.waitForIdle()
+        assertOneFocus()
+        node("b3").assertIsFocused()
+        shelves = listOf(shelf("a", 5))
+        compose.waitForIdle()
+        assertOneFocus()
+        node("a0").assertIsFocused()
+    }
+
+    @Test
+    fun `content that replaces a skeleton takes its focus`() {
+        val focus = TvFocus()
+        var shelves by mutableStateOf(listOf(shelf("skeleton", 1)))
+        compose.setContent { TvTheme { Page(focus, shelves) } }
+        node("skeleton0").assertIsFocused()
+        shelves = listOf(shelf("a", 5), shelf("b", 5))
+        compose.waitForIdle()
+        assertOneFocus()
+        node("a0").assertIsFocused()
+    }
+
+    @Test
+    fun `a shelf that arrives above leaves a moved viewer where they are`() {
+        val focus = TvFocus()
+        var shelves by mutableStateOf(listOf(shelf("a", 5), shelf("b", 5)))
+        compose.setContent { TvTheme { Page(focus, shelves) } }
+        press(Direction.Down, Direction.Right)
+        shelves = listOf(shelf("rooms", 2)) + shelves
+        compose.waitForIdle()
+        assertOneFocus()
+        node("b1").assertIsFocused()
+        press(Direction.Up, Direction.Up)
+        node("rooms0").assertIsFocused()
+    }
+
+    @Test
+    fun `coming back to a page lands on the exact item, far down and far along`() {
+        val first = TvFocus()
+        val second = TvFocus()
+        var page by mutableStateOf("first")
+        compose.setContent {
+            TvTheme {
+                val saved = rememberSaveableStateHolder()
+                key(page) { saved.SaveableStateProvider(page) { Page(if (page == "first") first else second, (0 until 6).map { shelf("$page$it-", 20) }) } }
+            }
+        }
+        repeat(4) { press(Direction.Down) }
+        repeat(9) { press(Direction.Right) }
+        node("first4-9").assertIsFocused()
+        page = "second"
+        compose.waitForIdle()
+        assertOneFocus()
+        node("second0-0").assertIsFocused()
+        page = "first"
+        compose.waitForIdle()
+        assertOneFocus()
+        node("first4-9").assertIsFocused()
+        press(Direction.Left)
+        node("first4-8").assertIsFocused()
+    }
+
+    @Test
+    fun `a panel holds focus while it is open and the page gets its item back after`() {
+        val pageFocus = TvFocus()
+        var open by mutableStateOf(false)
+        compose.setContent {
+            TvTheme {
+                Page(pageFocus, listOf(shelf("a", 5), shelf("b", 5)), active = !open)
+                if (open) Page(TvFocus(), listOf(shelf("panel", 2)))
+            }
+        }
+        press(Direction.Down, Direction.Right)
+        open = true
+        compose.waitForIdle()
+        assertOneFocus()
+        node("panel0").assertIsFocused()
+        press(Direction.Up, Direction.Left, Direction.Down)
+        node("panel0").assertIsFocused()
+        open = false
+        compose.waitForIdle()
+        assertOneFocus()
+        node("b1").assertIsFocused()
+    }
+
+    @Test
+    fun `the left edge is reported once per press, not while the key is held`() {
+        val edges = mutableListOf<Direction>()
+        compose.setContent { TvTheme { Page(TvFocus(), listOf(shelf("a", 3)), onEdge = edges::add) } }
+        press(Direction.Right)
+        press(Direction.Left)
+        assertTrue(edges.isEmpty())
+        press(Direction.Left)
+        assertEquals(listOf(Direction.Left), edges)
+        node("a0").assertIsFocused()
+    }
+
+    @Test
+    fun `focus sent ahead lands once the page has the item`() {
+        val focus = TvFocus()
+        var shelves by mutableStateOf(listOf(shelf("a", 5)))
+        compose.setContent { TvTheme { Page(focus, shelves) } }
+        compose.runOnIdle { focus.head(FocusSpot("b", "b3")) }
+        node("a0").assertIsFocused()
+        shelves = listOf(shelf("a", 5), shelf("b", 9))
+        compose.waitForIdle()
+        assertOneFocus()
+        node("b3").assertIsFocused()
+    }
+
+    private companion object {
+        val KEYS = mapOf(Direction.Up to Key.DirectionUp, Direction.Down to Key.DirectionDown, Direction.Left to Key.DirectionLeft, Direction.Right to Key.DirectionRight)
+    }
+}

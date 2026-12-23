@@ -1,0 +1,146 @@
+package gg.multiplex.android.ui.tv
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.PlayState
+import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.primitives.MultiplexBadge
+import gg.multiplex.android.ui.screens.ItemAction
+import gg.multiplex.android.ui.screens.MARK_UNWATCHED
+import gg.multiplex.android.ui.screens.MARK_WATCHED
+import gg.multiplex.android.ui.screens.WATCHLIST
+import gg.multiplex.android.ui.screens.WatchlistToggle
+import gg.multiplex.android.ui.screens.canMark
+import gg.multiplex.android.ui.screens.episodeNumber
+import gg.multiplex.android.ui.screens.itemMenu
+import gg.multiplex.android.ui.screens.timeLeft
+import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaReport
+import kotlinx.coroutines.launch
+
+internal const val ACTIONS = "actions"
+
+/** The buttons under a title, in order. Each shows only where it means something. */
+internal enum class TvItemAction(val label: String) {
+    Play("Play"),
+    WatchTogether("Watch Together"),
+    Watched(MARK_WATCHED),
+    Watchlist(WATCHLIST),
+    More("More"),
+}
+
+internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?): List<TvItemAction> = buildList {
+    if (target != PlayState.Nothing) add(TvItemAction.Play)
+    if (itemMenu(item, watchlist, canQueue = false, download = null).any { it.action == ItemAction.WatchTogether }) add(TvItemAction.WatchTogether)
+    if (canMark(item)) add(TvItemAction.Watched)
+    if (watchlist != null) add(TvItemAction.Watchlist)
+    add(TvItemAction.More)
+}
+
+internal fun actionsRow(actions: List<TvItemAction>, start: Boolean = true) = FocusRow(ACTIONS, actions.map { it.name }, start = start)
+
+/** What the buttons under [item] can do right now. */
+@Composable
+internal fun rememberWatchlistToggle(item: MediaItem, viewModel: AppViewModel): WatchlistToggle? {
+    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
+    return remember(item, watchlist) { WatchlistToggle.of(item, watchlist) }
+}
+
+/** The row of actions for [item], with what its file holds at the far end. */
+@Composable
+internal fun TvActions(
+    server: VerifiedServer,
+    item: MediaItem,
+    target: PlayState,
+    actions: List<TvItemAction>,
+    watchlist: WatchlistToggle?,
+    viewModel: AppViewModel,
+    nav: TvNavigator,
+    modifier: Modifier = Modifier,
+    /** The tracks that play on after the first. */
+    siblings: List<MediaItem>? = null,
+) {
+    val scope = rememberCoroutineScope()
+    var saving by remember(item.ratingKey) { mutableStateOf(false) }
+    val ready = (target as? PlayState.Ready)?.item
+    Row(modifier.fillMaxWidth().padding(start = Tv.inset, end = Tv.safeX), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
+        actions.forEach { action ->
+            val spot = FocusSpot(ACTIONS, action.name)
+            when (action) {
+                TvItemAction.Play -> TvAction(
+                    spot,
+                    if (ready != null && timeLeft(ready) != null) "Resume" else action.label,
+                    Icons.Default.PlayArrow,
+                    onClick = { ready?.let { nav.play(server, it, siblings?.takeIf { _ -> it.type == "track" } ?: listOf(it)) } },
+                    busy = target is PlayState.Loading,
+                    // On a show, which episode this starts.
+                    trailing = ready?.takeIf { it.ratingKey != item.ratingKey }?.let(::episodeNumber),
+                )
+                TvItemAction.WatchTogether -> TvAction(spot, action.label, Icons.Default.Groups, onClick = { viewModel.pickFriends(server, item) })
+                TvItemAction.Watched -> TvAction(
+                    spot,
+                    if (item.isWatched) MARK_UNWATCHED else action.label,
+                    if (item.isWatched) Icons.Default.CheckCircle else Icons.Outlined.CheckCircle,
+                    onClick = {
+                        saving = true
+                        scope.launch {
+                            viewModel.setWatched(server, item, !item.isWatched)
+                            saving = false
+                        }
+                    },
+                    busy = saving,
+                )
+                TvItemAction.Watchlist -> TvAction(
+                    spot,
+                    action.label,
+                    if (watchlist?.onList == true) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                    onClick = { watchlist?.let { viewModel.toggleWatchlist(it.entry) } },
+                    busy = watchlist?.saving == true,
+                )
+                TvItemAction.More -> TvAction(spot, action.label, Icons.Default.MoreVert, onClick = { nav.openPanel(TvPanel.Options(server, item, onPage = true)) })
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        downloadLine(server, item, viewModel)?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1) }
+        MediaReport.strip(ready ?: item).forEach { MultiplexBadge(it.value) }
+    }
+}
+
+/** Where this item's copy on the device stands; nothing when there is none. */
+@Composable
+private fun downloadLine(server: VerifiedServer, item: MediaItem, viewModel: AppViewModel): String? {
+    val states by viewModel.downloads.collectAsStateWithLifecycle()
+    return when (val state = viewModel.scopeOn(server)?.let { DownloadManager.scoped(states, it)[item.ratingKey] }) {
+        null -> null
+        is DownloadState.Preparing -> "Preparing, ${(state.fraction * 100).toInt()}%"
+        is DownloadState.Running -> state.fraction?.let { "Downloading, ${(it * 100).toInt()}%" } ?: "Downloading"
+        is DownloadState.Done -> "Downloaded"
+        is DownloadState.Failed -> "Download failed"
+    }
+}
