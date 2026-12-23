@@ -7,9 +7,9 @@ One 10-foot design for every client driven by a remote or gamepad. The structure
 Coordinates are the 1920x1080 reference; other tiers scale by logical height and keep their own safe area.
 
 1. **Rail and menu.** A slim rail of icons sits left of the content (`contentInsetPx`). Moving left past the first item opens it into the full menu (`menuWidthPx`, rows `menuItemHeightPx`) over a dimmed page. Moving right or Back closes it and returns focus to where it was.
-2. **Ambient artwork.** The focused item's backdrop fills the top right behind everything and fades into the canvas on the left and below. The artwork's own color tints the canvas (`ambientTint`). It follows focus after a short settle, crossfades, and never moves focus or layout. With no artwork, the plain canvas shows.
+2. **Ambient artwork.** The focused item's backdrop fills the top right behind everything and fades into the canvas on the left and below. The artwork's own color tints the canvas (`ambientTint`). The tint is weighted by how colorful each part is, since a plain average turns most artwork grey. Grids get only the tint. It follows focus after a short settle, crossfades, and never moves focus or layout. With no artwork, the plain canvas shows.
 3. **Title block.** Top left: title art when the server has it, else the title in the display face; then one facts line (year, runtime or time left, rating); then up to three lines of summary, no wider than `copyMaxWidthPx`. On shelf pages it describes the focused item.
-4. **Tabs.** A page with sibling views shows a pill of tabs above the title block.
+4. **Tabs.** A page with sibling views shows a pill of tabs above the title block, which shrinks its title to make room. Resting on a tab shows it, and focus stays on the tab. When tabs do not fit they scroll, with the selected one whole.
 5. **Shelves.** The first shelf header is at `shelfTopPx`. Moving down scrolls the next shelf into the same place, so the focused row never moves on screen. A trailing half card shows there is more. Each shelf remembers its focused item.
 6. **Side panel.** Options, player settings, long summaries and pickers slide in from the right (`panelWidthPx`) over the dimmed page. Nested choices replace the panel's content. Back goes up one level, then closes. There are no centered option dialogs.
 
@@ -24,11 +24,13 @@ Not in Multiplex: Discover, On Demand, Plex's own free channels, Trending, Activ
 ## Pages
 
 - **Home.** Open Watch Together rooms first (still cards with who is in them), Continue Watching, Watchlist, Live TV on now, then the server's own hubs. Empty shelves are left out.
-- **Library.** Tabs: Recommended, Library, Collections, Playlists, Categories (only those that have content). Recommended is shelves. Library is a grid (`gridColumns`, or `gridColumnsSd` on Tier 4) with filter and sort chips, the item count, and a letter strip on the right that jumps through the alphabet when sorted by title.
+- **Library.** Tabs: Recommended, Library, Collections, Playlists, Categories (only those that have content). Recommended is shelves. Library is a grid (`gridColumns`, or `gridColumnsSd` on Tier 4) with filter and sort chips, the item count, and a letter strip on the right that jumps through the alphabet when sorted by title. The strip is one control: it starts at the current letter, Up and Down step through it, and a jump loads only what it lands on.
 - **Movie and episode.** Title block with ratings and director, then actions: Play or Resume, Watch Together, Mark Watched, Watchlist, More. The focused action shows its label; the rest are icons (`actionButtonPx`). Picture, audio and subtitle facts sit at the right of that row. Then cast (`avatarPx` circles) and related titles.
 - **Show.** The same page with a Seasons shelf. **Season:** season tabs on top, one row of episode stills, and the actions for the focused episode directly below. The title block follows the focused episode.
 - **Search.** Entry on the left, results on the right, updating as you type, grouped by Movies, Shows, Episodes, Music, People. Results name their server when there is more than one.
-- **Live TV.** Opens on the guide: channels down the side, half-hour columns, a line at the current time, the focused program in the title block. Selecting a program on now tunes it and shows progress on that program, because a tune can take over ten seconds.
+- **Live TV.** Opens on the guide, on what is on now. Moving up or down keeps the time, however long the programs in between are: channels down the side, half-hour columns, a line at the current time, the focused program in the title block. Selecting a program on now tunes it and shows progress on that program, because a tune can take over ten seconds.
+- **Music.** An album lists its tracks on the left with the cover on the right. What is playing shows in a small bar that focus can reach.
+- **Sign-in.** One card with the code and where to enter it. **Profile:** who is watching, the other profiles, the servers, and signing out.
 - **Watch Together.** The lobby is a page: title block, who is here and ready, Start for the host, Invite and Leave. In the player, a chip shows sync state and people.
 - **Player.** Hidden controls. Any press shows them: title top left, progress and times along the bottom, subtitles and settings above the right end. Down shows chapters, or the next episodes. Settings use the side panel: Quality, Subtitles, Audio, Speed. Skip Intro and Up Next appear bottom right and take focus only when no control has it.
 
@@ -36,6 +38,7 @@ Not in Multiplex: Discover, On Demand, Plex's own free channels, Trending, Activ
 
 - Exactly one element has focus and it is obvious from across a room: artwork lifts (`focus.scale`) with an outline, and buttons and rows fill with the accent.
 - Focus is never lost. Loading, refreshing or removing an item moves it to the nearest neighbor. Going back restores the exact item.
+- Menus list only what can be used now, and nothing the page already has as a button.
 - Loading uses shape-matched skeletons that hold focus, or a spinner on the control that was pressed. Never text with an ellipsis.
 
 ## Per platform
