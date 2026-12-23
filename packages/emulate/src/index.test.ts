@@ -83,9 +83,9 @@ test("Plex Home switches only authorized profiles and friends are Plex XML", asy
   expect((await request(switchTo, token, "POST")).status).toBe(403);
   expect((await request(switchTo + "?pin=9999", token, "POST")).status).toBe(403);
   expect((await request(switchTo + "?pin=1234", await approve(), "POST")).status).toBe(404);
-  const { authToken } = S.decodeUnknownSync(S.Struct({ authToken: S.NonEmptyString }))(
-    await (await request(switchTo + "?pin=1234", token, "POST")).json(),
-  );
+  const switched = await (await request(switchTo + "?pin=1234", token, "POST")).json();
+  expect(switched).toMatchObject({ uuid: managed.uuid, restricted: true });
+  const { authToken } = S.decodeUnknownSync(S.Struct({ authToken: S.NonEmptyString }))(switched);
   expect(await (await request("/api/v2/user", authToken)).json()).toMatchObject({
     uuid: managed.uuid,
     restricted: true,
@@ -96,6 +96,43 @@ test("Plex Home switches only authorized profiles and friends are Plex XML", asy
   expect(friends.headers.get("content-type")).toContain("application/xml");
   expect(Bun.XML.parse(await friends.text())).toMatchObject({
     MediaContainer: { User: [{ "@title": "Sam & Jo" }, { "@title": "Alex" }] },
+  });
+});
+
+test("library browsing offers filters, sorts and categories, and only a full item has credits", async () => {
+  const token = await approve();
+  const get = async (path: string) => (await request(path, token)).json();
+  const Rows = S.Struct({
+    MediaContainer: S.Struct({
+      Metadata: S.Array(
+        S.Struct({ ratingKey: S.String, type: S.String, Genre: S.optionalKey(S.Json) }),
+      ),
+    }),
+  });
+  const rows = async (path: string) =>
+    S.decodeUnknownSync(Rows)(await get(path)).MediaContainer.Metadata;
+
+  expect(await get("/library/sections/1/all?includeMeta=1")).toMatchObject({
+    MediaContainer: { Meta: { Type: [{ title: "Movies", Sort: { length: 7 } }] } },
+  });
+  expect(await get("/library/sections/1/categories")).toMatchObject({
+    MediaContainer: { size: 4 },
+  });
+  expect((await rows("/library/sections/1/all?year=2024")).map((r) => r.ratingKey)).toEqual([
+    "101",
+  ]);
+  expect((await rows("/library/sections/2/all?type=2")).every((r) => r.type === "show")).toBe(true);
+  expect(await get("/library/sections/1/all")).not.toHaveProperty("MediaContainer.Metadata.0.Role");
+  expect(await get("/library/metadata/101")).toMatchObject({
+    MediaContainer: { Metadata: [{ Director: [{ tag: "Mara Voss" }], Role: { length: 8 } }] },
+  });
+  expect(await get("/library/metadata/201")).toMatchObject({
+    MediaContainer: { Metadata: [{ childCount: 2, leafCount: 4 }] },
+  });
+  expect(await get("/hubs")).toMatchObject({
+    MediaContainer: {
+      Hub: [{ title: "Recently Added Movies" }, { title: "Recently Added TV" }],
+    },
   });
 });
 

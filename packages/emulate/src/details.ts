@@ -1,0 +1,186 @@
+/**
+ * Descriptive metadata and library browsing, shaped as Plex Media Server sends them. Lists carry
+ * genres and ratings only; credits come with an item's own `/library/metadata/:id`, so a client
+ * that never loads the full item shows no cast here, just as it would show a short one on Plex.
+ */
+const genres = ["Action", "Animation", "Comedy", "Drama", "Mystery", "Science Fiction"] as const;
+const contentRatings = ["PG", "PG-13", "R"] as const;
+const cast = [
+  ["Ana Reyes", "Captain"],
+  ["Tom Okafor", "Engineer"],
+  ["Priya Shah", "Navigator"],
+  ["Jun Mori", "Medic"],
+  ["Lena Falk", "The Voice"],
+  ["Sam Cole", "Pilot"],
+  ["Ines Duarte", "Archivist"],
+  ["Noah Birk", "Cook"],
+] as const;
+
+interface Entry {
+  readonly ratingKey: string;
+  readonly type: string;
+  readonly parentRatingKey?: string;
+  readonly grandparentRatingKey?: string;
+  readonly year?: number;
+}
+
+const described = new Set(["movie", "show", "season", "episode"]);
+const seed = (entry: Entry) => Number(entry.ratingKey);
+const genresOf = (entry: Entry) =>
+  [
+    genres[seed(entry) % genres.length] ?? genres[0],
+    genres[(seed(entry) + 2) % genres.length] ?? genres[0],
+  ].map((tag) => ({ id: genres.indexOf(tag) + 1, tag }));
+const contentRatingOf = (entry: Entry) =>
+  contentRatings[seed(entry) % contentRatings.length] ?? contentRatings[0];
+
+/** What every list row carries. */
+export function describe(entry: Entry) {
+  if (!described.has(entry.type)) return {};
+  return {
+    summary:
+      "A quiet crew answers a signal from the edge of the system and finds something that has been waiting for them.",
+    contentRating: contentRatingOf(entry),
+    studio: "Multiplex Pictures",
+    audienceRating: 8.7,
+    Genre: genresOf(entry),
+    ...(entry.year === undefined ? {} : { originallyAvailableAt: `${entry.year}-06-15` }),
+  };
+}
+
+/** What only an item's own metadata carries. */
+export function credit(entry: Entry, items: readonly Entry[]) {
+  if (!described.has(entry.type)) return {};
+  const seasons = items.filter((i) => i.parentRatingKey === entry.ratingKey);
+  const episodes = items.filter(
+    (i) => i.type === "episode" && i.grandparentRatingKey === entry.ratingKey,
+  );
+  return {
+    Director: [{ id: 1, tag: "Mara Voss" }],
+    Writer: [{ id: 2, tag: "Eli Hart" }],
+    Role: cast.map(([tag, role], index) => ({ id: index + 10, tag, role })),
+    ...(entry.type === "show" ? { childCount: seasons.length, leafCount: episodes.length } : {}),
+    ...(entry.type === "season" ? { leafCount: seasons.length } : {}),
+  };
+}
+
+const typeNames = new Map([
+  ["1", "movie"],
+  ["2", "show"],
+  ["3", "season"],
+  ["4", "episode"],
+  ["8", "artist"],
+  ["9", "album"],
+  ["10", "track"],
+]);
+
+/** Keeps the rows a `/library/sections/:id/all` query asks for. */
+export function rowFilter(q: URLSearchParams) {
+  const type = typeNames.get(q.get("type") ?? "");
+  const genre = q.get("genre");
+  const year = q.get("year");
+  const contentRating = q.get("contentRating");
+  const unwatched = q.get("unwatched") === "1" || q.get("unwatchedLeaves") === "1";
+  return (entry: Entry & { readonly viewCount?: number }) =>
+    (type === undefined || entry.type === type) &&
+    (genre === null || genresOf(entry).some((g) => String(g.id) === genre)) &&
+    (year === null || String(entry.year) === year) &&
+    (contentRating === null || contentRatingOf(entry) === contentRating) &&
+    (!unwatched || !entry.viewCount);
+}
+
+const sorts = [
+  ["titleSort", "Title", "asc"],
+  ["year", "Year", "desc"],
+  ["originallyAvailableAt", "Release Date", "desc"],
+  ["rating", "Critic Rating", "desc"],
+  ["addedAt", "Date Added", "desc"],
+  ["lastViewedAt", "Date Viewed", "desc"],
+  ["duration", "Duration", "desc"],
+] as const;
+
+/** `Meta` for `includeMeta=1`: the filters and sorts a section offers for each type it holds. */
+export function browseMeta(sectionKey: string, sectionType: string) {
+  const types =
+    sectionType === "movie"
+      ? [["1", "movie", "Movies"] as const]
+      : sectionType === "show"
+        ? [
+            ["2", "show", "TV Shows"] as const,
+            ["3", "season", "Seasons"] as const,
+            ["4", "episode", "Episodes"] as const,
+          ]
+        : [];
+  return {
+    Type: types.map(([key, type, title], index) => ({
+      key: `/library/sections/${sectionKey}/all?type=${key}`,
+      type,
+      title,
+      active: index === 0,
+      Filter: [
+        ["genre", "string", "Genre"],
+        ["year", "integer", "Year"],
+        ["contentRating", "string", "Content Rating"],
+        [type === "show" ? "unwatchedLeaves" : "unwatched", "boolean", "Unwatched"],
+      ].map(([filter, filterType, name]) => ({
+        filter,
+        filterType,
+        key: `/library/sections/${sectionKey}/${filter}?type=${key}`,
+        title: name,
+        type: "filter",
+      })),
+      Sort: sorts.map(([sort, name, direction]) => ({
+        key: sort,
+        title: name,
+        defaultDirection: direction,
+        descKey: `${sort}:desc`,
+        ...(sort === "titleSort" ? { default: "asc" } : {}),
+      })),
+    })),
+  };
+}
+
+/** `/library/sections/:id/{genre,year,contentRating,categories}`: the values rows can be filtered by. */
+export function browseValues(sectionKey: string, name: string, entries: readonly Entry[]) {
+  const all = `/library/sections/${sectionKey}/all`;
+  const used = genres.flatMap((tag, index) => {
+    const first = entries.find((entry) => genresOf(entry).some((g) => g.tag === tag));
+    return first ? [{ id: String(index + 1), tag, first }] : [];
+  });
+  switch (name) {
+    case "genre":
+      return used.map(({ id, tag }) => ({
+        key: id,
+        fastKey: `${all}?genre=${id}`,
+        title: tag,
+        type: "genre",
+      }));
+    case "categories":
+      return used.map(({ id, tag, first }) => ({
+        key: `${all}?genre=${id}`,
+        title: tag,
+        type: "genre",
+        thumb: `/library/metadata/${first.ratingKey}/thumb/1700000000`,
+      }));
+    case "year":
+      return Array.from(new Set(entries.flatMap((entry) => entry.year ?? [])))
+        .toSorted((a, b) => b - a)
+        .map((year) => ({
+          key: String(year),
+          fastKey: `${all}?year=${year}`,
+          title: String(year),
+          type: "year",
+        }));
+    case "contentRating":
+      return contentRatings
+        .filter((rating) => entries.some((entry) => contentRatingOf(entry) === rating))
+        .map((rating) => ({
+          key: rating,
+          fastKey: `${all}?contentRating=${rating}`,
+          title: rating,
+          type: "contentRating",
+        }));
+    default:
+      return undefined;
+  }
+}

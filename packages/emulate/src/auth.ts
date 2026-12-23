@@ -411,7 +411,10 @@ export function auth(fixture: EmulateFixture = "default") {
     const authToken = `local-token-${selected.id}`;
     homes.set(selected.id, homeId);
     tokens.set(authToken, selected.id);
-    return Response.json({ authToken });
+    // plex.tv answers a switch with the whole profile, not just its token.
+    return Response.json(user(selected.id, authToken, selected.admin, settingsFor(selected.id)), {
+      status: 201,
+    });
   }
   function pin(req: Request, path: string) {
     if (path === "/api/v2/pins" && req.method === "POST") {

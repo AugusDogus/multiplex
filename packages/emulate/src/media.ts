@@ -10,6 +10,7 @@ import {
   thumb,
   transcode,
 } from "./catalog";
+import { browseMeta, browseValues, credit, describe, rowFilter } from "./details";
 import { playbackHistory, unsigned } from "./history";
 import { tunerStream } from "./transport";
 
@@ -119,6 +120,7 @@ function page(
       duration?: number;
     }
   >,
+  extra: object = {},
 ) {
   const param = (name: string) => q.get(name) ?? req.headers.get(name);
   const offset = unsigned(param("X-Plex-Container-Start") ?? "0");
@@ -153,7 +155,13 @@ function page(
   }
   const Metadata = entries.slice(offset, offset + limit);
   return Response.json({
-    MediaContainer: { totalSize: entries.length, offset, size: Metadata.length, Metadata },
+    MediaContainer: {
+      totalSize: entries.length,
+      offset,
+      size: Metadata.length,
+      ...extra,
+      Metadata,
+    },
   });
 }
 
@@ -339,6 +347,7 @@ export function library(fixture: EmulateFixture = "default") {
     const match = /^\/library\/metadata\/(\d+)(\/children)?$/.exec(path);
     const includeMarkers = q.get("includeMarkers") === "1" || (match && !match[2]);
     const decorate = (entry: (typeof items)[number]) => ({
+      ...describe(entry),
       ...entry,
       ...history.get(entry.ratingKey),
       ...(includeMarkers && (entry.type === "movie" || entry.type === "episode")
@@ -349,6 +358,39 @@ export function library(fixture: EmulateFixture = "default") {
       return metadata(
         history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
       );
+    if (path === "/hubs") {
+      const count = unsigned(q.get("count") ?? "12") ?? 12;
+      const Hub = [
+        { type: "movie", section: "1", id: "home.movies.recent", title: "Recently Added Movies" },
+        { type: "show", section: "2", id: "home.television.recent", title: "Recently Added TV" },
+      ].map(({ type, section, id, title }) => {
+        const all = items.filter((i) => i.type === type).toSorted((a, b) => b.addedAt - a.addedAt);
+        const Metadata = all.slice(0, count).map(decorate);
+        const key = `/library/sections/${section}/all?type=${type === "movie" ? 1 : 2}&sort=addedAt:desc`;
+        return {
+          hubIdentifier: id,
+          key,
+          hubKey: key,
+          type,
+          title,
+          size: Metadata.length,
+          more: all.length > count,
+          Metadata,
+        };
+      });
+      return Response.json({ MediaContainer: { size: Hub.length, Hub } });
+    }
+    const values = /^\/library\/sections\/(\d+)\/(genre|year|contentRating|categories)$/.exec(path);
+    if (values?.[1] && values[2]) {
+      const sec = sections.find((s) => s.key === values[1]);
+      if (!sec) return Response.json({ error: "Unknown library section." }, { status: 404 });
+      const Directory = browseValues(
+        values[1],
+        values[2],
+        items.filter((i) => i.type === sec.type),
+      );
+      return Response.json({ MediaContainer: { size: Directory?.length ?? 0, Directory } });
+    }
     const sectionHub = /^\/hubs\/sections\/(\d+)$/.exec(path)?.[1];
     if (sectionHub) {
       const sec = sections.find((s) => s.key === sectionHub);
@@ -445,13 +487,24 @@ export function library(fixture: EmulateFixture = "default") {
       return Response.json({ MediaContainer: { size: Hub.length, Hub } });
     }
     const section = /^\/library\/sections\/(\d+)\/all$/.exec(path)?.[1];
-    if (section && sections.some((s) => s.key === section))
-      return page(req, q, items.filter((i) => i.ratingKey.startsWith(section)).map(decorate));
+    const sectionInfo = sections.find((s) => s.key === section);
+    if (section && sectionInfo)
+      return page(
+        req,
+        q,
+        items
+          .filter((i) => i.ratingKey.startsWith(section))
+          .map(decorate)
+          .filter(rowFilter(q)),
+        q.get("includeMeta") === "1"
+          ? { Meta: browseMeta(section, sectionInfo.type ?? "") }
+          : undefined,
+      );
     if (match && items.some((i) => i.ratingKey === match[1]))
       return metadata(
         items
           .filter((i) => (match[2] ? i.parentRatingKey === match[1] : i.ratingKey === match[1]))
-          .map(decorate),
+          .map((i) => ({ ...decorate(i), ...(match[2] ? {} : credit(i, items)) })),
       );
     return guide(path, url);
   };
