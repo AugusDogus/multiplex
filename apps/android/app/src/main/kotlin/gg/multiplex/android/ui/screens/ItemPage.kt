@@ -316,7 +316,7 @@ private fun Actions(details: ItemDetails, viewModel: AppViewModel) {
             if (canMark(item)) {
                 Box {
                     OutlinedIconButton(onClick = { menu = true }, border = ButtonDefaults.outlinedButtonBorder(enabled = true)) { Icon(Icons.Default.MoreHoriz, "More actions for ${item.title}") }
-                    ItemMenu(item, viewModel, menu, onDismiss = { menu = false })
+                    ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, onPage = true)
                 }
             }
             if (item.type == Playlist.TYPE) DeletePlaylistButton(item, viewModel)

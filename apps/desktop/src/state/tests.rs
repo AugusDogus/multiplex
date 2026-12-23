@@ -705,6 +705,19 @@ fn marks_follow_what_the_server_confirms() -> TestResult {
         rt.frame(0.);
         offered
     };
+    // A card has no check button, so its menu offers it; the page's own menu does not repeat it.
+    let listed = Metadata::from(&rt.state.shelves[0].items[0]);
+    rt.click("details-more");
+    rt.frame(0.);
+    assert!(rt.find("menu-mark-watched").is_none());
+    rt.update(|state, _| {
+        state.dismiss_panel();
+        state.open_item_menu("card".into(), listed);
+    });
+    rt.frame(0.);
+    assert!(rt.find("menu-mark-watched").is_some());
+    rt.update(|state, _| state.dismiss_panel());
+    rt.frame(0.);
     // The check marks it watched, and the menu can clear its progress.
     assert_eq!(rt.find_by_role("button", "Mark Watched").err(), None);
     assert!(offers_unwatched(&mut rt));

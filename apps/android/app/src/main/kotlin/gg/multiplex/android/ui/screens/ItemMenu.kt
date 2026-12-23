@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -65,6 +66,7 @@ enum class ItemAction(val label: String, val icon: ImageVector) {
     AddToPlaylist("Add to Playlist", Icons.AutoMirrored.Filled.PlaylistAdd),
     AddToWatchlist("Add to Watchlist", Icons.Default.BookmarkAdd),
     RemoveFromWatchlist("Remove from Watchlist", Icons.Default.BookmarkRemove),
+    MarkWatched(MARK_WATCHED, Icons.Default.Done),
     MarkUnwatched(MARK_UNWATCHED, Icons.Default.RemoveDone),
     Download("Download", Icons.Default.Download),
     CancelDownload("Cancel Download", Icons.Default.Close),
@@ -89,10 +91,11 @@ fun canMark(item: MediaItem): Boolean = item.type in WATCHABLE
 fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L
 
 /**
- * What [item]'s menu offers, the same on its card and its page. Queue actions are always listed
+ * What [item]'s menu offers. Its own page ([onPage]) has a watched button beside the menu, so only
+ * cards and rows list Mark Watched. Queue actions are always listed
  * and only work while music plays ([canQueue]); everything else shows only when it applies.
  */
-fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?): List<MenuEntry> = buildList {
+fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?, onPage: Boolean = false): List<MenuEntry> = buildList {
     if (item.type in WATCHED_TOGETHER) add(MenuEntry(ItemAction.WatchTogether))
     if (item.type in HAS_FILES) {
         add(MenuEntry(ItemAction.PlayNext, canQueue))
@@ -100,6 +103,7 @@ fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, do
     }
     if (PlaylistType.forItem(item) != null) add(MenuEntry(ItemAction.AddToPlaylist))
     if (watchlist != null) add(MenuEntry(if (watchlist.onList) ItemAction.RemoveFromWatchlist else ItemAction.AddToWatchlist, enabled = !watchlist.saving))
+    if (canMark(item) && !item.isWatched && !onPage) add(MenuEntry(ItemAction.MarkWatched))
     if (canMark(item) && item.hasWatchProgress) add(MenuEntry(ItemAction.MarkUnwatched))
     if (item.type in DOWNLOADABLE) {
         add(
@@ -132,7 +136,7 @@ const val CONFIRM_DELETE = "Tap again to delete"
 
 /** [item]'s menu, anchored to its caller. It reads what is playing only when it opens. */
 @Composable
-internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit) {
+internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit, onPage: Boolean = false) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = Multiplex.sheetShape) {
         val nav = LocalNavigator.current
         val server = LocalServer.current
@@ -154,6 +158,7 @@ internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolea
                 ItemAction.AddToQueue -> viewModel.queue(server, item, next = false)
                 ItemAction.AddToPlaylist -> nav.sheet = ItemSheet.Playlists(server, item)
                 ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
+                ItemAction.MarkWatched -> viewModel.markWatched(server, item, true)
                 ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
                 ItemAction.Download -> viewModel.download(server, item)
                 ItemAction.CancelDownload, ItemAction.DeleteDownload -> viewModel.deleteDownload(server, item)
@@ -161,7 +166,7 @@ internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolea
                 ItemAction.RemoveFromContinueWatching -> viewModel.removeFromContinueWatching(server, item)
             }
         }
-        itemMenu(item, watchlist, canQueue, download).forEach { (action, enabled) ->
+        itemMenu(item, watchlist, canQueue, download, onPage).forEach { (action, enabled) ->
             val warn = action == ItemAction.DeleteDownload && confirming
             DropdownMenuItem(
                 text = { if (warn) Text(CONFIRM_DELETE, color = Multiplex.palette.warning) else Text(action.label) },

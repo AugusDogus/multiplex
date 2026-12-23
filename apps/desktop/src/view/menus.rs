@@ -108,6 +108,18 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             Box::new(move |s| s.set_watchlist(discover.clone(), !listed)),
         ));
     }
+    // The title's own page has a watched button beside its menu.
+    if detail::is_markable(item) && !item.is_watched() && anchor != "details-more" {
+        let key = key.clone();
+        rows.push(action(
+            "mark-watched",
+            "Mark Watched",
+            Box::new(move |s| {
+                s.panel = Panel::Closed;
+                s.send(Command::Watched(key.clone(), true))
+            }),
+        ));
+    }
     if detail::is_markable(item) && (item.is_watched() || item.progress() > 0) {
         let key = key.clone();
         rows.push(action(

@@ -96,7 +96,7 @@ class CurationUiTest {
     fun `a movie's menu lists every action in order, with the queue dimmed until music plays`() {
         val toggle = WatchlistToggle(entry, onList = false, saving = false)
         assertEquals(
-            listOf("Watch Together", "Play Next", "Add to Queue", "Add to Playlist", "Add to Watchlist", "Download", "Get Info"),
+            listOf("Watch Together", "Play Next", "Add to Queue", "Add to Playlist", "Add to Watchlist", "Mark Watched", "Download", "Get Info"),
             itemMenu(movie, toggle, canQueue = false, download = null).map { it.action.label },
         )
         assertEquals(listOf(ItemAction.PlayNext, ItemAction.AddToQueue), itemMenu(movie, toggle, canQueue = false, download = null).filterNot { it.enabled }.map { it.action })
@@ -110,16 +110,20 @@ class CurationUiTest {
         assertEquals("Mark Watched", MARK_WATCHED)
         assertEquals("Mark Unwatched", MARK_UNWATCHED)
         assertFalse(ItemAction.MarkUnwatched in actions(movie))
+        // The page has its own watched button, so only cards and rows list it.
+        assertTrue(ItemAction.MarkWatched in actions(movie))
+        assertFalse(ItemAction.MarkWatched in itemMenu(movie, null, canQueue = false, download = null, onPage = true).map { it.action })
         assertEquals(listOf(ItemAction.MarkUnwatched, ItemAction.Download, ItemAction.GetInfo, ItemAction.RemoveFromContinueWatching), actions(episode).takeLast(4))
         val watched = actions(movie.copy(viewCount = 1))
         assertTrue(ItemAction.MarkUnwatched in watched)
+        assertFalse(ItemAction.MarkWatched in watched)
         assertFalse(ItemAction.RemoveFromContinueWatching in watched)
         assertTrue(ItemAction.MarkUnwatched in actions(show.copy(leafCount = 10, viewedLeafCount = 3)))
     }
 
     @Test
     fun `shows can be watched together but have no file, and collections have no menu`() {
-        assertEquals(listOf(ItemAction.WatchTogether), actions(show))
+        assertEquals(listOf(ItemAction.WatchTogether, ItemAction.MarkWatched), actions(show))
         assertTrue(actions(movie.copy(type = MediaCollection.TYPE)).isEmpty())
         assertTrue(actions(movie.copy(type = Playlist.TYPE)).isEmpty())
         assertTrue(ItemAction.CancelDownload in actions(movie, download = DownloadState.Running(0, null)))
