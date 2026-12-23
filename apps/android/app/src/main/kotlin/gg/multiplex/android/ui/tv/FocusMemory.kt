@@ -61,6 +61,12 @@ class FocusMemory {
         touched = true
     }
 
+    /** The page is about to show something else entirely, so it starts over from its start. */
+    fun restart() {
+        touched = false
+        visited.clear()
+    }
+
     /** Makes [spot] where its row, and the page if it has no focus yet, resumes. */
     fun remember(spot: FocusSpot) {
         val index = rows.firstOrNull { it.key == spot.row }?.items?.indexOf(spot.item) ?: 0

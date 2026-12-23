@@ -166,4 +166,13 @@ class FocusMemoryTest {
         focus.prefer(FocusSpot("shows", "y"))
         assertEquals("a row not visited yet still takes it", FocusSpot("shows", "y"), focus.press(Direction.Down))
     }
+
+    @Test
+    fun `a page that fills with something else starts over`() {
+        val focus = memory(tabs, FocusRow("category", listOf("drama", "comedy"), start = true))
+        focus.press(Direction.Right)
+        focus.restart()
+        focus.update(listOf(tabs, FocusRow("chips", listOf("filter")), FocusRow("line0", listOf("1", "2"), start = true, line = true)))
+        assertEquals(FocusSpot("line0", "1"), focus.target())
+    }
 }

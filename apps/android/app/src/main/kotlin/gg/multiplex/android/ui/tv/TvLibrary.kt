@@ -209,7 +209,7 @@ private fun LetterStrip(letters: LetterIndex, at: String?, paged: PagedItems, fo
     val palette = Multiplex.palette
     val scope = rememberCoroutineScope()
     var jumping by remember(paged) { mutableStateOf<String?>(null) }
-    Column(modifier.padding(end = Tv.safeX / 2, bottom = Tv.safeY).width(Tv.railItem).fillMaxHeight(), Arrangement.SpaceBetween, Alignment.CenterHorizontally) {
+    Column(modifier.padding(end = Tv.safeX / 2, bottom = Tv.safeY).width(Tv.railItem).fillMaxHeight(), Arrangement.Center, Alignment.CenterHorizontally) {
         letters.starts.forEach { (letter, start) ->
             TvPressable(
                 FocusSpot("letter:$letter", letter),
@@ -286,7 +286,7 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedSe
                         val width = gridCardWidth(columns, Tv.safeX)
                         Row(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.gap)) {
                             line.forEach { category ->
-                                TvCard(FocusSpot("category:$index", category.key), category.title, CardShape.Still, serverImage(server, category.thumb, width, width / CardShape.Still.aspect.ratio), onClick = { browser.open(category) }, width = width) {
+                                TvCard(FocusSpot("category:$index", category.key), category.title, CardShape.Still, serverImage(server, category.thumb, width, width / CardShape.Still.aspect.ratio), onClick = { focus.restart(); browser.open(category) }, width = width) {
                                     Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas.copy(alpha = CATEGORY_SCRIM)), contentAlignment = Alignment.Center) {
                                         Text(category.title, Modifier.padding(horizontal = Tv.half), style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
                                     }

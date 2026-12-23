@@ -107,6 +107,13 @@ internal class TvFocus {
     /** Makes [row] where [column] is entered. */
     fun lead(row: String, column: Int) = memory.lead(row, column)
 
+    /** Begins again at the page's start, as when a category fills the grid with other titles. */
+    fun restart() {
+        memory.restart()
+        current = memory.target()
+        version++
+    }
+
     fun top() {
         memory.top()?.let(::go)
     }
