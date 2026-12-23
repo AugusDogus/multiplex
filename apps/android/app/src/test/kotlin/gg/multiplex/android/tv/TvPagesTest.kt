@@ -284,6 +284,8 @@ class TvPagesTest {
         assertTrue(Scrub.stepMs(10) > Scrub.stepMs(0))
         assertTrue(Scrub.stepMs(40) > Scrub.stepMs(10))
         assertEquals(0L, Scrub.step(Scrub(5_000), 0, 600_000, forward = false, repeats = 0).targetMs)
+        assertFalse("the player still reports where it was", Scrub.arrived(targetMs = 70_000, positionMs = 60_000))
+        assertTrue(Scrub.arrived(targetMs = 70_000, positionMs = 70_400))
         assertEquals(600_000L, Scrub.step(Scrub(595_000), 0, 600_000, forward = true, repeats = 0).targetMs)
     }
 

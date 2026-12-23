@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -78,6 +79,8 @@ import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.playback.Skip
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CONTROLS_IDLE_MS = 4_000L
 
@@ -187,6 +190,8 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         val target = scrub?.targetMs ?: return@LaunchedEffect
         delay(Scrub.SETTLE_MS)
         viewModel.seek(target)
+        // The player reports where it was until it gets there. A press meanwhile goes on from the target.
+        withTimeoutOrNull(Scrub.ARRIVE_MS) { snapshotFlow { latest.positionMs }.first { Scrub.arrived(target, it) } }
         scrub = null
     }
     // The credits are over and nothing follows: back to the page it came from, rather than a frozen last frame.
