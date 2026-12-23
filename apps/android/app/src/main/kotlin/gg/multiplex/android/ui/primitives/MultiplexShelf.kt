@@ -17,6 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import gg.multiplex.android.ui.theme.Multiplex
 
 /** Titled horizontal row of tiles; the gutter matches the tier's poster gap token. */
@@ -26,7 +29,6 @@ fun <T> MultiplexShelf(
     items: List<T>,
     key: (T) -> Any,
     modifier: Modifier = Modifier,
-    subtitle: String? = null,
     onHeaderClick: (() -> Unit)? = null,
     tile: @Composable (T) -> Unit,
 ) {
@@ -45,8 +47,11 @@ fun <T> MultiplexShelf(
             ) {
                 Text(
                     title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.headlineMedium,
                     color = Multiplex.palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).semantics { heading() },
                 )
                 if (onHeaderClick != null) {
                     Icon(
@@ -56,13 +61,6 @@ fun <T> MultiplexShelf(
                         modifier = Modifier.size(spacing.gutter),
                     )
                 }
-            }
-            subtitle?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Multiplex.palette.textSecondary,
-                )
             }
         }
         LazyRow(

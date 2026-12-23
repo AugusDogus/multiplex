@@ -1,0 +1,98 @@
+package gg.multiplex.android.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.PagedItems
+import gg.multiplex.android.ui.LocalNavigator
+import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.primitives.TileSkeleton
+import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.theme.Multiplex
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+/** The least a grid shows across. Mobile Web fits one poster of this size and leaves the rest of the row empty. */
+private const val MIN_COLUMNS = 2
+
+/** Columns in portrait: two on phones, and as many posters as fit on a tablet held upright. */
+@Composable
+private fun portraitColumns(): Int = maxOf(MIN_COLUMNS, (Multiplex.viewport.width / (posterWidth() + Multiplex.spacing.gutter)).toInt())
+
+/** How many tiles from the end the next page starts loading. */
+private const val LOAD_AHEAD = 20
+private const val SKELETON_TILES = 6
+
+/** The width of one tile in [PosterGrid]. */
+@Composable
+internal fun gridTileWidth(): Dp {
+    val spacing = Multiplex.spacing
+    val columns = portraitColumns()
+    return if (Multiplex.viewport.isExpanded) posterWidth() else (Multiplex.viewport.width - spacing.gutter * 2 - spacing.half * (columns - 1)) / columns
+}
+
+/** A vertical grid of cards: two across on phones, as many as fit on larger screens. */
+@Composable
+internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, content: LazyGridScope.() -> Unit) {
+    val spacing = Multiplex.spacing
+    val state = rememberLazyGridState()
+    if (onNearEnd != null) {
+        LaunchedEffect(state, onNearEnd) {
+            // The count is part of it, so a page too short to scroll asks for the next one.
+            snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to state.layoutInfo.totalItemsCount }
+                .distinctUntilChanged()
+                .collect { (last, count) -> if (last >= count - LOAD_AHEAD) onNearEnd() }
+        }
+    }
+    LazyVerticalGrid(
+        state = state,
+        columns = if (Multiplex.viewport.isExpanded) GridCells.Adaptive(posterWidth()) else GridCells.Fixed(portraitColumns()),
+        contentPadding = screenPadding(),
+        horizontalArrangement = Arrangement.spacedBy(spacing.half),
+        verticalArrangement = Arrangement.spacedBy(spacing.gutter),
+        modifier = Modifier.fillMaxSize(),
+        content = content,
+    )
+}
+
+internal fun LazyGridScope.fullRow(key: String, content: @Composable () -> Unit) = item(key = key, span = { GridItemSpan(maxLineSpan) }) { content() }
+
+/** [paged] as a grid that loads as it scrolls, under an optional [header] row. */
+@Composable
+internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String, header: (@Composable () -> Unit)? = null) {
+    val state by paged.state.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
+    val server = LocalServer.current
+    val width = gridTileWidth()
+    val more = remember(paged) { { paged.more() } }
+    PosterGrid(onNearEnd = more) {
+        if (header != null) fullRow("header") { header() }
+        items(state.items, key = { it.ratingKey }) { item ->
+            ItemTile(item, viewModel, width = width, onClick = { nav.open(server, item, state.items) })
+        }
+        if (state.loading) items(SKELETON_TILES) { TileSkeleton(width) }
+        state.error?.let { error -> fullRow("error") { InlineMessage(error.message, onRetry = paged::retry) } }
+        if (state.done && state.items.isEmpty()) fullRow("empty") { InlineMessage(empty) }
+    }
+}
+
+/** Everything behind a hub's title. */
+@Composable
+internal fun GridPage(page: Page.Grid, viewModel: AppViewModel) {
+    val paged = remember(page.key) { viewModel.catalog.grid(page.server, page.path) }
+    PagedGrid(paged, viewModel, empty = "Nothing here any more.")
+}

@@ -82,6 +82,7 @@ class AppGraph(context: Context) {
     private val endpoints: Endpoints =
         BuildConfig.MULTIPLEX_EMULATOR_ORIGIN.takeIf { it.isNotBlank() }?.let(Endpoints::Emulator) ?: Endpoints.Live
     val credentials = CredentialStore(context, endpoints)
+    val preferences = AppPreferences(context, endpoints)
     val okHttp: OkHttpClient = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
     val identity = ClientIdentity(clientIdentifier = credentials.clientIdentifier, device = Build.MODEL ?: "Android")
     val plex = PlexContext(endpoints = endpoints, identity = identity)

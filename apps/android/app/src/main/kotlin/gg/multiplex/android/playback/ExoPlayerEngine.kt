@@ -171,6 +171,14 @@ class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
         }
     }
 
+    override fun enqueue(entry: QueueEntry, next: Boolean) = withPlayer { player ->
+        if (queue.isEmpty()) return@withPlayer
+        val index = if (next) (player.currentMediaItemIndex + 1).coerceAtMost(queue.size) else queue.size
+        queue = queue.toMutableList().apply { add(index, entry) }
+        player.addMediaItem(index, entry.toMediaItem())
+        publish(player)
+    }
+
     override fun play() = withPlayer { it.play() }
 
     override fun pause() = withPlayer { it.pause() }

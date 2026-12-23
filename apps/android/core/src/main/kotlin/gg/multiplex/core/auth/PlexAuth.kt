@@ -49,7 +49,20 @@ data class PlexUser(
     val username: String,
     val title: String,
     val thumb: String? = null,
-)
+    val email: String? = null,
+    val subscription: Subscription? = null,
+    /** Plex's own wording for the plan, such as `Lifetime Plex Pass`. */
+    val subscriptionDescription: String? = null,
+) {
+    val hasPlexPass: Boolean get() = subscription?.active == true
+
+    /** The Plex Pass line in the account drawer. */
+    val plexPassLabel: String get() = if (hasPlexPass) subscriptionDescription?.takeIf(String::isNotBlank) ?: "Plex Pass" else "Get Plex Pass"
+}
+
+/** The account's Plex Pass, from `GET /api/v2/user`. */
+@Serializable
+data class Subscription(val active: Boolean = false)
 
 /** A signed-in account: the token stays next to the identity that obtained it. */
 data class Session(val user: PlexUser, val token: String)

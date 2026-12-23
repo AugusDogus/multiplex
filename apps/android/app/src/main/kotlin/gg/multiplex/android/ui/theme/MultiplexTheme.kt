@@ -2,11 +2,13 @@ package gg.multiplex.android.ui.theme
 
 import android.provider.Settings
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Typography
@@ -15,19 +17,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import dev.chrisbanes.haze.HazeInput
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.blur.materials.HazeMaterials
 import gg.multiplex.tokens.MultiplexPalette
 import gg.multiplex.tokens.MultiplexTier
 import gg.multiplex.tokens.MultiplexTierCapabilities
@@ -61,6 +59,9 @@ data class Spacing(val gutter: Dp) {
     val half: Dp get() = gutter / 2
     val quarter: Dp get() = gutter / 4
 }
+
+/** A phone on its side is so short that the token's share of its height would leave no gutter to speak of. */
+private val MinGutter = 16.dp
 
 @Immutable
 data class MultiplexEnvironment(
@@ -96,6 +97,13 @@ object Multiplex {
     /** Lift animation from tokens; snaps when the user asked for reduced motion. */
     @Composable
     fun <T> liftSpec(): AnimationSpec<T> = if (env.reducedMotion) snap() else MultiplexTokens.Motion.lift(AppTier)
+
+    /** Fades between screens, and overlays coming and going. */
+    @Composable
+    fun fadeSpec(): FiniteAnimationSpec<Float> = if (env.reducedMotion) snap() else tween(MultiplexTokens.Motion.SheetMs, easing = MultiplexTokens.Motion.Easing)
+
+    @Composable
+    fun slideSpec(): FiniteAnimationSpec<IntOffset> = if (env.reducedMotion) snap() else tween(MultiplexTokens.Motion.SheetMs, easing = MultiplexTokens.Motion.Easing)
 }
 
 /**
@@ -140,7 +148,7 @@ private fun tokenTypography(viewport: Viewport): Typography {
     fun style(spec: TypeSpec) = typeStyle(spec, viewport)
     // Hero titles and phone screen titles (Library).
     val display = style(TypeSpec(MultiplexTypeRole.Display, 28f, 34f, FontWeight.Bold, trackingSp = -0.5f))
-    val headline = style(TypeSpec(MultiplexTypeRole.Title, 22f, 28f, FontWeight.SemiBold, trackingSp = -0.4f))
+    val headline = style(TypeSpec(MultiplexTypeRole.Title, 24f, 30f, FontWeight.SemiBold, trackingSp = -0.5f))
     return Typography(
         // PIN codes and status heroes: large, tight and tabular so digits never shift.
         displayLarge = style(TypeSpec(MultiplexTypeRole.Display, 34f, 40f, FontWeight.Bold, trackingSp = -0.4f, tabular = true)),
@@ -159,10 +167,10 @@ private fun tokenTypography(viewport: Viewport): Typography {
         bodyMedium = style(TypeSpec(MultiplexTypeRole.Caption, 14f, 20f, regular)),
         // Shelf server subtitle (Augie's Haus).
         bodySmall = style(TypeSpec(MultiplexTypeRole.Caption, 12f, 16f, regular)),
-        // Poster titles: sized so three-across captions fit under 2:3 posters.
-        labelLarge = style(TypeSpec(MultiplexTypeRole.Caption, 13f, 16f, FontWeight.Medium, trackingSp = -0.1f)),
+        // Poster titles.
+        labelLarge = style(TypeSpec(MultiplexTypeRole.Caption, 14f, 18f, FontWeight.Medium, trackingSp = -0.1f)),
         // Poster metadata (S10 · E10, 1957): tabular so episode numbers align down a shelf.
-        labelMedium = style(TypeSpec(MultiplexTypeRole.Overline, 11.5f, 16f, regular, tabular = true)),
+        labelMedium = style(TypeSpec(MultiplexTypeRole.Overline, 12f, 16f, regular, tabular = true)),
         // Navigation labels.
         labelSmall = style(TypeSpec(MultiplexTypeRole.Overline, 11f, 14f, FontWeight.Medium)),
     )
@@ -183,17 +191,20 @@ fun MultiplexTheme(content: @Composable () -> Unit) {
     val reducedMotion = rememberReducedMotion()
     BoxWithConstraints {
         val viewport = Viewport(maxWidth, maxHeight)
-        val env = MultiplexEnvironment(palette, caps, viewport, Spacing(viewport.logical(caps.posterGapPx)), reducedMotion)
+        val env = MultiplexEnvironment(palette, caps, viewport, Spacing(maxOf(viewport.logical(caps.posterGapPx), MinGutter)), reducedMotion)
         CompositionLocalProvider(LocalMultiplex provides env) {
             MaterialExpressiveTheme(
                 colorScheme = palette.toColorScheme(dark),
                 motionScheme = if (reducedMotion) MotionScheme.standard() else MotionScheme.expressive(),
                 typography = tokenTypography(viewport),
-                content = content,
-            )
+            ) { OnCanvas(content) }
         }
     }
 }
+
+/** Screens draw straight on the canvas rather than in a Material surface, so the content color that would bring is set here. */
+@Composable
+private fun OnCanvas(content: @Composable () -> Unit) = CompositionLocalProvider(LocalContentColor provides Multiplex.palette.textPrimary, content = content)
 
 /** The dark theme for [content] in either system theme: the player's chrome sits on black letterboxing. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -201,7 +212,7 @@ fun MultiplexTheme(content: @Composable () -> Unit) {
 fun MultiplexDarkTheme(content: @Composable () -> Unit) {
     val palette = Multiplex.darkPalette
     CompositionLocalProvider(LocalMultiplex provides Multiplex.env.copy(palette = palette)) {
-        MaterialExpressiveTheme(colorScheme = palette.toColorScheme(dark = true), content = content)
+        MaterialExpressiveTheme(colorScheme = palette.toColorScheme(dark = true)) { OnCanvas(content) }
     }
 }
 
@@ -211,11 +222,3 @@ fun MultiplexDarkTheme(content: @Composable () -> Unit) {
  */
 fun glassAvailable(tier: MultiplexTier = AppTier): Boolean =
     MultiplexTokens.capabilities(tier).let { it.blur && it.alphaLayers }
-
-/**
- * Thin glass tinted with the canvas: over an empty canvas it is indistinguishable from the
- * background, over artwork it blurs and darkens it just enough for chrome labels to stay crisp.
- */
-@Composable
-fun Modifier.multiplexGlass(state: HazeState): Modifier =
-    if (glassAvailable()) hazeBlur(HazeInput.Sources(state), style = HazeMaterials.thin(Multiplex.palette.canvas)) else background(Multiplex.palette.canvas)

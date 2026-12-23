@@ -41,9 +41,6 @@ enum class SyncStatus(val label: String) {
     Offline("Offline"),
 }
 
-/** Where entering a room lands. */
-enum class RoomEntry { Player, Lobby }
-
 /** Pure Watch Together rules shared by [AppViewModel] and the room UI, so both decide the same way. */
 object WatchTogether {
     /** Playback is room-synced only while the playing item is the active room's item; solo media stays solo. */
@@ -57,21 +54,17 @@ object WatchTogether {
         RoomInput(title, source.toString(), invited.sorted())
 
     /**
-     * Where opening [room] lands: its host waits for friends in the lobby, a guest goes to the video.
-     * A room whose video is unavailable only has its lobby. Null when [lastEntered] is this room, so a
-     * recreated activity stays where the viewer was.
+     * The lobby's status line. It says what is being waited for, and only promises what will
+     * happen. [everyoneHere] is whether everyone invited is connected.
      */
-    fun entry(room: TogetherState.InRoom, lastEntered: String?): RoomEntry? = when {
-        room.room.id == lastEntered -> null
-        room.itemRatingKey == null || room.hostUsername != null -> RoomEntry.Lobby
-        else -> RoomEntry.Player
-    }
-
-    /** The picker's action: `Start room`, or `Start room with 2 friends`, as on Web. */
-    fun startRoomLabel(invited: Int): String = when (invited) {
-        0 -> "Start room"
-        1 -> "Start room with 1 friend"
-        else -> "Start room with $invited friends"
+    fun lobbyHint(start: RoomStart, alone: Boolean, everyoneHere: Boolean, playing: Boolean): String = when {
+        playing -> "Playing now. Join to catch up."
+        alone -> "Invite a friend to start watching together."
+        start == RoomStart.WaitingForHost -> "Waiting for the host to start."
+        !everyoneHere && start == RoomStart.Ready -> "Waiting for everyone to join. You can start without them."
+        !everyoneHere -> "Waiting for everyone to join."
+        start == RoomStart.Ready -> "Everyone is here. Press Start when you are ready."
+        else -> "Getting the stream ready."
     }
 
     /** The discovered server a room's `sourceUri` names, whichever one is selected. */
@@ -128,13 +121,6 @@ object WatchTogether {
             }
     }
 
-    /** A seat's read-only readiness label in the roster. */
-    fun seatStatus(isReady: Boolean?): String = when (isReady) {
-        true -> "Ready"
-        false -> "Buffering"
-        null -> "Waiting"
-    }
-
     /**
      * The room's sync state from measured playback, never from an open socket alone. [wallMs] is on
      * the arbiter's clock and [elapsedMs] on the player's; both are read at the same moment.
@@ -157,13 +143,6 @@ object WatchTogether {
             abs(machine.projectedPositionMs(wallMs) - local.positionAt(elapsedMs)) > machine.drift.hardSeekThresholdMs -> SyncStatus.Syncing
             else -> SyncStatus.InSync
         }
-    }
-
-    /** The line under the room's Start action. */
-    fun startHint(start: RoomStart): String = when (start) {
-        RoomStart.Ready -> "Everyone is ready."
-        RoomStart.WaitingForReady -> "Start unlocks once everyone in the room is ready."
-        RoomStart.WaitingForHost -> "Waiting for the host to start."
     }
 }
 

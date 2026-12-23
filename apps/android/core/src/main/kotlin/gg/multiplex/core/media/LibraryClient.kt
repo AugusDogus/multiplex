@@ -122,8 +122,7 @@ class LibraryClient(private val http: PlexHttp) {
     /** One [page] of a section, optionally sorted server-side, with the reported total for infinite scroll. */
     suspend fun items(server: VerifiedServer, sectionKey: String, page: Page, sort: LibrarySort? = null): PlexResult<ItemsPage> {
         val query = buildList {
-            add("X-Plex-Container-Start=${page.start}")
-            add("X-Plex-Container-Size=${page.size}")
+            add(page.query)
             sort?.let { add("sort=${encode(it.wire)}") }
         }.joinToString("&")
         return pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all?$query", PagedMetadataBody.serializer())
@@ -155,6 +154,43 @@ class LibraryClient(private val http: PlexHttp) {
     suspend fun sectionHubs(server: VerifiedServer, sectionKey: String, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
         pms(server, "Load hubs for library section $sectionKey", "/hubs/sections/${encode(sectionKey)}?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
             .map { body -> body.hubs.filter { it.items.isNotEmpty() } }
+
+    /** The server's Home rows (`GET /hubs`) under their Plex titles. Continue Watching has its own row, and empty hubs are dropped. */
+    suspend fun homeHubs(server: VerifiedServer, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
+        pms(server, "Load Home on ${server.name}", "/hubs?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
+            .map { body -> body.hubs.filter { it.items.isNotEmpty() && !it.isContinueWatching } }
+
+    /** One [page] of everything behind a hub's `key`. */
+    suspend fun hubItems(server: VerifiedServer, key: String, page: Page): PlexResult<ItemsPage> {
+        val separator = if ('?' in key) '&' else '?'
+        return pms(server, "Load $key", "$key$separator${page.query}", PagedMetadataBody.serializer())
+            .map { ItemsPage(it.metadata, it.offset ?: page.start, it.totalSize) }
+    }
+
+    /** What the Library tab can show for a section: its types, each with the filters and sorts the server offers. */
+    suspend fun browseTypes(server: VerifiedServer, sectionKey: String): PlexResult<List<BrowseType>> =
+        pms(
+            server,
+            "Load filters for library section $sectionKey",
+            "/library/sections/${encode(sectionKey)}/all?includeMeta=1&${Page(0, 1).query}",
+            BrowseMetaBody.serializer(),
+        ).map { it.types }
+
+    /** One [page] of a section under [query]. */
+    suspend fun browse(server: VerifiedServer, sectionKey: String, query: LibraryQuery, page: Page): PlexResult<ItemsPage> {
+        val parameters = query.parameters.joinToString("&") { (name, value) -> "${encode(name)}=${encode(value)}" }
+        return pms(server, "List library section $sectionKey", "/library/sections/${encode(sectionKey)}/all?$parameters&${page.query}", PagedMetadataBody.serializer())
+            .map { ItemsPage(it.metadata, it.offset ?: page.start, it.totalSize) }
+    }
+
+    /** The values [filter] offers, such as every genre in the section. */
+    suspend fun filterValues(server: VerifiedServer, filter: BrowseFilter): PlexResult<List<FilterValue>> =
+        pms(server, "Load ${filter.title} values", filter.key, FilterValuesBody.serializer()).map { it.values }
+
+    /** The section's genres as art tiles; each opens the Library tab filtered to it. */
+    suspend fun categories(server: VerifiedServer, sectionKey: String): PlexResult<List<LibraryCategory>> =
+        pms(server, "List categories in library section $sectionKey", "/library/sections/${encode(sectionKey)}/categories", CategoriesBody.serializer())
+            .map { it.categories }
 
     /** The collections of one library section. */
     suspend fun collections(server: VerifiedServer, sectionKey: String): PlexResult<List<MediaCollection>> =

@@ -147,7 +147,7 @@ class AppUnitTest {
         assertEquals("Owned · Local", connectionLabel(server))
         assertEquals("Shared · Relay", connectionLabel(server.copy(owned = false, relay = true)))
         assertEquals("Shared · Remote", connectionLabel(server.copy(owned = false, local = false)))
-        assertEquals(listOf("0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"), PlaybackSpeeds.map(::speedLabel))
+        assertEquals(listOf("0.5x", "0.75x", "Normal", "1.25x", "1.5x", "1.75x", "2x"), PlaybackSpeeds.map(::speedLabel))
         val episode = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "episode", title = "Pilot", index = 3, parentIndex = 1)
         assertEquals("S1 · E3", episodeNumber(episode))
         assertEquals(null, episodeNumber(episode.copy(type = "movie")))

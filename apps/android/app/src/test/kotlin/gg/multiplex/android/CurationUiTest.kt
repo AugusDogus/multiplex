@@ -1,11 +1,15 @@
 package gg.multiplex.android
 
-import gg.multiplex.android.ui.screens.CurationShelves
 import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
 import gg.multiplex.android.ui.screens.REMOVE_FROM_CONTINUE_WATCHING
-import gg.multiplex.android.ui.screens.WatchedActions
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.screens.ItemAction
 import gg.multiplex.android.ui.screens.WatchlistToggle
+import gg.multiplex.android.ui.screens.itemMenu
+import gg.multiplex.core.media.ItemsPage
+import gg.multiplex.core.media.Page
+import kotlinx.coroutines.test.runCurrent
 import gg.multiplex.android.ui.screens.canRemoveFromContinueWatching
 import gg.multiplex.android.ui.screens.deletePlaylistLabel
 import gg.multiplex.android.ui.screens.playlistTargets
@@ -19,7 +23,6 @@ import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.Library
-import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
@@ -86,27 +89,40 @@ class CurationUiTest {
         assertEquals("Remove from Continue Watching", REMOVE_FROM_CONTINUE_WATCHING)
     }
 
+    private fun actions(item: MediaItem, watchlist: WatchlistToggle? = null, canQueue: Boolean = false, download: DownloadState? = null) =
+        itemMenu(item, watchlist, canQueue, download).map { it.action }
+
     @Test
-    fun `partially watched items offer both Mark Watched and Mark Unwatched`() {
+    fun `a movie's menu lists every action in order, with the queue dimmed until music plays`() {
+        val toggle = WatchlistToggle(entry, onList = false, saving = false)
+        assertEquals(
+            listOf("Watch Together", "Play Next", "Add to Queue", "Add to Playlist", "Add to Watchlist", "Download", "Get Info"),
+            itemMenu(movie, toggle, canQueue = false, download = null).map { it.action.label },
+        )
+        assertEquals(listOf(ItemAction.PlayNext, ItemAction.AddToQueue), itemMenu(movie, toggle, canQueue = false, download = null).filterNot { it.enabled }.map { it.action })
+        assertTrue(itemMenu(track, null, canQueue = true, download = null).all { it.enabled })
+        assertTrue(ItemAction.RemoveFromWatchlist in actions(movie, toggle.copy(onList = true)))
+        assertFalse(itemMenu(movie, toggle.copy(saving = true), canQueue = false, download = null).single { it.action == ItemAction.AddToWatchlist }.enabled)
+    }
+
+    @Test
+    fun `Mark Unwatched and Remove from Continue Watching show only when they would do something`() {
         assertEquals("Mark Watched", MARK_WATCHED)
         assertEquals("Mark Unwatched", MARK_UNWATCHED)
-        // Unwatched leaf: only Mark Watched
-        assertEquals(WatchedActions(markWatched = true, markUnwatched = false), WatchedActions.of(movie))
-        // Partially watched leaf (viewOffset > 0): BOTH Mark Watched and Mark Unwatched
-        assertEquals(WatchedActions(markWatched = true, markUnwatched = true), WatchedActions.of(episode))
-        // Fully watched leaf: only Mark Unwatched
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = true), WatchedActions.of(movie.copy(viewCount = 1)))
-        // Partially watched container (viewedLeafCount > 0 && < leafCount): BOTH
-        val partialShow = show.copy(leafCount = 10, viewedLeafCount = 3)
-        assertEquals(WatchedActions(markWatched = true, markUnwatched = true), WatchedActions.of(partialShow))
-        // Fully watched container: only Mark Unwatched
-        val watchedShow = show.copy(leafCount = 10, viewedLeafCount = 10)
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = true), WatchedActions.of(watchedShow))
-        // Non-watchable items (photos, channels, playlists, collections): neither
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = "photo")))
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = "channel")))
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = Playlist.TYPE)))
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = false), WatchedActions.of(movie.copy(type = MediaCollection.TYPE)))
+        assertFalse(ItemAction.MarkUnwatched in actions(movie))
+        assertEquals(listOf(ItemAction.MarkUnwatched, ItemAction.Download, ItemAction.GetInfo, ItemAction.RemoveFromContinueWatching), actions(episode).takeLast(4))
+        val watched = actions(movie.copy(viewCount = 1))
+        assertTrue(ItemAction.MarkUnwatched in watched)
+        assertFalse(ItemAction.RemoveFromContinueWatching in watched)
+        assertTrue(ItemAction.MarkUnwatched in actions(show.copy(leafCount = 10, viewedLeafCount = 3)))
+    }
+
+    @Test
+    fun `shows can be watched together but have no file, and collections have no menu`() {
+        assertEquals(listOf(ItemAction.WatchTogether), actions(show))
+        assertTrue(actions(movie.copy(type = MediaCollection.TYPE)).isEmpty())
+        assertTrue(actions(movie.copy(type = Playlist.TYPE)).isEmpty())
+        assertTrue(ItemAction.CancelDownload in actions(movie, download = DownloadState.Running(0, null)))
     }
 
     @Test
@@ -128,15 +144,6 @@ class CurationUiTest {
         assertFalse(resetShow.hasWatchProgress)
     }
 
-    @Test
-    fun `a show's actions follow its loaded seasons`() {
-        val season = show.copy(ratingKey = "s1", type = "season", leafCount = 2, viewedLeafCount = 0)
-        val done = season.copy(ratingKey = "s2", viewedLeafCount = 2)
-        assertEquals(WatchedActions(markWatched = true, markUnwatched = false), WatchedActions.ofAll(listOf(season)))
-        assertEquals(WatchedActions(markWatched = true, markUnwatched = true), WatchedActions.ofAll(listOf(season, done)))
-        assertEquals(WatchedActions(markWatched = false, markUnwatched = true), WatchedActions.ofAll(listOf(done)))
-    }
-
     private val shelfShow = MediaItem("show", "/library/metadata/show", "show", "Silo", leafCount = 3, viewedLeafCount = 1)
     private val shelfMovie = MediaItem("film", "/library/metadata/film", "movie", "Heat", duration = 100, viewOffset = 40)
     private val resuming = MediaItem("ep", "/library/metadata/ep", "episode", "Pilot", duration = 100, viewOffset = 20, parentRatingKey = "season", grandparentRatingKey = "show")
@@ -153,6 +160,7 @@ class CurationUiTest {
             ),
             continueWatching = resume.toList(),
             liveTv = null,
+            hubs = listOf(Hub("home.television.recent", "Recently Added TV", items = listOf(shelfShow))),
         )
     }
 
@@ -164,6 +172,7 @@ class CurationUiTest {
         val watched = home.withWatched(resuming, watched = true)
         assertEquals(listOf(shelfMovie), watched.continueWatching)
         assertEquals(2, watched.item("show").viewedLeafCount)
+        assertEquals("Home's rows count it too", 2, watched.hubs.single().items.single().viewedLeafCount)
         assertEquals(shelfMovie, watched.item("film"))
         // It was not watched yet, so unwatching only drops its resume point.
         assertEquals(1, home.withWatched(resuming, watched = false).item("show").viewedLeafCount)
@@ -192,42 +201,12 @@ class CurationUiTest {
         assertNull(home.withContinueWatching(emptyList()).item("film").viewOffset)
     }
 
-    // Section hubs and collections
+    // Collections and playlists
 
-    private val recent = Hub("movie.recentlyadded.1", "Recently Added in Movies", "movie", 1, listOf(other))
-    private val inProgress = Hub("movie.inprogress.1", "Continue Watching", "movie", 1, listOf(movie))
     private val collection = MediaCollection("901", "/library/collections/901/children", "Sci-Fi Classics", childCount = 2)
 
     @Test
-    fun `section extras keep content hubs and collections and drop in-progress and empty hubs`() {
-        val extras = SectionExtras.of(PlexResult.ok(listOf(inProgress, recent, recent.copy(hubIdentifier = "x", items = emptyList()))), PlexResult.ok(listOf(collection)))
-        assertEquals(listOf(recent), extras.hubs)
-        assertEquals(listOf(collection), extras.collections)
-        assertTrue(extras.failures.isEmpty())
-    }
-
-    @Test
-    fun `one failing section source keeps the other shelves and reports why`() {
-        val down = PlexError.Http("Load hubs", "u", 500, "down")
-        val extras = SectionExtras.of(PlexResult.err(down), PlexResult.ok(listOf(collection)))
-        assertEquals(emptyList<Hub>(), extras.hubs)
-        assertEquals(listOf(collection), extras.collections)
-        assertEquals(listOf<PlexError>(down), extras.failures)
-    }
-
-    @Test
-    fun `curation shelves render hubs, then Collections, then Playlists, only when non-empty`() {
-        val empty = CurationShelves(MediaKind.Movies, SectionExtras.Empty, emptyList())
-        assertTrue(empty.isEmpty)
-        assertEquals(emptyList<String>(), empty.titles)
-        val full = CurationShelves(MediaKind.Movies, SectionExtras(listOf(recent), listOf(collection), emptyList()), listOf(playlist("801", PlaylistType.Video)))
-        assertFalse(full.isEmpty)
-        assertEquals(listOf("Recently Added in Movies", "Collections", "Playlists"), full.titles)
-        assertEquals(listOf("Collections"), CurationShelves(MediaKind.Movies, SectionExtras(emptyList(), listOf(collection), emptyList()), emptyList()).titles)
-    }
-
-    @Test
-    fun `collections and playlists open as containers the details sheet drills into`() {
+    fun `collections and playlists open as pages of their own`() {
         assertEquals(MediaCollection.TYPE, collection.asItem().type)
         assertFalse(collection.asItem().isPlayable)
         assertEquals(Playlist.TYPE, playlist("801", PlaylistType.Video).asItem().type)
@@ -239,12 +218,13 @@ class CurationUiTest {
     @Test
     fun `libraries show the playlists of their media type`() {
         val loaded = Remote.Loaded(listOf(playlist("1", PlaylistType.Video), playlist("2", PlaylistType.Audio), playlist("3", PlaylistType.Photo)))
-        assertEquals(listOf("1"), sectionPlaylists(MediaKind.Movies, loaded).map { it.ratingKey })
-        assertEquals(listOf("1"), sectionPlaylists(MediaKind.Tv, loaded).map { it.ratingKey })
-        assertEquals(listOf("2"), sectionPlaylists(MediaKind.Music, loaded).map { it.ratingKey })
-        assertEquals(listOf("3"), sectionPlaylists(MediaKind.Photos, loaded).map { it.ratingKey })
-        assertEquals(emptyList<Playlist>(), sectionPlaylists(MediaKind.LiveTv, loaded))
-        assertEquals(emptyList<Playlist>(), sectionPlaylists(MediaKind.Movies, Remote.Loading))
+        fun keys(kind: MediaKind) = expect<Remote.Loaded<List<Playlist>>>(sectionPlaylists(kind, loaded)).value.map { it.ratingKey }
+        assertEquals(listOf("1"), keys(MediaKind.Movies))
+        assertEquals(listOf("1"), keys(MediaKind.Tv))
+        assertEquals(listOf("2"), keys(MediaKind.Music))
+        assertEquals(listOf("3"), keys(MediaKind.Photos))
+        assertEquals(emptyList<String>(), keys(MediaKind.LiveTv))
+        assertEquals(Remote.Loading, sectionPlaylists(MediaKind.Movies, Remote.Loading))
     }
 
     @Test
@@ -255,7 +235,7 @@ class CurationUiTest {
         assertNull(playlistTargets(show, loaded))
         // Before playlists load, New playlist still works.
         assertEquals(emptyList<Playlist>(), playlistTargets(movie, Remote.Failed(PlexError.NoServerFound("x"))))
-        assertEquals("Delete playlist", deletePlaylistLabel(false))
+        assertEquals("Delete Playlist", deletePlaylistLabel(false))
         assertEquals("Tap again to delete", deletePlaylistLabel(true))
     }
 
@@ -283,9 +263,8 @@ class CurationUiTest {
     fun `the watchlist toggle needs a loaded list and a movie or show Discover knows`() {
         val loaded = Remote.Loaded(Watchlist(listOf(entry)))
         assertEquals(WatchlistToggle(WatchlistItem.of(other) ?: throw AssertionError(), onList = true, saving = false), WatchlistToggle.of(other, loaded))
-        assertEquals("Remove from Watchlist", WatchlistToggle.of(other, loaded)?.label)
-        assertEquals("Add to Watchlist", WatchlistToggle.of(movie, loaded)?.label)
-        assertEquals("Add to Watchlist", WatchlistToggle.of(show, loaded)?.label)
+        assertEquals(false, WatchlistToggle.of(movie, loaded)?.onList)
+        assertEquals(false, WatchlistToggle.of(show, loaded)?.onList)
         assertNull(WatchlistToggle.of(episode, loaded))
         assertNull(WatchlistToggle.of(movie.copy(guid = null), loaded))
         assertNull(WatchlistToggle.of(movie, Remote.Loading))
@@ -355,26 +334,36 @@ class CurationUiTest {
         }
     }
 
+    // The library a person has open, against a server
+
     @Test
-    fun `section extras load from the server, and a failing collections call leaves the hubs`() = runTest {
-        MockWebServer().use { server ->
-            server.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                    "/hubs/sections/1" -> MockResponse.Builder().body(
-                        """{"MediaContainer":{"Hub":[{"hubIdentifier":"movie.inprogress.1","title":"Continue Watching","Metadata":[{"ratingKey":"101","key":"/library/metadata/101","type":"movie","title":"First Light"}]},
-                        {"hubIdentifier":"movie.recentlyadded.1","title":"Recently Added in Movies","Metadata":[{"ratingKey":"102","key":"/library/metadata/102","type":"movie","title":"Afterglow"}]}]}}""",
-                    ).build()
-                    else -> MockResponse.Builder().code(500).build()
-                }
-            }
-            server.start()
-            val pms = VerifiedServer("Den", "m", server.url("/").toString().trimEnd('/'), "server-token", local = true, relay = false)
-            val library = LibraryClient(http)
-            val extras = SectionExtras.of(library.sectionHubs(pms, "1"), library.collections(pms, "1"))
-            assertEquals(listOf("Recently Added in Movies"), extras.hubs.map { it.title })
-            assertEquals(emptyList<MediaCollection>(), extras.collections)
-            assertEquals(500, expect<PlexError.Http>(extras.failures.single()).status)
-            assertEquals(listOf("Recently Added in Movies"), CurationShelves(MediaKind.Movies, extras, emptyList()).titles)
+    fun `a paged listing loads on, keeps what it has when a page fails, and retries`() = runTest {
+        val pages = mutableListOf<Page>()
+        var down = false
+        val paged = PagedItems(backgroundScope) { page ->
+            pages += page
+            val items = (page.start until minOf(page.start + page.size, 70)).map { movie.copy(ratingKey = "$it") }
+            if (down) PlexResult.err(PlexError.Http("List", "u", 500, "down")) else PlexResult.ok(ItemsPage(items, page.start, 70))
         }
+        runCurrent()
+        assertEquals(60, paged.state.value.items.size)
+        assertFalse(paged.state.value.done)
+        down = true
+        paged.more()
+        runCurrent()
+        assertEquals(60, paged.state.value.items.size)
+        assertEquals("down", paged.state.value.error?.message)
+        paged.more()
+        runCurrent()
+        assertEquals("a failed page waits for Retry", 2, pages.size)
+        down = false
+        paged.retry()
+        runCurrent()
+        assertEquals(70, paged.state.value.items.size)
+        assertTrue(paged.state.value.done)
+        assertEquals(70, paged.state.value.total)
+        paged.more()
+        runCurrent()
+        assertEquals(3, pages.size)
     }
 }

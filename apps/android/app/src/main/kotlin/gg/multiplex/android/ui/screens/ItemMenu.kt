@@ -1,0 +1,222 @@
+package gg.multiplex.android.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkRemove
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.Remote
+import gg.multiplex.android.Watchlist
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.ui.ItemSheet
+import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.LocalNavigator
+import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.primitives.MultiplexTile
+import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discover.WatchlistItem
+import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.PlaylistType
+
+const val MARK_WATCHED = "Mark Watched"
+const val MARK_UNWATCHED = "Mark Unwatched"
+const val REMOVE_FROM_CONTINUE_WATCHING = "Remove from Continue Watching"
+
+/** Names the long press for TalkBack: it opens a menu rather than acting. */
+const val MORE_ACTIONS = "Show more actions"
+
+/** Everything an item's menu can offer, in the order it lists them. */
+enum class ItemAction(val label: String, val icon: ImageVector) {
+    WatchTogether("Watch Together", Icons.Default.Groups),
+    PlayNext("Play Next", Icons.AutoMirrored.Filled.PlaylistPlay),
+    AddToQueue("Add to Queue", Icons.AutoMirrored.Filled.QueueMusic),
+    AddToPlaylist("Add to Playlist", Icons.AutoMirrored.Filled.PlaylistAdd),
+    AddToWatchlist("Add to Watchlist", Icons.Default.BookmarkAdd),
+    RemoveFromWatchlist("Remove from Watchlist", Icons.Default.BookmarkRemove),
+    MarkUnwatched(MARK_UNWATCHED, Icons.Default.RemoveDone),
+    Download("Download", Icons.Default.Download),
+    CancelDownload("Cancel Download", Icons.Default.Close),
+    DeleteDownload("Delete Download", Icons.Default.Delete),
+    GetInfo("Get Info", Icons.Outlined.Info),
+    RemoveFromContinueWatching(REMOVE_FROM_CONTINUE_WATCHING, Icons.Default.VisibilityOff),
+}
+
+/** One line of a menu. A dimmed one does not work right now, but shows where it will be. */
+data class MenuEntry(val action: ItemAction, val enabled: Boolean = true)
+
+/** Item types whose original file can be kept on this device. */
+private val DOWNLOADABLE = setOf("movie", "episode", "track")
+private val WATCHED_TOGETHER = setOf("movie", "show", "season", "episode", "clip")
+private val WATCHABLE = setOf("movie", "show", "season", "episode", "clip", "track", "album", "artist")
+private val HAS_FILES = setOf("movie", "episode", "clip", "track")
+
+/** Whether watched and unwatched mean anything for [item]. */
+fun canMark(item: MediaItem): Boolean = item.type in WATCHABLE
+
+/** Only an item with a resume point is on Continue Watching. */
+fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L
+
+/**
+ * What [item]'s menu offers, the same on its card and its page. Queue actions are always listed
+ * and only work while music plays ([canQueue]); everything else shows only when it applies.
+ */
+fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?): List<MenuEntry> = buildList {
+    if (item.type in WATCHED_TOGETHER) add(MenuEntry(ItemAction.WatchTogether))
+    if (item.type in HAS_FILES) {
+        add(MenuEntry(ItemAction.PlayNext, canQueue))
+        add(MenuEntry(ItemAction.AddToQueue, canQueue))
+    }
+    if (PlaylistType.forItem(item) != null) add(MenuEntry(ItemAction.AddToPlaylist))
+    if (watchlist != null) add(MenuEntry(if (watchlist.onList) ItemAction.RemoveFromWatchlist else ItemAction.AddToWatchlist, enabled = !watchlist.saving))
+    if (canMark(item) && item.hasWatchProgress) add(MenuEntry(ItemAction.MarkUnwatched))
+    if (item.type in DOWNLOADABLE) {
+        add(
+            MenuEntry(
+                when (download) {
+                    null, is DownloadState.Failed -> ItemAction.Download
+                    is DownloadState.Running -> ItemAction.CancelDownload
+                    is DownloadState.Done -> ItemAction.DeleteDownload
+                },
+            ),
+        )
+    }
+    if (item.type in HAS_FILES) add(MenuEntry(ItemAction.GetInfo))
+    if (canRemoveFromContinueWatching(item)) add(MenuEntry(ItemAction.RemoveFromContinueWatching))
+}
+
+/** The Watchlist toggle for an item: whether it is on the list, and whether a tap on it is saving. */
+data class WatchlistToggle(val entry: WatchlistItem, val onList: Boolean, val saving: Boolean) {
+    companion object {
+        /** Null when Discover cannot hold [item] or the Watchlist has not loaded, so no toggle shows. */
+        fun of(item: MediaItem, watchlist: Remote<Watchlist>): WatchlistToggle? {
+            val list = (watchlist as? Remote.Loaded)?.value ?: return null
+            val entry = WatchlistItem.of(item) ?: return null
+            return WatchlistToggle(entry, list.contains(entry.ratingKey), list.isSaving(entry.ratingKey))
+        }
+    }
+}
+
+const val CONFIRM_DELETE = "Tap again to delete"
+
+/** [item]'s menu, anchored to its caller. It reads what is playing only when it opens. */
+@Composable
+internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = Multiplex.sheetShape) {
+        val nav = LocalNavigator.current
+        val server = LocalServer.current
+        val watchlistState by viewModel.watchlist.collectAsStateWithLifecycle()
+        val watchlist = WatchlistToggle.of(item, watchlistState)
+        val download = LocalDownloads.current[item.ratingKey]
+        var confirming by remember { mutableStateOf(false) }
+        val canQueue = remember(item) { viewModel.canQueue(server, item) }
+
+        fun run(action: ItemAction) {
+            if (action == ItemAction.DeleteDownload && !confirming) {
+                confirming = true
+                return
+            }
+            onDismiss()
+            when (action) {
+                ItemAction.WatchTogether -> viewModel.pickFriends(server, item)
+                ItemAction.PlayNext -> viewModel.queue(server, item, next = true)
+                ItemAction.AddToQueue -> viewModel.queue(server, item, next = false)
+                ItemAction.AddToPlaylist -> nav.sheet = ItemSheet.Playlists(server, item)
+                ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
+                ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
+                ItemAction.Download -> viewModel.download(server, item)
+                ItemAction.CancelDownload, ItemAction.DeleteDownload -> viewModel.deleteDownload(server, item)
+                ItemAction.GetInfo -> nav.sheet = ItemSheet.Info(server, item)
+                ItemAction.RemoveFromContinueWatching -> viewModel.removeFromContinueWatching(server, item)
+            }
+        }
+        itemMenu(item, watchlist, canQueue, download).forEach { (action, enabled) ->
+            val warn = action == ItemAction.DeleteDownload && confirming
+            DropdownMenuItem(
+                text = { if (warn) Text(CONFIRM_DELETE, color = Multiplex.palette.warning) else Text(action.label) },
+                leadingIcon = { Icon(action.icon, null) },
+                enabled = enabled,
+                onClick = { run(action) },
+            )
+        }
+    }
+}
+
+/** Dark enough for white dots over any artwork, in either theme. */
+private const val MENU_DISC_ALPHA = 0.6f
+/** The button's touch target, which its menu opens under. */
+internal val MenuTarget = 48.dp
+private val MenuDisc = 32.dp
+private val MenuGlyph = 20.dp
+
+/** The menu button over a card's artwork. */
+@Composable
+internal fun CardMenuButton(title: String, onClick: () -> Unit) {
+    val palette = Multiplex.darkPalette
+    IconButton(onClick) {
+        Box(Modifier.size(MenuDisc).background(palette.canvas.copy(alpha = MENU_DISC_ALPHA), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.MoreHoriz, "More actions for $title", Modifier.size(MenuGlyph), tint = palette.textPrimary)
+        }
+    }
+}
+
+/**
+ * [item] as a card, anywhere: its artwork, title and lines, how far it was watched, and its menu
+ * behind its button or a long press. [onClick] opens it unless a row does something else.
+ */
+@Composable
+internal fun ItemTile(item: MediaItem, viewModel: AppViewModel, modifier: Modifier = Modifier, width: Dp? = null, onClick: (() -> Unit)? = null) {
+    val nav = LocalNavigator.current
+    val server = LocalServer.current
+    // Episodes among other titles are shown as their show; only an episode list shows stills.
+    val aspect = if (item.type == "episode") aspectForType("show") else aspectForType(item.type)
+    var menu by remember(item.ratingKey) { mutableStateOf(false) }
+    val hasMenu = canMark(item)
+    val title = MediaFacts.title(item)
+    Box(modifier) {
+        MultiplexTile(
+            title = title,
+            imagePath = MediaFacts.poster(item),
+            aspect = aspect,
+            width = width ?: posterWidth(aspect),
+            onClick = onClick ?: { nav.open(server, item) },
+            lines = MediaFacts.cardLines(item),
+            progress = item.progress?.takeIf { it > 0f },
+            menu = if (!hasMenu) null else ({ CardMenuButton(title) { menu = true } }),
+            onLongClick = if (!hasMenu) null else ({ menu = true }),
+            onLongClickLabel = MORE_ACTIONS,
+        )
+        if (hasMenu) Box(Modifier.align(Alignment.TopEnd).size(MenuTarget)) { ItemMenu(item, viewModel, menu, onDismiss = { menu = false }) }
+    }
+}

@@ -70,10 +70,11 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onCancel: () -> Unit) = 
 ) {
     val palette = Multiplex.palette
     MultiplexLogo(size = Multiplex.spacing.gutter * 3, tint = palette.textPrimary, contentDescription = null)
-    Text("Multiplex", style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
+    Text("Welcome to Multiplex", style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
     when (step) {
         SignInStep.Idle, SignInStep.Requesting -> {
             val requesting = step == SignInStep.Requesting
+            Text("Sign in with your Plex account to continue", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
             Button(onClick = onStart, enabled = !requesting) {
                 Box(contentAlignment = Alignment.Center) {
                     // The hidden label keeps the button's size while the spinner stands in for it.

@@ -71,6 +71,11 @@ data class VerifiedServer(
     val owned: Boolean = false,
 )
 
+/** A server plex.tv advertises that did not answer, and why. */
+data class UnreachableServer(val resource: Resource, val error: PlexError)
+
+data class ServerSurvey(val verified: List<VerifiedServer>, val unreachable: List<UnreachableServer>)
+
 @Serializable
 private data class IdentityContainer(@SerialName("MediaContainer") val container: Identity)
 
@@ -200,13 +205,16 @@ class Discovery(private val context: PlexContext, private val http: PlexHttp) {
      * then shared ones, each group in plex.tv order. Unreachable servers are skipped; the call
      * only fails when none verify.
      */
-    suspend fun allServers(token: String): PlexResult<List<VerifiedServer>> = resources(token).flatMap { servers ->
-        val results = coroutineScope { servers.map { async { connect(it, token) } }.awaitAll() }
-        val verified = results.mapNotNull { it.valueOrNull() }.sortedByDescending { it.owned }
+    suspend fun allServers(token: String): PlexResult<List<VerifiedServer>> = survey(token).map { it.verified }
+
+    /** [allServers], and which advertised servers did not answer. */
+    suspend fun survey(token: String): PlexResult<ServerSurvey> = resources(token).flatMap { servers ->
+        val results = coroutineScope { servers.map { async { it to connect(it, token) } }.awaitAll() }
+        val verified = results.mapNotNull { (_, result) -> result.valueOrNull() }.sortedByDescending { it.owned }
         if (verified.isNotEmpty()) {
-            PlexResult.ok(verified)
+            PlexResult.ok(ServerSurvey(verified, results.mapNotNull { (resource, result) -> result.errorOrNull()?.let { UnreachableServer(resource, it) } }))
         } else {
-            PlexResult.err(noneVerified(results.mapNotNull { it.errorOrNull() as? PlexError.ServerUnreachable }))
+            PlexResult.err(noneVerified(results.mapNotNull { (_, result) -> result.errorOrNull() as? PlexError.ServerUnreachable }))
         }
     }
 

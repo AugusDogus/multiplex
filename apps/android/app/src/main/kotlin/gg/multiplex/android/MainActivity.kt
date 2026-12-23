@@ -2,6 +2,7 @@ package gg.multiplex.android
 
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -62,6 +63,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Phones hold video sideways, as every video app does; tablets keep the way they are held. */
+    internal fun landscape(enabled: Boolean) {
+        val phone = resources.configuration.smallestScreenWidthDp < TABLET_WIDTH_DP
+        requestedOrientation = if (enabled && phone) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -107,5 +114,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val DEBUG_TOKEN_EXTRA = "mpx_debug_token"
+
+        /** Android's own line between phones and tablets. */
+        const val TABLET_WIDTH_DP = 600
     }
 }

@@ -23,6 +23,11 @@ class TranscodeSessions(private val library: LibraryClient, private val scope: C
         active = (queue[start].intent as? PlaybackIntent.Hls)?.transcodeSession
     }
 
+    /** A queue entry added after [replace], played from the same server. */
+    fun add(entry: QueueEntry) {
+        (entry.intent as? PlaybackIntent.Hls)?.transcodeSession?.let { sessions = sessions + it }
+    }
+
     fun transition(mediaId: String?) {
         if (mediaId == active) return
         stop()

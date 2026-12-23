@@ -16,9 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,9 +50,12 @@ fun MultiplexTile(
     width: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    subtitle: String? = null,
+    /** Quiet lines under the title: a year, or an episode's name and number. */
+    lines: List<String> = emptyList(),
     progress: Float? = null,
     badge: (@Composable () -> Unit)? = null,
+    /** The overflow button in the top corner, over the artwork. */
+    menu: (@Composable () -> Unit)? = null,
     /** Drawn over the artwork and under the hairline, inside the tile's shape. */
     overlay: (@Composable BoxScope.() -> Unit)? = null,
     onClickLabel: String? = null,
@@ -113,6 +113,7 @@ fun MultiplexTile(
             MultiplexArtwork(url, aspect, contentDescription = title, modifier = Modifier.matchParentSize())
             overlay?.invoke(this)
             badge?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }
+            menu?.let { Box(Modifier.align(Alignment.TopEnd)) { it() } }
             progress?.let { TileProgress(it, Modifier.align(Alignment.BottomCenter)) }
             // Specular hairline so dark artwork never melts into the canvas.
             Box(Modifier.matchParentSize().border(Dp.Hairline, Multiplex.palette.textPrimary.copy(alpha = Multiplex.HAIRLINE_ALPHA), shape))
@@ -120,7 +121,7 @@ fun MultiplexTile(
         Spacer(Modifier.height(Multiplex.spacing.half))
         // softWrap off ellipsizes mid-word (`The Fresh Prince of…`), never after a dangling space.
         Text(tileTitle(title), style = MaterialTheme.typography.labelLarge, color = Multiplex.palette.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        subtitle?.let {
+        lines.forEach {
             Text(it, style = MaterialTheme.typography.labelMedium, color = Multiplex.palette.textSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -135,58 +136,40 @@ private val TRAILING_YEAR = Regex("""\s*\(\d{4}\)$""")
  */
 fun tileTitle(title: String): String = title.replace(TRAILING_YEAR, "").ifEmpty { title }
 
-/** Where the progress vignette reaches half strength, so the pill sits on a deep, even base. */
-private const val PROGRESS_SCRIM_MID_STOP = 0.45f
-private const val PROGRESS_SCRIM_MID_ALPHA = 0.55f
-private const val PROGRESS_SCRIM_ALPHA = 0.9f
+/** How dark the artwork gets behind the resume bar, and the bar's own track. */
+private const val PROGRESS_SCRIM_ALPHA = 0.6f
+private const val PROGRESS_TRACK_ALPHA = 0.4f
 
-/** Unfilled track over the vignette: visible on any poster, still clearly quieter than the fill. */
-private const val PROGRESS_TRACK_ALPHA = 0.32f
-
-/**
- * Resume progress as a pill inset in the poster's bottom edge, over a deep vignette so the bright
- * fill reads on any artwork. The player scrubber's height, so it is legible at poster size.
- */
+/** Resume progress along the poster's bottom edge, over a short fade so the bar reads on any artwork. */
 @Composable
-private fun TileProgress(progress: Float, modifier: Modifier = Modifier) {
-    val palette = Multiplex.palette
-    val spacing = Multiplex.spacing
-    Box(
-        modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    PROGRESS_SCRIM_MID_STOP to palette.canvas.copy(alpha = PROGRESS_SCRIM_MID_ALPHA),
-                    1f to palette.canvas.copy(alpha = PROGRESS_SCRIM_ALPHA),
-                ),
-            )
-            .padding(start = spacing.half, end = spacing.half, top = spacing.gutter + spacing.half, bottom = spacing.half),
-    ) {
+internal fun TileProgress(progress: Float, modifier: Modifier = Modifier) {
+    val scrim = Multiplex.darkPalette
+    Column(modifier.fillMaxWidth()) {
         Box(
-            Modifier
-                .fillMaxWidth()
-                .height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp)
-                .clip(CircleShape)
-                .background(palette.textPrimary.copy(alpha = PROGRESS_TRACK_ALPHA)),
+            Modifier.fillMaxWidth().height(Multiplex.spacing.gutter * 2)
+                .background(Brush.verticalGradient(listOf(scrim.canvas.copy(alpha = 0f), scrim.canvas.copy(alpha = PROGRESS_SCRIM_ALPHA)))),
+            contentAlignment = Alignment.BottomStart,
         ) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).clip(CircleShape).background(palette.accent))
+            Box(Modifier.fillMaxWidth().height(MultiplexTokens.Primitive.TransportScrubberHeightPx.dp).background(scrim.canvas.copy(alpha = PROGRESS_TRACK_ALPHA))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(scrim.accent))
+            }
         }
     }
 }
 
-/**
- * Poster width scaled to the viewport. On compact phones, sized so 3 crisp posters fit across
- * with a subtle peek of the 4th (matching high-density native media apps).
- */
+/** Share of a phone's width a poster takes: two and the edge of a third, as on mobile Web. */
+private const val COMPACT_POSTER_FRACTION = 0.41f
+
+/** Where a poster stops growing, so a tablet held upright shows more of them instead of larger ones. */
+private val MaxCompactPoster = 180.dp
+
+/** Poster width for shelves: [COMPACT_POSTER_FRACTION] of a phone, the tier's poster on wide screens. */
 @Composable
 fun posterWidth(aspect: MultiplexAspect = MultiplexTokens.Primitive.TilePoster): Dp {
     val viewport = Multiplex.viewport
-    if (!viewport.isExpanded && aspect == MultiplexTokens.Primitive.TilePoster) {
-        val spacing = Multiplex.spacing
-        val available = viewport.width - spacing.gutter * 2 - spacing.half * 2
-        return (available / 3.12f).coerceAtLeast(viewport.logical(Multiplex.env.caps.posterHeight) * aspect.ratio * 0.65f)
-    }
-    val caps = Multiplex.env.caps
-    return viewport.logical(caps.posterHeight) * aspect.ratio
+    if (!viewport.isExpanded) return minOf(viewport.width * COMPACT_POSTER_FRACTION, MaxCompactPoster) * if (aspect.ratio > 1f) WIDE_TILE_SCALE else 1f
+    return viewport.logical(Multiplex.env.caps.posterHeight) * aspect.ratio
 }
+
+/** Stills and photos need more width than a poster to be as legible. */
+private const val WIDE_TILE_SCALE = 1.4f

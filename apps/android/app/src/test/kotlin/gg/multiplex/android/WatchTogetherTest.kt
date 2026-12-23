@@ -3,9 +3,7 @@ package gg.multiplex.android
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.screens.homeRooms
-import gg.multiplex.android.ui.screens.roomArtwork
 import gg.multiplex.android.ui.screens.roomParticipants
-import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.syncplay.Authority
@@ -95,13 +93,6 @@ class WatchTogetherTest {
         assertEquals("a reconnect resends the current readiness", true, report.next(LinkState.Open, ready = true))
         report.undelivered()
         assertEquals("an undelivered report is sent again", true, report.next(LinkState.Open, ready = true))
-    }
-
-    @Test
-    fun `the roster shows readiness read-only as Ready or Buffering`() {
-        assertEquals("Ready", WatchTogether.seatStatus(true))
-        assertEquals("Buffering", WatchTogether.seatStatus(false))
-        assertEquals("Waiting", WatchTogether.seatStatus(null))
     }
 
     @Test
@@ -203,18 +194,6 @@ class WatchTogetherTest {
         assertEquals(listOf(roomA, roomB), homeRooms(TogetherState.Lobby(listOf(roomA, roomB))))
         val active = TogetherState.InRoom(roomA, Room().session, itemRatingKey = "1", hostUsername = "augie")
         assertEquals(listOf(roomA), homeRooms(active))
-    }
-
-    @Test
-    fun `room cards show the show or movie poster, or a backdrop when wide`() {
-        val movie = MediaItem("1", "/library/metadata/1", "movie", "Heat", thumb = "/thumb/heat", art = "/art/heat")
-        val episode = MediaItem("2", "/library/metadata/2", "episode", "Pilot", thumb = "/still/ep", grandparentThumb = "/thumb/show", grandparentArt = "/art/show")
-        assertEquals("/thumb/heat", roomArtwork(movie, wide = false))
-        assertEquals("/art/heat", roomArtwork(movie, wide = true))
-        assertEquals("/thumb/show", roomArtwork(episode, wide = false))
-        assertEquals("/art/show", roomArtwork(episode, wide = true))
-        assertEquals("/thumb/heat", roomArtwork(movie.copy(art = null), wide = true))
-        assertNull(roomArtwork(movie.copy(art = null, thumb = null), wide = false))
     }
 
     @Test

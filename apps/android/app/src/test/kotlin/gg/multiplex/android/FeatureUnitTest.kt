@@ -4,29 +4,24 @@ import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.downloads.ProgressQueueStore
 import gg.multiplex.android.playback.PlayerTracks
+import gg.multiplex.android.playback.TrackChoice
 import gg.multiplex.android.playback.TrackLabels
+import gg.multiplex.android.playback.TrackMenu
+import gg.multiplex.android.playback.TrackRequest
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
-import gg.multiplex.android.ui.Destination
-import gg.multiplex.android.ui.screens.LibraryTab
 import gg.multiplex.android.ui.primitives.tileTitle
-import gg.multiplex.android.ui.screens.HeroCopy
-import gg.multiplex.android.ui.screens.LibraryOrder
-import gg.multiplex.android.ui.screens.continueWatchingArt
-import gg.multiplex.android.ui.screens.featuredItem
-import gg.multiplex.android.ui.screens.heroMetadata
+import gg.multiplex.android.ui.screens.PlayerSettings
+import gg.multiplex.android.ui.screens.SettingsPane
+import gg.multiplex.android.ui.screens.homeRows
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.qualityLabel
-import gg.multiplex.android.ui.screens.resumeFor
-import gg.multiplex.android.ui.screens.resumeShelf
-import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.account.HomeUser
-import gg.multiplex.core.media.Library
+import gg.multiplex.core.discover.WatchlistItem
+import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
-import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Part
-import gg.multiplex.core.media.Section
 import gg.multiplex.core.media.Stream
 import gg.multiplex.core.media.TimelineState
 import gg.multiplex.core.net.PlexResult
@@ -86,64 +81,35 @@ class FeatureUnitTest {
     // Navigation
 
     @Test
-    fun `two tabs, with movies resuming only movies and home resuming everything`() {
-        assertEquals(listOf("Home", "Library"), Destination.entries.map { it.label })
+    fun `a room's copied link opens that room`() {
+        assertEquals("abc-123", RoomDeepLink.parse(RoomDeepLink.of("abc-123")))
+    }
+
+    @Test
+    fun `Home has rooms, Continue Watching and the Watchlist above the server's rows, and nothing empty`() {
         val movie = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat")
-        val episode = MediaItem(ratingKey = "2", key = "/library/metadata/2", type = "episode", title = "Pilot")
-        val resume = listOf(episode, movie)
-        assertEquals(listOf(movie), resumeFor(MediaKind.Movies, resume))
-        assertEquals(listOf(episode), resumeFor(MediaKind.Tv, resume))
-        assertEquals(resume, resumeFor(null, resume))
-        assertTrue(resumeFor(MediaKind.Music, resume).isEmpty())
-    }
-
-    @Test
-    fun `home hero features a resuming item, or a distinct library pick when only one resumes`() {
-        fun item(key: String, art: String? = null, show: String? = null) =
-            MediaItem(ratingKey = key, key = "/library/metadata/$key", type = "episode", title = key, art = art, grandparentRatingKey = show)
-        val plain = item("plain")
-        val backdrop = item("backdrop", art = "/art")
-        val movie = item("movie", art = "/movie-art")
-        val show = item("show", art = "/show-art")
-        // The first resuming entry with a backdrop wins.
-        assertEquals(backdrop, featuredItem(listOf(plain, backdrop), listOf(movie), listOf(show)))
-        // A lone resume entry yields to a library pick that is neither it nor its show.
-        val episode = item("ep", art = "/ep-art", show = "show")
-        assertEquals(movie, featuredItem(listOf(episode), emptyList(), listOf(show, movie)))
-        assertEquals(episode, featuredItem(listOf(episode), emptyList(), listOf(show)))
-        // Nothing resuming: first movie, then first show.
-        assertEquals(movie, featuredItem(emptyList(), listOf(movie), listOf(show)))
-        assertEquals(show, featuredItem(emptyList(), emptyList(), listOf(show)))
-        assertNull(featuredItem(emptyList(), emptyList(), emptyList()))
-    }
-
-    @Test
-    fun `continue watching drops the hero only when the row stays full`() {
-        val items = (1..4).map { MediaItem(ratingKey = "$it", key = "/library/metadata/$it", type = "movie", title = "$it") }
-        assertEquals(items.drop(1), resumeShelf(items, items.first()))
-        assertEquals(items.take(3), resumeShelf(items.take(3), items.first()))
-        assertEquals(items, resumeShelf(items, null))
-    }
-
-    @Test
-    fun `libraries tab gives every non-empty section its own tab, in plex order`() {
-        fun library(kind: MediaKind, key: String, title: String, empty: Boolean = false) =
-            Library(kind, Section(key, kind.name.lowercase(), title), if (empty) emptyList() else listOf(MediaItem(ratingKey = key, key = "/library/metadata/$key", type = "movie", title = key)))
-        val libraries = listOf(
-            library(MediaKind.Movies, "1", "Movies"),
-            library(MediaKind.Tv, "2", "TV Shows"),
-            library(MediaKind.Tv, "7", "Anime"),
-            library(MediaKind.Music, "3", "Music", empty = true),
-        )
+        val entry = WatchlistItem("2", "movie", "Ronin")
+        val hubs = listOf(Hub("home.movies.recent", "Recently Added Movies", items = listOf(movie)), Hub("home.television.recent", "Recently Added TV", items = listOf(movie)))
         assertEquals(
-            listOf("Movies", "TV Shows", "Anime", "Live TV", "Downloads"),
-            LibraryTab.available(libraries, "machine-den", pins = emptyList(), hasLiveTv = true, hasDownloads = true).map { it.label },
+            listOf("Watch Together", "Continue Watching", "Watchlist", "Recently Added Movies", "Recently Added TV"),
+            homeRows(hasRooms = true, listOf(movie), listOf(entry), hubs),
         )
-        // A DVR section without channels is not a Live TV tab.
+        assertEquals(listOf("Recently Added Movies", "Recently Added TV"), homeRows(hasRooms = false, emptyList(), emptyList(), hubs))
+    }
+
+    @Test
+    fun `player settings show every value, and leave out what a room or a live stream cannot change`() {
+        val audio = listOf(TrackChoice("English (AC3 5.1)", true, TrackRequest.Audio(2)), TrackChoice("Japanese", false, TrackRequest.Audio(3)))
+        val solo = PlayerSettings(PlaybackQuality.Original, 1.0, TrackMenu(audio, emptyList()), autoPlay = true)
         assertEquals(
-            listOf("Movies", "TV Shows", "Anime"),
-            LibraryTab.available(libraries, "machine-den", pins = emptyList(), hasLiveTv = false, hasDownloads = false).map { it.label },
+            listOf("Quality" to "Original", "Playback Speed" to "Normal", "Audio Stream" to "English (AC3 5.1)", "Subtitles" to "None"),
+            solo.rows.map { (pane, value) -> pane.label to value },
         )
+        assertTrue(solo.opens(SettingsPane.Audio))
+        assertFalse(solo.opens(SettingsPane.Subtitles))
+        val room = solo.copy(speed = null, autoPlay = null)
+        assertEquals(listOf("Quality", "Audio Stream", "Subtitles"), room.rows.map { it.first.label })
+        assertEquals(listOf("Subtitles"), PlayerSettings(null, null, TrackMenu(emptyList(), emptyList()), null).rows.map { it.first.label })
     }
 
     // Track labels
@@ -215,42 +181,11 @@ class FeatureUnitTest {
     private val key = owner.key("42")
 
     @Test
-    fun `library order puts recent additions first and keeps unknowns in server order`() {
-        val old = episode.copy(ratingKey = "1", type = "movie", title = "The Matrix", titleSort = "Matrix", year = 1999, addedAt = 100)
-        val new = episode.copy(ratingKey = "2", type = "movie", title = "Arrival", year = 2016, addedAt = 300)
-        val undated = episode.copy(ratingKey = "3", type = "movie", title = "Zodiac")
-        val items = listOf(old, undated, new)
-        assertEquals(listOf(new, old, undated), LibraryOrder.RecentlyAdded.sort(items))
-        assertEquals(listOf(new, old, undated), LibraryOrder.Title.sort(items))
-        assertEquals(listOf(new, old, undated), LibraryOrder.Year.sort(items))
-        assertEquals("869 items", MediaFormat.itemCount(869))
-        assertEquals("1 item", MediaFormat.itemCount(1))
-    }
-
-    @Test
     fun `tile titles drop the trailing year disambiguator only`() {
         assertEquals("86 Eighty-Six", tileTitle("86 Eighty-Six (2021)"))
         assertEquals("1917", tileTitle("1917"))
         assertEquals("(2021)", tileTitle("(2021)"))
         assertEquals("Doctor Who (2005) Specials", tileTitle("Doctor Who (2005) Specials"))
-    }
-
-    @Test
-    fun `hero metadata and landscape art use the appropriate episode and movie fields`() {
-        val ep = episode.copy(grandparentTitle = "Silo", parentIndex = 1, index = 1, thumb = "/still", grandparentThumb = "/poster", art = "/art")
-        val movie = episode.copy(type = "movie", year = 1957, duration = 96 * 60_000L, thumb = "/poster", art = "/art")
-        assertEquals("Silo · S1 · E1", heroMetadata(ep))
-        assertEquals("1957 · 1h 36m", heroMetadata(movie))
-        assertEquals(HeroCopy("Silo", "S1 · E1 · Pilot"), HeroCopy.of(ep))
-        assertEquals(HeroCopy("Silo", "E1 · Pilot"), HeroCopy.of(ep.copy(parentIndex = null)))
-        assertEquals(HeroCopy("Pilot", "S1 · E1"), HeroCopy.of(ep.copy(grandparentTitle = null)))
-        assertEquals(HeroCopy("Silo", "S1 · E1 · 12m left · Pilot"), HeroCopy.of(ep.copy(duration = 50 * 60_000L, viewOffset = 38 * 60_000L)))
-        assertEquals(HeroCopy("Pilot", "1957 · 1h 36m"), HeroCopy.of(movie))
-        assertEquals(HeroCopy("Pilot", "1957 · 1h 6m left"), HeroCopy.of(movie.copy(viewOffset = 30 * 60_000L)))
-        assertEquals("/still", continueWatchingArt(ep))
-        assertEquals("/art", continueWatchingArt(ep.copy(thumb = "/poster")))
-        assertEquals("/art", continueWatchingArt(movie))
-        assertNull(continueWatchingArt(movie.copy(art = null)))
     }
 
     @Test

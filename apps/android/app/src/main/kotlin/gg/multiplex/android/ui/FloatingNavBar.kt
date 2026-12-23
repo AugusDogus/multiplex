@@ -1,9 +1,7 @@
 package gg.multiplex.android.ui
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -12,8 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,9 +25,14 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,8 +64,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -76,8 +75,10 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
+import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.android.ui.theme.glassAvailable
+import gg.multiplex.core.auth.PlexUser
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -93,14 +94,11 @@ internal val FloatingNavBarGap: Dp = 8.dp
 private val TabHeight: Dp = 56.dp
 private val CapsuleInset: Dp = 4.dp
 
-/** Height of the capsule and the Search circle: 4 + 56 + 4. */
+/** Height of the capsule: 4 + 56 + 4. */
 internal val FloatingNavBarHeight: Dp = TabHeight + CapsuleInset * 2
 
 /** Gap between the capsule and the system navigation inset. */
 internal val FloatingNavBarLift: Dp = 10.dp
-
-/** Gap between the capsule and the detached search circle. */
-private val SearchGap: Dp = 10.dp
 
 /** Thin enough to see artwork's color through the blur, dense enough to read tabs over bright posters. */
 private const val TINT_ALPHA = 0.6f
@@ -140,15 +138,22 @@ internal fun selectorBounds(size: Size, count: Int, position: Float, rtl: Boolea
     )
 }
 
+/** Every item on the bar: the destinations, then You. */
+internal val NavItemCount: Int = Destination.entries.size + 1
+
+/** The destination the pill settles on when it is let go at [position]; null for You, which is a button. */
+internal fun settledOn(position: Float): Destination? = Destination.entries.getOrNull(position.roundToInt().coerceIn(0, NavItemCount - 1))
+
 /**
- * Phone navigation, as in whisp: Home and Library on a compact frosted capsule ([floatingGlass])
- * floating 10dp above the system navigation inset, 4 + 56 + 4 = 64dp tall, 20dp from each side,
- * with a matching 64dp Search circle detached 10dp to its right.
+ * Phone navigation, as in whisp: Home, Library, Search and You on a compact frosted capsule
+ * ([floatingGlass]) floating 10dp above the system navigation inset, 4 + 56 + 4 = 64dp tall, 20dp
+ * from each side.
  *
  * A tab-sized pill slides between destinations on a spring, stretches a little with its speed and
  * swells under a finger. Glyphs inside the pill are filled and bright, outside outlined and dim,
  * so a glyph changes as the pill's edge passes over it. Dragging along the capsule scrubs the pill
- * and selects the destination it settles on.
+ * and selects the destination it settles on. You opens a drawer instead: let go over it, the pill
+ * springs back to the destination that is still showing.
  *
  * The capsule and selector began from Kyant's LiquidBottomTabs sample (Apache-2.0), via whisp.
  * whisp draws the frost with Kyant's Backdrop; its 2.0.2 AAR requires compileSdk 37.2, so this
@@ -158,17 +163,19 @@ internal fun selectorBounds(size: Size, count: Int, position: Float, rtl: Boolea
 internal fun FloatingNavBar(
     haze: HazeState,
     selected: Destination,
+    profile: PlexUser,
     onSelect: (Destination) -> Unit,
-    searching: Boolean,
-    onSearch: () -> Unit,
+    onYou: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = Multiplex.palette
     val reducedMotion = Multiplex.env.reducedMotion
-    val count = Destination.entries.size
+    val count = NavItemCount
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     val scope = rememberCoroutineScope()
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnYou by rememberUpdatedState(onYou)
+    val currentSelected by rememberUpdatedState(selected)
     val position = remember { Animatable(selected.ordinal.toFloat()) }
     val press = remember { Animatable(0f) }
     val velocity = rememberVelocity { position.value }
@@ -179,14 +186,8 @@ internal fun FloatingNavBar(
     val pill = palette.textPrimary.copy(alpha = Multiplex.SELECTION_ALPHA)
     val stateLayer = palette.textPrimary
 
-    Row(
-        modifier
-            .fillMaxWidth()
-            .padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = lift),
-        horizontalArrangement = Arrangement.spacedBy(SearchGap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f)) {
+    Box(modifier.fillMaxWidth().padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = lift)) {
+        Box(Modifier.fillMaxWidth()) {
             Box(Modifier.matchParentSize().floatingGlass(haze, CircleShape))
             Box(
                 Modifier
@@ -204,9 +205,9 @@ internal fun FloatingNavBar(
                     .pointerInput(direction, count) {
                         val cell = size.width / count.toFloat()
                         val release = {
-                            val target = Destination.entries[position.value.roundToInt().coerceIn(0, count - 1)]
-                            currentOnSelect(target)
-                            scope.launch { position.animateTo(target.ordinal.toFloat(), settle) }
+                            val target = settledOn(position.value)
+                            if (target == null) currentOnYou() else currentOnSelect(target)
+                            scope.launch { position.animateTo((target ?: currentSelected).ordinal.toFloat(), settle) }
                         }
                         detectHorizontalDragGestures(
                             onDragEnd = { release() },
@@ -249,7 +250,8 @@ internal fun FloatingNavBar(
                     // Outside the selector: outlined, dim glyphs. These carry the taps and semantics.
                     Tabs(
                         selected = selected,
-                        onSelect = onSelect,
+                        profile = profile,
+                        taps = Taps(onSelect, onYou),
                         filled = false,
                         modifier = Modifier.drawWithContent {
                             clipPath(selectorOutline(), ClipOp.Difference) { this@drawWithContent.drawContent() }
@@ -258,7 +260,8 @@ internal fun FloatingNavBar(
                     // Inside the selector: filled, bright glyphs, a little larger under a finger.
                     Tabs(
                         selected = selected,
-                        onSelect = null,
+                        profile = profile,
+                        taps = null,
                         filled = true,
                         scale = { lerp(1f, SWELL, press.value) },
                         modifier = Modifier
@@ -270,57 +273,6 @@ internal fun FloatingNavBar(
                 }
             }
         }
-        SearchButton(haze, active = searching, onClick = onSearch)
-    }
-}
-
-/**
- * Search as a detached frosted circle beside the capsule, as on iOS: the same 64dp height, frost,
- * hairline and shadow, swelling under a finger. While search is open it carries the selection
- * pill, and tapping it again closes search back to the current tab.
- */
-@Composable
-private fun SearchButton(haze: HazeState, active: Boolean, onClick: () -> Unit) {
-    val palette = Multiplex.palette
-    val reducedMotion = Multiplex.env.reducedMotion
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val swell by animateFloatAsState(
-        if (pressed) SWELL else 1f,
-        if (reducedMotion) snap() else spring(dampingRatio = 0.6f, stiffness = if (pressed) 500f else 300f),
-        label = "searchSwell",
-    )
-    val pill by animateColorAsState(
-        palette.textPrimary.copy(alpha = if (active) Multiplex.SELECTION_ALPHA else 0f),
-        Multiplex.liftSpec(),
-        label = "searchPill",
-    )
-    Box(
-        Modifier
-            .size(TabHeight + CapsuleInset * 2)
-            .graphicsLayer {
-                scaleX = swell
-                scaleY = swell
-            }
-            .floatingGlass(haze, CircleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = if (active) "Close search" else "Open search",
-                onClick = onClick,
-            )
-            .semantics { selected = active }
-            .padding(CapsuleInset)
-            .background(pill, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            if (active) Icons.Filled.Search else Icons.Outlined.Search,
-            contentDescription = "Search",
-            tint = palette.textPrimary,
-            modifier = Modifier.size(26.dp),
-        )
     }
 }
 
@@ -373,52 +325,56 @@ private fun rememberVelocity(position: () -> Float): Animatable<Float, *> {
     return velocity
 }
 
+/** What tapping the bar's items does. */
+private class Taps(val onSelect: (Destination) -> Unit, val onYou: () -> Unit)
+
 /**
- * Every destination in a row, all [filled] (bright, filled glyphs) or all outlined and dim.
- * A null [onSelect] draws them without taps or semantics.
+ * Every item in a row, all [filled] (bright, filled glyphs) or all outlined and dim. Null [taps]
+ * draws them without taps or semantics.
  */
 @Composable
-private fun Tabs(
-    selected: Destination,
-    onSelect: ((Destination) -> Unit)?,
-    filled: Boolean,
-    modifier: Modifier = Modifier,
-    scale: () -> Float = { 1f },
-) {
-    val palette = Multiplex.palette
-    val color = if (filled) palette.textPrimary else palette.textSecondary
+private fun Tabs(selected: Destination, profile: PlexUser, taps: Taps?, filled: Boolean, modifier: Modifier = Modifier, scale: () -> Float = { 1f }) {
+    val color = if (filled) Multiplex.palette.textPrimary else Multiplex.palette.textSecondary
+    val zoom = Modifier.graphicsLayer {
+        val s = scale()
+        scaleX = s
+        scaleY = s
+    }
     Row(modifier.fillMaxWidth().selectableGroup()) {
         Destination.entries.forEach { d ->
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(TabHeight)
-                    .then(
-                        if (onSelect == null) {
-                            Modifier
-                        } else {
-                            Modifier.selectable(
-                                selected = d == selected,
-                                onClick = { onSelect(d) },
-                                role = Role.Tab,
-                                interactionSource = null,
-                                indication = null,
-                            )
-                        },
-                    )
-                    .graphicsLayer {
-                        val s = scale()
-                        scaleX = s
-                        scaleY = s
-                    },
-            ) {
-                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                    Icon(if (filled) d.selectedIcon else d.icon, contentDescription = null, tint = color, modifier = Modifier.size(24.dp))
-                }
-                Text(d.label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+            val tap = if (taps == null) {
+                Modifier
+            } else {
+                Modifier.selectable(selected = d == selected, onClick = { taps.onSelect(d) }, role = Role.Tab, interactionSource = null, indication = null)
             }
+            Tab(d.label, color, Modifier.weight(1f).then(tap).then(zoom)) { DestinationIcon(d, filled, color) }
         }
+        val you = if (taps == null) {
+            Modifier
+        } else {
+            Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClickLabel = "Open your account", onClick = taps.onYou)
+        }
+        Tab(YOU, color, Modifier.weight(1f).then(you).then(zoom)) { Avatar(profile.title, profile.thumb, NavIconSize) }
     }
+}
+
+@Composable
+private fun Tab(label: String, color: Color, modifier: Modifier, icon: @Composable () -> Unit) {
+    Column(modifier.height(TabHeight), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { icon() }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
+    }
+}
+
+internal val NavIconSize = 24.dp
+
+/** Outlined at rest and [filled] when active, so the active glyph reads at a glance. */
+@Composable
+internal fun DestinationIcon(destination: Destination, filled: Boolean, tint: Color = LocalContentColor.current) {
+    val glyph = when (destination) {
+        Destination.Home -> if (filled) Icons.Filled.Home else Icons.Outlined.Home
+        Destination.Library -> if (filled) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
+        Destination.Search -> if (filled) Icons.Filled.Search else Icons.Outlined.Search
+    }
+    Icon(glyph, null, Modifier.size(NavIconSize), tint)
 }

@@ -1,6 +1,7 @@
 package gg.multiplex.core.media
 
 import kotlinx.serialization.SerialName
+import gg.multiplex.core.net.LenientBoolean
 import gg.multiplex.core.net.LenientInt
 import kotlinx.serialization.Serializable
 
@@ -64,6 +65,15 @@ data class Stream(
     val key: String? = null,
     /** Sidecar subtitle format as PMS reports it (`srt`, `ass`, `vtt`, ...). */
     val format: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val bitDepth: Int? = null,
+    val frameRate: Double? = null,
+    val profile: String? = null,
+    /** Kilobits per second. */
+    val bitrate: Long? = null,
+    /** `5.1(side)`, `stereo`. */
+    val audioChannelLayout: String? = null,
 ) {
     val kind: StreamKind? get() = StreamKind.fromWire(streamType)
 
@@ -79,6 +89,11 @@ data class Part(
     val key: String,
     val container: String? = null,
     val id: Long? = null,
+    /** Path of the file on the server. */
+    val file: String? = null,
+    /** File size in bytes. */
+    val size: Long? = null,
+    val duration: Long? = null,
     @SerialName("Stream") val streams: List<Stream> = emptyList(),
 ) {
     fun streams(kind: StreamKind): List<Stream> = streams.filter { it.kind == kind }
@@ -113,8 +128,14 @@ data class MediaInfo(
     val audioCodec: String? = null,
     val width: Int? = null,
     val height: Int? = null,
+    /** Kilobits per second. */
     val bitrate: Long? = null,
     val videoDynamicRange: String? = null,
+    /** `1080`, `4k`, `sd`. */
+    val videoResolution: String? = null,
+    /** `24p`, `NTSC`. */
+    val videoFrameRate: String? = null,
+    val audioChannels: Int? = null,
     val channelIdentifier: String? = null,
     val channelCallSign: String? = null,
     val channelTitle: String? = null,
@@ -123,6 +144,10 @@ data class MediaInfo(
     val onAir: Boolean? = null,
     @SerialName("Part") val parts: List<Part> = emptyList(),
 )
+
+/** A Plex tag: a genre, a director, or a cast member with the [role] they play. */
+@Serializable
+data class Tag(val tag: String, val role: String? = null, val thumb: String? = null)
 
 @Serializable
 data class MediaItem(
@@ -153,6 +178,22 @@ data class MediaItem(
     val addedAt: Long? = null,
     /** Plex's sort key for titles (articles moved, for example `Matrix, The`). */
     val titleSort: String? = null,
+    val contentRating: String? = null,
+    /** Critic and audience scores, 0 to 10. */
+    val rating: Double? = null,
+    val audienceRating: Double? = null,
+    /** Unix seconds this item was last played. */
+    val lastViewedAt: Long? = null,
+    val parentThumb: String? = null,
+    /** Seasons of a show, albums of an artist, items of a collection. */
+    @Serializable(with = LenientInt::class) val childCount: Int? = null,
+    /** The library the item is in; list rows on some servers leave it out. */
+    @Serializable(with = LenientInt::class) val librarySectionID: Int? = null,
+    val librarySectionTitle: String? = null,
+    @SerialName("Genre") val genres: List<Tag> = emptyList(),
+    /** Credits come only with an item's own `/library/metadata/{id}`, never with list rows. */
+    @SerialName("Director") val directors: List<Tag> = emptyList(),
+    @SerialName("Role") val roles: List<Tag> = emptyList(),
     @SerialName("Media") val media: List<MediaInfo> = emptyList(),
     @SerialName("Marker") val markers: List<Marker> = emptyList(),
 ) {
@@ -198,8 +239,22 @@ data class Hub(
     val title: String,
     val type: String? = null,
     val size: Int? = null,
+    /** Server path of everything in the hub, not only the [items] it came with. */
+    val key: String? = null,
+    /** Whether [key] holds more than [items]. */
+    @Serializable(with = LenientBoolean::class) val more: Boolean = false,
     @SerialName("Metadata") val items: List<MediaItem> = emptyList(),
-)
+) {
+    /** The path of the full grid, when there is more to see than the row shows. */
+    val fullKey: String? get() = key?.takeIf { items.isNotEmpty() && (more || (size ?: 0) > items.size) }
+
+    /** Continue Watching has its own row on Home and must not repeat as a hub. */
+    val isContinueWatching: Boolean get() = CONTINUE_PATTERNS.any { hubIdentifier?.contains(it) == true }
+
+    private companion object {
+        val CONTINUE_PATTERNS = listOf(".continue", ".inprogress", "home.ondeck")
+    }
+}
 
 /** A Plex collection from `/library/sections/{key}/collections`; its items are at `/library/collections/{ratingKey}/children`. */
 @Serializable
@@ -224,6 +279,8 @@ data class Page(val start: Int, val size: Int) {
     init {
         require(start >= 0 && size > 0) { "Page needs start >= 0 and size > 0, got start=$start size=$size" }
     }
+
+    val query: String get() = "X-Plex-Container-Start=$start&X-Plex-Container-Size=$size"
 }
 
 /** Plex `sort=` value over an attribute such as `titleSort`, `addedAt` or `originallyAvailableAt`. */

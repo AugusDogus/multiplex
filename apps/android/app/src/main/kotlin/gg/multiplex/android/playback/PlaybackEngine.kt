@@ -104,6 +104,9 @@ interface PlaybackEngine {
     val status: StateFlow<PlaybackStatus>
 
     fun load(queue: List<QueueEntry>, startIndex: Int, startMs: Long, autoPlay: Boolean)
+
+    /** Adds [entry] to the loaded queue, right after the current item when [next], else at the end. */
+    fun enqueue(entry: QueueEntry, next: Boolean) = Unit
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)

@@ -1,6 +1,5 @@
 package gg.multiplex.android
 
-import gg.multiplex.android.ui.screens.LibraryTab
 import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.account.SidebarPins
 import gg.multiplex.core.discovery.VerifiedServer
@@ -21,29 +20,45 @@ class PinnedLibrariesTest {
     private val cabin = VerifiedServer("Cabin", "machine-cabin", "https://cabin.plex.direct:32400", "cabin-token", local = false, relay = false)
 
     private fun library(kind: MediaKind, key: String, title: String) =
-        Library(kind, Section(key, kind.name.lowercase(), title), listOf(MediaItem(ratingKey = "item-$key", key = "/library/metadata/$key", type = "movie", title = title)))
+        Library(kind, Section(key, SECTION_TYPES.getValue(kind), title), listOf(MediaItem(ratingKey = "item-$key", key = "/library/metadata/$key", type = "movie", title = title)))
 
     private val movies = library(MediaKind.Movies, "1", "Movies")
     private val tv = library(MediaKind.Tv, "2", "TV Shows")
     private val music = library(MediaKind.Music, "3", "Music")
     private val anime = library(MediaKind.Tv, "7", "Anime")
-    private val libraries = listOf(movies, tv, music, anime)
+    private val libraries = LibrarySource.of(den, listOf(movies, tv, music, anime).map { it.section }, hasLiveTv = true)
 
     private fun pin(server: VerifiedServer, library: Library) = PinnedSource.of(server, library.section)
 
-    private fun labels(pins: List<PinnedSource>, hasDownloads: Boolean = false) =
-        LibraryTab.available(libraries, den.machineIdentifier, pins, hasLiveTv = true, hasDownloads = hasDownloads).map { it.label }
+    private fun labels(pins: List<PinnedSource>) = LibrarySource.pinned(libraries, pins).map { it.title }
 
     @Test
-    fun `pinned libraries lead the tabs in exact plex pin order, then the rest in server order`() {
+    fun `favorites are the pinned libraries in exact plex pin order, from every server that is listed`() {
         val pins = SidebarPins.Empty.pin(pin(den, anime)).pin(pin(cabin, movies)).pin(pin(den, movies)).pinned
-        assertEquals(listOf("Anime", "Movies", "TV Shows", "Music", "Live TV", "Downloads"), labels(pins, hasDownloads = true))
-        // Another server's pin with the same section key never reorders this server.
-        assertEquals(listOf("Movies", "TV Shows", "Music", "Anime", "Live TV"), labels(listOf(pin(cabin, anime))))
-        // Two show libraries stay two tabs.
-        val ids = LibraryTab.available(libraries, den.machineIdentifier, emptyList(), hasLiveTv = false, hasDownloads = false).map { it.id }
-        assertEquals(listOf("section:1", "section:2", "section:3", "section:7"), ids)
-        assertEquals(listOf(anime, movies), LibraryTab.pinnedLibraries(libraries, den.machineIdentifier, pins))
+        assertEquals(listOf("Anime", "Movies"), labels(pins))
+        val both = libraries + LibrarySource.of(cabin, listOf(movies.section), hasLiveTv = false)
+        assertEquals(listOf("Den" to "Anime", "Cabin" to "Movies", "Den" to "Movies"), LibrarySource.pinned(both, pins).map { it.place to it.title })
+    }
+
+    @Test
+    fun `a server lists its libraries in its own order, with Live TV only when it has channels`() {
+        assertEquals(listOf("Movies", "TV Shows", "Music", "Anime", "Live TV"), libraries.map { it.title })
+        val sections = listOf(movies.section, Section("3", "livetv", "Live TV"), Section("9", "podcast", "Podcasts"))
+        assertEquals(listOf("Movies"), LibrarySource.of(den, sections, hasLiveTv = false).map { it.title })
+        assertEquals(LibraryRef("machine-den", "live-tv"), libraries.last().ref)
+        assertNull("Live TV has no sidebar entry to pin", libraries.last().pin)
+    }
+
+    @Test
+    fun `the Library tab reopens the last library, else the first pin, else the first library`() {
+        val pins = listOf(pin(den, tv))
+        assertEquals("Anime", LibrarySource.opening(LibraryRef("machine-den", "7"), libraries, pins)?.title)
+        assertEquals("a library that is gone falls back", "TV Shows", LibrarySource.opening(LibraryRef("machine-den", "99"), libraries, pins)?.title)
+        assertEquals("Movies", LibrarySource.opening(null, libraries, emptyList())?.title)
+        assertNull(LibrarySource.opening(null, emptyList(), pins))
+        val ref = LibraryRef("machine-den", "7")
+        assertEquals(ref, LibraryRef.parse(ref.saved))
+        assertNull(LibraryRef.parse("machine-den"))
     }
 
     @Test
@@ -52,8 +67,7 @@ class PinnedLibrariesTest {
         val discover = PinnedSource.parse(
             JsonObject(pin(den, anime).raw + ("providerIdentifier" to JsonPrimitive("tv.plex.provider.discover"))),
         )
-        val pins = listOfNotNull(gone, discover, pin(den, tv))
-        assertEquals(listOf("TV Shows", "Movies", "Music", "Anime", "Live TV"), labels(pins))
+        assertEquals(listOf("TV Shows"), labels(listOfNotNull(gone, discover, pin(den, tv))))
     }
 
     @Test
@@ -83,12 +97,16 @@ class PinnedLibrariesTest {
         val pinMusic = requireNotNull(start.request(unpin).toggle(pin(den, music)))
         val both = start.request(unpin).request(pinMusic)
         assertEquals(listOf("Movies", "TV Shows", "Music"), both.sources.map { it.title })
-        assertEquals(listOf("Movies", "TV Shows", "Music", "Anime", "Live TV"), labels(both.sources))
+        assertEquals(listOf("Movies", "TV Shows", "Music"), labels(both.sources))
 
         val rolledBack = both.fail(unpin)
         assertEquals(listOf("Anime", "Movies", "TV Shows", "Music"), rolledBack.sources.map { it.title })
-        assertEquals(listOf("Anime", "Movies", "TV Shows", "Music", "Live TV"), labels(rolledBack.sources))
+        assertEquals(listOf("Anime", "Movies", "TV Shows", "Music"), labels(rolledBack.sources))
         assertTrue(rolledBack.isSaving(pin(den, music).identity))
         assertFalse(rolledBack.isSaving(pin(den, anime).identity))
+    }
+
+    private companion object {
+        val SECTION_TYPES = mapOf(MediaKind.Movies to "movie", MediaKind.Tv to "show", MediaKind.Music to "artist")
     }
 }

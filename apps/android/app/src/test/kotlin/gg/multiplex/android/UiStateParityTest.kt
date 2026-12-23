@@ -1,11 +1,20 @@
 package gg.multiplex.android
 
-import gg.multiplex.android.ui.screens.HeroCopy
-import gg.multiplex.android.ui.screens.LibraryPin
-import gg.multiplex.android.ui.screens.LibraryTab
-import gg.multiplex.android.ui.screens.detailsMeta
-import gg.multiplex.android.ui.screens.episodeNumber
-import gg.multiplex.android.ui.screens.heroMetadata
+import gg.multiplex.android.ui.Destination
+import gg.multiplex.android.ui.OFFLINE
+import gg.multiplex.android.ui.YOU
+import gg.multiplex.android.ui.screens.AUTO_PLAY
+import gg.multiplex.android.ui.screens.COPY_ROOM_LINK
+import gg.multiplex.android.ui.screens.ItemAction
+import gg.multiplex.android.ui.screens.NO_SUBTITLES
+import gg.multiplex.android.ui.screens.PlaybackSpeeds
+import gg.multiplex.android.ui.screens.SettingsPane
+import gg.multiplex.android.ui.screens.createRoomLabel
+import gg.multiplex.android.ui.screens.homeRows
+import gg.multiplex.android.ui.screens.invitable
+import gg.multiplex.android.ui.screens.libraryOf
+import gg.multiplex.android.ui.screens.shareLink
+import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.screens.linkPrompt
 import gg.multiplex.android.ui.screens.openLinkLabel
 import gg.multiplex.android.ui.screens.timeLeft
@@ -13,7 +22,9 @@ import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Library
-import gg.multiplex.core.media.MediaFormat
+import gg.multiplex.core.account.Friend
+import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
@@ -109,6 +120,10 @@ class UiStateParityTest {
         link = link,
     )
 
+    private fun lobbyHints(): List<String> = listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost).flatMap { start ->
+        listOf(true, false).flatMap { a -> listOf(true, false).flatMap { b -> listOf(true, false).map { c -> WatchTogether.lobbyHint(start, alone = a, everyoneHere = b, playing = c) } } }
+    }
+
     /** Each screen's reachable states, as the text they render. */
     private fun sweep(): Map<String, List<String>> = mapOf(
         "sign-in" to listOf(
@@ -116,43 +131,44 @@ class UiStateParityTest {
             linkPrompt(Endpoints.Emulator("http://127.0.0.1:32401").linkUrl),
             openLinkLabel(Endpoints.Live.linkUrl),
         ),
-        "home" to home.continueWatching.flatMap { listOfNotNull(HeroCopy.of(it).title, HeroCopy.of(it).meta) } +
-            listOfNotNull(HeroCopy.of(movie).meta),
-        "libraries" to LibraryTab.available(home, pins = emptyList(), hasDownloads = false).map { it.label } +
-            home.libraries.map { MediaFormat.itemCount(it.items.size) } +
-            listOf(true, false).map(LibraryPin::label),
-        "rooms-empty" to listOf(SyncStatus.Offline.label) + (0..2).map(WatchTogether::startRoomLabel),
-        "rooms-active" to SyncStatus.entries.map { it.label } +
-            listOf(RoomStart.Ready, RoomStart.WaitingForReady, RoomStart.WaitingForHost).map(WatchTogether::startHint) +
-            listOf(true, false, null).map(WatchTogether::seatStatus) +
-            room.title,
-        "details-movie" to listOfNotNull(detailsMeta(movie), heroMetadata(movie), timeLeft(movie)),
-        "details-show" to listOfNotNull(heroMetadata(show), detailsMeta(episode), episodeNumber(episode), timeLeft(episode)),
-        "player-solo" to listOfNotNull(HeroCopy.of(movie).meta),
-        "player-room" to listOf(room.title, SyncStatus.InSync.label),
-        "search" to listOfNotNull(episodeNumber(episode)?.let { "${episode.grandparentTitle} · $it" }, movie.year?.toString()),
-        "account-sheet" to home.servers.map { it.name } + session.user.title,
+        "home" to homeRows(hasRooms = true, home.continueWatching, emptyList(), home.hubs) + MediaFacts.cardLines(episode) + MediaFacts.chips(episode) + OFFLINE,
+        "libraries" to LibraryTab.entries.map { it.label } + LibrarySource.of(den, home.libraries.map { it.section }, hasLiveTv = true).flatMap { listOf(it.title, it.place) },
+        "rooms-empty" to (0..2).map(::createRoomLabel),
+        "rooms-active" to lobbyHints() + ParticipantStatus.entries.map { it.label } + room.title + COPY_ROOM_LINK,
+        "details-movie" to MediaFacts.facts(movie) + MediaFacts.title(movie) + ItemAction.entries.map { it.label },
+        "details-show" to MediaFacts.facts(show) + MediaFacts.facts(episode) + MediaFacts.episodeLine(episode) + listOfNotNull(timeLeft(episode)),
+        "player-solo" to SettingsPane.entries.map { it.label } + PlaybackSpeeds.map(::speedLabel) + AUTO_PLAY + NO_SUBTITLES,
+        "player-room" to SyncStatus.entries.map { it.label } + room.title,
+        "search" to listOf(MediaFacts.searchLine(episode), MediaFacts.searchLine(movie)),
+        "you" to home.servers.map { it.name } + session.user.title + session.user.plexPassLabel,
     )
 
     /** Sources each screen renders from; the whole app is scanned too. */
     private val screenSources = mapOf(
         "sign-in" to listOf("ui/screens/StatusScreens.kt", "MainActivity.kt", "RoomDeepLink.kt"),
-        "home" to listOf("ui/screens/LibraryScreen.kt", "ui/primitives/MultiplexHero.kt", "ui/PhoneTopChrome.kt", "ui/FloatingNavBar.kt"),
-        "libraries" to listOf("ui/screens/LibrariesScreen.kt", "ui/screens/LibraryScreen.kt", "ui/screens/LiveTvScreen.kt", "ui/screens/LibraryOrder.kt"),
+        "home" to listOf("ui/screens/HomeScreen.kt", "ui/screens/ContinueWatchingSheet.kt", "ui/TopBar.kt", "ui/FloatingNavBar.kt", "ui/Shell.kt"),
+        "libraries" to listOf("ui/screens/LibraryScreen.kt", "ui/screens/LibraryControls.kt", "ui/screens/LibrarySwitcher.kt", "ui/screens/GridPage.kt", "ui/screens/LiveTvScreen.kt"),
         "rooms-empty" to listOf("ui/screens/TogetherScreen.kt"),
-        "rooms-active" to listOf("ui/screens/TogetherScreen.kt", "ui/primitives/MultiplexRoom.kt", "WatchTogether.kt"),
-        "details-movie" to listOf("ui/screens/DetailsSheet.kt"),
-        "details-show" to listOf("ui/screens/ShowScreen.kt", "ui/screens/DetailsSheet.kt"),
-        "player-solo" to listOf("ui/MultiplexApp.kt", "ui/screens/PlayerControls.kt", "ui/primitives/MultiplexTransport.kt"),
-        "player-room" to listOf("ui/MultiplexApp.kt", "ui/screens/TogetherScreen.kt", "ui/primitives/MultiplexRoom.kt"),
+        "rooms-active" to listOf("ui/screens/TogetherScreen.kt", "ui/screens/LobbyPage.kt", "WatchTogether.kt"),
+        "details-movie" to listOf("ui/screens/ItemPage.kt", "ui/screens/ItemMenu.kt", "ui/screens/ItemSheets.kt"),
+        "details-show" to listOf("ui/screens/ItemPage.kt", "ui/screens/ItemContents.kt"),
+        "player-solo" to listOf("ui/PlayerOverlay.kt", "ui/screens/PlayerControls.kt", "ui/screens/PlayerSettings.kt", "ui/primitives/MultiplexTransport.kt"),
+        "player-room" to listOf("ui/PlayerOverlay.kt", "ui/primitives/SyncStatusLabel.kt"),
         "search" to listOf("ui/screens/SearchScreen.kt"),
-        "account-sheet" to listOf("ui/screens/ServerSheet.kt"),
+        "you" to listOf("ui/screens/YouSheet.kt"),
     )
 
     private fun source(path: String): File = File(appSources, "kotlin/gg/multiplex/android/$path").also { assertTrue("missing source $it", it.isFile) }
 
     private fun assertClean(where: String, text: String) {
         banned.forEach { assertFalse("$where renders banned live UI string \"$it\"", text.contains(it)) }
+    }
+
+    @Test
+    fun `the phone bar has exactly the contract's items in order, and You is not a destination`() {
+        val tabs = contract.getValue("navigation").jsonObject.getValue("mobileTabs").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(tabs, Destination.entries.map { it.label } + YOU)
+        assertFalse(YOU in Destination.entries.map { it.label })
     }
 
     @Test
@@ -191,27 +207,32 @@ class UiStateParityTest {
     // home, details, show: one set of formats
 
     @Test
-    fun `hero, show and details copy use the contract formats`() {
-        assertEquals(HeroCopy("Silo", "S1 · E1 · 24m left · Freedom Day"), HeroCopy.of(episode))
-        assertEquals(HeroCopy("Heat", "1995 · 2h 50m"), HeroCopy.of(movie))
-        assertEquals("1995 · 2h 50m", heroMetadata(movie))
-        assertEquals("Silo · S1 · E1", heroMetadata(episode))
-        assertEquals("S1 · E1 · 24m left", detailsMeta(episode))
-        assertEquals("1995 · 2h 50m", detailsMeta(movie))
+    fun `cards and pages use the contract formats and labels`() {
+        assertEquals(listOf("Freedom Day", "S1 · E1"), MediaFacts.cardLines(episode))
+        assertEquals(listOf("1995", "2h 50m"), MediaFacts.facts(movie))
+        assertEquals("24m left", timeLeft(episode))
         assertEquals("1m left", timeLeft(episode.copy(duration = 1_320_000, viewOffset = 1_290_000)))
         assertNull(timeLeft(movie))
         assertNull(timeLeft(episode.copy(viewOffset = episode.duration)))
+        val labels = contract.getValue("actionLabels").jsonObject
+        fun label(key: String) = labels.getValue(key).jsonPrimitive.content
+        assertEquals(label("watchTogether"), ItemAction.WatchTogether.label)
+        assertEquals(label("addToPlaylist"), ItemAction.AddToPlaylist.label)
+        assertEquals(label("markUnwatched"), ItemAction.MarkUnwatched.label)
+        assertEquals(label("copyRoomLink"), COPY_ROOM_LINK)
     }
 
-    // libraries
+    @Test
+    fun `Share points at the item on its own server`() {
+        assertEquals("https://app.plex.tv/desktop/#!/server/machine-cabin/details?key=%2Flibrary%2Fmetadata%2F1", shareLink(cabin, movie))
+    }
 
     @Test
-    fun `empty libraries get no tab`() {
-        val tabs = { h: Home, downloads: Boolean -> LibraryTab.available(h, pins = emptyList(), hasDownloads = downloads).map { it.id } }
-        assertEquals(listOf("section:1", "section:2"), tabs(home, false))
-        assertEquals(listOf("section:1", "section:2", "downloads"), tabs(home, true))
-        val emptyOnly = home.copy(libraries = listOf(library(MediaKind.Movies, "1", emptyList())))
-        assertEquals(emptyList<String>(), tabs(emptyOnly, false))
+    fun `an item's library is the one it names, else the first of its kind on its server`() {
+        val shelves = listOf(den, cabin).map { server -> ServerShelf(server.machineIdentifier, server.name, Remote.Loaded(LibrarySource.of(server, SECTIONS, hasLiveTv = false))) }
+        assertEquals("Anime" to "Cabin", libraryOf(show.copy(librarySectionID = 7), cabin, shelves)?.let { it.title to it.place })
+        assertEquals("TV Shows" to "Den", libraryOf(episode, den, shelves)?.let { it.title to it.place })
+        assertNull(libraryOf(movie.copy(type = "collection"), den, shelves))
     }
 
     // rooms-empty -> rooms-active
@@ -228,18 +249,24 @@ class UiStateParityTest {
     fun `friends picked before the room is made are invited with it`() {
         val creation = WatchTogether.creation(movie.title, SourceUri(den.machineIdentifier, movie.key), setOf(9L, 4L))
         assertEquals(listOf(4L, 9L), creation.users)
-        assertEquals(listOf("Start room", "Start room with 1 friend", "Start room with 2 friends"), (0..2).map(WatchTogether::startRoomLabel))
+        assertEquals(listOf("Create room", "Invite 1", "Invite 2"), (0..2).map(::createRoomLabel))
     }
 
     @Test
-    fun `a host lands in the lobby, a guest on the video, and a recreated activity stays put`() {
-        val hosted = inRoom(host = session.user.username)
-        val joined = inRoom(host = null)
-        assertEquals(RoomEntry.Lobby, WatchTogether.entry(hosted, lastEntered = null))
-        assertEquals(RoomEntry.Player, WatchTogether.entry(joined, lastEntered = null))
-        assertEquals(RoomEntry.Player, WatchTogether.entry(joined, lastEntered = "another-room"))
-        assertEquals(RoomEntry.Lobby, WatchTogether.entry(joined.copy(itemRatingKey = null), lastEntered = null))
-        assertNull(WatchTogether.entry(joined, lastEntered = room.id))
+    fun `inviting into a room leaves out everyone already in it`() {
+        val friends = listOf(Friend(81, "Sam & Jo", "samjo", null), Friend(82, "Alex", "alex", null))
+        assertEquals(listOf("Alex"), invitable(friends, already = setOf(1, 81)).map { it.displayName })
+    }
+
+    @Test
+    fun `the lobby says what it is waiting for and never promises more`() {
+        fun hint(start: RoomStart, alone: Boolean = false, here: Boolean = true, playing: Boolean = false) = WatchTogether.lobbyHint(start, alone, here, playing)
+        assertEquals("Invite a friend to start watching together.", hint(RoomStart.Ready, alone = true))
+        assertEquals("Waiting for everyone to join.", hint(RoomStart.WaitingForReady, here = false))
+        assertEquals("Everyone is here. Press Start when you are ready.", hint(RoomStart.Ready))
+        assertEquals("Getting the stream ready.", hint(RoomStart.WaitingForReady))
+        assertEquals("Waiting for the host to start.", hint(RoomStart.WaitingForHost, here = false))
+        assertEquals("Playing now. Join to catch up.", hint(RoomStart.WaitingForHost, playing = true))
     }
 
     @Test
@@ -281,5 +308,9 @@ class UiStateParityTest {
         assertFalse("unrelated media in a room is solo", WatchTogether.syncs(active, episode.ratingKey))
         assertFalse("nothing playing", WatchTogether.syncs(active, null))
         assertFalse("a room without a resolved item syncs nothing", WatchTogether.syncs(active.copy(itemRatingKey = null), null))
+    }
+
+    private companion object {
+        val SECTIONS = listOf(Section("1", "movie", "Movies"), Section("2", "show", "TV Shows"), Section("7", "show", "Anime"))
     }
 }

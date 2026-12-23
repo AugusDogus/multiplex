@@ -13,6 +13,9 @@ object RoomDeepLink {
     private val ROOM_ID = Regex("^[A-Za-z0-9_-]{1,128}$")
     private const val WEB_HOST = "multiplex.gg"
 
+    /** The link Copy Room Link shares; [parse] reads it back. */
+    fun of(roomId: String): String = "https://$WEB_HOST/watch/$roomId"
+
     fun parse(uri: String?): String? {
         if (uri == null) return null
         val parsed = try {

@@ -43,7 +43,7 @@ fun LightboxOverlay(lightbox: Lightbox, viewModel: AppViewModel) {
             val photo = lightbox.photos[page]
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalPlatformContext.current).data(viewModel.openLightboxUrl(photo, widthPx, heightPx)).allowHardware(true).build(),
+                    model = ImageRequest.Builder(LocalPlatformContext.current).data(viewModel.openLightboxUrl(lightbox.server, photo, widthPx, heightPx)).allowHardware(true).build(),
                     contentDescription = photo.title,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().aspectRatio(aspect.ratio),

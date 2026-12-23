@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.SkipNext
@@ -21,8 +20,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,18 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import gg.multiplex.android.playback.CueLayout
 import gg.multiplex.android.playback.SubtitleCue
-import gg.multiplex.android.playback.TrackMenu
-import gg.multiplex.android.playback.TrackRequest
 import gg.multiplex.android.ui.primitives.ButtonLabel
-import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.playback.PlaybackQuality
@@ -52,9 +43,16 @@ import gg.multiplex.tokens.MultiplexTokens
 import kotlin.math.roundToInt
 
 /** Personal playback speeds; Watch Together hides the picker because SyncPlay owns the rate. */
-val PlaybackSpeeds: List<Double> = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+val PlaybackSpeeds: List<Double> = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
-fun speedLabel(rate: Double): String = if (rate == rate.toLong().toDouble()) "${rate.toLong()}x" else "${rate}x"
+fun speedLabel(rate: Double): String = when (rate) {
+    1.0 -> "Normal"
+    rate.toLong().toDouble() -> "${rate.toLong()}x"
+    else -> "${rate}x"
+}
+
+/** Short label: "Original", or the capped resolution ("720p"). */
+fun qualityLabel(quality: PlaybackQuality): String = quality.cap?.let { "${it.height}p" } ?: "Original"
 
 /** Floating Skip Intro / Skip Credits / Up Next pill. */
 @Composable
@@ -76,49 +74,6 @@ fun PromptPill(prompt: PlayerPrompt, onSkipTo: (Long) -> Unit, onPlayNext: (Medi
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-/** Audio and subtitle picker over the item's Plex streams, or the player's tracks when it has none. */
-@Composable
-fun TrackSheet(menu: TrackMenu, onSelect: (TrackRequest) -> Unit, onSubtitlesOff: () -> Unit, onDismiss: () -> Unit) {
-    MultiplexSheet(onDismiss = onDismiss) {
-        if (menu.audio.isNotEmpty()) {
-            SheetHeading("Audio")
-            menu.audio.forEach { choice -> Choice(choice.label, choice.selected) { onSelect(choice.request); onDismiss() } }
-        }
-        SheetHeading("Subtitles")
-        Choice("Off", menu.subtitlesOff) { onSubtitlesOff(); onDismiss() }
-        menu.subtitles.forEach { choice -> Choice(choice.label, choice.selected) { onSelect(choice.request); onDismiss() } }
-        Spacer(Modifier.height(Multiplex.spacing.gutter))
-    }
-}
-
-@Composable
-fun SpeedSheet(current: Float, onPick: (Double) -> Unit, onDismiss: () -> Unit) {
-    MultiplexSheet(onDismiss = onDismiss) {
-        SheetHeading("Playback speed")
-        PlaybackSpeeds.forEach { rate -> Choice(speedLabel(rate), current.toDouble() == rate) { onPick(rate); onDismiss() } }
-        Spacer(Modifier.height(Multiplex.spacing.gutter))
-    }
-}
-
-/** Short transport label: "Original", or the capped resolution ("720p"). */
-fun qualityLabel(quality: PlaybackQuality): String = quality.cap?.let { "${it.height}p" } ?: "Original"
-
-/** Personal video quality; capped steps make PMS transcode at that bitrate from the current position. */
-@Composable
-fun QualitySheet(current: PlaybackQuality, serverName: String, onPick: (PlaybackQuality) -> Unit, onDismiss: () -> Unit) {
-    MultiplexSheet(onDismiss = onDismiss) {
-        SheetHeading("Quality")
-        Text(
-            "Original direct plays when this device can decode the file. Lower steps ask $serverName to transcode.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Multiplex.palette.textSecondary,
-            modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter),
-        )
-        PlaybackQuality.entries.forEach { quality -> Choice(quality.label, quality == current) { onPick(quality); onDismiss() } }
-        Spacer(Modifier.height(Multiplex.spacing.gutter))
     }
 }
 
@@ -200,35 +155,5 @@ fun PlaybackErrorBanner(message: String, canLowerQuality: Boolean, onRetry: () -
             Button(onClick = onRetry) { Text("Retry") }
             if (canLowerQuality) FilledTonalButton(onClick = onLowerQuality) { Text("Lower quality") }
         }
-    }
-}
-
-@Composable
-private fun SheetHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.titleMedium, color = Multiplex.palette.textPrimary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter, vertical = Multiplex.spacing.quarter))
-}
-
-/**
- * One picker row. The active row carries an accent check and a heavier label, so the current
- * choice reads at a glance without relying on color alone.
- */
-@Composable
-private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
-    val palette = Multiplex.palette
-    ListItem(
-        onClick = onClick,
-        modifier = Modifier.semantics { this.selected = selected },
-        trailingContent = if (selected) {
-            { Icon(Icons.Default.Check, "Selected") }
-        } else {
-            null
-        },
-        colors = ListItemDefaults.colors(
-            containerColor = palette.surface2,
-            contentColor = if (selected) palette.textPrimary else palette.textSecondary,
-            trailingContentColor = palette.accent,
-        ),
-    ) {
-        Text(label, fontWeight = if (selected) FontWeight.SemiBold else null, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
