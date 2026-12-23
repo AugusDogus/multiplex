@@ -14,8 +14,16 @@ extension EnvironmentValues {
     @Entry public var chromeBackdrop: ChromeBackdrop = .content
 }
 
+// Multiplex draws two layers, and the surface says which one a control belongs to:
+//
+// - Content layer: everything that scrolls or sits on the page, plus everything inside a floating
+//   panel. Buttons use `multiplexButton`; surfaces are solid tokens. Never Liquid Glass.
+// - Floating layer: navigation chrome and controls hovering over content or video. These use
+//   `multiplexGlass` or `multiplexGlassButton`, and never sit inside another glass surface.
+//   Neighbouring glass controls share a `multiplexGlassGroup`.
+
 /// The one place Multiplex decides between Liquid Glass and an opaque surface. The tier gate
-/// is the generated `Glass.isAvailable(on:)`; glass is for controls and chrome only.
+/// is the generated `Glass.isAvailable(on:)`; glass is for the floating layer only.
 private struct MultiplexGlass<S: Shape>: ViewModifier {
     let shape: S
     let interactive: Bool
@@ -89,8 +97,8 @@ public struct MultiplexPressButtonStyle: ButtonStyle {
     }
 }
 
-/// Outline of a glass button: a capsule around its label, or a circle for a lone icon.
-public enum MultiplexGlassButtonShape: Sendable {
+/// Outline of a button: a capsule around its label, or a circle for a lone icon.
+public enum MultiplexButtonShape: Sendable {
     case capsule
     case circle
 }
@@ -115,158 +123,229 @@ private struct SquareLayout: Layout {
     }
 }
 
-/// Tactile glass/prominent capsule button style used across hero CTAs and chrome controls.
-/// Honors the Liquid Glass tier gate, HDR backdrop withdrawal, destructive role tinting,
-/// tvOS focus lift, and `accessibilityReduceMotion`.
-public struct MultiplexGlassButtonStyle: ButtonStyle {
-    #if os(iOS)
-    /// Apple's minimum touch target; every glass button is at least this tall.
-    public static let minHeight: CGFloat = 44
-    #else
-    /// tvOS buttons are focused, not touched, so their label sets the height.
-    public static let minHeight: CGFloat = 0
-    #endif
+#if os(iOS)
+/// Apple's minimum touch target; every Multiplex button is at least this tall.
+private let minButtonHeight: CGFloat = 44
+#else
+/// tvOS buttons are focused, not touched, so their label sets the height.
+private let minButtonHeight: CGFloat = 0
+#endif
 
+/// Content-layer button: solid accent when prominent, otherwise solid `surface2` with a hairline.
+/// For anything that scrolls or sits on a page, and for controls inside a floating glass panel.
+public struct MultiplexContentButtonStyle: ButtonStyle {
     let prominent: Bool
-    let shape: MultiplexGlassButtonShape
+    let shape: MultiplexButtonShape
 
-    public init(prominent: Bool = false, shape: MultiplexGlassButtonShape = .capsule) {
+    public init(prominent: Bool = false, shape: MultiplexButtonShape = .capsule) {
         self.prominent = prominent
         self.shape = shape
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        GlassButtonBody(configuration: configuration, prominent: prominent, shape: shape)
+        ButtonBody(
+            configuration: configuration,
+            prominent: prominent,
+            shape: shape,
+            surface: ContentButtonSurface(prominent: prominent)
+        )
+    }
+}
+
+/// Floating-layer button: Liquid Glass behind the same gate as `multiplexGlass`, or solid accent
+/// when prominent. Only for controls hovering over content or video, never in content and never
+/// inside another glass surface.
+public struct MultiplexGlassButtonStyle: ButtonStyle {
+    let prominent: Bool
+    let shape: MultiplexButtonShape
+
+    public init(prominent: Bool = false, shape: MultiplexButtonShape = .capsule) {
+        self.prominent = prominent
+        self.shape = shape
     }
 
-    private struct GlassButtonBody: View {
-        let configuration: Configuration
-        let prominent: Bool
-        let shape: MultiplexGlassButtonShape
-        @Environment(\.multiplexTheme) private var theme
-        @Environment(\.chromeBackdrop) private var backdrop
-        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @Environment(\.isFocused) private var isFocused
+    public func makeBody(configuration: Configuration) -> some View {
+        ButtonBody(
+            configuration: configuration,
+            prominent: prominent,
+            shape: shape,
+            surface: GlassButtonSurface(prominent: prominent)
+        )
+    }
+}
 
-        private var foregroundColor: Color {
-            if prominent {
-                return theme.palette.onAccent.color
-            }
-            if configuration.role == .destructive {
-                return theme.palette.live.color
-            }
-            return theme.palette.textPrimary.color
+/// Layout, tint, press and focus feedback shared by both button layers; `surface` alone differs.
+/// Honors destructive role tinting, tvOS focus lift, and `accessibilityReduceMotion`.
+private struct ButtonBody<Surface: ViewModifier>: View {
+    let configuration: ButtonStyleConfiguration
+    let prominent: Bool
+    let shape: MultiplexButtonShape
+    let surface: Surface
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isFocused) private var isFocused
+
+    private var foregroundColor: Color {
+        if prominent {
+            return theme.palette.onAccent.color
         }
-
-        private var scale: CGFloat {
-            if reduceMotion { return 1 }
-            if configuration.isPressed { return MultiplexMotion.pressScale }
-            #if os(tvOS)
-            if isFocused { return CGFloat(MultiplexTokens.Focus.scale) }
-            #endif
-            return 1
+        if configuration.role == .destructive {
+            return theme.palette.live.color
         }
+        return theme.palette.textPrimary.color
+    }
 
-        var body: some View {
-            let usesGlass = MultiplexGlass<Capsule>.usesGlass(
-                tier: theme.tier,
-                backdrop: backdrop,
-                reduceTransparency: reduceTransparency
+    private var scale: CGFloat {
+        if reduceMotion { return 1 }
+        if configuration.isPressed { return MultiplexMotion.pressScale }
+        #if os(tvOS)
+        if isFocused { return CGFloat(MultiplexTokens.Focus.scale) }
+        #endif
+        return 1
+    }
+
+    var body: some View {
+        sizedLabel
+            .foregroundStyle(foregroundColor)
+            .modifier(surface)
+            .overlay {
+                #if os(tvOS)
+                Capsule()
+                    .strokeBorder(
+                        MultiplexTokens.Focus.outlineColor.color,
+                        lineWidth: isFocused ? CGFloat(MultiplexTokens.Focus.outlineWidthPx) : 0
+                    )
+                #endif
+            }
+            .scaleEffect(scale)
+            .opacity(configuration.isPressed ? theme.palette.textSecondary.alpha : 1)
+            .animation(
+                reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
+                value: configuration.isPressed
             )
-
-            sizedLabel
-                .foregroundStyle(foregroundColor)
-                .modifier(GlassButtonSurface(prominent: prominent, usesGlass: usesGlass))
-                .overlay {
-                    #if os(tvOS)
-                    Capsule()
-                        .strokeBorder(
-                            MultiplexTokens.Focus.outlineColor.color,
-                            lineWidth: isFocused ? CGFloat(MultiplexTokens.Focus.outlineWidthPx) : 0
-                        )
-                    #endif
-                }
-                .scaleEffect(scale)
-                .opacity(configuration.isPressed ? theme.palette.textSecondary.alpha : 1)
-                .animation(
-                    reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.press,
-                    value: configuration.isPressed
-                )
-                .animation(
-                    reduceMotion ? nil : MultiplexTokens.Motion.lift(for: theme.tier),
-                    value: isFocused
-                )
-        }
-
-        @ViewBuilder private var sizedLabel: some View {
-            let verticalPad = theme.gap * 0.5
-            switch shape {
-            case .capsule:
-                configuration.label
-                    .padding(.horizontal, theme.gap * 0.9)
-                    .padding(.vertical, verticalPad)
-                    .frame(minHeight: MultiplexGlassButtonStyle.minHeight)
-            case .circle:
-                // The hidden line of text keeps the circle as tall as the capsules beside it.
-                SquareLayout(minSide: MultiplexGlassButtonStyle.minHeight) {
-                    ZStack {
-                        Text(verbatim: "M").hidden()
-                        configuration.label
-                    }
-                    .padding(.vertical, verticalPad)
-                }
-            }
-        }
+            .animation(
+                reduceMotion ? nil : MultiplexTokens.Motion.lift(for: theme.tier),
+                value: isFocused
+            )
     }
 
-    private struct GlassButtonSurface: ViewModifier {
-        let prominent: Bool
-        let usesGlass: Bool
-        @Environment(\.multiplexTheme) private var theme
-
-        func body(content: Content) -> some View {
-            if prominent {
-                content.background(theme.palette.accent.color, in: Capsule())
-            } else if usesGlass {
-                content
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .overlay { hairline }
-            } else {
-                content
-                    .background(theme.palette.surface2.color, in: Capsule())
-                    .overlay { hairline }
+    @ViewBuilder private var sizedLabel: some View {
+        let verticalPad = theme.gap * 0.5
+        switch shape {
+        case .capsule:
+            configuration.label
+                .padding(.horizontal, theme.gap * 0.9)
+                .padding(.vertical, verticalPad)
+                .frame(minHeight: minButtonHeight)
+        case .circle:
+            // The hidden line of text keeps the circle as tall as the capsules beside it.
+            SquareLayout(minSide: minButtonHeight) {
+                ZStack {
+                    Text(verbatim: "M").hidden()
+                    configuration.label
+                }
+                .padding(.vertical, verticalPad)
             }
-        }
-
-        /// Keeps quiet buttons defined on white light-mode surfaces.
-        private var hairline: some View {
-            Capsule()
-                .strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx))
-                .allowsHitTesting(false)
         }
     }
 }
 
-private struct MultiplexGlassButton: ViewModifier {
+private struct ContentButtonSurface: ViewModifier {
     let prominent: Bool
-    let shape: MultiplexGlassButtonShape
+    @Environment(\.multiplexTheme) private var theme
 
     func body(content: Content) -> some View {
-        content.buttonStyle(MultiplexGlassButtonStyle(prominent: prominent, shape: shape))
+        if prominent {
+            content.background(theme.palette.accent.color, in: Capsule())
+        } else {
+            content
+                .background(theme.palette.surface2.color, in: Capsule())
+                .overlay { ButtonHairline() }
+        }
+    }
+}
+
+private struct GlassButtonSurface: ViewModifier {
+    let prominent: Bool
+    @Environment(\.multiplexTheme) private var theme
+
+    func body(content: Content) -> some View {
+        if prominent {
+            content.background(theme.palette.accent.color, in: Capsule())
+        } else {
+            content
+                .multiplexGlass(in: Capsule(), interactive: true)
+                .overlay { ButtonHairline() }
+        }
+    }
+}
+
+/// Keeps quiet buttons defined on white light-mode surfaces.
+private struct ButtonHairline: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Capsule()
+            .strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx))
+            .allowsHitTesting(false)
+    }
+}
+
+/// Canvas fade behind floating top controls, so the status bar and the controls stay legible over
+/// whatever scrolls beneath without a header slab. Ends clear one gap below the header.
+public struct MultiplexTopEdgeScrim: View {
+    let opacity: Double
+    let coversHeader: Bool
+    @Environment(\.multiplexTheme) private var theme
+
+    /// - Parameters:
+    ///   - opacity: Strength at the top edge.
+    ///   - coversHeader: Keeps full strength down to the header's bottom edge before fading, for
+    ///     headers with bare text. Otherwise the fade starts at the top.
+    public init(opacity: Double, coversHeader: Bool = false) {
+        self.opacity = opacity
+        self.coversHeader = coversHeader
+    }
+
+    public var body: some View {
+        let strong = theme.palette.canvas.color.opacity(opacity)
+        let clear = theme.palette.canvas.color.opacity(0)
+        VStack(spacing: 0) {
+            if coversHeader { strong }
+            LinearGradient(colors: [strong, clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: coversHeader ? theme.gap : nil)
+        }
+        .padding(.bottom, -theme.gap)
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
 extension View {
-    /// Liquid Glass chrome behind this view when the tier allows it, otherwise `surface2`.
+    /// Liquid Glass behind this view when the tier allows it, otherwise `surface2`. Floating layer
+    /// only: navigation chrome, and controls or panels hovering over content or video. Never on
+    /// something that scrolls with content, and never inside another glass surface.
     public func multiplexGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
         modifier(MultiplexGlass(shape: shape, interactive: interactive))
     }
 
-    /// Native glass button style behind the same gate as `multiplexGlass`, with consistent
-    /// `0.97` tactile press feedback and crisp ease-out motion. Icon-only buttons use `.circle`.
-    public func multiplexGlassButton(prominent: Bool = false, shape: MultiplexGlassButtonShape = .capsule) -> some View {
-        modifier(MultiplexGlassButton(prominent: prominent, shape: shape))
+    /// Renders the glass controls inside this view as one group, so neighbours refract the content
+    /// beneath them consistently instead of sampling each other. Zero spacing keeps each its own shape.
+    public func multiplexGlassGroup() -> some View {
+        GlassEffectContainer(spacing: 0) { self }
+    }
+
+    /// Button for a lone control floating over content or video. Buttons in content or inside a
+    /// glass panel use `multiplexButton`. Icon-only buttons use `.circle`.
+    public func multiplexGlassButton(prominent: Bool = false, shape: MultiplexButtonShape = .capsule) -> some View {
+        buttonStyle(MultiplexGlassButtonStyle(prominent: prominent, shape: shape))
+    }
+
+    /// Solid content-layer button with `0.97` tactile press feedback: the default for every button
+    /// on a page or inside a floating panel. Icon-only buttons use `.circle`.
+    public func multiplexButton(prominent: Bool = false, shape: MultiplexButtonShape = .capsule) -> some View {
+        buttonStyle(MultiplexContentButtonStyle(prominent: prominent, shape: shape))
     }
 
     /// Consistent `0.97` press-scale button style for chips, pills, and sheet rows.

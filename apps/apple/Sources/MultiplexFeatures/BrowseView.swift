@@ -244,17 +244,17 @@ struct FeaturedHero: View {
                 Button((item.viewOffset ?? 0) > 0 ? "Resume" : "Play", systemImage: "play.fill") {
                     app.play(item)
                 }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
                 if item.playable == .video {
                     Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
                         inviteSheetVisible = true
                     }
-                    .multiplexGlassButton()
+                    .multiplexButton()
                 }
             }
             if item.playable == nil, let reveal {
                 Button("Open", systemImage: "chevron.right") { reveal(item) }
-                    .multiplexGlassButton()
+                    .multiplexButton()
             }
             // The hero stands in for its item's tile, so it carries the tile's menu too.
             if item.tracksWatchedState, let reveal {
@@ -270,7 +270,7 @@ struct FeaturedHero: View {
                     Label("More", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                 }
-                .multiplexGlassButton(shape: .circle)
+                .multiplexButton(shape: .circle)
             }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -383,13 +383,13 @@ struct DetailView: View {
                 WatchedStateButtons(item: activeItem) { watched in
                     Task { await updateWatched(watched) }
                 }
-                .multiplexGlassButton()
+                .multiplexButton()
                 PlaylistMenu(item: activeItem)
                 if (activeItem.viewOffset ?? 0) > 0 {
                     Button("Remove from Continue Watching", systemImage: "xmark.circle") {
                         Task { await clearResumePoint() }
                     }
-                    .multiplexGlassButton()
+                    .multiplexButton()
                     .disabled(isClearingResume)
                 }
             }

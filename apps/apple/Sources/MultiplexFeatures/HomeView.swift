@@ -364,7 +364,7 @@ public struct DownloadsView: View {
                 Button("Play", systemImage: "play.fill") {
                     app.playDownloaded(entry)
                 }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     app.downloads.deleteDownload(key: entry.key)
                 }
@@ -441,7 +441,7 @@ struct DownloadActionButton: View {
         self.iconOnly = iconOnly
     }
 
-    private var shape: MultiplexGlassButtonShape { iconOnly ? .circle : .capsule }
+    private var shape: MultiplexButtonShape { iconOnly ? .circle : .capsule }
 
     var body: some View {
         if let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier) {
@@ -457,7 +457,7 @@ struct DownloadActionButton: View {
                         Label("\(Int((progress * 100).rounded()))%", systemImage: "stop.circle")
                     }
                 }
-                .multiplexGlassButton(shape: shape)
+                .multiplexButton(shape: shape)
             case .completed:
                 Menu {
                     Button("Play Offline", systemImage: "play.fill") {
@@ -474,7 +474,7 @@ struct DownloadActionButton: View {
                         Label("Downloaded", systemImage: "checkmark.circle.fill")
                     }
                 }
-                .multiplexGlassButton(shape: shape)
+                .multiplexButton(shape: shape)
             case .failed:
                 Button {
                     if let server = app.server {
@@ -488,7 +488,7 @@ struct DownloadActionButton: View {
                         Label("Retry Download", systemImage: "arrow.clockwise.circle")
                     }
                 }
-                .multiplexGlassButton(shape: shape)
+                .multiplexButton(shape: shape)
             }
         } else if item.firstPart != nil, item.playable == .video || item.playable == .audio, let server = app.server {
             Button {
@@ -501,7 +501,7 @@ struct DownloadActionButton: View {
                     Label("Download", systemImage: "arrow.down.circle")
                 }
             }
-            .multiplexGlassButton(shape: shape)
+            .multiplexButton(shape: shape)
         }
     }
 }

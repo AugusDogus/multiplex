@@ -18,8 +18,9 @@ public enum MultiplexSyncState: Sendable, Equatable {
 ///   no enclosing box: sleek custom scrubber with elapsed / remaining digits, a prominent white
 ///   Play/Pause hero circle flanked by Liquid Glass ±10s circles, and an equal-width row of Liquid
 ///   Glass control capsules.
-/// - In landscape (compact height), the deck condenses into a floating Liquid Glass panel over the
-///   foot of the picture (automatically withdrawing glass over HDR via `chromeBackdrop`).
+/// - In landscape (compact height) and on tvOS, the same controls condense and float over the foot
+///   of the picture on a canvas scrim. Each control is its own glass island (withdrawn over HDR via
+///   `chromeBackdrop`), so no glass panel wraps them.
 public struct MultiplexTransport<Accessory: View>: View {
     public typealias SyncState = MultiplexSyncState
 
@@ -114,6 +115,7 @@ public struct MultiplexTransport<Accessory: View>: View {
             }
             .frame(maxWidth: .infinity)
         }
+        .multiplexGlassGroup()
         .frame(maxWidth: CGFloat(theme.capabilities.posterWidth) * 3.1)
         .frame(maxWidth: .infinity)
 
@@ -121,10 +123,9 @@ public struct MultiplexTransport<Accessory: View>: View {
             if isFloating {
                 deckContent
                     .padding(.horizontal, theme.edgeInset)
-                    .padding(.vertical, theme.gap * 0.85)
-                    .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
-                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.top, theme.gap * 1.5)
                     .padding(.bottom, theme.edgeInset)
+                    .background { footScrim }
             } else {
                 // Docked portrait deck: open pure-black cinema theater canvas with NO enclosing card.
                 deckContent
@@ -139,6 +140,19 @@ public struct MultiplexTransport<Accessory: View>: View {
             if direction == .right { skip(back: false) }
         }
         #endif
+    }
+
+    /// Mirrors the player's top scrim so the scrubber and times stay legible over bright video.
+    private var footScrim: some View {
+        let canvas = theme.palette.canvas.color
+        let opacity = (MultiplexTokens.Primitive.sheetScrimOpacity + MultiplexTokens.Primitive.heroScrimOpacity) / 2
+        return LinearGradient(
+            colors: [canvas.opacity(0), canvas.opacity(opacity)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 
     private var scrubberBlock: some View {

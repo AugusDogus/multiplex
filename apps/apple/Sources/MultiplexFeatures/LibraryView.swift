@@ -128,10 +128,13 @@ public struct LibraryView: View {
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if let library = library(for: current) {
-                    pinButton(for: library)
+                HStack(spacing: theme.gap / 2) {
+                    if let library = library(for: current) {
+                        pinButton(for: library)
+                    }
+                    ServerSwitcherMenu(floatingPill: true)
                 }
-                ServerSwitcherMenu(floatingPill: true)
+                .multiplexGlassGroup()
             }
             .padding(.horizontal, theme.edgeInset)
             // Trailing margin clears the right-edge fade so the last section never crowds the edge.
@@ -159,11 +162,9 @@ public struct LibraryView: View {
             }
         }
         .padding(.top, theme.gap / 2)
-        .background(theme.palette.canvas.color.ignoresSafeArea(edges: .top))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.hairlineColor)
-                .frame(height: theme.hairline)
+        // Posters scroll beneath the glass; the fade holds through the bare section names.
+        .background {
+            MultiplexTopEdgeScrim(opacity: MultiplexTokens.Primitive.heroScrimOpacity, coversHeader: true)
         }
     }
 

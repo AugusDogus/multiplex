@@ -90,7 +90,7 @@ public struct MultiplexTheme: Sendable, Equatable {
     /// One-hairline stroke (half the tier minimum stroke) for quiet artwork borders.
     public var hairline: CGFloat { CGFloat(capabilities.minStrokePx) / 2 }
 
-    /// Quiet hairline tint shared by tile borders and glass header dividers.
+    /// Quiet hairline tint shared by tile borders and quiet buttons.
     public var hairlineColor: Color {
         palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha / 4)
     }

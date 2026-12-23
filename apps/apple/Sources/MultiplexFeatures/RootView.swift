@@ -45,7 +45,7 @@ struct SignInView: View {
         VStack(spacing: theme.gap) {
             BrandMark()
             Button(AppleScreenCopy.signInButton) { app.beginSignIn() }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
         }
         .padding(theme.edgeInset)
     }
@@ -85,12 +85,12 @@ struct LinkCodeView: View {
                 UIPasteboard.general.string = code
                 openURL(link)
             }
-            .multiplexGlassButton(prominent: true)
+            .multiplexButton(prominent: true)
             #endif
             ProgressView()
                 .accessibilityLabel(AppleScreenCopy.linkWaiting)
             Button("Cancel", role: .cancel) { app.cancelSignIn() }
-                .multiplexGlassButton()
+                .multiplexButton()
         }
         .padding(theme.edgeInset)
     }
@@ -127,13 +127,13 @@ struct FailureView: View {
                 Button("Offline Downloads", systemImage: "arrow.down.circle.fill") {
                     offlineDownloadsVisible = true
                 }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
             }
             HStack(spacing: theme.gap) {
                 Button("Try again") { Task { await app.start() } }
                 Button("Sign out", role: .destructive) { app.signOut() }
             }
-            .multiplexGlassButton()
+            .multiplexButton()
         }
         .padding(theme.edgeInset)
         .fullScreenCover(isPresented: $offlineDownloadsVisible) {

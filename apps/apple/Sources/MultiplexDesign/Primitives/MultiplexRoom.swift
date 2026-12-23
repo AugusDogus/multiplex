@@ -3,8 +3,8 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// Watch Together room: SyncPlay status, participant roster with each seat's automatic buffer
-/// readiness, host Start, invites, reconnect and leave. Value types only, so the primitive stays
-/// independent of the protocol core.
+/// readiness, host Start, invites, reconnect and leave, on one floating glass panel with solid
+/// controls inside it. Value types only, so the primitive stays independent of the protocol core.
 public struct MultiplexRoom: View {
     public struct Seat: Identifiable, Sendable, Equatable {
         public let id: String
@@ -70,19 +70,21 @@ public struct MultiplexRoom: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: theme.gap) {
-            headerSection
-            if isDisconnected {
-                reconnectRow
-            }
-            rosterSection
-            actionsRow
-        }
-        .padding(theme.gap)
-        .overlay(alignment: .top) {
+        // The notice floats above the panel, not on it: glass never sits on glass.
+        VStack(spacing: theme.gap / 2) {
             if let notice, !notice.isEmpty {
                 noticePill(notice)
             }
+            VStack(alignment: .leading, spacing: theme.gap) {
+                headerSection
+                if isDisconnected {
+                    reconnectRow
+                }
+                rosterSection
+                actionsRow
+            }
+            .padding(theme.gap)
+            .multiplexRoomPanel()
         }
         .animation(
             reduceMotion ? MultiplexMotion.reducedMotionFade(ms: MultiplexTokens.Motion.sheetMs) : MultiplexMotion.transition,
@@ -128,7 +130,7 @@ public struct MultiplexRoom: View {
                 Label("Invite Friends", systemImage: "person.badge.plus")
                     .font(theme.font(.caption).weight(.semibold))
             }
-            .multiplexGlassButton()
+            .multiplexButton()
         }
     }
 
@@ -173,7 +175,7 @@ public struct MultiplexRoom: View {
                     Label("Reconnect", systemImage: "arrow.clockwise")
                         .font(theme.font(.caption).weight(.semibold))
                 }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
                 .disabled(sync == .reconnecting)
             }
         }
@@ -194,7 +196,7 @@ public struct MultiplexRoom: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .multiplexGlassButton(prominent: enabled)
+            .multiplexButton(prominent: enabled)
             .disabled(!enabled)
             .accessibilityHint(enabled ? "Starts playback for everyone" : "Unlocks once everyone is ready")
         }
@@ -216,7 +218,6 @@ public struct MultiplexRoom: View {
             color: theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
             radius: CGFloat(MultiplexTokens.Focus.glowRadiusPx)
         )
-        .padding(.top, theme.gap / 2)
         .transition(
             reduceMotion
                 ? .opacity
@@ -302,7 +303,7 @@ public struct MultiplexRoom: View {
                     .font(theme.font(.caption).weight(.semibold))
                     .lineLimit(1)
                     .fixedSize()
-                    .multiplexGlassButton()
+                    .multiplexButton()
             }
         }
         #if os(tvOS)
@@ -330,6 +331,26 @@ public struct MultiplexRoom: View {
         case false?: return "Buffering"
         case nil: return "Joining"
         }
+    }
+}
+
+extension View {
+    /// The floating glass panel a room sits on. A canvas scrim between the glass and the text keeps
+    /// the roster legible over bright video.
+    public func multiplexRoomPanel() -> some View {
+        modifier(RoomPanelSurface())
+    }
+}
+
+private struct RoomPanelSurface: ViewModifier {
+    @Environment(\.multiplexTheme) private var theme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: theme.sheetRadius)
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity), in: shape)
+            .multiplexGlass(in: shape)
     }
 }
 #endif

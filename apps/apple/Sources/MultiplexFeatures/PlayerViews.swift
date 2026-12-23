@@ -268,13 +268,8 @@ public struct PlayerScreen: View {
         return true
     }
 
-    /// A canvas scrim between the glass and the text keeps the roster legible over bright video.
     private var roomPanel: some View {
-        let shape = RoundedRectangle(cornerRadius: theme.sheetRadius)
-        return RoomPanel(onInvite: { roomInviteVisible = true })
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity), in: shape)
-            .multiplexGlass(in: shape)
+        RoomPanel(onInvite: { roomInviteVisible = true })
     }
 
     private func topChromeOverlay(state: PlaybackState, controller: PlaybackController) -> some View {
@@ -337,6 +332,7 @@ public struct PlayerScreen: View {
                     .accessibilityLabel(WatchTogetherCopy.title)
                 }
             }
+            .multiplexGlassGroup()
 
             VStack(alignment: .leading, spacing: titleSpacing) {
                 HStack(spacing: theme.gap * 0.5) {
@@ -469,7 +465,7 @@ public struct PlayerScreen: View {
                 Button("Retry", systemImage: "arrow.clockwise") {
                     app.player.retryCurrent()
                 }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
                 if app.player.hasMatchingPlaybackServer {
                     Menu {
                         ForEach(PlaybackQuality.allCases) { option in
@@ -480,12 +476,12 @@ public struct PlayerScreen: View {
                     } label: {
                         Label("Pick Quality", systemImage: "slider.horizontal.3")
                     }
-                    .multiplexGlassButton()
+                    .multiplexButton()
                 }
                 Button("Close", role: .cancel) {
                     app.closePlayer()
                 }
-                .multiplexGlassButton()
+                .multiplexButton()
             }
         }
         .padding(theme.edgeInset)
@@ -604,10 +600,10 @@ private struct UpNextCard: View {
                     .lineLimit(2)
                 HStack(spacing: theme.gap / 2) {
                     Button("Play Now", systemImage: "play.fill", action: onPlay)
-                        .multiplexGlassButton(prominent: true)
+                        .multiplexButton(prominent: true)
                     Button("Dismiss", systemImage: "xmark", action: onDismiss)
                         .labelStyle(.iconOnly)
-                        .multiplexGlassButton(shape: .circle)
+                        .multiplexButton(shape: .circle)
                 }
                 .font(theme.font(.caption))
             }
@@ -926,6 +922,7 @@ struct RoomPanel: View {
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
             .padding(theme.gap)
+            .multiplexRoomPanel()
         }
     }
 }

@@ -3,7 +3,7 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// Full-bleed featured item: backdrop, smooth top-down and bottom-up canvas scrims, title,
-/// summary and glass actions. When `bleedTop` is true, artwork and the top-down scrim extend
+/// summary and content-layer actions. When `bleedTop` is true, artwork and the top-down scrim extend
 /// seamlessly behind the status bar and floating header with zero hard horizontal seam.
 /// Compact iPhones use a restrained title and can drop the synopsis so shelves can breathe.
 public struct MultiplexHero<Actions: View>: View {

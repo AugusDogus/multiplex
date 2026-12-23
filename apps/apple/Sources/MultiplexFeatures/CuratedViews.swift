@@ -147,7 +147,7 @@ struct WatchlistToggleButton: View {
             Button(isOn ? "On Watchlist" : "Watchlist", systemImage: isOn ? "bookmark.fill" : "bookmark") {
                 Task { await app.toggleWatchlist(item) }
             }
-            .multiplexGlassButton()
+            .multiplexButton()
             .disabled(app.watchlistChangeInFlight != nil)
             .accessibilityLabel(isOn ? "On Watchlist" : "Add to Watchlist")
             .accessibilityHint(hint)
@@ -177,7 +177,7 @@ struct PlaylistMenu: View {
             } label: {
                 Label("Add to Playlist", systemImage: "text.badge.plus")
             }
-            .multiplexGlassButton()
+            .multiplexButton()
             .alert("New Playlist", isPresented: $isNaming) {
                 TextField("Playlist name", text: $newTitle)
                 Button("Create") {
@@ -285,7 +285,7 @@ struct CuratedListView: View {
                     confirmingDelete = true
                 }
                 .font(theme.font(.caption))
-                .multiplexGlassButton()
+                .multiplexButton()
             }
         }
     }

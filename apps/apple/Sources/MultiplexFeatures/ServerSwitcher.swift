@@ -305,9 +305,9 @@ private struct HomePinSheet: View {
 }
 
 #if os(iOS)
-/// Whisper-quiet floating header overlay for full-bleed hero screens: Multiplex mark and a compact
-/// Liquid Glass server pill over a soft top-down canvas scrim behind the Dynamic Island, smoothly
-/// cross-fading into a subtle Liquid Glass bar with the section title once scrolled past the hero.
+/// Floating header for full-bleed hero screens: two Liquid Glass islands, the Multiplex mark and the
+/// server pill, over a soft canvas fade behind the Dynamic Island. Once scrolled past the hero the
+/// mark's disc widens into a pill carrying the section title; there is never a header bar.
 struct FloatingHeroHeader: View {
     let title: String
     let elevated: Bool
@@ -316,70 +316,42 @@ struct FloatingHeroHeader: View {
 
     var body: some View {
         HStack(spacing: theme.gap / 2) {
-            HStack(spacing: theme.gap / 2) {
-                // Glass disc matching the server pill keeps the mark legible over bright artwork;
-                // it fades out once the header itself becomes a glass bar.
-                MultiplexLogo(size: theme.size(.body))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .frame(width: theme.headerControlHeight, height: theme.headerControlHeight)
-                    .background {
-                        Circle()
-                            .fill(.clear)
-                            .multiplexGlass(in: Circle())
-                            .opacity(elevated ? 0 : 1)
-                    }
-                Text(title)
-                    .font(theme.font(.body).weight(.semibold))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .lineLimit(1)
-                    .opacity(elevated ? 1 : 0)
-            }
-            .shadow(
-                color: elevated
-                    ? .clear
-                    : theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
-                radius: CGFloat(MultiplexTokens.Focus.glowRadiusPx) * 0.5,
-                y: CGFloat(theme.capabilities.minStrokePx)
-            )
+            titlePill
             Spacer(minLength: 0)
             ServerSwitcherMenu(floatingPill: true)
         }
+        .multiplexGlassGroup()
         .padding(.horizontal, theme.edgeInset)
         .padding(.vertical, theme.gap * 0.45)
         .background {
-            ZStack {
-                // Soft top-down scrim so the status bar, mark and pill stay legible over bright
-                // artwork or shelves scrolling beneath, without a hard header band.
-                LinearGradient(
-                    colors: [
-                        theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity / 2),
-                        theme.palette.canvas.color.opacity(0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+            // The hero brings its own top scrim; shelves scrolling beneath need a stronger one.
+            let opacity = MultiplexTokens.Primitive.sheetScrimOpacity
+            MultiplexTopEdgeScrim(opacity: elevated ? opacity : opacity / 2)
+                .animation(
+                    reduceMotion
+                        ? MultiplexMotion.reducedMotionFade(ms: MultiplexTokens.Motion.sheetMs)
+                        : MultiplexMotion.transition,
+                    value: elevated
                 )
-                .padding(.bottom, -theme.gap)
-                .opacity(elevated ? 0 : 1)
-
-                Rectangle()
-                    .fill(.clear)
-                    .multiplexGlass(in: Rectangle())
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(theme.hairlineColor)
-                            .frame(height: CGFloat(theme.capabilities.minStrokePx))
-                    }
-                    .opacity(elevated ? 1 : 0)
-            }
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
         }
-        .animation(
-            reduceMotion
-                ? MultiplexMotion.reducedMotionFade(ms: MultiplexTokens.Motion.sheetMs)
-                : MultiplexMotion.transition,
-            value: elevated
-        )
+    }
+
+    /// A capsule around the square mark is a disc; adding the title widens it into a pill.
+    private var titlePill: some View {
+        HStack(spacing: 0) {
+            MultiplexLogo(size: theme.size(.body))
+                .frame(width: theme.headerControlHeight, height: theme.headerControlHeight)
+            if elevated {
+                Text(title)
+                    .font(theme.font(.body).weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.trailing, theme.gap * 0.6)
+                    .transition(.opacity)
+            }
+        }
+        .foregroundStyle(theme.palette.textPrimary.color)
+        .multiplexGlass(in: Capsule())
+        .animation(reduceMotion ? nil : MultiplexMotion.transition, value: elevated)
     }
 }
 #endif

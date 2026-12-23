@@ -98,11 +98,11 @@ public struct ShowDetailView: View {
                 Button(playLabel(for: episode), systemImage: "play.fill") {
                     app.play(episode, episodeQueue: currentEpisodes)
                 }
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
                 Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
                     inviteItem = episode
                 }
-                .multiplexGlassButton()
+                .multiplexButton()
             }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -120,7 +120,7 @@ public struct ShowDetailView: View {
                 WatchedStateButtons(item: activeShow) { watched in
                     Task { await setShowWatched(watched) }
                 }
-                .multiplexGlassButton()
+                .multiplexButton()
             }
             .font(theme.font(.caption))
             .padding(.vertical, theme.gap / 4)
@@ -179,13 +179,9 @@ public struct ShowDetailView: View {
                     } label: {
                         Text(season.title)
                             .font(theme.font(.caption).weight(.medium))
-                            .foregroundStyle(isSelected ? theme.palette.onAccent.color : theme.palette.textPrimary.color)
                             .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, theme.gap * 0.85)
-                            .padding(.vertical, theme.gap * 0.45)
-                            .modifier(SeasonPillSurface(isSelected: isSelected))
                     }
-                    .multiplexPressStyle()
+                    .multiplexButton(prominent: isSelected)
                     .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
                 }
             }
@@ -243,19 +239,6 @@ public struct ShowDetailView: View {
         isLoadingEpisodes = true
         defer { isLoadingEpisodes = false }
         episodesBySeason[seasonKey] = await app.children(of: season)
-    }
-}
-
-private struct SeasonPillSurface: ViewModifier {
-    let isSelected: Bool
-    @Environment(\.multiplexTheme) private var theme
-
-    func body(content: Content) -> some View {
-        if isSelected {
-            content.background(theme.palette.accent.color, in: Capsule())
-        } else {
-            content.multiplexGlass(in: Capsule(), interactive: true)
-        }
     }
 }
 
@@ -352,15 +335,15 @@ private struct EpisodeRow: View {
     private var actions: some View {
         HStack(spacing: theme.gap / 2) {
             Button("Play", systemImage: "play.fill", action: onPlay)
-                .multiplexGlassButton(prominent: true)
+                .multiplexButton(prominent: true)
             Button(WatchTogetherCopy.title, systemImage: "person.2.fill", action: onWatchTogether)
                 .labelStyle(.iconOnly)
-                .multiplexGlassButton(shape: .circle)
+                .multiplexButton(shape: .circle)
                 .accessibilityLabel("Watch Together \(episode.title)")
             DownloadActionButton(item: episode, iconOnly: true)
             WatchedStateButtons(item: episode, onSet: onSetWatched)
                 .labelStyle(.iconOnly)
-                .multiplexGlassButton(shape: .circle)
+                .multiplexButton(shape: .circle)
         }
         .font(theme.font(.caption))
         #if os(tvOS)
