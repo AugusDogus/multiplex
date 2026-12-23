@@ -81,7 +81,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     val stage = TvStage.of(server, item, page = true)
     OnStage(stage)
 
-    val rows = listOf(actionsRow(actions)) +
+    val rows = listOfNotNull(actionsRow(actions).takeIf { actions.isNotEmpty() }) +
         listOfNotNull(FocusRow(RETRY, listOf(RETRY)).takeIf { failed != null }) +
         tracks.mapIndexed { index, track -> trackRow(index, track) } +
         grid?.rows.orEmpty().map { it.copy(start = false) } +
@@ -90,7 +90,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
         TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabbed = false)))
         Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
             TvColumn(rows.map { it.key }) {
-                item(key = ACTIONS) { TvActions(server, item, details.target, actions, watchlist, viewModel, nav, siblings = children) }
+                if (actions.isNotEmpty()) item(key = ACTIONS) { TvActions(server, item, details.target, actions, watchlist, viewModel, nav, siblings = children) }
                 if (failed != null) {
                     item(key = RETRY) {
                         Column(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.half)) {

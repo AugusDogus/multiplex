@@ -44,6 +44,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
+import gg.multiplex.core.media.Playlist
 import kotlinx.coroutines.launch
 
 internal const val ACTIONS = "actions"
@@ -59,11 +60,13 @@ internal enum class TvItemAction(val label: String) {
 
 internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?): List<TvItemAction> = buildList {
     if (target != PlayState.Nothing) add(TvItemAction.Play)
-    if (itemMenu(item, watchlist, canQueue = false, download = null).any { it.action == ItemAction.WatchTogether }) add(TvItemAction.WatchTogether)
+    val menu = itemMenu(item, watchlist, canQueue = false, download = null)
+    if (menu.any { it.action == ItemAction.WatchTogether }) add(TvItemAction.WatchTogether)
     // Music counts plays too, but nobody marks an album watched.
     if (canMark(item) && kindOf(item) != MediaKind.Music) add(TvItemAction.Watched)
     if (watchlist != null) add(TvItemAction.Watchlist)
-    add(TvItemAction.More)
+    // A photo album has nothing more to offer, and an empty panel would have nothing to focus.
+    if (menu.isNotEmpty() || !item.summary.isNullOrBlank() || item.type == Playlist.TYPE) add(TvItemAction.More)
 }
 
 internal fun actionsRow(actions: List<TvItemAction>, start: Boolean = true) = FocusRow(ACTIONS, actions.map { it.name }, start = start)

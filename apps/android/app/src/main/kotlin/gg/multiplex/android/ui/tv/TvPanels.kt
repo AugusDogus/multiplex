@@ -332,7 +332,7 @@ private fun FriendsPanel(title: String, subtitle: String, empty: String, already
                     friend.displayName,
                     detail = friend.username?.takeIf { it.isNotBlank() && it != friend.displayName },
                     face = friend.displayName to friend.thumb,
-                    value = "Invited".takeIf { on },
+                    checked = on,
                     enabled = !busy,
                     heading = "Friends".takeIf { index == 0 },
                 ) { picked = if (on) picked - friend.id else picked + friend.id },

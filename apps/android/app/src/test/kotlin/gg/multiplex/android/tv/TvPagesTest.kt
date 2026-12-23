@@ -187,8 +187,9 @@ class TvPagesTest {
     fun `a film has the contract's actions in order, and an album only what applies`() {
         val toggle = WatchlistToggle(WatchlistItem("abc", "movie", "Heat"), onList = false, saving = false)
         assertEquals(labels("itemActions"), itemActions(movie, PlayState.Ready(movie), toggle).map { it.label })
-        assertEquals(listOf(TvItemAction.Play, TvItemAction.More), itemActions(movie.copy(type = "album"), PlayState.Loading, null))
+        assertEquals(listOf(TvItemAction.Play, TvItemAction.More), itemActions(movie.copy(type = "album", summary = "Live."), PlayState.Loading, null))
         assertEquals(listOf(TvItemAction.WatchTogether, TvItemAction.Watched, TvItemAction.More), itemActions(movie.copy(type = "show"), PlayState.Nothing, null))
+        assertEquals("no empty panel to get stuck in", emptyList<TvItemAction>(), itemActions(movie.copy(type = "photoalbum", viewOffset = null), PlayState.Nothing, null))
     }
 
     // Library
