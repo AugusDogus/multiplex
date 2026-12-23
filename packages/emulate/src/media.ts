@@ -346,9 +346,25 @@ export function library(fixture: EmulateFixture = "default") {
       return Response.json({ MediaContainer: { size: sections.length, Directory: sections } });
     const match = /^\/library\/metadata\/(\d+)(\/children)?$/.exec(path);
     const includeMarkers = q.get("includeMarkers") === "1" || (match && !match[2]);
+    /** Shows and seasons carry how many episodes they hold and how many were watched. */
+    const leaves = (entry: (typeof items)[number]) => {
+      if (entry.type !== "show" && entry.type !== "season") return {};
+      const episodes = items.filter(
+        (i) =>
+          i.type === "episode" &&
+          (i.parentRatingKey === entry.ratingKey ||
+            ("grandparentRatingKey" in i && i.grandparentRatingKey === entry.ratingKey)),
+      );
+      return {
+        leafCount: episodes.length,
+        viewedLeafCount: episodes.filter((i) => (history.get(i.ratingKey)?.viewCount ?? 0) > 0)
+          .length,
+      };
+    };
     const decorate = (entry: (typeof items)[number]) => ({
       ...describe(entry),
       ...entry,
+      ...leaves(entry),
       ...history.get(entry.ratingKey),
       ...(includeMarkers && (entry.type === "movie" || entry.type === "episode")
         ? { Marker: markers }

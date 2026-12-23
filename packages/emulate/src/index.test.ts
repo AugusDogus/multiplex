@@ -1068,3 +1068,26 @@ test("the stress fixture's shared server answers as itself with its own token", 
     await stress.stop();
   }
 });
+
+const decodeCounts = S.decodeUnknownSync(
+  S.Struct({
+    MediaContainer: S.Struct({
+      Metadata: S.Array(
+        S.Struct({ ratingKey: S.String, leafCount: S.Int, viewedLeafCount: S.Int }),
+      ),
+    }),
+  }),
+);
+
+test("shows and seasons count their watched episodes", async () => {
+  const token = await approve();
+  const seasons = async () =>
+    decodeCounts(await (await request("/library/metadata/201/children", token)).json())
+      .MediaContainer.Metadata[0];
+  expect(await seasons()).toMatchObject({ viewedLeafCount: 0 });
+  await request("/:/scrobble?identifier=com.plexapp.plugins.library&key=203", token);
+  expect(await seasons()).toMatchObject({ viewedLeafCount: 1 });
+  const shows = decodeCounts(await (await request("/library/sections/2/all?type=2", token)).json())
+    .MediaContainer.Metadata;
+  expect(shows.find((show) => show.ratingKey === "201")?.viewedLeafCount).toBe(1);
+});
