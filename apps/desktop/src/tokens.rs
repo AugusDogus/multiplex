@@ -71,7 +71,7 @@ pub fn text_style(role: TypeRole, viewport_h: f32, weight_boost: f32) -> TextSty
 }
 
 /// Uniform desktop tightening applied to the token type scale (see [`text_style`]).
-const DESKTOP_TYPE_DENSITY: f32 = 0.85;
+const DESKTOP_TYPE_DENSITY: f32 = 0.93;
 
 /// Blends two palette tokens in sRGB space (`t = 0` is `a`, `t = 1` is `b`).
 #[must_use]

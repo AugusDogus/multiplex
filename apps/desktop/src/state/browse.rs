@@ -1,0 +1,339 @@
+//! Home rows and the library being browsed: its views, grid query and filter values.
+use std::{collections::HashMap, sync::Arc};
+
+use mpx_core_rs::{LibraryFilter, LibraryMeta, LibraryQuery, LibrarySort, LibraryType};
+use mpx_protocol::{MediaItem, MediaKind};
+
+use super::{DesktopState, LibraryPivot, LibraryTab, Listing, Load, Menu, Page, Panel, Screen};
+use crate::{
+    catalog::{Category, Collection, FilterValue, Hub, Playlist},
+    live::{Command, SectionContent, Update},
+    metadata::Metadata,
+};
+
+/// One horizontal row of Home, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeRow {
+    WatchTogether,
+    ContinueWatching,
+    Watchlist,
+    /// Index in the server's own Home hubs.
+    Hub(usize),
+    /// A demo shelf, which stands in for the server's hubs.
+    Shelf(usize),
+}
+
+/// The library being browsed. `None` lists are still loading.
+#[derive(Default)]
+pub struct LibraryView {
+    pub(super) index: Option<usize>,
+    pub(super) request: Arc<()>,
+    pub hubs: Option<Vec<Hub>>,
+    pub collections: Option<Vec<Collection>>,
+    pub playlists: Option<Vec<Playlist>>,
+    pub categories: Option<Vec<Category>>,
+    pub meta: LibraryMeta,
+    /// `None` until the server says what the library holds.
+    pub query: Option<LibraryQuery>,
+    pub grid: Listing,
+    /// Values of each filter asked for, by the filter's path.
+    values: HashMap<String, Option<Vec<FilterValue>>>,
+}
+
+impl LibraryView {
+    /// A library the server keeps no extras for, such as Live TV from a tuner.
+    pub(super) fn empty() -> Self {
+        Self {
+            hubs: Some(vec![]),
+            collections: Some(vec![]),
+            playlists: Some(vec![]),
+            categories: Some(vec![]),
+            grid: Listing::ready(vec![]),
+            ..Default::default()
+        }
+    }
+
+    /// The type of title the grid shows.
+    pub fn active_type(&self) -> Option<&LibraryType> {
+        self.meta.grid(self.query.as_ref()?.number())
+    }
+
+    /// A filter's values, or `None` while they load.
+    pub fn values(&self, filter: &LibraryFilter) -> Option<&[FilterValue]> {
+        self.values.get(&filter.key)?.as_deref()
+    }
+
+    pub fn active_sort(&self) -> Option<&LibrarySort> {
+        let query = self.query.as_ref()?;
+        self.active_type()?.sorts.iter().find(|s| query.sorts_by(s))
+    }
+}
+
+/// Fills a list with what the server sent. A failure leaves it empty, not loading.
+fn settle<T>(
+    slot: &mut Option<Vec<T>>,
+    result: crate::net::Result<Vec<T>>,
+) -> Option<crate::net::Error> {
+    let (list, error) = match result {
+        Ok(list) => (list, None),
+        Err(error) => (vec![], Some(error)),
+    };
+    *slot = Some(list);
+    error
+}
+
+impl DesktopState {
+    /// Home, top to bottom as on Web: rooms to join, Continue Watching, Watchlist, then the
+    /// server's own hubs. Empty rows are left out.
+    pub fn home_rows(&self) -> Vec<HomeRow> {
+        let mut rows = vec![];
+        if !self.rooms().is_empty() {
+            rows.push(HomeRow::WatchTogether);
+        }
+        if self.recent().is_some_and(|shelf| !shelf.items.is_empty()) {
+            rows.push(HomeRow::ContinueWatching);
+        }
+        if !self.watchlist.is_empty() {
+            rows.push(HomeRow::Watchlist);
+        }
+        rows.extend((0..self.hubs.len()).map(HomeRow::Hub));
+        if !self.is_live() {
+            let demo = (0..self.shelves.len()).filter(|&i| !self.shelves[i].items.is_empty());
+            rows.extend(demo.map(HomeRow::Shelf));
+        }
+        rows
+    }
+
+    pub(crate) fn recent(&self) -> Option<&mpx_protocol::LibraryShelf> {
+        self.shelves.iter().find(|s| s.shelf_id == "recent")
+    }
+
+    /// Titles in one Home row. Rooms are not titles, so theirs is empty.
+    pub fn row_items(&self, row: HomeRow) -> Vec<Metadata> {
+        let titles = |items: &[MediaItem]| items.iter().map(Metadata::from).collect();
+        match row {
+            HomeRow::WatchTogether => vec![],
+            HomeRow::ContinueWatching => self.recent().map_or(vec![], |s| titles(&s.items)),
+            HomeRow::Watchlist => self
+                .watchlist
+                .iter()
+                .map(|entry| {
+                    self.watchlist_metadata(entry)
+                        .unwrap_or_else(|| entry.into())
+                })
+                .collect(),
+            HomeRow::Hub(index) => self.hubs[index].items.clone(),
+            HomeRow::Shelf(index) => titles(&self.shelves[index].items),
+        }
+    }
+
+    pub(super) fn load_hubs(&mut self) {
+        self.hubs_request = Arc::new(());
+        self.send_online(Command::HomeHubs(Arc::downgrade(&self.hubs_request)));
+    }
+
+    /// Reads the open library again, starting from what the server calls its default.
+    pub(super) fn load_library(&mut self) {
+        self.library = LibraryView::empty();
+        if self.screen != Screen::Library(LibraryTab::Catalog) {
+            return;
+        }
+        let index = self.selection.0;
+        if !self.is_online() {
+            self.library.index = Some(index);
+            self.library.grid = Listing::ready(self.shelf_titles(index));
+            return;
+        }
+        let Some(source) = self.section(index).cloned() else {
+            return;
+        };
+        self.library = LibraryView {
+            index: Some(index),
+            ..Default::default()
+        };
+        self.send_online(Command::Section(
+            source,
+            self.shelves[index].kind,
+            Arc::downgrade(&self.library.request),
+        ));
+        self.load_grid();
+    }
+
+    /// Reads the hubs, collections and playlists again, leaving the grid as the viewer set it.
+    pub(super) fn reload_section(&mut self) {
+        let Some(index) = self.library.index else {
+            return;
+        };
+        if let Some(source) = self.section(index).cloned() {
+            self.send_online(Command::Section(
+                source,
+                self.shelves[index].kind,
+                Arc::downgrade(&self.library.request),
+            ));
+        }
+    }
+
+    /// Titles the catalog already holds for a library.
+    fn shelf_titles(&self, index: usize) -> Vec<Metadata> {
+        let shows = self.shelf_shows(index);
+        if shows.is_empty() {
+            self.shelves
+                .get(index)
+                .map_or(vec![], |s| s.items.iter().map(Metadata::from).collect())
+        } else {
+            shows.iter().map(Metadata::from).collect()
+        }
+    }
+
+    fn load_grid(&mut self) {
+        let Some(source) = self
+            .library
+            .index
+            .and_then(|index| self.section(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.library.grid = Listing::default();
+        let request = Arc::downgrade(&self.library.grid.request);
+        let query = self.library.query.clone();
+        self.send_online(Command::Grid(request, source, query));
+    }
+
+    /// Applies a change to the grid's query, then reads the grid it asks for.
+    fn requery(&mut self, change: impl FnOnce(&mut LibraryQuery)) {
+        self.panel = Panel::Closed;
+        if let Some(query) = &mut self.library.query {
+            change(query);
+            self.load_grid();
+        }
+    }
+
+    pub(crate) fn choose_type(&mut self, number: u32) {
+        // Sorts and filters differ per type, so a new type starts from its own defaults.
+        let query = LibraryQuery::new(number, self.library.meta.grid(number));
+        self.requery(|current| *current = query);
+    }
+
+    pub(crate) fn choose_sort(&mut self, sort: &LibrarySort) {
+        self.requery(|query| query.choose_sort(sort));
+    }
+
+    pub(crate) fn toggle_filter(&mut self, filter: &str, value: &str) {
+        self.requery(|query| query.toggle_filter(filter, value));
+    }
+
+    pub(crate) fn clear_filters(&mut self) {
+        self.requery(LibraryQuery::clear_filters);
+    }
+
+    /// Opens the filter menu and starts reading every list in it, so a submenu is ready to open.
+    pub(crate) fn open_filter_menu(&mut self) {
+        self.panel = Panel::Menu(Menu::Filter(None));
+        let keys: Vec<String> = self
+            .library
+            .active_type()
+            .into_iter()
+            .flat_map(LibraryType::lists)
+            .map(|filter| filter.key.clone())
+            .filter(|key| !self.library.values.contains_key(key))
+            .collect();
+        for key in keys {
+            self.library.values.insert(key.clone(), None);
+            let request = Arc::downgrade(&self.library.request);
+            self.send_online(Command::FilterValues(request, key));
+        }
+    }
+
+    /// Shows a category's titles in the library's own grid.
+    pub(crate) fn open_category(&mut self, category: &Category) {
+        self.library_pivot = LibraryPivot::Library;
+        self.requery(|query| query.filter_by_category(category.filters()));
+    }
+
+    pub(super) fn library_update(&mut self, update: Update) {
+        let error = match update {
+            Update::Section(request, content) if request.upgrade().is_some() => {
+                let view = &mut self.library;
+                match content {
+                    SectionContent::Hubs(result) => settle(&mut view.hubs, result),
+                    SectionContent::Collections(result) => settle(&mut view.collections, result),
+                    SectionContent::Playlists(result) => settle(&mut view.playlists, result),
+                    SectionContent::Categories(result) => settle(&mut view.categories, result),
+                }
+            }
+            Update::Meta(request, meta) if request.upgrade().is_some() => {
+                self.library.query = meta.default_query();
+                self.library.meta = meta;
+                None
+            }
+            Update::Grid(request, page) if request.upgrade().is_some() => {
+                let index = self.library.index;
+                let grid = &mut self.library.grid;
+                grid.extend(page);
+                // A server that cannot list the library this way still filled the catalog.
+                if matches!(grid.load, Load::Failed(_))
+                    && grid.items.is_empty()
+                    && self.library.query.as_ref().is_none_or(|q| !q.is_filtered())
+                    && let Some(index) = index
+                {
+                    self.library.grid = Listing::ready(self.shelf_titles(index));
+                }
+                None
+            }
+            Update::FilterValues(request, key, values) if request.upgrade().is_some() => {
+                settle(self.library.values.entry(key).or_default(), values)
+            }
+            Update::HomeHubs(request, hubs) => {
+                if request.upgrade().is_some()
+                    && let Ok(hubs) = hubs
+                {
+                    self.hubs = hubs;
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(error) = error {
+            self.status = error.to_string();
+        }
+    }
+
+    /// How many titles the open library's grid holds, or `None` while it is being read.
+    pub fn library_count(&self) -> Option<usize> {
+        let grid = &self.library.grid;
+        (grid.load != Load::Loading).then_some(grid.total)
+    }
+
+    /// Records a mark or resume point on every copy of a title that is on screen.
+    pub(super) fn each_copy(&mut self, key: &str, change: impl Fn(&mut Metadata)) {
+        let pages = self.pages.iter_mut().filter_map(|page| match page {
+            Page::Titles { list, .. } | Page::Playlist { list, .. } => Some(&mut list.items),
+            Page::Item(_) | Page::Watchlist => None,
+        });
+        let views = self.item_views.values_mut().flat_map(|view| {
+            std::iter::once(&mut view.page.item).chain(view.page.children.iter_mut())
+        });
+        self.hubs
+            .iter_mut()
+            .chain(self.library.hubs.iter_mut().flatten())
+            .flat_map(|hub| &mut hub.items)
+            .chain(&mut self.library.grid.items)
+            .chain(pages.flatten())
+            .chain(views)
+            .filter(|item| item.rating_key == key)
+            .for_each(change);
+    }
+
+    /// Index of the library on screen, for the sidebar's highlight.
+    pub(crate) fn open_library_index(&self) -> Option<usize> {
+        (self.screen == Screen::Library(LibraryTab::Catalog) && self.pages.is_empty())
+            .then_some(self.selection.0)
+    }
+
+    pub(crate) fn is_guide(&self) -> bool {
+        self.shelves
+            .get(self.selection.0)
+            .is_some_and(|shelf| shelf.kind == MediaKind::LiveTv)
+    }
+}

@@ -7,12 +7,17 @@
 //! `wasm32-unknown-unknown`.
 
 pub mod discovery;
+pub mod guide;
+pub mod library;
 pub mod lobby;
 pub mod rotation;
 pub mod syncplay;
+pub mod up_next;
 
 pub use discovery::{DiscoveryError, RankedConnection, rank_connections, verify_endpoint};
-pub use lobby::{LobbyError, LobbyMachine};
+pub use guide::{GuideSpan, GuideWindow};
+pub use library::{Direction, LibraryFilter, LibraryMeta, LibraryQuery, LibrarySort, LibraryType};
+pub use lobby::{LobbyError, LobbyMachine, LobbyWait, SeatStatus};
 pub use rotation::{
     AtomicRoomSwap, LeaderCandidate, LeaderClaim, RotationError, RotationMachine, RotationPhase,
     elect_leader_order, evaluate_leader_claim, failover_delay_ms,
@@ -20,3 +25,4 @@ pub use rotation::{
 pub use syncplay::{
     Authority, RejectReason, SyncplayAction, SyncplayEvent, SyncplayMachine, SyncplayOutcome,
 };
+pub use up_next::{EpisodeProgress, episode_to_play};

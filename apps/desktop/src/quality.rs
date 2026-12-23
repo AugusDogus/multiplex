@@ -134,7 +134,7 @@ impl Session {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Speed(f64);
 impl Speed {
-    pub const RATES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    pub const RATES: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
     pub fn new(rate: f64) -> Option<Self> {
         Self::RATES.contains(&rate).then_some(Self(rate))
     }

@@ -1,0 +1,614 @@
+//! Pages opened on top of a screen: one title, or a grid of them.
+use std::sync::Arc;
+
+use mpx_protocol::{MediaItem, MediaKind};
+
+use super::{DesktopState, LibraryTab, Menu, Panel, Screen};
+use crate::{
+    catalog::{Hub, ItemPage, Page as Titles, Person, Playlist, WatchlistItem},
+    live::{Command, LibraryCommand, ListSource, Opening, QueueEnd, Update},
+    metadata::{Kind, Metadata},
+};
+
+/// Something being read from the server. What is already known stays on screen meanwhile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Load {
+    #[default]
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+impl Load {
+    fn settle<T>(&mut self, result: crate::net::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => {
+                *self = Self::Ready;
+                Some(value)
+            }
+            Err(error) => {
+                *self = Self::Failed(error.to_string());
+                None
+            }
+        }
+    }
+}
+
+/// Titles that arrive a page at a time.
+#[derive(Default)]
+pub struct Listing {
+    pub items: Vec<Metadata>,
+    /// How many there are in all, which can be more than have arrived.
+    pub total: usize,
+    pub load: Load,
+    pub(super) request: Arc<()>,
+}
+
+impl Listing {
+    pub(super) fn ready(items: Vec<Metadata>) -> Self {
+        Self {
+            total: items.len(),
+            items,
+            load: Load::Ready,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn extend(&mut self, page: crate::net::Result<Titles>) {
+        // A page that fails keeps the titles before it.
+        if let Some(page) = self.load.settle(page) {
+            self.items.extend(page.items);
+            self.total = page.total.max(self.items.len());
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.load == Load::Ready
+    }
+}
+
+/// One title's page: what the row it was opened from knew, then the full item.
+pub struct ItemView {
+    pub page: ItemPage,
+    pub load: Load,
+}
+
+pub enum Page {
+    /// A title, by rating key. Its [`ItemView`] is kept apart, so going back shows it at once.
+    Item(String),
+    /// A hub, collection or person's titles.
+    Titles {
+        title: String,
+        list: Listing,
+    },
+    Playlist {
+        playlist: Playlist,
+        rename: Box<rune::TextEdit>,
+        list: Listing,
+    },
+    Watchlist,
+}
+
+impl DesktopState {
+    pub fn page(&self) -> Option<&Page> {
+        self.pages.last()
+    }
+
+    /// The title whose own page is open.
+    pub fn open_item(&self) -> Option<&ItemView> {
+        match self.pages.last()? {
+            Page::Item(key) => self.item_views.get(key),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn item_view(&self, key: &str) -> Option<&ItemView> {
+        self.item_views.get(key)
+    }
+
+    /// Opens a title's page. Its row fills the header until the full item arrives.
+    pub fn open_metadata(&mut self, item: &Metadata) {
+        match item.kind() {
+            Kind::Collection => {
+                let source = ListSource::Collection(item.rating_key.clone());
+                self.open_titles(item.title.clone(), source);
+                return;
+            }
+            Kind::Channel => {
+                self.play_channel(&item.rating_key);
+                return;
+            }
+            _ => {}
+        }
+        self.load_item(item);
+        self.show_page(Page::Item(item.rating_key.clone()));
+        self.active_title = item.title.clone();
+    }
+
+    /// Reads a title in full, keeping any earlier copy on screen while it does.
+    pub(crate) fn load_item(&mut self, item: &Metadata) {
+        if !self.item_views.contains_key(&item.rating_key) {
+            let machine = self.machine_id.clone().unwrap_or_default();
+            // Rows from the server can play as they are. One built from the catalog leaves out where
+            // its file is, which the catalog's own copy knows.
+            let known = || {
+                let mut items = self.shelves.iter().flat_map(|shelf| &shelf.items);
+                items.find(|known| known.key() == item.rating_key).cloned()
+            };
+            let view = ItemView {
+                page: ItemPage {
+                    target: item.clone().playable(&machine).or_else(known).map(Box::new),
+                    item: item.clone(),
+                    children: vec![],
+                },
+                load: if self.is_online() {
+                    Load::Loading
+                } else {
+                    Load::Ready
+                },
+            };
+            self.item_views.insert(item.rating_key.clone(), view);
+        }
+        self.request_item(item.rating_key.clone());
+    }
+
+    /// Starts reading a title before it is opened, once per server.
+    pub(crate) fn prefetch_item(&mut self, item: &Metadata) {
+        let opens_a_page = !matches!(item.kind(), Kind::Collection | Kind::Channel);
+        if opens_a_page && !self.item_views.contains_key(&item.rating_key) {
+            self.load_item(item);
+        }
+    }
+
+    fn request_item(&mut self, key: String) {
+        self.send_online(Command::Item(Arc::downgrade(&self.catalog_request), key));
+    }
+
+    pub(super) fn reload_open_item(&mut self) {
+        if let Some(Page::Item(key)) = self.pages.last() {
+            self.request_item(key.clone());
+        }
+    }
+
+    pub(crate) fn retry_item(&mut self) {
+        if let Some(Page::Item(key)) = self.pages.last()
+            && let Some(view) = self.item_views.get_mut(key)
+        {
+            view.load = Load::Loading;
+        }
+        self.reload_open_item();
+    }
+
+    pub(super) fn item_arrived(&mut self, key: &str, page: crate::net::Result<Box<ItemPage>>) {
+        let Some(view) = self.item_views.get_mut(key) else {
+            return;
+        };
+        if let Some(mut page) = view.load.settle(page) {
+            // A show resumes from Continue Watching, wherever in it that episode is.
+            if page.item.kind() == Kind::Show
+                && let Some(episode) = self
+                    .shelves
+                    .iter()
+                    .find(|s| s.shelf_id == "recent")
+                    .and_then(|recent| {
+                        recent.items.iter().find(
+                            |item| matches!(item, MediaItem::Tv(ep) if ep.series_rating_key == key),
+                        )
+                    })
+            {
+                page.target = Some(Box::new(episode.clone()));
+            }
+            view.page = *page;
+        }
+    }
+
+    pub(super) fn show_page(&mut self, page: Page) {
+        self.panel = Panel::Closed;
+        self.shared_key = None;
+        // Reopening the page on top replaces it instead of stacking a copy.
+        if let (Some(Page::Item(top)), Page::Item(new)) = (self.pages.last(), &page)
+            && top == new
+        {
+            self.pages.pop();
+        }
+        self.pages.push(page);
+    }
+
+    /// Returns to the page this one was opened from.
+    pub(crate) fn close_page(&mut self) {
+        self.pages.pop();
+        self.panel = Panel::Closed;
+        if let Some(view) = self.open_item() {
+            self.active_title = view.page.item.title.clone();
+        }
+        self.reload_open_item();
+    }
+
+    pub(crate) fn open_titles(&mut self, title: String, source: ListSource) {
+        let list = Listing::default();
+        self.send_online(Command::List(Arc::downgrade(&list.request), source));
+        self.show_page(Page::Titles { title, list });
+    }
+
+    /// Opens a hub's full grid.
+    pub(crate) fn open_hub(&mut self, hub: &Hub) {
+        if let Some(path) = &hub.path {
+            self.open_titles(hub.title.clone(), ListSource::Path(path.clone()));
+        }
+    }
+
+    pub(crate) fn open_playlist(&mut self, playlist: Playlist) {
+        let list = Listing::default();
+        let source = ListSource::Playlist(playlist.rating_key.clone());
+        self.send_online(Command::List(Arc::downgrade(&list.request), source));
+        self.show_page(Page::Playlist {
+            playlist,
+            rename: Box::default(),
+            list,
+        });
+    }
+
+    pub(super) fn reload_playlist(&mut self) {
+        let Some(Page::Playlist { playlist, list, .. }) = self.pages.last_mut() else {
+            return;
+        };
+        // The rows stay until their replacements arrive.
+        list.load = Load::Loading;
+        list.request = Arc::new(());
+        let request = Arc::downgrade(&list.request);
+        let source = ListSource::Playlist(playlist.rating_key.clone());
+        self.send_online(Command::List(request, source));
+    }
+
+    pub(super) fn list_arrived(
+        &mut self,
+        request: &std::sync::Weak<()>,
+        page: crate::net::Result<Titles>,
+    ) {
+        let list = self.pages.iter_mut().find_map(|page| match page {
+            Page::Titles { list, .. } | Page::Playlist { list, .. }
+                if std::ptr::eq(Arc::as_ptr(&list.request), request.as_ptr()) =>
+            {
+                Some(list)
+            }
+            _ => None,
+        });
+        if let Some(list) = list {
+            // A reloaded playlist replaces its rows with the first page.
+            if list.load == Load::Loading {
+                list.items.clear();
+            }
+            list.extend(page);
+        }
+    }
+
+    /// The open playlist's rename field.
+    pub(crate) fn playlist_name(&mut self) -> Option<&mut rune::TextEdit> {
+        match self.pages.last_mut() {
+            Some(Page::Playlist { rename, .. }) => Some(rename),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rename_playlist(&mut self) {
+        let Some(Page::Playlist {
+            playlist, rename, ..
+        }) = self.pages.last_mut()
+        else {
+            return;
+        };
+        let title = rename.text.trim().to_owned();
+        if title.is_empty() || title == playlist.title {
+            return;
+        }
+        let key = playlist.rating_key.clone();
+        playlist.title.clone_from(&title);
+        **rename = rune::TextEdit::default();
+        self.library_command(LibraryCommand::RenamePlaylist(key, title));
+    }
+
+    /// Moves a playlist row one place up or down.
+    pub(crate) fn move_playlist_item(&mut self, index: usize, up: bool) {
+        let Some(Page::Playlist { playlist, list, .. }) = self.pages.last_mut() else {
+            return;
+        };
+        let Some((id, after)) = playlist_move(&list.items, index, up) else {
+            return;
+        };
+        let key = playlist.rating_key.clone();
+        list.items
+            .swap(index, if up { index - 1 } else { index + 1 });
+        self.library_command(LibraryCommand::MovePlaylistItem(key, id, after));
+    }
+
+    pub(crate) fn open_watchlist(&mut self) {
+        self.pages.clear();
+        self.screen = Screen::Home;
+        self.show_page(Page::Watchlist);
+    }
+
+    pub(crate) fn open_watchlist_item(&mut self, index: usize) {
+        let Some(item) = self.watchlist.get(index) else {
+            return;
+        };
+        match self.watchlist_metadata(item) {
+            Some(found) => self.open_metadata(&found),
+            None => self.panel = Panel::Watchlist(item.clone()),
+        }
+    }
+
+    /// The copy of a Watchlist title on this server, if it has one.
+    pub(crate) fn watchlist_metadata(&self, item: &WatchlistItem) -> Option<Metadata> {
+        let (tab, index) = self.watchlist_position(item)?;
+        Some(match self.shelf_shows(tab).get(index) {
+            Some(show) => show.into(),
+            None => self.shelves[tab].items.get(index)?.into(),
+        })
+    }
+
+    pub(crate) fn open_person(&mut self, machine: &str, person: &Person) {
+        let source = ListSource::Path(person.key.clone());
+        self.open_on(machine, Opening::List(person.name.clone(), source));
+    }
+
+    /// Opens something on whichever server has it, connecting to that server first.
+    pub(super) fn open_on(&mut self, machine: &str, open: Opening) {
+        if self.machine_id.as_deref() == Some(machine) {
+            self.open_now(open);
+        } else {
+            self.panel = Panel::Closed;
+            self.send(Command::OpenElsewhere(machine.to_owned(), open));
+        }
+    }
+
+    pub(super) fn open_now(&mut self, open: Opening) {
+        match open {
+            Opening::Library(key) => match self.shelves.iter().position(|s| s.shelf_id == key) {
+                Some(shelf) => self.open_library(Some(shelf)),
+                None => {
+                    self.status = format!(
+                        "That library is no longer on {}. Showing Home instead.",
+                        self.server_name.as_deref().unwrap_or("this server")
+                    )
+                }
+            },
+            Opening::Item(item) => self.open_metadata(&item),
+            Opening::List(title, source) => self.open_titles(title, source),
+        }
+    }
+
+    /// The library an item is in: the one it names, or the one that lists it.
+    pub(crate) fn item_library(&self, item: &Metadata) -> Option<usize> {
+        if let Some(id) = &item.library_section_id
+            && let Some(index) = self.shelves.iter().position(|s| s.shelf_id == *id)
+        {
+            return Some(index);
+        }
+        let series = item.grandparent_rating_key.as_deref();
+        let keys = [
+            Some(&*item.rating_key),
+            series,
+            item.parent_rating_key.as_deref(),
+        ];
+        let listed = keys.into_iter().flatten().find_map(|key| {
+            self.show_position(key).map(|(tab, _)| tab).or_else(|| {
+                self.shelves.iter().position(|shelf| {
+                    shelf.shelf_id != "recent" && shelf.items.iter().any(|i| i.key() == key)
+                })
+            })
+        });
+        listed.or_else(|| {
+            let kind = item.kind().media();
+            self.shelves
+                .iter()
+                .position(|s| s.kind == kind && self.sections.contains_key(&s.shelf_id))
+        })
+    }
+
+    pub(crate) fn series_title(&self, key: &str) -> Option<&str> {
+        let (tab, index) = self.show_position(key)?;
+        Some(&self.shelf_shows(tab)[index].title)
+    }
+
+    /// Opens the series or season an episode belongs to.
+    pub(crate) fn open_parent(&mut self, key: &str, kind: Kind, title: &str) {
+        let known = self
+            .show_position(key)
+            .map(|(tab, index)| Metadata::from(&self.shelf_shows(tab)[index]));
+        let item = known.unwrap_or_else(|| Metadata::named(kind, key, title));
+        self.open_metadata(&item);
+    }
+
+    /// What plays from a menu or the page itself, once it is known.
+    pub(crate) fn play_target(&self, key: &str) -> Option<&MediaItem> {
+        self.item_views.get(key)?.page.target.as_deref()
+    }
+
+    /// A link that opens a title in Plex for anyone with access to this server.
+    pub(crate) fn share_link(&self, key: &str) -> Option<String> {
+        Some(crate::net::share_link(self.machine_id.as_deref()?, key))
+    }
+
+    pub(crate) fn play_metadata(&mut self, item: &Metadata) {
+        let machine = self.machine_id.clone().unwrap_or_default();
+        let playable = item
+            .clone()
+            .playable(&machine)
+            .or_else(|| self.play_target(&item.rating_key).cloned());
+        match playable {
+            Some(item) => self.play(item),
+            None => self.open_metadata(item),
+        }
+    }
+
+    fn play_channel(&mut self, key: &str) {
+        let channel = self
+            .shelves
+            .iter()
+            .flat_map(|s| &s.items)
+            .find(|item| item.media_kind() == MediaKind::LiveTv && item.key() == key)
+            .cloned();
+        if let Some(channel) = channel {
+            self.play(channel);
+        }
+    }
+
+    pub(crate) fn tune(&mut self, channel: &str) {
+        self.play_channel(channel);
+    }
+
+    /// Whether a title could join what is playing: the same kind of media, playing on its own.
+    pub(crate) fn can_queue(&self, item: &Metadata) -> bool {
+        let playing = self.player.as_ref().map(|(_, tel)| tel.media_kind);
+        let group = |kind| matches!(kind, MediaKind::Movie | MediaKind::Tv);
+        self.room.room_id.is_empty()
+            && !self.is_offline()
+            && self.play_target(&item.rating_key).is_some_and(|target| {
+                playing.is_some_and(|kind| {
+                    let kinds = (kind, target.media_kind());
+                    group(kinds.0) && group(kinds.1)
+                        || kinds == (MediaKind::Music, MediaKind::Music)
+                })
+            })
+    }
+
+    pub(crate) fn queue(&mut self, key: &str, end: QueueEnd) {
+        self.panel = Panel::Closed;
+        if let Some(target) = self.play_target(key).cloned() {
+            self.send(Command::Queue(Box::new(target), end));
+        }
+    }
+
+    /// Opens a title's menu, reading the title so its actions know what they act on.
+    pub(crate) fn open_item_menu(&mut self, anchor: String, item: Metadata) {
+        self.load_item(&item);
+        self.panel = Panel::Menu(Menu::Item {
+            anchor,
+            item: Box::new(item),
+        });
+    }
+
+    pub(super) fn is_on_live_tv(&self) -> bool {
+        self.pages.is_empty()
+            && self.screen == Screen::Library(LibraryTab::Catalog)
+            && self.active_kind == MediaKind::LiveTv
+    }
+
+    /// Reads the guide again when it opens, and every few minutes while it stays open.
+    pub(super) fn refresh_guide(&mut self) {
+        const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(300);
+        if self.is_on_live_tv()
+            && self
+                .guide_read
+                .as_ref()
+                .is_none_or(|(_, at)| at.elapsed() >= MAX_AGE)
+        {
+            let request = Arc::new(());
+            self.send_online(Command::Guide(Arc::downgrade(&request)));
+            self.guide_read = Some((request, std::time::Instant::now()));
+        }
+    }
+
+    /// Whether the guide is on its way.
+    pub(crate) fn is_reading_guide(&self) -> bool {
+        self.is_online()
+            && self
+                .guide_read
+                .as_ref()
+                .is_some_and(|(request, _)| Arc::weak_count(request) > 0)
+    }
+
+    pub(crate) fn reload_guide(&mut self) {
+        self.guide_read = None;
+        self.refresh_guide();
+    }
+
+    pub(super) fn guide_arrived(&mut self, live: crate::net::Result<crate::catalog::LiveTv>) {
+        match live {
+            Ok(live) => {
+                self.guide = live.guide;
+                if let Some(shelf) = self
+                    .shelves
+                    .iter_mut()
+                    .find(|s| s.kind == MediaKind::LiveTv)
+                    && !live.channels.is_empty()
+                {
+                    // Channels in a library section are listed once, ahead of the tuner's own.
+                    for channel in live.channels {
+                        if !shelf.items.iter().any(|known| known.key() == channel.key()) {
+                            shelf.items.push(channel);
+                        }
+                    }
+                }
+                self.send_online(Command::Tuners(live.parts, live.tuners));
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    pub(super) fn page_update(&mut self, update: Update) {
+        match update {
+            Update::Item(request, key, page) if request.upgrade().is_some() => {
+                self.item_arrived(&key, page)
+            }
+            Update::List(request, page) if request.upgrade().is_some() => {
+                self.list_arrived(&request, page)
+            }
+            Update::Guide(request, live) if request.upgrade().is_some() => self.guide_arrived(live),
+            _ => {}
+        }
+    }
+}
+
+/// The playlist item to move, and the one it should follow, for a move of one place.
+fn playlist_move(items: &[Metadata], index: usize, up: bool) -> Option<(String, Option<String>)> {
+    let id = |i: usize| items.get(i)?.playlist_item_id.clone();
+    let moved = id(index)?;
+    if up {
+        // Following the item two above puts it one place higher. The second row goes to the top.
+        let above = index.checked_sub(1)?;
+        Some((moved, above.checked_sub(1).and_then(id)))
+    } else {
+        Some((moved, Some(id(index + 1)?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_playlist_row_moves_one_place() {
+        let items: Vec<Metadata> = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| {
+                let mut item = Metadata::named(Kind::Movie, id, id);
+                item.playlist_item_id = Some(id.into());
+                item
+            })
+            .collect();
+        let step = |index, up| playlist_move(&items, index, up);
+        let pair = |id: &str, after: Option<&str>| Some((id.to_owned(), after.map(Into::into)));
+        assert_eq!(step(0, true), None);
+        assert_eq!(step(1, true), pair("b", None));
+        assert_eq!(step(2, true), pair("c", Some("a")));
+        assert_eq!(step(0, false), pair("a", Some("b")));
+        assert_eq!(step(2, false), None);
+    }
+
+    #[test]
+    fn a_listing_keeps_its_titles_when_a_later_page_fails() {
+        let title = || Metadata::named(Kind::Movie, "1", "One");
+        let mut list = Listing::default();
+        assert!(!list.is_empty());
+        list.extend(Ok(Titles {
+            items: vec![title()],
+            total: 200,
+        }));
+        assert_eq!((list.items.len(), list.total), (1, 200));
+        list.extend(Err(crate::net::Error::Media));
+        assert_eq!(list.items.len(), 1);
+        assert!(matches!(list.load, Load::Failed(_)));
+        assert!(Listing::ready(vec![]).is_empty());
+    }
+}

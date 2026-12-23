@@ -2,15 +2,19 @@
 use mpx_tokens::TypeRole;
 use rune::{El, Tx, col, el, icon, row, text};
 
-use super::controls::{Tone, button, enabled};
-use super::{ICON_ALERT, ICON_DOWNLOAD, MULTIPLEX_LOGO, a, c, font, skeleton, spinner};
+use super::controls::{BUTTON_H, Tone, button, enabled};
+use super::{
+    a, c, font,
+    icons::{ICON_ACCOUNT, ICON_ALERT, ICON_DOWNLOAD, MULTIPLEX_LOGO},
+    skeleton, spinner, subheading,
+};
 use crate::{
     state::{DesktopState, Panel, SignIn},
     tokens::{self, palette as p, space, veil},
 };
 
 const LINK_URL: &str = "https://plex.tv/link";
-const CARD_W: f32 = space::XL * 17.0;
+const CARD_W: f32 = space::XL * 16.0;
 /// Characters in a plex.tv/link code.
 const CODE_LEN: usize = 4;
 const CELL_W: f32 = space::XL * 2.5;
@@ -47,12 +51,7 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
                         .color(c(p().text_primary)),
                 ),
         )
-        .child(
-            text(title)
-                .role("heading")
-                .font(font(TypeRole::Title, 300.0))
-                .color(c(p().text_primary)),
-        )
+        .child(subheading(title))
         .children(detail.map(|detail| {
             text(detail)
                 .font(font(TypeRole::Caption, 0.0))
@@ -94,16 +93,19 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
             )
             .w_full(),
         ),
-        SignIn::Idle => card.child(
-            button(
-                "sign-in-start",
-                "Sign in with Plex",
-                None,
-                Tone::Primary,
-                DesktopState::begin_sign_in,
+        SignIn::Idle => card
+            .child(
+                button(
+                    "sign-in-start",
+                    "Continue with Plex",
+                    Some(&ICON_ACCOUNT),
+                    Tone::Primary,
+                    DesktopState::begin_sign_in,
+                )
+                .h(BUTTON_H)
+                .w_full(),
             )
-            .w_full(),
-        ),
+            .child(terms()),
     };
 
     let mut page = col()
@@ -127,6 +129,47 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
         ));
     }
     page
+}
+
+fn terms() -> El {
+    let small = |line: &'static str| {
+        text(line)
+            .font(font(TypeRole::Overline, 0.0))
+            .color(c(p().text_secondary))
+    };
+    let link = |key: &'static str, label: &'static str, url: &'static str| {
+        col()
+            .key(key)
+            .role("link")
+            .label(label)
+            .focusable(true)
+            .child(small(label))
+            .child(el().w_full().h(space::LINE).fill(c(p().text_secondary)))
+            .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+                if let Err(error) = tx.open_url(url) {
+                    s.status = format!("Could not open the browser. {error} Visit {url} yourself.");
+                }
+            })
+    };
+    col()
+        .items_center()
+        .gap(space::LINE)
+        .child(small("By continuing, you agree to the"))
+        .child(
+            row()
+                .gap(space::XS)
+                .child(link(
+                    "terms",
+                    "Terms of Service",
+                    "https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",
+                ))
+                .child(small("and"))
+                .child(link(
+                    "privacy",
+                    "Privacy Policy",
+                    "https://www.plex.tv/about/privacy-legal/",
+                )),
+        )
 }
 
 fn waiting(what: &'static str) -> El {

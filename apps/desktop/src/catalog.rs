@@ -1,12 +1,13 @@
 //! Keep show folders separate from playable leaves so loading a library never walks every season.
 use std::collections::{HashMap, HashSet};
 
-use crate::net::{Error, PinnedSource, Result, Session, now_ms};
-use crate::servers::ServerLibrary;
-use mpx_protocol::{
-    ArtworkRef, AudioCodec, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind,
-    MovieItem, MusicTrack, PhotoItem, TvEpisode,
+use crate::{
+    metadata::{Kind, Media, Metadata, number},
+    net::{Error, PinnedSource, Result, Session, now_ms},
+    servers::ServerLibrary,
 };
+use mpx_core_rs::{EpisodeProgress, LibraryMeta, LibraryQuery, episode_to_play};
+use mpx_protocol::{ArtworkRef, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind};
 use serde::Deserialize;
 use std::sync::Arc;
 use url::Url;
@@ -19,32 +20,55 @@ struct Response {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct Container {
-    directory: Vec<Section>,
-    hub: Vec<Hub>,
-    metadata: Vec<Item>,
-    #[serde(rename = "totalSize")]
+    directory: Vec<Directory>,
+    hub: Vec<RawHub>,
+    metadata: Vec<Metadata>,
+    #[serde(rename = "totalSize", deserialize_with = "number")]
     total_size: Option<usize>,
-    #[serde(rename = "offset")]
+    #[serde(rename = "offset", deserialize_with = "number")]
     offset: Option<usize>,
     dvr: Vec<Dvr>,
     channel: Vec<Channel>,
+    meta: LibraryMeta,
 }
-#[derive(Deserialize)]
-struct Hub {
+impl Container {
+    /// Items listed directly, then those grouped in hubs.
+    fn items(self) -> Vec<Metadata> {
+        self.metadata
+            .into_iter()
+            .chain(self.hub.into_iter().flat_map(|hub| hub.metadata))
+            .filter(|item| !item.rating_key.is_empty())
+            .collect()
+    }
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawHub {
     #[serde(rename = "hubIdentifier")]
     identifier: Option<String>,
     title: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
-    #[serde(default, rename = "Metadata")]
-    metadata: Vec<Item>,
+    key: Option<String>,
+    #[serde(deserialize_with = "plex_flag")]
+    more: bool,
+    #[serde(deserialize_with = "number")]
+    size: Option<usize>,
+    #[serde(rename = "Metadata")]
+    metadata: Vec<Metadata>,
+    #[serde(rename = "Directory")]
+    directory: Vec<Directory>,
 }
-#[derive(Deserialize)]
-struct Section {
+/// A library section, a filter value, a category, or a person, depending on what was asked.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Directory {
     key: String,
     title: Option<String>,
+    tag: Option<String>,
     #[serde(rename = "type")]
     kind: String,
+    thumb: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,60 +90,6 @@ struct Channel {
     call_sign: Option<String>,
     thumb: Option<String>,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Item {
-    guid: Option<String>,
-    rating_key: String,
-    #[serde(rename = "type")]
-    kind: String,
-    title: String,
-    thumb: Option<String>,
-    art: Option<String>,
-    grandparent_thumb: Option<String>,
-    grandparent_art: Option<String>,
-    year: Option<u16>,
-    summary: Option<String>,
-    content_rating: Option<String>,
-    duration: Option<u64>,
-    view_offset: Option<u64>,
-    view_count: Option<u64>,
-    leaf_count: Option<u64>,
-    viewed_leaf_count: Option<u64>,
-    #[serde(default, rename = "Marker")]
-    markers: Vec<Marker>,
-    index: Option<u32>,
-    parent_index: Option<u32>,
-    parent_title: Option<String>,
-    grandparent_title: Option<String>,
-    parent_rating_key: Option<String>,
-    grandparent_rating_key: Option<String>,
-    next_episode_rating_key: Option<String>,
-    #[serde(default, rename = "Media")]
-    media: Vec<Media>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Media {
-    container: Option<String>,
-    audio_codec: Option<String>,
-    width: Option<u32>,
-    height: Option<u32>,
-    channel_identifier: Option<String>,
-    begins_at: Option<u64>,
-    ends_at: Option<u64>,
-    on_air: Option<bool>,
-    #[serde(default, rename = "Part")]
-    parts: Vec<Part>,
-}
-#[derive(Deserialize)]
-struct Part {
-    id: Option<u64>,
-    key: Option<String>,
-    #[serde(default, rename = "Stream")]
-    streams: Vec<Stream>,
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stream {
@@ -140,6 +110,22 @@ pub struct Stream {
     pub language: Option<String>,
     pub codec: Option<String>,
     pub key: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    pub width: Option<u32>,
+    #[serde(default, deserialize_with = "number")]
+    pub height: Option<u32>,
+    #[serde(default, deserialize_with = "number")]
+    pub bit_depth: Option<u32>,
+    #[serde(default, deserialize_with = "number")]
+    pub frame_rate: Option<f64>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    pub bitrate: Option<u64>,
+    #[serde(default, deserialize_with = "number")]
+    pub channels: Option<String>,
+    #[serde(default)]
+    pub audio_channel_layout: Option<String>,
 }
 fn plex_flag<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
     match serde_json::Value::deserialize(d)? {
@@ -165,11 +151,28 @@ impl Stream {
             forced: false,
             hearing_impaired: false,
             sdh: false,
+            width: None,
+            height: None,
+            bit_depth: None,
+            frame_rate: None,
+            profile: None,
+            bitrate: None,
+            channels: None,
+            audio_channel_layout: None,
         }
     }
 
-    pub fn label(&self) -> String {
-        let mut label = [
+    pub(crate) fn is_forced(&self) -> bool {
+        self.forced
+    }
+
+    pub(crate) fn is_sdh(&self) -> bool {
+        self.hearing_impaired || self.sdh
+    }
+
+    /// The server's own name for this track, without the tags [`Self::label`] adds.
+    pub(crate) fn title(&self) -> String {
+        [
             &self.extended_display_title,
             &self.display_title,
             &self.language,
@@ -188,9 +191,13 @@ impl Stream {
                 .join(" ")
         })
         .find(|v| !v.is_empty())
-        .unwrap_or_else(|| "Track".into());
+        .unwrap_or_else(|| "Track".into())
+    }
+
+    pub fn label(&self) -> String {
+        let mut label = self.title();
         for (show, tag) in [
-            (self.hearing_impaired || self.sdh, "SDH"),
+            (self.is_sdh(), "SDH"),
             (self.forced, "Forced"),
             (self.key.is_some(), "External"),
         ] {
@@ -231,10 +238,13 @@ pub struct Marker {
 }
 #[derive(Clone, Default)]
 pub struct PlaybackDetails {
+    /// The title as its own page describes it, for the player's heading.
+    pub item: Option<Box<Metadata>>,
     pub part_id: Option<u64>,
     pub streams: Vec<Stream>,
     pub markers: Vec<Marker>,
-    pub next: Option<Box<TvEpisode>>,
+    /// What plays when this ends: the head of the queue, or the following episode.
+    pub next: Option<Box<MediaItem>>,
 }
 impl PlaybackDetails {
     pub(crate) fn selected(&self, kind: u8) -> Option<&Stream> {
@@ -271,40 +281,6 @@ impl PlaybackDetails {
     }
 }
 
-#[derive(Clone)]
-pub struct EpisodeInfo {
-    pub watched: bool,
-    pub thumb: Option<String>,
-}
-
-#[derive(Clone)]
-pub enum Entry {
-    Folder { key: String, title: String },
-    Playable(Box<MediaItem>, EpisodeInfo),
-}
-impl Entry {
-    pub fn key(&self) -> &str {
-        match self {
-            Self::Folder { key, .. } => key,
-            Self::Playable(item, _) => item.key(),
-        }
-    }
-    pub fn title(&self) -> String {
-        match self {
-            Self::Folder { title, .. } => title.clone(),
-            Self::Playable(item, _) => match item.as_ref() {
-                MediaItem::Tv(e) => format!(
-                    "{} · {} · {}",
-                    e.series_title,
-                    crate::view::episode_code(e.season_index, e.episode_index),
-                    e.title
-                ),
-                _ => crate::state::media_item_title(item),
-            },
-        }
-    }
-}
-
 pub(crate) fn metadata_path(key: &str) -> Result<String> {
     validate_key(key)?;
     Ok(format!("/library/metadata/{key}"))
@@ -328,11 +304,11 @@ pub fn resume_ms(item: &MediaItem) -> u64 {
         _ => 0,
     }
 }
-impl Media {
-    fn part(&self) -> Option<&str> {
-        self.parts.first()?.key.as_deref()
-    }
-}
+/// Tiles in one Home row. Its heading opens the rest.
+const HUB_TILES: usize = 12;
+/// Titles asked for at once when a grid loads.
+const PAGE_SIZE: usize = 120;
+const GUIDE_HOUR: u64 = 3600;
 
 pub const TABS: [(MediaKind, &str); 5] = [
     (MediaKind::Movie, "Movies"),
@@ -350,6 +326,7 @@ pub struct Show {
     pub thumb: Option<String>,
     pub art: Option<String>,
     pub summary: Option<String>,
+    pub year: Option<u16>,
     pub leaf_count: u64,
     pub viewed_leaf_count: u64,
 }
@@ -357,11 +334,11 @@ pub struct Show {
 #[derive(Deserialize)]
 pub(crate) struct MetadataList<T> {
     #[serde(rename = "MediaContainer")]
-    data: Metadata<T>,
+    data: ItemList<T>,
 }
 
 #[derive(Deserialize)]
-struct Metadata<T> {
+struct ItemList<T> {
     #[serde(rename = "Metadata")]
     items: Option<Vec<T>>,
 }
@@ -372,11 +349,107 @@ impl<T> MetadataList<T> {
     }
 }
 
-pub struct SectionHub {
+/// One row of titles the server suggests, on Home or in a library's Recommended view.
+#[derive(Clone)]
+pub struct Hub {
     pub hub_identifier: Option<String>,
     pub title: String,
     pub kind: Option<String>,
-    pub entries: Arc<Vec<Entry>>,
+    pub items: Vec<Metadata>,
+    /// Where the whole hub is listed.
+    pub path: Option<String>,
+    /// Whether that list holds more than `items`.
+    pub more: bool,
+}
+
+impl Hub {
+    fn new(raw: RawHub) -> Option<Self> {
+        let title = raw.title.filter(|s| !s.trim().is_empty())?;
+        let items: Vec<_> = raw
+            .metadata
+            .into_iter()
+            .filter(|item| !item.rating_key.is_empty())
+            .collect();
+        let more = raw.more || raw.size.is_some_and(|size| size > items.len());
+        (!items.is_empty()).then_some(Self {
+            hub_identifier: raw.identifier,
+            title,
+            kind: raw.kind,
+            items,
+            path: raw.key.filter(|key| key.starts_with('/')),
+            more,
+        })
+    }
+
+    /// Continue Watching has its own Home row, which also covers every library.
+    fn is_continue_watching(&self) -> bool {
+        self.hub_identifier.as_deref().is_some_and(|id| {
+            [".continue", ".inprogress", "home.ondeck"]
+                .iter()
+                .any(|part| id.contains(part))
+        })
+    }
+}
+
+/// Every title in a hub, category or person, in pages the server caps.
+pub struct Page {
+    pub items: Vec<Metadata>,
+    pub total: usize,
+}
+
+/// One value of a library filter, such as a genre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterValue {
+    pub key: String,
+    pub title: String,
+}
+
+/// An art tile that opens a library filtered to one genre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Category {
+    /// `/library/sections/1/all?genre=3`.
+    pub key: String,
+    pub title: String,
+    pub thumb: Option<String>,
+}
+
+impl Category {
+    pub(crate) fn filters(&self) -> impl Iterator<Item = (String, String)> {
+        let query = self.key.split_once('?').map_or("", |(_, query)| query);
+        url::form_urlencoded::parse(query.as_bytes()).into_owned()
+    }
+}
+
+/// Everything a title's own page shows.
+#[derive(Clone)]
+pub struct ItemPage {
+    pub item: Metadata,
+    /// Seasons of a show, episodes of a season, albums of an artist.
+    pub children: Vec<Metadata>,
+    /// What Play starts.
+    pub target: Option<Box<MediaItem>>,
+}
+
+/// Search results from one server.
+#[derive(Default)]
+pub struct SearchPage {
+    pub items: Vec<Metadata>,
+    pub people: Vec<Person>,
+}
+
+pub struct Person {
+    pub name: String,
+    pub thumb: Option<String>,
+    /// Lists the titles this person is in.
+    pub key: String,
+}
+
+/// Channels and what they air, read together because each names the other.
+pub(crate) struct LiveTv {
+    pub channels: Vec<MediaItem>,
+    pub guide: Vec<EpgAiring>,
+    pub parts: HashMap<String, String>,
+    pub tuners: HashMap<String, String>,
 }
 
 fn optional_count<'de, D: serde::Deserializer<'de>>(
@@ -464,17 +537,13 @@ pub struct WatchlistItem {
     pub thumb: Option<String>,
 }
 
-fn discover_id(guid: &str) -> Option<&str> {
+pub(crate) fn discover_id(guid: &str) -> Option<&str> {
     let key = guid
         .strip_prefix("plex://movie/")
         .or_else(|| guid.strip_prefix("plex://show/"))?;
     validate_key(key).ok()?;
     Some(key)
 }
-
-/// Episode synopses from Continue Watching, keyed by rating key. `TvEpisode` carries no
-/// summary, so details read the episode's own copy here before falling back to the series.
-pub type Synopses = HashMap<String, String>;
 
 #[derive(Clone)]
 pub struct Catalog {
@@ -485,11 +554,12 @@ pub struct Catalog {
     pub user_name: Option<String>,
     pub shelves: Vec<LibraryShelf>,
     pub shows: Vec<Show>,
+    /// Home rows the server suggests, below Continue Watching.
+    pub hubs: Vec<Hub>,
     pub(crate) discover_ids: HashMap<String, String>,
     pub(crate) sections: HashMap<String, Arc<PinnedSource>>,
     /// The account's pins on every server; `None` when plex.tv could not be read.
     pub pinned_sources: Option<Vec<PinnedSource>>,
-    pub synopses: Synopses,
     pub guide: Vec<EpgAiring>,
     pub watched: HashSet<String>,
     /// Server-reported item count per library shelf (PMS `totalSize`), which can exceed the
@@ -532,6 +602,28 @@ fn section_slot(kind: &str) -> Option<(usize, u8)> {
     }
 }
 
+/// Plex's numeric item type for the titles a library holds.
+pub(crate) fn item_type(source: &PinnedSource) -> Option<u32> {
+    match source.media_kind()? {
+        MediaKind::Movie => Some(1),
+        MediaKind::Tv => Some(2),
+        MediaKind::Music => Some(10),
+        MediaKind::Photo => Some(13),
+        MediaKind::LiveTv => None,
+    }
+}
+
+impl Catalog {
+    pub(crate) fn set_tuners(
+        &mut self,
+        parts: HashMap<String, String>,
+        tuners: HashMap<String, String>,
+    ) {
+        self.channels.extend(parts);
+        self.tuners.extend(tuners);
+    }
+}
+
 #[cfg(test)]
 impl Catalog {
     /// A loaded server with one empty movie library per `(section key, title)`.
@@ -564,13 +656,13 @@ impl Catalog {
                 })
                 .collect(),
             shows: vec![],
+            hubs: vec![],
             discover_ids: HashMap::new(),
             sections: sections
                 .iter()
                 .map(|(key, title)| ((*key).to_owned(), source(key, title)))
                 .collect(),
             pinned_sources: None,
-            synopses: Synopses::default(),
             guide: vec![],
             watched: HashSet::new(),
             totals: vec![0; sections.len()],
@@ -610,7 +702,10 @@ impl Session {
     pub fn catalog(&self) -> Result<Catalog> {
         std::thread::scope(|scope| {
             let pins = scope.spawn(|| self.fetch_pinned_sources());
+            let hubs = scope.spawn(|| self.home_hubs());
             let mut catalog = self.server_catalog()?;
+            // Older servers have no Home hubs. The libraries still open.
+            catalog.hubs = hubs.join().ok().and_then(Result::ok).unwrap_or_default();
             // Account settings are optional. An unavailable sidebar must not block PMS browsing.
             catalog.pinned_sources = pins.join().ok().and_then(Result::ok);
             Ok(catalog)
@@ -696,10 +791,11 @@ impl Session {
                     if let Some(id) = item.guid.as_deref().and_then(discover_id) {
                         discover_ids.insert(item.rating_key.clone(), id.to_owned());
                     }
-                    if item.kind != "show" && item.fully_watched() {
+                    let kind = item.kind();
+                    if kind != Kind::Show && fully_watched(&item) {
                         watched.insert(item.rating_key.clone());
                     }
-                    if item.kind == "show" && filter == 2 {
+                    if kind == Kind::Show && filter == 2 {
                         shows.push(Show {
                             section_key: section.key.clone(),
                             key: item.rating_key,
@@ -707,10 +803,11 @@ impl Session {
                             thumb: item.thumb,
                             art: item.art,
                             summary: item.summary,
+                            year: item.year,
                             leaf_count: item.leaf_count.unwrap_or_default(),
                             viewed_leaf_count: item.viewed_leaf_count.unwrap_or_default(),
                         });
-                    } else if item.kind == "channel" {
+                    } else if kind == Kind::Channel {
                         if let Some(part) = item.media.first().and_then(Media::part) {
                             channels.insert(item.rating_key, part.to_owned());
                         }
@@ -726,7 +823,41 @@ impl Session {
                 }
             }
         }
-        let mut guide = vec![];
+        let live = self.live_tv()?;
+        shelves[2].items.extend(live.channels);
+        channels.extend(live.parts);
+        tuners.extend(live.tuners);
+        let guide = live.guide;
+        let recent = self.continue_watching()?;
+        shelves.extend(recent);
+        Ok(Catalog {
+            id: uuid::Uuid::new_v4(),
+            machine_identifier: self.endpoint.machine_identifier.clone(),
+            discover_ids,
+            sections,
+            pinned_sources: None,
+            watched,
+            totals,
+            shows,
+            hubs: vec![],
+            server_name: Some(self.endpoint.server_name.clone()),
+            user_name: Some(self.user.name().to_owned()),
+            shelves,
+            guide,
+            channels,
+            tuners,
+        })
+    }
+
+    /// Tuner channels and their programs. A server without a DVR has neither.
+    pub(crate) fn live_tv(&self) -> Result<LiveTv> {
+        let machine = &self.endpoint.machine_identifier;
+        let mut live = LiveTv {
+            channels: vec![],
+            guide: vec![],
+            parts: HashMap::new(),
+            tuners: HashMap::new(),
+        };
         let dvrs = match self.pms::<Response>("/livetv/dvrs") {
             Ok(response) => response.data.dvr,
             Err(Error::Status(_, 403 | 404)) => vec![],
@@ -766,13 +897,13 @@ impl Session {
                 }
                 channel_ids.insert(channel.clone(), channel.clone());
                 if let Some(key) = &dvr.key {
-                    tuners.insert(channel.clone(), key.clone());
+                    live.tuners.insert(channel.clone(), key.clone());
                 }
                 let title = ch
                     .title
                     .or_else(|| ch.call_sign.clone())
                     .unwrap_or_else(|| channel.clone());
-                shelves[2].items.push(MediaItem::LiveTv(LiveTvChannel {
+                live.channels.push(MediaItem::LiveTv(LiveTvChannel {
                     number: ch.vcn.or(ch.channel_vcn).unwrap_or_else(|| channel.clone()),
                     channel_key: channel,
                     call_sign: ch.call_sign.unwrap_or_else(|| title.clone()),
@@ -790,8 +921,10 @@ impl Session {
                 continue;
             }
             // One time-bounded grid per lineup, independent of the number of channels.
-            let end = now + time::Duration::hours(2).whole_seconds().unsigned_abs();
-            let path = format!("/{epg}/grid?type=1&beginsAt={now}&endsAt={end}");
+            // The guide opens on the current hour, so it needs what began within it too.
+            let begin = now.saturating_sub(GUIDE_HOUR);
+            let end = now + GUIDE_HOUR * (crate::state::GUIDE_HOURS + 1);
+            let path = format!("/{epg}/grid?type=1&beginsAt={begin}&endsAt={end}");
             let mut listings = self.optional_items(&path)?;
             if !listings.iter().flat_map(|i| &i.media).any(|m| {
                 m.channel_identifier
@@ -804,6 +937,11 @@ impl Session {
                 listings.extend(self.optional_items(&format!("/{epg}/hubs/onnow/all"))?);
             }
             for item in listings {
+                let heading = item
+                    .grandparent_title
+                    .clone()
+                    .unwrap_or_else(|| item.title.clone());
+                let subtitle = Some(item.title.clone()).filter(|title| *title != heading);
                 for media in item.media {
                     let Some(channel) = media
                         .channel_identifier
@@ -819,106 +957,170 @@ impl Session {
                         && now < end
                         && let Some(part) = media.part()
                     {
-                        channels.insert(channel.clone(), part.to_owned());
+                        live.parts.insert(channel.clone(), part.to_owned());
                     }
-                    guide.push(EpgAiring {
+                    live.guide.push(EpgAiring {
                         channel_key: channel.clone(),
-                        title: item.title.clone(),
+                        title: heading.clone(),
                         airing_id: item.rating_key.clone(),
                         starts_at_ms: start.saturating_mul(1000),
                         ends_at_ms: end.saturating_mul(1000),
                         is_live: media.on_air.unwrap_or(start <= now && now < end),
-                        subtitle: None,
+                        subtitle: subtitle.clone(),
                         season_number: item.parent_index,
                         episode_number: item.index,
                     });
                 }
             }
         }
-        let (recent, synopses) = self.continue_watching()?;
-        shelves.extend(recent);
-        Ok(Catalog {
-            id: uuid::Uuid::new_v4(),
-            machine_identifier: self.endpoint.machine_identifier.clone(),
-            discover_ids,
-            sections,
-            pinned_sources: None,
-            watched,
-            totals,
-            shows,
-            synopses,
-            server_name: Some(self.endpoint.server_name.clone()),
-            user_name: Some(self.user.name().to_owned()),
-            shelves,
-            guide,
-            channels,
-            tuners,
-        })
+        Ok(live)
     }
 
-    fn optional_items(&self, path: &str) -> Result<Vec<Item>> {
-        match self.pms::<Response>(path) {
+    fn optional_items(&self, path: &str) -> Result<Vec<Metadata>> {
+        match self.items(path) {
             Err(Error::Status(_, 403 | 404)) => Ok(vec![]),
-            response => {
-                let data = response?.data;
-                Ok(data
-                    .metadata
-                    .into_iter()
-                    .chain(data.hub.into_iter().flat_map(|h| h.metadata))
-                    .collect())
-            }
+            items => items,
         }
     }
 
-    fn entries(&self, path: &str) -> Result<Vec<Entry>> {
-        let response = self.pms::<Response>(path)?.data;
-        Ok(self.media_entries(
-            response
-                .metadata
-                .into_iter()
-                .chain(response.hub.into_iter().flat_map(|h| h.metadata)),
-        ))
+    fn items(&self, path: &str) -> Result<Vec<Metadata>> {
+        Ok(self.pms::<Response>(path)?.data.items())
     }
 
-    fn media_entries(&self, items: impl Iterator<Item = Item>) -> Vec<Entry> {
-        items
-            .filter_map(|i| {
-                if matches!(
-                    i.kind.as_str(),
-                    "show" | "season" | "artist" | "album" | "photoalbum"
-                ) {
-                    return Some(Entry::Folder {
-                        key: i.rating_key,
-                        title: i.title,
-                    });
-                }
-                let info = EpisodeInfo {
-                    watched: i.fully_watched(),
-                    thumb: i.thumb.clone(),
-                };
-                i.playable(&self.endpoint.machine_identifier)
-                    .map(|item| Entry::Playable(Box::new(item), info))
-            })
-            .collect()
+    fn hubs(&self, path: &str) -> Result<Vec<Hub>> {
+        let hubs = self.pms::<Response>(path)?.data.hub;
+        Ok(hubs.into_iter().filter_map(Hub::new).collect())
     }
 
-    pub fn section_hubs(&self, section: &str, count: usize) -> Result<Vec<SectionHub>> {
+    /// The rows Home shows, with the titles Plex gives them.
+    pub fn home_hubs(&self) -> Result<Vec<Hub>> {
+        let mut hubs = self.hubs(&format!("/hubs?count={HUB_TILES}"))?;
+        hubs.retain(|hub| !hub.is_continue_watching());
+        Ok(hubs)
+    }
+
+    pub fn section_hubs(&self, section: &str, count: usize) -> Result<Vec<Hub>> {
         validate_key(section)?;
-        let path = format!("/hubs/sections/{section}?count={count}");
-        let hubs = self.pms::<Response>(&path)?.data.hub;
-        Ok(hubs
+        self.hubs(&format!("/hubs/sections/{section}?count={count}"))
+    }
+
+    /// Titles from `start` in a hub, category or person list.
+    pub fn list(&self, key: &str, start: usize) -> Result<Page> {
+        let join = if key.contains('?') { '&' } else { '?' };
+        let path =
+            format!("{key}{join}X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}");
+        let data = self.pms::<Response>(&path)?.data;
+        // A server that ignores paging sends everything at once.
+        if start > 0 && data.offset != Some(start) {
+            return Ok(Page {
+                items: vec![],
+                total: start,
+            });
+        }
+        let total = data.total_size;
+        let items = data.items();
+        Ok(Page {
+            total: total.unwrap_or(start + items.len()),
+            items,
+        })
+    }
+
+    /// The types, filters and sorts a library offers.
+    pub fn library_meta(&self, section: &str) -> Result<LibraryMeta> {
+        validate_key(section)?;
+        let path = format!(
+            "/library/sections/{section}/all?includeMeta=1&X-Plex-Container-Start=0&X-Plex-Container-Size=0"
+        );
+        Ok(self.pms::<Response>(&path)?.data.meta)
+    }
+
+    pub fn library_page(&self, section: &str, query: &LibraryQuery, start: usize) -> Result<Page> {
+        validate_key(section)?;
+        let pairs = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(query.pairs())
+            .finish();
+        self.list(&format!("/library/sections/{section}/all?{pairs}"), start)
+    }
+
+    /// Values of one filter, from the path the server gave for it.
+    pub fn filter_values(&self, key: &str) -> Result<Vec<FilterValue>> {
+        let values = self.pms::<Response>(key)?.data.directory;
+        Ok(values
             .into_iter()
-            .filter_map(|hub| {
-                let title = hub.title.filter(|s| !s.trim().is_empty())?;
-                let entries = self.media_entries(hub.metadata.into_iter());
-                (!entries.is_empty()).then(|| SectionHub {
-                    hub_identifier: hub.identifier,
-                    title,
-                    kind: hub.kind,
-                    entries: Arc::new(entries),
+            .filter_map(|value| {
+                Some(FilterValue {
+                    title: value.title?,
+                    key: value.key,
+                })
+            })
+            .filter(|value| !value.key.is_empty())
+            .collect())
+    }
+
+    pub fn categories(&self, section: &str) -> Result<Vec<Category>> {
+        validate_key(section)?;
+        let path = format!("/library/sections/{section}/categories");
+        let categories = self.pms::<Response>(&path)?.data.directory;
+        Ok(categories
+            .into_iter()
+            .filter_map(|category| {
+                Some(Category {
+                    title: category.title?,
+                    key: category.key,
+                    thumb: category.thumb,
                 })
             })
             .collect())
+    }
+
+    /// An item with its credits, what is inside it, and what Play starts. List rows carry none of
+    /// these, so an item's page always comes from here.
+    pub fn item_page(&self, key: &str) -> Result<ItemPage> {
+        let item = self
+            .items(&metadata_path(key)?)?
+            .into_iter()
+            .find(|item| item.rating_key == key)
+            .ok_or(Error::Media)?;
+        let mut children = if item.kind().has_children() {
+            self.children(key)?
+        } else {
+            vec![]
+        };
+        for child in &mut children {
+            inherit(child, &item);
+        }
+        let machine = &self.endpoint.machine_identifier;
+        let target = match item.kind() {
+            Kind::Show => self.show_target(&children)?,
+            Kind::Season | Kind::Album => play_first(&children),
+            _ => Some(item.clone()),
+        };
+        Ok(ItemPage {
+            target: target.and_then(|t| t.playable(machine)).map(Box::new),
+            item,
+            children,
+        })
+    }
+
+    /// The episode a show plays, reading no more seasons than it takes to find it. Specials are
+    /// season zero, and wait until every numbered season is watched.
+    fn show_target(&self, seasons: &[Metadata]) -> Result<Option<Metadata>> {
+        let is_special = |season: &&Metadata| season.index == Some(0);
+        let numbered = seasons.iter().filter(|s| !is_special(s));
+        let mut fallback = None;
+        for season in numbered.chain(seasons.iter().filter(is_special)) {
+            if season.is_watched() && fallback.is_some() {
+                continue;
+            }
+            let episodes = self.children(&season.rating_key)?;
+            if let Some(episode) = play_first(&episodes) {
+                if episode.episode_progress() != EpisodeProgress::Watched {
+                    return Ok(Some(episode));
+                }
+                fallback.get_or_insert(episode);
+            }
+        }
+        Ok(fallback)
     }
 
     pub fn collections(&self, section: &str) -> Result<Vec<Collection>> {
@@ -927,9 +1129,9 @@ impl Session {
         Ok(self.pms::<MetadataList<Collection>>(&path)?.items())
     }
 
-    pub fn collection_children(&self, key: &str) -> Result<Vec<Entry>> {
+    pub fn collection_children(&self, key: &str) -> Result<Vec<Metadata>> {
         validate_key(key)?;
-        self.entries(&format!("/library/collections/{key}/children"))
+        self.items(&format!("/library/collections/{key}/children"))
     }
 
     pub fn playlists(&self, kind: PlaylistType) -> Result<Vec<Playlist>> {
@@ -944,9 +1146,9 @@ impl Session {
             .collect()
     }
 
-    pub fn playlist_items(&self, key: &str) -> Result<Vec<Entry>> {
+    pub fn playlist_items(&self, key: &str) -> Result<Vec<Metadata>> {
         validate_key(key)?;
-        self.entries(&format!("/playlists/{key}/items"))
+        self.items(&format!("/playlists/{key}/items"))
     }
 
     pub fn create_playlist(
@@ -987,53 +1189,69 @@ impl Session {
         Ok(())
     }
 
-    pub fn search(&self, query: &str) -> Result<Vec<Entry>> {
+    pub fn rename_playlist(&self, key: &str, title: &str) -> Result<()> {
+        validate_key(key)?;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("title", title.trim())
+            .finish();
+        self.pms_request("PUT", &format!("/playlists/{key}?{query}"))?;
+        Ok(())
+    }
+
+    /// Moves a playlist item to follow `after`, or to the top without one.
+    pub fn move_playlist_item(&self, key: &str, item: &str, after: Option<&str>) -> Result<()> {
+        for id in [key, item].into_iter().chain(after) {
+            validate_key(id)?;
+        }
+        let after = after.map_or(String::new(), |id| format!("?after={id}"));
+        self.pms_request("PUT", &format!("/playlists/{key}/items/{item}/move{after}"))?;
+        Ok(())
+    }
+
+    pub fn search(&self, query: &str) -> Result<SearchPage> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("query", query.trim())
             .finish();
-        self.entries(&format!("/hubs/search?{query}"))
+        let mut data = self.pms::<Response>(&format!("/hubs/search?{query}"))?.data;
+        let mut people: Vec<Person> = vec![];
+        for entry in data.hub.iter_mut().flat_map(|hub| hub.directory.drain(..)) {
+            // Plex lists a person once per library they appear in.
+            if let Some(name) = entry.tag
+                && entry.key.starts_with('/')
+                && !people.iter().any(|person| person.name == name)
+            {
+                people.push(Person {
+                    name,
+                    thumb: entry.thumb,
+                    key: entry.key,
+                });
+            }
+        }
+        Ok(SearchPage {
+            items: data.items(),
+            people,
+        })
     }
-    fn child_items(&self, key: &str) -> Result<Vec<Item>> {
-        Ok(self
-            .pms::<Response>(&format!("{}/children", metadata_path(key)?))?
-            .data
-            .metadata)
+
+    /// What is inside a show, season, artist or album.
+    pub fn children(&self, key: &str) -> Result<Vec<Metadata>> {
+        self.items(&format!("{}/children", metadata_path(key)?))
     }
 
     /// Look up the next numbered season only at a boundary. Skip specials
     /// and tolerate missing seasons in a partially available library.
-    fn next_season(&self, series: &str, season: u32) -> Result<Vec<Item>> {
+    fn next_season(&self, series: &str, season: u32) -> Result<Vec<Metadata>> {
         let next = self
-            .child_items(series)?
+            .children(series)?
             .into_iter()
-            .filter(|i| i.kind == "season" && i.index.is_some_and(|n| n > season))
+            .filter(|i| i.kind() == Kind::Season && i.index.is_some_and(|n| n > season))
             .min_by_key(|i| i.index);
         match next {
-            Some(season) => self.child_items(&season.rating_key),
+            Some(season) => self.children(&season.rating_key),
             None => Ok(vec![]),
         }
     }
-    pub fn children(&self, key: &str) -> Result<Vec<Entry>> {
-        let mut entries = self.entries(&format!("{}/children", metadata_path(key)?))?;
-        let mut next = None;
-        for entry in entries.iter_mut().rev() {
-            if let Entry::Playable(item, _) = entry
-                && let MediaItem::Tv(ep) = item.as_mut()
-            {
-                if next.is_none() && !ep.series_rating_key.is_empty() {
-                    next = self
-                        .next_season(&ep.series_rating_key, ep.season_index)?
-                        .into_iter()
-                        .filter(|i| i.kind == "episode")
-                        .min_by_key(|i| i.index)
-                        .map(|i| i.rating_key);
-                }
-                ep.next_episode_rating_key = next.replace(ep.rating_key.clone());
-            }
-        }
-        Ok(entries)
-    }
-    fn next_episode(&self, item: &Item) -> Result<Option<Box<TvEpisode>>> {
+    fn next_episode(&self, item: &Metadata) -> Result<Option<Box<MediaItem>>> {
         let (Some(parent), Some(series), Some(season), Some(index)) = (
             &item.parent_rating_key,
             &item.grandparent_rating_key,
@@ -1043,70 +1261,53 @@ impl Session {
             return Ok(None);
         };
         let mut next = self
-            .child_items(parent)?
+            .children(parent)?
             .into_iter()
-            .filter(|i| i.kind == "episode" && i.index.is_some_and(|n| n > index))
+            .filter(|i| i.kind() == Kind::Episode && i.index.is_some_and(|n| n > index))
             .min_by_key(|i| i.index);
         if next.is_none() {
             next = self
                 .next_season(series, season)?
                 .into_iter()
-                .filter(|i| i.kind == "episode")
+                .filter(|i| i.kind() == Kind::Episode)
                 .min_by_key(|i| i.index);
         }
-        Ok(
-            match next.and_then(|i| i.playable(&self.endpoint.machine_identifier)) {
-                Some(MediaItem::Tv(ep)) => Some(Box::new(ep)),
-                _ => None,
-            },
-        )
+        Ok(next
+            .and_then(|i| i.playable(&self.endpoint.machine_identifier))
+            .map(Box::new))
     }
-    pub fn continue_watching(&self) -> Result<(Option<LibraryShelf>, Synopses)> {
-        let mut synopses = Synopses::new();
+    pub fn continue_watching(&self) -> Result<Option<LibraryShelf>> {
+        let machine = &self.endpoint.machine_identifier;
         let items: Vec<_> = self
             .optional_items("/hubs/continueWatching")?
             .into_iter()
-            .filter_map(|item| {
-                let summary = item.summary.clone();
-                let media = item.recent(&self.endpoint.machine_identifier)?;
-                if let (MediaItem::Tv(ep), Some(summary)) = (&media, summary)
-                    && !summary.trim().is_empty()
-                {
-                    synopses.insert(ep.rating_key.clone(), summary);
-                }
-                Some(media)
-            })
+            .filter_map(|item| recent(item).playable(machine))
             .collect();
-        let shelf = items
-            .first()
-            .map(MediaItem::media_kind)
-            .map(|kind| LibraryShelf {
-                shelf_id: "recent".into(),
-                title: "Continue Watching".into(),
-                kind,
-                items,
-            });
-        Ok((shelf, synopses))
+        let kind = items.first().map(MediaItem::media_kind);
+        Ok(kind.map(|kind| LibraryShelf {
+            shelf_id: "recent".into(),
+            title: "Continue Watching".into(),
+            kind,
+            items,
+        }))
     }
     pub(crate) fn library_item(&self, key: &str) -> Result<MediaItem> {
-        self.entries(&metadata_path(key)?)?
+        self.items(&metadata_path(key)?)?
             .into_iter()
-            .find_map(|e| match e {
-                Entry::Playable(item, _) if item.key() == key => Some(*item),
-                _ => None,
-            })
+            .find(|item| item.rating_key == key)
+            .and_then(|item| item.playable(&self.endpoint.machine_identifier))
             .ok_or(Error::Media)
     }
     pub fn playback_details(&self, key: &str) -> Result<PlaybackDetails> {
         let data = self
             .pms::<Response>(&format!("{}?includeMarkers=1", metadata_path(key)?))?
             .data;
-        let item = data
+        let mut item = data
             .metadata
             .into_iter()
             .find(|i| i.rating_key == key)
             .ok_or(Error::Media)?;
-        let next = if item.kind == "episode" {
+        let next = if item.kind() == Kind::Episode {
             match self.next_episode(&item) {
                 Err(Error::Status(_, 403 | 404)) => None,
                 result => result?,
@@ -1114,11 +1315,14 @@ impl Session {
         } else {
             None
         };
+        // The streams move out below, and with them the picture size a sparse item only names there.
+        if let Some(media) = item.media.first_mut() {
+            media.video_resolution = media.resolution();
+        }
         let (part_id, streams) = item
             .media
-            .into_iter()
-            .next()
-            .and_then(|m| m.parts.into_iter().next())
+            .first_mut()
+            .and_then(|m| m.parts.first_mut())
             .map(|p| {
                 (
                     p.id.or_else(|| {
@@ -1130,15 +1334,16 @@ impl Session {
                             .parse()
                             .ok()
                     }),
-                    p.streams,
+                    std::mem::take(&mut p.streams),
                 )
             })
             .unwrap_or_default();
         Ok(PlaybackDetails {
             part_id,
-            markers: item.markers,
+            markers: std::mem::take(&mut item.markers),
             next,
             streams,
+            item: Some(Box::new(item)),
         })
     }
 
@@ -1172,121 +1377,50 @@ impl Session {
     }
 }
 
-impl Item {
-    /// A played leaf with no resume point. A rewatch in progress is not fully watched.
-    fn fully_watched(&self) -> bool {
-        self.view_count.unwrap_or_default() > 0 && self.view_offset.unwrap_or_default() == 0
-    }
+/// A played leaf with no resume point. A rewatch in progress is not fully watched.
+fn fully_watched(item: &Metadata) -> bool {
+    item.view_count.unwrap_or_default() > 0 && item.view_offset.unwrap_or_default() == 0
+}
 
-    /// Continue Watching rows can carry empty artwork paths, which would hide a usable fallback.
-    fn recent(mut self, machine: &str) -> Option<MediaItem> {
-        self.grandparent_thumb = self.grandparent_thumb.filter(|path| !path.is_empty());
-        self.thumb = self.thumb.filter(|path| !path.is_empty());
-        self.art = self
-            .art
-            .filter(|path| !path.is_empty())
-            .or(self.grandparent_art.take());
-        self.playable(machine)
-    }
+/// Continue Watching rows can carry empty artwork paths, which would hide a usable fallback.
+fn recent(mut item: Metadata) -> Metadata {
+    item.art = item.art.or_else(|| item.grandparent_art.take());
+    item
+}
 
-    fn playable(self, machine: &str) -> Option<MediaItem> {
-        let media = self.media.first()?;
-        let part_key = media.part()?.to_owned();
-        let rating_key = self.rating_key;
-        let server_machine_id = machine.to_owned();
-        let title = self.title;
-        let artwork = ArtworkRef {
-            thumb: self.thumb,
-            art: self.art,
-            ..Default::default()
-        };
-        let duration_ms = self.duration.unwrap_or_default();
-        let view_offset_ms = self.view_offset.unwrap_or_default();
-        let container = media.container.as_deref().unwrap_or_default();
-        Some(match self.kind.as_str() {
-            "movie" => MediaItem::Movie(MovieItem {
-                rating_key,
-                server_machine_id,
-                title,
-                artwork,
-                duration_ms,
-                view_offset_ms,
-                part_key,
-                summary: self.summary,
-                year: self.year,
-                content_rating: self.content_rating,
-                original_title: None,
-                genres: vec![],
-                streams: vec![],
-            }),
-            "episode" => MediaItem::Tv(TvEpisode {
-                rating_key,
-                server_machine_id,
-                series_title: self.grandparent_title.unwrap_or_else(|| title.clone()),
-                title,
-                artwork: ArtworkRef {
-                    thumb: self.grandparent_thumb.or(artwork.thumb),
-                    art: self.grandparent_art.or(artwork.art),
-                    ..Default::default()
-                },
-                duration_ms,
-                view_offset_ms,
-                part_key,
-                series_rating_key: self.grandparent_rating_key.unwrap_or_default(),
-                season_rating_key: self.parent_rating_key.unwrap_or_default(),
-                season_index: self.parent_index.unwrap_or(1),
-                episode_index: self.index.unwrap_or_default(),
-                next_episode_rating_key: self.next_episode_rating_key,
-                streams: vec![],
-            }),
-            "track" => {
-                let codec = match media.audio_codec.as_deref().unwrap_or(container) {
-                    "flac" => AudioCodec::Flac,
-                    "mp3" => AudioCodec::Mp3,
-                    "opus" => AudioCodec::Opus,
-                    "pcm" | "wav" => AudioCodec::Pcm,
-                    "ac3" => AudioCodec::Ac3,
-                    "eac3" => AudioCodec::Eac3,
-                    "dts" => AudioCodec::Dts,
-                    "aac" | "m4a" => AudioCodec::Aac,
-                    _ => return None,
-                };
-                MediaItem::Music(MusicTrack {
-                    rating_key,
-                    server_machine_id,
-                    title,
-                    artwork,
-                    duration_ms,
-                    part_key,
-                    codec,
-                    lossless: matches!(codec, AudioCodec::Flac | AudioCodec::Pcm),
-                    artist_rating_key: self.grandparent_rating_key.unwrap_or_default(),
-                    album_rating_key: self.parent_rating_key.unwrap_or_default(),
-                    artist_name: self.grandparent_title.unwrap_or_default(),
-                    album_title: self.parent_title.unwrap_or_default(),
-                    disc_number: self.parent_index.unwrap_or(1).try_into().ok()?,
-                    track_number: self.index.unwrap_or_default().try_into().ok()?,
-                    sample_rate_hz: None,
-                    bit_depth: None,
-                })
-            }
-            "photo" => MediaItem::Photo(PhotoItem {
-                rating_key,
-                server_machine_id,
-                title,
-                artwork,
-                part_key,
-                width: media.width.unwrap_or_default(),
-                height: media.height.unwrap_or_default(),
-                album_rating_key: self.parent_rating_key,
-                captured_at_ms: None,
-                camera_make: None,
-                camera_model: None,
-                mime_type: format!("image/{container}"),
-            }),
-            _ => return None,
-        })
+/// Fills in what a child leaves out because its parent already says it.
+fn inherit(child: &mut Metadata, parent: &Metadata) {
+    let or = |own: &mut Option<String>, theirs: &Option<String>| {
+        if own.is_none() {
+            own.clone_from(theirs);
+        }
+    };
+    or(
+        &mut child.library_section_title,
+        &parent.library_section_title,
+    );
+    or(&mut child.library_section_id, &parent.library_section_id);
+    match (parent.kind(), child.kind()) {
+        (Kind::Show, Kind::Season) => {
+            or(&mut child.parent_title, &Some(parent.title.clone()));
+            or(&mut child.parent_thumb, &parent.thumb);
+        }
+        (Kind::Season, Kind::Episode) => {
+            or(&mut child.grandparent_title, &parent.parent_title);
+            or(&mut child.grandparent_rating_key, &parent.parent_rating_key);
+            or(&mut child.grandparent_thumb, &parent.parent_thumb);
+        }
+        _ => {}
     }
+}
+
+/// The episode or track a season or album plays.
+fn play_first(children: &[Metadata]) -> Option<Metadata> {
+    let playable: Vec<_> = children.iter().filter(|c| c.is_playable()).collect();
+    let progress: Vec<_> = playable.iter().map(|c| c.episode_progress()).collect();
+    playable
+        .get(episode_to_play(&progress)?)
+        .map(|item| (*item).clone())
 }
 
 impl PlaybackDetails {
@@ -1350,6 +1484,70 @@ mod tests {
             .map(|c| c.child_count)
             .collect();
         assert_eq!(counts, [Some(2), Some(3), None]);
+        Ok(())
+    }
+
+    #[test]
+    fn home_hubs_keep_their_titles_and_skip_continue_watching() -> serde_json::Result<()> {
+        let response: Response = serde_json::from_value(json!({"MediaContainer":{"Hub":[
+            {"hubIdentifier":"home.continue","title":"Continue","Metadata":[{"ratingKey":"1"}]},
+            {"hubIdentifier":"home.movies.recent","title":"Recently Added Movies","type":"movie",
+             "key":"/library/sections/1/all","size":1,"more":true,
+             "Metadata":[{"ratingKey":"101","type":"movie","title":"First Light"}]},
+            {"hubIdentifier":"home.television.recent","title":"Recently Added TV","size":1,
+             "key":"https://elsewhere.example/hub","Metadata":[{"ratingKey":"201"}]},
+            {"title":"Empty","Metadata":[]}, {"title":" ","Metadata":[{"ratingKey":"9"}]}
+        ]}}))?;
+        let hubs: Vec<_> = response.data.hub.into_iter().filter_map(Hub::new).collect();
+        assert_eq!(hubs.len(), 3);
+        assert!(hubs[0].is_continue_watching());
+        assert!(!hubs[1].is_continue_watching());
+        assert_eq!(hubs[1].title, "Recently Added Movies");
+        assert!(hubs[1].more && !hubs[2].more);
+        assert_eq!(hubs[1].path.as_deref(), Some("/library/sections/1/all"));
+        // Only the server's own paths are followed.
+        assert_eq!(hubs[2].path, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_category_opens_the_library_filtered_to_its_genre() {
+        let category = Category {
+            key: "/library/sections/1/all?genre=3&title=Sci%20Fi".into(),
+            title: "Sci-Fi".into(),
+            thumb: None,
+        };
+        let filters: Vec<_> = category.filters().collect();
+        assert_eq!(
+            filters,
+            [("genre", "3"), ("title", "Sci Fi")].map(|(k, v)| (k.into(), v.into()))
+        );
+    }
+
+    #[test]
+    fn a_season_plays_its_next_episode_and_children_know_their_parents() -> serde_json::Result<()> {
+        let season: Metadata = serde_json::from_value(json!({
+            "ratingKey":"202","type":"season","title":"Season 1","parentTitle":"Orbital",
+            "parentRatingKey":"201","librarySectionTitle":"TV Shows"
+        }))?;
+        let episode = |key: &str, watched: u8| -> serde_json::Result<Metadata> {
+            serde_json::from_value(json!({
+                "ratingKey":key,"type":"episode","title":key,"viewCount":watched,
+                "Media":[{"Part":[{"key":"/part"}]}]
+            }))
+        };
+        let missing: Metadata =
+            serde_json::from_value(json!({"ratingKey":"0","type":"episode","title":"No file"}))?;
+        let mut episodes = vec![missing, episode("203", 1)?, episode("204", 0)?];
+        let first = play_first(&episodes).map(|episode| episode.rating_key);
+        assert_eq!(first.as_deref(), Some("204"));
+        assert!(play_first(&episodes[..1]).is_none());
+        inherit(&mut episodes[1], &season);
+        assert_eq!(episodes[1].series(), Some(("201", "Orbital")));
+        assert_eq!(
+            episodes[1].library_section_title.as_deref(),
+            Some("TV Shows")
+        );
         Ok(())
     }
 

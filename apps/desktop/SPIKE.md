@@ -1,6 +1,6 @@
 # Multiplex desktop
 
-Run `cargo run -p mpx-desktop`. Until you sign in, the window shows only a sign-in card with a PIN. Choose Copy code & open plex.tv/link and enter it there. If the code expires, press Enter or choose Get a new code. Signing out requests the next code right away. The desktop saves verified PIN logins in `$XDG_CONFIG_HOME/multiplex/session.json` or `$HOME/.config/multiplex/session.json` with Unix mode `0600`. Live and individual emulator origins have separate entries. `MPX_PLEX_TOKEN` overrides the live login for one process. The account row in the sidebar lists identity-verified servers and offers Plex Home profile switching, including PIN-protected accounts, light or dark mode for the current run, and Sign Out for the current environment.
+Run `cargo run -p mpx-desktop`. Until you sign in, the window shows only a sign-in card with a PIN. Choose Copy code & open plex.tv/link and enter it there. If the code expires, press Enter or choose Get a new code. Signing out requests the next code right away. The desktop saves verified PIN logins in `$XDG_CONFIG_HOME/multiplex/session.json` or `$HOME/.config/multiplex/session.json` with Unix mode `0600`. Live and individual emulator origins have separate entries. `MPX_PLEX_TOKEN` overrides the live login for one process. The account row in the sidebar opens the account menu: Plex Pass status, Plex Home profiles (with a PIN for protected ones), Settings and Log out. More in the sidebar lists every identity-verified server and its libraries. Color scheme, themes, Auto Play and subtitle size are kept in `preferences.json` beside the session.
 
 For a local session, start `bun run emulate` and run the following command in another terminal.
 
@@ -12,27 +12,30 @@ The emulator approves its own PIN. Only an explicit loopback emulator origin all
 
 ## Controls
 
-- Pick a library in the sidebar or use 1 through 5. Up and Down change libraries. Left and Right browse items. The header switches a library between Recommended, Library, Collections and Playlists.
-- Press / to search. Enter submits a query or selects an item. Opening a title shows its own page. Episodes lists its seasons, and the More button holds playlist, Watchlist and watched actions. Escape closes an overlay, a title or the player.
-- Select Play or Resume to start a title. The desktop reports progress to Plex and shows Continue Watching when available.
-- Space pauses or resumes. Left and Right seek by 10 seconds during playback. For movies and episodes, A or S opens audio and subtitle settings. Streaming also offers quality controls. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
-- R toggles Watch Together. Open Rooms to browse invitations. Click a room or use Up, Down and Enter to join. J accepts a room ID. Live Plex requires an invited seat. Launch with `--room-url multiplex://room/ROOM_ID` to join after sign-in.
-- Watch Together on a title opens a friend picker, then Create Room opens the lobby. N creates a room without inviting anyone. Press I or choose Invite Friends, select one or more Plex friends and choose Send Invites. The host can also invite friends from an active room.
-- SyncPlay reports readiness automatically as the player buffers. The host can start playback once all invited seats are present and ready. Closing the player keeps the room open and docks the player under the library. Leave Room or L leaves it. When the host leaves on live Plex, the room closes for everyone.
+- Home lists Watch Together rooms, Continue Watching, the Watchlist, then the server's own rows. A row's title opens everything in it.
+- Pick a library in the sidebar or use 1 through 5. The header switches it between Recommended, Library, Collections, Playlists and Categories. Library has the server's own types, filters and sorts. Choosing the active sort flips it. Arrow keys move through tiles and Enter opens one.
+- Hover a library in the sidebar and choose its menu to pin or unpin it.
+- Press / or Ctrl+K to search every connected server or run an action such as Appearance settings.
+- A title's page has Play or Resume, a watched toggle, Share and a More menu. Cards open the same menu from their button or a right click. Play Next and Add to Queue work while something is playing. Get Info lists the file and its streams, and View XML opens the raw item in your browser with your server token in the address.
+- Space pauses or resumes. Left and Right seek by 10 seconds during playback. Hold the video to play at double speed. For movies and episodes, A or S opens settings: quality, speed, audio, subtitles and Auto Play. F toggles fullscreen. Controls hide after 3.5 seconds of playback. Move the pointer or press a key to bring them back.
+- R opens Watch Together, with rooms to join. J accepts a room link or ID. Live Plex requires an invited seat. Launch with `--room-url multiplex://room/ROOM_ID` to join after sign-in.
+- Watch Together in a title's More menu picks friends and creates the room. N creates one without inviting anyone. The lobby lists everyone invited. The host can press I to invite more people.
+- SyncPlay reports readiness automatically as the player buffers. The host can start playback once all invited seats are present and ready. Leaving the lobby page or closing the player keeps the room open, with a bar under the library that leads back. Leave or L leaves it. When the host leaves on live Plex, the room closes for everyone.
+- Escape closes a menu, a dialog, a page or the player.
 
 A worker handles Plex REST, SyncPlay 1.6.4 and player commands. The account token is separate from the server token. The shared Rust machines arbitrate playback commands, and track lobby presence. The emulator registers joins and leaves over REST. Live Plex uses the invited seat's WebSocket connection.
 
 ## Video output
 
-Build with the GStreamer 1.18 or newer development packages for core, app and video. Install the playback, HTTP, HLS, subtitle, audio output and codec plugins for your media, including GStreamer libav for FFmpeg codecs. GStreamer plays direct parts and HLS with synchronized audio. Rune receives NV12 or 10-bit P010 video with color metadata and supports BGRA fallback. Original asks Plex to remux failed direct video into HLS where possible. Direct Play uses GStreamer for embedded text. PMS burns bitmap subtitles and embedded HLS subtitles into the video. Multiplex renders external SRT, WebVTT, ASS and SSA text locally. Selecting 1080p, 720p or 480p requests a server transcode capped at 12, 4 or 1.5 Mbps. Select embedded audio, embedded subtitles or Plex subtitle sidecars in Playback. The solo speed menu offers 0.5× to 2×. Live TV requires a playable stream from the server.
+Build with the GStreamer 1.18 or newer development packages for core, app and video. Install the playback, HTTP, HLS, subtitle, audio output and codec plugins for your media, including GStreamer libav for FFmpeg codecs. GStreamer plays direct parts and HLS with synchronized audio. Rune receives NV12 or 10-bit P010 video with color metadata and supports BGRA fallback. Original asks Plex to remux failed direct video into HLS where possible. Direct Play uses GStreamer for embedded text. PMS burns bitmap subtitles and embedded HLS subtitles into the video. Multiplex renders external SRT, WebVTT, ASS and SSA text locally. Selecting 1080p, 720p or 480p requests a server transcode capped at 12, 4 or 1.5 Mbps. Select embedded audio, embedded subtitles or Plex subtitle sidecars in the player's settings. Outside a room, speed goes from 0.5× to 2×. Live TV requires a playable stream from the server.
 
 For a separate mpv window, install `mpv` on PATH and set `MPX_EXTERNAL_MPV=1`. Signed URLs travel over private JSON IPC. The GStreamer libraries remain a build dependency.
 
-The player marks movies and episodes watched at 90%. Skip Intro and Skip Credits follow server markers. Solo episodes offer Play Now or Dismiss during the Up Next countdown.
+The player marks movies and episodes watched at 90%. Skip Intro and Skip Credits follow server markers. Solo episodes offer Play Now or Cancel during the Up Next countdown, unless Auto Play is off.
 
 ## Offline video
 
-Choose Download on a movie or episode with a direct Plex library part. The app streams the file to a private temporary file and checks its length before publishing under `~/.local/share/multiplex/downloads/`. HLS playlists cannot be saved. Open Downloads from the sidebar or press D to check progress, cancel a transfer, play or delete saved videos. The panel remains available when Plex cannot connect. It shows the last signed-in profile and server. Playback verifies the file digest and saves progress locally. Multiplex syncs progress and watched status when the server reconnects. You can also open a verified file with `--offline <path>`. Open Playback to switch embedded audio or subtitles while offline.
+Choose Download on a movie or episode with a direct Plex library part. The app streams the file to a private temporary file and checks its length before publishing under `~/.local/share/multiplex/downloads/`. HLS playlists cannot be saved. Open Downloads from the sidebar or press D to check progress, cancel a transfer, play or delete saved videos. Downloads stay available when Plex cannot connect. It shows the last signed-in profile and server. Playback verifies the file digest and saves progress locally. Multiplex syncs progress and watched status when the server reconnects. You can also open a verified file with `--offline <path>`. Open the player's settings to switch embedded audio or subtitles while offline.
 
 ## Local automation
 
@@ -49,7 +52,7 @@ cargo run -p mpx-desktop -- --snap multiplex.png --tree tree.json --scene room -
 
 The video test uses FFmpeg with libx264 to generate a temporary clip. `--snap` uses deterministic mock frames. The available scenes are `home`, `room` and `player`. Add `--emulator http://127.0.0.1:32401` to hydrate the catalog before capture. The default integration test serves HTTP and WebSocket fixtures on an ephemeral loopback port, signs in two accounts, synchronizes them and verifies a Rune GPU PNG and accessibility tree.
 
-Capture every major screen at 1440x900 against a private stress emulator (needs Bun). `--light` captures them all in light mode.
+Capture every major screen at 1440x900 against a private stress emulator (needs Bun). `--light` captures them all in light mode. Files keep the names of the v1 Web screens they are compared with.
 
 ```sh
 cargo run -p mpx-desktop --example ui_audit -- --out /tmp/desktop-audit

@@ -1,0 +1,317 @@
+//! The search palette, over whatever is on screen.
+use mpx_tokens::TypeRole;
+use rune::{El, Icon, Key, Tx, col, el, icon, row, text, text_input};
+
+use super::{
+    a, browse, c,
+    controls::{Art, art_box, floating},
+    font,
+    icons::*,
+    kind_icon, spinner,
+};
+use crate::{
+    artwork::{ArtSlot, ArtSource},
+    metadata::{Kind, Metadata},
+    state::{Action, DesktopState, Found, Group, Hit, Palette, Row},
+    themes::Scheme,
+    tokens::{self, palette as p, space, veil},
+};
+
+const WIDTH: f32 = space::XL * 24.0;
+const TOP: f32 = space::XL * 3.75;
+const ROW_H: f32 = space::XL + space::MD;
+const HIT_H: f32 = space::XL * 2.0 + space::XS;
+const LIST_H: f32 = space::XL * 20.0;
+
+pub(super) fn palette(s: &DesktopState, palette: &Palette) -> El {
+    let rows = palette.rows();
+    let selected = rows.get(palette.cursor).copied();
+    let mut index = 0;
+    let mut place = |row: Row, body: El| {
+        let i = index;
+        index += 1;
+        let on = selected == Some(row);
+        body.key(format!("search-row-{i}"))
+            .role("option")
+            .a11y_selected(on)
+            .on_press(move |s: &mut DesktopState| s.choose_row(row))
+            .on_pointer_move(move |s: &mut DesktopState, _| {
+                if let Some(palette) = s.search_palette_mut() {
+                    palette.cursor = i;
+                }
+            })
+            .w_full()
+            .items_center()
+            .gap(space::MD)
+            .px(space::SM)
+            .radius(tokens::tile_radius())
+            .fill(a(p().surface3, if on { 1.0 } else { 0.0 }))
+    };
+    let mut list = col()
+        .key("search-results")
+        .role("listbox")
+        .label("Media and actions")
+        .w_full()
+        .max_h(LIST_H)
+        .scroll(rune::ScrollSpec::default())
+        .px(space::SM)
+        .pb(space::SM);
+    let actions = palette.actions();
+    if !actions.is_empty() {
+        list = list.child(group_label("Actions"));
+    }
+    for action in actions {
+        list = list.child(place(Row::Action(action), action_row(s, action)));
+    }
+    for group in Group::ALL {
+        let hits = palette.group(group);
+        if !hits.is_empty() {
+            list = list.child(group_label(group.label()));
+        }
+        for i in hits {
+            list = list.child(place(Row::Hit(i), hit_row(s, &palette.hits[i])));
+        }
+    }
+    let input = text_input(&palette.edit, font(TypeRole::Caption, 0.0))
+        .key("search-input")
+        .label("Search media and actions")
+        .single_line()
+        .autofocus()
+        .placeholder("Search", c(p().text_secondary))
+        .color(c(p().text_primary))
+        .grow(1.0)
+        .min_w(0.0)
+        .on_edit_opt(|s: &mut DesktopState| s.search_palette_mut().map(|palette| &mut palette.edit))
+        .on_input_change(|s: &mut DesktopState, _: &mut Tx| s.search_changed())
+        // The field keeps focus while the arrows move through the results.
+        .on_key_preview(|s: &mut DesktopState, ev, tx| {
+            match ev.key {
+                Key::Up | Key::Down => {
+                    if let Some(palette) = s.search_palette_mut() {
+                        palette.step(ev.key == Key::Down);
+                        tx.scroll_into_view(format!("search-row-{}", palette.cursor));
+                    }
+                }
+                Key::Enter => s.choose_cursor(),
+                _ => return false,
+            }
+            true
+        });
+    let card = floating(
+        col()
+            .key("search-palette")
+            .role("dialog")
+            .label("Search and actions")
+            .modal(true, DesktopState::dismiss_panel)
+            .w(WIDTH)
+            .clip_rounded(tokens::sheet_radius()),
+        tokens::sheet_radius(),
+    )
+    .child(
+        row()
+            .w_full()
+            .h(space::XL * 2.0)
+            .items_center()
+            .gap(space::SM)
+            .px(space::LG + space::XS / 2.0)
+            .child(icon(&ICON_SEARCH, space::LG).color(c(p().text_secondary)))
+            .child(input),
+    )
+    .child(list)
+    .children(status(palette, rows.is_empty()))
+    .child(footer());
+    row()
+        .pin(Some(0.0), Some(TOP), Some(0.0), None)
+        .justify_center()
+        .child(card)
+}
+
+fn group_label(label: &str) -> El {
+    text(label.to_owned())
+        .role("heading")
+        .px(space::SM)
+        .pt(space::MD)
+        .pb(space::SM)
+        .font(font(TypeRole::Overline, 100.0))
+        .color(c(p().text_secondary))
+}
+
+fn action_row(s: &DesktopState, action: Action) -> El {
+    let glyph: &'static Icon = match action {
+        Action::Home => &ICON_HOME,
+        Action::Watchlist => &ICON_BOOKMARK,
+        Action::Appearance => &ICON_SETTINGS,
+        Action::Scheme(Scheme::Light) => &ICON_SUN,
+        Action::Scheme(Scheme::Dark) => &ICON_MOON,
+        Action::Scheme(Scheme::System) => &ICON_MONITOR,
+    };
+    let current = matches!(action, Action::Scheme(scheme) if scheme == s.prefs.scheme);
+    row()
+        .label(action.label())
+        .h(ROW_H)
+        .child(icon(glyph, space::LG).color(c(p().text_secondary)))
+        .child(
+            text(action.label())
+                .grow(1.0)
+                .font(font(TypeRole::Caption, 0.0))
+                .color(c(p().text_primary)),
+        )
+        .children(current.then(|| {
+            icon(&ICON_CHECK, space::LG)
+                .role("img")
+                .label("Current mode")
+                .color(c(p().text_secondary))
+        }))
+}
+
+/// Series or artist, episode code, year and type.
+fn describe(item: &Metadata) -> String {
+    let kind = item.kind();
+    let parent = match kind {
+        Kind::Episode => item.grandparent_title.clone(),
+        Kind::Track | Kind::Album => item
+            .grandparent_title
+            .clone()
+            .or_else(|| item.parent_title.clone()),
+        _ => None,
+    };
+    [
+        parent,
+        item.episode_code(),
+        item.year.map(|year| year.to_string()),
+        Some(kind.label().to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn hit_row(s: &DesktopState, hit: &Hit) -> El {
+    let size = space::XL + space::SM;
+    let (title, detail, art) = match &hit.what {
+        Found::Title(item) => {
+            let (key, path) = item.poster();
+            let kind = item.kind().media();
+            let art = match path {
+                Some(path) => browse::wanted(
+                    s,
+                    &format!("{}:{key}", hit.machine),
+                    kind,
+                    ArtSlot::Tile,
+                    path,
+                    ArtSource::Machine(hit.machine.clone()),
+                ),
+                None => Art::Missing(kind_icon(kind)),
+            };
+            (
+                item.title.as_str(),
+                describe(item),
+                art_box(&art, size, size),
+            )
+        }
+        Found::Person(person) => (
+            person.name.as_str(),
+            "Person".to_owned(),
+            browse::face(s, &person.name, person.thumb.as_deref(), size),
+        ),
+    };
+    row()
+        .label(format!("{title}, {detail}, on {}", hit.server))
+        .h(HIT_H)
+        .child(art)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(title.to_owned())
+                        .font(font(TypeRole::Caption, 100.0))
+                        .color(c(p().text_primary))
+                        .truncate(),
+                )
+                .child(small(detail)),
+        )
+        .child(small(hit.server.clone()).max_w(space::XL * 6.0))
+}
+
+fn small(line: String) -> El {
+    text(line)
+        .font(font(TypeRole::Overline, 0.0))
+        .color(c(p().text_secondary))
+        .truncate()
+}
+
+fn status(palette: &Palette, nothing: bool) -> Option<El> {
+    if palette.searching {
+        return Some(
+            el().w_full()
+                .py(space::MD)
+                .center()
+                .role("status")
+                .label("Searching every server")
+                .child(spinner(space::LG).color(c(p().text_secondary))),
+        );
+    }
+    if palette.query().is_empty() {
+        return None;
+    }
+    let line = if palette.failed {
+        "Media search failed. Try another search. App actions are still available.".to_owned()
+    } else if nothing {
+        format!("No results for “{}”", palette.query())
+    } else {
+        return None;
+    };
+    Some(
+        text(line)
+            .key("search-status")
+            .role("status")
+            .w_full()
+            .wrap()
+            .align(rune::Align::Center)
+            .px(space::LG)
+            .py(space::XL)
+            .font(font(TypeRole::Caption, 0.0))
+            .color(c(p().text_secondary)),
+    )
+}
+
+fn footer() -> El {
+    let cap = |body: El| {
+        el().min_w(space::LG + space::XS)
+            .h(space::LG + space::XS)
+            .px(space::XS)
+            .center()
+            .radius(space::XS)
+            .fill(c(p().surface3))
+            .child(body)
+    };
+    let arrow = |glyph| cap(icon(glyph, space::MD).color(c(p().text_primary)));
+    let word = |word: &'static str, ink| {
+        text(word)
+            .font(font(TypeRole::Overline, 100.0))
+            .color(c(ink))
+    };
+    let named = |name| cap(word(name, p().text_primary));
+    let hint = |caps: Vec<El>, label| {
+        row()
+            .items_center()
+            .gap(space::SM - space::XS / 2.0)
+            .children(caps)
+            .child(word(label, p().text_secondary))
+    };
+    row()
+        .w_full()
+        .h(space::XL + space::LG)
+        .items_center()
+        .gap(space::MD)
+        .px(space::LG)
+        .fill(a(p().surface3, veil::GLASS / 2.0))
+        .child(hint(
+            vec![arrow(&ICON_ARROW_UP), arrow(&ICON_ARROW_DOWN)],
+            "Navigate",
+        ))
+        .child(hint(vec![named("Enter")], "Select"))
+        .child(hint(vec![named("Esc")], "Close"))
+}

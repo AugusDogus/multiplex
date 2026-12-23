@@ -1,15 +1,16 @@
 //! One worker owns the blocking TLS, WebSocket and player handles. Rune only
 //! consumes snapshots and sends intent, including while a PIN is being linked.
 use crate::{
-    artwork::{ArtworkCache, TileRequest, prefetch_artwork, take_staged},
+    artwork::{ArtRequest, ArtworkCache, prefetch_artwork, take_staged},
     catalog::{
-        Catalog, Collection, Entry, PlaybackDetails, Playlist, PlaylistType, SectionHub,
-        WatchlistItem, resume_ms,
+        Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page, PlaybackDetails,
+        Playlist, PlaylistType, SearchPage, WatchlistItem, resume_ms,
     },
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
+    metadata::Metadata,
     net::{
-        Client, Error, PinnedSource, PlexTracks, Result, Room, Session, TrackPlayback,
+        Account, Client, Error, PinnedSource, PlexTracks, Result, Room, Session, TrackPlayback,
         room_rating_key,
     },
     playback::{MpvIpcBackend, PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState},
@@ -18,10 +19,11 @@ use crate::{
     state::{SignIn, WatchTogetherState, media_item_duration_ms, media_item_title},
     syncplay_ws::Syncplay,
 };
-use mpx_core_rs::SyncplayAction;
+use mpx_core_rs::{LibraryMeta, LibraryQuery, SyncplayAction};
 use mpx_protocol::{LibraryShelf, MediaItem, MediaKind};
 use rune::Waker;
 use std::{
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Weak,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -31,10 +33,38 @@ use std::{
 };
 
 pub(crate) enum SectionContent {
-    Hubs(Result<Vec<SectionHub>>),
+    Hubs(Result<Vec<Hub>>),
     Collections(Result<Vec<Collection>>),
     Playlists(Result<Vec<Playlist>>),
+    Categories(Result<Vec<Category>>),
 }
+
+/// Where a full-page grid's titles come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ListSource {
+    /// A hub or person, by the path the server gave for it.
+    Path(String),
+    Collection(String),
+    Playlist(String),
+}
+
+/// Where a queued title goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueueEnd {
+    Next,
+    Last,
+}
+
+/// What to open on a server once it connects.
+pub(crate) enum Opening {
+    /// A library section's key.
+    Library(String),
+    Item(Box<Metadata>),
+    List(String, ListSource),
+}
+
+/// The speed a press and hold plays at.
+const HOLD_RATE: f64 = 2.0;
 
 /// Servers without a feature answer 403 or 404 for it, which means there is nothing to list.
 fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
@@ -45,12 +75,13 @@ fn or_empty<T>(result: Result<Vec<T>>) -> Result<Vec<T>> {
 }
 
 pub(crate) enum LibraryCommand {
-    Collection(String, String),
-    Playlist(Playlist),
     ChoosePlaylist(String, PlaylistType),
     CreatePlaylist(String, PlaylistType, String),
     AddToPlaylist(String, String),
     DeletePlaylist(String),
+    RenamePlaylist(String, String),
+    /// Moves an item of a playlist to follow another, or to the top.
+    MovePlaylistItem(String, String, Option<String>),
     SetWatchlist(String, bool),
     RemoveRecent(String),
 }
@@ -65,10 +96,8 @@ pub(crate) enum Command {
     /// Stop waiting for the current PIN. `RetryPin` asks for a new one.
     CancelPin,
     Rooms(Weak<()>),
-    /// Tile images for hubs, collections and playlists.
-    Tiles(Weak<()>, Vec<TileRequest>),
-    /// Posters for Watchlist titles this server does not have.
-    WatchlistTiles(Weak<()>, Vec<TileRequest>),
+    /// Images a view drew without.
+    Art(Weak<()>, Vec<ArtRequest>),
     /// Posters for rooms whose title is not on a loaded shelf, as `(room id, rating key)`.
     RoomPosters(Weak<()>, Vec<(String, String)>),
     Friends,
@@ -76,14 +105,32 @@ pub(crate) enum Command {
     Download(Box<MediaItem>),
     Sync(Vec<Saved>),
     Create(Box<MediaItem>, Vec<u64>),
-    Search(String),
+    /// Searches every connected server.
+    Search(Weak<()>, String),
     Section(Arc<PinnedSource>, MediaKind, Weak<()>),
+    /// A library's grid. Without a query, the server's own types and sorts decide it.
+    Grid(Weak<()>, Arc<PinnedSource>, Option<LibraryQuery>),
+    FilterValues(Weak<()>, String),
+    HomeHubs(Weak<()>),
+    /// One title with its credits and what is inside it.
+    Item(Weak<()>, String),
+    List(Weak<()>, ListSource),
+    /// The raw Plex XML of a title, for Get Info.
+    Xml(Weak<()>, String),
+    Guide(Weak<()>),
+    /// Streams and tuners for the channels a refreshed guide lists.
+    Tuners(HashMap<String, String>, HashMap<String, String>),
+    Queue(Box<MediaItem>, QueueEnd),
+    AutoPlay(bool),
+    /// Plays at double speed while the video is pressed.
+    Hold(bool),
     Library(uuid::Uuid, LibraryCommand),
     Watchlist(Weak<()>),
-    Children(String, String),
     Switch(usize),
     /// Connect to the library's server, then open it.
     OpenLibrary(Arc<PinnedSource>),
+    /// Connect to the server with this machine identifier, then open something on it.
+    OpenElsewhere(String, Opening),
     /// List the libraries of the server with this machine identifier.
     ServerLibraries(Weak<()>, String),
     /// Pin or unpin a library on any server, for the account that asked.
@@ -113,12 +160,12 @@ pub(crate) struct Installed {
     /// Index in `servers` of the server the catalog came from.
     pub active: Option<usize>,
     /// Plex account the servers and pins belong to.
-    pub account: u64,
-    /// Section to open first, when a library on this server was chosen from another one.
-    pub open: Option<String>,
+    pub account: Account,
+    /// What to open first, when it was chosen while another server was connected.
+    pub open: Option<Opening>,
 }
 impl Installed {
-    fn new(session: &Session, catalog: Catalog, open: Option<String>) -> Self {
+    fn new(session: &Session, catalog: Catalog, open: Option<Opening>) -> Self {
         Self {
             catalog,
             art: take_staged(),
@@ -128,7 +175,7 @@ impl Installed {
                 .map(|s| Server::new(&s.endpoint.server_name, &s.endpoint.machine_identifier))
                 .collect(),
             active: session.server_index(&session.endpoint.machine_identifier),
-            account: session.user.id,
+            account: session.user.clone(),
             open,
         }
     }
@@ -156,14 +203,29 @@ pub(crate) enum Update {
     PinnedSources(Arc<PinnedSource>, Result<Vec<PinnedSource>>),
     SignedOut(Client),
     Section(Weak<()>, SectionContent),
-    ChoosePlaylist(String, PlaylistType, Vec<Playlist>),
+    /// The types, filters and sorts of the library being browsed.
+    Meta(Weak<()>, LibraryMeta),
+    /// The next titles of the grid that was asked for.
+    Grid(Weak<()>, Result<Page>),
+    FilterValues(Weak<()>, String, Result<Vec<FilterValue>>),
+    HomeHubs(Weak<()>, Result<Vec<Hub>>),
+    Item(Weak<()>, String, Result<Box<ItemPage>>),
+    /// The next titles of a full-page grid.
+    List(Weak<()>, Result<Page>),
+    /// One server's answer to a search, by machine identifier.
+    Found(Weak<()>, String, Result<SearchPage>),
+    /// Every server has answered.
+    SearchDone(Weak<()>),
+    Xml(Weak<()>, tempfile::NamedTempFile),
+    Guide(Weak<()>, Result<LiveTv>),
+    /// What plays next, and whether the viewer queued it.
+    Next(Option<Box<MediaItem>>, bool),
+    ChoosePlaylist(String, Vec<Playlist>),
     PlaylistsChanged(String),
     Watchlist(Weak<()>, Result<Vec<WatchlistItem>>),
     WatchlistChanged,
     RemovedRecent(String),
-    Entries(String, Arc<Vec<Entry>>),
-    Thumbnails(Weak<Vec<Entry>>, ArtworkCache),
-    Recent(Option<LibraryShelf>, crate::catalog::Synopses, ArtworkCache),
+    Recent(Option<LibraryShelf>, ArtworkCache),
     Watched(String, bool),
     Details(PlaybackDetails, rune::NativeSurface),
     Setting(Setting),
@@ -263,6 +325,9 @@ fn wait_for_retry(rx: &Receiver<Command>) -> bool {
         }
     }
 }
+
+/// How long typing must pause before a search is sent.
+const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
 type Notify = std::sync::Arc<dyn Fn(Update) + Send + Sync>;
 
@@ -611,6 +676,11 @@ struct Worker {
     playing_key: String,
     reset_rate: Option<Instant>,
     last_progress: Option<(u64, Instant)>,
+    /// Titles the viewer lined up, ahead of the following episode.
+    queue: VecDeque<MediaItem>,
+    auto_play: bool,
+    /// The speed to return to when a press and hold ends.
+    held_rate: Option<f64>,
     send: Notify,
 }
 impl Worker {
@@ -643,6 +713,9 @@ impl Worker {
             scrobble: Scrobble::default(),
             download: None,
             syncing: None,
+            queue: VecDeque::new(),
+            auto_play: true,
+            held_rate: None,
         }
     }
     fn sample_player(&mut self) -> Result<PlaybackTelemetry> {
@@ -728,12 +801,14 @@ impl Worker {
         }
         if self.room.is_none()
             && self.details.next.is_some()
+            && (self.auto_play || !self.queue.is_empty())
             && (tel.state == TransportState::Idle
                 || (tel.state == TransportState::Playing
                     && self.details.countdown(&tel) == Some(0)))
         {
             self.play_next()?;
         } else if tel.state == TransportState::Idle {
+            self.queue.clear();
             self.stop();
             self.refresh_recent()?;
         } else {
@@ -752,8 +827,57 @@ impl Worker {
         if self.room.is_some() {
             return Err(Error::Media);
         }
-        let next = self.details.next.take().ok_or(Error::Media)?;
-        self.load(&MediaItem::Tv(*next), false)
+        let next = match self.queue.pop_front() {
+            Some(queued) => queued,
+            None => *self.details.next.take().ok_or(Error::Media)?,
+        };
+        self.load(&next, false)
+    }
+    fn enqueue(&mut self, item: MediaItem, end: QueueEnd) -> Result<()> {
+        if self.player.is_none() || self.room.is_some() {
+            return Err(Error::Media);
+        }
+        match end {
+            QueueEnd::Next => self.queue.push_front(item),
+            QueueEnd::Last => self.queue.push_back(item),
+        }
+        self.queue_head();
+        (self.send)(Update::Next(self.details.next.clone(), true));
+        (self.send)(Update::Status(
+            match end {
+                QueueEnd::Next => "Will play next",
+                QueueEnd::Last => "Added to queue",
+            }
+            .into(),
+        ));
+        Ok(())
+    }
+    /// What the viewer queued plays before the following episode.
+    fn queue_head(&mut self) {
+        if let Some(head) = self.queue.front() {
+            self.details.next = Some(Box::new(head.clone()));
+        }
+    }
+    fn hold(&mut self, on: bool) -> Result<()> {
+        if self.room.is_some() {
+            return Ok(());
+        }
+        let Some(player) = &mut self.player else {
+            self.held_rate = None;
+            return Ok(());
+        };
+        let rate = if on {
+            if self.held_rate.is_none() {
+                self.held_rate = Some(player.telemetry().playback_rate);
+            }
+            HOLD_RATE
+        } else {
+            let Some(rate) = self.held_rate.take() else {
+                return Ok(());
+            };
+            rate
+        };
+        Ok(player.set_rate(rate)?)
     }
     fn stop_transcode(&mut self) {
         if let Some(id) = self.transcode.take()
@@ -1065,8 +1189,9 @@ impl Worker {
             plex,
         }
     }
-    fn install(&mut self, session: Session, profile: bool, open: Option<String>) -> Result<()> {
+    fn install(&mut self, session: Session, profile: bool, open: Option<Opening>) -> Result<()> {
         let catalog = session.catalog()?;
+        self.queue.clear();
         self.stop();
         if profile && self.persist_profile {
             session.persist()?;
@@ -1129,14 +1254,14 @@ impl Worker {
         }
     }
     fn refresh_recent(&mut self) -> Result<()> {
-        let (shelf, synopses) = self.session.continue_watching()?;
+        let shelf = self.session.continue_watching()?;
         let tabs = self.catalog.totals.len();
         if let Some(recent) = &shelf {
             crate::artwork::refresh_recent(&self.session, recent, self.catalog.shelves.get(tabs));
         }
         self.catalog.shelves.truncate(tabs);
         self.catalog.shelves.extend(shelf.clone());
-        (self.send)(Update::Recent(shelf, synopses, take_staged()));
+        (self.send)(Update::Recent(shelf, take_staged()));
         Ok(())
     }
     fn load(&mut self, item: &MediaItem, paused: bool) -> Result<()> {
@@ -1151,6 +1276,7 @@ impl Worker {
             PlaybackDetails::default()
         };
         self.stop();
+        self.held_rate = None;
         let surface = rune::NativeSurface::new();
         let mut player: Box<dyn LivePlayer> =
             if std::env::var("MPX_EXTERNAL_MPV").as_deref() == Ok("1") {
@@ -1193,6 +1319,10 @@ impl Worker {
         }
         self.scrobble = Scrobble::default();
         (self.send)(Update::Details(details, surface));
+        if !self.queue.is_empty() {
+            self.queue_head();
+            (self.send)(Update::Next(self.details.next.clone(), true));
+        }
         self.reset_rate = None;
         self.player = Some(player);
         self.playing = media_item_title(item);
@@ -1226,7 +1356,12 @@ impl Worker {
     fn reconnect_room(&mut self) -> Result<()> {
         let previous = self.room.as_ref().ok_or(Error::Socket)?;
         let mut connecting = previous.state.clone();
-        connecting.phase = crate::state::RoomPhase::Connecting;
+        // A room that is already playing keeps its player on screen, not its lobby.
+        connecting.phase = if connecting.phase == crate::state::RoomPhase::Started {
+            crate::state::RoomPhase::Reconnecting
+        } else {
+            crate::state::RoomPhase::Connecting
+        };
         (self.send)(Update::Room(Box::new(connecting)));
         let room = self.session.join(&previous.state.room_id)?;
         if room_rating_key(&room.source_uri, &self.session.endpoint.machine_identifier)?
@@ -1248,53 +1383,114 @@ impl Worker {
         self.room = Some(fresh);
         Ok(())
     }
-    fn entries(&self, title: String, entries: Vec<Entry>) {
-        // Opening a long season must not block transport or SyncPlay on its thumbnails.
-        let entries = Arc::new(entries);
-        let list = Arc::downgrade(&entries);
-        let requests: Vec<_> = entries
-            .iter()
-            .filter_map(|entry| {
-                let Entry::Playable(item, info) = entry else {
-                    return None;
-                };
-                if !matches!(item.as_ref(), MediaItem::Tv(_)) {
-                    return None;
-                }
-                Some((item.key().to_owned(), info.thumb.clone()?))
-            })
-            .collect();
-        (self.send)(Update::Entries(title, entries));
-        if requests.is_empty() {
-            return;
-        }
-        let session = self.session.clone();
-        let send = self.send.clone();
-        thread::spawn(move || {
-            for batch in requests.chunks(4) {
-                if list.strong_count() == 0 {
-                    break;
-                }
-                crate::artwork::prefetch_episodes(&session, batch);
-                send(Update::Thumbnails(list.clone(), take_staged()));
-            }
-        });
-    }
-    /// Loads tiles off the worker, a few at a time, until the view that asked has moved on.
-    fn fetch_artwork(
+    /// Runs one request off the worker, so a slow server never holds up playback or SyncPlay.
+    /// Its answer is dropped if the view that asked has moved on.
+    fn ask(
         &self,
         request: Weak<()>,
-        tiles: Vec<TileRequest>,
-        fetch: fn(&Session, &[TileRequest]) -> ArtworkCache,
+        ask: impl FnOnce(&Session, Weak<()>) -> Update + Send + 'static,
     ) {
         let session = self.session.clone();
         let send = self.send.clone();
         thread::spawn(move || {
-            for batch in tiles.chunks(4) {
+            if request.strong_count() > 0 {
+                send(ask(&session, request));
+            }
+        });
+    }
+    /// Reads a list page by page until it ends, fails, or nobody is looking at it.
+    fn page_through(
+        send: &Notify,
+        request: &Weak<()>,
+        wrap: fn(Weak<()>, Result<Page>) -> Update,
+        read: impl Fn(usize) -> Result<Page>,
+    ) {
+        let mut start = 0;
+        while request.strong_count() > 0 {
+            let page = read(start);
+            let more = page.as_ref().is_ok_and(|page| {
+                start += page.items.len();
+                !page.items.is_empty() && start < page.total
+            });
+            send(wrap(request.clone(), page));
+            if !more {
+                break;
+            }
+        }
+    }
+    fn list(&self, request: Weak<()>, source: ListSource) {
+        let session = self.session.clone();
+        let send = self.send.clone();
+        thread::spawn(move || {
+            let path = match source {
+                ListSource::Path(path) => path,
+                ListSource::Collection(key) => format!("/library/collections/{key}/children"),
+                ListSource::Playlist(key) => format!("/playlists/{key}/items"),
+            };
+            Self::page_through(&send, &request, Update::List, |start| {
+                session.list(&path, start)
+            });
+        });
+    }
+    fn grid(&self, request: Weak<()>, source: Arc<PinnedSource>, query: Option<LibraryQuery>) {
+        let session = self.session.clone();
+        let send = self.send.clone();
+        thread::spawn(move || {
+            let section = &source.directory_id;
+            let query = match query {
+                Some(query) => query,
+                None => {
+                    // A server without `Meta` still lists its titles by name.
+                    let meta = session.library_meta(section).unwrap_or_default();
+                    let query = meta.default_query().unwrap_or_else(|| {
+                        let number = crate::catalog::item_type(&source).unwrap_or(1);
+                        LibraryQuery::new(number, None)
+                    });
+                    send(Update::Meta(request.clone(), meta));
+                    query
+                }
+            };
+            Self::page_through(&send, &request, Update::Grid, |start| {
+                session.library_page(section, &query, start)
+            });
+        });
+    }
+    /// Asks every connected server at once. Each answers in its own time, and one that fails does
+    /// not hide the others.
+    fn search(&self, request: Weak<()>, query: String) {
+        let session = self.session.clone();
+        let send = self.send.clone();
+        thread::spawn(move || {
+            thread::sleep(SEARCH_DELAY);
+            if request.strong_count() == 0 {
+                return;
+            }
+            thread::scope(|scope| {
+                for (index, server) in session.servers.iter().enumerate() {
+                    let (session, send, request, query) = (&session, &send, &request, &query);
+                    scope.spawn(move || {
+                        let found = session.switched(index).and_then(|s| s.search(query));
+                        let machine = server.endpoint.machine_identifier.clone();
+                        send(Update::Found(request.clone(), machine, found));
+                    });
+                }
+            });
+            send(Update::SearchDone(request));
+        });
+    }
+    /// Loads images off the worker, a few at a time, until the server they are for is left.
+    fn fetch_artwork(&self, request: Weak<()>, wanted: Vec<ArtRequest>) {
+        let session = self.session.clone();
+        let send = self.send.clone();
+        thread::spawn(move || {
+            for batch in wanted.chunks(4) {
                 if request.strong_count() == 0 {
                     break;
                 }
-                send(Update::Artwork(request.clone(), fetch(&session, batch)));
+                send(Update::Artwork(
+                    request.clone(),
+                    crate::artwork::fetch(&session, batch),
+                ));
             }
         });
     }
@@ -1305,16 +1501,10 @@ impl Worker {
     }
     fn library_command(&mut self, command: LibraryCommand) -> Result<()> {
         match command {
-            LibraryCommand::Collection(key, title) => {
-                self.entries(title, self.session.collection_children(&key)?)
-            }
-            LibraryCommand::Playlist(list) => {
-                self.entries(list.title, self.session.playlist_items(&list.rating_key)?)
-            }
             LibraryCommand::ChoosePlaylist(key, kind) => {
                 let mut lists = self.session.playlists(kind)?;
                 lists.retain(|list| !list.smart);
-                (self.send)(Update::ChoosePlaylist(key, kind, lists));
+                (self.send)(Update::ChoosePlaylist(key, lists));
             }
             LibraryCommand::CreatePlaylist(key, kind, title) => {
                 let list = self.session.create_playlist(kind, &title, &key)?;
@@ -1327,6 +1517,15 @@ impl Worker {
             LibraryCommand::DeletePlaylist(key) => {
                 self.session.delete_playlist(&key)?;
                 (self.send)(Update::PlaylistsChanged("Playlist deleted.".into()));
+            }
+            LibraryCommand::RenamePlaylist(key, title) => {
+                self.session.rename_playlist(&key, &title)?;
+                (self.send)(Update::PlaylistsChanged(format!("Renamed to {title}.")));
+            }
+            LibraryCommand::MovePlaylistItem(key, item, after) => {
+                self.session
+                    .move_playlist_item(&key, &item, after.as_deref())?;
+                (self.send)(Update::PlaylistsChanged(String::new()));
             }
             LibraryCommand::SetWatchlist(key, add) => {
                 self.session.set_watchlist(&key, add)?;
@@ -1347,8 +1546,19 @@ impl Worker {
             Command::Sync(_)
                 | Command::Rooms(_)
                 | Command::RoomPosters(..)
-                | Command::Tiles(..)
-                | Command::WatchlistTiles(..)
+                | Command::Art(..)
+                | Command::Grid(..)
+                | Command::FilterValues(..)
+                | Command::HomeHubs(_)
+                | Command::Item(..)
+                | Command::List(..)
+                | Command::Guide(_)
+                | Command::Xml(..)
+                | Command::Tuners(..)
+                | Command::Search(..)
+                | Command::Profiles
+                | Command::AutoPlay(_)
+                | Command::Hold(_)
                 | Command::Ready(_)
                 | Command::Section(..)
                 | Command::ServerLibraries(..)
@@ -1391,15 +1601,31 @@ impl Worker {
                 self.install(
                     self.session.switched(index)?,
                     false,
-                    Some(source.directory_id.clone()),
+                    Some(Opening::Library(source.directory_id.clone())),
                 )?
+            }
+            Command::OpenElsewhere(machine, open) => {
+                let index = self
+                    .session
+                    .server_index(&machine)
+                    .ok_or(Error::Discovery)?;
+                self.install(self.session.switched(index)?, false, Some(open))?
             }
             Command::Next => self.play_next()?,
             Command::Dismiss => {
+                self.queue.clear();
                 self.details.next = None;
                 (self.send)(Update::Dismissed);
             }
-            Command::Profiles => (self.send)(Update::Profiles(self.session.profiles()?)),
+            // Read ahead for the user menu. Without them it only leaves out the profile list.
+            Command::Profiles => {
+                let (session, send) = (self.session.clone(), self.send.clone());
+                thread::spawn(move || {
+                    if let Ok(profiles) = session.profiles() {
+                        send(Update::Profiles(profiles));
+                    }
+                });
+            }
             Command::Profile(id, pin) => self.install(
                 self.session.switch_profile(&id, pin.as_deref())?,
                 true,
@@ -1419,12 +1645,40 @@ impl Worker {
                     send(Update::Artwork(request, art));
                 });
             }
-            Command::Tiles(request, tiles) => {
-                self.fetch_artwork(request, tiles, crate::artwork::fetch_tiles)
+            Command::Art(request, wanted) => self.fetch_artwork(request, wanted),
+            Command::Grid(request, source, query) => {
+                if self.owns(&source) {
+                    self.grid(request, source, query);
+                }
             }
-            Command::WatchlistTiles(request, tiles) => {
-                self.fetch_artwork(request, tiles, crate::artwork::fetch_discover_tiles)
+            Command::FilterValues(request, key) => self.ask(request, move |session, request| {
+                let values = session.filter_values(&key);
+                Update::FilterValues(request, key, values)
+            }),
+            Command::HomeHubs(request) => self.ask(request, |session, request| {
+                Update::HomeHubs(request, session.home_hubs())
+            }),
+            Command::Item(request, key) => self.ask(request, move |session, request| {
+                let page = session.item_page(&key).map(Box::new);
+                Update::Item(request, key, page)
+            }),
+            // Get Info is complete without it, so a failure only leaves View XML out.
+            Command::Xml(request, key) => {
+                let (session, send) = (self.session.clone(), self.send.clone());
+                thread::spawn(move || {
+                    if let Ok(file) = session.xml(&key) {
+                        send(Update::Xml(request, file));
+                    }
+                });
             }
+            Command::List(request, source) => self.list(request, source),
+            Command::Guide(request) => self.ask(request, |session, request| {
+                Update::Guide(request, session.live_tv())
+            }),
+            Command::Tuners(parts, tuners) => self.catalog.set_tuners(parts, tuners),
+            Command::Queue(item, end) => self.enqueue(*item, end)?,
+            Command::AutoPlay(on) => self.auto_play = on,
+            Command::Hold(on) => self.hold(on)?,
             Command::Friends => (self.send)(Update::Friends(self.session.friends()?)),
             Command::Invite(id, users) => {
                 let room = self.room.as_ref().ok_or(Error::Socket)?;
@@ -1494,12 +1748,7 @@ impl Worker {
                 }
             }
             Command::Section(source, kind, request) => {
-                if !self
-                    .catalog
-                    .sections
-                    .get(&source.directory_id)
-                    .is_some_and(|s| Arc::ptr_eq(s, &source))
-                {
+                if !self.owns(&source) {
                     return Ok(());
                 }
                 let session = self.session.clone();
@@ -1520,6 +1769,10 @@ impl Worker {
                             .map_or(Ok(vec![]), |kind| or_empty(session.playlists(kind)));
                         publish(SectionContent::Playlists(playlists));
                     }
+                    if request.strong_count() > 0 {
+                        let categories = or_empty(session.categories(key));
+                        publish(SectionContent::Categories(categories));
+                    }
                 });
             }
             Command::Library(id, command) => {
@@ -1533,10 +1786,7 @@ impl Worker {
                 let send = self.send.clone();
                 thread::spawn(move || send(Update::Watchlist(request, session.watchlist())));
             }
-            Command::Search(query) => {
-                self.entries(format!("Results for {query}"), self.session.search(&query)?)
-            }
-            Command::Children(key, title) => self.entries(title, self.session.children(&key)?),
+            Command::Search(request, query) => self.search(request, query),
             Command::Watched(key, watched) => {
                 if watched {
                     self.session.scrobble(&key)?;
@@ -1550,6 +1800,7 @@ impl Worker {
             // Only Leave Room ends a room. The UI docks the player instead of closing it.
             Command::Close if self.room.is_some() => {}
             Command::Close | Command::Leave => {
+                self.queue.clear();
                 self.stop();
                 self.refresh_recent()?;
             }
@@ -1560,6 +1811,7 @@ impl Worker {
                     }
                     return self.handle(Command::Pause(false));
                 }
+                self.queue.clear();
                 self.load(&item, false)?
             }
             Command::Create(item, users) => {
@@ -1651,6 +1903,13 @@ impl Worker {
             Command::Stop | Command::SignOut | Command::RetryPin | Command::CancelPin => {}
         }
         Ok(())
+    }
+    /// Whether a library belongs to the server now connected, rather than one just left.
+    fn owns(&self, source: &Arc<PinnedSource>) -> bool {
+        self.catalog
+            .sections
+            .get(&source.directory_id)
+            .is_some_and(|known| Arc::ptr_eq(known, source))
     }
     fn detach_room(&mut self) -> Option<WatchTogetherState> {
         let room = self.room.take()?;
@@ -1763,7 +2022,7 @@ mod tests {
     fn a_title_that_never_played_keeps_its_resume_point() -> TestResult {
         with_fixture(|worker, _| {
             let resume = |worker: &Worker| -> Result<Option<u64>> {
-                let recent = worker.session.continue_watching()?.0;
+                let recent = worker.session.continue_watching()?;
                 Ok(recent.and_then(|shelf| shelf.items.first().map(resume_ms)))
             };
             worker.session.timeline("101", "paused", 25_200, 120_000)?;
@@ -2561,13 +2820,9 @@ mod tests {
     #[test]
     fn preroll_commit_preserves_up_next_dismissal() -> TestResult {
         with_fixture(|worker, fx| {
-            let Some(Entry::Playable(item, _)) = worker.session.children("205")?.pop() else {
-                return Err("missing fixture episode".into());
-            };
-            let MediaItem::Tv(episode) = *item else {
-                return Err("expected a TV episode".into());
-            };
-            worker.details.next = Some(Box::new(episode));
+            let episode = worker.session.children("205")?.pop();
+            let episode = episode.and_then(|item| item.playable("multiplex-local-pms"));
+            worker.details.next = Some(Box::new(episode.ok_or("missing fixture episode")?));
             let preroll = pending_audio_switch(worker, fx)?;
             worker.handle(Command::Dismiss)?;
             assert!(worker.details.next.is_none());

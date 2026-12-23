@@ -10,14 +10,18 @@ pub mod headless;
 pub mod in_window;
 mod live;
 mod mcp;
+pub mod metadata;
 pub mod net;
+mod network;
 mod overlays;
 pub mod playback;
+pub mod prefs;
 pub mod quality;
 pub mod servers;
 pub mod state;
 mod subtitles;
 pub mod syncplay_ws;
+pub mod themes;
 pub mod tokens;
 pub mod view;
 
@@ -45,13 +49,13 @@ fn on_key(state: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let handled = state.handle_key(&ev.key);
-    if handled && let state::Panel::List { cursor, .. } = &state.panel {
-        tx.scroll_into_view(format!("result-{cursor}"));
+    if handled && let Some(palette) = state.search_palette() {
+        tx.scroll_into_view(format!("search-row-{}", palette.cursor));
     } else if handled && state.screen == state::Screen::Rooms && state.room.room_id.is_empty() {
         tx.scroll_into_view(format!("join-room-{}", state.invitation_cursor));
     } else if handled
         && state.focus_visible
-        && !state.details
+        && state.open_item().is_none()
         && !state.player_open()
         && let FocusTarget::ShelfTile {
             shelf_idx,
@@ -72,21 +76,15 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
         poll: Some(|state, _, _| state.poll_live()),
         scenes: &[
             ("home", |s: &mut DesktopState| {
-                s.show_room_panel = false;
                 s.show_transport_overlay =
                     s.player.is_some() || (s.is_live() && !s.room.room_id.is_empty());
                 s.focus = FocusTarget::HeroCta;
             }),
             ("room", |s: &mut DesktopState| {
-                s.show_room_panel = true;
+                s.open_rooms();
                 s.show_transport_overlay = true;
-                s.focus = FocusTarget::ShelfTile {
-                    shelf_idx: 0,
-                    tile_idx: 0,
-                };
             }),
             ("player", |s: &mut DesktopState| {
-                s.show_room_panel = true;
                 s.show_transport_overlay = true;
                 s.select_tile(1, 0);
                 use playback::{PlaybackBackend, VideoSurface};

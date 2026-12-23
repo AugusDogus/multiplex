@@ -113,7 +113,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let catalog = session.catalog()?;
             prefetch_artwork(&session, &catalog);
             state.hydrate(catalog, WatchTogetherState::empty(session.device(), &[]));
-            state.show_room_panel = false;
         }
         state
     } else {

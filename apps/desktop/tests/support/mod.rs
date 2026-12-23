@@ -239,6 +239,7 @@ pub fn serve_catalog(
                 json!({"settings":[{"id":"other","type":"json","value":"{}"},
                     {"id":"experience","type":"json","value":experience.to_string()}]})
             }
+            ("GET", "/api/v2/home/users") => json!({"users":[]}),
             ("POST", "/api/v2/user/settings") => {
                 assert_eq!(query, "sharedSettings=1");
                 assert_eq!(header("content-type:"), Some("application/json"));
@@ -451,6 +452,21 @@ pub fn serve_catalog(
                 offset = 0;
                 json!({})
             }
+            // What a library holds and how it sorts, asked for before its grid.
+            ("GET", path)
+                if path.starts_with("/library/sections/") && query.starts_with("includeMeta=1") =>
+            {
+                json!({"MediaContainer":{"Meta":{"Type":[
+                    {"key":format!("{path}?type=2"),"type":"show","title":"TV Shows","active":true,
+                     "Sort":[{"key":"titleSort","title":"Title","defaultDirection":"asc","active":true,"activeDirection":"asc"}]}
+                ]}}})
+            }
+            ("GET", path) if path.ends_with("/categories") => json!({"MediaContainer":{"size":0}}),
+            ("GET", "/hubs") => json!({"MediaContainer":{"Hub":[{
+                "hubIdentifier":"home.movies.recent","type":"movie","title":"Recently Added Movies",
+                "key":"/hubs/home/recentlyAdded?type=1","size":1,"more":true,
+                "Metadata":[{"ratingKey":"101","type":"movie","title":"First Light","thumb":"/thumb/0"}]
+            }]}}),
             ("GET", "/hubs/search") => {
                 assert_eq!(query, "query=Time+%26+Space");
                 json!({"MediaContainer":{"Hub":[{"Metadata":[{"type":"show","ratingKey":"201","title":"Time & Space"}]}]}})
@@ -463,7 +479,14 @@ pub fn serve_catalog(
                 playable("206", "episode", "Pilot", "/pilot.mp4")
             }
             // The room's own title, looked up for its Home poster when no shelf has loaded it.
-            ("GET", "/library/metadata/101") => playable("101", "movie", "Desktop movie", "/movie"),
+            ("GET", "/library/metadata/101") => {
+                let part = if clip.is_some() {
+                    "/library/parts/42/video.mp4"
+                } else {
+                    "/movie"
+                };
+                playable("101", "movie", "Desktop movie", part)
+            }
             ("GET", "/library/metadata/206") => {
                 assert_eq!(query, "includeMarkers=1");
                 let mut page = playable("206", "episode", "Pilot", "/pilot.mp4");
@@ -563,7 +586,7 @@ pub fn serve_catalog(
                         )?;
                         continue;
                     }
-                    _ => return Err("unexpected transcode parameters".into()),
+                    _ => return Err(format!("unexpected transcode parameters {query}").into()),
                 };
                 let mut bytes = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::new_rgb8(width, height)
@@ -657,7 +680,18 @@ pub fn serve_catalog(
                 )?;
                 break;
             }
-            _ => return Err(format!("unexpected {method} {path}").into()),
+            // Titles read ahead while the pointer passes over them, which no test looks at.
+            ("GET", path) if path.starts_with("/library/metadata/") => {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )?;
+                continue;
+            }
+            _ => {
+                eprintln!("The scripted server has no reply for {method} {target}");
+                return Err(format!("unexpected {method} {path}").into());
+            }
         };
         let payload = value.to_string();
         write!(

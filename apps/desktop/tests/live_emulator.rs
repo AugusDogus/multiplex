@@ -5,7 +5,7 @@ use mpx_desktop::{
     headless::{accessibility_json_string, render_headless_png},
     headless_runtime,
     net::{Client, Error, Session},
-    state::{LibraryTab, Screen},
+    state::{HomeRow, LibraryPivot, LibraryTab, Screen},
     syncplay_ws::Syncplay,
 };
 use mpx_protocol::MediaKind;
@@ -85,7 +85,11 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
         MediaKind::Music,
         MediaKind::Photo,
     ]) {
-        let item = shelf.items.first().ok_or("missing playable item")?;
+        let Some(item) = shelf.items.first() else {
+            // A TV library lists its shows, which are not played themselves.
+            assert!(kind == MediaKind::Tv && !catalog.shows.is_empty());
+            continue;
+        };
         assert_eq!(item.media_kind(), kind);
         let url = host.playback_url(&catalog, item)?;
         assert!(url.as_str().starts_with(origin));
@@ -167,9 +171,12 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
     let report = render_headless_png(&mut rt, 1280, 720, &dir.path().join("live.png"))?;
     assert!(report.png_bytes > 4096 && report.distinct_rgb_samples >= 8);
     let tree = accessibility_json_string(&rt);
-    assert!(tree.contains("First Light") && tree.contains("Viewer"));
-    assert!(rt.find("room-controls").is_some());
-    assert!(tree.contains("Leave Room"));
+    assert!(tree.contains("First Light"));
+    rt.update(|state, _| state.open_rooms());
+    settle(&mut rt);
+    let tree = accessibility_json_string(&rt);
+    assert!(tree.contains("Viewer") && tree.contains("2 invited"));
+    assert!(rt.find("room-leave").is_some());
     assert!(rt.find("room-chat").is_none() && rt.find("room-reactions").is_none());
     for tab in 1..=5 {
         rt.key(rune::KeyEvent {
@@ -182,17 +189,10 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
             rt.state.shelves[rt.state.library_shelves()[tab - 1]].kind
         );
         rt.key(rune::KeyEvent {
-            key: rune::Key::Enter,
-            mods: rune::Mods::default(),
-        });
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.details);
-        rt.key(rune::KeyEvent {
             key: rune::Key::Escape,
             mods: rune::Mods::default(),
         });
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.details);
     }
     drop(b);
     guest.leave(&id)?;
@@ -214,7 +214,7 @@ fn mixed_section_responses_and_paginated_watchlist() -> TestResult {
     assert_eq!(hubs[0].title, "New");
     assert_eq!(hubs[0].hub_identifier, None);
     assert_eq!(hubs[0].kind, None);
-    assert_eq!(hubs[0].entries[0].key(), "201");
+    assert_eq!(hubs[0].items[0].rating_key, "201");
     for (kind, expected) in [
         (PlaylistType::Audio, "Songs"),
         (PlaylistType::Photo, "Photos"),
@@ -324,7 +324,9 @@ fn interactive_room_shortcuts() -> TestResult {
     };
     wait(&mut state, |s| s.shelves.len() >= 5)?;
     state.handle_key(&Key::Text("r".into()));
-    assert!(state.show_room_panel);
+    assert!(state.is_room_visible());
+    let movie = state.shelves[0].items[0].clone();
+    state.open_metadata(&(&movie).into());
     state.handle_key(&Key::Text("n".into()));
     wait(&mut state, |s| s.room.lobby.everyone_present())?;
     let id = state.room.room_id.clone();
@@ -332,9 +334,7 @@ fn interactive_room_shortcuts() -> TestResult {
     assert!(!state.handle_key(&Key::Text("y".into())));
     state.handle_key(&Key::Text("l".into()));
     wait(&mut state, |s| s.room.room_id.is_empty())?;
-    state.handle_key(&Key::Text("j".into()));
-    state.handle_key(&Key::Text(id.clone()));
-    state.handle_key(&Key::Enter);
+    state.join_room(&id);
     wait(&mut state, |s| !s.room.room_id.is_empty())?;
     assert_eq!(state.room.room_id, id);
     Ok(())
@@ -398,44 +398,53 @@ fn continue_watching_shows_posters_and_opens_details() -> TestResult {
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
     rt.state
         .hydrate(catalog, mpx_desktop::state::WatchTogetherState::demo());
-    let tab = rt.state.selection.0;
-    let shelf = &rt.state.shelves[tab];
-    assert_eq!(shelf.shelf_id, "recent");
+    let shelf = rt
+        .state
+        .shelves
+        .iter()
+        .find(|shelf| shelf.shelf_id == "recent")
+        .ok_or("missing Continue Watching")?;
     assert_eq!(
         rt.state.art.pixels(&shelf.items[0], ArtSlot::Tile).size(),
         (2, 3)
     );
-    // The episode's tile is its series poster, not its own frame.
-    assert_eq!(
-        rt.state.art.pixels(&shelf.items[1], ArtSlot::Tile).size(),
-        (4, 6)
-    );
-    rt.state.browse(tab, 1);
     rt.frame(0.);
-    let key = format!("tile-art-{tab}-0");
+    // Continue Watching leads Home, with each episode behind its series poster.
+    assert_eq!(rt.state.home_rows()[0], HomeRow::ContinueWatching);
+    assert!(rt.find("shelf-recent").is_some());
     let [_, _, w, h] = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_ref() == Some(&key))
-        .ok_or("missing still")?
+        .find(|e| e.key.as_deref() == Some("tile-art-0-1"))
+        .ok_or("missing poster")?
         .rect;
     assert!((w / h - 2. / 3.).abs() < 0.02);
     let tree = accessibility_json_string(&rt);
-    assert!(tree.contains("S1 · E2 · Orbit"));
+    assert!(tree.contains("Launch, Orbit, S1 · E2"));
     assert!(!tree.contains("The crew reaches orbit."));
-    assert!(rt.find("download").is_none());
+    assert!(rt.find("details-share").is_none());
 
-    // Opening the episode replaces Home with its own page and its own summary.
-    rt.click(&format!("tile-{tab}-1"));
+    // Opening the episode replaces Home with its own page, led by its series.
+    let episode = rt.state.row_items(HomeRow::ContinueWatching)[1].clone();
+    rt.update(|state, _| state.open_metadata(&episode));
     settle(&mut rt);
     assert!(rt.find("multiplex-shelves").is_none());
-    assert!(accessibility_json_string(&rt).contains("The crew reaches orbit."));
-    for key in ["detail-title", "detail-play", "detail-together", "download"] {
+    let tree = accessibility_json_string(&rt);
+    assert!(tree.contains("Launch") && tree.contains("S1 · E2"));
+    for key in [
+        "item-title",
+        "item-subtitle",
+        "details-play",
+        "details-share",
+    ] {
         assert!(rt.find(key).is_some(), "missing {key}");
     }
+    // The trail leads to the library the episode is in.
     rt.click("crumb-0");
     settle(&mut rt);
-    assert!(rt.find("multiplex-detail").is_none());
+    assert!(rt.find("item-page").is_none());
+    assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
+    assert_eq!(rt.state.active_kind, MediaKind::Tv);
 
     // Library tabs list only kinds this server has, in mobile/Web order, never Continue Watching.
     let tabs: Vec<&str> = rt
@@ -446,42 +455,12 @@ fn continue_watching_shows_posters_and_opens_details() -> TestResult {
         .collect();
     assert_eq!(tabs, ["Movies", "TV Shows", "Music", "Live TV", "Photos"]);
 
-    // A Home shelf heading drills into Library with that kind selected.
-    let movies = rt
-        .state
-        .shelves
-        .iter()
-        .position(|s| s.kind == MediaKind::Movie)
-        .ok_or("missing Movies shelf")?;
-    rt.click(&format!("shelf-open-{movies}"));
-    rt.frame(0.);
-    assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
-    assert_eq!(rt.state.selection.0, movies);
-    assert!(rt.find(&format!("library-grid-{movies}")).is_some());
-    // Web parity: the library's name, server item count, and a sort picker over the grid.
-    assert!(rt.find("library-heading").is_some());
-    let count = rt.state.library_count(movies);
-    assert!(count >= rt.state.shelves[movies].items.len());
-    let tree = accessibility_json_string(&rt);
-    assert!(
-        tree.contains(&format!("{count} item")),
-        "{count} items label"
-    );
-    assert!(tree.contains("Sort by: Recently Added"));
-    rt.click("library-sort");
-    rt.frame(0.);
-    assert_eq!(
-        rt.state.library_sort,
-        mpx_desktop::state::LibrarySort::TitleAz
-    );
-    assert!(accessibility_json_string(&rt).contains("Sort by: Title A-Z"));
     rt.click("sidebar-downloads");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Downloads));
     rt.click("nav-home");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Home);
-    assert_eq!(rt.state.shelves[rt.state.selection.0].shelf_id, "recent");
     Ok(())
 }
 
@@ -495,9 +474,11 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     assert_eq!(session.switched(0)?.endpoint.server_name, "Local");
     assert!(session.switched(1).is_err());
     let results = session.search("Time & Space")?;
-    let seasons = session.children(results[0].key())?;
-    let episodes = session.children(seasons[1].key())?;
-    assert_eq!(episodes[0].key(), "206");
+    let show = &results.items[0];
+    assert_eq!(show.title, "Time & Space");
+    let seasons = session.children(&show.rating_key)?;
+    let episodes = session.children(&seasons[1].rating_key)?;
+    assert_eq!(episodes[0].rating_key, "206");
     let details = session.playback_details("206")?;
     assert_eq!(details.streams[1].label(), "English");
     assert_eq!(details.streams[2].label(), "German SDH");
@@ -532,13 +513,10 @@ fn verified_server_search_children_streams_and_playback_history() -> TestResult 
     }
     assert!(session.children("../rooms").is_err());
     session.timeline("101", "paused", 25200, 120000)?;
-    let recent = session
-        .continue_watching()?
-        .0
-        .ok_or("missing recent shelf")?;
+    let recent = session.continue_watching()?.ok_or("missing recent shelf")?;
     assert_eq!(mpx_desktop::catalog::resume_ms(&recent.items[0]), 25200);
     session.scrobble("101")?;
-    assert!(session.continue_watching()?.0.is_none());
+    assert!(session.continue_watching()?.is_none());
     session.unscrobble("101")?;
     session.delete("room-1")?;
     server
@@ -571,17 +549,11 @@ fn profiles_friends_and_season_boundary() -> TestResult {
     assert_eq!(users[0].name(), "Sam & Jo");
     assert_eq!(users[2].name(), "Jordan");
     let episodes = switched.children("202")?;
-    let mpx_desktop::catalog::Entry::Playable(item, _) = &episodes[1] else {
-        return Err("episode expected".into());
+    assert_eq!(episodes[1].rating_key, "204");
+    let details = switched.playback_details("204")?;
+    let Some(mpx_protocol::MediaItem::Tv(next)) = details.next.as_deref() else {
+        return Err("missing next season".into());
     };
-    let mpx_protocol::MediaItem::Tv(ep) = item.as_ref() else {
-        return Err("TV expected".into());
-    };
-    assert_eq!(ep.next_episode_rating_key.as_deref(), Some("206"));
-    let next = switched
-        .playback_details("204")?
-        .next
-        .ok_or("missing next season")?;
     assert_eq!((next.season_index, next.episode_index), (2, 1));
     assert!(switched.playback_details("207")?.next.is_none());
     Ok(())
@@ -630,7 +602,9 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
             .is_some_and(|(_, t)| t.position_ms >= 15000)
     })?;
     rt.frame(0.);
-    rt.click("player-speed");
+    rt.click("player-settings");
+    rt.frame(0.);
+    rt.click("setting-playback-speed");
     rt.frame(0.);
     rt.click("speed-1.5");
     wait(&mut rt.state, |s| {
@@ -639,7 +613,7 @@ fn failed_direct_video_recovers_and_preserves_solo_transport() -> TestResult {
             .is_some_and(|(_, t)| t.playback_rate == 1.5)
     })?;
     rt.frame(0.);
-    rt.click("player-settings");
+    rt.click("setting-quality");
     rt.frame(0.);
     rt.click("quality-480");
     wait(&mut rt.state, |s| {
@@ -745,10 +719,13 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     let mut rt = launch()?;
     // Item actions live on the title's own page, not on Home.
     wait(&mut rt, |rt| rt.find("tile-0-0").is_some())?;
-    assert!(rt.find("download").is_none());
-    rt.click("tile-0-0");
+    assert!(rt.find("details-more").is_none());
+    let movie = rt.state.shelves[0].items[0].clone();
+    rt.update(|state, _| state.open_metadata(&(&movie).into()));
     rt.frame(0.);
-    rt.click("download");
+    rt.click("details-more");
+    rt.frame(0.);
+    rt.click("menu-download");
     wait(&mut rt, |rt| rt.find("play-download-0").is_some())?;
     drop(rt);
     let mut rt = launch()?;
@@ -775,9 +752,8 @@ fn downloads_survive_disconnected_launch_and_sync_on_reconnect() -> TestResult {
     wait(&mut rt, |rt| !rt.state.shelves.is_empty())?;
     let offset = rx.recv_timeout(Duration::from_secs(3))?.parse::<u64>()?;
     assert!((2200..4000).contains(&offset));
-    rt.click("header-sync-status");
     rt.frame(0.);
-    rt.click("downloads");
+    rt.click("sidebar-downloads");
     rt.frame(0.);
     rt.click("play-download-0");
     wait(&mut rt, |rt| {
@@ -853,6 +829,7 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
         .filter(|key| key.starts_with("nav-"))
         .collect();
     assert_eq!(nav, ["nav-home", "nav-pin-4", "nav-pin-2", "nav-more"]);
+    assert!(rt.find("sidebar-downloads").is_some());
     assert!(rt.find("nav-rooms").is_none());
     assert!(rt.find("nav-library").is_none());
     // Active Watch Together rooms load alongside Home and appear in the top Home row.
@@ -862,24 +839,26 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
     rt.click("nav-pin-4");
     rt.frame(0.);
     assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
-    assert_eq!(rt.state.active_title, "Anime series");
-    assert_eq!(rt.state.library_count(rt.state.selection.0), 1);
-    assert!(rt.find_by_role("button", "Unpin").is_ok());
-    rt.click("nav-pin-2");
-    rt.frame(0.);
-    assert_eq!(rt.state.active_title, "Series 120");
-    // The fixture claims 241 items, but its pages hold 121 shows and the grid shows those.
-    assert_eq!(rt.state.library_count(rt.state.selection.0), 121);
-    // Unpinned libraries are listed under More.
-    for key in ["nav-more", "nav-more-shelf-10", "nav-back"] {
-        rt.click(key);
+    assert_eq!(rt.state.shelves[rt.state.selection.0].title, "Anime");
+    rt.click("library-pivot-library");
+    wait(&mut rt, |s| s.library_count() == Some(1))?;
+    let toggle_pin = |rt: &mut rune::Runtime<DesktopState>, key: &str, label: &str| -> TestResult {
+        rt.click("nav-more");
+        settle(rt);
+        rt.click(&format!("sidebar-options-{key}"));
         rt.frame(0.);
-    }
-    assert!(rt.find_by_role("button", "Pin").is_ok());
-    rt.click("library-pin");
+        rt.find_by_role("menuitem", label)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.click("menu-pin");
+        rt.frame(0.);
+        rt.click("nav-back");
+        settle(rt);
+        Ok(())
+    };
+    // Unpinned libraries are listed under More.
+    toggle_pin(&mut rt, "10", "Pin")?;
     wait(&mut rt, |s| s.pinned_shelves().contains(&0))?;
     assert!(rt.find("nav-pin-10").is_some());
-    assert_eq!(rt.state.selection.0, 0);
     let session = client.connect_with_token("account")?;
     let keys = || -> TestResult<Vec<String>> {
         Ok(session
@@ -889,19 +868,13 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
             .collect())
     };
     assert_eq!(keys()?, ["4", "10", "10", "2", "88", "10"]);
-    rt.click("library-pin");
+    toggle_pin(&mut rt, "10", "Unpin")?;
     wait(&mut rt, |s| !s.pinned_shelves().contains(&0))?;
     assert_eq!(keys()?, ["4", "10", "10", "2", "88"]);
     assert!(rt.find("nav-pin-10").is_none());
-    // Unpinned libraries are listed under More.
-    for key in ["nav-more", "nav-more-shelf-12", "nav-back"] {
-        rt.click(key);
-        rt.frame(0.);
-    }
-    rt.click("library-pin");
+    toggle_pin(&mut rt, "12", "Pin")?;
     wait(&mut rt, |s| s.status.contains("503"))?;
     assert!(rt.find("nav-pin-12").is_none());
-    assert!(rt.find_by_role("button", "Pin").is_ok());
     drop(rt);
     session.delete("room-1")?;
     server
@@ -914,14 +887,13 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
 #[test]
 #[ignore = "requires a running @multiplex/emulate specified by MPX_TEST_EMULATOR"]
 fn section_hubs_collections_playlists_and_history() -> TestResult {
-    use mpx_desktop::catalog::{Entry, PlaylistType};
+    use mpx_desktop::{catalog::PlaylistType, metadata::Metadata};
     let session = sign_in(&std::env::var("MPX_TEST_EMULATOR")?)?;
     // Keep history independent of the concurrent movie playback tests.
     session.timeline("204", "paused", 25_200, 120_000)?;
     let recent = || -> TestResult<bool> {
         Ok(session
             .continue_watching()?
-            .0
             .is_some_and(|s| s.items.iter().any(|i| i.key() == "204")))
     };
     assert!(recent()?);
@@ -931,7 +903,7 @@ fn section_hubs_collections_playlists_and_history() -> TestResult {
             .iter()
             .any(
                 |hub| hub.hub_identifier.as_deref() == Some("show.inprogress.2")
-                    && hub.entries.iter().any(|e| e.key() == "204")
+                    && hub.items.iter().any(|e| e.rating_key == "204")
             )
     );
     session.remove_from_continue_watching("204")?;
@@ -943,13 +915,13 @@ fn section_hubs_collections_playlists_and_history() -> TestResult {
         .ok_or("missing movie hub")?;
     assert_eq!(added.title, "Recently Added in Movies");
     assert_eq!(added.kind.as_deref(), Some("movie"));
-    assert_eq!(added.entries.len(), 1);
-    assert_eq!(added.entries[0].key(), "101");
+    assert_eq!(added.items.len(), 1);
+    assert_eq!(added.items[0].rating_key, "101");
     let collections = session.collections("1")?;
     assert_eq!(collections[0].title, "Sci-Fi Classics");
     assert_eq!(collections[0].child_count, Some(2));
     assert!(session.collections("2")?.is_empty());
-    let keys = |items: Vec<Entry>| items.iter().map(|e| e.key().to_owned()).collect::<Vec<_>>();
+    let keys = |items: Vec<Metadata>| items.into_iter().map(|e| e.rating_key).collect::<Vec<_>>();
     assert_eq!(
         keys(session.collection_children(&collections[0].rating_key)?),
         ["101", "102"]
@@ -1005,58 +977,87 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    wait(&mut rt, "watchlist-0", true)?;
-    rt.click("watchlist-0");
-    rt.frame(0.);
-    assert_eq!(rt.state.active_title, "Afterglow");
-    settle(&mut rt);
-    rt.click("detail-more");
-    rt.frame(0.);
-    assert!(rt.find_by_role("button", "In Watchlist").is_ok());
-    rt.click("toggle-watchlist");
-    settle(&mut rt);
-    rt.click("crumb-0");
-    settle(&mut rt);
-    wait(&mut rt, "watchlist", false)?;
+    let toggle_watchlist = |rt: &mut rune::Runtime<DesktopState>, label: &str| -> TestResult {
+        wait(rt, "details-more", true)?;
+        rt.click("details-more");
+        rt.frame(0.);
+        let row = rt
+            .find_by_role("menuitem", label)
+            .map_err(|e| format!("{e:?}"))?;
+        rt.click(&row.key.ok_or("menu key")?);
+        settle(rt);
+        rt.click("nav-home");
+        settle(rt);
+        Ok(())
+    };
+    // This profile's Watchlist holds Afterglow. Taking it off and putting it back round-trips.
+    wait(&mut rt, "watchlist", true)?;
+    let on_list = |rt: &rune::Runtime<DesktopState>| {
+        rt.state
+            .row_items(HomeRow::Watchlist)
+            .iter()
+            .any(|item| item.title == "Afterglow")
+    };
+    assert!(on_list(&rt));
+    let wait_listed = |rt: &mut rune::Runtime<DesktopState>, listed: bool| -> TestResult {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while on_list(rt) != listed {
+            rt.update(|s, _| {
+                s.poll_live();
+            });
+            assert!(Instant::now() < deadline, "watchlist: {}", rt.state.status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        rt.frame(0.);
+        Ok(())
+    };
+    let open = |rt: &mut rune::Runtime<DesktopState>, title: &str| -> TestResult {
+        let mut items = rt.state.shelves.iter().flat_map(|shelf| &shelf.items);
+        let item = items
+            .find(|item| mpx_desktop::state::media_item_title(item) == title)
+            .ok_or("missing title")?
+            .clone();
+        rt.update(|state, _| state.open_metadata(&(&item).into()));
+        settle(rt);
+        Ok(())
+    };
+    open(&mut rt, "Afterglow")?;
+    toggle_watchlist(&mut rt, "Remove from Watchlist")?;
+    wait_listed(&mut rt, false)?;
+    open(&mut rt, "Afterglow")?;
+    toggle_watchlist(&mut rt, "Add to Watchlist")?;
+    wait_listed(&mut rt, true)?;
+
     rt.click("nav-pin-1");
     settle(&mut rt);
-    let tile = rt
-        .find_by_role("img", "Afterglow artwork")
-        .map_err(|e| format!("{e:?}"))?;
-    rt.click(&tile.key.ok_or("tile key")?);
+    for (pivot, ready) in [
+        ("recommended", "hub-0"),
+        ("library", "poster-grid"),
+        ("categories", "category-0"),
+        ("playlists", "playlist-801"),
+        ("collections", "collection-901"),
+    ] {
+        rt.click(&format!("library-pivot-{pivot}"));
+        wait(&mut rt, ready, true)?;
+    }
+    // A category opens the grid filtered to it.
+    rt.click("library-pivot-categories");
     settle(&mut rt);
-    rt.click("detail-more");
+    rt.click("category-0");
+    wait(&mut rt, "poster-grid", true)?;
+    assert_eq!(rt.state.library_pivot, LibraryPivot::Library);
+    assert!(accessibility_json_string(&rt).contains("Filtered"));
+
+    open(&mut rt, "First Light")?;
+    rt.click("details-more");
     rt.frame(0.);
-    assert!(rt.find_by_role("button", "Add to Watchlist").is_ok());
-    rt.click("toggle-watchlist");
-    settle(&mut rt);
-    rt.click("crumb-0");
-    settle(&mut rt);
-    wait(&mut rt, "watchlist-0", true)?;
-    rt.click("nav-pin-1");
-    settle(&mut rt);
-    rt.click("library-pivot-recommended");
-    wait(&mut rt, "hub-0", true)?;
-    rt.click("library-pivot-playlists");
-    wait(&mut rt, "playlist-801", true)?;
-    rt.click("library-pivot-collections");
-    wait(&mut rt, "collection-901", true)?;
-    settle(&mut rt);
-    rt.click("collection-901");
-    wait(&mut rt, "result-1", true)?;
-    rt.click("result-0");
-    rt.frame(0.);
-    assert_eq!(rt.state.active_title, "First Light");
-    settle(&mut rt);
-    rt.click("detail-more");
-    rt.frame(0.);
-    rt.click("add-playlist");
+    rt.click("menu-add-to-playlist");
     wait(&mut rt, "add-to-801", true)?;
-    rt.click("new-playlist");
-    rt.state.handle_key(&rune::Key::Text("Weekend".into()));
-    rt.state.handle_key(&rune::Key::Enter);
+    rt.ime(rune::Ime::Commit("Weekend".into()));
+    rt.frame(0.);
+    rt.click("playlist-create");
     settle(&mut rt);
-    rt.click("crumb-1");
+    rt.click("crumb-0");
     settle(&mut rt);
     rt.click("library-pivot-playlists");
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -1065,8 +1066,8 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
             s.poll_live();
         });
         rt.frame(0.);
-        if let Ok(row) = rt.find_by_role("button", "Weekend") {
-            break row.key.ok_or("playlist key")?;
+        if let Ok(tile) = rt.find_by_role("button", "Playlist: Weekend") {
+            break tile.key.ok_or("playlist key")?;
         }
         assert!(
             Instant::now() < deadline,
@@ -1076,10 +1077,10 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
         std::thread::sleep(Duration::from_millis(20));
     };
     rt.click(&id);
-    rt.frame(0.);
+    wait(&mut rt, "playlist-item-0", true)?;
     rt.click("delete-playlist");
     rt.frame(0.);
-    rt.click("confirm-delete-playlist");
+    rt.click("confirm-delete");
     wait(&mut rt, &id, false)?;
     wait(&mut rt, "playlist-801", true)?;
     assert!(rt.find(&id).is_none());

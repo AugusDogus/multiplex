@@ -124,6 +124,52 @@ pub struct User {
     pub id: u64,
     pub title: Option<String>,
     pub username: Option<String>,
+    #[serde(default)]
+    pub thumb: Option<String>,
+}
+
+/// The signed-in Plex account, as the user menu shows it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Account {
+    pub id: u64,
+    pub uuid: Option<String>,
+    #[serde(alias = "title")]
+    friendly_title: Option<String>,
+    username: Option<String>,
+    pub email: Option<String>,
+    pub thumb: Option<String>,
+    subscription: Option<Subscription>,
+    subscription_description: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Subscription {
+    active: bool,
+}
+
+impl Account {
+    pub fn name(&self) -> &str {
+        self.friendly_title
+            .as_deref()
+            .or(self.username.as_deref())
+            .unwrap_or("Viewer")
+    }
+
+    /// Plex Pass status, and the page about it.
+    pub fn plan(&self) -> (&str, &'static str) {
+        if self.subscription.as_ref().is_some_and(|s| s.active) {
+            (
+                self.subscription_description
+                    .as_deref()
+                    .unwrap_or("Plex Pass"),
+                "https://clients.plex.tv/subscription",
+            )
+        } else {
+            ("Get Plex Pass", "https://www.plex.tv/plans/")
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -132,6 +178,8 @@ pub struct Profile {
     pub title: String,
     #[serde(default)]
     pub protected: bool,
+    #[serde(default)]
+    pub thumb: Option<String>,
 }
 
 pub(crate) fn plex_u64<'de, D: serde::Deserializer<'de>>(
@@ -154,6 +202,7 @@ struct Friend {
     #[serde(rename = "displayName")]
     title: Option<String>,
     username: Option<String>,
+    avatar: Option<String>,
     #[serde(default)]
     guest: bool,
 }
@@ -201,6 +250,7 @@ fn merge_friends(
             uuid: f.uuid,
             title: f.title.filter(|s| !s.is_empty()),
             username: f.username,
+            thumb: f.avatar,
         })
         .collect())
 }
@@ -228,6 +278,7 @@ fn friends_xml(xml: &str) -> Result<Vec<Friend>> {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
                 username: n.attribute("username").map(str::to_owned),
+                avatar: n.attribute("thumb").map(str::to_owned),
             })
         })
         .collect()
@@ -427,7 +478,7 @@ pub struct VerifiedServerCandidate {
 pub struct Session {
     pub servers: Vec<VerifiedServerCandidate>,
     client: Client,
-    pub user: User,
+    pub user: Account,
     pub endpoint: VerifiedEndpoint,
     account_token: String,
     server_token: String,
@@ -1291,9 +1342,9 @@ impl Session {
             .map_err(|_| Error::Invalid("artwork".into()))
     }
 
-    /// A Watchlist poster. Discover links to public image hosts, so the request carries no Plex
-    /// token or client identifier.
-    pub(crate) fn fetch_discover_image(&self, thumb: &str) -> Result<Vec<u8>> {
+    /// A Watchlist poster or a person's avatar. Both link to public image hosts, so the request
+    /// carries no Plex token or client identifier.
+    pub(crate) fn fetch_public_image(&self, thumb: &str) -> Result<Vec<u8>> {
         let url = match self.client.emulator.as_deref() {
             Some(origin) => {
                 let base = Url::parse(origin).map_err(|_| Error::Media)?;
@@ -1304,7 +1355,7 @@ impl Session {
             None => Url::parse(thumb).ok().filter(|url| url.scheme() == "https"),
         }
         .ok_or(Error::Media)?;
-        let failed = || Error::Transport("Watchlist artwork".into());
+        let failed = || Error::Transport("artwork".into());
         let response = self
             .client
             .agent
@@ -1320,6 +1371,39 @@ impl Session {
             .limit(8 * 1024 * 1024)
             .read_to_vec()
             .map_err(|_| Error::Invalid("artwork".into()))
+    }
+
+    /// An item's raw Plex XML, saved to a private file that goes away with the handle. A link to
+    /// the server would leave its token in the browser's history.
+    pub(crate) fn xml(&self, key: &str) -> Result<tempfile::NamedTempFile> {
+        let mut url = self.media_url(&crate::catalog::metadata_path(key)?)?;
+        url.query_pairs_mut()
+            .extend_pairs([("includeChapters", "1"), ("includeMarkers", "1")]);
+        let failed = || Error::Transport("Plex XML".into());
+        let response = self
+            .client
+            .agent
+            .get(url.as_str())
+            .header("Accept", "application/xml")
+            .header("X-Plex-Token", &self.server_token)
+            .call()
+            .map_err(|_| failed())?;
+        if !response.status().is_success() {
+            return Err(failed());
+        }
+        let body = response
+            .into_body()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| failed())?;
+        let mut file = tempfile::Builder::new()
+            .prefix("multiplex-")
+            .suffix(".xml")
+            .tempfile()
+            .map_err(|_| failed())?;
+        std::io::Write::write_all(&mut file, &body).map_err(|_| failed())?;
+        Ok(file)
     }
 
     pub(crate) fn stream(&self, key: &str) -> Result<Url> {
@@ -1409,6 +1493,20 @@ impl Session {
         Ok(())
     }
 }
+/// The link Copy Room Link gives out, which [`room_url_id`] reads back.
+pub fn room_link(id: &str) -> String {
+    format!("https://multiplex.gg/room/{id}")
+}
+
+/// A title's page in Plex Web, which every Plex account with access to the server can open.
+pub fn share_link(machine: &str, key: &str) -> String {
+    let path = format!("/library/metadata/{key}");
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("key", &path)
+        .finish();
+    format!("https://app.plex.tv/desktop/#!/server/{machine}/details?{query}")
+}
+
 pub fn room_url_id(url: &str) -> Result<String> {
     let parsed = Url::parse(url).map_err(|_| Error::RoomId)?;
     if parsed.query().is_some()
@@ -1420,12 +1518,15 @@ pub fn room_url_id(url: &str) -> Result<String> {
     {
         return Err(Error::RoomId);
     }
-    let prefix = match (parsed.scheme(), parsed.host_str()) {
-        ("multiplex", Some("room")) => "/",
-        ("https", Some("multiplex.gg")) => "/r/",
-        _ => return Err(Error::RoomId),
-    };
-    let id = parsed.path().strip_prefix(prefix).ok_or(Error::RoomId)?;
+    let path = parsed.path();
+    let id = match (parsed.scheme(), parsed.host_str()) {
+        ("multiplex", Some("room")) => path.strip_prefix('/'),
+        ("https", Some("multiplex.gg")) => path
+            .strip_prefix("/room/")
+            .or_else(|| path.strip_prefix("/r/")),
+        _ => None,
+    }
+    .ok_or(Error::RoomId)?;
     if !url.ends_with(parsed.path()) || url.contains("/../") || url.contains("/./") {
         return Err(Error::RoomId);
     }
@@ -1507,7 +1608,11 @@ mod tests {
 
     #[test]
     fn invite_links_and_friends_are_validated() -> Result<()> {
-        for url in ["multiplex://room/r_1", "https://MULTIPLEX.GG/r/r_1"] {
+        for url in [
+            "multiplex://room/r_1",
+            "https://MULTIPLEX.GG/r/r_1",
+            &room_link("r_1"),
+        ] {
             assert_eq!(room_url_id(url)?, "r_1");
         }
         for url in [

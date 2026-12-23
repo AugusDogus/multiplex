@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use mpx_protocol::LobbyStartPolicy;
+use mpx_protocol::{LobbyStartPolicy, Participant};
 use thiserror::Error;
 
 /// Errors returned by [`LobbyMachine`] state transitions.
@@ -111,5 +111,126 @@ impl LobbyMachine {
     pub fn grace_elapsed(&self, now_ms: u64, grace_ms: u64) -> bool {
         self.everyone_present_since_ms
             .is_some_and(|since| now_ms.saturating_sub(since) >= grace_ms)
+    }
+}
+
+/// What the lobby says about one invited person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatStatus {
+    /// Asked, but not connected to the room.
+    Invited,
+    InLobby,
+    Watching,
+}
+
+impl SeatStatus {
+    /// The viewer is in the lobby they are looking at, even before the room echoes their seat.
+    #[must_use]
+    pub fn new(seat: &Participant, is_local: bool, playing: bool) -> Self {
+        match (seat.is_present || is_local, playing) {
+            (false, _) => Self::Invited,
+            (true, false) => Self::InLobby,
+            (true, true) => Self::Watching,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Invited => "Invited",
+            Self::InLobby => "In lobby",
+            Self::Watching => "Watching",
+        }
+    }
+}
+
+/// What a lobby is waiting for, in the order it is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbyWait {
+    /// Nobody else has been asked yet.
+    Friends,
+    Arrivals,
+    /// Everyone is here and at least one player is still buffering.
+    Buffering,
+    /// The host can press Start.
+    Start,
+    /// Only the host can press Start.
+    Host,
+}
+
+impl LobbyWait {
+    #[must_use]
+    pub fn new(seats: &[Participant], local_user_id: u64) -> Self {
+        let here = |p: &Participant| p.is_present || p.plex_user_id == local_user_id;
+        if seats.len() <= 1 {
+            Self::Friends
+        } else if !seats.iter().all(here) {
+            Self::Arrivals
+        } else if !seats.iter().all(|p| p.is_ready) {
+            Self::Buffering
+        } else if seats
+            .iter()
+            .any(|p| p.is_host && p.plex_user_id == local_user_id)
+        {
+            Self::Start
+        } else {
+            Self::Host
+        }
+    }
+
+    #[must_use]
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Friends => "Invite a friend to start watching together.",
+            Self::Arrivals => "Waiting for everyone to join",
+            Self::Buffering => "Everyone is here. Getting the stream ready",
+            Self::Start => "Press Start when you're ready to watch.",
+            Self::Host => "Waiting for the host to start",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(id: u64, present: bool, ready: bool) -> Participant {
+        Participant {
+            plex_user_id: id,
+            display_name: format!("Viewer {id}"),
+            device_id: String::new(),
+            is_host: id == 1,
+            is_present: present,
+            is_ready: ready,
+            capabilities: Default::default(),
+            reported_position_ms: 0,
+            paused: true,
+        }
+    }
+
+    #[test]
+    fn everyone_invited_has_a_status() {
+        let status = |seat: &Participant, playing| SeatStatus::new(seat, false, playing).label();
+        assert_eq!(status(&seat(2, false, false), false), "Invited");
+        assert_eq!(status(&seat(2, true, false), false), "In lobby");
+        assert_eq!(status(&seat(2, true, true), false), "In lobby");
+        assert_eq!(status(&seat(2, true, true), true), "Watching");
+        // An invited person who never joined is not watching.
+        assert_eq!(status(&seat(2, false, false), true), "Invited");
+        let local = SeatStatus::new(&seat(1, false, false), true, false);
+        assert_eq!(local, SeatStatus::InLobby);
+    }
+
+    #[test]
+    fn the_lobby_names_the_one_thing_it_waits_for() {
+        let wait = |seats: &[Participant], local| LobbyWait::new(seats, local);
+        assert_eq!(wait(&[seat(1, true, true)], 1), LobbyWait::Friends);
+        let absent = [seat(1, true, true), seat(2, false, false)];
+        assert_eq!(wait(&absent, 1), LobbyWait::Arrivals);
+        let buffering = [seat(1, true, true), seat(2, true, false)];
+        assert_eq!(wait(&buffering, 1), LobbyWait::Buffering);
+        let ready = [seat(1, true, true), seat(2, true, true)];
+        assert_eq!(wait(&ready, 1), LobbyWait::Start);
+        assert_eq!(wait(&ready, 2), LobbyWait::Host);
     }
 }

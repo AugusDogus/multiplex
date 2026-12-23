@@ -1,0 +1,742 @@
+//! The player: video edge to edge with its title above and its controls below, and the bar that
+//! leads back to a player left open behind the library.
+use std::f32::consts::PI;
+
+use mpx_tokens::{TypeRole, focus, primitive};
+use rune::{El, Icon, Phase, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+
+use super::{
+    ART, PILL, PRESS_SCALE, a,
+    browse::item_art,
+    c,
+    controls::{Art, Tone, art_box, button, floating},
+    episode_code, font, format_mmss,
+    icons::*,
+    kind_icon, spinner, sync_color,
+};
+use crate::{
+    artwork::ArtSlot,
+    live::Command,
+    metadata::{Kind, Metadata},
+    playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState, VideoSurface},
+    prefs::CaptionSize,
+    state::{DesktopState, FocusTarget, Menu, Panel, PlayerPane, SKIP_MS, TransportControl},
+    tokens::{self, palette as p, space, veil},
+};
+
+const BUTTON: f32 = space::XL + space::SM;
+const TIME_W: f32 = space::XL * 2.0;
+const PAD: f32 = space::XL;
+/// Room the controls take under captions, prompts and Up Next.
+const CONTROLS_H: f32 = space::XL * 4.0;
+const DOCK_THUMB_H: f32 = space::XL * 2.0;
+
+pub(super) fn screen(
+    s: &DesktopState,
+    title: &str,
+    tel: &PlaybackTelemetry,
+    fullscreen: bool,
+) -> El {
+    let shown = s.show_transport_overlay;
+    let fill = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let mut root = el()
+        .key("multiplex-root")
+        .role("main")
+        .label("Multiplex Player")
+        .on_pointer_move(|s: &mut DesktopState, _| s.reveal_controls())
+        .w_full()
+        .h_full()
+        .fill(c(p().canvas))
+        .child(
+            fill()
+                .key("video-surface")
+                .role("img")
+                .label("Active Video Surface")
+                .native_surface(&s.cinema.surface, SurfaceFit::Fit),
+        )
+        // Over the video and under every control, so a press anywhere else reaches it.
+        .child(
+            fill()
+                .key("video-press")
+                .on_press(|s: &mut DesktopState| {
+                    s.reveal_controls();
+                    s.toggle_playback();
+                })
+                .on_long_press_drag(|s: &mut DesktopState, drag, _: &mut Tx| {
+                    s.hold(drag.phase != Phase::Up)
+                }),
+        );
+    if tel.state == TransportState::Playing && tel.presented_frames == 0 {
+        root = root.child(
+            fill().inert().center().child(
+                spinner(space::XL * 2.0)
+                    .key("player-buffering")
+                    .role("status")
+                    .label("Buffering")
+                    .color(c(p().text_primary)),
+            ),
+        );
+    }
+    if s.cinema.holding {
+        root = root.child(hold_badge());
+    }
+    if shown {
+        root = root
+            .child(heading(s, title))
+            .child(
+                icon_control(
+                    "player-back",
+                    if s.is_offline() && s.downloads.rows.is_empty() {
+                        "Pause"
+                    } else {
+                        "Close player"
+                    },
+                    &ICON_CLOSE,
+                    space::LG,
+                    DesktopState::close_player,
+                )
+                .pin(None, Some(space::LG), Some(space::LG), None),
+            )
+            .child(controls(s, tel, fullscreen));
+    }
+    let lift = if shown { CONTROLS_H } else { PAD * 2.0 };
+    if let Some(caption) = &s.cinema.caption {
+        root = root.child(caption_box(caption, s.prefs.caption_size, lift));
+    }
+    root.children(prompts(s, tel))
+}
+
+fn hold_badge() -> El {
+    row()
+        .pin(Some(0.0), Some(PAD), Some(0.0), None)
+        .inert()
+        .justify_center()
+        .child(
+            row()
+                .key("player-hold")
+                .role("status")
+                .label("Playing at double speed")
+                .items_center()
+                .gap(space::XS)
+                .px(space::MD)
+                .py(space::SM)
+                .radius(PILL)
+                .fill(a(ART.canvas, veil::GLASS))
+                .child(
+                    text("2x")
+                        .font(font(TypeRole::Caption, 200.0))
+                        .color(c(ART.text_primary)),
+                )
+                .child(icon(&ICON_SKIP_FORWARD, space::LG).color(c(ART.text_primary))),
+        )
+}
+
+fn title_style() -> TextStyle {
+    let base = font(TypeRole::Display, 0.0);
+    TextStyle::new((base.size * 0.75).round(), 700.0)
+}
+
+/// Title, then what it is, fading over the video. An episode is led by its series.
+fn heading(s: &DesktopState, title: &str) -> El {
+    let item = s.cinema.details.item.as_deref();
+    let white = |opacity| a(p().text_primary, opacity);
+    let fact = |line: String| {
+        text(line)
+            .font(font(TypeRole::Caption, 0.0))
+            .color(white(0.7))
+    };
+    let mut block = col()
+        .key("player-heading")
+        .max_w(space::XL * 37.0)
+        .gap(space::SM)
+        .child(
+            text(item.map_or(title, Metadata::heading).to_owned())
+                .key("player-title")
+                .role("heading")
+                .wrap()
+                .max_lines(2)
+                .font(title_style())
+                .color(c(p().text_primary)),
+        );
+    if let Some(item) = item {
+        if item.kind() == Kind::Episode {
+            block = block.child(
+                row()
+                    .items_center()
+                    .gap(space::SM)
+                    .children(item.episode_code().map(|code| {
+                        el().px(space::SM)
+                            .py(space::XS)
+                            .radius(space::XS)
+                            .fill(white(veil::RAISED))
+                            .child(
+                                text(code)
+                                    .font(font(TypeRole::Caption, 100.0))
+                                    .color(white(0.9)),
+                            )
+                    }))
+                    .child(
+                        text(item.title.clone())
+                            .font(font(TypeRole::Body, 0.0))
+                            .color(white(0.9))
+                            .truncate(),
+                    ),
+            );
+        }
+        let library = item.library_section_title.clone().or_else(|| {
+            let shelf = s.item_library(item).and_then(|i| s.shelves.get(i));
+            shelf.map(|shelf| shelf.title.clone())
+        });
+        block = block.child(
+            row()
+                .key("player-facts")
+                .items_center()
+                .gap(space::LG)
+                .children(item.year.map(|year| fact(year.to_string())))
+                .children(item.content_rating.clone().map(|rating| {
+                    el().px(space::XS)
+                        .radius(space::XS)
+                        .border(space::LINE, white(0.3))
+                        .child(
+                            text(rating)
+                                .font(font(TypeRole::Overline, 0.0))
+                                .color(white(0.7)),
+                        )
+                }))
+                .children(item.duration.and_then(crate::metadata::runtime).map(fact))
+                .children(library.map(fact)),
+        );
+    }
+    el().pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .key("player-top-bar")
+        .inert()
+        .padding(PAD)
+        .pb(PAD * 2.0)
+        .linear_gradient(
+            PI,
+            [
+                (0.0, a(ART.canvas, 0.8)),
+                (0.5, a(ART.canvas, 0.4)),
+                (1.0, a(ART.canvas, 0.0)),
+            ],
+        )
+        .child(block)
+}
+
+fn icon_control(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    glyph: &'static Icon,
+    size: f32,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let label = label.into();
+    el().key(key.into())
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .on_press(press)
+        .size(BUTTON, BUTTON)
+        .radius(tokens::tile_radius())
+        .center()
+        .hover(a(p().text_primary, veil::RAISED))
+        .press_scale(PRESS_SCALE)
+        .child(icon(glyph, size).color(c(p().text_primary)))
+}
+
+fn transport_button(s: &DesktopState, control: TransportControl) -> El {
+    let (glyph, label) = match control {
+        TransportControl::PlayPause if s.is_paused() => (&ICON_PLAY, "Play"),
+        TransportControl::PlayPause => (&ICON_PAUSE, "Pause"),
+        TransportControl::SeekBack => (&ICON_SKIP_BACK, control.label()),
+        TransportControl::SeekForward => (&ICON_SKIP_FORWARD, control.label()),
+        TransportControl::ToggleMute if s.muted => (&ICON_VOLUME_MUTE, "Unmute"),
+        TransportControl::ToggleMute => (&ICON_VOLUME, "Mute"),
+        TransportControl::ToggleRoom => (&ICON_USERS, control.label()),
+    };
+    let button = icon_control(
+        control.key(),
+        label,
+        glyph,
+        space::LG + space::XS,
+        move |s| {
+            s.focus = FocusTarget::Transport(control);
+            s.activate_focused();
+        },
+    );
+    if s.focus_visible && s.focus == FocusTarget::Transport(control) {
+        button.scale(focus::HOVER_SCALE).outline(
+            tokens::focus_outline_width() - space::LINE,
+            space::XS / 2.0,
+            c(p().accent),
+        )
+    } else {
+        button
+    }
+}
+
+/// The scrubber, with the time at each end.
+fn progress(tel: &PlaybackTelemetry) -> El {
+    let duration = tel.duration_ms;
+    let position = tel.position_ms.min(duration);
+    let fraction = |ms: u64| ms.min(duration) as f32 / duration.max(1) as f32;
+    let time = |ms| {
+        text(format_mmss(ms))
+            .min_w(TIME_W)
+            .font(font(TypeRole::Caption, 0.0).mono())
+            .color(a(p().text_primary, 0.9))
+    };
+    let bar = |key: &'static str, ms: u64, fill| {
+        (ms > 0).then(|| {
+            el().key(key)
+                .absolute(0.0, 0.0)
+                .w_frac(fraction(ms))
+                .h_full()
+                .fill(fill)
+        })
+    };
+    let buffered = if tel.buffered_ms > 0 {
+        position.saturating_add(tel.buffered_ms)
+    } else {
+        0
+    };
+    let track = el()
+        .w_full()
+        .h(space::SM)
+        .fill(a(p().text_primary, veil::TRACK))
+        .children(bar(
+            "transport-buffered",
+            buffered,
+            a(p().text_primary, veil::TRACK),
+        ))
+        .children(bar("transport-played", position, c(p().text_primary)));
+    row()
+        .w_full()
+        .items_center()
+        .gap(space::MD)
+        .child(time(position).align(rune::Align::End))
+        .child(
+            el().key("transport-scrubber")
+                .role("slider")
+                .label("Playback position")
+                .range_value(position as f64, 0.0, duration as f64)
+                .range_step(SKIP_MS as f64)
+                .a11y_value(format_mmss(position))
+                .disabled(duration == 0)
+                .grow(1.0)
+                .h(space::XL)
+                .center()
+                .on_step(|state: &mut DesktopState, delta, _| {
+                    state.seek_relative_ms(i64::from(delta) * SKIP_MS)
+                })
+                .on_drag(move |state: &mut DesktopState, drag, _| {
+                    if drag.phase == Phase::Up && !drag.cancelled() && drag.w > 0.0 {
+                        let target = (f64::from((drag.x / drag.w).clamp(0.0, 1.0))
+                            * duration as f64)
+                            .round();
+                        state.seek(SeekTarget::Absolute(target as u64));
+                    }
+                })
+                .child(track),
+        )
+        .child(time(duration))
+}
+
+fn volume(s: &DesktopState) -> El {
+    let level = s.audible_volume();
+    el().key("transport-volume")
+        .role("slider")
+        .label("Volume")
+        .range_value(f64::from(level), 0.0, 100.0)
+        .range_step(5.0)
+        .a11y_value(format!("{level}%"))
+        .w(space::GUTTER * 2.0)
+        .shrink()
+        .h(space::XL)
+        .center()
+        .on_step(move |state: &mut DesktopState, delta, _| {
+            state.set_volume((i32::from(level) + delta * 5).clamp(0, 100) as u8);
+        })
+        .on_drag(|state: &mut DesktopState, drag, _| {
+            if drag.phase == Phase::Down {
+                drag.data = f32::from(state.audible_volume());
+            }
+            if drag.cancelled() {
+                state.set_volume(drag.data as u8);
+            } else if drag.w > 0.0 {
+                state.set_volume(((drag.x / drag.w).clamp(0.0, 1.0) * 100.0).round() as u8);
+            }
+        })
+        .child(
+            el().w_full()
+                .h(space::SM)
+                .radius(PILL)
+                .fill(a(p().text_primary, veil::RAISED))
+                .child(
+                    el().w_frac(f32::from(level) / 100.0)
+                        .h_full()
+                        .radius(PILL)
+                        .fill(c(p().text_primary)),
+                ),
+        )
+}
+
+fn transport(s: &DesktopState) -> El {
+    row()
+        .key("transport-controls")
+        .items_center()
+        .gap(space::MD)
+        .child(transport_button(s, TransportControl::SeekBack))
+        .child(transport_button(s, TransportControl::PlayPause))
+        .child(transport_button(s, TransportControl::SeekForward))
+}
+
+fn side() -> El {
+    row().grow(1.0).flex_basis(0.0).min_w(0.0).items_center()
+}
+
+fn settings_button(s: &DesktopState) -> El {
+    let open = matches!(s.panel, Panel::Menu(Menu::Player(_)));
+    let button = icon_control(
+        "player-settings",
+        "Playback settings",
+        &ICON_SETTINGS,
+        space::LG + space::XS,
+        |s| s.panel = Panel::Menu(Menu::Player(PlayerPane::Root)),
+    );
+    if open {
+        button.fill(a(p().text_primary, veil::RAISED))
+    } else {
+        button
+    }
+}
+
+/// Everyone in the room is on one clock, so how well this player keeps it stays in view.
+fn room_status(s: &DesktopState) -> El {
+    let status = s.room.sync_status();
+    row()
+        .key("player-sync")
+        .role("status")
+        .label(status)
+        .items_center()
+        .gap(space::SM)
+        .child(
+            el().size(space::SM, space::SM)
+                .radius(PILL)
+                .fill(c(sync_color(status))),
+        )
+        .child(
+            text(status)
+                .font(font(TypeRole::Caption, 0.0))
+                .color(a(p().text_primary, 0.9)),
+        )
+}
+
+fn controls(s: &DesktopState, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
+    let (glyph, label) = if fullscreen {
+        (&ICON_MINIMIZE, "Exit fullscreen")
+    } else {
+        (&ICON_MAXIMIZE, "Fullscreen")
+    };
+    let end = side()
+        .justify_end()
+        .gap(space::LG)
+        .child(
+            row()
+                .items_center()
+                .gap(space::SM)
+                .child(transport_button(s, TransportControl::ToggleMute))
+                .child(volume(s)),
+        )
+        .children(
+            s.in_room()
+                .then(|| transport_button(s, TransportControl::ToggleRoom)),
+        )
+        .child(settings_button(s))
+        .child(
+            icon_control(
+                "player-fullscreen",
+                label,
+                glyph,
+                space::LG + space::XS,
+                DesktopState::reveal_controls,
+            )
+            .chain_on_press(|_: &mut DesktopState, tx: &mut Tx| tx.toggle_full_screen()),
+        );
+    col()
+        .key("multiplex-transport")
+        .role("region")
+        .label("Transport Player")
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .px(PAD)
+        .pt(space::LG)
+        .pb(space::XL)
+        .gap(space::MD)
+        .linear_gradient(
+            PI,
+            [
+                (0.0, a(ART.canvas, 0.0)),
+                (0.5, a(ART.canvas, 0.6)),
+                (1.0, a(ART.canvas, 0.9)),
+            ],
+        )
+        .child(progress(tel))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(side().children(s.in_room().then(|| room_status(s))))
+                .child(transport(s))
+                .child(end),
+        )
+}
+
+fn caption_box(caption: &str, size: CaptionSize, lift: f32) -> El {
+    let scale = match size {
+        CaptionSize::Small => 0.8,
+        CaptionSize::Medium => 1.0,
+        CaptionSize::Large => 1.2,
+        CaptionSize::ExtraLarge => 1.45,
+    };
+    let base = font(TypeRole::Title, 0.0);
+    row()
+        .key("player-caption-row")
+        .pin(Some(0.0), None, Some(0.0), Some(lift))
+        .inert()
+        .justify_center()
+        .child(
+            text(caption.to_owned())
+                .key("player-subtitle")
+                .role("status")
+                .label(caption.to_owned())
+                .max_w_frac(0.85)
+                .wrap()
+                .align(rune::Align::Center)
+                .font(TextStyle::new((base.size * scale).round(), 500.0))
+                .color(c(p().text_primary))
+                .fill(a(p().canvas, veil::SCRIM))
+                .radius(space::XS)
+                .px(space::MD)
+                .py(space::XS),
+        )
+}
+
+/// Skip buttons while an intro or the credits play, and the title that plays next.
+fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
+    let details = &s.cinema.details;
+    let mut prompts = vec![];
+    for (kind, key, label) in [
+        ("intro", "skip-intro", "Skip Intro"),
+        ("credits", "skip-credits", "Skip Credits"),
+        ("commercial", "skip-commercial", "Skip Commercial"),
+    ] {
+        if let Some(end) = details.marker_end(kind, tel.position_ms) {
+            let skip = button(key, label, None, Tone::Secondary, move |s| {
+                s.seek(SeekTarget::Absolute(end))
+            });
+            prompts.push(
+                floating(skip.h(space::XL + space::MD), tokens::tile_radius()).pin(
+                    None,
+                    None,
+                    Some(PAD + TIME_W + space::MD),
+                    Some(CONTROLS_H),
+                ),
+            );
+        }
+    }
+    // What the viewer queued plays whatever Auto Play says.
+    let plays_next = !s.in_room() && (s.prefs.auto_play || s.cinema.queued);
+    if plays_next
+        && let Some(next) = &details.next
+        && let Some(remaining) = details.countdown(tel)
+    {
+        let next = Metadata::from(&**next);
+        let line = match (next.kind(), next.parent_index.zip(next.index)) {
+            (Kind::Episode, Some((season, episode))) => format!(
+                "{} · {} · {}",
+                next.heading(),
+                episode_code(season, episode),
+                next.title
+            ),
+            _ => next.title.clone(),
+        };
+        let card = floating(
+            col()
+                .key("up-next")
+                .role("dialog")
+                .label(format!("Up next, {line}"))
+                .w(space::XL * 18.0 + space::LG)
+                .padding(space::LG)
+                .gap(space::MD),
+            tokens::tile_radius(),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(space::LG)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(
+                            text("Up Next")
+                                .font(font(TypeRole::Caption, 100.0))
+                                .color(c(p().text_primary)),
+                        )
+                        .child(
+                            text(line)
+                                .font(font(TypeRole::Overline, 0.0))
+                                .color(c(p().text_secondary))
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(remaining.to_string())
+                        .key("up-next-countdown")
+                        .label(format!("{remaining} seconds"))
+                        .font(font(TypeRole::Body, 300.0))
+                        .color(c(p().text_primary)),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(space::SM)
+                .child(
+                    button("next-dismiss", "Cancel", None, Tone::Secondary, |s| {
+                        s.send(Command::Dismiss)
+                    })
+                    .grow(1.0)
+                    .flex_basis(0.0),
+                )
+                .child(
+                    button("next-play", "Play Now", None, Tone::Primary, |s| {
+                        s.send(Command::Next)
+                    })
+                    .grow(1.0)
+                    .flex_basis(0.0),
+                ),
+        );
+        prompts.push(
+            row()
+                .pin(Some(0.0), None, Some(0.0), Some(CONTROLS_H))
+                .justify_center()
+                .child(card),
+        );
+    }
+    prompts
+}
+
+/// Whether the page has a player bar under it: one left open behind the library, or one in a
+/// window of its own.
+pub(super) fn has_dock(s: &DesktopState) -> bool {
+    s.is_docked()
+        || s.player_open()
+        || (!s.is_live() && s.show_transport_overlay && s.screen != crate::state::Screen::Settings)
+}
+
+/// What is playing, under the page. Pressing its title returns to the player.
+pub(super) fn dock(s: &DesktopState) -> El {
+    let (playing, tel) = s
+        .player
+        .clone()
+        .unwrap_or_else(|| (s.active_title.clone(), s.video.telemetry()));
+    let known = s.cinema.details.item.as_deref().cloned();
+    let item = known.or_else(|| {
+        let mut items = s.shelves.iter().flat_map(|shelf| &shelf.items);
+        items
+            .find(|item| item.key() == tel.media_key)
+            .map(Metadata::from)
+    });
+    let thumb_w = DOCK_THUMB_H * primitive::TILE_STILL.w as f32 / primitive::TILE_STILL.h as f32;
+    let thumb = match (s.is_live(), item) {
+        (true, Some(item)) => art_box(&item_art(s, &item, ArtSlot::Tile), thumb_w, DOCK_THUMB_H)
+            .key("transport-artwork")
+            .role("img")
+            .label("Now Playing Artwork"),
+        (true, None) => art_box(
+            &Art::Missing(kind_icon(tel.media_kind)),
+            thumb_w,
+            DOCK_THUMB_H,
+        ),
+        (false, _) => el()
+            .key("video-surface")
+            .role("img")
+            .label("Active Video Surface")
+            .size(thumb_w, DOCK_THUMB_H)
+            .radius(tokens::tile_radius())
+            .clip_rounded(tokens::tile_radius())
+            .native_surface(s.video.native_surface(), SurfaceFit::Fill),
+    };
+    let detail = if s.in_lobby() {
+        "Watch Together lobby".to_owned()
+    } else if s.in_room() {
+        format!("Watch Together · {}", s.room.sync_status())
+    } else if s.is_offline() {
+        "Offline".to_owned()
+    } else if let Some(server) = &s.server_name {
+        format!("On {server}")
+    } else {
+        "Playing".to_owned()
+    };
+    let mut info = side().gap(space::MD).child(thumb).child(
+        col()
+            .shrink()
+            .min_w(0.0)
+            .gap(space::LINE)
+            .child(
+                text(playing)
+                    .font(font(TypeRole::Caption, 100.0))
+                    .color(c(p().text_primary))
+                    .truncate(),
+            )
+            .child(
+                text(detail)
+                    .font(font(TypeRole::Overline, 0.0))
+                    .color(c(p().text_secondary))
+                    .truncate(),
+            ),
+    );
+    if s.is_docked() {
+        let label = if s.in_lobby() {
+            "Return to the lobby"
+        } else {
+            "Return to the player"
+        };
+        info = info
+            .key("transport-expand")
+            .role("button")
+            .label(label)
+            .help(label)
+            .focusable(true)
+            .on_press(DesktopState::expand_player);
+    }
+    let end = side()
+        .justify_end()
+        .gap(space::SM)
+        .child(transport_button(s, TransportControl::ToggleMute))
+        .child(volume(s))
+        .children((!s.is_offline()).then(|| transport_button(s, TransportControl::ToggleRoom)));
+    let bar = row().w_full().items_center().gap(space::MD).child(info);
+    // A lobby has nothing to pause or seek yet.
+    let bar = if s.in_lobby() {
+        bar
+    } else {
+        bar.child(transport(s)).child(end)
+    };
+    floating(
+        col()
+            .key("multiplex-transport")
+            .role("region")
+            .label("Transport Player")
+            .w_full()
+            .px(space::LG)
+            .py(space::MD)
+            .gap(space::SM),
+        space::MD,
+    )
+    .children((!s.in_lobby()).then(|| progress(&tel)))
+    .child(bar)
+}

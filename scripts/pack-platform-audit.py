@@ -238,8 +238,8 @@ def main() -> int:
             [
                 ("Web Desktop · Sign-in", "web", pick(web.get("01-connect-desktop-dark"))),
                 ("Web Desktop · PIN", "web", pick(web.get("03-linking-pin-dark"))),
-                ("Desktop (Rune) · Sign-in", "desktop", desktop_dir / "01-connect.png"),
-                ("Desktop (Rune) · PIN", "desktop", desktop_dir / "02-pin.png"),
+                ("Desktop (Rune) · Sign-in", "desktop", desktop_dir / "d-login.png"),
+                ("Desktop (Rune) · PIN", "desktop", desktop_dir / "pin.png"),
                 ("Android · Sign-in", "android", android_dir / "01-connect.png"),
                 ("Android · PIN", "android", android_dir / "02-pin.png"),
                 ("iOS · Sign-in", "ios", ios_dir / "01-connect.png"),
@@ -253,7 +253,7 @@ def main() -> int:
             [
                 ("Web Desktop · Home", "web", pick(web.get("05-home-desktop-dark"))),
                 ("Web Mobile · Home", "web-mobile", pick(web.get("28-mobile-home-dark"))),
-                ("Desktop (Rune) · Home", "desktop", desktop_dir / "03-home.png"),
+                ("Desktop (Rune) · Home", "desktop", desktop_dir / "d-home.png"),
                 ("Android · Home", "android", android_dir / "03-home.png"),
                 ("iOS · Home", "ios", ios_dir / "03-home.png"),
                 ("Consoles 1080p · Home", "consoles", consoles_dir / "tier2-home.png"),
@@ -265,8 +265,8 @@ def main() -> int:
             [
                 ("Web · Movies Library", "web", pick(web.get("15-library-movies-grid"))),
                 ("Web · Sidebar More", "web", pick(web.get("07-sidebar-more-servers"))),
-                ("Desktop · Movies Library", "desktop", desktop_dir / "05-library-movies.png"),
-                ("Desktop · Sidebar More", "desktop", desktop_dir / "04-sidebar-more.png"),
+                ("Desktop · Movies Library", "desktop", desktop_dir / "d-lib-library.png"),
+                ("Desktop · Sidebar More", "desktop", desktop_dir / "d-sidebar-more.png"),
                 ("Android · Library", "android", android_dir / "06-library.png"),
                 ("iOS · Library", "ios", ios_dir / "06-library.png"),
             ],
@@ -277,7 +277,7 @@ def main() -> int:
             [
                 ("Web Desktop · Detail", "web", pick(web.get("18-detail-movie-long"))),
                 ("Web Mobile · Detail", "web-mobile", pick(web.get("30-mobile-detail-long"))),
-                ("Desktop (Rune) · Detail", "desktop", desktop_dir / "06-detail-movie-long.png"),
+                ("Desktop (Rune) · Detail", "desktop", desktop_dir / "movie-long.png"),
                 ("Android · Detail", "android", android_dir / "04-detail-movie.png"),
                 ("iOS · Detail", "ios", ios_dir / "04-detail-movie.png"),
                 ("Consoles 1080p · Detail", "consoles", consoles_dir / "tier2-detail.png"),
@@ -289,7 +289,7 @@ def main() -> int:
             [
                 ("Web Desktop · Player", "web", pick(web.get("19-player-solo-long-title"))),
                 ("Web Mobile · Player", "web-mobile", pick(web.get("31-mobile-player-dark"))),
-                ("Desktop (Rune) · Player", "desktop", desktop_dir / "08-player-solo.png"),
+                ("Desktop (Rune) · Player", "desktop", desktop_dir / "d-player.png"),
                 ("Android · Player", "android", android_dir / "05-player.png"),
                 ("iOS · Player", "ios", ios_dir / "05-player.png"),
                 ("Consoles 1080p · Player", "consoles", consoles_dir / "tier2-player.png"),
@@ -300,7 +300,7 @@ def main() -> int:
             "Cross-Platform Compare · Watch Together Room & Home Row",
             [
                 ("Web · Lobby", "web", pick(web.get("23-watch-together-lobby"))),
-                ("Desktop (Rune) · Room", "desktop", desktop_dir / "10-room-lobby.png"),
+                ("Desktop (Rune) · Room", "desktop", desktop_dir / "d-lobby.png"),
                 ("Android · Room Sheet", "android", android_dir / "08-room.png"),
                 ("Android · Home Room Row", "android", android_dir / "09-home-with-room.png"),
                 ("iOS · Room", "ios", ios_dir / "08-room.png"),
@@ -312,7 +312,7 @@ def main() -> int:
             "Cross-Platform Compare · Light Mode",
             [
                 ("Web Desktop · Home Light", "web", pick(web.get("06-home-desktop-light"))),
-                ("Desktop (Rune) · Home Light", "desktop", desktop_dir / "12-home-light.png"),
+                ("Desktop (Rune) · Home Light", "desktop", desktop_dir / "d-home-light.png"),
                 ("Android · Home Light", "android", android_dir / "10-home-light.png"),
                 ("iOS · Home Light", "ios", ios_dir / "09-home-light.png"),
             ],

@@ -1,16 +1,15 @@
 //! Desktop application state driven by `mpx-core-rs` and `mpx-protocol`.
 
 use crate::{
-    artwork::{ArtSlot, TileRequest, references},
-    catalog::{
-        Catalog, Collection, Entry, PlaybackDetails, Playlist, PlaylistType, SectionHub,
-        WatchlistItem,
-    },
+    artwork::ArtSlot,
+    catalog::{Catalog, Hub, PlaybackDetails, Playlist, PlaylistType, WatchlistItem},
     downloads::{Saved, Scope},
     in_window::{InWindowPlayer, LivePlayer, Setting},
-    live::{Command, Controller, Installed, LibraryCommand, SectionContent, Update},
-    net::{Client, PinnedSource},
+    live::{Command, Controller, Installed, LibraryCommand, Update},
+    metadata::Metadata,
+    net::{Account, Client, PinnedSource, Profile},
     playback::PlaybackTelemetry,
+    prefs::Prefs,
     servers::{Libraries, Server, ServerLibrary, SidebarPin},
 };
 use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
@@ -19,8 +18,25 @@ use mpx_protocol::{
     LobbyStartPolicy, MediaItem, MediaKind, MovieItem, MusicTrack, Participant, PhotoItem,
     TierProfile, TvEpisode,
 };
-use rune::Key;
-use std::{collections::HashMap, sync::Arc};
+use rune::{Key, TextEdit};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+mod appearance;
+mod browse;
+mod pages;
+mod search;
+
+pub use appearance::{AddTheme, ThemeSearch};
+pub use browse::{HomeRow, LibraryView};
+pub use pages::{ItemView, Listing, Load, Page};
+pub use search::{Action, Found, Group, Hit, Palette, Row};
 
 use crate::playback::{
     MockVideoSurface, PlaybackBackend, PlaybackError, SeekTarget, TransportState,
@@ -29,8 +45,11 @@ use crate::playback::{
 /// How far the skip buttons, arrow keys and scrubber steps move, shared with Web.
 pub const SKIP_MS: i64 = 10_000;
 
-/// Tiles in one Home shelf. Its heading opens the rest in Library.
-const HOME_TILES: usize = 24;
+/// Hours across the Live TV guide.
+pub const GUIDE_HOURS: u64 = 4;
+
+/// Longest text a dialog field takes.
+const MAX_INPUT: usize = 255;
 
 /// What the sign-in screen shows while no library is installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,19 +67,21 @@ pub enum SignIn {
 /// View of one library, picked in the header as on Web.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LibraryPivot {
-    Recommended,
     #[default]
+    Recommended,
     Library,
     Collections,
     Playlists,
+    Categories,
 }
 
 impl LibraryPivot {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Recommended,
         Self::Library,
         Self::Collections,
         Self::Playlists,
+        Self::Categories,
     ];
 
     #[must_use]
@@ -70,6 +91,7 @@ impl LibraryPivot {
             Self::Library => "Library",
             Self::Collections => "Collections",
             Self::Playlists => "Playlists",
+            Self::Categories => "Categories",
         }
     }
 }
@@ -121,19 +143,20 @@ impl TransportControl {
 pub enum FocusTarget {
     HeroCta,
     ShelfTile { shelf_idx: usize, tile_idx: usize },
-    RoomSeat { seat_idx: usize },
     Transport(TransportControl),
 }
 
-/// Top-level destination in the centered navigation pill, shared with iOS, Android, and Web.
+/// Top-level destination. Pages open on top of one, and return to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Home,
     Library(LibraryTab),
+    /// The Watch Together lobby, or the rooms to join while in none.
     Rooms,
+    Settings,
 }
 
-/// Underline tab inside [`Screen::Library`]. `Catalog` shows the shelf at `selection.0`.
+/// What [`Screen::Library`] shows. `Catalog` shows the shelf at `selection.0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryTab {
     Catalog,
@@ -146,73 +169,6 @@ pub enum SidebarPage {
     #[default]
     Main,
     All,
-}
-
-/// Watch state of a title, which decides the mark actions its details offer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchState {
-    Unwatched,
-    InProgress,
-    Watched,
-}
-
-impl WatchState {
-    const fn new(watched: bool, progressed: bool) -> Self {
-        match (watched, progressed) {
-            (true, _) => Self::Watched,
-            (false, true) => Self::InProgress,
-            (false, false) => Self::Unwatched,
-        }
-    }
-
-    #[must_use]
-    pub const fn can_mark_watched(self) -> bool {
-        !matches!(self, Self::Watched)
-    }
-
-    #[must_use]
-    pub const fn can_mark_unwatched(self) -> bool {
-        !matches!(self, Self::Unwatched)
-    }
-}
-
-/// Library grid ordering over the items loaded for a shelf, mirroring Web's sort picker.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum LibrarySort {
-    /// Server order (`addedAt:desc`).
-    #[default]
-    RecentlyAdded,
-    TitleAz,
-    /// Newest release year first; items without a year keep server order at the end.
-    Year,
-}
-
-impl LibrarySort {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::RecentlyAdded => "Recently Added",
-            Self::TitleAz => "Title A-Z",
-            Self::Year => "Year",
-        }
-    }
-
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::RecentlyAdded => Self::TitleAz,
-            Self::TitleAz => Self::Year,
-            Self::Year => Self::RecentlyAdded,
-        }
-    }
-}
-
-/// Title used for A-Z ordering: the series for episodes, otherwise the item title.
-fn sort_title(item: &MediaItem) -> String {
-    match item {
-        MediaItem::Tv(ep) => ep.series_title.to_lowercase(),
-        _ => media_item_title(item).to_lowercase(),
-    }
 }
 
 /// Library tab order shared with the mobile and Web clients.
@@ -228,7 +184,7 @@ fn library_rank(kind: MediaKind) -> Option<usize> {
     LIBRARY_ORDER.iter().position(|k| *k == kind)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomPhase {
     Offline,
     Connecting,
@@ -339,11 +295,16 @@ impl WatchTogetherState {
             .any(|p| p.is_host && p.plex_user_id == self.local_user_id)
     }
 
+    /// The host may start once everyone who came can play. Someone invited who never joins does
+    /// not hold up the rest; they can still join later.
     pub fn can_start(&self) -> bool {
         self.phase == RoomPhase::Lobby
             && self.is_host()
-            && self.lobby.can_start_playback()
-            && self.participants.iter().all(|p| p.is_present && p.is_ready)
+            && self
+                .participants
+                .iter()
+                .filter(|p| p.is_present || p.plex_user_id == self.local_user_id)
+                .all(|p| p.is_ready)
     }
 
     pub fn sync_status(&self) -> &'static str {
@@ -396,42 +357,80 @@ enum Mode {
     Offline,
 }
 
-#[derive(Default)]
-enum Input {
-    #[default]
-    Browse,
-    Join(String),
-    Pin(String, String),
-    Search(String),
-    Playlist(String, PlaylistType, String),
+/// Who a Watch Together invitation is for.
+pub(crate) enum InviteTo {
+    /// A new room for this title.
+    NewRoom(Box<MediaItem>),
+    /// The room already open.
+    OpenRoom,
+}
+
+/// A menu attached to the control that opened it, named by that control's key.
+#[derive(Clone)]
+pub(crate) enum Menu {
+    /// Everything that can be done with a title.
+    Item {
+        anchor: String,
+        item: Box<Metadata>,
+    },
+    /// Pin or unpin one library in the sidebar.
+    Library {
+        anchor: String,
+        source: Arc<PinnedSource>,
+    },
+    User,
+    Type,
+    /// Filters, with the list that is open beside them.
+    Filter(Option<String>),
+    Sort,
+    Player(PlayerPane),
+    /// Who is in the room, over the video.
+    Room,
+}
+
+/// One pane of the player's settings menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerPane {
+    Root,
+    Quality,
+    Speed,
+    Audio,
+    Subtitles,
 }
 
 #[derive(Default)]
 pub(crate) enum Panel {
     #[default]
     Closed,
+    Menu(Menu),
+    Search(Box<Palette>),
     Downloads,
-    Servers,
-    Profiles(Vec<crate::net::Profile>),
-    AddToPlaylist(String, PlaylistType, Vec<Playlist>),
-    Playlist(Playlist),
+    /// A protected Plex Home profile, waiting for its PIN.
+    ProfilePin {
+        profile: Profile,
+        pin: TextEdit,
+    },
+    JoinRoom(TextEdit),
+    AddToPlaylist {
+        key: String,
+        title: String,
+        kind: PlaylistType,
+        name: TextEdit,
+        /// `None` while the server lists them.
+        lists: Option<Vec<Playlist>>,
+    },
     ConfirmDelete(Playlist),
     Watchlist(WatchlistItem),
-    /// Less common actions for the open title, anchored to its More button.
-    TitleActions,
-    FriendsLoading,
     Friends {
-        users: Vec<crate::net::User>,
+        /// `None` while Plex lists them.
+        users: Option<Vec<crate::net::User>>,
         selected: std::collections::BTreeSet<u64>,
+        to: InviteTo,
     },
-    Speed,
-    Settings,
-    List {
-        title: String,
-        entries: std::sync::Arc<Vec<Entry>>,
-        thumbnails: crate::artwork::ArtworkCache,
-        cursor: usize,
-    },
+    /// Media, file and stream details of a title, by rating key.
+    Info(String),
+    AddTheme(Box<AddTheme>),
+    RemoveTheme(crate::themes::Theme),
 }
 #[derive(Default)]
 pub(crate) struct Cinema {
@@ -443,6 +442,10 @@ pub(crate) struct Cinema {
     pub quality: crate::quality::Quality,
     pub external: Option<u64>,
     pub caption: Option<String>,
+    /// Whether the viewer queued what plays next, which autoplay does not decide.
+    pub queued: bool,
+    /// Whether the video is being held to play at double speed.
+    pub holding: bool,
     activity: Option<std::time::Instant>,
 }
 
@@ -478,6 +481,8 @@ impl Cinema {
 }
 
 struct LocalPlayback {
+    /// The speed to return to when a press and hold ends.
+    held_rate: Option<f64>,
     player: InWindowPlayer,
     saved: Option<Saved>,
     checkpoint: std::time::Instant,
@@ -513,25 +518,36 @@ pub struct Downloads {
     pub verifying: Option<std::sync::mpsc::Receiver<(Saved, crate::net::Result<url::Url>)>>,
 }
 
-/// Hubs, collections and playlists of the open library. `None` while the server lists them.
+/// The raw Plex XML Get Info can open. The file is private, and deleted when this is dropped.
 #[derive(Default)]
-pub(crate) struct SectionBrowse {
-    index: Option<usize>,
+pub(crate) struct InfoXml {
+    /// Held while the answer is still wanted.
     request: Arc<()>,
-    pub hubs: Option<Vec<SectionHub>>,
-    pub collections: Option<Vec<Collection>>,
-    pub playlists: Option<Vec<Playlist>>,
+    file: Option<tempfile::NamedTempFile>,
 }
 
-impl SectionBrowse {
-    /// A library the server keeps no extras for, such as Live TV from a tuner.
-    fn empty() -> Self {
-        Self {
-            hubs: Some(vec![]),
-            collections: Some(vec![]),
-            playlists: Some(vec![]),
-            ..Default::default()
-        }
+impl InfoXml {
+    pub(crate) const fn ready(&self) -> bool {
+        self.file.is_some()
+    }
+    /// Shows the file in whatever the system reads XML with.
+    pub(crate) fn open(&self) -> std::io::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        let mut child = std::process::Command::new(opener)
+            .arg(file.path())
+            .spawn()?;
+        // Reaped off the UI thread; the opener may stay for as long as the viewer reads.
+        std::thread::spawn(move || child.wait());
+        Ok(())
     }
 }
 
@@ -540,7 +556,6 @@ pub struct DesktopState {
     mode: Mode,
     local: Option<Box<LocalPlayback>>,
     pub downloads: Downloads,
-    input: Input,
     wake: Option<rune::Waker>,
     mcp: Option<crate::mcp::Control>,
     pub(crate) panel: Panel,
@@ -549,7 +564,19 @@ pub struct DesktopState {
     shows: HashMap<String, Vec<crate::catalog::Show>>,
     sections: HashMap<String, Arc<PinnedSource>>,
     catalog_id: uuid::Uuid,
-    pub(crate) section_browse: SectionBrowse,
+    /// Alive while the connected server's catalog is. Requests hold it weakly, so an answer from a
+    /// server that was left is dropped.
+    catalog_request: Arc<()>,
+    pub(crate) library: LibraryView,
+    /// The server's own Home rows.
+    pub(crate) hubs: Vec<Hub>,
+    hubs_request: Arc<()>,
+    /// Pages open on top of the screen, the visible one last.
+    pages: Vec<Page>,
+    /// Titles opened, prefetched or asked about on this server, by rating key.
+    item_views: HashMap<String, ItemView>,
+    /// The guide request in flight or last answered, and when it was sent.
+    guide_read: Option<(Arc<()>, std::time::Instant)>,
     discover_ids: HashMap<String, String>,
     watchlist_request: Arc<()>,
     pub(crate) watchlist: Vec<WatchlistItem>,
@@ -559,8 +586,6 @@ pub struct DesktopState {
     /// than what a server switch already in flight has read.
     pins_edited: bool,
     pub(crate) pending_pin: Option<Arc<PinnedSource>>,
-    pub(crate) synopses: crate::catalog::Synopses,
-    picked: Option<Box<MediaItem>>,
     pending_room: Option<String>,
     /// `None` once a library is installed.
     pub sign_in: Option<SignIn>,
@@ -570,7 +595,18 @@ pub struct DesktopState {
     pub servers: Vec<Server>,
     servers_request: Arc<()>,
     /// Plex account the servers and pins belong to.
-    account: Option<u64>,
+    pub(crate) account: Option<Account>,
+    /// Plex Home profiles, listed in the user menu when there is more than one.
+    pub(crate) profiles: Vec<Profile>,
+    pub prefs: Prefs,
+    prefs_store: Option<crate::prefs::Store>,
+    theme_work: Option<std::sync::mpsc::Receiver<appearance::ThemeWork>>,
+    /// Set while the device has no network.
+    network: Option<Arc<AtomicBool>>,
+    /// Title whose link was just copied, until its page closes.
+    pub(crate) shared_key: Option<String>,
+    /// The Plex XML of the title Get Info shows, once it arrives. A new request drops the last.
+    pub(crate) info_xml: InfoXml,
     /// Library on another server being opened, until that server connects or fails.
     opening: Option<Arc<PinnedSource>>,
     /// Index of the connected server in `servers`. Names are not unique, so never match on them.
@@ -588,7 +624,6 @@ pub struct DesktopState {
     pub user_name: Option<String>,
     pub guide: Vec<mpx_protocol::EpgAiring>,
     pub selection: (usize, usize),
-    pub details: bool,
     pub player: Option<(String, PlaybackTelemetry)>,
     /// The player was closed while its Watch Together room stays open. The library shows again,
     /// with the room beside it and the transport docked below.
@@ -602,13 +637,14 @@ pub struct DesktopState {
     /// Whether the focus ring is drawn. Off at launch; the first arrow or Tab key turns it on,
     /// so pointer users never see a ring the keyboard did not put there.
     pub focus_visible: bool,
-    /// Server-reported item counts per library shelf; zero means unknown.
-    library_totals: Vec<usize>,
-    pub library_sort: LibrarySort,
+    /// Shelves that are libraries. Continue Watching, when there is one, follows them.
+    library_shelf_count: usize,
     pub library_pivot: LibraryPivot,
-    pub light_mode: bool,
+    /// Which rows are scrolled to an end, by the row's key.
+    pub(crate) rail_ends: HashMap<String, RailEnds>,
+    /// Tiles across the grid on screen, for moving through it by key.
+    pub(crate) grid_columns: Cell<usize>,
     pub screen: Screen,
-    pub show_room_panel: bool,
     pub sidebar_collapsed: bool,
     pub sidebar_page: SidebarPage,
     pub show_transport_overlay: bool,
@@ -630,7 +666,6 @@ impl DesktopState {
             mode: Mode::Demo,
             local: None,
             downloads: Downloads::default(),
-            input: Input::Browse,
             mcp: None,
             wake: None,
             panel: Panel::Closed,
@@ -639,15 +674,19 @@ impl DesktopState {
             shows: HashMap::new(),
             sections: HashMap::new(),
             catalog_id: uuid::Uuid::nil(),
-            section_browse: Default::default(),
+            catalog_request: Arc::new(()),
+            library: LibraryView::empty(),
+            hubs: vec![],
+            hubs_request: Arc::new(()),
+            pages: vec![],
+            item_views: HashMap::new(),
+            guide_read: None,
             discover_ids: HashMap::new(),
             watchlist_request: Arc::new(()),
             watchlist: vec![],
             pinned_sources: vec![],
             pins_edited: false,
             pending_pin: None,
-            synopses: Default::default(),
-            picked: None,
             pending_room: None,
             sign_in: None,
             invitations: None,
@@ -655,6 +694,13 @@ impl DesktopState {
             servers: vec![],
             servers_request: Arc::new(()),
             account: None,
+            profiles: vec![],
+            prefs: Prefs::default(),
+            prefs_store: None,
+            theme_work: None,
+            network: None,
+            shared_key: None,
+            info_xml: InfoXml::default(),
             opening: None,
             active_server: None,
             machine_id: None,
@@ -667,7 +713,6 @@ impl DesktopState {
             user_name: None,
             guide: vec![],
             selection: (0, 0),
-            details: false,
             player: None,
             docked: false,
             volume: video.volume,
@@ -677,12 +722,11 @@ impl DesktopState {
             video,
             focus: FocusTarget::HeroCta,
             focus_visible: false,
-            library_totals: vec![],
-            library_sort: LibrarySort::RecentlyAdded,
-            library_pivot: LibraryPivot::Library,
-            light_mode: false,
+            library_shelf_count: 0,
+            library_pivot: LibraryPivot::default(),
+            rail_ends: HashMap::new(),
+            grid_columns: Cell::new(1),
             screen: Screen::Home,
-            show_room_panel: true,
             sidebar_collapsed: false,
             sidebar_page: SidebarPage::Main,
             show_transport_overlay: true,
@@ -719,12 +763,14 @@ impl DesktopState {
         } else {
             SignIn::RequestingPin
         });
+        if let Some(store) = &client.credentials {
+            state.load_prefs(crate::prefs::Store::new(store.dir()));
+        }
         state.mode = Mode::Starting(client, token);
         state.shelves.clear();
         state.room = WatchTogetherState::empty("", &[]);
         state.active_title = "Multiplex".into();
         state.active_subtitle.clear();
-        state.show_room_panel = false;
         state.show_transport_overlay = false;
         state
     }
@@ -733,19 +779,60 @@ impl DesktopState {
         self.pending_room = Some(crate::net::room_url_id(url)?);
         Ok(())
     }
-    pub(crate) fn profile(&mut self, uuid: String, protected: bool) {
-        self.panel = Panel::Closed;
-        if protected {
-            self.input = Input::Pin(uuid, String::new());
+    /// Switches Plex Home profile, asking for the PIN of a protected one first.
+    pub(crate) fn switch_profile(&mut self, profile: Profile) {
+        if profile.protected {
+            self.panel = Panel::ProfilePin {
+                profile,
+                pin: TextEdit::default(),
+            };
         } else {
-            self.send(Command::Profile(uuid, None));
+            self.panel = Panel::Closed;
+            self.send(Command::Profile(profile.uuid, None));
+        }
+    }
+
+    pub(crate) fn submit_pin(&mut self) {
+        if let Panel::ProfilePin { profile, pin } = &self.panel
+            && pin.text.len() == PIN_LENGTH
+        {
+            let (uuid, pin) = (profile.uuid.clone(), pin.text.clone());
+            self.panel = Panel::Closed;
+            self.send(Command::Profile(uuid, Some(pin)));
+        }
+    }
+
+    /// Keeps a PIN field to four digits, whatever is typed or pasted. The last digit submits it.
+    pub(crate) fn pin_changed(&mut self) {
+        if let Panel::ProfilePin { pin, .. } = &mut self.panel {
+            let digits: String = pin.text.chars().filter(char::is_ascii_digit).collect();
+            if digits != pin.text || digits.len() > PIN_LENGTH {
+                *pin = TextEdit::new(digits.chars().take(PIN_LENGTH).collect::<String>());
+            }
+        }
+        self.submit_pin();
+    }
+
+    pub(crate) fn submit_room(&mut self) {
+        if let Panel::JoinRoom(edit) = &self.panel {
+            let text = edit.text.trim();
+            let text = text.to_owned();
+            self.join_room(&text);
+        }
+    }
+
+    /// Joins a room by its ID or its whole invite link.
+    pub fn join_room(&mut self, room: &str) {
+        let id = crate::net::room_url_id(room).unwrap_or_else(|_| room.to_owned());
+        if !id.is_empty() {
+            self.panel = Panel::Closed;
+            self.send(Command::Join(id));
         }
     }
     pub fn offline(path: &std::path::Path) -> crate::net::Result<Self> {
         let (title, url) = crate::downloads::open(path)?;
         let mut state = Self::demo();
         state.room = WatchTogetherState::empty("", &[]);
-        state.show_room_panel = false;
         state.shelves.clear();
         state.active_title = title.clone();
         state.active_subtitle = "Offline".into();
@@ -816,11 +903,11 @@ impl DesktopState {
         }
         self.player = Some((title, player.telemetry()));
         self.local = Some(Box::new(LocalPlayback {
+            held_rate: None,
             player,
             saved,
             checkpoint: std::time::Instant::now(),
         }));
-        self.show_room_panel = false;
         self.show_transport_overlay = true;
         self.status.clear();
         self.panel = Panel::Closed;
@@ -845,7 +932,11 @@ impl DesktopState {
         self.player = None;
         self.cinema = Cinema::default();
         self.show_transport_overlay = false;
-        self.panel = Panel::Downloads;
+        self.panel = if self.sign_in.is_some() {
+            Panel::Downloads
+        } else {
+            Panel::Closed
+        };
         self.sync_downloads();
     }
     fn sync_downloads(&mut self) {
@@ -933,6 +1024,7 @@ impl DesktopState {
             control.start(wake.clone());
         }
         self.wake = Some(wake.clone());
+        self.network = Some(crate::network::watch(wake.clone()));
         if self.is_offline() {
             self.cinema.surface.set_waker(wake.clone());
         }
@@ -941,35 +1033,67 @@ impl DesktopState {
         }
     }
 
-    /// Whether the player fills the window, rather than being closed or docked under the library.
+    pub(crate) fn in_room(&self) -> bool {
+        !self.room.room_id.is_empty()
+    }
+
+    /// Whether a room is open but has not started, so its lobby stands in for the player.
+    pub(crate) fn in_lobby(&self) -> bool {
+        self.in_room() && matches!(self.room.phase, RoomPhase::Connecting | RoomPhase::Lobby)
+    }
+
+    /// Whether the player fills the window, rather than being closed, docked under the library or
+    /// waiting in a lobby.
     pub(crate) fn player_open(&self) -> bool {
-        self.player.is_some() && !self.docked
+        self.player.is_some() && !self.docked && !self.in_lobby()
     }
 
+    /// Whether a bar under the page leads back to a player or lobby that is still open.
     pub(crate) fn is_docked(&self) -> bool {
-        self.docked
+        self.player.is_some()
+            && !self.player_open()
+            && !(self.in_lobby() && self.screen == Screen::Rooms)
     }
 
-    /// Leaves the player. A Watch Together room outlives it: only Leave Room ends that.
+    /// Leaves the player. A Watch Together room outlives it: only Leave ends that.
     pub(crate) fn close_player(&mut self) {
-        if self.room.room_id.is_empty() {
+        if !self.in_room() {
             self.send(Command::Close);
             return;
         }
         self.docked = true;
-        self.show_room_panel = true;
         self.show_transport_overlay = true;
         self.panel = Panel::Closed;
-        let (shelf_idx, tile_idx) = self.selection;
-        self.focus = FocusTarget::ShelfTile {
-            shelf_idx,
-            tile_idx,
-        };
+        self.focus = FocusTarget::HeroCta;
     }
 
+    /// Returns to the player, or to the lobby while its room has not started.
     pub(crate) fn expand_player(&mut self) {
         self.docked = false;
+        if self.in_lobby() {
+            self.show_lobby();
+        }
         self.reveal_controls();
+    }
+
+    fn show_lobby(&mut self) {
+        self.pages.clear();
+        self.panel = Panel::Closed;
+        self.screen = Screen::Rooms;
+    }
+
+    /// Plays at double speed while the video is held. A room's clock sets the speed for everyone.
+    pub(crate) fn hold(&mut self, on: bool) {
+        if self.cinema.holding != on && !self.in_room() {
+            self.cinema.holding = on;
+            self.send(Command::Hold(on));
+        }
+    }
+
+    pub(crate) fn is_network_down(&self) -> bool {
+        self.network
+            .as_ref()
+            .is_some_and(|down| down.load(Ordering::Acquire))
     }
 
     pub(crate) fn reveal_controls(&mut self) {
@@ -985,7 +1109,6 @@ impl DesktopState {
     }
     pub(crate) fn fullscreen_key(&self, key: &Key) -> bool {
         self.player_open()
-            && matches!(self.input, Input::Browse)
             && matches!(self.panel, Panel::Closed)
             && matches!(key,Key::Text(t) if t.eq_ignore_ascii_case("f"))
     }
@@ -994,13 +1117,9 @@ impl DesktopState {
             return false;
         };
         let previous = self.show_transport_overlay;
-        if self.docked {
+        if !self.player_open() {
             self.show_transport_overlay = true;
-        } else if tel.state != TransportState::Playing
-            || !matches!(self.panel, Panel::Closed)
-            || self.show_room_panel
-            || !matches!(self.input, Input::Browse)
-        {
+        } else if tel.state != TransportState::Playing || !matches!(self.panel, Panel::Closed) {
             self.reveal_controls();
         } else if self
             .cinema
@@ -1023,6 +1142,12 @@ impl DesktopState {
             handled = true;
         }
         handled |= self.poll_local();
+        handled |= self.poll_themes();
+        self.refresh_guide();
+        let wanted = self.art.take_wanted();
+        if !wanted.is_empty() {
+            self.send_online(Command::Art(Arc::downgrade(&self.catalog_request), wanted));
+        }
         let Mode::Online(controller) = &self.mode else {
             return handled;
         };
@@ -1035,7 +1160,12 @@ impl DesktopState {
                         self.joining = None;
                         self.creating_room = false;
                         self.opening = None;
-                        if matches!(self.panel, Panel::FriendsLoading) {
+                        // Whatever this dialog was waiting for is not coming.
+                        if matches!(
+                            self.panel,
+                            Panel::Friends { users: None, .. }
+                                | Panel::AddToPlaylist { lists: None, .. }
+                        ) {
                             self.panel = Panel::Closed;
                         }
                     }
@@ -1068,7 +1198,7 @@ impl DesktopState {
                         Err(error) => {
                             self.invitations = None;
                             // Home hides the row; only the room surfaces report the failure.
-                            if self.screen == Screen::Rooms || self.show_room_panel {
+                            if self.screen == Screen::Rooms {
                                 self.status = error.to_string();
                             }
                         }
@@ -1134,29 +1264,22 @@ impl DesktopState {
                         account,
                         open,
                     } = *installed;
-                    let downloads = matches!(self.panel, Panel::Downloads);
+                    let downloads = self.screen == Screen::Library(LibraryTab::Downloads)
+                        || matches!(self.panel, Panel::Downloads);
                     let page = self.sidebar_page;
                     self.adopt_servers(servers, active, account, catalog, art);
                     self.load_watchlist();
                     self.refresh_rooms();
+                    self.send_auto_play();
                     if downloads {
-                        self.panel = Panel::Downloads;
+                        self.screen = Screen::Library(LibraryTab::Downloads);
                     }
                     self.sync_downloads();
-                    if let Some(key) = open {
+                    if let Some(open) = open {
                         self.sidebar_page = page;
-                        match self.shelves.iter().position(|s| s.shelf_id == key) {
-                            Some(shelf) => self.open_library(Some(shelf)),
-                            None => {
-                                self.status = format!(
-                                    "That library is no longer on {}. Showing Home instead.",
-                                    self.server_name.as_deref().unwrap_or("this server")
-                                )
-                            }
-                        }
+                        self.open_now(open);
                     }
                     if let Some(id) = self.pending_room.take() {
-                        self.show_room_panel = true;
                         self.send(Command::Join(id));
                     }
                 }
@@ -1174,34 +1297,29 @@ impl DesktopState {
                         };
                     }
                 }
-                Update::Section(request, content) => {
-                    if request.upgrade().is_none() {
-                        continue;
+                Update::Section(..)
+                | Update::Meta(..)
+                | Update::Grid(..)
+                | Update::FilterValues(..)
+                | Update::HomeHubs(..) => self.library_update(update),
+                Update::Item(..) | Update::List(..) | Update::Guide(..) => self.page_update(update),
+                Update::Xml(request, file) => {
+                    if request.upgrade().is_some() {
+                        self.info_xml.file = Some(file);
                     }
-                    let error = match content {
-                        SectionContent::Hubs(result) => {
-                            settle(&mut self.section_browse.hubs, result)
-                        }
-                        SectionContent::Collections(result) => {
-                            settle(&mut self.section_browse.collections, result)
-                        }
-                        SectionContent::Playlists(result) => {
-                            settle(&mut self.section_browse.playlists, result)
-                        }
-                    };
-                    if let Some(error) = error {
-                        self.status = error.to_string();
-                    }
-                    self.load_section_tiles();
                 }
-                Update::ChoosePlaylist(key, kind, lists) => {
-                    if self.featured_item().is_some_and(|item| item.key() == key) {
-                        self.panel = Panel::AddToPlaylist(key, kind, lists);
+                Update::Found(..) | Update::SearchDone(_) => self.search_update(update),
+                Update::ChoosePlaylist(wanted, found) => {
+                    if let Panel::AddToPlaylist { key, lists, .. } = &mut self.panel
+                        && *key == wanted
+                    {
+                        *lists = Some(found);
                     }
                 }
                 Update::PlaylistsChanged(message) => {
                     self.status = message;
-                    self.load_section();
+                    self.reload_section();
+                    self.reload_playlist();
                 }
                 Update::Watchlist(request, result) => {
                     // Discover is optional. Keep Home usable if it is offline.
@@ -1209,7 +1327,6 @@ impl DesktopState {
                         && let Ok(items) = result
                     {
                         self.watchlist = items;
-                        self.load_watchlist_tiles();
                     }
                 }
                 Update::WatchlistChanged => self.load_watchlist(),
@@ -1219,9 +1336,6 @@ impl DesktopState {
                         self.shelves[i].items.retain(|item| item.key() != key);
                         if self.shelves[i].items.is_empty() {
                             self.shelves.remove(i);
-                        }
-                        if self.selection.0 == i {
-                            self.browse(if i < self.shelves.len() { i } else { 0 }, 0);
                         }
                     }
                 }
@@ -1253,7 +1367,6 @@ impl DesktopState {
                     self.sign_in = Some(SignIn::Idle);
                     self.status.clear();
                     self.screen = Screen::Home;
-                    self.details = false;
                     self.docked = false;
                     self.creating_room = false;
                     self.server_name = None;
@@ -1261,6 +1374,7 @@ impl DesktopState {
                     self.servers.clear();
                     self.servers_request = Arc::new(());
                     self.account = None;
+                    self.profiles.clear();
                     self.opening = None;
                     self.active_server = None;
                     self.machine_id = None;
@@ -1268,24 +1382,20 @@ impl DesktopState {
                     self.joining = None;
                     self.shows.clear();
                     self.sections.clear();
-                    self.section_browse = Default::default();
+                    self.forget_pages();
                     self.discover_ids.clear();
                     self.watchlist.clear();
                     self.watchlist_request = Arc::new(());
                     self.pinned_sources.clear();
                     self.pending_pin = None;
-                    self.library_totals.clear();
-                    self.synopses.clear();
-                    self.picked = None;
+                    self.library_shelf_count = 0;
                     self.shelves.clear();
                     self.guide.clear();
                     self.watched.clear();
                     self.panel = Panel::Closed;
-                    self.input = Input::Browse;
                     self.sidebar_page = SidebarPage::Main;
                     self.invitations = None;
                     self.room = WatchTogetherState::empty("", &[]);
-                    self.show_room_panel = false;
                     self.art = Default::default();
                     self.active_title = "Multiplex".into();
                     self.active_subtitle.clear();
@@ -1294,69 +1404,30 @@ impl DesktopState {
                     }
                 }
                 Update::Profiles(users) => self.show_profiles(users),
-                // The picker may have been closed while the list was on its way.
-                Update::Friends(users) if matches!(self.panel, Panel::FriendsLoading) => {
-                    self.show_friends(users)
+                Update::Friends(users) => self.show_friends(users),
+                Update::Dismissed => {
+                    self.cinema.details.next = None;
+                    self.cinema.queued = false;
                 }
-                Update::Friends(_) => {}
-                Update::Dismissed => self.cinema.details.next = None,
-                Update::Thumbnails(list, art) => {
-                    if let Panel::List {
-                        entries,
-                        thumbnails,
-                        ..
-                    } = &mut self.panel
-                        && list.ptr_eq(&std::sync::Arc::downgrade(entries))
-                    {
-                        thumbnails.extend(art);
-                    }
-                }
-                Update::Entries(title, entries) => {
-                    self.panel = Panel::List {
-                        thumbnails: Default::default(),
-                        title,
-                        entries,
-                        cursor: 0,
-                    }
+                Update::Next(next, queued) => {
+                    self.cinema.details.next = next;
+                    self.cinema.queued = queued;
                 }
                 Update::Watched(key, watched) => {
                     self.apply_watched(&key, watched);
                 }
-                Update::Recent(shelf, synopses, art) => {
-                    // Section hubs also carry playback offsets and Continue Watching rows.
-                    self.load_section();
+                Update::Recent(shelf, art) => {
                     self.art.extend(art);
-                    self.synopses = synopses;
-                    let open = (self.selection.0 >= self.library_totals.len())
-                        .then(|| Some((self.featured_item()?.key().to_owned(), self.details)))
-                        .flatten();
-                    self.shelves.truncate(self.library_totals.len());
+                    self.shelves.truncate(self.library_shelf_count);
                     if let Some(shelf) = shelf {
                         for item in &shelf.items {
                             self.set_offset(item.key(), crate::catalog::resume_ms(item));
                         }
                         self.shelves.push(shelf);
                     }
-                    if self.selection.0 >= self.library_totals.len() {
-                        self.browse(
-                            if self.shelves.len() > self.library_totals.len() {
-                                self.library_totals.len()
-                            } else {
-                                0
-                            },
-                            0,
-                        );
-                        // Keep the open title open while it is still in Continue Watching.
-                        if let Some((key, details)) = open
-                            && let Some(index) = self
-                                .shelves
-                                .get(self.selection.0)
-                                .and_then(|s| s.items.iter().position(|i| i.key() == key))
-                        {
-                            self.browse(self.selection.0, index);
-                            self.details = details;
-                        }
-                    }
+                    // Section hubs carry Continue Watching rows, and the open title its progress.
+                    self.reload_section();
+                    self.reload_open_item();
                 }
                 Update::Details(details, surface) => {
                     if let Some(wake) = &self.wake {
@@ -1365,36 +1436,38 @@ impl DesktopState {
                     self.cinema = Cinema::new(surface, details);
                     self.panel = Panel::Closed;
                 }
-                Update::Setting(Setting::Speed(_)) => self.panel = Panel::Closed,
                 Update::Setting(setting) => self.cinema.apply_setting(setting),
                 Update::Room(room) => {
-                    if self.room.room_id != room.room_id {
-                        self.show_room_panel = !room.room_id.is_empty();
+                    let changed = self.room.room_id != room.room_id;
+                    let left = room.room_id.is_empty();
+                    if changed {
                         self.invitations = None;
                         self.rooms_request = Arc::new(());
                         self.joining = None;
                         self.creating_room = false;
                         self.docked = false;
-                        if room.room_id.is_empty()
-                            && matches!(self.screen, Screen::Home | Screen::Rooms)
-                        {
-                            self.refresh_rooms();
-                        }
                     }
                     // The host started: everyone's player comes back to the front.
                     if self.room.phase == RoomPhase::Lobby && room.phase == RoomPhase::Started {
                         self.docked = false;
                     }
                     self.room = *room;
+                    match (changed, left) {
+                        (true, false) => self.show_lobby(),
+                        (true, true) if self.screen == Screen::Rooms => self.open_home(),
+                        (true, true) => self.refresh_rooms(),
+                        (false, _) => {}
+                    }
                 }
                 Update::Stopped => {
                     self.docked = false;
-                    self.input = Input::Browse;
                     self.show_transport_overlay = false;
                     self.player = None;
                     self.cinema = Cinema::default();
-                    self.panel = Panel::Closed;
-                    self.browse(self.selection.0, self.selection.1);
+                    if matches!(self.panel, Panel::Menu(Menu::Player(_) | Menu::Room)) {
+                        self.panel = Panel::Closed;
+                    }
+                    self.focus = FocusTarget::HeroCta;
                 }
                 Update::Player(title, tel, caption) => {
                     self.cinema.caption = caption;
@@ -1447,12 +1520,13 @@ impl DesktopState {
         &mut self,
         mut servers: Vec<Server>,
         active: Option<usize>,
-        account: u64,
+        account: Account,
         mut catalog: Catalog,
         art: crate::artwork::ArtworkCache,
     ) {
         let mut pending = None;
-        if self.account == Some(account) {
+        let same_account = self.account.as_ref().is_some_and(|a| a.id == account.id);
+        if same_account {
             pending = self.pending_pin.take();
             if self.pins_edited || catalog.pinned_sources.is_none() {
                 catalog.pinned_sources = Some(std::mem::take(&mut self.pinned_sources));
@@ -1469,6 +1543,10 @@ impl DesktopState {
         self.active_server = active;
         self.install(catalog, art);
         self.pending_pin = pending;
+        if !same_account {
+            self.profiles.clear();
+            self.send_online(Command::Profiles);
+        }
         self.servers_request = Arc::new(());
         let missing: Vec<_> = self
             .servers
@@ -1531,12 +1609,11 @@ impl DesktopState {
     fn install(&mut self, catalog: Catalog, art: crate::artwork::ArtworkCache) {
         self.sign_in = None;
         self.panel = Panel::Closed;
-        self.input = Input::Browse;
         self.sidebar_page = SidebarPage::Main;
         self.invitations = None;
         self.rooms_request = Arc::new(());
         self.joining = None;
-        self.library_pivot = LibraryPivot::Library;
+        self.library_pivot = LibraryPivot::default();
         self.machine_id = Some(catalog.machine_identifier);
         self.shows.clear();
         for show in catalog.shows {
@@ -1548,21 +1625,21 @@ impl DesktopState {
         self.catalog_id = catalog.id;
         self.sections = catalog.sections;
         self.discover_ids = catalog.discover_ids;
-        self.section_browse = Default::default();
+        self.forget_pages();
+        self.hubs = catalog.hubs;
         self.watchlist.clear();
         self.pinned_sources = catalog.pinned_sources.unwrap_or_default();
         self.pins_edited = false;
         self.pending_pin = None;
         self.opening = None;
-        self.synopses = catalog.synopses;
-        self.picked = None;
         self.watched = catalog.watched;
         self.art = art;
+        self.art.wake_with(self.wake.clone());
         self.server_name = catalog.server_name;
         self.user_name = catalog.user_name;
         self.shelves = catalog.shelves;
         self.guide = catalog.guide;
-        self.library_totals = catalog.totals;
+        self.library_shelf_count = catalog.totals.len();
         self.screen = Screen::Home;
         self.status.clear();
         let first = self
@@ -1578,11 +1655,23 @@ impl DesktopState {
         self.browse(first, 0);
     }
 
-    /// The selected catalog item, whose details open: the live selection, or the demo title.
+    /// Drops every page and answer that belongs to the server being left.
+    fn forget_pages(&mut self) {
+        self.catalog_request = Arc::new(());
+        self.hubs_request = Arc::new(());
+        self.library = LibraryView::empty();
+        self.hubs.clear();
+        self.pages.clear();
+        self.item_views.clear();
+        self.guide_read = None;
+        self.shared_key = None;
+    }
+
+    /// What Play starts: the open title's target, else the selected tile, or the demo title.
     #[must_use]
     pub fn featured_item(&self) -> Option<&MediaItem> {
-        if !self.shelf_shows(self.selection.0).is_empty() {
-            return self.picked.as_deref();
+        if let Some(view) = self.open_item() {
+            return view.page.target.as_deref();
         }
         if self.is_live() {
             let (tab, index) = self.selection;
@@ -1594,190 +1683,92 @@ impl DesktopState {
             .find(|item| media_item_title(item) == self.active_title)
             .or_else(|| items.next())
     }
-
-    pub(crate) fn featured_show(&self) -> Option<&crate::catalog::Show> {
-        if self.picked.is_none() {
-            self.shelf_shows(self.selection.0).get(self.selection.1)
-        } else {
-            None
-        }
-    }
     pub fn quality(&self) -> crate::quality::Quality {
         self.cinema.quality
     }
     pub fn is_live(&self) -> bool {
         !matches!(self.mode, Mode::Demo)
     }
-    pub fn has_active_prompt(&self) -> bool {
-        !self.status.is_empty() || !matches!(self.input, Input::Browse)
-    }
-
-    pub fn prompt(&self) -> String {
-        match &self.input {
-            Input::Playlist(_, _, title) => format!("New playlist  {title}_    Enter to create"),
-            Input::Search(q) => format!("Search  {q}_    Enter to search"),
-            Input::Pin(_, pin) => format!(
-                "Plex Home PIN   {}_    Enter to switch",
-                "•".repeat(pin.len())
-            ),
-            Input::Join(id) => format!("Room ID  {id}_    Enter to join"),
-            Input::Browse => self.status.clone(),
-        }
+    /// Whether a worker is there to answer requests.
+    fn is_online(&self) -> bool {
+        matches!(self.mode, Mode::Online(_))
     }
     fn set_offset(&mut self, key: &str, offset: u64) {
         for item in self
             .shelves
             .iter_mut()
             .flat_map(|s| &mut s.items)
-            .chain(self.picked.as_deref_mut())
             .filter(|i| i.key() == key)
         {
-            match item {
-                MediaItem::Movie(m) => m.view_offset_ms = offset,
-                MediaItem::Tv(e) => e.view_offset_ms = offset,
-                _ => {}
+            set_view_offset(item, offset);
+        }
+        self.each_copy(key, |item| item.view_offset = Some(offset));
+        let targets = self.item_views.values_mut();
+        for target in targets.filter_map(|view| view.page.target.as_deref_mut()) {
+            if target.key() == key {
+                set_view_offset(target, offset);
             }
         }
     }
-    /// Applies a scrobble or unscrobble to every loaded copy of a title: its shelf tiles, the
-    /// open details, and, for TV, the episode counts that decide the series' own state.
+    /// Applies a scrobble or unscrobble to every loaded copy of a title: its tiles, its own page,
+    /// and, for TV, the episode counts that decide the series' own state.
     fn apply_watched(&mut self, key: &str, watched: bool) {
-        let episodes: Vec<(String, String)> = self
-            .shelves
-            .iter()
-            .flat_map(|s| &s.items)
-            .chain(self.picked.as_deref())
-            .filter_map(|item| match item {
-                MediaItem::Tv(ep) => Some((ep.rating_key.clone(), ep.series_rating_key.clone())),
-                _ => None,
-            })
+        self.set_offset(key, 0);
+        self.each_copy(key, |item| item.set_watched(watched));
+        // Marking a season or show covers everything open inside it.
+        let inside: Vec<String> = self
+            .item_views
+            .get(key)
+            .into_iter()
+            .flat_map(|view| &view.page.children)
+            .map(|child| child.rating_key.clone())
             .collect();
+        for child in inside {
+            self.each_copy(&child, |item| item.set_watched(watched));
+        }
+        let changed = if watched {
+            self.watched.insert(key.to_owned())
+        } else {
+            self.watched.remove(key)
+        };
         if let Some(show) = self.show_mut(key) {
             show.viewed_leaf_count = if watched { show.leaf_count } else { 0 };
-            for (episode, _) in episodes.iter().filter(|(_, series)| series == key) {
-                self.set_watched(episode, watched);
-            }
-        } else if self.set_watched(key, watched)
-            && let Some((_, series)) = episodes.iter().find(|(episode, _)| episode == key)
-            && let Some(show) = self.show_mut(series)
+        } else if changed
+            && let Some(series) = self.series_of(key)
+            && let Some(show) = self.show_mut(&series)
         {
             show.viewed_leaf_count = if watched {
                 (show.viewed_leaf_count + 1).min(show.leaf_count)
             } else {
                 show.viewed_leaf_count.saturating_sub(1)
             };
+            let viewed = show.viewed_leaf_count;
+            self.each_copy(&series, |item| item.viewed_leaf_count = Some(viewed));
         }
+        self.reload_open_item();
+    }
+
+    /// Rating key of the series an episode on screen belongs to.
+    fn series_of(&self, key: &str) -> Option<String> {
+        let listed = self.shelves.iter().flat_map(|s| &s.items);
+        let listed = listed
+            .filter(|item| item.key() == key)
+            .find_map(|item| match item {
+                MediaItem::Tv(ep) => Some(ep.series_rating_key.clone()),
+                _ => None,
+            });
+        listed.filter(|series| !series.is_empty()).or_else(|| {
+            self.item_views
+                .get(key)?
+                .page
+                .item
+                .grandparent_rating_key
+                .clone()
+        })
     }
 
     fn show_mut(&mut self, key: &str) -> Option<&mut crate::catalog::Show> {
         self.shows.values_mut().flatten().find(|s| s.key == key)
-    }
-
-    /// Records a movie or episode mark and drops its resume point. Returns whether the mark changed.
-    fn set_watched(&mut self, key: &str, watched: bool) -> bool {
-        self.set_offset(key, 0);
-        if watched {
-            self.watched.insert(key.to_owned())
-        } else {
-            self.watched.remove(key)
-        }
-    }
-
-    pub(crate) fn begin_search(&mut self) {
-        self.panel = Panel::Closed;
-        self.input = Input::Search(String::new());
-    }
-    pub(crate) fn search_text(&self) -> Option<&str> {
-        if let Input::Search(q) = &self.input {
-            Some(q)
-        } else {
-            None
-        }
-    }
-    fn entry_position(&self, item: &MediaItem) -> Option<(usize, usize)> {
-        if let MediaItem::Tv(ep) = item
-            && let Some(position) = self.show_position(&ep.series_rating_key)
-        {
-            return Some(position);
-        }
-        let kind = item.media_kind();
-        let mut candidates = self
-            .shelves
-            .iter()
-            .enumerate()
-            .filter(|(_, shelf)| shelf.shelf_id != "recent" && shelf.kind == kind);
-        if let Some((tab, _)) = candidates
-            .clone()
-            .find(|(_, s)| s.items.iter().any(|i| i.key() == item.key()))
-        {
-            return Some((tab, 0));
-        }
-        // A child response may omit the series ID. Keep its episode on the selected poster.
-        if candidates.clone().any(|(tab, _)| tab == self.selection.0) {
-            return Some(self.selection);
-        }
-        candidates.next().map(|(tab, _)| (tab, 0))
-    }
-
-    pub(crate) fn choose_entry(&mut self, index: usize) {
-        let Panel::List { entries, .. } = &self.panel else {
-            return;
-        };
-        if let Some(entry) = entries.get(index).cloned() {
-            self.open_entry(entry);
-        }
-    }
-
-    /// Opens a folder's children in the picker, or a title's details.
-    pub(crate) fn open_entry(&mut self, entry: Entry) {
-        match entry {
-            Entry::Folder { key, title } => self.send(Command::Children(key, title)),
-            Entry::Playable(item, info) => {
-                self.screen = Screen::Library(LibraryTab::Catalog);
-                // The entry is the server's latest word on this title, in both directions.
-                if info.watched {
-                    self.watched.insert(item.key().to_owned());
-                } else {
-                    self.watched.remove(item.key());
-                }
-                let Some((tab, index)) = self.entry_position(&item) else {
-                    return;
-                };
-                if !self.shelf_shows(tab).is_empty() {
-                    self.browse(tab, index);
-                    self.active_title = media_item_title(&item);
-                    self.active_subtitle = media_item_subtitle(&item);
-                    self.picked = Some(item);
-                    self.details = true;
-                    return;
-                }
-                let Some(shelf) = self.shelves.get_mut(tab) else {
-                    return;
-                };
-                let index = if let Some(i) = shelf.items.iter().position(|i| i.key() == item.key())
-                {
-                    shelf.items[i] = *item;
-                    i
-                } else {
-                    shelf.items.push(*item);
-                    shelf.items.len() - 1
-                };
-                // The TV shelf keeps one poster per series. Show the episode
-                // selected in the picker on that poster.
-                let index = if let Some(MediaItem::Tv(ep)) = shelf.items.get(index)
-                    && !ep.series_rating_key.is_empty()
-                {
-                    let first=shelf.items.iter().position(|item|matches!(item, MediaItem::Tv(other) if other.series_rating_key==ep.series_rating_key)).unwrap_or(index);
-                    shelf.items.swap(first, index);
-                    first
-                } else {
-                    index
-                };
-                self.panel = Panel::Closed;
-                self.browse(tab, index);
-                self.details = true;
-            }
-        }
     }
 
     /// Asks Plex for a new PIN, restarting the client if it was signed out.
@@ -1800,20 +1791,24 @@ impl DesktopState {
         self.sign_in = Some(SignIn::Idle);
     }
 
-    pub fn toggle_theme(&mut self) {
-        self.light_mode = !self.light_mode;
-    }
-
     /// Render downloaded playback without opening a file or a native pipeline in headless mode.
     pub fn hydrate_offline_player(&mut self, title: String, telemetry: PlaybackTelemetry) {
         self.mode = Mode::Offline;
         self.show_transport_overlay = true;
-        self.show_room_panel = false;
         self.player = Some((title, telemetry));
     }
 
-    pub fn show_profiles(&mut self, users: Vec<crate::net::Profile>) {
-        self.panel = Panel::Profiles(users);
+    /// Plex Home profiles this account can switch to.
+    pub fn profiles(&self) -> &[Profile] {
+        &self.profiles
+    }
+
+    pub fn show_profiles(&mut self, users: Vec<Profile>) {
+        self.profiles = users;
+    }
+
+    pub fn open_user_menu(&mut self) {
+        self.panel = Panel::Menu(Menu::User);
     }
 
     pub fn show_invitations(&mut self, rooms: Vec<crate::net::Room>) {
@@ -1821,18 +1816,16 @@ impl DesktopState {
         self.invitations = Some(rooms);
     }
 
-    pub fn show_friends(&mut self, mut users: Vec<crate::net::User>) {
-        users.retain(|u| {
-            !self
-                .room
-                .participants
-                .iter()
-                .any(|p| p.plex_user_id == u.id)
-        });
-        self.panel = Panel::Friends {
-            users,
-            selected: Default::default(),
+    /// Fills the friend picker. It may have been closed while the list was on its way.
+    pub fn show_friends(&mut self, mut found: Vec<crate::net::User>) {
+        let Panel::Friends { users, to, .. } = &mut self.panel else {
+            return;
         };
+        if matches!(to, InviteTo::OpenRoom) {
+            let seats = &self.room.participants;
+            found.retain(|u| !seats.iter().any(|p| p.plex_user_id == u.id));
+        }
+        *users = Some(found);
     }
 
     pub(crate) fn toggle_friend(&mut self, id: u64) {
@@ -1843,50 +1836,80 @@ impl DesktopState {
         }
     }
 
+    pub(crate) fn clear_friends(&mut self) {
+        if let Panel::Friends { selected, .. } = &mut self.panel {
+            selected.clear();
+        }
+    }
+
     pub(crate) fn invite_selected(&mut self) {
-        let Panel::Friends { users, selected } = std::mem::take(&mut self.panel) else {
+        // The dialog stays until the lobby opens, so a room that fails keeps the choice made.
+        if let Panel::Friends {
+            selected,
+            to: InviteTo::NewRoom(item),
+            ..
+        } = &self.panel
+        {
+            let (item, users) = ((**item).clone(), selected.iter().copied().collect());
+            self.create_room(item, users);
+            return;
+        }
+        let Panel::Friends {
+            users,
+            selected,
+            to,
+        } = std::mem::take(&mut self.panel)
+        else {
             return;
         };
-        if self.room.room_id.is_empty() {
-            self.create_room(selected.into_iter().collect());
-        } else if self.room.is_host() && !selected.is_empty() {
-            self.send(Command::Invite(
-                self.room.room_id.clone(),
-                users
-                    .into_iter()
-                    .filter(|u| selected.contains(&u.id))
-                    .collect(),
-            ));
+        match to {
+            InviteTo::OpenRoom if self.room.is_host() && !selected.is_empty() => {
+                self.send(Command::Invite(
+                    self.room.room_id.clone(),
+                    users
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|u| selected.contains(&u.id))
+                        .collect(),
+                ));
+            }
+            InviteTo::NewRoom(_) | InviteTo::OpenRoom => {}
         }
     }
 
-    pub(crate) fn create_room(&mut self, users: Vec<u64>) {
-        self.panel = Panel::Closed;
-        if let Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) = self.featured_item() {
-            let item = Box::new(item.clone());
-            self.status.clear();
-            self.send(Command::Create(item, users));
-            self.creating_room = self.status.is_empty();
-        } else {
-            self.status = "Choose a movie or episode first.".into();
-        }
+    fn create_room(&mut self, item: MediaItem, users: Vec<u64>) {
+        self.status.clear();
+        self.send(Command::Create(Box::new(item), users));
+        self.creating_room = self.status.is_empty();
     }
 
-    /// Watch Together on the open title: pick friends, then wait in the room's lobby. An open
-    /// room comes back to the front instead.
-    pub(crate) fn watch_together(&mut self) {
-        if self.room.room_id.is_empty() {
-            self.pick_friends();
-        } else {
-            self.show_room_panel = true;
+    /// Watch Together on a title: pick friends, then wait in the room's lobby. A room that is
+    /// already open comes back to the front instead.
+    pub(crate) fn watch_together(&mut self, item: Option<MediaItem>) {
+        if self.in_room() {
             self.expand_player();
+            return;
         }
+        match item {
+            Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => {
+                self.pick_friends(InviteTo::NewRoom(Box::new(item)))
+            }
+            _ => self.status = "Choose a movie or episode first.".into(),
+        }
+    }
+
+    pub fn invite_friends(&mut self) {
+        self.pick_friends(InviteTo::OpenRoom);
     }
 
     /// Opens the friend picker at once and fills it when Plex answers.
-    pub(crate) fn pick_friends(&mut self) {
+    fn pick_friends(&mut self, to: InviteTo) {
         self.status.clear();
-        self.panel = Panel::FriendsLoading;
+        self.panel = Panel::Friends {
+            users: None,
+            selected: Default::default(),
+            to,
+        };
         self.send(Command::Friends);
         if !self.status.is_empty() {
             self.panel = Panel::Closed;
@@ -1915,9 +1938,16 @@ impl DesktopState {
                 Command::Seek(target) => player.seek_ms(target.resolve(&t)),
                 Command::Audio { volume, muted } => player.volume(volume, muted),
                 Command::Configure(setting) => player.configure(setting).map(|()| {
-                    self.panel = Panel::Closed;
                     self.cinema.apply_setting(setting);
                 }),
+                Command::Hold(true) => {
+                    local.held_rate = Some(t.playback_rate);
+                    player.set_rate(HOLD_RATE)
+                }
+                Command::Hold(false) => match local.held_rate.take() {
+                    Some(rate) => player.set_rate(rate),
+                    None => Ok(()),
+                },
                 _ => {
                     self.status = "This action needs a Plex connection.".into();
                     return;
@@ -1935,12 +1965,19 @@ impl DesktopState {
             return;
         }
         if let Command::Download(item) = &cmd {
-            self.panel = Panel::Downloads;
+            self.open_downloads();
             if self.downloads.rows.iter().any(|s| s.key == item.key()) {
                 return;
             }
         }
         self.send_online(cmd);
+    }
+    /// Opens Get Info, and reads the title's XML so View XML can open it at once.
+    pub(crate) fn show_info(&mut self, key: String) {
+        self.info_xml = InfoXml::default();
+        let request = Arc::downgrade(&self.info_xml.request);
+        self.send_online(Command::Xml(request, key.clone()));
+        self.panel = Panel::Info(key);
     }
     fn send_online(&mut self, cmd: Command) {
         if let Mode::Online(controller) = &self.mode
@@ -1949,119 +1986,24 @@ impl DesktopState {
             self.status = "Plex disconnected. Restart to sign in again.".into();
         }
     }
+    /// Selects a shelf, and with it the library the Library screen shows.
     pub fn browse(&mut self, tab: usize, index: usize) {
-        if !self.is_live() {
-            if let Some(shelf) = self.shelves.get(tab) {
-                self.selection = (tab, index);
-                self.active_kind = shelf.kind;
-            }
-            return;
-        }
         let Some(shelf) = self.shelves.get(tab) else {
             return;
         };
-        self.panel = Panel::Closed;
         self.selection = (tab, index);
-        self.picked = None;
-        self.details = false;
-        self.focus = FocusTarget::ShelfTile {
-            shelf_idx: tab,
-            tile_idx: index,
-        };
         self.active_kind = shelf.kind;
-        if self.library_sort == LibrarySort::Year && self.active_kind != MediaKind::Movie {
-            self.library_sort = LibrarySort::RecentlyAdded;
-        }
-        if let Some(show) = self.featured_show() {
-            let title = show.title.clone();
-            self.active_subtitle = show.summary.clone().unwrap_or_else(|| "TV Series".into());
-            self.active_title = title;
-        } else if let Some(item) = shelf.items.get(index) {
-            self.active_kind = item.media_kind();
-            self.active_title = media_item_title(item);
-            self.active_subtitle = media_item_subtitle(item);
-            if let MediaItem::LiveTv(channel) = item
-                && let Some(show) = self
-                    .guide
-                    .iter()
-                    .find(|a| a.channel_key == channel.channel_key && a.is_live)
-            {
-                self.active_subtitle = format!("{} · {}", channel.title, show.title);
-            }
-        } else {
-            self.active_title = shelf.title.clone();
-            self.active_subtitle = "No playable items on this server".into();
-        }
-        if self.screen == Screen::Library(LibraryTab::Catalog)
-            && self.section_browse.index != Some(tab)
-        {
-            self.load_section();
-        }
-    }
-    /// Item count for a Library shelf: the server total when known, else what is loaded.
-    #[must_use]
-    pub fn library_count(&self, shelf_idx: usize) -> usize {
-        // Every show is loaded with the catalog, while a server total can count their episodes.
-        let shows = self.shelf_shows(shelf_idx);
-        if !shows.is_empty() {
-            return shows.len();
-        }
-        let loaded = self.shelves.get(shelf_idx).map_or(0, |s| s.items.len());
-        self.library_totals
-            .get(shelf_idx)
-            .copied()
-            .unwrap_or_default()
-            .max(loaded)
-    }
-
-    /// Tile indices of `shelf_idx` in display order. The Library grid applies
-    /// [`Self::library_sort`]; Home shelves show the start of the server order, as on Web.
-    #[must_use]
-    pub fn tile_order(&self, shelf_idx: usize) -> Vec<usize> {
-        let sorted = self.screen == Screen::Library(LibraryTab::Catalog);
-        let limit = if self.screen == Screen::Home {
-            HOME_TILES
-        } else {
-            usize::MAX
-        };
-        let shows = self.shelf_shows(shelf_idx);
-        if !shows.is_empty() {
-            let mut order: Vec<usize> = (0..shows.len().min(limit)).collect();
-            if sorted && self.library_sort == LibrarySort::TitleAz {
-                order.sort_by_cached_key(|&i| shows[i].title.to_lowercase());
-            }
-            return order;
-        }
-        let Some(shelf) = self.shelves.get(shelf_idx) else {
-            return vec![];
-        };
-        let mut items = crate::catalog::shelf_display_items(shelf);
-        if sorted && shelf.kind != MediaKind::LiveTv {
-            match self.library_sort {
-                LibrarySort::RecentlyAdded => {}
-                LibrarySort::TitleAz => items.sort_by_cached_key(|(_, item)| sort_title(item)),
-                LibrarySort::Year => items.sort_by_key(|(_, item)| match item {
-                    MediaItem::Movie(m) => std::cmp::Reverse(m.year),
-                    _ => std::cmp::Reverse(None),
-                }),
-            }
-        }
-        items.into_iter().map(|(i, _)| i).take(limit).collect()
-    }
-
-    /// Cycles the Library sort and keeps the selection on the first tile of the new order.
-    pub fn cycle_library_sort(&mut self) {
-        if self.active_kind == MediaKind::LiveTv {
+        if !self.is_live() {
             return;
         }
-        self.library_sort = match self.library_sort.next() {
-            LibrarySort::Year if self.active_kind != MediaKind::Movie => LibrarySort::RecentlyAdded,
-            next => next,
+        self.panel = Panel::Closed;
+        self.pages.clear();
+        self.focus = FocusTarget::HeroCta;
+        self.active_title = match (self.shelf_shows(tab).get(index), shelf.items.get(index)) {
+            (Some(show), _) => show.title.clone(),
+            (None, Some(item)) => media_item_title(item),
+            (None, None) => shelf.title.clone(),
         };
-        let (tab, _) = self.selection;
-        if let Some(&first) = self.tile_order(tab).first() {
-            self.browse(tab, first);
-        }
     }
 
     pub(crate) fn shelf_shows(&self, index: usize) -> &[crate::catalog::Show] {
@@ -2089,14 +2031,28 @@ impl DesktopState {
         self.send_online(Command::Watchlist(Arc::downgrade(&self.watchlist_request)));
     }
 
-    pub(crate) fn discover_key(&self) -> Option<&str> {
-        let key = match self.featured_item() {
-            Some(MediaItem::Movie(movie)) => &movie.rating_key,
-            Some(MediaItem::Tv(episode)) => &episode.series_rating_key,
-            None => &self.featured_show()?.key,
-            _ => return None,
-        };
-        self.discover_ids.get(key).map(String::as_str)
+    /// The Watchlist id of a movie or show. An episode or season is listed as its series.
+    pub(crate) fn discover_key(&self, item: &Metadata) -> Option<String> {
+        use crate::metadata::Kind;
+        let key = match item.kind() {
+            Kind::Movie | Kind::Show => Some(&item.rating_key),
+            Kind::Season => item.parent_rating_key.as_ref(),
+            Kind::Episode => item.grandparent_rating_key.as_ref(),
+            _ => None,
+        }?;
+        self.discover_ids.get(key).cloned().or_else(|| {
+            let guid = item.guid.as_deref()?;
+            crate::catalog::discover_id(guid).map(str::to_owned)
+        })
+    }
+
+    pub(crate) fn is_on_watchlist(&self, discover_key: &str) -> bool {
+        self.watchlist.iter().any(|e| e.rating_key == discover_key)
+    }
+
+    pub(crate) fn set_watchlist(&mut self, discover_key: String, add: bool) {
+        self.panel = Panel::Closed;
+        self.library_command(LibraryCommand::SetWatchlist(discover_key, add));
     }
 
     /// Where a Watchlist title is on this server, if it has it.
@@ -2111,104 +2067,45 @@ impl DesktopState {
         })
     }
 
-    pub(crate) fn open_watchlist_item(&mut self, index: usize) {
-        let Some(item) = self.watchlist.get(index) else {
+    /// Opens the Add to Playlist dialog at once and lists the playlists when the server answers.
+    pub(crate) fn add_to_playlist(&mut self, item: &Metadata) {
+        let Some(kind) = PlaylistType::for_kind(item.kind().media()) else {
             return;
         };
-        if let Some((tab, index)) = self.watchlist_position(item) {
-            self.browse(tab, index);
-            self.details = true;
-        } else {
-            self.panel = Panel::Watchlist(item.clone());
+        self.status.clear();
+        let key = item.rating_key.clone();
+        self.library_command(LibraryCommand::ChoosePlaylist(key.clone(), kind));
+        if self.status.is_empty() {
+            self.panel = Panel::AddToPlaylist {
+                key,
+                title: item.title.clone(),
+                kind,
+                name: TextEdit::default(),
+                lists: None,
+            };
         }
     }
 
-    /// Asks for the posters of Watchlist titles whose own library poster cannot stand in.
-    fn load_watchlist_tiles(&mut self) {
-        let missing: Vec<_> = self
-            .watchlist
-            .iter()
-            .filter(|item| self.watchlist_position(item).is_none())
-            .filter_map(|item| {
-                Some(TileRequest {
-                    key: crate::artwork::discover_key(&item.rating_key),
-                    kind: MediaKind::Movie,
-                    path: item.thumb.clone()?,
-                })
-            })
-            .filter(|tile| self.art.loaded(&tile.key, ArtSlot::Tile).is_none())
-            .collect();
-        if !missing.is_empty() {
-            self.send_online(Command::WatchlistTiles(
-                Arc::downgrade(&self.watchlist_request),
-                missing,
-            ));
-        }
-    }
-
-    /// Asks for the hub, collection and playlist posters that no shelf has loaded.
-    fn load_section_tiles(&mut self) {
-        let Some(shelf) = self.section_browse.index.and_then(|i| self.shelves.get(i)) else {
-            return;
-        };
-        let browse = &self.section_browse;
-        let hubs = browse.hubs.iter().flatten().flat_map(|h| h.entries.iter());
-        let hubs = hubs.filter_map(|entry| match entry {
-            Entry::Playable(item, _) => Some(TileRequest {
-                key: item.key().to_owned(),
-                kind: item.media_kind(),
-                path: references(item).thumb.clone()?,
-            }),
-            Entry::Folder { .. } => None,
-        });
-        let collections = browse.collections.iter().flatten().filter_map(|c| {
-            Some(TileRequest {
-                key: c.rating_key.clone(),
-                kind: shelf.kind,
-                path: c.thumb.clone()?,
-            })
-        });
-        let playlists = browse.playlists.iter().flatten().filter_map(|p| {
-            Some(TileRequest {
-                key: p.rating_key.clone(),
-                kind: p.playlist_type.kind(),
-                path: p.composite.clone()?,
-            })
-        });
-        let mut missing: Vec<TileRequest> = vec![];
-        for tile in hubs.chain(collections).chain(playlists) {
-            if self.art.loaded(&tile.key, ArtSlot::Tile).is_none()
-                && !missing.iter().any(|m| m.key == tile.key)
-            {
-                missing.push(tile);
+    pub(crate) fn create_playlist(&mut self) {
+        if let Panel::AddToPlaylist {
+            key, kind, name, ..
+        } = &self.panel
+        {
+            let title: String = name.text.trim().chars().take(MAX_INPUT).collect();
+            if !title.is_empty() {
+                let command = LibraryCommand::CreatePlaylist(key.clone(), *kind, title);
+                self.panel = Panel::Closed;
+                self.library_command(command);
             }
         }
-        if !missing.is_empty() {
-            self.send_online(Command::Tiles(Arc::downgrade(&browse.request), missing));
-        }
     }
 
-    fn load_section(&mut self) {
-        self.section_browse = SectionBrowse::empty();
-        if self.screen == Screen::Library(LibraryTab::Catalog)
-            && let Some(source) = self.section(self.selection.0).cloned()
-        {
-            self.section_browse = SectionBrowse {
-                index: Some(self.selection.0),
-                ..Default::default()
-            };
-            self.send_online(Command::Section(
-                source,
-                self.shelves[self.selection.0].kind,
-                Arc::downgrade(&self.section_browse.request),
-            ));
+    pub(crate) fn delete_playlist(&mut self, key: String) {
+        self.panel = Panel::Closed;
+        if matches!(self.pages.last(), Some(Page::Playlist { .. })) {
+            self.pages.pop();
         }
-    }
-
-    pub(crate) fn new_playlist(&mut self) {
-        if let Panel::AddToPlaylist(key, kind, _) = std::mem::take(&mut self.panel) {
-            self.input = Input::Playlist(key, kind, String::new());
-        }
+        self.library_command(LibraryCommand::DeletePlaylist(key));
     }
 
     pub(crate) fn section(&self, index: usize) -> Option<&Arc<PinnedSource>> {
@@ -2284,26 +2181,15 @@ impl DesktopState {
             .is_some_and(|pending| pending.same_source(source))
     }
 
-    pub(crate) fn shelf_pin_state(&self, shelf_idx: usize) -> Option<bool> {
-        Some(self.is_pinned(self.section(shelf_idx)?))
-    }
-
-    pub(crate) fn active_pin(&self) -> Option<bool> {
-        self.shelf_pin_state(self.selection.0)
-    }
-
-    /// Whether a pin change for this shelf is still being saved to Plex.
-    pub(crate) fn shelf_pin_pending(&self, shelf_idx: usize) -> bool {
-        self.section(shelf_idx)
-            .is_some_and(|source| self.pin_pending(source))
-    }
-
     /// Pin or unpin a library on any server in the account's synced Plex sidebar.
     pub(crate) fn toggle_pin(&mut self, source: &Arc<PinnedSource>) {
         if self.pending_pin.is_some() {
             return;
         }
-        let (Some(account), Mode::Online(controller)) = (self.account, &self.mode) else {
+        self.panel = Panel::Closed;
+        let (Some(account), Mode::Online(controller)) =
+            (self.account.as_ref().map(|a| a.id), &self.mode)
+        else {
             return;
         };
         let pinned = !self.is_pinned(source);
@@ -2315,15 +2201,6 @@ impl DesktopState {
             self.pending_pin = Some(source.clone());
         } else {
             self.status = "Plex disconnected. Restart to sign in again.".into();
-        }
-    }
-
-    pub(crate) fn toggle_library_pin(&mut self) {
-        if self.screen != Screen::Library(LibraryTab::Catalog) {
-            return;
-        }
-        if let Some(source) = self.section(self.selection.0).cloned() {
-            self.toggle_pin(&source);
         }
     }
 
@@ -2381,6 +2258,12 @@ impl DesktopState {
         })
     }
 
+    /// What kind of title a room is for, when this server has it.
+    pub(crate) fn room_kind(&self, room: &crate::net::Room) -> MediaKind {
+        self.room_shelf_title(room)
+            .map_or(MediaKind::Movie, |(_, kind)| kind)
+    }
+
     /// Rating key a room is watching. A room on another server has no key here: the same number
     /// names an unrelated title on this one.
     fn room_key<'a>(&self, room: &'a crate::net::Room) -> Option<&'a str> {
@@ -2411,28 +2294,6 @@ impl DesktopState {
         }
     }
 
-    #[must_use]
-    pub fn item_watch_state(&self, item: &MediaItem) -> WatchState {
-        let offset = crate::catalog::resume_ms(item);
-        WatchState::new(offset == 0 && self.watched.contains(item.key()), offset > 0)
-    }
-
-    /// A series is watched once every episode is, and in progress from its first watched or
-    /// started episode.
-    #[must_use]
-    pub fn show_watch_state(&self, show: &crate::catalog::Show) -> WatchState {
-        let started = || {
-            self.shelves.iter().flat_map(|s| &s.items).any(|item| {
-                matches!(item, MediaItem::Tv(ep)
-                    if ep.series_rating_key == show.key && ep.view_offset_ms > 0)
-            })
-        };
-        WatchState::new(
-            show.leaf_count > 0 && show.viewed_leaf_count >= show.leaf_count,
-            show.viewed_leaf_count > 0 || started(),
-        )
-    }
-
     /// Pinned sections first, then the remaining sections in mobile/Web order.
     #[must_use]
     pub fn library_shelves(&self) -> Vec<usize> {
@@ -2450,69 +2311,25 @@ impl DesktopState {
         tabs
     }
 
-    /// Shelves on Home, top to bottom: Continue Watching, Live TV, then each library, as on Web.
-    #[must_use]
-    pub fn home_shelves(&self) -> Vec<usize> {
-        let mut order: Vec<_> = (0..self.shelves.len())
-            .filter(|&i| !self.shelves[i].items.is_empty() || !self.shelf_shows(i).is_empty())
-            .collect();
-        order.sort_by_key(|&i| {
-            let shelf = &self.shelves[i];
-            (shelf.shelf_id != "recent", shelf.kind != MediaKind::LiveTv)
-        });
-        order
-    }
-
-    /// The Continue Watching episode a show's page resumes, if there is one.
-    pub(crate) fn resume_episode(&self, show: &crate::catalog::Show) -> Option<&MediaItem> {
-        let recent = self.shelves.iter().find(|s| s.shelf_id == "recent")?;
-        recent
-            .items
-            .iter()
-            .find(|item| matches!(item, MediaItem::Tv(ep) if ep.series_rating_key == show.key))
-    }
-
-    /// Whether the open title is in Continue Watching, or has a resume point that puts it there.
-    pub(crate) fn in_continue_watching(&self, item: &MediaItem) -> bool {
-        crate::catalog::resume_ms(item) > 0
+    /// Whether a title is in Continue Watching, or has a resume point that puts it there.
+    pub(crate) fn in_continue_watching(&self, item: &Metadata) -> bool {
+        item.resume_ms() > 0
             || self
-                .shelves
-                .iter()
-                .filter(|s| s.shelf_id == "recent")
-                .flat_map(|s| &s.items)
-                .any(|recent| recent.key() == item.key())
+                .recent()
+                .is_some_and(|s| s.items.iter().any(|i| i.key() == item.rating_key))
     }
 
-    /// Lists the open show's seasons, or the open episode's.
-    pub(crate) fn open_episodes(&mut self) {
-        let series = match (self.featured_show(), self.featured_item()) {
-            (Some(show), _) => (show.key.clone(), show.title.clone()),
-            (None, Some(MediaItem::Tv(ep))) if !ep.series_rating_key.is_empty() => {
-                (ep.series_rating_key.clone(), ep.series_title.clone())
-            }
-            _ => return,
-        };
-        self.send(Command::Children(series.0, series.1));
-    }
-
-    /// Returns from a title's details to the page it was opened from.
-    pub(crate) fn close_details(&mut self) {
-        self.browse(self.selection.0, self.selection.1);
-    }
-
-    /// Home destination: returns the selection to Continue Watching when the server has one.
     pub fn open_home(&mut self) {
         self.screen = Screen::Home;
         self.sidebar_page = SidebarPage::Main;
-        self.section_browse = Default::default();
+        self.library = LibraryView::empty();
         self.panel = Panel::Closed;
-        match self.shelves.iter().position(|s| s.shelf_id == "recent") {
-            Some(recent) => self.browse(recent, 0),
-            None => self.details = false,
-        }
-        if self.room.room_id.is_empty() {
+        self.pages.clear();
+        self.focus = FocusTarget::HeroCta;
+        if !self.in_room() {
             self.refresh_rooms();
         }
+        self.load_hubs();
     }
 
     /// Library destination on `shelf`, the current library shelf, or the first one available.
@@ -2525,22 +2342,25 @@ impl DesktopState {
             .or(tabs.first().copied())
         {
             Some(tab) => {
-                if self.section_browse.index != Some(tab) {
-                    self.library_pivot = LibraryPivot::Library;
-                }
+                let reopened = self.screen == Screen::Library(LibraryTab::Catalog)
+                    && self.library.index == Some(tab);
                 self.screen = Screen::Library(LibraryTab::Catalog);
-                let first = self.tile_order(tab).first().copied().unwrap_or(0);
-                self.browse(tab, first);
-                self.details = false;
+                self.browse(tab, 0);
+                if !reopened {
+                    self.library_pivot = LibraryPivot::default();
+                    self.load_library();
+                }
             }
             None => self.screen = Screen::Library(LibraryTab::Downloads),
         }
         self.panel = Panel::Closed;
+        self.pages.clear();
+        self.refresh_guide();
     }
 
     pub fn open_downloads(&mut self) {
         self.screen = Screen::Library(LibraryTab::Downloads);
-        self.details = false;
+        self.pages.clear();
         self.panel = Panel::Closed;
     }
 
@@ -2550,7 +2370,7 @@ impl DesktopState {
             self.refresh_rooms();
         }
         self.panel = Panel::Closed;
-        self.details = false;
+        self.pages.clear();
     }
 
     pub(crate) fn refresh_rooms(&mut self) {
@@ -2581,7 +2401,6 @@ impl DesktopState {
 
     /// Joins or opens an active Watch Together room from the Home row.
     pub fn open_home_room(&mut self, index: usize) {
-        self.show_room_panel = true;
         self.join_invitation(index);
     }
 
@@ -2594,7 +2413,7 @@ impl DesktopState {
             .find(|p| p.plex_user_id == self.room.local_user_id)
     }
 
-    /// Only the host can start a lobby, after all invited seats are ready.
+    /// Only the host can start a lobby, once everyone in it is ready.
     #[must_use]
     pub fn room_can_start(&self) -> bool {
         self.room.can_start()
@@ -2612,13 +2431,6 @@ impl DesktopState {
         }
     }
     pub fn play_selected(&mut self) {
-        if let Some(show) = self.featured_show() {
-            match self.resume_episode(show).cloned() {
-                Some(episode) => self.play(episode),
-                None => self.open_episodes(),
-            }
-            return;
-        }
         if self.is_live() {
             if let Some(item) = self.featured_item().cloned() {
                 self.play(item);
@@ -2628,7 +2440,8 @@ impl DesktopState {
         }
     }
 
-    fn play(&mut self, item: MediaItem) {
+    pub(crate) fn play(&mut self, item: MediaItem) {
+        self.panel = Panel::Closed;
         if self.room.room_id.is_empty() {
             self.send(Command::Play(Box::new(item)));
         } else if self
@@ -2658,83 +2471,18 @@ impl DesktopState {
             }
             return true;
         }
-        if !matches!(self.input, Input::Browse) {
-            match key {
-                Key::Escape => self.input = Input::Browse,
-                Key::Enter => match std::mem::take(&mut self.input) {
-                    Input::Playlist(key, kind, title) if !title.trim().is_empty() => {
-                        self.library_command(LibraryCommand::CreatePlaylist(key, kind, title))
-                    }
-                    Input::Pin(uuid, pin) => self.send(Command::Profile(uuid, Some(pin))),
-                    Input::Search(query) if !query.trim().is_empty() => {
-                        self.send(Command::Search(query))
-                    }
-                    Input::Join(id) if !id.trim().is_empty() => {
-                        self.send(Command::Join(id.trim().to_owned()))
-                    }
-                    _ => {}
-                },
-                _ => {
-                    if let Input::Pin(_, pin) = &mut self.input {
-                        match key {
-                            Key::Backspace => {
-                                pin.pop();
-                            }
-                            Key::Text(t)
-                                if pin.len() + t.len() <= 4
-                                    && t.bytes().all(|b| b.is_ascii_digit()) =>
-                            {
-                                pin.push_str(t)
-                            }
-                            _ => {}
-                        }
-                    } else if let Input::Search(text)
-                    | Input::Join(text)
-                    | Input::Playlist(_, _, text) = &mut self.input
-                    {
-                        match key {
-                            Key::Backspace => {
-                                text.pop();
-                            }
-                            Key::Text(t) if text.len() + t.len() <= 512 => text.push_str(t),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            return true;
-        }
         if !matches!(self.panel, Panel::Closed) {
-            if *key == Key::Escape {
-                self.panel = Panel::Closed;
-                return true;
-            }
-            if let Panel::List {
-                entries, cursor, ..
-            } = &mut self.panel
-            {
-                match key {
-                    Key::Up => *cursor = cursor.saturating_sub(1),
-                    Key::Down => *cursor = (*cursor + 1).min(entries.len().saturating_sub(1)),
-                    Key::Enter => {
-                        let idx = *cursor;
-                        self.choose_entry(idx);
-                    }
-                    _ => {}
-                }
-            }
-            return true;
+            return self.panel_key(key);
         }
-        if self.screen == Screen::Rooms && self.room.room_id.is_empty() && self.player.is_none() {
-            let count = self.invitations.as_ref().map_or(0, Vec::len);
+        if self.screen == Screen::Rooms && !self.in_room() && self.player.is_none() {
+            let last = self.rooms().len().saturating_sub(1);
             match key {
                 Key::Up => {
                     self.invitation_cursor = self.invitation_cursor.saturating_sub(1);
                     return true;
                 }
                 Key::Down => {
-                    self.invitation_cursor =
-                        (self.invitation_cursor + 1).min(count.saturating_sub(1));
+                    self.invitation_cursor = (self.invitation_cursor + 1).min(last);
                     return true;
                 }
                 Key::Enter => {
@@ -2747,6 +2495,13 @@ impl DesktopState {
                 }
                 _ => {}
             }
+        }
+        if self.in_lobby()
+            && self.screen == Screen::Rooms
+            && (*key == Key::Enter || matches!(key, Key::Text(t) if t == " "))
+        {
+            self.start_room();
+            return true;
         }
         if self.player_open() {
             match key {
@@ -2772,36 +2527,30 @@ impl DesktopState {
                 _ => {}
             }
         }
-        let (tab, index) = self.selection;
-        let in_room = !self.room.room_id.is_empty();
         match key {
+            Key::Escape if !self.pages.is_empty() => self.close_page(),
+            Key::Escape if matches!(self.screen, Screen::Settings | Screen::Rooms) => {
+                self.open_home()
+            }
             Key::Escape => {
-                if self.details {
-                    self.browse(tab, index)
-                } else {
-                    self.show_room_panel = false;
-                    self.focus = FocusTarget::ShelfTile {
-                        shelf_idx: tab,
-                        tile_idx: index,
-                    };
-                }
+                self.focus = FocusTarget::HeroCta;
+                self.focus_visible = false;
             }
             Key::Text(t) => match t.to_ascii_lowercase().as_str() {
-                "d" if !self.player_open() => self.panel = Panel::Downloads,
-                "n" if !in_room => {
-                    self.show_room_panel = true;
-                    self.create_room(vec![]);
+                "d" if !self.player_open() => self.open_downloads(),
+                "n" if !self.in_room() => match self.featured_item().cloned() {
+                    Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => {
+                        self.create_room(item, vec![])
+                    }
+                    _ => self.status = "Choose a movie or episode first.".into(),
+                },
+                "i" if !self.in_room() => self.watch_together(self.featured_item().cloned()),
+                "i" if self.room.is_host() => self.invite_friends(),
+                "j" if !self.in_room() => self.panel = Panel::JoinRoom(TextEdit::default()),
+                "l" if self.in_room() => self.send(Command::Leave),
+                "a" | "s" if self.player_open() && self.video_settings_available() => {
+                    self.panel = Panel::Menu(Menu::Player(PlayerPane::Root))
                 }
-                "i" if !in_room || self.room.is_host() => {
-                    self.show_room_panel = true;
-                    self.pick_friends();
-                }
-                "j" if !in_room => {
-                    self.show_room_panel = true;
-                    self.input = Input::Join(String::new());
-                }
-                "l" if in_room => self.send(Command::Leave),
-                "a" | "s" if self.video_settings_available() => self.panel = Panel::Settings,
                 "1" | "2" | "3" | "4" | "5" => {
                     if let Some(&tab) = self
                         .library_shelves()
@@ -2810,60 +2559,124 @@ impl DesktopState {
                         self.open_library(Some(tab));
                     }
                 }
-                // Without details or a focus ring, nothing on screen says what would play.
-                " " if self.player.is_none() && (self.details || self.focus_visible) => {
-                    self.play_selected()
-                }
+                // Without a title's page, nothing on screen says what would play.
+                " " if self.player.is_none() && self.open_item().is_some() => self.play_selected(),
                 _ => return false,
             },
-            Key::Tab if self.focus == FocusTarget::HeroCta => {
-                self.browse(tab, index);
-            }
-            Key::Tab => self.cycle_region(),
-            Key::Left if matches!(self.focus, FocusTarget::RoomSeat { .. }) => {
-                self.browse(tab, index)
-            }
-            Key::Up if matches!(self.focus, FocusTarget::Transport(_)) => self.browse(tab, index),
-            Key::Enter | Key::Left | Key::Right
-                if matches!(self.focus, FocusTarget::Transport(_)) =>
-            {
-                return false;
-            }
-            Key::Enter if self.details => self.play_selected(),
-            Key::Up | Key::Down | Key::Left | Key::Right if self.details => {}
-            // Arrows and Enter move and open tiles, which only the Library view shows.
-            Key::Left | Key::Right | Key::Enter
-                if self.screen == Screen::Library(LibraryTab::Catalog)
-                    && self.library_pivot != LibraryPivot::Library => {}
-            Key::Up | Key::Down
-                if matches!(
-                    self.focus,
-                    FocusTarget::ShelfTile { .. } | FocusTarget::HeroCta
-                ) =>
-            {
-                let next = if self.screen == Screen::Library(LibraryTab::Catalog) {
-                    step(&self.library_shelves(), tab, *key == Key::Down)
-                } else {
-                    step(&self.home_shelves(), tab, *key == Key::Down)
-                };
-                let first = self.tile_order(next).first().copied().unwrap_or(0);
-                self.browse(next, first)
-            }
-            Key::Left | Key::Right if matches!(self.focus, FocusTarget::ShelfTile { .. }) => {
-                let order = self.tile_order(tab);
-                let pos = order.iter().position(|i| *i == index).unwrap_or(0);
-                let next = if *key == Key::Left {
-                    pos.saturating_sub(1)
-                } else {
-                    pos + 1
-                };
-                if let Some(&i) = order.get(next) {
-                    self.browse(tab, i);
-                }
+            Key::Enter if self.open_item().is_some() => self.play_selected(),
+            Key::Enter => match self.focus {
+                FocusTarget::ShelfTile {
+                    shelf_idx,
+                    tile_idx,
+                } if self.focus_visible => self.activate_tile(shelf_idx, tile_idx),
+                _ => return false,
+            },
+            Key::Up | Key::Down | Key::Left | Key::Right if self.open_item().is_none() => {
+                self.move_tile(key)
             }
             _ => return false,
         }
         true
+    }
+
+    /// Keys while a menu or dialog is open. Nothing behind it may react.
+    fn panel_key(&mut self, key: &Key) -> bool {
+        match key {
+            Key::Escape => self.dismiss_panel(),
+            // Rune moves focus through the dialog itself.
+            Key::Tab => return false,
+            _ => {}
+        }
+        match (&mut self.panel, key) {
+            (Panel::Search(palette), Key::Up | Key::Down) => palette.step(*key == Key::Down),
+            (Panel::Search(_), Key::Enter) => self.choose_cursor(),
+            _ => {}
+        }
+        true
+    }
+
+    /// Closes the open menu or dialog, one level at a time.
+    pub(crate) fn dismiss_panel(&mut self) {
+        self.panel = match std::mem::take(&mut self.panel) {
+            Panel::Menu(Menu::Player(pane)) if pane != PlayerPane::Root => {
+                Panel::Menu(Menu::Player(PlayerPane::Root))
+            }
+            // Files being read would otherwise finish out of sight.
+            Panel::AddTheme(dialog) if dialog.adding.is_some() => Panel::AddTheme(dialog),
+            _ => Panel::Closed,
+        };
+    }
+
+    /// How many tiles each row on screen has. A grid is one long row that wraps.
+    fn tile_rows(&self) -> TileRows {
+        match (self.pages.last(), self.screen) {
+            (Some(Page::Titles { list, .. }), _) => TileRows::Grid(list.items.len()),
+            (Some(Page::Watchlist), _) => TileRows::Grid(self.watchlist.len()),
+            (Some(_), _) => TileRows::Grid(0),
+            (None, Screen::Home) => TileRows::Rows(
+                self.home_rows()
+                    .into_iter()
+                    .map(|row| match row {
+                        HomeRow::WatchTogether => self.rooms().len(),
+                        row => self.row_items(row).len(),
+                    })
+                    .collect(),
+            ),
+            (None, Screen::Library(LibraryTab::Catalog))
+                if self.library_pivot == LibraryPivot::Library =>
+            {
+                TileRows::Grid(self.library.grid.items.len())
+            }
+            _ => TileRows::Grid(0),
+        }
+    }
+
+    /// Notes where a row is scrolled to. Returns whether that reached or left an end.
+    pub(crate) fn rail_scrolled(&mut self, row: &str, offset: f32, max: f32) -> bool {
+        let ends = RailEnds {
+            start: offset <= 1.0,
+            end: offset >= max - 1.0,
+        };
+        let last = self.rail_ends.insert(row.to_owned(), ends);
+        last.unwrap_or_default() != ends
+    }
+
+    fn move_tile(&mut self, key: &Key) {
+        let current = match self.focus {
+            FocusTarget::ShelfTile {
+                shelf_idx,
+                tile_idx,
+            } => Some((shelf_idx, tile_idx)),
+            _ => None,
+        };
+        let next = self
+            .tile_rows()
+            .step(current, key, self.grid_columns.get().max(1));
+        if let Some((shelf_idx, tile_idx)) = next {
+            self.focus = FocusTarget::ShelfTile {
+                shelf_idx,
+                tile_idx,
+            };
+        }
+    }
+
+    /// Opens a tile by its place on screen.
+    pub(crate) fn activate_tile(&mut self, row: usize, index: usize) {
+        let item = match (self.pages.last(), self.screen) {
+            (Some(Page::Titles { list, .. }), _) => list.items.get(index).cloned(),
+            (Some(Page::Watchlist), _) => return self.open_watchlist_item(index),
+            (Some(_), _) => None,
+            (None, Screen::Home) => match self.home_rows().get(row) {
+                Some(HomeRow::WatchTogether) => return self.open_home_room(index),
+                Some(HomeRow::Watchlist) => return self.open_watchlist_item(index),
+                Some(&row) => self.row_items(row).get(index).cloned(),
+                None => None,
+            },
+            (None, _) => self.library.grid.items.get(index).cloned(),
+        };
+        if let Some(item) = item {
+            self.open_metadata(&item);
+        }
     }
 
     /// Returns a concise human-readable description of the active focus target.
@@ -2880,21 +2693,16 @@ impl DesktopState {
                 .and_then(|s| s.items.get(tile_idx))
                 .map(|item| format!("Tile: {}", media_item_title(item)))
                 .unwrap_or_else(|| String::from("Shelf Tile")),
-            FocusTarget::RoomSeat { seat_idx } => self
-                .room
-                .participants
-                .get(seat_idx)
-                .map(|p| format!("Room Seat: {}", p.display_name))
-                .unwrap_or_else(|| String::from("Room Seat")),
             FocusTarget::Transport(ctrl) => format!("Transport: {}", ctrl.label()),
         }
     }
 
     /// Loads the selected media item into the playback surface and broadcasts a SyncPlay seek.
     pub fn select_tile(&mut self, shelf_idx: usize, tile_idx: usize) {
-        if !self.shelf_shows(shelf_idx).is_empty() {
+        if let Some(show) = self.shelf_shows(shelf_idx).get(tile_idx) {
+            let show = Metadata::from(show);
             self.browse(shelf_idx, tile_idx);
-            self.details = true;
+            self.open_metadata(&show);
             return;
         }
         let Some(item) = self
@@ -2907,7 +2715,7 @@ impl DesktopState {
         };
         if self.is_live() {
             self.browse(shelf_idx, tile_idx);
-            self.details = true;
+            self.open_metadata(&(&item).into());
             return;
         }
         let duration = media_item_duration_ms(&item);
@@ -2958,13 +2766,26 @@ impl DesktopState {
         self.sidebar_collapsed = !self.sidebar_collapsed;
     }
 
+    /// Shows or hides Watch Together: the people in the room over a video, otherwise its page.
     pub fn toggle_room_panel(&mut self) {
-        if !self.is_offline() {
-            self.show_room_panel = !self.show_room_panel;
-            if self.show_room_panel && self.room.room_id.is_empty() {
-                self.refresh_rooms();
-            }
+        if self.is_offline() {
+            return;
         }
+        if self.player_open() {
+            self.panel = match self.panel {
+                Panel::Menu(Menu::Room) => Panel::Closed,
+                _ => Panel::Menu(Menu::Room),
+            };
+        } else if self.screen == Screen::Rooms {
+            self.open_home();
+        } else {
+            self.open_rooms();
+        }
+    }
+
+    /// Whether Watch Together is on screen.
+    pub fn is_room_visible(&self) -> bool {
+        self.screen == Screen::Rooms || matches!(self.panel, Panel::Menu(Menu::Room))
     }
 
     #[must_use]
@@ -3008,7 +2829,6 @@ impl DesktopState {
             } => {
                 self.select_tile(shelf_idx, tile_idx);
             }
-            FocusTarget::RoomSeat { .. } => {}
             FocusTarget::Transport(ctrl) => match ctrl {
                 TransportControl::PlayPause => self.toggle_playback(),
                 TransportControl::SeekBack => self.seek_relative_ms(-SKIP_MS),
@@ -3028,7 +2848,7 @@ impl DesktopState {
             }
             return true;
         }
-        if matches!(self.input, Input::Browse) && matches!(self.panel, Panel::Closed) {
+        if matches!(self.panel, Panel::Closed) {
             if help {
                 self.overlays.shortcuts = true;
                 return true;
@@ -3042,8 +2862,8 @@ impl DesktopState {
         if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Tab) {
             self.focus_visible = true;
         }
-        // Details are a page of buttons, which Tab walks through one by one.
-        if *key == Key::Tab && self.details && matches!(self.panel, Panel::Closed) {
+        // Tab walks through the controls on screen one by one, which Rune does itself.
+        if *key == Key::Tab && self.is_live() {
             return false;
         }
         self.reveal_controls();
@@ -3155,22 +2975,6 @@ impl DesktopState {
                     self.focus = FocusTarget::Transport(TransportControl::PlayPause);
                 }
             }
-            FocusTarget::RoomSeat { seat_idx } => {
-                let count = self.room.participants.len();
-                if count == 0 {
-                    self.focus = FocusTarget::HeroCta;
-                } else if dir < 0 {
-                    self.focus = FocusTarget::RoomSeat {
-                        seat_idx: seat_idx.saturating_sub(1),
-                    };
-                } else if seat_idx + 1 < count {
-                    self.focus = FocusTarget::RoomSeat {
-                        seat_idx: seat_idx + 1,
-                    };
-                } else if self.show_transport_overlay {
-                    self.focus = FocusTarget::Transport(TransportControl::PlayPause);
-                }
-            }
             FocusTarget::Transport(_) => {
                 if dir < 0 && !self.shelves.is_empty() {
                     let last_shelf = self.shelves.len() - 1;
@@ -3185,11 +2989,7 @@ impl DesktopState {
 
     fn move_horizontal(&mut self, dir: i32) {
         match self.focus {
-            FocusTarget::HeroCta => {
-                if dir > 0 && self.show_room_panel && !self.room.participants.is_empty() {
-                    self.focus = FocusTarget::RoomSeat { seat_idx: 0 };
-                }
-            }
+            FocusTarget::HeroCta => {}
             FocusTarget::ShelfTile {
                 shelf_idx,
                 tile_idx,
@@ -3210,16 +3010,6 @@ impl DesktopState {
                     self.focus = FocusTarget::ShelfTile {
                         shelf_idx,
                         tile_idx: tile_idx + 1,
-                    };
-                } else if self.show_room_panel && !self.room.participants.is_empty() {
-                    self.focus = FocusTarget::RoomSeat { seat_idx: 0 };
-                }
-            }
-            FocusTarget::RoomSeat { .. } => {
-                if dir < 0 && !self.shelves.is_empty() {
-                    self.focus = FocusTarget::ShelfTile {
-                        shelf_idx: 0,
-                        tile_idx: 0,
                     };
                 }
             }
@@ -3245,15 +3035,6 @@ impl DesktopState {
                 tile_idx: 0,
             },
             FocusTarget::ShelfTile { .. } => {
-                if self.show_room_panel && !self.room.participants.is_empty() {
-                    FocusTarget::RoomSeat { seat_idx: 0 }
-                } else if self.show_transport_overlay {
-                    FocusTarget::Transport(TransportControl::PlayPause)
-                } else {
-                    FocusTarget::HeroCta
-                }
-            }
-            FocusTarget::RoomSeat { .. } => {
                 if self.show_transport_overlay {
                     FocusTarget::Transport(TransportControl::PlayPause)
                 } else {
@@ -3274,27 +3055,90 @@ impl DesktopState {
     }
 }
 
-/// Fills a section list with what the server sent. A failure leaves it empty, not loading.
-fn settle<T>(
-    slot: &mut Option<Vec<T>>,
-    result: crate::net::Result<Vec<T>>,
-) -> Option<crate::net::Error> {
-    let (list, error) = match result {
-        Ok(list) => (list, None),
-        Err(error) => (vec![], Some(error)),
-    };
-    *slot = Some(list);
-    error
+fn set_view_offset(item: &mut MediaItem, offset: u64) {
+    match item {
+        MediaItem::Movie(movie) => movie.view_offset_ms = offset,
+        MediaItem::Tv(episode) => episode.view_offset_ms = offset,
+        _ => {}
+    }
 }
 
-/// The shelf after or before `tab` in `order`, staying put at either end.
-fn step(order: &[usize], tab: usize, forward: bool) -> usize {
-    let next = match (order.iter().position(|&i| i == tab), forward) {
-        (None, _) => order.first(),
-        (Some(p), true) => order.get(p + 1).or(order.get(p)),
-        (Some(p), false) => order.get(p.saturating_sub(1)),
-    };
-    next.copied().unwrap_or(tab)
+/// Digits in a Plex Home PIN.
+pub(crate) const PIN_LENGTH: usize = 4;
+/// The speed a press and hold plays at.
+const HOLD_RATE: f64 = 2.0;
+
+/// Whether a row of tiles is scrolled all the way to either side. One not measured yet is at its
+/// start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RailEnds {
+    pub start: bool,
+    pub end: bool,
+}
+
+impl Default for RailEnds {
+    fn default() -> Self {
+        Self {
+            start: true,
+            end: false,
+        }
+    }
+}
+
+/// The tiles arrow keys move through.
+#[derive(Debug, PartialEq, Eq)]
+enum TileRows {
+    /// Length of each row, top to bottom.
+    Rows(Vec<usize>),
+    /// Length of a list that wraps.
+    Grid(usize),
+}
+
+impl TileRows {
+    /// The tile a key leads to, or `None` when there are no tiles. The first key lands on the
+    /// first tile, and keys stop at the edges.
+    fn step(
+        &self,
+        current: Option<(usize, usize)>,
+        key: &Key,
+        columns: usize,
+    ) -> Option<(usize, usize)> {
+        let (row, index) = match (self, current) {
+            (Self::Grid(0), _) => return None,
+            (Self::Grid(len), Some((_, i))) if i < *len => (0, i),
+            (Self::Rows(rows), Some((r, i))) if rows.get(r).is_some_and(|len| i < *len) => (r, i),
+            (Self::Grid(_), _) => return Some((0, 0)),
+            (Self::Rows(rows), _) => return rows.iter().position(|len| *len > 0).map(|r| (r, 0)),
+        };
+        Some(match self {
+            Self::Grid(len) => {
+                let next = match key {
+                    Key::Left => index.saturating_sub(1),
+                    Key::Right => index + 1,
+                    Key::Up => index.checked_sub(columns).unwrap_or(index),
+                    _ if index + columns < *len => index + columns,
+                    // The last row can be shorter than the one above it.
+                    _ if index / columns < (len - 1) / columns => len - 1,
+                    _ => index,
+                };
+                (0, next.min(len - 1))
+            }
+            Self::Rows(rows) => {
+                let filled = |r: &usize| rows[*r] > 0;
+                let row = match key {
+                    Key::Up => (0..row).rev().find(filled).unwrap_or(row),
+                    Key::Down => (row + 1..rows.len()).find(filled).unwrap_or(row),
+                    _ => row,
+                };
+                let index = match key {
+                    Key::Left => index.saturating_sub(1),
+                    Key::Right => index + 1,
+                    _ => index,
+                };
+                (row, index.min(rows[row] - 1))
+            }
+        })
+    }
 }
 
 /// Human-readable display title for any [`MediaItem`].
@@ -3503,1332 +3347,4 @@ fn demo_shelves() -> Vec<LibraryShelf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn removal_clears_resume_without_changing_watched_or_losing_focus()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (controller, commands, updates) = Controller::test_channels();
-        let state = &mut rt.state;
-        state.mode = Mode::Online(controller);
-        state.show_room_panel = false;
-        state.library_totals = state.shelves.iter().map(|s| s.items.len()).collect();
-        let movie = state.shelves[0].items[0].clone();
-        let key = movie.key().to_owned();
-        state.watched.insert(key.clone());
-        state.shelves.push(LibraryShelf {
-            shelf_id: "recent".into(),
-            title: "Continue Watching".into(),
-            kind: MediaKind::Movie,
-            items: vec![movie],
-        });
-        state.select_tile(state.shelves.len() - 1, 0);
-        rt.frame(0.);
-        rt.click("detail-more");
-        rt.frame(0.);
-        rt.click("remove-recent");
-        assert!(
-            matches!(commands.try_recv()?, Command::Library(_, LibraryCommand::RemoveRecent(k)) if k == key)
-        );
-        assert!(crate::catalog::resume_ms(rt.state.featured_item().ok_or("missing movie")?) > 0);
-        updates
-            .send(Update::RemovedRecent(key.clone()))
-            .map_err(|_| "remove")?;
-        rt.state.poll_live();
-        assert!(rt.state.watched.contains(&key));
-        assert!(rt.state.shelves.iter().all(|s| s.shelf_id != "recent"));
-        assert_eq!(rt.state.selection, (0, 0));
-        assert_eq!(
-            crate::catalog::resume_ms(rt.state.featured_item().ok_or("missing selection")?),
-            0
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut state = DesktopState::new()?;
-        let (controller, commands, updates) = Controller::test_channels();
-        state.mode = Mode::Online(controller);
-        let old = Arc::downgrade(&state.section_browse.request);
-        state.load_section();
-        let old_watchlist = Arc::downgrade(&state.watchlist_request);
-        state.load_watchlist();
-        let Command::Watchlist(current) = commands.try_recv()? else {
-            return Err("watchlist request".into());
-        };
-        let items = |key: &str| {
-            vec![WatchlistItem {
-                rating_key: key.into(),
-                kind: "movie".into(),
-                title: "Orbit".into(),
-                year: None,
-                thumb: None,
-            }]
-        };
-        updates
-            .send(Update::Watchlist(current, Ok(items("current"))))
-            .map_err(|_| "watchlist")?;
-        updates
-            .send(Update::Watchlist(old_watchlist, Ok(items("old"))))
-            .map_err(|_| "stale watchlist")?;
-        updates
-            .send(Update::Section(
-                old,
-                SectionContent::Collections(Ok(vec![Collection {
-                    rating_key: "901".into(),
-                    title: "Old collection".into(),
-                    child_count: Some(1),
-                    thumb: None,
-                }])),
-            ))
-            .map_err(|_| "stale collections")?;
-        state.poll_live();
-        assert!(
-            state
-                .section_browse
-                .collections
-                .iter()
-                .flatten()
-                .next()
-                .is_none()
-        );
-        assert_eq!(state.watchlist[0].rating_key, "current");
-        state.open_watchlist_item(0);
-        assert!(matches!(state.panel, Panel::Watchlist(_)));
-        Ok(())
-    }
-
-    #[test]
-    fn room_navigation_and_lobby_controls_use_the_selected_seat()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (control, commands, updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(control);
-        rt.state.server_name = Some("Home".into());
-        rt.state.room = WatchTogetherState::empty("desktop", &[]);
-        rt.state.open_rooms();
-        let Command::Rooms(request) = commands.try_recv()? else {
-            return Err("expected a rooms request".into());
-        };
-        let rooms = serde_json::from_value(serde_json::json!([
-            {"id":"one","title":"First Light"},{"id":"two","title":"Orbit"}
-        ]))?;
-        updates
-            .send(Update::Rooms(request, Ok(rooms)))
-            .map_err(|_| "rooms")?;
-        rt.state.poll_live();
-        rt.frame(0.);
-        rt.state.handle_key(&Key::Down);
-        rt.state.handle_key(&Key::Enter);
-        assert!(matches!(commands.try_recv()?, Command::Join(id) if id=="two"));
-        rt.click("join-room-0");
-        assert!(matches!(commands.try_recv()?, Command::Join(id) if id=="one"));
-
-        let mut room = WatchTogetherState::demo();
-        room.phase = RoomPhase::Lobby;
-        room.local_user_id = 1002;
-        room.syncplay = SyncplayMachine::new("desktop", 0, true, 0, 0, DriftConfig::default());
-        rt.state.room = room;
-        rt.state.player = Some(("First Light".into(), rt.state.video.telemetry()));
-        rt.state.handle_key(&Key::Enter);
-        rt.state.handle_key(&Key::Text(" ".into()));
-        assert!(commands.try_recv().is_err());
-        rt.state.room.local_user_id = 1001;
-        rt.state.room.participants[1].is_ready = false;
-        rt.state.handle_key(&Key::Text(" ".into()));
-        assert!(commands.try_recv().is_err());
-        rt.state.room.participants[1].is_ready = true;
-        rt.state.handle_key(&Key::Enter);
-        assert!(matches!(commands.try_recv()?, Command::Pause(false)));
-
-        rt.update(|s, _| s.show_room_panel = true);
-        rt.frame(0.);
-        rt.click("invite-friends");
-        assert!(matches!(commands.try_recv()?, Command::Friends));
-        updates
-            .send(Update::Friends(serde_json::from_value(
-                serde_json::json!([
-                    {"id":1002,"title":"Maya"},{"id":3,"title":"Kim"},{"id":4,"title":"Jules"}
-                ]),
-            )?))
-            .map_err(|_| "friends")?;
-        rt.update(|state, _| {
-            state.poll_live();
-        });
-        rt.frame(0.);
-        assert!(rt.find("friend-1002").is_none());
-        assert!(rt.find("friend-3").is_some());
-        rt.click("friend-3");
-        rt.frame(0.);
-        rt.click("friend-4");
-        rt.frame(0.);
-        assert!(rt.find_by_role("button", "Send Invites (2)").is_ok());
-        for key in [Key::Text("m".into()), Key::Right, Key::Text("l".into())] {
-            rt.state.handle_key(&key);
-        }
-        assert!(commands.try_recv().is_err());
-        rt.click("send-invites");
-        let Command::Invite(id, users) = commands.try_recv()? else {
-            return Err("missing invitations".into());
-        };
-        assert_eq!(id, rt.state.room.room_id);
-        assert_eq!(users.iter().map(|u| u.id).collect::<Vec<_>>(), [3, 4]);
-        rt.state.room.invited(&users);
-        assert!(!rt.state.room_can_start());
-        assert!(!rt.state.room.lobby.everyone_present());
-        Ok(())
-    }
-
-    #[test]
-    fn only_video_can_create_rooms_and_only_movies_offer_year_sort() {
-        let mut state = DesktopState::demo();
-        state.mode = Mode::Snapshot;
-        state.room = WatchTogetherState::empty("desktop", &[]);
-        let mixed = state.shelves[1].items.clone();
-        state.shelves.truncate(1);
-        for item in mixed {
-            state.shelves.push(LibraryShelf {
-                shelf_id: item.key().to_owned(),
-                title: media_item_title(&item),
-                kind: item.media_kind(),
-                items: vec![item],
-            });
-        }
-        state.open_library(Some(0));
-        state.cycle_library_sort();
-        state.cycle_library_sort();
-        assert_eq!(state.library_sort, LibrarySort::Year);
-        for i in 1..state.shelves.len() {
-            state.open_library(Some(i));
-            for _ in 0..3 {
-                assert_ne!(state.library_sort, LibrarySort::Year);
-                state.cycle_library_sort();
-            }
-            if state.active_kind != MediaKind::Tv {
-                state.status.clear();
-                state.handle_key(&Key::Text("n".into()));
-                assert_eq!(state.status, "Choose a movie or episode first.");
-            }
-        }
-    }
-
-    #[test]
-    fn episodes_without_series_ids_keep_the_selected_show_section() {
-        let mut state = DesktopState::demo();
-        state.mode = Mode::Snapshot;
-        let mut episode = state.shelves[1].items.remove(0);
-        let MediaItem::Tv(ep) = &mut episode else {
-            panic!("expected a demo episode")
-        };
-        ep.series_rating_key.clear();
-        let anime = state.shelves.len();
-        state.shelves.push(LibraryShelf {
-            shelf_id: "4".into(),
-            title: "Anime".into(),
-            kind: MediaKind::Tv,
-            items: vec![],
-        });
-        state.shows.insert(
-            "4".into(),
-            vec![crate::catalog::Show {
-                section_key: "4".into(),
-                key: "series".into(),
-                title: "Anime series".into(),
-                thumb: None,
-                art: None,
-                summary: None,
-                leaf_count: 0,
-                viewed_leaf_count: 0,
-            }],
-        );
-        state.browse(anime, 0);
-        state.panel = Panel::List {
-            entries: Arc::new(vec![Entry::Playable(
-                Box::new(episode.clone()),
-                crate::catalog::EpisodeInfo {
-                    watched: false,
-                    thumb: None,
-                },
-            )]),
-            title: "Episodes".into(),
-            thumbnails: Default::default(),
-            cursor: 0,
-        };
-        state.choose_entry(0);
-        assert_eq!(state.selection, (anime, 0));
-        assert_eq!(state.featured_item(), Some(&episode));
-    }
-
-    #[test]
-    fn search_results_open_details_from_non_catalog_screens() {
-        let mut state = DesktopState::demo();
-        state.mode = Mode::Snapshot;
-        state.room = WatchTogetherState::empty("desktop", &[]);
-        for screen in [Screen::Rooms, Screen::Library(LibraryTab::Downloads)] {
-            for index in [0, 1] {
-                state.screen = screen;
-                let item = state.shelves[index].items[0].clone();
-                let info = crate::catalog::EpisodeInfo {
-                    watched: true,
-                    thumb: None,
-                };
-                state.panel = Panel::List {
-                    entries: std::sync::Arc::new(vec![Entry::Playable(
-                        Box::new(item.clone()),
-                        info,
-                    )]),
-                    title: "Results".into(),
-                    thumbnails: Default::default(),
-                    cursor: 0,
-                };
-                state.handle_key(&Key::Enter);
-                assert_eq!(state.screen, Screen::Library(LibraryTab::Catalog));
-                assert!(matches!(state.panel, Panel::Closed));
-                assert!(state.details);
-                assert_eq!(state.featured_item(), Some(&item));
-            }
-        }
-    }
-
-    #[test]
-    fn expired_pin_can_be_retried_by_key_and_button() -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (control, commands, updates) = Controller::test_channels();
-        rt.state = DesktopState::interactive(Client::new(None)?);
-        rt.state.mode = Mode::Online(control);
-        for keyboard in [true, false] {
-            updates
-                .send(Update::SignIn(SignIn::PinExpired))
-                .map_err(|_| "expired")?;
-            rt.update(|s, _| {
-                s.poll_live();
-            });
-            rt.frame(0.);
-            assert!(rt.find("retry-pin").is_some());
-            if keyboard {
-                rt.state.handle_key(&Key::Enter);
-            } else {
-                rt.click("retry-pin");
-            }
-            assert!(matches!(commands.try_recv()?, Command::RetryPin));
-            assert_eq!(rt.state.sign_in, Some(SignIn::RequestingPin));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn search_shortcuts_respect_text_entry_and_help_captures_keys() {
-        use rune::{KeyEvent, Mods};
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        rt.state.mode = Mode::Snapshot;
-        rt.state.server_name = Some("Plex".into());
-        rt.frame(0.);
-        for (key, mods) in [
-            (Key::Command('k'), Mods::CMD),
-            (Key::Text("k".into()), Mods::CTRL),
-            (Key::Text("/".into()), Mods::NONE),
-        ] {
-            rt.key(KeyEvent { key, mods });
-            rt.frame(0.);
-            assert_eq!(rt.state.search_text(), Some(""));
-            rt.state.handle_key(&Key::Text("?".into()));
-            assert_eq!(rt.state.search_text(), Some("?"));
-            rt.state.handle_key(&Key::Escape);
-        }
-        let help = Key::Text("?".into());
-        for dismiss in [Key::Escape, help.clone()] {
-            rt.key(KeyEvent {
-                key: help.clone(),
-                mods: Mods::SHIFT,
-            });
-            rt.frame(0.);
-            assert!(rt.find("keyboard-shortcuts").is_some());
-            rt.state.handle_key(&Key::Text("m".into()));
-            assert!(!rt.state.muted);
-            rt.key(KeyEvent {
-                key: dismiss,
-                mods: Mods::NONE,
-            });
-            rt.frame(0.);
-            assert!(rt.find("keyboard-shortcuts").is_none());
-        }
-        rt.state.handle_key(&Key::Text("m".into()));
-        assert!(rt.state.muted);
-    }
-
-    #[test]
-    fn offline_controls_switch_embedded_tracks_and_poll_captions()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("local.mp4");
-        let sub = dir.path().join("spanish.srt");
-        std::fs::write(&sub, "1\n00:00:00,250 --> 00:00:04,000\nHola\n\n")?;
-        assert!(
-            std::process::Command::new("ffmpeg")
-                .args(["-loglevel", "error"])
-                .args(["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24"])
-                .args(["-f", "lavfi", "-i", "anullsrc"])
-                .arg("-i")
-                .arg(sub)
-                .args(["-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s"])
-                .args(["-metadata:s:a:0", "language=eng"])
-                .args(["-metadata:s:a:1", "language=spa"])
-                .args(["-metadata:s:s:0", "language=spa"])
-                .args([
-                    "-t", "5", "-c:v", "libx264", "-c:a", "aac", "-c:s", "mov_text"
-                ])
-                .arg(&path)
-                .status()?
-                .success()
-        );
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        rt.state.mode = Mode::Offline;
-        rt.state.room = WatchTogetherState::empty("", &[]);
-        rt.state.start_local(
-            "Test".into(),
-            url::Url::from_file_path(&path).map_err(|_| "local clip")?,
-            None,
-        )?;
-        let start = std::time::Instant::now();
-        while rt.state.local.as_ref().is_some_and(|l| !l.player.ready()) {
-            assert!(start.elapsed().as_secs() < 6);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            rt.state.poll_local();
-        }
-        let streams = &rt.state.cinema.details.streams;
-        assert_eq!(
-            streams
-                .iter()
-                .map(crate::catalog::Stream::label)
-                .collect::<Vec<_>>(),
-            ["English", "Spanish", "Spanish"],
-            "{}",
-            rt.state.status
-        );
-        rt.frame(0.);
-        rt.click("player-settings");
-        rt.frame(0.);
-        assert!(rt.find("sub-off").is_some());
-        assert!(rt.find("quality-720").is_none());
-        rt.click("stream-2");
-        rt.frame(0.);
-        assert_eq!(rt.state.cinema.audio, 1);
-        rt.click("player-settings");
-        rt.frame(0.);
-        rt.click("stream-3");
-        rt.frame(0.);
-        assert_eq!(rt.state.cinema.subtitle, Some(0));
-        rt.state.send(Command::Seek(SeekTarget::Absolute(500)));
-        loop {
-            rt.frame(0.);
-            if rt.state.cinema.caption.as_deref() == Some("Hola")
-                && rt.find("player-subtitle").is_some()
-            {
-                break;
-            }
-            assert!(start.elapsed().as_secs() < 6, "{}", rt.state.status);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        rt.state.send(Command::Pause(true));
-        rt.click("player-settings");
-        rt.frame(0.);
-        rt.click("sub-off");
-        rt.frame(0.);
-        assert_eq!(rt.state.cinema.subtitle, None);
-        rt.state.poll_local();
-        assert!(rt.state.cinema.caption.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn player_controls_wake_and_tracks_follow_plex_selection()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let details = PlaybackDetails {
-            streams: serde_json::from_value(serde_json::json!([
-                {"id":1,"streamType":2,"language":"English"},
-                {"id":2,"streamType":2,"language":"French","selected":1},
-                {"id":3,"streamType":3,"language":"English","key":"/sidecar.vtt","forced":true},
-                {"id":4,"streamType":3,"displayTitle":"English (MOV_TEXT)","hearingImpaired":1},
-                {"id":5,"streamType":3,"displayTitle":"English (MOV_TEXT)","sdh":true,"selected":true}
-            ]))?,
-            ..Default::default()
-        };
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        rt.state.cinema = Cinema::new(rune::NativeSurface::new(), details);
-        rt.state.cinema.caption = Some("Still visible".into());
-        rt.state.show_room_panel = false;
-        let mut tel = rt.state.video.telemetry();
-        tel.state = TransportState::Playing;
-        rt.state.player = Some(("Test".into(), tel));
-        rt.state.cinema.activity =
-            Some(std::time::Instant::now() - std::time::Duration::from_secs(4));
-        assert!(rt.state.update_chrome());
-        rt.frame(0.);
-        assert!(rt.find("player-fullscreen").is_none());
-        assert!(rt.find("player-subtitle").is_some());
-        rt.pointer_move(320., 240.);
-        rt.frame(0.);
-        assert!(rt.find("player-fullscreen").is_some());
-        rt.click("player-fullscreen");
-        assert!(rt.take_full_screen_request().is_some());
-        rt.key(rune::KeyEvent {
-            key: Key::Text("f".into()),
-            mods: Default::default(),
-        });
-        rt.frame(0.);
-        assert!(rt.take_full_screen_request().is_some());
-        rt.click("player-settings");
-        rt.frame(0.);
-        let nodes = crate::headless::accessibility_dump(&rt).nodes;
-        let checked: Vec<_> = nodes
-            .iter()
-            .filter(|(_, node)| node.toggled() == Some(rune::a11y::Toggled::True))
-            .filter_map(|(_, node)| node.label())
-            .collect();
-        assert_eq!(checked, ["French", "English · SDH #2", "Original"]);
-        let tree = rt.accessibility_json().to_string();
-        assert!(tree.contains("English · Forced · External"));
-        assert!(!tree.contains("MOV_TEXT"));
-        Ok(())
-    }
-
-    fn show(key: &str, leaf_count: u64, viewed_leaf_count: u64) -> crate::catalog::Show {
-        crate::catalog::Show {
-            section_key: "shows".into(),
-            key: key.into(),
-            title: "Severance".into(),
-            thumb: None,
-            art: None,
-            summary: None,
-            leaf_count,
-            viewed_leaf_count,
-        }
-    }
-
-    #[test]
-    fn episode_and_series_marks_keep_each_other_and_continue_watching_in_sync()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut state = DesktopState::new()?;
-        let Some(MediaItem::Tv(mut episode)) = state
-            .shelves
-            .iter()
-            .flat_map(|s| &s.items)
-            .find(|item| matches!(item, MediaItem::Tv(_)))
-            .cloned()
-        else {
-            return Err("expected a demo episode".into());
-        };
-        episode.rating_key = "episode-1".into();
-        episode.series_rating_key = "series".into();
-        episode.view_offset_ms = 60_000;
-        state.shelves = vec![LibraryShelf {
-            shelf_id: "recent".into(),
-            title: "Continue Watching".into(),
-            kind: MediaKind::Tv,
-            items: vec![MediaItem::Tv(episode)],
-        }];
-        state
-            .shows
-            .insert("shows".into(), vec![show("series", 2, 0)]);
-        let states = |state: &DesktopState| {
-            (
-                state.item_watch_state(&state.shelves[0].items[0]),
-                state.show_watch_state(&state.shows["shows"][0]),
-            )
-        };
-
-        // A started episode puts its series in progress before any episode is finished.
-        assert_eq!(
-            states(&state),
-            (WatchState::InProgress, WatchState::InProgress)
-        );
-        state.apply_watched("episode-1", true);
-        assert_eq!(
-            states(&state),
-            (WatchState::Watched, WatchState::InProgress)
-        );
-        // A repeated mark does not count the same episode twice.
-        state.apply_watched("episode-1", true);
-        assert_eq!(state.shows["shows"][0].viewed_leaf_count, 1);
-        state.apply_watched("series", true);
-        assert_eq!(states(&state), (WatchState::Watched, WatchState::Watched));
-        state.apply_watched("episode-1", false);
-        assert_eq!(
-            states(&state),
-            (WatchState::Unwatched, WatchState::InProgress)
-        );
-        state.apply_watched("series", false);
-        assert_eq!(
-            states(&state),
-            (WatchState::Unwatched, WatchState::Unwatched)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn rooms_ignore_stale_replies_and_never_borrow_another_servers_poster()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut state = DesktopState::new()?;
-        let (controller, commands, updates) = Controller::test_channels();
-        state.mode = Mode::Online(controller);
-        state.server_name = Some("Home".into());
-        state.machine_id = Some("here".into());
-        state.room = WatchTogetherState::empty("desktop", &[]);
-        let key = state.shelves[0].items[0].key().to_owned();
-        let rooms = |ids: &[(&str, &str, &str)]| -> Result<Vec<crate::net::Room>, _> {
-            serde_json::from_value(serde_json::Value::Array(
-                ids.iter()
-                    .map(|(id, server, key)| {
-                        serde_json::json!({"id": id, "title": id, "sourceUri": format!(
-                            "server://{server}/com.plexapp.plugins.library/library/metadata/{key}"
-                        )})
-                    })
-                    .collect(),
-            ))
-        };
-
-        state.refresh_rooms();
-        let Command::Rooms(stale) = commands.try_recv()? else {
-            return Err("expected a rooms request".into());
-        };
-        state.refresh_rooms();
-        let Command::Rooms(current) = commands.try_recv()? else {
-            return Err("expected a rooms request".into());
-        };
-        updates
-            .send(Update::Rooms(stale, Ok(rooms(&[("old", "here", &key)])?)))
-            .map_err(|_| "stale rooms")?;
-        state.poll_live();
-        assert!(state.rooms().is_empty());
-
-        updates
-            .send(Update::Rooms(
-                current,
-                Ok(rooms(&[
-                    ("shelf", "here", &key),
-                    ("elsewhere", "there", &key),
-                    ("unloaded", "here", "9000"),
-                ])?),
-            ))
-            .map_err(|_| "rooms")?;
-        state.poll_live();
-        let [shelf, elsewhere, _] = state.rooms() else {
-            return Err("expected three rooms".into());
-        };
-        assert_eq!(
-            state.room_shelf_title(shelf),
-            Some((key.as_str(), MediaKind::Movie))
-        );
-        assert_eq!(state.room_shelf_title(elsewhere), None);
-        // Only a title on this server that no shelf has loaded needs its poster fetched.
-        assert!(matches!(
-            commands.try_recv()?,
-            Command::RoomPosters(_, missing) if missing == [("unloaded".into(), "9000".into())]
-        ));
-
-        // A second press on the same room waits for the first; a failure allows a retry.
-        state.open_home_room(0);
-        state.open_home_room(0);
-        assert!(matches!(commands.try_recv()?, Command::Join(id) if id == "shelf"));
-        assert!(commands.try_recv().is_err());
-        assert!(state.is_joining(&state.rooms()[0]));
-        updates
-            .send(Update::Status("Room is full.".into()))
-            .map_err(|_| "status")?;
-        state.poll_live();
-        assert!(!state.is_joining(&state.rooms()[0]));
-        Ok(())
-    }
-
-    #[test]
-    fn in_progress_items_and_shows_offer_both_mark_watched_and_mark_unwatched()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (controller, commands, updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(controller);
-        rt.state.show_room_panel = false;
-
-        // Movie 0 (Blade Runner 2049) has view_offset_ms > 0 and is not fully watched.
-        let in_progress_key = rt.state.shelves[0].items[0].key().to_owned();
-        rt.state.select_tile(0, 0);
-        rt.frame(0.);
-        let open_menu = |rt: &mut rune::Runtime<DesktopState>| {
-            rt.click("detail-more");
-            rt.frame(0.);
-        };
-        assert!(rt.find("mark-watched").is_none());
-        open_menu(&mut rt);
-        assert!(rt.find("mark-watched").is_some());
-        assert!(rt.find("mark-unwatched").is_some());
-
-        rt.click("mark-unwatched");
-        assert!(matches!(
-            commands.try_recv()?,
-            Command::Watched(ref k, false) if k == &in_progress_key
-        ));
-        updates
-            .send(Update::Watched(in_progress_key.clone(), false))
-            .map_err(|_| "unscrobble update")?;
-        rt.update(|state, _| {
-            state.poll_live();
-        });
-        rt.frame(0.);
-        // Choosing an action closes the menu. Without progress, only Mark Watched is offered.
-        assert!(matches!(rt.state.panel, Panel::Closed));
-        open_menu(&mut rt);
-        assert!(rt.find("mark-watched").is_some());
-        assert!(rt.find("mark-unwatched").is_none());
-
-        rt.click("mark-watched");
-        assert!(matches!(
-            commands.try_recv()?,
-            Command::Watched(ref k, true) if k == &in_progress_key
-        ));
-        updates
-            .send(Update::Watched(in_progress_key.clone(), true))
-            .map_err(|_| "scrobble update")?;
-        rt.update(|state, _| {
-            state.poll_live();
-        });
-        rt.frame(0.);
-        // Now fully watched: only Mark Unwatched is offered.
-        open_menu(&mut rt);
-        assert!(rt.find("mark-watched").is_none());
-        assert!(rt.find("mark-unwatched").is_some());
-
-        // Partially watched TV Show (3 of 10 episodes watched): BOTH actions are offered.
-        rt.update(|state, _| {
-            let show_shelf = state.shelves.len();
-            state.shelves.push(LibraryShelf {
-                shelf_id: "shows-sec".into(),
-                title: "TV Shows".into(),
-                kind: MediaKind::Tv,
-                items: vec![],
-            });
-            state.shows.insert(
-                "shows-sec".into(),
-                vec![crate::catalog::Show {
-                    section_key: "shows-sec".into(),
-                    key: "show-10".into(),
-                    title: "Severance".into(),
-                    thumb: None,
-                    art: None,
-                    summary: None,
-                    leaf_count: 10,
-                    viewed_leaf_count: 3,
-                }],
-            );
-            state.browse(show_shelf, 0);
-            state.details = true;
-        });
-        rt.frame(0.);
-        open_menu(&mut rt);
-        assert!(rt.find("mark-watched").is_some());
-        assert!(rt.find("mark-unwatched").is_some());
-
-        updates
-            .send(Update::Watched("show-10".into(), true))
-            .map_err(|_| "show scrobble")?;
-        rt.update(|state, _| {
-            state.poll_live();
-        });
-        rt.frame(0.);
-        assert!(rt.find("mark-watched").is_none());
-        assert!(rt.find("mark-unwatched").is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn a_code_that_arrives_after_cancel_stays_hidden() -> TestResult {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (control, commands, updates) = Controller::test_channels();
-        rt.state = DesktopState::interactive(Client::new(None)?);
-        rt.state.mode = Mode::Online(control);
-        rt.frame(0.);
-        // Signed out, the sign-in card replaces the whole shell.
-        assert!(rt.find("sign-in-code-loading").is_some());
-        assert!(rt.find("multiplex-sidebar").is_none());
-        assert!(rt.find("live-status").is_none());
-
-        deliver(
-            &mut rt,
-            &updates,
-            Update::SignIn(SignIn::Pin("HJVP".into())),
-        )?;
-        assert!(rt.find("sign-in-code").is_some());
-        let board = rune::clipboard::memory();
-        rt.use_clipboard(&board);
-        rt.click("sign-in-copy");
-        rt.frame(0.);
-        assert_eq!(board.content().as_ref().map(|c| c.text()), Some("HJVP"));
-        assert_eq!(rt.take_url_requests().len(), 1);
-
-        rt.click("sign-in-cancel");
-        assert!(matches!(commands.try_recv()?, Command::CancelPin));
-        deliver(
-            &mut rt,
-            &updates,
-            Update::SignIn(SignIn::Pin("LATE".into())),
-        )?;
-        assert_eq!(rt.state.sign_in, Some(SignIn::Idle));
-        rt.click("sign-in-start");
-        assert!(matches!(commands.try_recv()?, Command::RetryPin));
-
-        // A failure keeps its reason on screen while the next code is requested.
-        deliver(&mut rt, &updates, Update::Status("Offline.".into()))?;
-        deliver(&mut rt, &updates, Update::SignIn(SignIn::RequestingPin))?;
-        assert!(rt.find("sign-in-error").is_some());
-        deliver(&mut rt, &updates, Update::SignIn(SignIn::Connecting))?;
-        assert!(rt.find("sign-in-error").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn watch_together_picks_friends_then_creates_a_room() -> TestResult {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (control, commands, updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(control);
-        rt.state.room = WatchTogetherState::empty("desktop", &[]);
-        rt.state.show_room_panel = false;
-        rt.state.select_tile(0, 0);
-        rt.frame(0.);
-        rt.click("detail-together");
-        rt.frame(0.);
-        assert!(matches!(commands.try_recv()?, Command::Friends));
-        assert!(matches!(rt.state.panel, Panel::FriendsLoading));
-
-        // Closing the picker early drops the list that was on its way.
-        let friends = || serde_json::from_value(serde_json::json!([{"id":3,"title":"Kim"}]));
-        rt.state.handle_key(&Key::Escape);
-        deliver(&mut rt, &updates, Update::Friends(friends()?))?;
-        assert!(matches!(rt.state.panel, Panel::Closed));
-
-        rt.click("detail-together");
-        deliver(&mut rt, &updates, Update::Friends(friends()?))?;
-        assert!(rt.find_by_role("button", "Create Room").is_ok());
-        rt.click("friend-3");
-        rt.frame(0.);
-        assert!(
-            rt.find_by_role("button", "Create Room with 1 friend")
-                .is_ok()
-        );
-        rt.click("send-invites");
-        let created = commands
-            .try_iter()
-            .find_map(|cmd| match cmd {
-                Command::Create(item, users) => Some((item.key().to_owned(), users)),
-                _ => None,
-            })
-            .ok_or("room creation")?;
-        assert_eq!(created, ("movie-blade-runner-2049".into(), vec![3]));
-        assert!(rt.state.is_creating_room());
-        deliver(&mut rt, &updates, Update::Status("Room failed.".into()))?;
-        assert!(!rt.state.is_creating_room());
-        Ok(())
-    }
-
-    #[test]
-    fn closing_the_player_keeps_its_room_until_leave_room() -> TestResult {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (control, commands, updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(control);
-        let mut lobby = WatchTogetherState::demo();
-        lobby.phase = RoomPhase::Lobby;
-        rt.state.room = lobby.clone();
-        let mut tel = rt.state.video.telemetry();
-        tel.state = TransportState::Paused;
-        rt.state.player = Some(("Blade Runner 2049".into(), tel));
-        rt.frame(0.);
-        assert!(rt.find("player-top-bar").is_some());
-
-        rt.click("player-back");
-        rt.frame(0.);
-        assert!(commands.try_recv().is_err(), "closing sent a command");
-        for key in ["multiplex-sidebar", "multiplex-room", "transport-expand"] {
-            assert!(rt.find(key).is_some(), "missing {key}");
-        }
-        rt.click("transport-expand");
-        rt.frame(0.);
-        assert!(rt.find("player-top-bar").is_some());
-
-        // The host's Start brings a docked player back for everyone.
-        rt.state.handle_key(&Key::Escape);
-        assert!(rt.state.is_docked());
-        let mut started = lobby;
-        started.phase = RoomPhase::Started;
-        deliver(&mut rt, &updates, Update::Room(Box::new(started)))?;
-        assert!(rt.state.player_open());
-
-        rt.state.handle_key(&Key::Escape);
-        rt.frame(0.);
-        rt.click("room-leave");
-        assert!(matches!(commands.try_recv()?, Command::Leave));
-        // Without a room, closing does stop playback.
-        let empty = WatchTogetherState::empty("", &[]);
-        deliver(&mut rt, &updates, Update::Room(Box::new(empty)))?;
-        rt.state.handle_key(&Key::Escape);
-        assert!(commands.try_iter().any(|cmd| matches!(cmd, Command::Close)));
-        Ok(())
-    }
-
-    #[test]
-    fn home_leads_with_continue_watching_and_counts_shows_not_episodes() -> TestResult {
-        let mut state = DesktopState::new()?;
-        state.mode = Mode::Snapshot;
-        let shelf = |id: &str, kind, items| LibraryShelf {
-            shelf_id: id.into(),
-            title: id.into(),
-            kind,
-            items,
-        };
-        let movie = state.shelves[0].items[0].clone();
-        state.shelves = vec![
-            shelf("movies", MediaKind::Movie, vec![movie.clone()]),
-            shelf("empty", MediaKind::Movie, vec![]),
-            shelf("shows", MediaKind::Tv, vec![]),
-            shelf("live", MediaKind::LiveTv, vec![movie.clone()]),
-            shelf("recent", MediaKind::Movie, vec![movie]),
-        ];
-        state.shows.insert(
-            "shows".into(),
-            vec![show("series", 9, 0), show("other", 2, 0)],
-        );
-        state.library_totals = vec![40, 0, 11, 1];
-        assert_eq!(state.home_shelves(), [4, 3, 0, 2]);
-        assert_eq!(state.library_count(2), 2);
-        assert_eq!(state.library_count(0), 40);
-        Ok(())
-    }
-
-    #[test]
-    fn section_posters_are_requested_once_from_their_own_artwork() -> TestResult {
-        let mut state = DesktopState::new()?;
-        let (controller, commands, updates) = Controller::test_channels();
-        state.mode = Mode::Online(controller);
-        state.section_browse = SectionBrowse {
-            index: Some(0),
-            ..Default::default()
-        };
-        let request = Arc::downgrade(&state.section_browse.request);
-        let list = |key: &str, thumb: Option<&str>| Collection {
-            rating_key: key.into(),
-            title: key.into(),
-            child_count: None,
-            thumb: thumb.map(Into::into),
-        };
-        updates
-            .send(Update::Section(
-                request,
-                SectionContent::Collections(Ok(vec![
-                    list("901", Some("/collection/901")),
-                    list("902", None),
-                ])),
-            ))
-            .map_err(|_| "collections")?;
-        state.poll_live();
-        let Command::Tiles(_, tiles) = commands.try_recv()? else {
-            return Err("expected a tile request".into());
-        };
-        assert_eq!(
-            tiles,
-            [TileRequest {
-                key: "901".into(),
-                kind: MediaKind::Movie,
-                path: "/collection/901".into(),
-            }]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn home_watch_together_row_renders_active_rooms_and_joins_on_click()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (controller, commands, updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(controller);
-        rt.state.server_name = Some("Home".into());
-        rt.state.room = WatchTogetherState::empty("desktop", &[]);
-        rt.state.show_room_panel = false;
-        rt.frame(0.);
-        assert!(rt.find("home-watch-together").is_none());
-
-        let rooms: Vec<crate::net::Room> = serde_json::from_value(serde_json::json!([
-            {
-                "id": "room-alpha",
-                "title": "Friday Sci-Fi",
-                "sourceUri": "server://pms-home-theater-01/com.plexapp.plugins.library/library/metadata/movie-blade-runner-2049",
-                "users": [
-                    {"id": 1, "title": "Augie"},
-                    {"id": 2, "title": "Maya"}
-                ]
-            }
-        ]))?;
-        updates
-            .send(Update::Rooms(
-                Arc::downgrade(&rt.state.rooms_request),
-                Ok(rooms),
-            ))
-            .map_err(|_| "rooms update")?;
-        rt.update(|state, _| {
-            state.poll_live();
-        });
-        rt.frame(0.);
-        assert!(rt.find("home-watch-together").is_some());
-        assert!(rt.find("home-room-0").is_some());
-        let tree = rt.accessibility_json().to_string();
-        assert!(tree.contains("Friday Sci-Fi"));
-        assert!(tree.contains("Augie and Maya"));
-
-        rt.click("home-room-0");
-        assert!(rt.state.show_room_panel);
-        assert!(matches!(
-            commands.try_recv()?,
-            Command::Join(ref id) if id == "room-alpha"
-        ));
-        Ok(())
-    }
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    fn pin(machine: &str, key: &str, title: &str) -> PinnedSource {
-        PinnedSource {
-            machine_identifier: machine.into(),
-            provider_identifier: "com.plexapp.plugins.library".into(),
-            directory_id: key.into(),
-            key: String::new(),
-            source_type: "tv".into(),
-            title: title.into(),
-            server_friendly_name: machine.into(),
-            is_full_owned_server: false,
-            extra: Default::default(),
-        }
-    }
-
-    fn library(machine: &str, key: &str, title: &str) -> ServerLibrary {
-        ServerLibrary {
-            source: Arc::new(pin(machine, key, title)),
-            kind: MediaKind::Tv,
-        }
-    }
-
-    /// `haus`, `cabin` and `attic`, with `active` connected. Its section 1 shares its key with
-    /// libraries on the other servers, as real servers do.
-    fn installed(active: usize, account: u64, open: Option<&str>) -> Update {
-        let servers = [("Haus", "haus"), ("Cabin", "cabin"), ("Attic", "attic")];
-        let (name, machine) = servers[active];
-        Update::Library(Box::new(Installed {
-            catalog: Catalog::with_sections(
-                machine,
-                name,
-                &[("1", &format!("{name} One")), ("2", &format!("{name} Two"))],
-            ),
-            art: Default::default(),
-            servers: servers.map(|(name, id)| Server::new(name, id)).into(),
-            active: Some(active),
-            account,
-            open: open.map(Into::into),
-        }))
-    }
-
-    type Requests = Vec<(std::sync::Weak<()>, String)>;
-
-    /// Library-list requests sent since the last call, in order.
-    fn listed(commands: &std::sync::mpsc::Receiver<Command>) -> Requests {
-        commands
-            .try_iter()
-            .filter_map(|cmd| match cmd {
-                Command::ServerLibraries(request, machine) => Some((request, machine)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn machines(requests: &Requests) -> Vec<&str> {
-        requests.iter().map(|(_, m)| m.as_str()).collect()
-    }
-
-    type Live = (
-        rune::Runtime<DesktopState>,
-        std::sync::mpsc::Receiver<Command>,
-        std::sync::mpsc::Sender<Update>,
-    );
-
-    /// Haus connected, Cabin listed, Attic unreachable.
-    fn three_servers() -> Result<Live, Box<dyn std::error::Error>> {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (controller, commands, updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(controller);
-        rt.state.room = WatchTogetherState::empty("desktop", &[]);
-        rt.state.show_room_panel = false;
-        deliver(&mut rt, &updates, installed(0, 7, None))?;
-        let requests = listed(&commands);
-        assert_eq!(machines(&requests), ["cabin", "attic"]);
-        for (request, machine) in requests {
-            let result = if machine == "cabin" {
-                Ok(vec![library("cabin", "1", "Anime")])
-            } else {
-                Err(crate::net::Error::Transport("/library/sections".into()))
-            };
-            deliver(
-                &mut rt,
-                &updates,
-                Update::ServerLibraries(request, machine, result),
-            )?;
-        }
-        Ok((rt, commands, updates))
-    }
-
-    fn deliver(
-        rt: &mut rune::Runtime<DesktopState>,
-        updates: &std::sync::mpsc::Sender<Update>,
-        update: Update,
-    ) -> TestResult {
-        updates.send(update).map_err(|_| "update")?;
-        rt.update(|state, _| {
-            state.poll_live();
-        });
-        rt.frame(0.);
-        Ok(())
-    }
-
-    #[test]
-    fn more_lists_every_server_inline_and_retries_an_offline_one() -> TestResult {
-        let (mut rt, commands, updates) = three_servers()?;
-        rt.click("nav-more");
-        rt.frame(0.);
-        for key in [
-            "nav-more-shelf-1",
-            "nav-more-shelf-2",
-            "nav-more-cabin-1",
-            "sidebar-pin-1",
-            "sidebar-pin-cabin-1",
-            "sidebar-server-retry-2",
-        ] {
-            assert!(rt.find(key).is_some(), "missing {key}");
-        }
-        let tree = rt.accessibility_json().to_string();
-        for text in ["Haus One", "Cabin", "Anime", "Attic is offline"] {
-            assert!(tree.contains(text), "missing {text}");
-        }
-        assert!(!tree.contains("Other Servers"));
-
-        rt.click("sidebar-server-retry-2");
-        rt.frame(0.);
-        assert!(rt.find("sidebar-server-retry-2").is_none());
-        assert!(rt.find("sidebar-server-loading-2").is_some());
-        let mut requests = listed(&commands);
-        assert_eq!(machines(&requests), ["attic"]);
-        let (request, machine) = requests.pop().ok_or("retry request")?;
-        deliver(
-            &mut rt,
-            &updates,
-            Update::ServerLibraries(request, machine, Ok(vec![library("attic", "5", "Records")])),
-        )?;
-        assert!(rt.find("nav-more-attic-5").is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn pinning_on_another_server_syncs_its_exact_source_and_joins_the_main_sidebar() -> TestResult {
-        let (mut rt, commands, updates) = three_servers()?;
-        rt.click("nav-more");
-        rt.frame(0.);
-        rt.click("sidebar-pin-cabin-1");
-        rt.frame(0.);
-        let Command::SetPinned(source, true, 7) = commands.try_recv()? else {
-            return Err("expected a pin for the signed-in account".into());
-        };
-        assert_eq!(
-            (&*source.machine_identifier, &*source.directory_id),
-            ("cabin", "1")
-        );
-        // The connected server's section 1 is another library, so only Cabin's row is saving.
-        assert!(rt.state.pin_pending(&source));
-        assert!(!rt.state.shelf_pin_pending(0));
-
-        let saved = (*source).clone();
-        deliver(
-            &mut rt,
-            &updates,
-            Update::PinnedSources(source, Ok(vec![saved])),
-        )?;
-        assert!(rt.state.pinned_shelves().is_empty());
-        rt.click("nav-back");
-        rt.frame(0.);
-        assert!(rt.find("nav-pin-cabin-1").is_some());
-        assert!(rt.find("nav-pin-1").is_none());
-
-        rt.click("nav-more");
-        rt.frame(0.);
-        rt.click("sidebar-pin-cabin-1");
-        assert!(matches!(
-            commands.try_recv()?,
-            Command::SetPinned(source, false, 7) if source.machine_identifier == "cabin"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn opening_a_library_elsewhere_switches_servers_and_keeps_pins_and_lists() -> TestResult {
-        let (mut rt, commands, updates) = three_servers()?;
-        rt.state.pinned_sources = vec![pin("cabin", "1", "Anime"), pin("haus", "2", "Two")];
-        rt.frame(0.);
-        rt.click("nav-pin-cabin-1");
-        rt.frame(0.);
-        rt.click("nav-pin-cabin-1");
-        let opened: Vec<_> = commands
-            .try_iter()
-            .filter_map(|cmd| match cmd {
-                Command::OpenLibrary(source) => Some(source),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(opened.len(), 1);
-        assert!(rt.state.is_opening(&opened[0]));
-        // The current server stays up until the other one connects.
-        assert_eq!(rt.state.server_name.as_deref(), Some("Haus"));
-
-        // The new catalog could not re-read the pins, so the ones on screen stay.
-        deliver(&mut rt, &updates, installed(1, 7, Some("2")))?;
-        assert_eq!(rt.state.server_name.as_deref(), Some("Cabin"));
-        assert_eq!(rt.state.screen, Screen::Library(LibraryTab::Catalog));
-        assert_eq!(rt.state.shelves[rt.state.selection.0].shelf_id, "2");
-        assert!(rt.state.opening.is_none());
-        assert!(rt.find("nav-pin-1").is_some());
-        assert!(rt.find("nav-pin-haus-2").is_some());
-        // Haus was listed by its own catalog; only the offline server is asked again.
-        assert_eq!(machines(&listed(&commands)), ["attic"]);
-
-        // Another profile starts from nothing: no borrowed pins or library lists.
-        deliver(&mut rt, &updates, installed(0, 8, None))?;
-        assert!(rt.state.sidebar_pins().is_empty());
-        assert_eq!(machines(&listed(&commands)), ["cabin", "attic"]);
-        Ok(())
-    }
-
-    #[test]
-    fn a_failed_or_missing_library_elsewhere_says_so_and_stale_lists_are_dropped() -> TestResult {
-        let (mut rt, commands, updates) = three_servers()?;
-        let anime = library("cabin", "1", "Anime").source;
-        rt.state.open_elsewhere(&anime);
-        deliver(&mut rt, &updates, Update::Status("Cabin timed out.".into()))?;
-        assert!(!rt.state.is_opening(&anime));
-        assert_eq!(rt.state.server_name.as_deref(), Some("Haus"));
-
-        let stale = Arc::downgrade(&rt.state.servers_request);
-        deliver(&mut rt, &updates, installed(1, 7, Some("99")))?;
-        assert_eq!(rt.state.screen, Screen::Home);
-        assert!(rt.state.status.contains("no longer on Cabin"));
-        deliver(
-            &mut rt,
-            &updates,
-            Update::ServerLibraries(
-                stale,
-                "attic".into(),
-                Ok(vec![library("attic", "5", "Records")]),
-            ),
-        )?;
-        assert!(matches!(rt.state.servers[2].libraries, Libraries::Loading));
-        assert_eq!(machines(&listed(&commands)), ["attic"]);
-        Ok(())
-    }
-
-    #[test]
-    fn a_pin_saved_during_a_server_switch_outlives_the_pins_that_switch_read() -> TestResult {
-        let (mut rt, _commands, updates) = three_servers()?;
-        let source = library("cabin", "1", "Anime").source;
-        rt.state.toggle_pin(&source);
-        let saved = vec![(*source).clone()];
-        deliver(&mut rt, &updates, Update::PinnedSources(source, Ok(saved)))?;
-        let Update::Library(mut catalog) = installed(1, 7, None) else {
-            return Err("library".into());
-        };
-        catalog.catalog.pinned_sources = Some(vec![]);
-        deliver(&mut rt, &updates, Update::Library(catalog))?;
-        assert_eq!(rt.state.pinned_shelves(), [0]);
-        Ok(())
-    }
-
-    #[test]
-    fn sidebar_uses_offcanvas_collapse_and_more_page_pins() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
-        let (controller, commands, _updates) = Controller::test_channels();
-        rt.state.mode = Mode::Online(controller);
-        rt.state.server_name = Some("Primary".into());
-        rt.state.servers = vec![
-            Server::new("Primary", "pms-home-theater-01"),
-            Server::new("Backup", "backup"),
-        ];
-        rt.state.active_server = Some(0);
-        rt.state.account = Some(1);
-        let movie_source = Arc::new(PinnedSource {
-            machine_identifier: "pms-home-theater-01".into(),
-            provider_identifier: "com.plexapp.plugins.library".into(),
-            directory_id: "shelf-movies".into(),
-            key: String::new(),
-            source_type: "movies".into(),
-            title: "Movies & Cinema".into(),
-            server_friendly_name: "Primary".into(),
-            is_full_owned_server: true,
-            extra: Default::default(),
-        });
-        let tv_source = Arc::new(PinnedSource {
-            machine_identifier: "pms-home-theater-01".into(),
-            provider_identifier: "com.plexapp.plugins.library".into(),
-            directory_id: "shelf-tv-live".into(),
-            key: String::new(),
-            source_type: "tv".into(),
-            title: "TV, Live TV, Music & Photos".into(),
-            server_friendly_name: "Primary".into(),
-            is_full_owned_server: true,
-            extra: Default::default(),
-        });
-        rt.state
-            .sections
-            .insert("shelf-movies".into(), movie_source.clone());
-        rt.state
-            .sections
-            .insert("shelf-tv-live".into(), tv_source.clone());
-        rt.state.pinned_sources = vec![(*movie_source).clone()];
-        rt.frame(0.);
-
-        // Main sidebar shows Home, pinned libraries, and More (no standalone Rooms or Library).
-        assert!(rt.find("multiplex-sidebar").is_some());
-        assert!(rt.find("nav-home").is_some());
-        assert!(rt.find("nav-pin-shelf-movies").is_some());
-        assert!(rt.find("nav-more").is_some());
-        assert!(rt.find("nav-rooms").is_none());
-        assert!(rt.find("nav-library").is_none());
-
-        // Off-canvas collapse hides the sidebar completely.
-        rt.click("sidebar-toggle");
-        rt.frame(0.);
-        assert!(rt.state.sidebar_collapsed);
-        assert!(rt.find("multiplex-sidebar").is_none());
-        rt.click("sidebar-toggle");
-        rt.frame(0.);
-        assert!(!rt.state.sidebar_collapsed);
-        assert!(rt.find("multiplex-sidebar").is_some());
-
-        // More lists every library with a pin/unpin button, and servers still listing theirs.
-        rt.click("nav-more");
-        rt.frame(0.);
-        assert_eq!(rt.state.sidebar_page, SidebarPage::All);
-        assert!(rt.find("nav-back").is_some());
-        assert!(rt.find("nav-more-shelf-shelf-movies").is_some());
-        assert!(rt.find("nav-more-shelf-shelf-tv-live").is_some());
-        assert!(rt.find("sidebar-pin-shelf-tv-live").is_some());
-        assert!(rt.find("sidebar-server-loading-1").is_some());
-
-        rt.click("sidebar-pin-shelf-tv-live");
-        assert!(matches!(
-            commands.try_recv()?,
-            Command::SetPinned(ref source, true, 1) if source.directory_id == "shelf-tv-live"
-        ));
-        Ok(())
-    }
-}
+mod tests;

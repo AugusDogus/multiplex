@@ -1,100 +1,180 @@
-//! Home and Library: poster rails, grids and the tiles in them.
+//! Home rows, poster grids and the tiles in them.
 use std::f32::consts::PI;
 
-use mpx_protocol::{LibraryShelf, MediaItem, MediaKind};
-use mpx_tokens::{TypeRole, focus, primitive};
-use rune::{El, Tx, col, el, icon, row, text};
+use mpx_protocol::MediaKind;
+use mpx_tokens::TypeRole;
+use rune::{El, Pixels, ScrollPos, Tx, col, el, icon, row, text};
 
-use super::controls::progress_bar;
-use super::controls::{Art, PILL_H, action, art_box, busy, card_shadow, icon_button};
 use super::{
-    ART, DOCK_THUMB_H, ICON_CHEVRON_DOWN, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_LAYERS,
-    ICON_LIST, ICON_PLAY, ICON_USERS, PILL, PRESS_SCALE, ROOM_FACES, a, avatar, c, downloads_list,
-    focus_ring, font, item_count, kind_icon, media_headings, seat_color, spinner, tile_edge,
+    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, c,
+    controls::{
+        Art, art_box, card_shadow, enabled, floating, icon_button, progress_bar, square_button,
+    },
+    focus_ring, font, heading,
+    icons::*,
+    initials, kind_icon, note, skeleton, spinner,
 };
 use crate::{
-    artwork::{ArtSlot, Artwork, discover_key, references},
-    catalog::{Entry, Show},
-    live::LibraryCommand,
-    state::{
-        DesktopState, FocusTarget, LibraryPivot, LibraryTab, Panel, Screen,
-        media_item_progress_pct, media_item_title, media_kind_badge,
-    },
-    tokens::{self, palette as p, space, veil},
+    artwork::{ArtRequest, ArtSlot, ArtSource, Artwork, discover_key},
+    metadata::{Kind, Metadata},
+    state::{DesktopState, FocusTarget, HomeRow, Listing, Load},
+    tokens::{self, palette as p, space, veil, with_palette},
 };
 
-/// Room for a lifted tile inside a clipped scroll area.
-const LIFT: f32 = space::SM;
+/// Poster width, as on Web. Rows show more of them as the window grows.
+pub(super) const POSTER_W: f32 = space::XL * 6.0 + space::LG;
+const GAP: f32 = space::LG;
+/// Space beside a row's first tile, inside the page's own margin.
+pub(super) const INSET: f32 = space::XL + space::SM;
+/// Title and one caption line under a poster.
+const CAPTION_H: f32 = space::XL * 2.0;
+const PLAY_DISC: f32 = space::XL * 2.0;
+/// Faces shown on a room poster before the rest collapse into a count.
+const ROOM_FACES: usize = 3;
 
-/// Home, top to bottom as on Web: rooms to join, Continue Watching, Watchlist, then libraries.
-/// The scroll viewport reaches into the page gutter, so tiles at either edge lift uncut.
 pub(super) fn home(s: &DesktopState, width: f32) -> El {
-    let shelves = s.home_shelves();
-    let recent = shelves
-        .iter()
-        .filter(|&&i| s.shelves[i].shelf_id == "recent");
-    let libraries = shelves
-        .iter()
-        .filter(|&&i| s.shelves[i].shelf_id != "recent");
-    let mut page = col()
+    let rows = s.home_rows();
+    let page = col()
         .key("multiplex-shelves")
         .role("region")
         .label("Library Shelves")
         .scroll(rune::ScrollSpec::default())
-        .w(width + LIFT * 2.0)
-        .ml(-LIFT)
-        .px(LIFT)
+        .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(space::XL);
-    if !s.rooms().is_empty() {
-        page = page.child(watch_together_row(s, width));
-    }
-    page = page.children(recent.map(|&i| shelf_rail(s, i, width)));
-    if !s.watchlist.is_empty() {
-        page = page.child(watchlist_row(s, width));
-    }
-    page = page.children(libraries.map(|&i| shelf_rail(s, i, width)));
-    if shelves.is_empty() && s.rooms().is_empty() && s.watchlist.is_empty() {
-        page = page.child(note(format!(
-            "No libraries are available on {}.",
-            s.server_name.as_deref().unwrap_or("this server")
+        .pt(space::LG)
+        .gap(space::XL + space::LG);
+    if rows.is_empty() {
+        let server = s.server_name.as_deref().unwrap_or("This server");
+        return page.px(INSET).child(note(format!(
+            "{server} has nothing to show on Home yet. Open a library from the sidebar."
         )));
     }
-    // Zero-height end marker: the column gap leaves breathing room after the last shelf without
+    page.children(
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, row)| home_row(s, i, row, width)),
+    )
+    // Zero-height end marker: the gap before it leaves room after the last row without
     // insetting the scroll viewport from the window's bottom edge.
-    page.child(el().key("shelves-end").w_full().h(0.0))
+    .child(el().key("shelves-end").w_full().h(0.0))
 }
 
-fn note(message: impl Into<String>) -> El {
-    text(message.into())
-        .wrap()
-        .font(font(TypeRole::Caption, 100.0))
-        .color(c(p().text_secondary))
+fn home_row(s: &DesktopState, index: usize, row: HomeRow, width: f32) -> El {
+    let tiles = |context| -> Vec<El> {
+        s.row_items(row)
+            .iter()
+            .enumerate()
+            .map(|(i, item)| title_tile(s, (index, i), item, context))
+            .collect()
+    };
+    let room = (width, INSET);
+    let plain =
+        |key: &str, title: &str, tiles| rail(s, key, title, heading(title), tiles, POSTER_W, room);
+    match row {
+        HomeRow::WatchTogether => {
+            let cards = s.rooms().iter().enumerate();
+            let cards = cards.map(|(i, room)| room_card(s, (index, i), room));
+            plain("home-watch-together", "Watch Together", cards.collect())
+        }
+        HomeRow::ContinueWatching => {
+            plain("shelf-recent", "Continue Watching", tiles(Context::Browse))
+        }
+        HomeRow::Watchlist => {
+            let tiles: Vec<_> = (0..s.watchlist.len())
+                .map(|i| watchlist_tile(s, (index, i)))
+                .collect();
+            let title = opens(
+                "watchlist-open",
+                "Watchlist",
+                overflows(tiles.len(), POSTER_W, room),
+                DesktopState::open_watchlist,
+            );
+            rail(s, "watchlist", "Watchlist", title, tiles, POSTER_W, room)
+        }
+        HomeRow::Hub(i) => {
+            let hub = &s.hubs[i];
+            let more =
+                hub.path.is_some() && (hub.more || overflows(hub.items.len(), POSTER_W, room));
+            let title = opens(&format!("hub-open-{i}"), &hub.title, more, move |s| {
+                if let Some(hub) = s.hubs.get(i).cloned() {
+                    s.open_hub(&hub);
+                }
+            });
+            rail(
+                s,
+                &format!("hub-{i}"),
+                &hub.title,
+                title,
+                tiles(Context::Browse),
+                POSTER_W,
+                room,
+            )
+        }
+        HomeRow::Shelf(i) => {
+            let shelf = &s.shelves[i];
+            plain(
+                &format!("shelf-{}", shelf.shelf_id),
+                &shelf.title,
+                tiles(Context::Browse),
+            )
+        }
+    }
 }
 
-fn heading(title: &str) -> El {
-    text(title.to_owned())
-        .role("heading")
-        .font(font(TypeRole::Body, 300.0))
-        .color(c(p().text_primary))
-        .truncate()
+/// A row's title, which opens the whole list when there is more of it than the row shows.
+pub(super) fn opens(
+    key: &str,
+    title: &str,
+    more: bool,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    if !more {
+        return heading(title);
+    }
+    row().child(
+        row()
+            .key(key.to_owned())
+            .role("link")
+            .label(format!("Open {title}"))
+            .focusable(true)
+            .on_press(press)
+            .hover_group()
+            .items_center()
+            .gap(space::XS)
+            .min_w(0.0)
+            .child(heading(title))
+            .child(
+                icon(&ICON_CHEVRON_RIGHT, space::LG + space::XS)
+                    .color(c(p().text_secondary))
+                    .group_color(c(p().text_primary)),
+            ),
+    )
 }
 
-fn subheading(detail: &str) -> El {
-    text(detail.to_owned())
-        .font(font(TypeRole::Overline, 0.0))
-        .color(c(p().text_tertiary))
-        .truncate()
+/// Whether tiles `tile_w` wide run past the end of a row, given the page's width and its inset.
+pub(super) fn overflows(tiles: usize, tile_w: f32, (width, inset): (f32, f32)) -> bool {
+    tiles as f32 * (tile_w + GAP) - GAP > width - inset * 2.0
 }
 
-/// Titled horizontal row of tiles. Its arrows appear only when there is more than fits.
-fn rail(key: &str, label: &str, header: El, tiles: Vec<El>, layout: TileLayout) -> El {
+/// Titled horizontal row of tiles that runs to the page's edge, starting `inset` from it. Its
+/// arrows appear only when there is more than fits.
+pub(super) fn rail(
+    s: &DesktopState,
+    key: &str,
+    label: &str,
+    title: El,
+    tiles: Vec<El>,
+    tile_w: f32,
+    (width, inset): (f32, f32),
+) -> El {
     let row_key = format!("{key}-row");
-    let page = f64::from(layout.art_w + space::LG) * layout.count as f64;
+    let ends = s.rail_ends.get(&row_key).copied().unwrap_or_default();
+    let watched = row_key.clone();
+    let step = f64::from((width * 0.8).max(MIN_PAGE_W));
     let arrow = |name: &str, label: &str, glyph, step: f64| {
         let target = row_key.clone();
-        icon_button(format!("{key}-{name}"), label, glyph, |_| {}).chain_on_press(
+        square_button(format!("{key}-{name}"), label, glyph, |_| {}).chain_on_press(
             move |_: &mut DesktopState, tx: &mut Tx| {
                 tx.scroll_by_f64(target.clone(), Some(step), None);
             },
@@ -102,139 +182,346 @@ fn rail(key: &str, label: &str, header: El, tiles: Vec<El>, layout: TileLayout) 
     };
     let mut top = row()
         .w_full()
+        .h(space::XL + space::SM)
+        .px(inset)
         .items_center()
         .gap(space::XS)
-        .child(el().grow(1.0).min_w(0.0).child(header));
-    if tiles.len() > layout.count {
+        .child(el().grow(1.0).min_w(0.0).child(title));
+    if overflows(tiles.len(), tile_w, (width, inset)) {
         top = top
-            .child(arrow("back", "Scroll left", &ICON_CHEVRON_LEFT, -page))
-            .child(arrow("next", "Scroll right", &ICON_CHEVRON_RIGHT, page));
+            .child(enabled(
+                arrow("back", "Scroll left", &ICON_CHEVRON_LEFT, -step),
+                !ends.start,
+            ))
+            .child(enabled(
+                arrow("next", "Scroll right", &ICON_CHEVRON_RIGHT, step),
+                !ends.end,
+            ));
     }
     col()
         .key(key.to_owned())
         .role("group")
         .label(label.to_owned())
         .w_full()
-        .gap(space::MD - LIFT)
+        .gap(space::LG)
         .child(top)
         .child(
             row()
                 .key(row_key)
-                .ml(-LIFT)
-                .w(layout.width + LIFT * 2.0)
-                .px(LIFT)
-                .py(LIFT)
-                .mb(-LIFT)
+                .w_full()
+                .px(inset)
+                .pb(space::LG)
                 .items_start()
-                .gap(space::LG)
+                .gap(GAP)
                 .scroll_x()
-                .scroll_edge_fade(space::XL)
+                .on_scroll_offset_state(move |s: &mut DesktopState, at: ScrollPos, tx: &mut Tx| {
+                    // Redraws only when an arrow changes, not on every step of a scroll.
+                    if !s.rail_scrolled(&watched, at.offset[0], at.max[0]) {
+                        tx.live_only();
+                    }
+                })
                 .children(tiles),
         )
 }
 
-fn shelf_rail(s: &DesktopState, index: usize, width: f32) -> El {
-    let shelf = &s.shelves[index];
-    let layout = TileLayout::new(s, shelf.kind, width);
-    let tiles = shelf_tiles(s, index, layout);
-    let header = if !s.is_live() || shelf.shelf_id == "recent" {
-        heading(&shelf.title)
-    } else {
-        library_heading(s, index, shelf)
+/// Where a tile is, which decides whether it can be played straight from its poster.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Context {
+    Browse,
+    /// On the page of what it is part of, which already names that.
+    Child,
+    /// Tiles whose artwork opens a list, such as collections.
+    Plain,
+}
+
+/// Image for a tile, asked for as it is drawn.
+pub(super) fn item_art(s: &DesktopState, item: &Metadata, slot: ArtSlot) -> Art {
+    let kind = item.kind().media();
+    let (key, path) = match slot {
+        ArtSlot::Tile => item.poster(),
+        ArtSlot::Backdrop => (&*item.rating_key, item.backdrop()),
+        ArtSlot::Episode | ArtSlot::Avatar => (&*item.rating_key, item.thumb.as_deref()),
     };
-    rail(
-        &format!("shelf-{}", shelf.shelf_id),
-        &shelf.title,
-        header,
-        tiles,
-        layout,
+    if !s.is_live() {
+        return Art::Image(s.art.by_key(key, kind, slot));
+    }
+    let Some(path) = path else {
+        return Art::Missing(match item.kind() {
+            Kind::Collection => &ICON_LAYERS,
+            Kind::Playlist => &ICON_PLAYLIST,
+            _ => kind_icon(kind),
+        });
+    };
+    wanted(s, key, kind, slot, path, ArtSource::Server)
+}
+
+pub(super) fn wanted(
+    s: &DesktopState,
+    key: &str,
+    kind: MediaKind,
+    slot: ArtSlot,
+    path: &str,
+    source: ArtSource,
+) -> Art {
+    let request = ArtRequest {
+        key: key.into(),
+        kind,
+        slot,
+        path: path.into(),
+        source,
+    };
+    s.art.want(request).map_or(Art::Loading, Art::Image)
+}
+
+/// A person's picture. Plex accounts and cast link to public image hosts.
+pub(super) fn person_art(s: &DesktopState, thumb: Option<&str>) -> Option<Pixels> {
+    let thumb = thumb.filter(|_| s.is_live())?;
+    match wanted(
+        s,
+        thumb,
+        MediaKind::Movie,
+        ArtSlot::Avatar,
+        thumb,
+        ArtSource::Public,
+    ) {
+        Art::Image(pixels) => Some(pixels),
+        Art::Missing(_) | Art::Loading => None,
+    }
+}
+
+pub(super) fn poster_size(kind: MediaKind) -> (f32, f32) {
+    let aspect = Artwork::tile_aspect(kind);
+    (
+        POSTER_W,
+        (POSTER_W * aspect.h as f32 / aspect.w as f32).round(),
     )
 }
 
-/// `Movies ›` over the server name. It opens the whole library.
-fn library_heading(s: &DesktopState, index: usize, shelf: &LibraryShelf) -> El {
-    row().child(
-        col()
-            .key(format!("shelf-open-{index}"))
-            .role("link")
-            .label(format!("Open {} in Library", shelf.title))
-            .focusable(true)
-            .on_press(move |state: &mut DesktopState| state.open_library(Some(index)))
-            .hover_group()
-            .gap(space::LINE)
-            .child(
-                row()
-                    .items_center()
-                    .gap(space::XS)
-                    .child(heading(&shelf.title))
-                    .child(
-                        icon(&ICON_CHEVRON_RIGHT, space::LG)
-                            .color(c(p().text_tertiary))
-                            .group_color(c(p().text_primary)),
-                    ),
-            )
-            .children(s.server_name.as_deref().map(subheading)),
-    )
+fn is_focused(s: &DesktopState, (row, index): (usize, usize)) -> bool {
+    s.focus_visible
+        && s.focus
+            == FocusTarget::ShelfTile {
+                shelf_idx: row,
+                tile_idx: index,
+            }
 }
 
-fn watchlist_row(s: &DesktopState, width: f32) -> El {
-    let layout = TileLayout::new(s, MediaKind::Movie, width);
-    let tiles = s.watchlist.iter().enumerate().map(|(i, entry)| {
-        // A title this server has shows its library poster, which is already loaded.
-        let art = match s.watchlist_position(entry) {
-            Some((tab, index)) => match s.shelf_shows(tab).get(index) {
-                Some(show) => show_art(s, show),
-                None => item_art(s, &s.shelves[tab].items[index]),
-            },
-            None => s
-                .art
-                .loaded(&discover_key(&entry.rating_key), ArtSlot::Tile)
-                .map_or(
-                    Art::Missing(kind_icon(if entry.kind == "show" {
-                        MediaKind::Tv
-                    } else {
-                        MediaKind::Movie
-                    })),
-                    Art::Image,
-                ),
-        };
-        let year = entry.year.map(|y| y.to_string()).unwrap_or_default();
-        tile(
-            format!("watchlist-{i}"),
-            entry.title.clone(),
-            art_box(&art, layout.art_w, layout.row_h).child(tile_edge()),
-            &entry.title,
-            &year,
-            false,
-            layout,
+/// Darkens the bottom of a poster so what sits on it stays legible over bright art.
+pub(super) fn bottom_scrim(height: f32) -> El {
+    el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(height)
+        .linear_gradient(
+            PI,
+            [(0.0, a(ART.canvas, 0.0)), (1.0, a(ART.canvas, veil::GLASS))],
         )
-        .on_press(move |s: &mut DesktopState| s.open_watchlist_item(i))
-    });
-    rail(
-        "watchlist",
-        "Watchlist",
-        col()
-            .gap(space::LINE)
-            .child(heading("Watchlist"))
-            .child(subheading("Plex Discover")),
-        tiles.collect(),
-        layout,
-    )
 }
 
-/// Active rooms, first on Home. Rendered only while there is a room to open.
-fn watch_together_row(s: &DesktopState, width: f32) -> El {
-    let layout = TileLayout::new(s, MediaKind::Movie, width);
-    let rooms = s.rooms().iter().enumerate();
-    rail(
-        "home-watch-together",
-        "Watch Together",
-        heading("Watch Together"),
-        rooms
-            .map(|(i, room)| room_card(s, i, room, layout))
-            .collect(),
-        layout,
+/// Progress along the bottom edge of artwork.
+pub(super) fn edge_progress(percent: u8) -> Vec<El> {
+    if percent == 0 {
+        return vec![];
+    }
+    vec![
+        bottom_scrim(space::XL * 2.0).key("progress-scrim"),
+        progress_bar(
+            percent,
+            el().key("progress")
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .fill(a(ART.canvas, veil::TRACK)),
+            ART.accent,
+        ),
+    ]
+}
+
+/// Round play button over artwork, shown while its tile is hovered.
+pub(super) fn play_disc(
+    key: String,
+    label: String,
+    press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .on_press(press)
+        .size(PLAY_DISC, PLAY_DISC)
+        .radius(PILL)
+        .center()
+        .fill(c(ART.accent))
+        .press_scale(PRESS_SCALE)
+        .child(icon(&ICON_PLAY, space::XL).color(c(ART.on_accent)))
+}
+
+/// Dims artwork under its hover controls.
+pub(super) fn hover_layer(group: &str) -> El {
+    el().key("hover")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(a(ART.canvas, veil::GLASS))
+        .group_opacity(0.0, 1.0)
+        .group_focus_within(group)
+}
+
+/// Poster for one title: it opens the title's page, plays it, or lists what else can be done.
+pub(super) fn title_tile(
+    s: &DesktopState,
+    place: (usize, usize),
+    item: &Metadata,
+    context: Context,
+) -> El {
+    let key = format!("tile-{}-{}", place.0, place.1);
+    let kind = item.kind();
+    let (w, h) = poster_size(kind.media());
+    let playable = context != Context::Plain
+        && (item.is_playable()
+            || matches!(kind, Kind::Show | Kind::Season | Kind::Album)
+            || kind == Kind::Episode);
+    let anchor = format!("{key}-more");
+    let mut poster = art_box(&item_art(s, item, ArtSlot::Tile), w, h)
+        .key(format!("tile-art-{}-{}", place.0, place.1))
+        .role("img")
+        .label(format!("{} artwork", item.heading()))
+        .children(edge_progress(match kind {
+            // Shows and seasons keep their progress for their own page, as on Web.
+            Kind::Show | Kind::Season => 0,
+            _ => item.progress(),
+        }));
+    if playable {
+        let target = item.clone();
+        poster = poster.child(hover_layer(&key).child(play_disc(
+            format!("{key}-play"),
+            format!("Play {}", item.heading()),
+            move |s| s.play_metadata(&target),
+        )));
+    }
+    if context != Context::Plain && kind != Kind::Collection {
+        let (id, target) = (anchor.clone(), item.clone());
+        poster = poster.child(with_palette(ART, || {
+            floating(
+                icon_button(
+                    anchor.clone(),
+                    format!("More actions for {}", item.heading()),
+                    &ICON_MORE_HORIZONTAL,
+                    move |s| s.open_item_menu(id.clone(), target.clone()),
+                )
+                .size(space::XL + space::XS, space::XL + space::XS)
+                .pin(None, Some(space::SM), Some(space::SM), None)
+                .group_opacity(0.0, 1.0)
+                .group_focus_within(key.clone()),
+                PILL,
+            )
+        }));
+    }
+    if is_focused(s, place) {
+        poster = poster.child(
+            focus_ring(tokens::tile_radius()).key(format!("tile-focus-{}-{}", place.0, place.1)),
+        );
+    }
+    let captions = match context {
+        Context::Child => vec![],
+        Context::Browse | Context::Plain => item.captions(),
+    };
+    let label = format!(
+        "{}: {}",
+        kind.label(),
+        std::iter::once(item.heading().to_owned())
+            .chain(captions.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let (open, hover, menu) = (item.clone(), item.clone(), item.clone());
+    let menu_anchor = anchor;
+    let tile = tile(key, label, poster, w, item.heading(), &captions)
+        .on_press(move |s: &mut DesktopState| s.open_metadata(&open))
+        .on_hover_change(move |s: &mut DesktopState, on, _: &mut Tx| {
+            // The next step is almost always this title's page, so have it ready.
+            if on {
+                s.prefetch_item(&hover);
+            }
+        });
+    if context != Context::Plain {
+        tile.on_secondary_press(move |s: &mut DesktopState, _, _: &mut Tx| {
+            s.open_item_menu(menu_anchor.clone(), menu.clone())
+        })
+    } else {
+        tile
+    }
+}
+
+/// Poster over a title and its caption lines. The whole tile is one button.
+pub(super) fn tile(
+    key: String,
+    label: String,
+    poster: El,
+    width: f32,
+    title: &str,
+    captions: &[String],
+) -> El {
+    col()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .hover_group()
+        .w(width)
+        .gap(space::SM)
+        .child(card_shadow(poster))
+        .child(
+            col()
+                .w_full()
+                .gap(space::LINE)
+                .child(
+                    text(title.to_owned())
+                        .font(font(TypeRole::Caption, 100.0))
+                        .color(c(p().text_primary))
+                        .mb(space::LINE * 2.0)
+                        .truncate(),
+                )
+                .children(captions.iter().map(|line| caption(line))),
+        )
+}
+
+fn caption(line: &str) -> El {
+    text(line.to_owned())
+        .font(font(TypeRole::Overline, 0.0))
+        .color(c(p().text_secondary))
+        .truncate()
+}
+
+/// A Watchlist title. One this server has is an ordinary tile; the rest show Discover's poster.
+fn watchlist_tile(s: &DesktopState, place: (usize, usize)) -> El {
+    let entry = &s.watchlist[place.1];
+    if let Some(item) = s.watchlist_metadata(entry) {
+        return title_tile(s, place, &item, Context::Browse);
+    }
+    let item = Metadata::from(entry);
+    let kind = item.kind().media();
+    let (w, h) = poster_size(kind);
+    let art = match &entry.thumb {
+        Some(thumb) => wanted(
+            s,
+            &discover_key(&entry.rating_key),
+            kind,
+            ArtSlot::Tile,
+            thumb,
+            ArtSource::Public,
+        ),
+        None => Art::Missing(kind_icon(kind)),
+    };
+    let mut poster = art_box(&art, w, h);
+    if is_focused(s, place) {
+        poster = poster.child(focus_ring(tokens::tile_radius()));
+    }
+    let index = place.1;
+    tile(
+        format!("tile-{}-{}", place.0, place.1),
+        format!("{}: {}", item.kind().label(), entry.title),
+        poster,
+        w,
+        &entry.title,
+        &item.captions(),
     )
+    .on_press(move |s: &mut DesktopState| s.open_watchlist_item(index))
 }
 
 fn format_room_participants(users: &[crate::net::User]) -> String {
@@ -252,42 +539,51 @@ fn format_room_participants(users: &[crate::net::User]) -> String {
 }
 
 /// Overlapping participant avatars, each cut out of its neighbor by a ring.
-fn room_faces(users: &[crate::net::User]) -> El {
-    let shown = if users.len() > ROOM_FACES + 1 {
-        ROOM_FACES
+pub(super) fn faces(s: &DesktopState, users: &[crate::net::User], limit: usize) -> El {
+    let shown = if users.len() > limit + 1 {
+        limit
     } else {
         users.len()
     };
-    let size = space::XL + space::XS;
+    let size = space::XL + space::SM;
     let seat = |face: El, i: usize| {
         face.border(space::LINE * 2.0, c(ART.canvas))
-            .ml(if i == 0 { 0.0 } else { -space::SM })
+            .ml(if i == 0 { 0.0 } else { -space::MD })
     };
-    let mut faces = row()
-        .items_center()
-        .children(users[..shown].iter().enumerate().map(|(i, user)| {
-            // One letter: the next face covers the second.
-            let initial: String = user.name().chars().take(1).collect();
-            seat(avatar(&initial, seat_color(i), size), i)
-        }));
+    let mut faces = row().items_center().children(
+        users[..shown]
+            .iter()
+            .enumerate()
+            .map(|(i, user)| seat(face(s, user.name(), user.thumb.as_deref(), size), i)),
+    );
     if users.len() > shown {
-        faces = faces.child(seat(
-            el().size(size, size)
-                .radius(size / 2.0)
-                .fill(c(ART.surface3))
-                .center()
-                .child(
-                    text(format!("+{}", users.len() - shown))
-                        .font(font(TypeRole::Overline, 300.0))
-                        .color(c(ART.text_primary)),
-                ),
-            shown,
-        ));
+        let more = format!("+{}", users.len() - shown);
+        faces = faces.child(seat(face(s, &more, None, size), shown));
     }
     faces
 }
 
-fn room_card(s: &DesktopState, i: usize, room: &crate::net::Room, layout: TileLayout) -> El {
+/// Round picture of a person, or their initials.
+pub(super) fn face(s: &DesktopState, name: &str, thumb: Option<&str>, size: f32) -> El {
+    let base = el().size(size, size).radius(PILL).clip_rounded(size / 2.0);
+    match person_art(s, thumb) {
+        Some(pixels) => base.pixels_fit(&pixels, rune::SurfaceFit::Fill),
+        None => {
+            let label = if name.starts_with('+') {
+                name.to_owned()
+            } else {
+                initials(name)
+            };
+            base.fill(c(p().surface3)).center().child(
+                text(label)
+                    .font(font(TypeRole::Overline, 100.0))
+                    .color(c(p().text_primary)),
+            )
+        }
+    }
+}
+
+fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -> El {
     let title = if room.title.is_empty() {
         "Watch Together"
     } else {
@@ -295,629 +591,184 @@ fn room_card(s: &DesktopState, i: usize, room: &crate::net::Room, layout: TileLa
     };
     let joining = s.is_joining(room);
     let people = format_room_participants(&room.users);
-    let full = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let (w, h) = poster_size(MediaKind::Movie);
+    let key = format!("home-room-{}", place.1);
 
     let badge = row()
         .pin(Some(space::SM), Some(space::SM), None, None)
         .items_center()
         .gap(space::XS)
         .px(space::SM)
-        .py(space::XS / 2.0)
+        .py(space::XS)
         .radius(PILL)
         .fill(a(ART.canvas, veil::GLASS))
-        .backdrop_blur(space::MD)
         .child(icon(&ICON_USERS, space::MD).color(c(ART.text_primary)))
         .child(
             text("Together")
-                .font(font(TypeRole::Overline, 300.0))
+                .font(font(TypeRole::Overline, 100.0))
                 .color(c(ART.text_primary)),
         );
-    // The affordance: play on hover, a spinner from the press until the lobby opens.
-    let disc = card_shadow(
-        el().size(DOCK_THUMB_H, DOCK_THUMB_H)
-            .radius(PILL)
+    // Play on hover, a spinner from the press until the lobby opens.
+    let cue = if joining {
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
-            .fill(c(ART.text_primary)),
-    )
-    .child(if joining {
-        spinner(space::XL).color(c(ART.on_accent))
+            .fill(a(ART.canvas, veil::GLASS))
+            .child(spinner(space::XL).color(c(ART.text_primary)))
     } else {
-        icon(&ICON_PLAY, space::XL).color(c(ART.on_accent))
+        hover_layer(&key).child(
+            el().size(PLAY_DISC, PLAY_DISC)
+                .radius(PILL)
+                .center()
+                .fill(c(ART.accent))
+                .child(icon(&ICON_PLAY, space::XL).color(c(ART.on_accent))),
+        )
+    };
+    let mut poster = with_palette(ART, || {
+        art_box(&Art::Image(s.room_poster(room)), w, h)
+            .role("img")
+            .label(format!("{title} poster"))
+            .child(bottom_scrim(space::XL * 3.0))
+            .child(cue)
+            .child(badge)
+            .child(
+                row()
+                    .pin(Some(space::XS), None, None, Some(space::XS))
+                    .child(faces(s, &room.users, ROOM_FACES)),
+            )
     });
-    let mut cue = full(el())
-        .center()
-        .fill(a(ART.canvas, veil::TRACK))
-        .child(disc);
-    if !joining {
-        cue = cue.group_opacity(0.0, 1.0);
-    }
-
-    let mut poster = art_box(&Art::Image(s.room_poster(room)), layout.art_w, layout.row_h)
-        .role("img")
-        .label(format!("{title} poster"))
-        .motion(tokens::lift_spring())
-        .group_scale(focus::HOVER_SCALE);
-    if !room.users.is_empty() {
-        poster = poster.child(bottom_scrim(space::XL * 3.0));
-    }
-    poster = poster.child(cue).child(badge);
-    if !room.users.is_empty() {
-        poster = poster.child(
-            row()
-                .pin(Some(space::SM), None, None, Some(space::SM))
-                .child(room_faces(&room.users)),
-        );
+    if is_focused(s, place) {
+        poster = poster.child(focus_ring(tokens::tile_radius()));
     }
     let label = if joining {
         format!("Joining {title}")
     } else {
         format!("Open Watch Together room for {title}, {people}")
     };
-    tile(
-        format!("home-room-{i}"),
-        label,
-        poster.child(tile_edge()),
-        title,
-        &people,
-        false,
-        layout,
-    )
-    .press_scale(PRESS_SCALE)
-    .on_press(move |state: &mut DesktopState| state.open_home_room(i))
+    let index = place.1;
+    tile(key, label, poster, w, title, &[people])
+        .on_press(move |state: &mut DesktopState| state.open_home_room(index))
 }
 
-/// Darkens the bottom of a poster so what sits on it stays legible over bright art.
-fn bottom_scrim(height: f32) -> El {
-    el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h(height)
-        .linear_gradient(
-            PI,
-            [(0.0, a(ART.canvas, 0.0)), (1.0, a(ART.canvas, veil::SCRIM))],
-        )
+/// Columns and column width of a poster grid `width` points wide.
+fn columns(width: f32) -> (usize, f32) {
+    let track = width - INSET * 2.0;
+    let count = (((track + GAP) / (POSTER_W + GAP)).floor() as usize).max(1);
+    let gaps = GAP * (count - 1) as f32;
+    (count, (track - gaps) / count as f32)
 }
 
-/// Tile size for a rail or grid `width` points wide.
-#[derive(Clone, Copy)]
-pub(super) struct TileLayout {
-    width: f32,
-    /// Tiles that fit across.
+/// Every poster of a list, building only the rows in view. `build` draws the tile at an index.
+pub(super) fn poster_grid(
+    s: &DesktopState,
+    label: &str,
     count: usize,
-    art_w: f32,
-    row_h: f32,
-}
-
-impl TileLayout {
-    fn new(s: &DesktopState, kind: MediaKind, width: f32) -> Self {
-        let aspect = Artwork::tile_aspect(kind);
-        let count = match (aspect == primitive::TILE_POSTER, room_drawer(s)) {
-            (true, false) => 7,
-            (false, false) => 6,
-            (_, true) => 4,
-        };
-        let art_w = ((width + space::LG) / count as f32 - space::LG)
-            .floor()
-            .max(space::XL);
-        Self {
-            width,
-            count,
-            art_w,
-            row_h: art_w * aspect.h as f32 / aspect.w as f32,
-        }
-    }
-}
-
-/// Whether the Watch Together drawer takes width from the page.
-pub(super) fn room_drawer(s: &DesktopState) -> bool {
-    s.show_room_panel && s.screen != Screen::Rooms
-}
-
-/// Artwork for a library title: the server's, a painted stand-in while that is not loaded, or
-/// an icon when the server has none.
-pub(super) fn item_art(s: &DesktopState, item: &MediaItem) -> Art {
-    if let Some(pixels) = s.art.loaded(item.key(), ArtSlot::Tile) {
-        return Art::Image(pixels);
-    }
-    // An episode stands in with its series poster.
-    if let MediaItem::Tv(ep) = item
-        && let Some(pixels) = s.art.loaded(&ep.series_rating_key, ArtSlot::Tile)
-    {
-        return Art::Image(pixels);
-    }
-    if s.is_live() && references(item).thumb.is_none() {
-        return Art::Missing(kind_icon(item.media_kind()));
-    }
-    Art::Image(s.art.pixels(item, ArtSlot::Tile))
-}
-
-pub(super) fn show_art(s: &DesktopState, show: &Show) -> Art {
-    if show.thumb.is_none() && s.art.loaded(&show.key, ArtSlot::Tile).is_none() {
-        return Art::Missing(kind_icon(MediaKind::Tv));
-    }
-    Art::Image(s.art.by_key(&show.key, MediaKind::Tv, ArtSlot::Tile))
-}
-
-/// Poster with a two-line caption. The whole tile is one button.
-fn tile(
-    key: String,
-    label: String,
-    poster: El,
-    title: &str,
-    subtitle: &str,
-    focused: bool,
-    layout: TileLayout,
+    kind: MediaKind,
+    width: f32,
+    build: fn(&DesktopState, usize) -> El,
 ) -> El {
+    let (across, column) = columns(width);
+    s.grid_columns.set(across);
+    let palette = p();
     col()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .hover_group()
-        .w(layout.art_w)
-        .gap(space::XS)
-        .child(card_shadow(
-            poster
-                .motion(tokens::lift_spring())
-                .group_scale(focus::HOVER_SCALE),
-        ))
-        .child(
-            text(title.to_owned())
-                .mt(space::XS)
-                .font(font(TypeRole::Caption, 200.0))
-                .color(c(if focused {
-                    p().text_primary
-                } else {
-                    p().text_secondary
-                }))
-                .group_color(c(p().text_primary))
-                .truncate(),
+        .key("poster-grid")
+        .role("grid")
+        .label(label.to_owned())
+        .w(width - INSET * 2.0)
+        .ml(INSET)
+        .gaps(space::LG + space::XS, GAP)
+        .virtual_grid_cols(across)
+        .virtual_grid(
+            count,
+            (column, poster_size(kind).1 + CAPTION_H),
+            |_: &DesktopState, i| format!("cell-{i}").into(),
+            // Rows are built after the page, once its palette is no longer set.
+            move |s: &DesktopState, i| {
+                with_palette(palette, || row().justify_center().child(build(s, i)))
+            },
         )
-        .child(subheading(subtitle))
 }
 
-fn poster_progress(percent: u8) -> El {
-    bottom_scrim(space::XL + space::SM).child(progress_bar(
-        percent,
-        el().pin(Some(space::SM), None, Some(space::SM), Some(space::SM))
-            .fill(a(ART.text_primary, veil::TRACK)),
-        ART.accent,
-    ))
-}
-
-fn live_badge() -> El {
+/// Shape-matched stand-in for a poster grid or row.
+pub(super) fn grid_skeleton(what: &str, kind: MediaKind, width: f32) -> El {
+    let (across, _) = columns(width);
+    let (w, h) = poster_size(kind);
     row()
-        .pin(Some(space::SM), Some(space::SM), None, None)
-        .items_center()
-        .gap(space::XS)
-        .px(space::SM - space::XS / 2.0)
-        .py(space::LINE * 2.0)
-        .radius(space::XS)
-        .fill(c(ART.live))
-        .child(
-            el().size(space::XS + space::LINE, space::XS + space::LINE)
-                .radius(PILL)
-                .fill(c(ART.text_primary)),
-        )
-        .child(
-            text(media_kind_badge(MediaKind::LiveTv))
-                .font(font(TypeRole::Overline, 400.0))
-                .color(c(ART.text_primary)),
-        )
-}
-
-/// Badge and progress over a title's artwork.
-fn item_poster(s: &DesktopState, item: &MediaItem, layout: TileLayout) -> El {
-    let poster = art_box(&item_art(s, item), layout.art_w, layout.row_h);
-    let progress = media_item_progress_pct(item);
-    if item.media_kind() == MediaKind::LiveTv {
-        poster.child(live_badge())
-    } else if progress > 0 {
-        poster.child(poster_progress(progress))
-    } else {
-        poster
-    }
-}
-
-/// Tiles for one shelf in [`DesktopState::tile_order`]. A TV library shows one poster per series.
-fn shelf_tiles(s: &DesktopState, shelf_idx: usize, layout: TileLayout) -> Vec<El> {
-    let shows = s.shelf_shows(shelf_idx);
-    let items = &s.shelves[shelf_idx].items;
-    s.tile_order(shelf_idx)
-        .into_iter()
-        .filter_map(|tile_idx| {
-            let target = FocusTarget::ShelfTile {
-                shelf_idx,
-                tile_idx,
-            };
-            let focused = s.focus_visible && s.focus == target;
-            let (poster, title, subtitle, name) = if let Some(show) = shows.get(tile_idx) {
-                (
-                    art_box(&show_art(s, show), layout.art_w, layout.row_h),
-                    show.title.clone(),
-                    episodes(show),
-                    format!("{}: {}", media_kind_badge(MediaKind::Tv), show.title),
-                )
-            } else {
-                let item = items.get(tile_idx)?;
-                let (title, subtitle) = media_headings(item);
-                let badge = media_kind_badge(item.media_kind());
-                (
-                    item_poster(s, item, layout),
-                    title,
-                    subtitle,
-                    format!("{badge}: {}", media_item_title(item)),
-                )
-            };
-            // Keyboard focus swaps the hairline for a ring without touching the card's box.
-            let edge = if focused {
-                focus_ring(tokens::tile_radius()).key(format!("tile-focus-{shelf_idx}-{tile_idx}"))
-            } else {
-                tile_edge()
-            };
-            let poster = poster
-                .key(format!("tile-art-{shelf_idx}-{tile_idx}"))
-                .role("img")
-                .label(format!("{title} artwork"))
-                .child(edge);
-            Some(
-                tile(
-                    format!("tile-{shelf_idx}-{tile_idx}"),
-                    name,
-                    poster,
-                    &title,
-                    &subtitle,
-                    focused,
-                    layout,
-                )
-                .on_press(move |state: &mut DesktopState| {
-                    state.focus = target;
-                    state.select_tile(shelf_idx, tile_idx);
-                }),
-            )
-        })
-        .collect()
-}
-
-pub(super) fn episodes(show: &Show) -> String {
-    match show.leaf_count {
-        0 => "TV series".into(),
-        1 => "1 episode".into(),
-        n => format!("{n} episodes"),
-    }
-}
-
-/// Tile for a hub entry, which can be a title or a folder such as a show or season.
-fn entry_tile(s: &DesktopState, key: String, entry: &Entry, layout: TileLayout) -> El {
-    let (poster, title, subtitle) = match entry {
-        Entry::Playable(item, _) => {
-            let (title, subtitle) = media_headings(item);
-            (item_poster(s, item, layout), title, subtitle)
-        }
-        Entry::Folder { key, title } => {
-            let art = s
-                .art
-                .loaded(key, ArtSlot::Tile)
-                .map_or(Art::Missing(&ICON_LAYERS), Art::Image);
-            (
-                art_box(&art, layout.art_w, layout.row_h),
-                title.clone(),
-                String::new(),
-            )
-        }
-    };
-    let open = entry.clone();
-    tile(
-        key,
-        entry.title(),
-        poster.child(tile_edge()),
-        &title,
-        &subtitle,
-        false,
-        layout,
-    )
-    .on_press(move |s: &mut DesktopState| s.open_entry(open.clone()))
-}
-
-/// Library view switcher in the header.
-pub(super) fn pivot_tabs(s: &DesktopState) -> El {
-    row()
-        .key("library-tabs")
-        .role("tablist")
-        .label("Library views")
-        .items_center()
-        .gap(space::XS)
-        .padding(space::XS)
-        .radius(PILL)
-        .fill(c(p().surface2))
-        .children(LibraryPivot::ALL.into_iter().map(|pivot| {
-            let active = s.library_pivot == pivot;
-            let tab = row()
-                .key(format!("library-pivot-{}", pivot.label().to_lowercase()))
-                .role("tab")
-                .label(pivot.label())
-                .a11y_selected(active)
-                .focusable(true)
-                .on_press(move |s: &mut DesktopState| s.library_pivot = pivot)
-                .h(space::XL + space::XS)
-                .px(space::MD)
-                .items_center()
-                .radius(PILL)
-                .hover_group()
-                .child(
-                    text(pivot.label())
-                        .font(font(TypeRole::Caption, 200.0))
-                        .color(c(if active {
-                            p().text_primary
-                        } else {
-                            p().text_secondary
-                        }))
-                        .group_color(c(p().text_primary)),
-                );
-            if active {
-                card_shadow(tab.fill(c(if s.light_mode {
-                    p().canvas
-                } else {
-                    p().surface4
-                })))
-            } else {
-                tab
-            }
+        .key("grid-loading")
+        .role("status")
+        .label(format!("Loading {what}"))
+        .w_full()
+        .px(INSET)
+        .justify_between()
+        .children((0..across).map(|_| {
+            col()
+                .gap(space::SM)
+                .child(skeleton(el().size(w, h).radius(tokens::tile_radius())))
+                .child(skeleton(el().size(w * 0.8, space::MD).radius(space::XS)))
         }))
 }
 
-/// One library in the view picked in the header, or the Downloads page.
-pub(super) fn library(s: &DesktopState, tab: LibraryTab, width: f32) -> El {
-    let (toolbar, body) = match tab {
-        LibraryTab::Downloads => (
-            title_bar("Downloads", None),
-            // The Downloads sheet already lists these rows; avoid duplicate keyed buttons under it.
-            if matches!(s.panel, Panel::Downloads) {
-                col()
-            } else {
-                downloads_list(
-                    s,
-                    col()
-                        .w_full()
-                        .max_w(super::ROOM_DRAWER_W * 2.0)
-                        .gap(space::SM),
-                )
-            },
-        ),
-        LibraryTab::Catalog => match s.shelves.get(s.selection.0) {
-            Some(shelf) if s.library_shelves().contains(&s.selection.0) => (
-                library_toolbar(s, shelf),
-                match s.library_pivot {
-                    LibraryPivot::Library => library_grid(s, shelf, width),
-                    LibraryPivot::Recommended => recommended(s, shelf, width),
-                    LibraryPivot::Collections => collections(s, shelf, width),
-                    LibraryPivot::Playlists => playlists(s, shelf, width),
-                },
-            ),
-            _ => (
-                title_bar("Library", None),
-                note("No libraries on this server yet."),
-            ),
-        },
-    };
+/// Scrolling page body for a grid.
+pub(super) fn scroller(body: El) -> El {
     col()
-        .key("multiplex-library")
-        .role("region")
-        .label("Library")
+        .key("page-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(space::SM)
-        .child(toolbar)
-        .child(
-            col()
-                .key("library-content")
-                .scroll(rune::ScrollSpec::default())
-                .w(width + LIFT * 2.0)
-                .ml(-LIFT)
-                .px(LIFT)
-                .pt(LIFT)
-                .pb(space::XL)
-                .grow(1.0)
-                .min_h(0.0)
-                .child(body),
-        )
+        .scroll(rune::ScrollSpec::default())
+        .pt(space::LG)
+        .pb(space::XL)
+        .child(body)
 }
 
-fn title_bar(title: &str, count: Option<usize>) -> El {
-    row()
-        .w_full()
-        .min_h(PILL_H)
-        .pb(space::SM)
-        .items_center()
-        .gap(space::SM)
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .gap(space::MD)
-                .child(
-                    text(title.to_owned())
-                        .key("library-heading")
-                        .role("heading")
-                        .font(font(TypeRole::Title, 300.0))
-                        .color(c(p().text_primary))
-                        .truncate(),
-                )
-                .children(count.map(|count| {
-                    text(item_count(count))
-                        .key("library-count")
-                        .font(font(TypeRole::Caption, 0.0))
-                        .color(c(p().text_tertiary))
-                })),
-        )
-}
-
-fn library_toolbar(s: &DesktopState, shelf: &LibraryShelf) -> El {
-    let grid = s.library_pivot == LibraryPivot::Library;
-    let mut bar = title_bar(&shelf.title, grid.then(|| s.library_count(s.selection.0)));
-    if let Some(pinned) = s.active_pin() {
-        let label = if pinned { "Unpin" } else { "Pin" };
-        let pin = action("library-pin", label, DesktopState::toggle_library_pin);
-        bar = bar.child(if s.shelf_pin_pending(s.selection.0) {
-            busy(pin)
-        } else {
-            pin.disabled(s.pending_pin.is_some())
-        });
+/// A list's grid, its placeholder, or why it is empty.
+pub(super) fn listing(
+    s: &DesktopState,
+    what: &str,
+    list: &Listing,
+    width: f32,
+    build: fn(&DesktopState, usize) -> El,
+) -> El {
+    let kind = list
+        .items
+        .first()
+        .map_or(MediaKind::Movie, |item| item.kind().media());
+    match &list.load {
+        _ if !list.items.is_empty() => poster_grid(s, what, list.items.len(), kind, width, build),
+        Load::Loading => grid_skeleton(what, kind, width),
+        Load::Ready => note(format!("Nothing in {what} yet.")).px(INSET),
+        Load::Failed(error) => note(error.clone()).px(INSET),
     }
-    if grid && shelf.kind != MediaKind::LiveTv {
-        let label = s.library_sort.label();
-        bar = bar.child(
-            action("library-sort", label, DesktopState::cycle_library_sort)
-                .label(format!("Sort by: {label}"))
-                .gap(space::XS)
-                .child(icon(&ICON_CHEVRON_DOWN, space::LG).color(c(p().text_secondary))),
+}
+
+/// Everything in one hub, collection or person's list.
+pub(super) fn titles(s: &DesktopState, title: &str, list: &Listing, width: f32) -> El {
+    scroller(listing(s, title, list, width, |s, i| {
+        match s.page() {
+            Some(crate::state::Page::Titles { list, .. }) => list.items.get(i),
+            _ => None,
+        }
+        .map_or_else(el, |item| title_tile(s, (0, i), item, Context::Browse))
+    }))
+}
+
+pub(super) fn watchlist(s: &DesktopState, width: f32) -> El {
+    if s.watchlist.is_empty() {
+        return scroller(
+            note("Your Watchlist is empty. Add a title from its More menu.").px(INSET),
         );
     }
-    bar
-}
-
-fn grid(key: String, label: String, tiles: Vec<El>) -> El {
-    row()
-        .key(key)
-        .role("grid")
-        .label(label)
-        .w_full()
-        .flex_wrap()
-        .items_start()
-        .gap(space::LG)
-        .children(tiles)
-}
-
-fn library_grid(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
-    let index = s.selection.0;
-    let layout = TileLayout::new(s, shelf.kind, width);
-    grid(
-        format!("library-grid-{index}"),
-        shelf.title.clone(),
-        shelf_tiles(s, index, layout),
-    )
-}
-
-/// Shape-matched stand-in while the server lists a view.
-fn grid_skeleton(what: &str, shelf: &LibraryShelf, layout: TileLayout) -> El {
-    row()
-        .key("library-loading")
-        .role("status")
-        .label(format!("Loading {what} for {}", shelf.title))
-        .w_full()
-        .gap(space::LG)
-        .children((0..layout.count).map(|_| {
-            super::skeleton(
-                el().size(layout.art_w, layout.row_h)
-                    .radius(tokens::tile_radius()),
-            )
-        }))
-}
-
-fn recommended(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
-    let layout = TileLayout::new(s, shelf.kind, width);
-    let Some(hubs) = &s.section_browse.hubs else {
-        return grid_skeleton("recommendations", shelf, layout);
-    };
-    if hubs.is_empty() {
-        return note(format!("No recommendations for {} yet.", shelf.title));
-    }
-    col()
-        .w_full()
-        .gap(space::XL)
-        .children(hubs.iter().enumerate().map(|(i, hub)| {
-            let entries = hub.entries.iter().enumerate();
-            rail(
-                &format!("hub-{i}"),
-                &hub.title,
-                heading(&hub.title),
-                entries
-                    .map(|(j, entry)| entry_tile(s, format!("hub-{i}-{j}"), entry, layout))
-                    .collect(),
-                layout,
-            )
-        }))
-}
-
-/// Tile for a collection or playlist, from its own artwork.
-fn list_tile(
-    s: &DesktopState,
-    key: String,
-    rating_key: &str,
-    title: &str,
-    count: Option<usize>,
-    missing: &'static rune::Icon,
-    layout: TileLayout,
-) -> El {
-    let art = s
-        .art
-        .loaded(rating_key, ArtSlot::Tile)
-        .map_or(Art::Missing(missing), Art::Image);
-    tile(
-        key,
-        title.to_owned(),
-        art_box(&art, layout.art_w, layout.row_h).child(tile_edge()),
-        title,
-        &count.map(item_count).unwrap_or_default(),
-        false,
-        layout,
-    )
-}
-
-fn collections(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
-    let layout = TileLayout::new(s, shelf.kind, width);
-    let Some(lists) = &s.section_browse.collections else {
-        return grid_skeleton("collections", shelf, layout);
-    };
-    if lists.is_empty() {
-        return note(format!("No collections in {} yet.", shelf.title));
-    }
-    let tiles = lists.iter().map(|list| {
-        let (key, title) = (list.rating_key.clone(), list.title.clone());
-        list_tile(
-            s,
-            format!("collection-{key}"),
-            &key,
-            &title,
-            list.child_count,
-            &ICON_LAYERS,
-            layout,
-        )
-        .on_press(move |s: &mut DesktopState| {
-            s.library_command(LibraryCommand::Collection(key.clone(), title.clone()));
-        })
-    });
-    grid(
-        "library-collections".into(),
-        format!("{} collections", shelf.title),
-        tiles.collect(),
-    )
-}
-
-fn playlists(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
-    let layout = TileLayout::new(s, shelf.kind, width);
-    let Some(lists) = &s.section_browse.playlists else {
-        return grid_skeleton("playlists", shelf, layout);
-    };
-    if lists.is_empty() {
-        return note(format!("No playlists for {} yet.", shelf.title));
-    }
-    let tiles = lists.iter().map(|list| {
-        let open = list.clone();
-        list_tile(
-            s,
-            format!("playlist-{}", list.rating_key),
-            &list.rating_key,
-            &list.title,
-            list.leaf_count,
-            &ICON_LIST,
-            layout,
-        )
-        .on_press(move |s: &mut DesktopState| s.panel = Panel::Playlist(open.clone()))
-    });
-    grid(
-        "library-playlists".into(),
-        format!("{} playlists", shelf.title),
-        tiles.collect(),
-    )
+    scroller(poster_grid(
+        s,
+        "Watchlist",
+        s.watchlist.len(),
+        MediaKind::Movie,
+        width,
+        |s, i| {
+            if i < s.watchlist.len() {
+                watchlist_tile(s, (0, i))
+            } else {
+                el()
+            }
+        },
+    ))
 }

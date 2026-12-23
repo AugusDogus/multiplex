@@ -1,516 +1,608 @@
-//! One title's page: poster, full title, facts, actions and synopsis, laid out as on Web.
-use std::f32::consts::FRAC_PI_2;
-
-use mpx_protocol::{MediaItem, MediaKind};
+//! One title's page: artwork, facts and actions, then its streams, seasons or episodes, and cast.
 use mpx_tokens::TypeRole;
-use rune::{Align, El, Side, SurfaceFit, col, el, row, text};
+use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
-use super::browse::{episodes, item_art, show_art};
-use super::controls::{
-    Art, BUTTON_H, Lead, Tone, art_box, busy, button, card_shadow, icon_button, menu_row,
-    progress_bar, ringed,
-};
 use super::{
-    ART, ICON_BOOKMARK, ICON_BOOKMARK_CHECK, ICON_CHECK, ICON_DOWNLOAD, ICON_EYE_OFF, ICON_LIST,
-    ICON_MORE_HORIZONTAL, ICON_PLAY, ICON_TRASH, ICON_TV, ICON_USERS, PILL, a, c, clamp_words,
-    episode_code, font, format_minutes, shade, tile_edge, time_left,
+    ART, PILL, a, backdrop,
+    browse::{
+        Context, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, rail, scroller,
+        tile, title_tile,
+    },
+    c, clamp_words,
+    controls::{
+        Art, BUTTON_H, Tone, art_box, badge, button, card_shadow, enabled, floating, icon_button,
+        ringed, square_button,
+    },
+    failure, font, heading,
+    icons::*,
+    note, skeleton, tight,
 };
 use crate::{
     artwork::ArtSlot,
-    catalog::{PlaylistType, Show, resume_ms},
-    live::{Command, LibraryCommand},
-    state::{
-        DesktopState, Panel, WatchState, media_item_progress_pct, media_item_subtitle,
-        media_item_title,
-    },
-    tokens::{self, palette as p, space, veil},
+    live::Command,
+    metadata::{Kind, Metadata, count},
+    state::{DesktopState, FocusTarget, ItemView, Load, Menu, Panel},
+    tokens::{self, palette as p, space, veil, with_palette},
 };
 
-const POSTER_W: f32 = space::XL * 8.75;
-const MAX_W: f32 = space::XL * 48.0;
-/// Synopsis measure.
-const SUMMARY_W: f32 = space::XL * 32.0;
-const TITLE_LINES: usize = 4;
-/// Narrower cards put the poster above the text instead of beside it.
+const HERO_POSTER_W: f32 = space::XL * 9.0 + space::XS;
+const PAD: f32 = space::XL + space::SM;
+/// Widest line of text beside the poster.
+const TEXT_W: f32 = space::XL * 32.0;
+/// Narrower pages put the poster above the text instead of beside it.
 const SIDE_BY_SIDE_W: f32 = space::XL * 26.0;
+const TITLE_LINES: usize = 4;
+const EPISODE_GAP: f32 = space::LG + space::XS;
+const EPISODE_W: f32 = space::XL * 12.0;
+const CAST_W: f32 = space::XL * 5.0 + space::SM;
+const FACE: f32 = space::XL * 3.0 + space::SM;
 
-/// What the page is about: a show, or one playable title.
-#[derive(Clone, Copy)]
-enum Subject<'a> {
-    Show(&'a Show),
-    Item(&'a MediaItem),
+/// The series an episode belongs to, for the trail back to it.
+pub(super) fn series_key(item: &Metadata) -> Option<&str> {
+    match item.kind() {
+        Kind::Episode => item.grandparent_rating_key.as_deref(),
+        Kind::Season => item.parent_rating_key.as_deref(),
+        _ => None,
+    }
 }
 
-impl<'a> Subject<'a> {
-    fn of(s: &'a DesktopState) -> Option<Self> {
-        s.featured_show()
-            .map(Self::Show)
-            .or_else(|| s.featured_item().map(Self::Item))
-    }
-
-    fn key(self) -> &'a str {
-        match self {
-            Self::Show(show) => &show.key,
-            Self::Item(item) => item.key(),
-        }
-    }
-
-    fn title(self) -> String {
-        match self {
-            Self::Show(show) => show.title.clone(),
-            // The series is on its own line, so an episode goes by its own name.
-            Self::Item(MediaItem::Tv(ep)) => ep.title.clone(),
-            Self::Item(item) => media_item_title(item),
-        }
-    }
-
-    fn kind_label(self) -> &'static str {
-        match self {
-            Self::Show(_) => "Show",
-            Self::Item(MediaItem::Movie(_)) => "Movie",
-            Self::Item(MediaItem::Tv(_)) => "Episode",
-            Self::Item(MediaItem::Music(_)) => "Track",
-            Self::Item(MediaItem::Photo(_)) => "Photo",
-            Self::Item(MediaItem::LiveTv(_)) => "Live TV",
-        }
-    }
-
-    fn secondary(self, s: &DesktopState) -> Option<String> {
-        match self {
-            Self::Item(MediaItem::Tv(ep)) => Some(ep.series_title.clone()),
-            Self::Item(MediaItem::Music(track)) => Some(track.artist_name.clone()),
-            // Names what the channel is airing when the guide knows.
-            Self::Item(MediaItem::LiveTv(_)) => Some(s.active_subtitle.clone()),
-            _ => None,
-        }
-        .filter(|line| !line.is_empty())
-    }
-
-    fn facts(self) -> String {
-        let runtime = |ms: u64| (ms > 0).then(|| format_minutes(ms));
-        let facts: Vec<String> = match self {
-            Self::Show(show) => vec![episodes(show)],
-            Self::Item(MediaItem::Movie(m)) => [
-                m.year.map(|y| y.to_string()),
-                m.content_rating.clone(),
-                runtime(m.duration_ms),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            Self::Item(MediaItem::Tv(ep)) => {
-                std::iter::once(episode_code(ep.season_index, ep.episode_index))
-                    .chain(runtime(ep.duration_ms))
-                    .collect()
-            }
-            Self::Item(MediaItem::Music(track)) => std::iter::once(track.album_title.clone())
-                .chain(runtime(track.duration_ms))
-                .filter(|fact| !fact.is_empty())
-                .collect(),
-            Self::Item(item @ MediaItem::Photo(_)) => vec![media_item_subtitle(item)],
-            Self::Item(MediaItem::LiveTv(_)) => vec![],
-        };
-        facts.join(" · ")
-    }
-
-    fn summary(self, s: &DesktopState) -> Option<String> {
-        match self {
-            Self::Show(show) => show.summary.clone(),
-            Self::Item(MediaItem::Movie(m)) => m.summary.clone(),
-            // The episode's own Continue Watching summary, or the series synopsis without one.
-            Self::Item(MediaItem::Tv(ep)) => {
-                s.synopses.get(&ep.rating_key).cloned().or_else(|| {
-                    let (tab, index) = s.show_position(&ep.series_rating_key)?;
-                    s.shelf_shows(tab).get(index)?.summary.clone()
-                })
-            }
-            Self::Item(_) => None,
-        }
-        .filter(|summary| !summary.trim().is_empty())
-    }
-
-    fn watch_state(self, s: &DesktopState) -> Option<WatchState> {
-        match self {
-            Self::Show(show) => Some(s.show_watch_state(show)),
-            Self::Item(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => {
-                Some(s.item_watch_state(item))
-            }
-            Self::Item(_) => None,
-        }
-    }
+pub(super) fn series_title(s: &DesktopState, item: &Metadata) -> Option<String> {
+    let named = item.series().map(|(_, title)| title);
+    named
+        .or_else(|| s.series_title(series_key(item)?))
+        .map(str::to_owned)
 }
 
 pub(super) fn page(s: &DesktopState, width: f32) -> El {
-    let page = col()
-        .key("multiplex-detail")
-        .role("region")
-        .label(format!("Details for {}", s.active_title))
-        .scroll(rune::ScrollSpec::default())
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pb(space::XL);
-    let Some(subject) = Subject::of(s) else {
-        return page;
+    let Some(view) = s.open_item() else {
+        return el();
     };
-    let card_w = width.min(MAX_W);
-    let pad = space::XL + space::SM;
-    let beside = card_w >= SIDE_BY_SIDE_W;
-    let copy_w = card_w - pad * 2.0 - if beside { POSTER_W + pad } else { 0.0 };
-    page.child(
-        el().w_full().center().child(
-            el().key("detail-card")
-                .w(card_w)
-                .radius(space::LG)
-                .clip_rounded(space::LG)
-                .fill(c(p().surface1))
-                .border(space::LINE, a(p().text_primary, veil::FAINT))
-                .children(atmosphere(s, subject))
-                .child(
-                    if beside { row() } else { col() }
-                        .w_full()
-                        .padding(pad)
-                        .gap(pad)
-                        .items_start()
-                        .child(poster(s, subject))
-                        .child(copy(s, subject, copy_w)),
-                ),
-        ),
+    let item = &view.page.item;
+    let mut sections = vec![hero(s, view, width)];
+    if let Load::Failed(error) = &view.load {
+        sections.push(failure(error, "retry-item", DesktopState::retry_item));
+    }
+    sections.extend(streams(item));
+    sections.extend(children(s, view, width));
+    if !item.roles.is_empty() {
+        sections.push(cast(s, item, width));
+    }
+    scroller(
+        col()
+            .key("item-page")
+            .role("region")
+            .label(format!("{} details", item.title))
+            .w_full()
+            .gap(space::XL + space::SM)
+            .children(sections),
     )
 }
 
-/// The title's own artwork, blurred far enough back that text over it always reads.
-fn atmosphere(s: &DesktopState, subject: Subject<'_>) -> Vec<El> {
-    let key = subject.key();
-    let Some(pixels) = s
-        .art
-        .loaded(key, ArtSlot::Backdrop)
-        .or_else(|| s.art.loaded(key, ArtSlot::Tile))
-    else {
-        return vec![];
-    };
-    let full = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-    vec![
-        full()
-            .key("detail-backdrop")
-            .pixels_fit(&pixels, SurfaceFit::Fill)
-            .blur(space::XL)
-            .opacity(veil::TRACK),
-        full().linear_gradient(
-            FRAC_PI_2,
-            [
-                (0.0, a(p().surface1, veil::SCRIM)),
-                (1.0, a(p().surface1, veil::GLASS)),
-            ],
-        ),
-    ]
+/// Title sizes above the body scale, as on Web's own item page.
+fn title_style() -> TextStyle {
+    let base = font(TypeRole::Display, 0.0);
+    tight(TextStyle::new((base.size * 1.2).round(), 700.0))
 }
 
-fn poster(s: &DesktopState, subject: Subject<'_>) -> El {
-    let (art, progress, left) = match subject {
-        Subject::Show(show) => (show_art(s, show), 0, None),
-        Subject::Item(item) => (
-            item_art(s, item),
-            if item.media_kind() == MediaKind::LiveTv {
-                0
-            } else {
-                media_item_progress_pct(item)
-            },
-            time_left(item),
-        ),
+fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
+    let item = &view.page.item;
+    let beside = width >= SIDE_BY_SIDE_W;
+    let text_w = if beside {
+        (width - PAD * 2.0 - HERO_POSTER_W - space::XL).min(TEXT_W)
+    } else {
+        width - PAD * 2.0
     };
-    let kind = match subject {
-        Subject::Show(_) => MediaKind::Tv,
-        Subject::Item(item) => item.media_kind(),
-    };
-    let aspect = crate::artwork::Artwork::tile_aspect(kind);
-    let h = POSTER_W * aspect.h as f32 / aspect.w as f32;
-    let label = match art {
-        Art::Image(_) => format!("{} poster", subject.title()),
-        Art::Missing(_) => format!("{} has no poster", subject.title()),
-    };
-    let mut image = art_box(&art, POSTER_W, h)
-        .key("detail-poster")
-        .role("img")
-        .label(label);
-    if progress > 0 {
-        image = image.child(progress_bar(
-            progress,
-            el().pin(Some(space::SM), None, Some(space::SM), Some(space::SM))
-                .fill(a(ART.canvas, veil::GLASS)),
-            ART.accent,
-        ));
+    let mut hero = el()
+        .key("item-hero")
+        .w_full()
+        .radius(space::LG)
+        .clip_rounded(space::LG);
+    if let Art::Image(pixels) = item_art(s, item, ArtSlot::Backdrop) {
+        hero = hero.children(backdrop(&pixels, (0.9, 0.4)));
     }
-    col()
-        .w(POSTER_W)
+
+    let poster = card_shadow(
+        art_box(
+            &item_art(s, item, ArtSlot::Tile),
+            HERO_POSTER_W,
+            HERO_POSTER_W * 1.5,
+        )
+        .radius(space::MD)
+        .clip_rounded(space::MD)
+        .role("img")
+        .label(format!("{} poster", item.title)),
+    );
+    let left = item.time_left().map(|left| {
+        text(left)
+            .key("time-left")
+            .w(HERO_POSTER_W)
+            .py(space::SM)
+            .radius(tokens::tile_radius())
+            .fill(c(p().surface3))
+            .align(rune::Align::Center)
+            .font(font(TypeRole::Caption, 100.0))
+            .color(c(p().text_primary))
+    });
+    let body = if beside { row() } else { col() };
+    hero.child(
+        body.key("item-hero-body")
+            .w_full()
+            .items_start()
+            .gap(space::XL)
+            .padding(PAD)
+            .child(col().gap(space::MD).child(poster).children(left))
+            .child(
+                col()
+                    .w(text_w)
+                    .gap(space::LG + space::XS)
+                    .child(titles(s, item, text_w))
+                    .child(actions(s, view))
+                    .children(item.summary.as_ref().map(|summary| {
+                        text(summary.clone())
+                            .key("item-summary")
+                            .wrap()
+                            .font(relaxed(TypeRole::Body, 1.5))
+                            .color(c(p().text_secondary))
+                    })),
+            ),
+    )
+}
+
+/// Prose, with its lines further apart than a label's.
+fn relaxed(role: TypeRole, spacing: f32) -> TextStyle {
+    let style = font(role, 0.0);
+    style.lh((style.size * spacing).round())
+}
+
+fn titles(s: &DesktopState, item: &Metadata, width: f32) -> El {
+    let kind = item.kind();
+    let library = item.library_section_title.clone().or_else(|| {
+        let shelf = s.item_library(item).and_then(|i| s.shelves.get(i));
+        shelf.map(|shelf| shelf.title.clone())
+    });
+    let badges = row()
+        .flex_wrap()
+        .items_center()
         .gap(space::SM)
-        .child(card_shadow(image.child(tile_edge())))
-        .children(left.map(|left| {
-            el().w_full()
-                .py(space::SM)
-                .center()
-                .radius(tokens::tile_radius())
-                .fill(c(p().surface2))
+        .child(badge(kind.label(), true))
+        .children(library.map(|name| badge(name, false)))
+        .children(s.server_name.clone().map(|name| badge(name, false)));
+
+    // An episode is led by its series, and a season is followed by it.
+    let title = item.heading().to_owned();
+    let second = match kind {
+        Kind::Episode => (title != item.title).then(|| item.title.clone()),
+        Kind::Season => series_title(s, item),
+        Kind::Album | Kind::Track => item
+            .grandparent_title
+            .clone()
+            .or_else(|| item.parent_title.clone()),
+        _ => None,
+    };
+    let muted =
+        |line: String, style: TextStyle| text(line).wrap().font(style).color(c(p().text_secondary));
+    let facts = item
+        .facts()
+        .into_iter()
+        .chain(item.episode_code())
+        .collect::<Vec<_>>();
+    let caption = font(TypeRole::Caption, 0.0);
+    col()
+        .w_full()
+        .gap(space::SM)
+        .child(badges)
+        .child(
+            text(clamp_words(&title, title_style(), width, TITLE_LINES))
+                .key("item-title")
+                .role("heading")
+                .label(title)
+                .wrap()
+                .max_lines(TITLE_LINES)
+                .font(title_style())
+                .color(c(p().text_primary)),
+        )
+        .children(second.map(|line| muted(line, font(TypeRole::Title, 0.0)).key("item-subtitle")))
+        .children(
+            item.directors()
+                .map(|names| muted(format!("Directed by {names}"), font(TypeRole::Body, 0.0))),
+        )
+        .children((!facts.is_empty()).then(|| {
+            row()
+                .key("item-facts")
+                .flex_wrap()
+                .gap(space::SM)
+                .children(facts.into_iter().map(|fact| muted(fact, caption)))
+        }))
+        .children(item.genres().map(|genres| muted(genres, caption)))
+        .children(item.score().map(|score| {
+            row()
+                .role("img")
+                .label(format!("Rated {score}"))
+                .items_center()
+                .gap(space::SM)
+                .child(icon(&ICON_STAR, space::LG).color(c(p().text_primary)))
                 .child(
-                    text(left)
-                        .font(font(TypeRole::Caption, 200.0))
+                    text(score)
+                        .font(font(TypeRole::Caption, 100.0))
                         .color(c(p().text_primary)),
                 )
         }))
 }
 
-fn badge(label: &str, filled: bool) -> El {
-    el().px(space::SM)
-        .py(space::XS / 2.0)
-        .radius(space::XS + space::XS / 2.0)
-        .fill(a(p().surface3, if filled { 1.0 } else { 0.0 }))
-        .border(space::LINE, a(p().text_primary, veil::SOFT))
-        .child(
-            text(label.to_owned())
-                .font(font(TypeRole::Overline, 200.0))
-                .color(c(p().text_primary))
-                .truncate(),
-        )
+/// Whether a title can be marked watched.
+pub(super) fn is_markable(item: &Metadata) -> bool {
+    matches!(
+        item.kind(),
+        Kind::Movie | Kind::Show | Kind::Season | Kind::Episode
+    )
 }
 
-fn copy(s: &DesktopState, subject: Subject<'_>, width: f32) -> El {
-    let title_style = font(TypeRole::Display, 300.0);
-    let shelf = s
-        .shelves
-        .get(s.selection.0)
-        .filter(|shelf| shelf.shelf_id != "recent");
-    let facts = subject.facts();
-    let line = |line: String, role| {
-        text(line)
-            .wrap()
-            .font(font(role, 0.0))
-            .color(c(p().text_secondary))
-    };
-    let mut copy = col()
-        .w(width)
-        .gap(space::SM)
-        .child(
-            row()
-                .flex_wrap()
-                .gap(space::SM)
-                .child(badge(subject.kind_label(), true))
-                .children(shelf.map(|shelf| badge(&shelf.title, false)))
-                .children(s.server_name.as_deref().map(|name| badge(name, false))),
-        )
-        .child(
-            text(clamp_words(
-                &subject.title(),
-                title_style,
-                width,
-                TITLE_LINES,
-            ))
-            .key("detail-title")
-            .role("heading")
-            .label(subject.title())
-            .wrap()
-            .max_lines(TITLE_LINES)
-            .font(title_style)
-            .color(c(p().text_primary)),
-        )
-        .children(
-            subject
-                .secondary(s)
-                .map(|secondary| line(secondary, TypeRole::Body)),
+fn actions(s: &DesktopState, view: &ItemView) -> El {
+    let item = &view.page.item;
+    let target = view.page.target.as_deref();
+    let mut bar = row().items_center().flex_wrap().gap(space::SM);
+    let plays = target.is_some()
+        || matches!(
+            item.kind(),
+            Kind::Movie | Kind::Show | Kind::Season | Kind::Episode | Kind::Track | Kind::Album
         );
-    if !facts.is_empty() {
-        copy = copy.child(line(facts, TypeRole::Caption).key("detail-facts"));
+    if plays {
+        let label = if target.is_some_and(|t| Metadata::from(t).resume_ms() > 0) {
+            "Resume"
+        } else {
+            "Play"
+        };
+        let ring = s.focus_visible && s.focus == FocusTarget::HeroCta;
+        let play = button(
+            "details-play",
+            label,
+            Some(&ICON_PLAY),
+            Tone::Primary,
+            DesktopState::play_selected,
+        )
+        .h(BUTTON_H);
+        bar = bar.child(enabled(ringed(play, ring), target.is_some()));
     }
-    copy.child(actions(s, subject))
-        .children(subject.summary(s).map(|summary| {
-            line(summary, TypeRole::Caption)
-                .key("detail-synopsis")
-                .max_w(SUMMARY_W)
-                .mt(space::SM)
+    if is_markable(item) {
+        let watched = item.is_watched();
+        let key = item.rating_key.clone();
+        let label = if watched {
+            "Mark Unwatched"
+        } else {
+            "Mark Watched"
+        };
+        let mark = square_button("details-watched", label, &ICON_CHECK, move |s| {
+            s.send(Command::Watched(key.clone(), !watched))
+        })
+        .a11y_selected(watched);
+        bar = bar.child(if watched {
+            mark.fill(c(p().surface4))
+        } else {
+            mark
+        });
+    }
+    if item.kind() != Kind::Photo
+        && let Some(link) = s.share_link(&item.rating_key)
+    {
+        let shared = s.shared_key.as_ref() == Some(&item.rating_key);
+        let key = item.rating_key.clone();
+        let (label, glyph) = if shared {
+            ("Copied", &ICON_CHECK)
+        } else {
+            ("Share", &ICON_SHARE)
+        };
+        bar = bar.child(
+            button(
+                "details-share",
+                label,
+                Some(glyph),
+                Tone::Secondary,
+                move |s| s.shared_key = Some(key.clone()),
+            )
+            .min_w(space::XL * 4.0 + space::XS)
+            .chain_on_press(move |_: &mut DesktopState, tx: &mut Tx| tx.copy(link.clone())),
+        );
+    }
+    let menu = item.clone();
+    let open =
+        matches!(&s.panel, Panel::Menu(Menu::Item { anchor, .. }) if anchor == "details-more");
+    let more = square_button(
+        "details-more",
+        "More actions",
+        &ICON_MORE_HORIZONTAL,
+        move |s| s.open_item_menu("details-more".into(), menu.clone()),
+    );
+    bar.child(if open {
+        more.fill(c(p().surface3))
+    } else {
+        more
+    })
+}
+
+/// The chosen video, audio and subtitle streams.
+fn streams(item: &Metadata) -> Option<El> {
+    let rows = item.technical_rows();
+    (!rows.is_empty()).then(|| {
+        row()
+            .key("item-streams")
+            .role("group")
+            .label("Media details")
+            .w_full()
+            .padding(space::LG)
+            .gap(space::LG)
+            .radius(space::MD)
+            .fill(c(p().surface1))
+            .border(space::LINE, a(p().text_primary, veil::SOFT))
+            .children(rows.into_iter().map(|(label, value)| {
+                col()
+                    .grow(1.0)
+                    .flex_basis(0.0)
+                    .min_w(0.0)
+                    .gap(space::XS)
+                    .child(note(label))
+                    .child(
+                        text(value)
+                            .font(font(TypeRole::Caption, 100.0))
+                            .color(c(p().text_primary))
+                            .truncate(),
+                    )
+            }))
+    })
+}
+
+fn section(title: &str, body: El) -> El {
+    col()
+        .w_full()
+        .gap(space::LG)
+        .child(heading(title))
+        .child(body)
+}
+
+/// Seasons as posters, episodes as stills, and anything else as a list of its parts.
+fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
+    let item = &view.page.item;
+    let kind = item.kind();
+    let children = &view.page.children;
+    if children.is_empty() {
+        return (kind.has_children() && view.load == Load::Loading)
+            .then(|| placeholder(kind, width));
+    }
+    let tiles = |context| -> Vec<El> {
+        children
+            .iter()
+            .enumerate()
+            .map(|(i, child)| title_tile(s, (0, i), child, context))
+            .collect()
+    };
+    Some(match kind {
+        Kind::Season => section(
+            &count(Some(children.len() as u64), "episode").unwrap_or_default(),
+            episodes(s, children, width),
+        ),
+        Kind::Show => rail(
+            s,
+            "seasons",
+            "Seasons",
+            heading("Seasons"),
+            tiles(Context::Child),
+            POSTER_W,
+            (width, 0.0),
+        ),
+        Kind::Album => section("Tracks", tracks(children)),
+        Kind::Artist => rail(
+            s,
+            "albums",
+            "Albums",
+            heading("Albums"),
+            tiles(Context::Child),
+            POSTER_W,
+            (width, 0.0),
+        ),
+        _ => section(
+            "Items",
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(space::LG)
+                .children(tiles(Context::Child)),
+        ),
+    })
+}
+
+fn placeholder(kind: Kind, width: f32) -> El {
+    let (w, h) = if kind == Kind::Season {
+        let w = episode_width(width).1;
+        (w, w * 9.0 / 16.0)
+    } else {
+        (POSTER_W, POSTER_W * 1.5)
+    };
+    row()
+        .role("status")
+        .label("Loading what is inside")
+        .gap(EPISODE_GAP)
+        .children((0..3).map(|_| skeleton(el().size(w, h).radius(tokens::tile_radius()))))
+}
+
+fn episode_width(width: f32) -> (usize, f32) {
+    let across = ((width / EPISODE_W).floor() as usize).clamp(1, 3);
+    let gaps = EPISODE_GAP * (across - 1) as f32;
+    (across, ((width - gaps) / across as f32).floor())
+}
+
+fn episodes(s: &DesktopState, list: &[Metadata], width: f32) -> El {
+    let (across, w) = episode_width(width);
+    s.grid_columns.set(across);
+    let rows = list.chunks(across).enumerate().map(|(r, chunk)| {
+        let cards = chunk.iter().enumerate();
+        row()
+            .w_full()
+            .items_start()
+            .gap(EPISODE_GAP)
+            .children(cards.map(|(i, item)| episode(s, r * across + i, item, w)))
+    });
+    col()
+        .key("episodes")
+        .role("grid")
+        .label("Episodes")
+        .w_full()
+        .gap(space::XL)
+        .children(rows)
+}
+
+fn episode(s: &DesktopState, index: usize, item: &Metadata, w: f32) -> El {
+    let key = format!("tile-0-{index}");
+    let h = (w * 9.0 / 16.0).round();
+    let still = item_art(s, item, ArtSlot::Episode);
+    let play = item.clone();
+    let mut art = art_box(&still, w, h)
+        .role("img")
+        .label(format!("{} still", item.title))
+        .children(edge_progress(item.progress()))
+        .child(hover_layer(&key).child(play_disc(
+            format!("{key}-play"),
+            format!("Play {}", item.title),
+            move |s| s.play_metadata(&play),
+        )));
+    if item.is_watched() && item.resume_ms() == 0 {
+        art = art.child(with_palette(ART, || {
+            floating(
+                el().key("watched")
+                    .size(space::XL, space::XL)
+                    .pin(Some(space::SM), Some(space::SM), None, None)
+                    .center()
+                    .role("img")
+                    .label("Watched"),
+                PILL,
+            )
+            .child(icon(&ICON_CHECK, space::MD).color(c(ART.text_primary)))
+        }));
+    }
+    let anchor = format!("{key}-more");
+    let (id, target) = (anchor.clone(), item.clone());
+    art = art.child(with_palette(ART, || {
+        floating(
+            icon_button(
+                anchor.clone(),
+                format!("More actions for {}", item.title),
+                &ICON_MORE_HORIZONTAL,
+                move |s| s.open_item_menu(id.clone(), target.clone()),
+            )
+            .size(space::XL + space::XS, space::XL + space::XS)
+            .pin(None, Some(space::SM), Some(space::SM), None)
+            .group_opacity(0.0, 1.0)
+            .group_focus_within(key.clone()),
+            PILL,
+        )
+    }));
+    if s.focus_visible
+        && s.focus
+            == (FocusTarget::ShelfTile {
+                shelf_idx: 0,
+                tile_idx: index,
+            })
+    {
+        art = art.child(super::focus_ring(tokens::tile_radius()));
+    }
+    let (open, hover, menu) = (item.clone(), item.clone(), item.clone());
+    let line = item.episode_line();
+    tile(
+        key,
+        format!("Episode: {}, {line}", item.title),
+        art,
+        w,
+        &item.title,
+        &[line],
+    )
+    .children(item.summary.as_ref().map(|summary| {
+        text(summary.clone())
+            .wrap()
+            .max_lines(3)
+            .font(relaxed(TypeRole::Caption, 1.7))
+            .color(c(p().text_secondary))
+    }))
+    .on_press(move |s: &mut DesktopState| s.open_metadata(&open))
+    .on_hover_change(move |s: &mut DesktopState, on, _: &mut Tx| {
+        if on {
+            s.prefetch_item(&hover);
+        }
+    })
+    .on_secondary_press(move |s: &mut DesktopState, _, _: &mut Tx| {
+        s.open_item_menu(anchor.clone(), menu.clone())
+    })
+}
+
+fn tracks(list: &[Metadata]) -> El {
+    col()
+        .w_full()
+        .gap(space::XS)
+        .children(list.iter().enumerate().map(|(i, track)| {
+            let play = track.clone();
+            let number = track.index.map(|n| n.to_string()).unwrap_or_default();
+            row()
+                .key(format!("track-{i}"))
+                .role("button")
+                .label(format!("Play {}", track.title))
+                .focusable(true)
+                .on_press(move |s: &mut DesktopState| s.play_metadata(&play))
+                .w_full()
+                .h(BUTTON_H)
+                .px(space::MD)
+                .items_center()
+                .gap(space::LG)
+                .radius(tokens::tile_radius())
+                .hover(c(p().surface2))
+                .child(note(number).w(space::XL))
+                .child(
+                    text(track.title.clone())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(font(TypeRole::Caption, 0.0))
+                        .color(c(p().text_primary))
+                        .truncate(),
+                )
+                .children(track.duration.map(|ms| note(super::format_mmss(ms))))
         }))
 }
 
-fn actions(s: &DesktopState, subject: Subject<'_>) -> El {
-    let mut actions = row()
-        .key("detail-actions")
-        .role("group")
-        .label("Actions")
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(space::SM)
-        .pt(space::SM);
-    let (label, glyph, lists_episodes) = match subject {
-        Subject::Show(show) => match s.resume_episode(show) {
-            Some(MediaItem::Tv(ep)) => (
-                format!("Resume {}", episode_code(ep.season_index, ep.episode_index)),
-                &ICON_PLAY,
-                false,
-            ),
-            _ => ("Episodes".into(), &ICON_TV, true),
-        },
-        Subject::Item(item) if resume_ms(item) > 0 => ("Resume".into(), &ICON_PLAY, false),
-        Subject::Item(MediaItem::Photo(_)) => ("Open photo".into(), &ICON_PLAY, false),
-        Subject::Item(_) => ("Play".into(), &ICON_PLAY, false),
-    };
-    actions = actions.child(ringed(
-        button(
-            "detail-play",
-            label,
-            Some(glyph),
-            Tone::Primary,
-            DesktopState::play_selected,
-        ),
-        s.focus_visible,
-    ));
-    let video = matches!(
-        subject,
-        Subject::Item(MediaItem::Movie(_) | MediaItem::Tv(_))
-    );
-    if video {
-        let together = button(
-            "detail-together",
-            "Watch Together",
-            Some(&ICON_USERS),
-            Tone::Secondary,
-            DesktopState::watch_together,
-        );
-        actions = actions
-            .child(if s.is_creating_room() {
-                busy(together)
-            } else {
-                together
-            })
-            .child(button(
-                "download",
-                "Download",
-                Some(&ICON_DOWNLOAD),
-                Tone::Secondary,
-                |s| {
-                    if let Some(item) = s.featured_item() {
-                        s.send(Command::Download(Box::new(item.clone())));
-                    }
-                },
-            ));
-    }
-    let in_series = match subject {
-        Subject::Show(_) => !lists_episodes,
-        Subject::Item(MediaItem::Tv(ep)) => !ep.series_rating_key.is_empty(),
-        Subject::Item(_) => false,
-    };
-    if in_series {
-        actions = actions.child(button(
-            "episodes",
-            "Episodes",
-            Some(&ICON_TV),
-            Tone::Secondary,
-            DesktopState::open_episodes,
-        ));
-    }
-    if !more_rows(s, subject).is_empty() {
-        actions = actions.child(
-            icon_button(
-                "detail-more",
-                format!("More options for {}", subject.title()),
-                &ICON_MORE_HORIZONTAL,
-                |s| s.panel = Panel::TitleActions,
-            )
-            .size(BUTTON_H, BUTTON_H)
-            .fill(c(p().surface2))
-            .border(space::LINE, a(p().text_primary, veil::SOFT))
-            .radius(PILL),
-        );
-    }
-    actions
-}
-
-/// Less common actions for the open title. Each closes the menu.
-fn more_rows(s: &DesktopState, subject: Subject<'_>) -> Vec<El> {
-    let row =
-        |key: &'static str, glyph, label: &'static str, press: Box<dyn Fn(&mut DesktopState)>| {
-            menu_row(key, Lead::Icon(glyph), label, move |s| {
-                s.panel = Panel::Closed;
-                press(s);
-            })
+fn cast(s: &DesktopState, item: &Metadata, width: f32) -> El {
+    let people = item.roles.iter().map(|person| {
+        let line = |line: &str, style: TextStyle, ink| {
+            text(line.to_owned())
+                .max_w(CAST_W)
+                .align(rune::Align::Center)
+                .truncate()
+                .font(style)
+                .color(c(ink))
         };
-    let mut rows = vec![];
-    if let Subject::Item(item) = subject
-        && let Some(kind) = PlaylistType::for_item(item)
-    {
-        let key = item.key().to_owned();
-        rows.push(row(
-            "add-playlist",
-            &ICON_LIST,
-            "Add to Playlist",
-            Box::new(move |s| s.library_command(LibraryCommand::ChoosePlaylist(key.clone(), kind))),
-        ));
-    }
-    if let Some(key) = s.discover_key() {
-        let listed = s.watchlist.iter().any(|entry| entry.rating_key == key);
-        let key = key.to_owned();
-        rows.push(row(
-            "toggle-watchlist",
-            if listed {
-                &ICON_BOOKMARK_CHECK
-            } else {
-                &ICON_BOOKMARK
-            },
-            if listed {
-                "In Watchlist"
-            } else {
-                "Add to Watchlist"
-            },
-            Box::new(move |s| {
-                s.library_command(LibraryCommand::SetWatchlist(key.clone(), !listed));
-            }),
-        ));
-    }
-    if let Some(state) = subject.watch_state(s) {
-        let mark = |watched: bool| -> Box<dyn Fn(&mut DesktopState)> {
-            let key = subject.key().to_owned();
-            Box::new(move |s| s.send(Command::Watched(key.clone(), watched)))
-        };
-        if state.can_mark_watched() {
-            rows.push(row("mark-watched", &ICON_CHECK, "Mark Watched", mark(true)));
-        }
-        if state.can_mark_unwatched() {
-            rows.push(row(
-                "mark-unwatched",
-                &ICON_EYE_OFF,
-                "Mark Unwatched",
-                mark(false),
-            ));
-        }
-    }
-    if let Subject::Item(item) = subject
-        && s.in_continue_watching(item)
-    {
-        let key = item.key().to_owned();
-        rows.push(row(
-            "remove-recent",
-            &ICON_TRASH,
-            "Remove from Continue Watching",
-            Box::new(move |s| s.library_command(LibraryCommand::RemoveRecent(key.clone()))),
-        ));
-    }
-    rows
-}
-
-/// Overflow menu under the More button. Attached at the root, so no scroll area clips it.
-pub(super) fn more_menu(s: &DesktopState) -> Option<El> {
-    let rows = more_rows(s, Subject::of(s)?);
-    Some(
         col()
-            .key("title-actions")
-            .role("menu")
-            .label("More options")
-            .modal(true, |s: &mut DesktopState| s.panel = Panel::Closed)
-            .anchored("detail-more", Side::Bottom, Align::Start, space::SM)
-            .w(space::XL * 12.0)
-            .padding(space::XS + space::XS / 2.0)
-            .radius(space::MD)
-            .fill(c(p().surface1))
-            .border(space::LINE, a(p().text_primary, veil::RAISED))
-            .shadow(space::SM, space::XL, shade(veil::GLASS))
-            .children(rows),
+            .role("group")
+            .label(match &person.role {
+                Some(role) => format!("{} as {role}", person.tag),
+                None => person.tag.clone(),
+            })
+            .w(CAST_W)
+            .items_center()
+            .gap(space::SM)
+            .child(face(s, &person.tag, person.thumb.as_deref(), FACE))
+            .child(line(
+                &person.tag,
+                font(TypeRole::Caption, 100.0),
+                p().text_primary,
+            ))
+            .children(
+                person
+                    .role
+                    .as_deref()
+                    .map(|role| line(role, font(TypeRole::Overline, 0.0), p().text_secondary)),
+            )
+    });
+    rail(
+        s,
+        "cast",
+        "Cast & Crew",
+        heading("Cast & Crew"),
+        people.collect(),
+        CAST_W,
+        (width, 0.0),
     )
 }

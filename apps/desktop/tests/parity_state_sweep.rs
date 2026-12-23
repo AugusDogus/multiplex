@@ -6,7 +6,7 @@ use mpx_desktop::{
     catalog::Catalog,
     net::{Client, Pin, Profile, Room, User},
     playback::PlaybackBackend,
-    state::{DesktopState, RoomPhase, SignIn, WatchTogetherState},
+    state::{DesktopState, LibraryPivot, RoomPhase, SignIn, WatchTogetherState},
     syncplay_ws::Frames,
     view::{episode_code, format_minutes, item_count, remaining_time},
 };
@@ -266,26 +266,37 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 state.sign_in = Some(SignIn::Pin(pin.code));
                 &["HJVP", "plex.tv/link", "Sign in with Plex", "Cancel"]
             }
-            "home" => &["First Light", "Watch Together", "Search"],
+            "home" => {
+                state.show_invitations(vec![serde_json::from_value(
+                    json!({"id":"room-2","title":"Evening screening"}),
+                )?]);
+                &[
+                    "Watch Together",
+                    "Evening screening",
+                    "Recently Added Movies",
+                    "First Light",
+                    "Search",
+                ]
+            }
             "library" => {
                 let tabs = state.library_shelves();
                 assert_eq!(tabs.len(), 5);
                 assert_eq!(state.pinned_shelves(), tabs[..2]);
-                for (index, item) in
-                    tabs.into_iter()
-                        .zip(["First Light", "Series 120", "Track", "301 TV", "Photo"])
-                {
+                for (index, item) in tabs.into_iter().zip([
+                    "First Light",
+                    "Series 120",
+                    "Track",
+                    "Watch TV, channel 301",
+                    "Photo",
+                ]) {
                     let mut library = live(&catalog)?;
                     library.open_library(Some(index));
-                    let count = item_count(library.library_count(index));
-                    let mut labels = vec!["Library", &catalog.shelves[index].title, item, &count];
-                    if index != 2 {
-                        // The fixture supplies Live TV through its DVR only.
-                        labels.push(if library.pinned_shelves().contains(&index) {
-                            "Unpin"
-                        } else {
-                            "Pin"
-                        });
+                    library.library_pivot = LibraryPivot::Library;
+                    let mut labels = vec![&*catalog.shelves[index].title, item];
+                    if index == 2 {
+                        labels.push("Programs by channel and hour");
+                    } else {
+                        labels.extend(LibraryPivot::ALL.map(LibraryPivot::label));
                     }
                     check(library, &labels)?;
                 }
@@ -295,21 +306,21 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
             "rooms-empty" => {
                 state.open_rooms();
                 state.show_invitations(vec![]);
-                &["No active invitations", "Refresh"]
+                &["No rooms yet", "Refresh rooms", "Join with a link"]
             }
             "rooms-list" => {
                 state.open_rooms();
                 state.show_invitations(vec![serde_json::from_value(
                     json!({"id":"room-2","title":"Evening screening"}),
                 )?]);
-                &["Join  ·  Evening screening"]
+                &["Evening screening", "Join"]
             }
             "rooms-active" => {
                 for (phase, drift, label) in [
-                    (RoomPhase::Offline, 0, "Offline"),
-                    (RoomPhase::Connecting, 0, "Connecting"),
-                    (RoomPhase::Started, 240, "Syncing"),
-                    (RoomPhase::Started, 10, "In sync"),
+                    (RoomPhase::Offline, 0, "Not connected"),
+                    (RoomPhase::Connecting, 0, "Connecting to the room"),
+                    (RoomPhase::Reconnecting, 0, "Reconnecting to the room"),
+                    (RoomPhase::Started, 240, "Watching now"),
                 ] {
                     let mut variant = live(&catalog)?;
                     variant.room = active_room(&room);
@@ -329,26 +340,29 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     check(variant, &[label])?;
                 }
                 state.room = active_room(&room);
-                state.room.participants[1].is_ready = false;
+                state.room.participants[1].is_present = false;
                 assert!(!state.handle_key(&Key::Text("y".into())));
                 state.open_rooms();
                 &[
                     "Desktop test",
-                    "Paused",
-                    "Ready",
-                    "Buffering",
+                    "Waiting for everyone to join",
+                    "Participants",
+                    "2 invited",
+                    "In lobby",
+                    "Invited",
                     "Start",
-                    "Invite Friends",
-                    "Leave Room",
+                    "Invite",
+                    "Copy Room Link",
+                    "Leave",
                 ]
             }
             "detail-movie" => {
                 state.select_tile(0, 0);
-                &["First Light", "Watch Together", "Download", "More options"]
+                &["First Light", "Movie", "Share", "More actions"]
             }
             "detail-show" => {
                 state.select_tile(1, 0);
-                &["Series 120", "Episodes"]
+                &["Series 120", "TV Show", "Mark Watched"]
             }
             "player-solo" | "player-room" | "player-offline" | "settings" => {
                 let player = ("First Light".into(), state.video.telemetry());
@@ -357,16 +371,29 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                 match screen.as_str() {
                     "player-room" => {
                         state.room = active_room(&room);
-                        state.show_room_panel = true;
-                        &["First Light", "Leave Room", "Invite Friends"]
+                        state.room.phase = RoomPhase::Started;
+                        state.toggle_room_panel();
+                        &[
+                            "First Light",
+                            "Watch Together",
+                            "Invite",
+                            "Leave",
+                            "Watching",
+                        ]
                     }
                     "player-offline" => {
                         state.hydrate_offline_player(player.0, player.1);
-                        &["First Light", "Offline"]
+                        &["First Light", "Playback settings"]
                     }
                     "settings" => {
                         state.handle_key(&Key::Text("s".into()));
-                        &["Playback", "Audio", "Subtitles", "Streaming quality"]
+                        &[
+                            "Quality",
+                            "Playback Speed",
+                            "Audio Stream",
+                            "Subtitles",
+                            "Auto Play",
+                        ]
                     }
                     _ => {
                         for kind in [MediaKind::Music, MediaKind::Photo, MediaKind::LiveTv] {
@@ -380,34 +407,36 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                             banned.extend(["Subtitles".to_owned(), "Quality".to_owned()]);
                             sweep(other, screen, &["Broadcast"], &banned)?;
                         }
-                        &["First Light", "Fullscreen", "Quality"]
+                        &["First Light", "Fullscreen", "Playback settings"]
                     }
                 }
             }
             "search" => {
                 state.handle_key(&Key::Text("/".into()));
-                state.handle_key(&Key::Text("Orbit".into()));
-                &["Orbit_", "Enter to search"]
+                &["Go to Home", "Open Watchlist", "Use dark mode", "Navigate"]
             }
             "friends" => {
-                let mut empty = live(&catalog)?;
-                empty.show_friends(vec![]);
-                check(empty, &["Add Plex friends at plex.tv"])?;
+                state.room = active_room(&room);
+                state.invite_friends();
                 state.show_friends(vec![User {
                     id: 82,
                     uuid: None,
                     title: Some("Robin".into()),
                     username: None,
+                    thumb: None,
                 }]);
-                &["Invite Friends", "Robin", "Create Room"]
+                &["Invite friends", "Robin", "Select friends below"]
             }
             "profiles" => {
-                state.show_profiles(vec![Profile {
-                    uuid: "home-1".into(),
-                    title: "Alex".into(),
-                    protected: true,
-                }]);
-                &["Plex Home", "Alex", "PIN"]
+                let profile = |title: &str, protected| Profile {
+                    uuid: title.into(),
+                    title: title.into(),
+                    protected,
+                    thumb: None,
+                };
+                state.show_profiles(vec![profile("Alex", false), profile("Kim", true)]);
+                state.open_user_menu();
+                &["Alex", "Kim", "Needs a PIN", "Settings", "Log out"]
             }
             "shortcuts" => {
                 state.handle_key(&Key::Text("?".into()));

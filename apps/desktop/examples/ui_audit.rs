@@ -4,7 +4,9 @@
 //! cargo run -p mpx-desktop --example ui_audit -- --out <dir> [--emulator <url>] [--light]
 //! ```
 //!
-//! `--light` captures every screen in light mode. Without it, only `12-home-light.png` is.
+//! Screens keep the names of the v1 Web captures they are compared with, without the `d-` prefix
+//! on those only Desktop has. `--light` captures every screen in light mode. Without it, only
+//! `d-home-light.png` and `d-movie-light.png` are.
 //!
 //! The real `DesktopState` signs in, browses, plays, and joins a room over loopback, and each
 //! screen is reached through its own controls. Without `--emulator` this starts a private stress
@@ -24,10 +26,11 @@ use mpx_desktop::{
     downloads::Saved,
     headless::render_headless_png,
     headless_runtime,
-    net::{Client, Error, PinnedSource, Room, Session},
+    net::{Client, Error, PinnedSource, Session},
     servers::{Libraries, Server, ServerLibrary},
-    state::{DesktopState, RoomPhase, SignIn},
+    state::{DesktopState, Load, RoomPhase, SignIn},
     syncplay_ws::Syncplay,
+    themes::Scheme,
 };
 use mpx_protocol::MediaKind;
 use rune::{Key, KeyEvent, Mods, Runtime};
@@ -38,9 +41,13 @@ type AuditResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 900;
+/// Height of the captures that show a whole page.
+const FULL_HEIGHT: u32 = 2400;
 const FRAME: f64 = 1.0 / 60.0;
 /// Virtual frames that let hover, spring, and layout motion land before a capture.
 const SETTLE_FRAMES: usize = 45;
+/// Clears the round Play button in the middle of a tile.
+const PLAY_BUTTON: f32 = 48.0;
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the app must go without an update before its artwork counts as loaded.
 const QUIET: Duration = Duration::from_millis(250);
@@ -48,7 +55,6 @@ const ISOLATED: &str = "MPX_UI_AUDIT_ISOLATED";
 
 const LONG_MOVIE: &str = "The Extremely Long Unbroken Subtitle And Cinema Title That Stress Tests Truncation Across Cards Headers And Players";
 const LONG_MOVIE_KEY: &str = "104";
-const LONG_SHOW: &str = "Chronicles of the Intergalactic Orbital Cartography Collective";
 
 /// A stress emulator owned by this run, stopped when the audit ends.
 struct Emulator {
@@ -102,8 +108,8 @@ struct Shot {
     file: String,
 }
 
-fn runtime() -> Runtime<DesktopState> {
-    headless_runtime((WIDTH as f32, HEIGHT as f32), 1.0)
+fn runtime(height: u32) -> Runtime<DesktopState> {
+    headless_runtime((WIDTH as f32, height as f32), 1.0)
 }
 
 struct Audit {
@@ -116,7 +122,7 @@ struct Audit {
 impl Audit {
     fn new(out: PathBuf, light: bool) -> Self {
         Self {
-            rt: runtime(),
+            rt: runtime(HEIGHT),
             out,
             light,
             shots: vec![],
@@ -125,7 +131,11 @@ impl Audit {
 
     /// Replaces the app state without starting its network worker.
     fn show(&mut self, mut state: DesktopState) {
-        state.light_mode = self.light;
+        state.set_scheme(if self.light {
+            Scheme::Light
+        } else {
+            Scheme::Dark
+        });
         self.rt.update(|current, _| *current = state);
         self.step();
     }
@@ -152,9 +162,16 @@ impl Audit {
                 return Ok(());
             }
             if Instant::now() >= deadline {
+                let keys: Vec<_> = self
+                    .rt
+                    .elements()
+                    .into_iter()
+                    .filter_map(|e| e.key)
+                    .collect();
                 return Err(format!(
-                    "Timed out waiting for {what}. App status: {:?}",
-                    self.rt.state.status
+                    "Timed out waiting for {what}. App status: {:?}. On screen: {}",
+                    self.rt.state.status,
+                    keys.join(" ")
                 )
                 .into());
             }
@@ -196,7 +213,19 @@ impl Audit {
             .find_by_role("img", &name)
             .map_err(|error| format!("No single tile for {title:?}: {error:?}"))?;
         let key = tile.key.ok_or("The tile has no key.")?;
-        self.click(&key)
+        self.open(&key)
+    }
+
+    /// Presses a tile below its Play button, which plays the title instead of opening it.
+    fn open(&mut self, key: &str) -> AuditResult {
+        self.wait_for(key)?;
+        let (x, y) = self.rt.find(key).ok_or("The tile left the screen.")?;
+        self.rt.pointer_move(x, y + PLAY_BUTTON);
+        self.rt.pointer_down(x, y + PLAY_BUTTON);
+        self.rt.pointer_up(x, y + PLAY_BUTTON);
+        self.rt.pointer_leave();
+        self.step();
+        Ok(())
     }
 
     fn key(&mut self, key: Key) {
@@ -213,18 +242,64 @@ impl Audit {
         screen: &'static str,
         label: &'static str,
     ) -> AuditResult {
+        self.capture_at(id, screen, label, HEIGHT, None)
+    }
+
+    /// Captures with the pointer resting at `pointer`.
+    fn hover(
+        &mut self,
+        id: &'static str,
+        screen: &'static str,
+        label: &'static str,
+        pointer: (f32, f32),
+    ) -> AuditResult {
+        self.capture_at(id, screen, label, HEIGHT, Some(pointer))
+    }
+
+    /// Captures a window tall enough for the whole page, then returns to the usual size.
+    fn capture_full(
+        &mut self,
+        id: &'static str,
+        screen: &'static str,
+        label: &'static str,
+    ) -> AuditResult {
+        let mut tall = runtime(FULL_HEIGHT);
+        std::mem::swap(&mut tall.state, &mut self.rt.state);
+        self.rt = tall;
+        self.step();
+        self.wait_for_artwork();
+        self.capture_at(id, screen, label, FULL_HEIGHT, None)?;
+        let mut usual = runtime(HEIGHT);
+        std::mem::swap(&mut usual.state, &mut self.rt.state);
+        self.rt = usual;
+        self.step();
+        Ok(())
+    }
+
+    fn capture_at(
+        &mut self,
+        id: &'static str,
+        screen: &'static str,
+        label: &'static str,
+        height: u32,
+        pointer: Option<(f32, f32)>,
+    ) -> AuditResult {
         // Each capture builds a renderer with an empty glyph atlas, while a runtime uploads a glyph
         // only once. Reusing the runtime would drop text that an earlier capture already drew.
-        let mut fresh = runtime();
+        let mut fresh = runtime(height);
         std::mem::swap(&mut fresh.state, &mut self.rt.state);
         self.rt = fresh;
+        if let Some((x, y)) = pointer {
+            self.step();
+            self.rt.pointer_move(x, y);
+        }
         for _ in 0..SETTLE_FRAMES {
             self.step();
         }
         let file = format!("{id}.png");
         let path = self.out.join(&file);
         // Checks the PNG header against the requested size.
-        let report = render_headless_png(&mut self.rt, WIDTH, HEIGHT, &path)?;
+        let report = render_headless_png(&mut self.rt, WIDTH, height, &path)?;
         if report.png_bytes <= 4096 || report.distinct_rgb_samples < 8 {
             return Err(format!(
                 "{} looks blank: {} bytes, {} distinct colors.",
@@ -326,8 +401,10 @@ fn audit(origin: &str, out: PathBuf, light: bool) -> AuditResult {
     let mut audit = Audit::new(out, light);
     let client = Client::new(Some(origin))?;
 
-    audit.show(DesktopState::interactive(client.clone()));
-    audit.capture("01-connect", "connect", "Connect, before the PIN arrives")?;
+    let mut idle = DesktopState::interactive(client.clone());
+    idle.sign_in = Some(SignIn::Idle);
+    audit.show(idle);
+    audit.capture("d-login", "login", "Sign in")?;
 
     // The worker approves emulator PINs itself, so show the step it reports for a plex.tv PIN.
     let pin = client.pin()?;
@@ -335,7 +412,7 @@ fn audit(origin: &str, out: PathBuf, light: bool) -> AuditResult {
         .rt
         .update(|state, _| state.sign_in = Some(SignIn::Pin(pin.code.clone())));
     audit.wait_for("sign-in-code")?;
-    audit.capture("02-pin", "pin", "Link with a plex.tv PIN")?;
+    audit.capture("pin", "pin", "Link with a plex.tv PIN")?;
 
     client.approve_local(&pin)?;
     let viewer = client
@@ -355,21 +432,54 @@ fn audit(origin: &str, out: PathBuf, light: bool) -> AuditResult {
     }
 
     let friend = sign_in(origin)?;
-    let room = friend.create(LONG_MOVIE, LONG_MOVIE_KEY, &[viewer.user.id])?;
-    let room_id = room.id.clone();
-    let result = signed_in_screens(&mut audit, client, &viewer, &catalog, &friend, room);
-    // Closes the app's sockets before the room goes away, on success and failure alike.
+    let mut rooms = vec![];
+    let result = signed_in_screens(&mut audit, client, &viewer, &catalog, &friend, &mut rooms);
+    // Closes the app's sockets before the rooms go away, on success and failure alike.
     let shots = std::mem::take(&mut audit.shots);
     let out = audit.out.clone();
     drop(audit);
-    let deleted = friend.delete(&room_id);
+    for room in &rooms {
+        if let Err(error) = friend.delete(room) {
+            eprintln!("Could not delete the audit's room {room}: {error}");
+        }
+    }
     result?;
-    deleted?;
 
     let manifest = out.join("manifest.json");
     std::fs::write(&manifest, serde_json::to_string_pretty(&shots)? + "\n")?;
     println!("{}  {} screens", manifest.display(), shots.len());
     Ok(())
+}
+
+impl Audit {
+    /// Waits for the open title to arrive in full, with its artwork.
+    fn wait_for_item(&mut self) -> AuditResult {
+        self.wait("the title to load", |rt| {
+            rt.state
+                .open_item()
+                .is_some_and(|view| view.load == Load::Ready)
+        })?;
+        self.wait_for_artwork();
+        Ok(())
+    }
+
+    /// Opens a title's page from the poster grid on screen.
+    fn open_title(&mut self, title: &str) -> AuditResult {
+        self.wait(title, |rt| {
+            rt.find_by_role("img", &format!("{title} artwork")).is_ok()
+        })?;
+        self.open_tile(title)?;
+        self.wait_for_item()
+    }
+
+    fn open_menu(&mut self, key: &str) -> AuditResult {
+        self.click(key)?;
+        self.wait_for("menu")
+    }
+
+    fn close_menu(&mut self) {
+        self.key(Key::Escape);
+    }
 }
 
 fn signed_in_screens(
@@ -378,165 +488,26 @@ fn signed_in_screens(
     viewer: &Session,
     catalog: &Catalog,
     friend: &Session,
-    room: Room,
+    rooms: &mut Vec<String>,
 ) -> AuditResult {
     // The emulator names tokens after the account, so the app signs in as the invited viewer.
     let token = format!("local-token-{}", viewer.user.id);
     audit.show(DesktopState::interactive_with_token(client, Some(token)));
     audit.connect()?;
-    audit.wait_for("home-room-0")?;
-    audit.wait_for("watchlist-2")?;
-    audit.wait_for_artwork();
-    audit.capture(
-        "03-home",
-        "home",
-        "Home with an active room, Watchlist, and Continue Watching",
-    )?;
-
-    audit
-        .rt
-        .update(|state, _| add_other_servers(state, catalog));
-    audit.click("nav-more")?;
-    audit.wait_for("sidebar-server-retry-2")?;
-    audit.capture(
-        "04-sidebar-more",
-        "sidebar-more",
-        "More, with an offline server to retry",
-    )?;
-
-    audit.click("nav-back")?;
-    audit.click("nav-pin-1")?;
-    audit.wait_for("library-count")?;
-    audit.wait_for_artwork();
-    audit.capture(
-        "05-library-movies",
-        "library",
-        "Movies library with 1 and 115 character titles",
-    )?;
-
-    audit.click("library-pivot-recommended")?;
+    audit.wait_for("nav-home")?;
     audit.wait_for("hub-0")?;
-    audit.capture(
-        "13-library-recommended",
-        "library-recommended",
-        "Movies recommendations as poster rails",
-    )?;
-    audit.click("library-pivot-collections")?;
-    audit.wait_for("collection-902")?;
-    audit.capture(
-        "14-library-collections",
-        "library-collections",
-        "Movies collections with a long title",
-    )?;
-    audit.click("library-pivot-playlists")?;
-    audit.wait_for("playlist-802")?;
-    audit.click("library-pivot-library")?;
-
-    audit.open_tile(LONG_MOVIE)?;
-    audit.wait_for("detail-title")?;
-    audit.capture(
-        "06-detail-movie-long",
-        "movie-detail",
-        "Partially watched movie with a 115 character title",
-    )?;
-    audit.click("detail-more")?;
-    audit.wait_for("remove-recent")?;
-    audit.capture(
-        "15-detail-more",
-        "movie-detail-more",
-        "Less common actions for a movie",
-    )?;
-    audit.key(Key::Escape);
-
-    audit.click("nav-pin-2")?;
-    audit.open_tile(LONG_SHOW)?;
-    audit.wait_for("detail-title")?;
-    audit.capture("16-detail-show", "show-detail-page", "Show details")?;
-    audit.click("episodes")?;
-    // The show opens on its seasons. Its only season holds the episodes.
-    audit.click("result-0")?;
-    audit.wait_for("result-1")?;
-    audit.capture(
-        "07-detail-show-long",
-        "show-detail",
-        "Long show title with its episode list",
-    )?;
-    audit.key(Key::Escape);
-
-    audit.click("nav-pin-1")?;
-    audit.open_tile(LONG_MOVIE)?;
-    audit.click("detail-play")?;
-    audit.wait("solo playback at the resume point", |rt| {
-        has_player_frame(rt)
-            && rt
-                .state
-                .player
-                .as_ref()
-                .is_some_and(|(_, tel)| tel.position_ms >= 65_000)
-    })?;
-    // Pausing holds the frame and keeps the controls on screen.
-    audit.key(Key::Text(" ".into()));
-    audit.wait("playback to pause", |rt| rt.state.is_paused())?;
-    audit.capture(
-        "08-player-solo",
-        "player",
-        "Solo player with a 115 character title and controls",
-    )?;
-
-    audit.click("player-settings")?;
-    audit.wait_for("picker")?;
-    audit.capture(
-        "09-player-settings",
-        "player-settings",
-        "Player audio, subtitle, and quality settings",
-    )?;
-    audit.key(Key::Escape);
-    audit.key(Key::Escape);
-    audit.wait("the player to close", |rt| rt.state.player.is_none())?;
-
-    // A second seat that is present but has not finished buffering.
-    let mut peer = Syncplay::connect(friend, room)?;
-    let deadline = Instant::now() + TIMEOUT;
-    while peer.state.phase == RoomPhase::Connecting {
-        peer.poll()?;
-        if Instant::now() >= deadline {
-            return Err("Timed out connecting the second viewer to the room.".into());
-        }
-    }
-    peer.ready(false)?;
-    audit.click("nav-home")?;
-    audit.click("home-room-0")?;
-    audit.wait("one ready and one buffering seat", |rt| {
-        let seats = &rt.state.room.participants;
-        has_player_frame(rt)
-            && seats.len() == 2
-            && seats.iter().all(|seat| seat.is_present)
-            && seats.iter().filter(|seat| seat.is_ready).count() == 1
-    })?;
-    audit.capture(
-        "10-room-lobby",
-        "room",
-        "Watch Together lobby with one ready and one buffering seat",
-    )?;
-    // Closing the player leaves the room open beside the library.
-    audit.click("player-back")?;
-    audit.wait_for("transport-expand")?;
-    audit.capture(
-        "17-room-docked",
-        "room-docked",
-        "Open room beside Home after closing its player",
-    )?;
-    audit.click("room-leave")?;
-    audit.wait("the room to close", |rt| {
-        rt.state.room.room_id.is_empty() && rt.state.player.is_none()
-    })?;
+    audit.wait_for("watchlist")?;
     audit.wait_for_artwork();
-    let kept = audit.rt.state.shelves.iter().any(|shelf| {
-        shelf.shelf_id == "recent" && shelf.items.iter().any(|i| i.key() == LONG_MOVIE_KEY)
-    });
-    if !kept {
-        return Err("Waiting in a lobby removed the movie from Continue Watching.".into());
-    }
+    audit.capture("d-home", "home", "Home")?;
+    audit.capture_full("d-home-full", "home-full", "Home, whole page")?;
+
+    home_and_sidebar(audit, viewer, catalog, friend, rooms)?;
+    libraries(audit)?;
+    titles(audit)?;
+    search_and_settings(audit)?;
+    up_next(audit)?;
+    player(audit)?;
+    watch_together(audit, viewer, friend, rooms)?;
 
     // Stress titles stream as HLS, which cannot be saved, so list two finished downloads directly.
     let saved = [
@@ -546,20 +517,396 @@ fn signed_in_screens(
     audit
         .rt
         .update(|state, _| state.downloads.rows.extend(saved));
-    audit.key(Key::Text("d".into()));
-    audit.wait_for("picker")?;
+    audit.click("sidebar-downloads")?;
+    audit.wait_for("download-1")?;
     audit.capture(
-        "11-downloads",
+        "downloads",
         "downloads",
         "Downloads with 1 and 115 character titles",
     )?;
-    audit.key(Key::Escape);
 
+    audit.rt.update(|state, _| state.set_scheme(Scheme::Light));
     audit.click("nav-home")?;
-    audit.wait_for("watchlist-2")?;
-    audit.rt.update(|state, _| state.light_mode = true);
+    audit.wait_for("hub-0")?;
     audit.wait_for_artwork();
-    audit.capture("12-home-light", "home-light", "Home in light mode")
+    audit.capture("d-home-light", "home-light", "Home in light mode")?;
+    audit.click("nav-pin-1")?;
+    audit.click("library-pivot-library")?;
+    audit.open_title("First Light")?;
+    audit.capture("d-movie-light", "movie-light", "Movie in light mode")
+}
+
+fn home_and_sidebar(
+    audit: &mut Audit,
+    viewer: &Session,
+    catalog: &Catalog,
+    friend: &Session,
+    rooms: &mut Vec<String>,
+) -> AuditResult {
+    let (x, y) = audit.rt.find("tile-0-0").ok_or("Home has no tiles.")?;
+    audit.rt.pointer_move(x, y);
+    audit.hover("d-card-hover", "card-hover", "Hovered card", (x, y))?;
+    audit.rt.pointer_leave();
+    audit.open_menu("tile-0-0-more")?;
+    audit.capture("d-card-menu", "card-menu", "Card menu")?;
+    audit.close_menu();
+
+    audit.open_menu("user-menu")?;
+    audit.capture("d-user-menu", "user-menu", "Account menu")?;
+    audit.close_menu();
+    let locked = audit.rt.state.profiles().iter().find(|p| p.protected);
+    let locked = locked.map(|p| format!("profile-{}", p.uuid));
+    audit.open_menu("user-menu")?;
+    audit.click(&locked.ok_or("No protected profile to switch to.")?)?;
+    audit.wait_for("dialog")?;
+    audit.capture("profile-pin", "profile-pin", "A protected profile's PIN")?;
+    audit.close_menu();
+    audit.open_menu("sidebar-options-1")?;
+    audit.capture("d-pin-menu", "pin-menu", "Sidebar library menu")?;
+    audit.close_menu();
+
+    audit
+        .rt
+        .update(|state, _| add_other_servers(state, catalog));
+    audit.click("nav-more")?;
+    audit.wait_for("sidebar-server-retry-2")?;
+    audit.capture(
+        "d-sidebar-more",
+        "sidebar-more",
+        "More, with an offline server to retry",
+    )?;
+    audit.click("nav-back")?;
+
+    audit.click("hub-open-0")?;
+    audit.wait_for("poster-grid")?;
+    audit.wait_for_artwork();
+    audit.capture("d-hub", "hub", "A hub's full grid")?;
+
+    let room = friend.create(LONG_MOVIE, LONG_MOVIE_KEY, &[viewer.user.id])?;
+    rooms.push(room.id.clone());
+    audit.click("nav-home")?;
+    audit.wait_for("home-room-0")?;
+    audit.wait_for_artwork();
+    audit.capture(
+        "d-together-home",
+        "together-home",
+        "Home with a room to join",
+    )
+}
+
+fn libraries(audit: &mut Audit) -> AuditResult {
+    audit.click("nav-pin-1")?;
+    for (pivot, ready, id, screen) in [
+        (
+            "recommended",
+            "hub-0",
+            "d-lib-recommended",
+            "library-recommended",
+        ),
+        ("library", "poster-grid", "d-lib-library", "library"),
+        (
+            "collections",
+            "poster-grid",
+            "d-lib-collections",
+            "library-collections",
+        ),
+        (
+            "playlists",
+            "poster-grid",
+            "d-lib-playlists",
+            "library-playlists",
+        ),
+        (
+            "categories",
+            "category-0",
+            "d-lib-categories",
+            "library-categories",
+        ),
+    ] {
+        audit.click(&format!("library-pivot-{pivot}"))?;
+        audit.wait_for(ready)?;
+        audit.wait_for_artwork();
+        audit.capture(id, screen, screen)?;
+    }
+    audit.click("library-pivot-library")?;
+    audit.open_menu("library-filter")?;
+    audit.capture("d-lib-filter-menu", "library-filter-menu", "Filter menu")?;
+    audit.click("filter-list-0")?;
+    audit.wait_for("filter-value-1")?;
+    audit.capture("library-filter-values", "library-filter-values", "Genres")?;
+    audit.close_menu();
+    audit.open_menu("library-sort")?;
+    audit.capture("d-lib-sort-menu", "library-sort-menu", "Sort menu")?;
+    audit.close_menu();
+
+    audit.click("library-pivot-playlists")?;
+    audit.click("playlist-801")?;
+    audit.wait_for("playlist-item-0")?;
+    audit.wait_for_artwork();
+    audit.capture("d-playlist", "playlist", "Playlist")?;
+
+    audit.click("nav-pin-2")?;
+    audit.click("library-pivot-library")?;
+    audit.wait_for("poster-grid")?;
+    audit.wait_for_artwork();
+    audit.capture("d-lib-tv", "library-tv", "TV library")?;
+
+    audit.click("nav-more")?;
+    audit.click("nav-more-shelf-3")?;
+    audit.wait_for("guide-grid")?;
+    audit.wait_for_artwork();
+    audit.capture("d-live-tv", "live-tv", "Live TV guide")?;
+    audit.click("nav-back")
+}
+
+fn titles(audit: &mut Audit) -> AuditResult {
+    audit.click("nav-pin-1")?;
+    audit.click("library-pivot-library")?;
+    audit.open_title("First Light")?;
+    audit.capture("d-movie", "movie", "Movie")?;
+    audit.capture_full("d-movie-full", "movie-full", "Movie, whole page")?;
+    audit.open_menu("details-more")?;
+    audit.capture("d-movie-more", "movie-more", "Everything a movie offers")?;
+    audit.click("menu-get-info")?;
+    audit.wait_for("dialog")?;
+    audit.capture("d-movie-info", "movie-info", "Media Info")?;
+    audit.close_menu();
+    audit.open_menu("details-more")?;
+    audit.click("menu-add-to-playlist")?;
+    audit.wait_for("playlist-choices")?;
+    audit.capture("d-movie-playlist", "movie-playlist", "Add to Playlist")?;
+    audit.close_menu();
+
+    audit.click("nav-pin-1")?;
+    audit.open_title(LONG_MOVIE)?;
+    audit.capture(
+        "movie-long",
+        "movie-long",
+        "Movie with a 115 character title",
+    )?;
+
+    audit.click("nav-pin-2")?;
+    audit.click("library-pivot-library")?;
+    audit.open_title("Orbital")?;
+    audit.wait_for("tile-0-1")?;
+    audit.capture("d-show", "show", "Show with its seasons")?;
+    audit.capture_full(
+        "d-show-full",
+        "show-full",
+        "Show with its seasons, whole page",
+    )?;
+    audit.open("tile-0-0")?;
+    audit.wait_for_item()?;
+    audit.wait_for("episodes")?;
+    audit.capture("d-season", "season", "Season with its episodes")?;
+    audit.open("tile-0-0")?;
+    audit.wait_for_item()?;
+    audit.capture("d-episode", "episode", "Episode")
+}
+
+fn search_and_settings(audit: &mut Audit) -> AuditResult {
+    audit.click("nav-home")?;
+    audit.wait_for("hub-0")?;
+    audit.click("search")?;
+    audit.capture("d-search-empty", "search-empty", "Search palette")?;
+    audit.rt.update(|state, _| state.search_for("light"));
+    audit.wait("search results", |rt| rt.find("search-row-1").is_some())?;
+    audit.wait_for_artwork();
+    audit.capture("d-search-results", "search-results", "Search results")?;
+    audit.close_menu();
+
+    audit.open_menu("user-menu")?;
+    audit.click("menu-settings")?;
+    audit.capture("d-settings", "settings", "Appearance settings")?;
+    audit.capture_full(
+        "d-settings-full",
+        "settings-full",
+        "Appearance settings, whole page",
+    )?;
+    audit.click("add-theme")?;
+    audit.wait_for("dialog")?;
+    audit.capture("settings-add-theme", "settings-add-theme", "Add theme")?;
+    audit.close_menu();
+    let ocean = "swatch-builtin:ocean:";
+    let side = if audit.light { "light" } else { "dark" };
+    audit.click(&format!("{ocean}{side}"))?;
+    audit.capture("settings-ocean", "settings-ocean", "The Ocean theme")?;
+    audit.click(&format!("swatch-{side}"))?;
+    audit.click("settings-back")
+}
+
+fn player(audit: &mut Audit) -> AuditResult {
+    audit.click("nav-pin-1")?;
+    audit.click("library-pivot-library")?;
+    audit.open_title("First Light")?;
+    audit.click("details-play")?;
+    audit.wait("solo playback", |rt| {
+        has_player_frame(rt)
+            && rt
+                .state
+                .player
+                .as_ref()
+                .is_some_and(|(_, tel)| tel.duration_ms > 0)
+    })?;
+    // Pausing holds the frame and keeps the controls on screen.
+    audit.key(Key::Text(" ".into()));
+    audit.wait("playback to pause", |rt| rt.state.is_paused())?;
+    audit.capture("d-player", "player", "Player with its controls")?;
+    audit.open_menu("player-settings")?;
+    audit.capture("d-player-settings", "player-settings", "Player settings")?;
+    audit.click("setting-subtitles")?;
+    audit.wait_for("sub-off")?;
+    audit.capture("player-subtitles", "player-subtitles", "Subtitle choices")?;
+    audit.key(Key::Escape);
+    audit.key(Key::Escape);
+    audit.key(Key::Escape);
+    audit.wait("the player to close", |rt| rt.state.player.is_none())
+}
+
+fn up_next(audit: &mut Audit) -> AuditResult {
+    audit.click("nav-pin-2")?;
+    audit.click("library-pivot-library")?;
+    audit.open_title("Orbital")?;
+    audit.wait_for("tile-0-1")?;
+    audit.open("tile-0-0")?;
+    audit.wait_for_item()?;
+    audit.wait_for("episodes")?;
+    audit.click("tile-0-0-play")?;
+    audit.wait("the episode to play", |rt| {
+        has_player_frame(rt)
+            && rt
+                .state
+                .player
+                .as_ref()
+                .is_some_and(|(_, tel)| tel.duration_ms > 0)
+    })?;
+    // Paused, the countdown holds instead of moving on to the next episode.
+    audit.key(Key::Text(" ".into()));
+    audit.wait("playback to pause", |rt| rt.state.is_paused())?;
+    audit.rt.update(|state, _| state.seek_relative_ms(103_000));
+    audit.wait_for("up-next")?;
+    audit.capture("up-next", "up-next", "The next episode counting down")?;
+    audit.key(Key::Escape);
+    audit.wait("the player to close", |rt| rt.state.player.is_none())
+}
+
+fn watch_together(
+    audit: &mut Audit,
+    viewer: &Session,
+    friend: &Session,
+    rooms: &mut Vec<String>,
+) -> AuditResult {
+    audit.open_menu("details-more")?;
+    audit.wait("Watch Together to be ready", |rt| {
+        rt.find("menu-watch-together").is_some()
+    })?;
+    audit.click("menu-watch-together")?;
+    audit.wait_for("friends-list")?;
+    audit.wait_for_artwork();
+    audit.capture("d-invite", "invite", "Friends to invite")?;
+    let friends: Vec<String> = audit
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.key)
+        .filter(|key| {
+            key.strip_prefix("friend-")
+                .is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .take(2)
+        .collect();
+    for key in &friends {
+        audit.click(key)?;
+    }
+    audit.capture("invite-selected", "invite-selected", "Two friends chosen")?;
+    audit.click("friends-confirm")?;
+    audit.wait_for("lobby-hero")?;
+    audit.wait("everyone invited", |rt| {
+        rt.state.room.participants.len() == friends.len() + 1
+            && rt.state.room.phase == RoomPhase::Lobby
+    })?;
+    audit.wait_for_artwork();
+    audit.capture("d-lobby", "lobby", "Lobby with two people invited")?;
+    audit.click("room-leave")?;
+    audit.wait("the lobby to close", |rt| rt.state.room.room_id.is_empty())?;
+
+    // A second seat, so the room can start and then be left open behind the library.
+    for room in rooms.drain(..) {
+        friend.delete(&room)?;
+    }
+    let room = friend.create("First Light", "101", &[viewer.user.id])?;
+    rooms.push(room.id.clone());
+    let mut peer = Syncplay::connect(friend, room)?;
+    let deadline = Instant::now() + TIMEOUT;
+    while peer.state.phase == RoomPhase::Connecting {
+        peer.poll()?;
+        if Instant::now() >= deadline {
+            return Err("Timed out connecting the second viewer to the room.".into());
+        }
+    }
+    peer.ready(true)?;
+    audit.click("nav-home")?;
+    audit.wait(
+        "the new room",
+        |rt| matches!(rt.state.rooms(), [room] if room.title == "First Light"),
+    )?;
+    audit.click("home-room-0")?;
+    audit.wait_for("lobby-hero")?;
+    audit.click("nav-home")?;
+    audit.wait_for("transport-expand")?;
+    audit.wait_for_artwork();
+    audit.capture(
+        "room-docked",
+        "room-docked",
+        "Home while a room waits in its lobby",
+    )?;
+    audit.click("transport-expand")?;
+    // The host starts once everyone is here, which opens the player for them all.
+    let until = |audit: &mut Audit,
+                 peer: &mut Syncplay,
+                 what: &str,
+                 ready: fn(&Runtime<DesktopState>) -> bool|
+     -> AuditResult {
+        let deadline = Instant::now() + TIMEOUT;
+        while !ready(&audit.rt) {
+            peer.poll()?;
+            audit.step();
+            if Instant::now() >= deadline {
+                let room = &audit.rt.state.room;
+                return Err(format!(
+                    "Timed out waiting for {what}: {:?}, {:?}, {:?}",
+                    room.phase,
+                    room.participants
+                        .iter()
+                        .map(|p| (&p.display_name, p.is_present, p.is_ready))
+                        .collect::<Vec<_>>(),
+                    audit.rt.state.status
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    until(audit, &mut peer, "everyone to arrive", |rt| {
+        let room = &rt.state.room;
+        room.phase == RoomPhase::Lobby
+            && room.participants.iter().all(|p| p.is_present && p.is_ready)
+    })?;
+    peer.control(5_000, Some(false))?;
+    until(audit, &mut peer, "the room to start", |rt| {
+        rt.find("player-top-bar").is_some() && has_player_frame(rt)
+    })?;
+    audit.open_menu("transport-toggle-room")?;
+    audit.capture(
+        "player-room",
+        "player-room",
+        "Who is watching, over the video",
+    )?;
+    audit.click("room-leave")?;
+    audit.wait("the room to close", |rt| {
+        rt.state.room.room_id.is_empty() && rt.state.player.is_none()
+    })
 }
 
 /// Reruns this binary with a throwaway home, so the app never reads or writes the real downloads

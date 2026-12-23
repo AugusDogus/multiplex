@@ -1,0 +1,812 @@
+//! Menus: what can be done with a title, the library's type, filter and sort, the account, and
+//! the player's settings.
+use mpx_core_rs::LibraryFilter;
+use mpx_tokens::TypeRole;
+use rune::{Align, El, Side, Tx, col, el, icon, row, text};
+
+use super::{
+    a, c,
+    controls::{
+        BUTTON_H, Tone, button, enabled, floating, menu, menu_choice, menu_item, menu_label,
+        separator, sized_menu, switch,
+    },
+    detail, font,
+    icons::*,
+    library, lobby, note,
+    sidebar::{AVATAR, portrait},
+    spinner,
+};
+use crate::{
+    in_window::Setting,
+    live::{Command, LibraryCommand, QueueEnd},
+    metadata::{Kind, Metadata},
+    net::PinnedSource,
+    prefs::CaptionSize,
+    quality::{Quality, Speed},
+    state::{DesktopState, Menu, Panel, PlayerPane, TransportControl},
+    tokens::{self, palette as p, space, veil},
+};
+
+const PLAYER_MENU_W: f32 = space::XL * 12.0;
+const ROOM_MENU_W: f32 = space::XL * 14.0;
+const USER_MENU_W: f32 = space::XL * 9.0 + space::SM;
+/// Rows a submenu shows before it scrolls.
+const LIST_H: f32 = space::XL * 16.0;
+
+pub(super) fn open_menu(s: &DesktopState, open: &Menu) -> Option<El> {
+    Some(match open {
+        Menu::Item { anchor, item } => item_menu(s, anchor, item),
+        Menu::Library { anchor, source } => library_menu(s, anchor, source),
+        Menu::User => user_menu(s),
+        Menu::Type => type_menu(s),
+        Menu::Filter(list) => filter_menu(s, list.as_deref())?,
+        Menu::Sort => sort_menu(s)?,
+        Menu::Player(pane) => player_menu(s, *pane),
+        Menu::Room => room_menu(s),
+    })
+}
+
+/// Everything that can be done with a title, wherever its menu was opened. An action that needs
+/// the full item stays disabled until it arrives.
+fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
+    let view = s.item_view(&listed.rating_key);
+    let item = view.map_or(listed, |view| &view.page.item);
+    let kind = item.kind();
+    let key = item.rating_key.clone();
+    let video = matches!(
+        kind,
+        Kind::Movie | Kind::Show | Kind::Season | Kind::Episode
+    );
+    let target = s.play_target(&key).cloned();
+    let action = |id: &str, label: &str, press: Box<dyn Fn(&mut DesktopState)>| {
+        menu_item(format!("menu-{id}"), None, label, press)
+    };
+    let mut rows = vec![];
+    if video {
+        let room = target.clone();
+        rows.push(enabled(
+            action(
+                "watch-together",
+                "Watch Together",
+                Box::new(move |s| {
+                    s.panel = Panel::Closed;
+                    s.watch_together(room.clone())
+                }),
+            ),
+            target.is_some(),
+        ));
+    }
+    if video || matches!(kind, Kind::Album | Kind::Track) {
+        for (id, label, end) in [
+            ("play-next", "Play Next", QueueEnd::Next),
+            ("add-to-queue", "Add to Queue", QueueEnd::Last),
+        ] {
+            let key = key.clone();
+            rows.push(enabled(
+                action(id, label, Box::new(move |s| s.queue(&key, end))),
+                s.can_queue(item),
+            ));
+        }
+    }
+    if s.is_live() && kind != Kind::Playlist {
+        let add = item.clone();
+        rows.push(action(
+            "add-to-playlist",
+            "Add to Playlist",
+            Box::new(move |s| s.add_to_playlist(&add)),
+        ));
+    }
+    if let Some(discover) = s.discover_key(item) {
+        let listed = s.is_on_watchlist(&discover);
+        rows.push(action(
+            "watchlist",
+            if listed {
+                "Remove from Watchlist"
+            } else {
+                "Add to Watchlist"
+            },
+            Box::new(move |s| s.set_watchlist(discover.clone(), !listed)),
+        ));
+    }
+    if detail::is_markable(item) && (item.is_watched() || item.progress() > 0) {
+        let key = key.clone();
+        rows.push(action(
+            "mark-unwatched",
+            "Mark Unwatched",
+            Box::new(move |s| {
+                s.panel = Panel::Closed;
+                s.send(Command::Watched(key.clone(), false))
+            }),
+        ));
+    }
+    if matches!(kind, Kind::Movie | Kind::Episode) {
+        let saved = s.downloads.rows.iter().any(|row| row.key == key);
+        let ready = target.is_some() && !saved && s.downloads.transfer.is_none();
+        rows.push(enabled(
+            action(
+                "download",
+                if saved { "Downloaded" } else { "Download" },
+                Box::new(move |s| {
+                    s.panel = Panel::Closed;
+                    if let Some(item) = &target {
+                        s.send(Command::Download(Box::new(item.clone())));
+                    }
+                }),
+            ),
+            ready,
+        ));
+    }
+    let info = key.clone();
+    rows.push(enabled(
+        action(
+            "get-info",
+            "Get Info",
+            Box::new(move |s| s.show_info(info.clone())),
+        ),
+        !item.media.is_empty(),
+    ));
+    if s.in_continue_watching(item) {
+        rows.push(action(
+            "remove-recent",
+            "Remove from Continue Watching",
+            Box::new(move |s| {
+                s.panel = Panel::Closed;
+                s.library_command(LibraryCommand::RemoveRecent(key.clone()))
+            }),
+        ));
+    }
+    menu(
+        anchor,
+        Side::Bottom,
+        Align::End,
+        &format!("Actions for {}", listed.title),
+        rows,
+    )
+}
+
+fn library_menu(s: &DesktopState, anchor: &str, source: &std::sync::Arc<PinnedSource>) -> El {
+    let pinned = s.is_pinned(source);
+    let (glyph, label) = if pinned {
+        (&ICON_UNPIN, "Unpin")
+    } else {
+        (&ICON_PIN, "Pin")
+    };
+    let toggled = source.clone();
+    menu(
+        anchor,
+        Side::Bottom,
+        Align::End,
+        &format!("{} options", source.title),
+        vec![menu_item("menu-pin", Some(glyph), label, move |s| {
+            s.panel = Panel::Closed;
+            s.toggle_pin(&toggled)
+        })],
+    )
+}
+
+fn user_menu(s: &DesktopState) -> El {
+    let link = |key: &'static str, glyph, label: &str, url: &'static str| {
+        menu_item(key, Some(glyph), label, |s| s.panel = Panel::Closed)
+            .role("link")
+            .chain_on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+                if let Err(error) = tx.open_url(url) {
+                    s.status = format!("Could not open the browser. {error} Visit {url} yourself.");
+                }
+            })
+    };
+    let mut rows = vec![];
+    if let Some(account) = &s.account {
+        rows.push(
+            row()
+                .w_full()
+                .items_center()
+                .gap(space::SM)
+                .px(space::XS)
+                .py(space::SM)
+                .child(portrait(
+                    s,
+                    account.name(),
+                    account.thumb.as_deref(),
+                    AVATAR,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(
+                            text(account.name().to_owned())
+                                .font(font(TypeRole::Caption, 100.0))
+                                .color(c(p().text_primary))
+                                .truncate(),
+                        )
+                        .children(account.email.as_ref().map(|email| {
+                            text(email.clone())
+                                .font(font(TypeRole::Overline, 0.0))
+                                .color(c(p().text_secondary))
+                                .truncate()
+                        })),
+                ),
+        );
+        rows.push(separator());
+        let (plan, url) = account.plan();
+        rows.push(link("menu-plan", &ICON_SPARKLES, plan, url));
+        rows.push(separator());
+    }
+    if s.profiles.len() > 1 {
+        let current = s.account.as_ref().and_then(|account| account.uuid.as_ref());
+        for profile in &s.profiles {
+            let chosen = profile.clone();
+            let mut entry = menu_choice(
+                format!("profile-{}", profile.uuid),
+                current == Some(&profile.uuid),
+                profile.title.clone(),
+                move |s| s.switch_profile(chosen.clone()),
+            );
+            if profile.protected {
+                entry = entry.child(
+                    icon(&ICON_LOCK, space::MD)
+                        .role("img")
+                        .label("Needs a PIN")
+                        .color(c(p().text_tertiary)),
+                );
+            }
+            rows.push(entry);
+        }
+        rows.push(separator());
+    }
+    if s.account.is_some() {
+        rows.push(link(
+            "menu-account",
+            &ICON_ACCOUNT,
+            "Account",
+            "https://app.plex.tv/desktop/#!/settings/account",
+        ));
+        rows.push(link(
+            "menu-billing",
+            &ICON_BILLING,
+            "Billing",
+            "https://clients.plex.tv/users/payments",
+        ));
+        rows.push(separator());
+    }
+    rows.push(menu_item(
+        "menu-settings",
+        Some(&ICON_SETTINGS),
+        "Settings",
+        DesktopState::open_settings,
+    ));
+    rows.push(separator());
+    rows.push(menu_item(
+        "menu-log-out",
+        Some(&ICON_LOG_OUT),
+        "Log out",
+        |s| {
+            s.panel = Panel::Closed;
+            s.send(Command::SignOut)
+        },
+    ));
+    sized_menu(
+        "user-menu",
+        Side::Right,
+        Align::End,
+        "Account",
+        Some(USER_MENU_W),
+        rows,
+    )
+}
+
+fn type_menu(s: &DesktopState) -> El {
+    let active = s.library.query.as_ref().map(|query| query.number());
+    let rows = s.library.meta.grids().map(|(kind, number)| {
+        menu_choice(
+            format!("type-{number}"),
+            active == Some(number),
+            kind.title.clone(),
+            move |s| s.choose_type(number),
+        )
+    });
+    menu(
+        "library-type",
+        Side::Bottom,
+        Align::Start,
+        "Type",
+        rows.collect(),
+    )
+}
+
+/// The switches and lists a library can be filtered by, with the open list beside its row.
+fn filter_menu(s: &DesktopState, open: Option<&str>) -> Option<El> {
+    let query = s.library.query.as_ref()?;
+    let active = s.library.active_type()?;
+    let submenu = |key: Option<String>| {
+        move |s: &mut DesktopState, on: bool, _: &mut Tx| {
+            if on {
+                s.panel = Panel::Menu(Menu::Filter(key.clone()));
+            }
+        }
+    };
+    let mut rows = vec![
+        menu_choice(
+            "filter-all",
+            !query.is_filtered(),
+            "All",
+            DesktopState::clear_filters,
+        )
+        .on_hover_change(submenu(None)),
+    ];
+    rows.extend(active.switches().map(|filter| {
+        let key = filter.key.clone();
+        let id = filter.filter.clone();
+        menu_choice(
+            format!("filter-{key}"),
+            query.value(&filter.filter) == Some("1"),
+            filter.title.clone(),
+            move |s| s.toggle_filter(&id, "1"),
+        )
+        .on_hover_change(submenu(None))
+    }));
+    let lists: Vec<_> = active.lists().collect();
+    if !lists.is_empty() {
+        rows.push(separator());
+    }
+    // How far down the open list's row is, so its values start beside it.
+    let mut offset = 0.0;
+    let row_h = space::XL + space::XS;
+    let mut values = None;
+    for (i, filter) in lists.into_iter().enumerate() {
+        let is_open = open == Some(&*filter.key);
+        if is_open {
+            offset = (rows.len() - 1) as f32 * row_h + separator_h();
+            values = Some(filter_values(s, filter, query.value(&filter.filter)));
+        }
+        let key = filter.key.clone();
+        let chosen = query.value(&filter.filter).is_some();
+        let entry = menu_item(format!("filter-list-{i}"), None, filter.title.clone(), {
+            let key = key.clone();
+            move |s| s.panel = Panel::Menu(Menu::Filter(Some(key.clone())))
+        })
+        .children(chosen.then(|| icon(&ICON_CHECK, space::MD).color(c(p().text_primary))))
+        .child(icon(&ICON_CHEVRON_RIGHT, space::LG).color(c(p().text_secondary)))
+        .on_hover_change(submenu(Some(key)));
+        rows.push(if is_open {
+            entry.fill(a(p().text_primary, veil::SOFT))
+        } else {
+            entry
+        });
+    }
+    let main = surface("Filter", rows).min_w(space::XL * 6.0);
+    Some(
+        row()
+            .key("menu")
+            .role("menu")
+            .label("Filter")
+            .modal(true, DesktopState::dismiss_panel)
+            .anchored("library-filter", Side::Bottom, Align::Start, space::XS)
+            .items_start()
+            .gap(space::XS)
+            .child(main)
+            .children(values.map(|list| list.mt(offset))),
+    )
+}
+
+/// Height of a menu separator with its margins.
+const fn separator_h() -> f32 {
+    space::LINE + space::XS * 2.0
+}
+
+fn surface(label: &str, rows: Vec<El>) -> El {
+    floating(
+        col()
+            .role("group")
+            .label(label.to_owned())
+            .padding(space::XS),
+        tokens::tile_radius(),
+    )
+    .children(rows)
+}
+
+fn filter_values(s: &DesktopState, filter: &LibraryFilter, chosen: Option<&str>) -> El {
+    let rows = match s.library.values(filter) {
+        None => vec![
+            el().w_full()
+                .h(space::XL * 2.0)
+                .center()
+                .role("status")
+                .label(format!("Loading {}", filter.title))
+                .child(spinner(space::LG).color(c(p().text_secondary))),
+        ],
+        Some([]) => vec![note("Nothing to choose").padding(space::SM)],
+        Some(values) => values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let (id, key) = (filter.filter.clone(), value.key.clone());
+                menu_choice(
+                    format!("filter-value-{i}"),
+                    chosen == Some(&*value.key),
+                    value.title.clone(),
+                    move |s| s.toggle_filter(&id, &key),
+                )
+            })
+            .collect(),
+    };
+    surface(&filter.title, rows)
+        .key("filter-values")
+        .min_w(space::XL * 6.0)
+        .max_h(LIST_H)
+        .scroll(rune::ScrollSpec::default())
+}
+
+fn sort_menu(s: &DesktopState) -> Option<El> {
+    let query = s.library.query.as_ref()?;
+    let active = s.library.active_type()?;
+    let rows = active.sorts.iter().enumerate().map(|(i, sort)| {
+        let on = query.sorts_by(sort);
+        let chosen = sort.clone();
+        menu_item(format!("sort-{i}"), None, sort.title.clone(), move |s| {
+            s.choose_sort(&chosen)
+        })
+        .role("menuitemradio")
+        .checked(on)
+        .children(on.then(|| {
+            icon(library::direction_icon(query.direction()), space::LG).color(c(p().text_primary))
+        }))
+    });
+    Some(menu(
+        "library-sort",
+        Side::Bottom,
+        Align::Start,
+        "Sort",
+        rows.collect(),
+    ))
+}
+
+/// One line of the player's settings: its name, its value now, and a way into its choices.
+fn setting(label: &str, value: String, pane: Option<PlayerPane>) -> El {
+    let base = row()
+        .w_full()
+        .h(BUTTON_H)
+        .items_center()
+        .gap(space::MD)
+        .px(space::MD)
+        .radius(space::SM - space::XS / 2.0)
+        .child(
+            text(label.to_owned())
+                .font(font(TypeRole::Caption, 0.0))
+                .color(c(p().text_primary)),
+        )
+        .child(
+            row().grow(1.0).min_w(0.0).justify_end().child(
+                text(value.clone())
+                    .shrink()
+                    .min_w(0.0)
+                    .font(font(TypeRole::Overline, 0.0))
+                    .color(c(p().text_secondary))
+                    .truncate(),
+            ),
+        );
+    match pane {
+        Some(pane) => base
+            .key(format!(
+                "setting-{}",
+                label.to_lowercase().replace(' ', "-")
+            ))
+            .role("menuitem")
+            .label(format!("{label}, {value}"))
+            .focusable(true)
+            .hover(a(p().text_primary, veil::SOFT))
+            .on_press(move |s: &mut DesktopState| s.panel = Panel::Menu(Menu::Player(pane)))
+            .child(icon(&ICON_CHEVRON_RIGHT, space::LG).color(c(p().text_secondary))),
+        None => base,
+    }
+}
+
+/// `Normal`, `.5x`, `1.25x`.
+pub(super) fn speed_label(rate: f64) -> String {
+    if rate == 1.0 {
+        return "Normal".into();
+    }
+    let rate = rate.to_string();
+    format!("{}x", rate.strip_prefix('0').unwrap_or(&rate))
+}
+
+/// Audio or subtitle tracks as the player numbers them.
+struct Track {
+    id: u64,
+    label: String,
+    selected: bool,
+    setting: Setting,
+}
+
+/// Tracks of one kind. Two with the same name are told apart by number.
+fn tracks(s: &DesktopState, kind: u8) -> Vec<Track> {
+    let mut seen = std::collections::HashMap::new();
+    let mut embedded = 0;
+    let streams = s.cinema.details.streams.iter();
+    streams
+        .filter(|stream| stream.stream_type == kind)
+        .map(|stream| {
+            let mut label = stream.label();
+            let copies = seen.entry(label.clone()).or_insert(0);
+            *copies += 1;
+            if *copies > 1 {
+                label.push_str(&format!(" #{copies}"));
+            }
+            let (selected, setting) = if kind == 3 && stream.key.is_some() {
+                (
+                    s.cinema.external == Some(stream.id),
+                    Setting::External(stream.id),
+                )
+            } else {
+                let index = embedded;
+                embedded += 1;
+                if kind == 2 {
+                    (s.cinema.audio == index, Setting::Audio(index))
+                } else {
+                    (
+                        s.cinema.subtitle == Some(index),
+                        Setting::Subtitle(Some(index)),
+                    )
+                }
+            };
+            Track {
+                id: stream.id,
+                label,
+                selected,
+                setting,
+            }
+        })
+        .collect()
+}
+
+fn quality_label(s: &DesktopState, quality: Quality) -> String {
+    let media = s.cinema.details.item.as_ref();
+    match media.and_then(|item| item.media.first()) {
+        Some(media) if quality == Quality::Original => media.quality_label(),
+        _ => quality.label().into(),
+    }
+}
+
+/// The player's settings, each with its current value. A room's clock sets everyone's speed, and
+/// a downloaded file has only its own quality.
+fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
+    let configure = |setting: Setting| {
+        move |s: &mut DesktopState| {
+            s.send(Command::Configure(setting));
+            s.panel = Panel::Menu(Menu::Player(PlayerPane::Root));
+        }
+    };
+    let rate = s.player.as_ref().map_or(1.0, |(_, tel)| tel.playback_rate);
+    let chosen = |tracks: Vec<Track>, none: &str| {
+        let on = tracks.into_iter().find(|track| track.selected);
+        on.map_or_else(|| none.to_owned(), |track| track.label)
+    };
+    let (audio, subtitles) = (tracks(s, 2), tracks(s, 3));
+    let rows = match pane {
+        PlayerPane::Root => {
+            let video = s.video_settings_available();
+            let mut rows = vec![];
+            if video {
+                rows.push(setting(
+                    "Quality",
+                    quality_label(s, s.quality()),
+                    (!s.is_offline()).then_some(PlayerPane::Quality),
+                ));
+            }
+            if !s.in_room() {
+                rows.push(setting(
+                    "Playback Speed",
+                    speed_label(rate),
+                    Some(PlayerPane::Speed),
+                ));
+            }
+            if video {
+                let choices = audio.len() > 1;
+                rows.push(setting(
+                    "Audio Stream",
+                    chosen(audio, "Default"),
+                    choices.then_some(PlayerPane::Audio),
+                ));
+                rows.push(setting(
+                    "Subtitles",
+                    chosen(subtitles, "None"),
+                    Some(PlayerPane::Subtitles),
+                ));
+            }
+            if !s.is_offline() {
+                let on = s.prefs.auto_play;
+                rows.push(separator());
+                rows.push(
+                    row()
+                        .key("setting-auto-play")
+                        .role("switch")
+                        .label("Auto Play")
+                        .checked(on)
+                        .focusable(true)
+                        .on_press(move |s: &mut DesktopState| s.set_auto_play(!on))
+                        .w_full()
+                        .h(BUTTON_H)
+                        .items_center()
+                        .px(space::MD)
+                        .radius(space::SM - space::XS / 2.0)
+                        .hover(a(p().text_primary, veil::SOFT))
+                        .child(menu_label("Auto Play"))
+                        .child(switch(on)),
+                );
+            }
+            rows
+        }
+        PlayerPane::Quality => Quality::ALL
+            .into_iter()
+            .map(|quality| {
+                menu_choice(
+                    format!("quality-{}", quality.id()),
+                    s.quality() == quality,
+                    quality_label(s, quality),
+                    configure(Setting::Quality(quality)),
+                )
+            })
+            .collect(),
+        PlayerPane::Speed => Speed::RATES
+            .into_iter()
+            .filter_map(|choice| Some((choice, Speed::new(choice)?)))
+            .map(|(choice, speed)| {
+                menu_choice(
+                    format!("speed-{choice}"),
+                    rate == choice,
+                    speed_label(choice),
+                    configure(Setting::Speed(speed)),
+                )
+            })
+            .collect(),
+        PlayerPane::Audio => audio
+            .into_iter()
+            .map(|track| {
+                menu_choice(
+                    format!("stream-{}", track.id),
+                    track.selected,
+                    track.label,
+                    configure(track.setting),
+                )
+            })
+            .collect(),
+        PlayerPane::Subtitles => {
+            let none = menu_choice(
+                "sub-off",
+                !subtitles.iter().any(|track| track.selected),
+                "None",
+                configure(Setting::Subtitle(None)),
+            );
+            let tracks = subtitles.into_iter().map(|track| {
+                menu_choice(
+                    format!("stream-{}", track.id),
+                    track.selected,
+                    track.label,
+                    configure(track.setting),
+                )
+            });
+            let sizes = CaptionSize::ALL.into_iter().map(|size| {
+                menu_choice(
+                    format!("caption-{}", size.label().to_lowercase().replace(' ', "-")),
+                    s.prefs.caption_size == size,
+                    size.label(),
+                    move |s| s.set_caption_size(size),
+                )
+            });
+            let heading = text("Subtitle Size")
+                .px(space::MD)
+                .py(space::XS)
+                .font(font(TypeRole::Overline, 0.0))
+                .color(c(p().text_secondary));
+            std::iter::once(none)
+                .chain(tracks)
+                .chain([separator(), heading])
+                .chain(sizes)
+                .collect()
+        }
+    };
+    let title = match pane {
+        PlayerPane::Root => None,
+        PlayerPane::Quality => Some("Quality"),
+        PlayerPane::Speed => Some("Playback Speed"),
+        PlayerPane::Audio => Some("Audio Stream"),
+        PlayerPane::Subtitles => Some("Subtitles"),
+    };
+    let back = title.map(|title| {
+        menu_item("settings-back", Some(&ICON_CHEVRON_LEFT), title, |s| {
+            s.panel = Panel::Menu(Menu::Player(PlayerPane::Root))
+        })
+        .label(format!("Back from {title}"))
+        .h(BUTTON_H)
+    });
+    let rows = back
+        .into_iter()
+        .flat_map(|back| [back, separator()])
+        .chain(rows)
+        .collect();
+    sized_menu(
+        "player-settings",
+        Side::Top,
+        Align::End,
+        "Playback settings",
+        Some(PLAYER_MENU_W),
+        rows,
+    )
+}
+
+/// Who is in the room, over the video.
+fn room_menu(s: &DesktopState) -> El {
+    let status = s.room.sync_status();
+    let header = row()
+        .w_full()
+        .items_center()
+        .gap(space::SM)
+        .px(space::SM)
+        .py(space::SM)
+        .child(
+            text("Watch Together")
+                .grow(1.0)
+                .font(font(TypeRole::Caption, 200.0))
+                .color(c(p().text_primary)),
+        )
+        .child(
+            text(status)
+                .key("room-sync-status")
+                .font(font(TypeRole::Overline, 200.0))
+                .color(c(super::sync_color(status))),
+        );
+    let seats = (0..s.room.participants.len()).map(|i| lobby::seat(s, i).w_full());
+    let host = s.room.is_host();
+    let footer = row()
+        .w_full()
+        .gap(space::SM)
+        .px(space::XS)
+        .pt(space::SM)
+        .pb(space::XS)
+        .children(host.then(|| {
+            button(
+                "room-invite",
+                "Invite",
+                Some(&ICON_INVITE),
+                Tone::Secondary,
+                DesktopState::invite_friends,
+            )
+        }))
+        .child(lobby::copy_link(s))
+        .child(el().grow(1.0))
+        .child(button(
+            "room-leave",
+            "Leave",
+            Some(&ICON_LOG_OUT),
+            Tone::Secondary,
+            |s| {
+                s.panel = Panel::Closed;
+                s.send(Command::Leave)
+            },
+        ));
+    sized_menu(
+        TransportControl::ToggleRoom.key(),
+        Side::Top,
+        Align::End,
+        "Watch Together",
+        Some(ROOM_MENU_W),
+        std::iter::once(header)
+            .chain(seats)
+            .chain([footer])
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speeds_read_as_on_web() {
+        let labels: Vec<_> = Speed::RATES.into_iter().map(speed_label).collect();
+        assert_eq!(
+            labels,
+            [".5x", ".75x", "Normal", "1.25x", "1.5x", "1.75x", "2x"]
+        );
+    }
+}

@@ -2,7 +2,7 @@
 use crate::{
     live::Command,
     playback::SeekTarget,
-    state::{DesktopState, Panel},
+    state::{DesktopState, Found, Row},
 };
 use serde_json::{Value, json};
 use std::{
@@ -192,6 +192,18 @@ fn rpc(v: &Value, tx: &mpsc::SyncSender<Call>, wake: &rune::Waker) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
+/// Titles the search palette lists, with their place in it and the server each is on.
+fn titles(s: &DesktopState) -> impl Iterator<Item = (usize, &str, &crate::metadata::Metadata)> {
+    let hits = s.search_palette().map(|palette| palette.hits.as_slice());
+    hits.unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, hit)| match &hit.what {
+            Found::Title(item) => Some((i, hit.server.as_str(), &**item)),
+            Found::Person(_) => None,
+        })
+}
+
 impl Call {
     pub fn apply(self, state: &mut DesktopState) {
         let result = self.run(state);
@@ -202,16 +214,13 @@ impl Call {
         match self.name.as_str() {
             "get_state" => {
                 let player=s.player.as_ref().map(|(title,t)|json!({"title":title,"rating_key":t.media_key,"position_ms":t.position_ms,"duration_ms":t.duration_ms,"paused":s.is_paused(),"speed":t.playback_rate,"frames":t.presented_frames}));
-                let results = if let Panel::List { entries, .. } = &s.panel {
-                    entries
-                        .iter()
-                        .map(|e| json!({"rating_key":e.key(),"title":e.title()}))
-                        .collect::<Vec<_>>()
-                } else {
-                    vec![]
-                };
+                let results: Vec<_> = titles(s)
+                    .map(|(_, server, item)| {
+                        json!({"rating_key":item.rating_key,"title":item.title,"server":server})
+                    })
+                    .collect();
                 return Ok(
-                    json!({"server":s.server_name,"servers":s.servers.iter().map(|server| &server.name).collect::<Vec<_>>(),"selection":s.featured_item().map(|item|item.key()),"title":s.active_title,"player":player,"room_visible":s.show_room_panel,"results":results}),
+                    json!({"server":s.server_name,"servers":s.servers.iter().map(|server| &server.name).collect::<Vec<_>>(),"selection":s.featured_item().map(|item|item.key()),"title":s.active_title,"player":player,"room_visible":s.is_room_visible(),"results":results}),
                 );
             }
             _ if s.server_name.is_none() => return Err("Sign in and wait for the library"),
@@ -221,15 +230,13 @@ impl Call {
                     .map(str::trim)
                     .filter(|q| !q.is_empty() && q.len() <= 512)
                     .ok_or("Supply a search query")?;
-                s.panel = Panel::Closed;
-                s.send(Command::Search(q.into()));
+                s.search_for(q);
             }
             "select_item" => {
                 let key = args["rating_key"].as_str().ok_or("Supply a rating key")?;
-                if let Panel::List { entries, .. } = &s.panel
-                    && let Some(i) = entries.iter().position(|e| e.key() == key)
-                {
-                    s.choose_entry(i);
+                let found = titles(s).find(|(_, _, item)| item.rating_key == key);
+                if let Some(index) = found.map(|(index, _, _)| index) {
+                    s.choose_row(Row::Hit(index));
                 } else if let Some((tab, index)) = s.show_position(key) {
                     s.select_tile(tab, index);
                 } else {
@@ -257,7 +264,7 @@ impl Call {
                 let speed = args["speed"]
                     .as_f64()
                     .and_then(crate::quality::Speed::new)
-                    .ok_or("Choose 0.5, 0.75, 1, 1.25, 1.5 or 2")?;
+                    .ok_or("Choose 0.5, 0.75, 1, 1.25, 1.5, 1.75 or 2")?;
                 s.send(Command::Configure(crate::in_window::Setting::Speed(speed)));
             }
             "pause" if s.player.is_some() => s.send(Command::Pause(true)),
@@ -302,7 +309,7 @@ mod tests {
         let mut state = DesktopState::demo();
         state.server_name = Some("Test".into());
         state.status = "private-status".into();
-        let visible = state.show_room_panel;
+        let visible = state.is_room_visible();
         std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
             let requests=scope.spawn(||{
                 post(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"toggle_room"}}))?;

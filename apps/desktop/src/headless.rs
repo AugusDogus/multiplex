@@ -303,7 +303,6 @@ pub fn capture_player(
     let mut rt = headless_runtime(DEFAULT_WINDOW_SIZE, 1.);
     rt.state
         .hydrate(catalog, WatchTogetherState::empty(session.device(), &[]));
-    rt.state.show_room_panel = false;
     rt.state.show_transport_overlay = true;
     rt.state.cinema = crate::state::Cinema::new(
         rune::NativeSurface::new(),

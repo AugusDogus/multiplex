@@ -26,6 +26,10 @@ impl Store {
             scope: origin.map_or_else(|| "live".into(), |o| format!("emulator:{o}")),
         })
     }
+    /// Multiplex's own configuration folder, shared with preferences.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
     fn read(&self) -> Result<BTreeMap<String, String>> {
         let path = self.dir.join("session.json");
         match File::open(path) {

@@ -1,0 +1,380 @@
+//! Live TV: channels down the side, hours across the top, and a line at the current time.
+use gstreamer::glib;
+use mpx_core_rs::GuideWindow;
+use mpx_protocol::{EpgAiring, LiveTvChannel, MediaItem};
+use mpx_tokens::{Rgba8, TypeRole};
+use rune::{El, col, el, icon, row, text};
+
+use super::{
+    ART, a, browse, c,
+    controls::{Art, Tone, art_box, button, card_shadow},
+    font,
+    icons::*,
+    note, spinner,
+};
+use crate::{
+    artwork::{ArtSlot, ArtSource},
+    state::{DesktopState, GUIDE_HOURS},
+    tokens::{self, palette as p, space, veil},
+};
+
+const CHANNEL_W: f32 = space::XL * 8.0;
+const ROW_H: f32 = space::XL * 2.0 + space::LG;
+const HEADER_H: f32 = space::XL + space::SM;
+const LOGO: f32 = space::XL + space::LG;
+/// Programs narrower than this share of the grid have no room to be seen or pressed.
+const MIN_SPAN: f32 = 0.003;
+
+/// A moment on the viewer's own clock.
+fn local(at: u64) -> Option<glib::DateTime> {
+    glib::DateTime::from_unix_local(i64::try_from(at).ok()?).ok()
+}
+
+/// `1:00 AM`.
+fn clock(at: u64) -> String {
+    let time = local(at).and_then(|time| time.format("%-I:%M %p").ok());
+    time.map(Into::into).unwrap_or_default()
+}
+
+fn program_tint(channel: usize, program: usize) -> Rgba8 {
+    let tints = [ART.host, ART.sync_active, ART.live, ART.warning];
+    tints[(channel + program) % tints.len()]
+}
+
+pub(super) fn page(s: &DesktopState, width: f32) -> El {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let offset = local(now).map_or(0, |time| time.utc_offset().as_seconds());
+    let window = GuideWindow::new(now, offset, GUIDE_HOURS);
+    let channels: Vec<&LiveTvChannel> = s
+        .shelves
+        .get(s.selection.0)
+        .into_iter()
+        .flat_map(|shelf| &shelf.items)
+        .filter_map(|item| match item {
+            MediaItem::LiveTv(channel) => Some(channel),
+            _ => None,
+        })
+        .collect();
+    let body = if channels.is_empty() {
+        unavailable(s)
+    } else {
+        col()
+            .w_full()
+            .gap(space::LG)
+            .child(grid(s, &channels, window, now, width))
+            .children(s.guide.is_empty().then(|| unavailable(s)))
+    };
+    browse::scroller(
+        el().key("tv-guide")
+            .role("region")
+            .label("TV guide")
+            .w_full()
+            .child(body),
+    )
+}
+
+fn grid(
+    s: &DesktopState,
+    channels: &[&LiveTvChannel],
+    window: GuideWindow,
+    now: u64,
+    width: f32,
+) -> El {
+    let track = width - CHANNEL_W - space::LINE * 2.0;
+    let line = || a(p().text_primary, veil::SOFT);
+    let hour_w = track / GUIDE_HOURS as f32;
+    let hours = row()
+        .h(HEADER_H)
+        .children(window.hours().enumerate().map(|(i, hour)| {
+            let cell = el().w(hour_w).h_full().center().child(
+                text(clock(hour))
+                    .font(font(TypeRole::Caption, 100.0))
+                    .color(c(p().text_primary)),
+            );
+            if i == 0 {
+                cell
+            } else {
+                cell.child(
+                    el().pin(Some(0.0), Some(0.0), None, Some(0.0))
+                        .w(space::LINE)
+                        .fill(line()),
+                )
+            }
+        }));
+    let sidebar = col()
+        .w(CHANNEL_W)
+        .fill(a(p().surface3, veil::TRACK))
+        .child(
+            el().w_full().h(HEADER_H).center().child(
+                text("Today")
+                    .font(font(TypeRole::Body, 0.0))
+                    .color(c(p().text_primary)),
+            ),
+        )
+        .children(channels.iter().map(|channel| channel_button(s, channel)));
+    let lineup =
+        col()
+            .w(track)
+            .pb(space::XS)
+            .child(hours)
+            .children(channels.iter().enumerate().map(|(i, channel)| {
+                let airings = s
+                    .guide
+                    .iter()
+                    .filter(|airing| airing.channel_key == channel.channel_key);
+                programs(i, channel, airings, window, track)
+            }));
+    let mut guide = row()
+        .key("guide-grid")
+        .role("grid")
+        .label("Programs by channel and hour")
+        .w_full()
+        .radius(space::MD)
+        .fill(c(p().surface1))
+        .border(space::LINE, line())
+        .clip_rounded(space::MD)
+        .child(sidebar)
+        .child(el().w(space::LINE).self_stretch().fill(line()))
+        .child(lineup);
+    if let Some(at) = window.now(now) {
+        guide = guide.child(now_line(CHANNEL_W + space::LINE + at * track, now));
+    }
+    card_shadow(guide)
+}
+
+/// Marks the current time across every channel. It never takes a press.
+fn now_line(x: f32, now: u64) -> El {
+    let label_w = space::XL * 3.0 - space::XS;
+    el().key("guide-now")
+        .role("img")
+        .label(format!("Now, {}", clock(now)))
+        .pin(Some(x - label_w / 2.0), Some(0.0), None, Some(space::XS))
+        .w(label_w)
+        .inert()
+        .child(
+            el().pin(Some(0.0), Some(space::XS), None, None)
+                .w(label_w)
+                .py(space::XS)
+                .radius(space::XS)
+                .center()
+                .fill(c(p().accent))
+                .child(
+                    text(clock(now))
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(c(p().on_accent)),
+                ),
+        )
+        .child(
+            el().pin(
+                Some(label_w / 2.0 - space::LINE),
+                Some(space::XL + space::XS),
+                None,
+                Some(0.0),
+            )
+            .w(space::LINE * 2.0)
+            .fill(c(p().accent)),
+        )
+}
+
+fn channel_button(s: &DesktopState, channel: &LiveTvChannel) -> El {
+    let logo = channel.artwork.thumb.as_deref().filter(|_| s.is_live());
+    let logo = logo.map(|path| {
+        browse::wanted(
+            s,
+            &channel.channel_key,
+            mpx_protocol::MediaKind::LiveTv,
+            ArtSlot::Tile,
+            path,
+            ArtSource::Server,
+        )
+    });
+    let logo = match logo {
+        Some(art @ Art::Image(_)) => art_box(&art, LOGO, LOGO).radius(space::XS),
+        _ => el()
+            .size(LOGO, LOGO)
+            .radius(space::XS)
+            .center()
+            .fill(c(p().surface3))
+            .child(
+                text(channel.number.clone())
+                    .font(font(TypeRole::Caption, 300.0))
+                    .color(c(p().text_secondary))
+                    .truncate(),
+            ),
+    };
+    let key = channel.channel_key.clone();
+    row()
+        .key(format!("channel-{}", channel.channel_key))
+        .role("button")
+        .label(format!(
+            "Watch {}, channel {}",
+            channel.title, channel.number
+        ))
+        .focusable(true)
+        .on_press(move |s: &mut DesktopState| s.tune(&key))
+        .w_full()
+        .h(ROW_H)
+        .items_center()
+        .gap(space::MD)
+        .px(space::MD)
+        .hover(a(p().text_primary, veil::FAINT))
+        .child(logo)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(channel.title.clone())
+                        .font(font(TypeRole::Caption, 100.0))
+                        .color(c(p().text_primary))
+                        .truncate(),
+                )
+                .child(
+                    text(format!("Channel {}", channel.number))
+                        .font(font(TypeRole::Overline, 0.0))
+                        .color(c(p().text_secondary))
+                        .truncate(),
+                ),
+        )
+}
+
+fn programs<'a>(
+    row_index: usize,
+    channel: &LiveTvChannel,
+    airings: impl Iterator<Item = &'a EpgAiring>,
+    window: GuideWindow,
+    track: f32,
+) -> El {
+    let shown: Vec<_> = airings
+        .filter_map(|airing| {
+            let span = window.place(airing.starts_at_ms / 1000, airing.ends_at_ms / 1000)?;
+            (span.width >= MIN_SPAN).then_some((airing, span))
+        })
+        .collect();
+    let lane = el().w(track).h(ROW_H);
+    if shown.is_empty() {
+        return lane.padding(space::LINE * 2.0).child(
+            el().w_full()
+                .h_full()
+                .radius(space::XS)
+                .center()
+                .fill(a(p().surface3, veil::GLASS))
+                .child(note("No programming scheduled")),
+        );
+    }
+    lane.children(shown.into_iter().enumerate().map(|(i, (airing, span))| {
+        let ink = c(ART.text_primary);
+        let code = airing
+            .season_number
+            .zip(airing.episode_number)
+            .map(|(season, episode)| super::episode_code(season, episode));
+        let times = format!(
+            "{} to {}",
+            clock(airing.starts_at_ms / 1000),
+            clock(airing.ends_at_ms / 1000)
+        );
+        let about = [
+            Some(airing.title.clone()),
+            airing.subtitle.clone(),
+            code.clone(),
+            Some(times),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        let key = channel.channel_key.clone();
+        let tint = program_tint(row_index, i);
+        let gap = space::LINE * 2.0;
+        col()
+            .key(format!("airing-{}", airing.airing_id))
+            .role("button")
+            .label(about.clone())
+            .help(about)
+            .focusable(true)
+            .on_press(move |s: &mut DesktopState| s.tune(&key))
+            .pin(Some(span.left * track + gap), Some(gap), None, Some(gap))
+            .w((span.width * track - gap * 2.0).max(gap))
+            .min_w(0.0)
+            .clip_rounded(space::XS)
+            .radius(space::XS)
+            .padding(space::SM)
+            // The tint sits over black, so white text reads on it in either appearance.
+            .fill(tokens::mix(ART.canvas, tint, veil::GLASS))
+            .hover_fill(tokens::mix(ART.canvas, tint, veil::SCRIM))
+            .child(
+                text(airing.title.clone())
+                    .font(font(TypeRole::Caption, 200.0))
+                    .color(ink)
+                    .truncate(),
+            )
+            .children(code.map(|code| {
+                text(code)
+                    .font(font(TypeRole::Overline, 0.0))
+                    .color(ink)
+                    .truncate()
+            }))
+    }))
+}
+
+fn unavailable(s: &DesktopState) -> El {
+    let reading = s.is_reading_guide();
+    let refresh = button(
+        "guide-refresh",
+        "Refresh guide",
+        Some(&ICON_REFRESH),
+        Tone::Secondary,
+        DesktopState::reload_guide,
+    );
+    row()
+        .key("guide-unavailable")
+        .role("status")
+        .w_full()
+        .items_center()
+        .gap(space::LG)
+        .padding(space::LG)
+        .radius(tokens::tile_radius())
+        .fill(a(p().surface3, veil::TRACK))
+        .border(space::LINE, a(p().text_primary, veil::SOFT))
+        .child(if reading {
+            spinner(space::LG).color(c(p().text_secondary))
+        } else {
+            icon(&ICON_RADIO, space::LG).color(c(p().text_secondary))
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(if reading {
+                        "Reading the guide"
+                    } else {
+                        "Guide data unavailable"
+                    })
+                    .font(font(TypeRole::Body, 100.0))
+                    .color(c(p().text_primary)),
+                )
+                .child(note(
+                    "Channels still play. Your Plex server refreshes its guide on its own schedule.",
+                )),
+        )
+        .children((!reading).then_some(refresh))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn hours_read_as_a_twelve_hour_clock() -> TestResult {
+        let hour = clock(1_700_000_000 - 1_700_000_000 % 3600);
+        let (time, half) = hour.split_once(' ').ok_or("no half")?;
+        assert!(matches!(half, "AM" | "PM"), "{hour}");
+        assert!(!time.starts_with('0'), "{hour}");
+        Ok(())
+    }
+}

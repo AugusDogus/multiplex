@@ -4,8 +4,8 @@
 //! pair ([`KeyColors`]), so snapshots, the hero backdrop, shelf tiles, and the mock video surface
 //! all show distinct cinema art without network artwork or raw hex values.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use crate::{catalog::Catalog, net::Session};
@@ -56,8 +56,13 @@ pub enum ArtSlot {
     Backdrop,
     /// Shelf tile at the media kind's native aspect ratio.
     Tile,
+    /// 16:9 frame from an episode, or a category's artwork.
     Episode,
+    /// Square portrait of a person.
+    Avatar,
 }
+
+const AVATAR_PX: u32 = 160;
 
 const HUES: [Rgba8; 5] = [
     DARK.accent,
@@ -172,13 +177,14 @@ impl Artwork {
     pub const fn slot_size(slot: ArtSlot, kind: MediaKind) -> (u32, u32) {
         match slot {
             ArtSlot::Episode => (
-                primitive::HERO_BACKDROP.w * 16,
-                primitive::HERO_BACKDROP.h * 16,
+                primitive::HERO_BACKDROP.w * 40,
+                primitive::HERO_BACKDROP.h * 40,
             ),
             ArtSlot::Backdrop => (
                 primitive::HERO_BACKDROP.w * 64,
                 primitive::HERO_BACKDROP.h * 64,
             ),
+            ArtSlot::Avatar => (AVATAR_PX, AVATAR_PX),
             ArtSlot::Tile => {
                 let a = Self::tile_aspect(kind);
                 let unit = 384 / if a.w > a.h { a.w } else { a.h };
@@ -596,12 +602,26 @@ impl Artwork {
     }
 }
 
+/// Images kept before the least recently drawn ones are dropped. Scrolling a library of thousands
+/// must not hold every poster it passed.
+const MAX_IMAGES: usize = 600;
+
+struct Image {
+    pixels: Pixels,
+    drawn: Cell<u64>,
+}
+
 /// Per-session artwork cache keyed by rating key and slot.
 #[derive(Default)]
 pub struct ArtworkCache {
-    images: RefCell<HashMap<(String, ArtSlot), Pixels>>,
+    images: RefCell<HashMap<(String, ArtSlot), Image>>,
     /// Procedural fallbacks, kept apart so they never pass for artwork the server sent.
     painted: RefCell<HashMap<(String, ArtSlot), Pixels>>,
+    /// Images a view drew without, and every key ever asked for, so each is fetched once.
+    wanted: RefCell<Vec<ArtRequest>>,
+    asked: RefCell<HashSet<(String, ArtSlot)>>,
+    clock: Cell<u64>,
+    wake: Option<rune::Waker>,
 }
 
 impl ArtworkCache {
@@ -620,30 +640,86 @@ impl ArtworkCache {
         };
         let rgba = decoded.into_rgba8();
         let pixels = Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw());
+        let drawn = Cell::new(self.clock.get());
         self.images
             .borrow_mut()
-            .insert((item_key.to_owned(), slot), pixels);
+            .insert((item_key.to_owned(), slot), Image { pixels, drawn });
         true
+    }
+
+    /// The image for `request`, or `None` while it is fetched. A view asks by drawing, so only
+    /// what is on screen is ever loaded.
+    pub(crate) fn want(&self, request: ArtRequest) -> Option<Pixels> {
+        let found = self.loaded(&request.key, request.slot);
+        if found.is_none()
+            && self
+                .asked
+                .borrow_mut()
+                .insert((request.key.clone(), request.slot))
+        {
+            let mut wanted = self.wanted.borrow_mut();
+            wanted.push(request);
+            // One wake is enough for everything a frame asks for.
+            if wanted.len() == 1
+                && let Some(wake) = &self.wake
+            {
+                wake();
+            }
+        }
+        found
+    }
+
+    pub(crate) fn take_wanted(&self) -> Vec<ArtRequest> {
+        self.wanted.take()
+    }
+
+    /// Runs `wake` when a view draws without an image, so the app comes back to fetch it.
+    pub(crate) fn wake_with(&mut self, wake: Option<rune::Waker>) {
+        self.wake = wake;
+    }
+
+    /// Drops the images drawn longest ago. One that is needed again is asked for again.
+    fn trim(&self, limit: usize) {
+        let mut images = self.images.borrow_mut();
+        let Some(excess) = images.len().checked_sub(limit).filter(|n| *n > 0) else {
+            return;
+        };
+        let mut ages: Vec<_> = images
+            .iter()
+            .map(|(key, image)| (image.drawn.get(), key.clone()))
+            .collect();
+        ages.sort_unstable_by_key(|(drawn, _)| *drawn);
+        let mut asked = self.asked.borrow_mut();
+        for (_, key) in ages.into_iter().take(excess) {
+            images.remove(&key);
+            asked.remove(&key);
+        }
     }
 
     /// Returns (painting on first use) the artwork image for `item` in `slot`.
     pub fn pixels(&self, item: &MediaItem, slot: ArtSlot) -> Pixels {
         self.by_key(item.key(), item.media_kind(), slot)
     }
-    pub(crate) fn episode(&self, key: &str) -> Option<Pixels> {
-        self.loaded(key, ArtSlot::Episode)
-    }
     /// Artwork the server sent, never a painted fallback.
     pub(crate) fn loaded(&self, key: &str, slot: ArtSlot) -> Option<Pixels> {
-        self.images.borrow().get(&(key.to_owned(), slot)).cloned()
+        let images = self.images.borrow();
+        let image = images.get(&(key.to_owned(), slot))?;
+        self.clock.set(self.clock.get() + 1);
+        image.drawn.set(self.clock.get());
+        Some(image.pixels.clone())
     }
     pub(crate) fn extend(&self, other: Self) {
-        self.images.borrow_mut().extend(other.images.into_inner());
+        let arrived = other.images.into_inner();
+        for image in arrived.values() {
+            image.drawn.set(self.clock.get());
+        }
+        self.images.borrow_mut().extend(arrived);
+        self.trim(MAX_IMAGES);
     }
     pub(crate) fn by_key(&self, key: &str, kind: MediaKind, slot: ArtSlot) -> Pixels {
         let cache_key = (key.to_owned(), slot);
-        if let Some(found) = self.images.borrow().get(&cache_key) {
-            return found.clone();
+        if let Some(found) = self.loaded(key, slot) {
+            return found;
         }
         self.painted
             .borrow_mut()
@@ -757,22 +833,25 @@ pub(crate) fn fetch_room_posters(session: &Session, rooms: &[(String, String)]) 
     take_staged()
 }
 
-/// One tile image: the key it is stored under, the kind that sets its shape, and where it is.
+/// Which server an image comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TileRequest {
-    pub key: String,
-    pub kind: MediaKind,
-    pub path: String,
+pub(crate) enum ArtSource {
+    /// The connected server.
+    Server,
+    /// Another verified server, by machine identifier.
+    Machine(String),
+    /// A public image host: Watchlist posters and people's avatars.
+    Public,
 }
 
-/// Tiles for hubs, collections and playlists, from the connected server.
-pub(crate) fn fetch_tiles(session: &Session, tiles: &[TileRequest]) -> ArtworkCache {
-    let requests: Vec<_> = tiles
-        .iter()
-        .map(|t| (t.key.as_str(), t.kind, ArtSlot::Tile, &t.path))
-        .collect();
-    fetch_batch(session, &requests);
-    take_staged()
+/// One image: the key it is stored under, the shape it takes, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArtRequest {
+    pub key: String,
+    pub kind: MediaKind,
+    pub slot: ArtSlot,
+    pub path: String,
+    pub source: ArtSource,
 }
 
 /// Cache key for a Discover title, whose ids are unrelated to the server's rating keys.
@@ -780,29 +859,38 @@ pub(crate) fn discover_key(id: &str) -> String {
     format!("discover:{id}")
 }
 
-/// Posters for Watchlist titles the connected server does not have.
-pub(crate) fn fetch_discover_tiles(session: &Session, tiles: &[TileRequest]) -> ArtworkCache {
+/// Loads a few images at a time. Failures are skipped, and those tiles keep their icon.
+pub(crate) fn fetch(session: &Session, requests: &[ArtRequest]) -> ArtworkCache {
     std::thread::scope(|scope| {
-        let downloads: Vec<_> = tiles
+        let downloads: Vec<_> = requests
             .iter()
-            .map(|t| (t, scope.spawn(|| session.fetch_discover_image(&t.path))))
+            .map(|r| {
+                let download = scope.spawn(move || {
+                    let (w, h) = Artwork::fetch_size(r.slot, r.kind);
+                    match &r.source {
+                        ArtSource::Server => session.fetch_image(&r.path, w, h),
+                        ArtSource::Machine(machine) => session
+                            .switched(
+                                session
+                                    .server_index(machine)
+                                    .ok_or(crate::net::Error::Discovery)?,
+                            )?
+                            .fetch_image(&r.path, w, h),
+                        ArtSource::Public => session.fetch_public_image(&r.path),
+                    }
+                });
+                (r, download)
+            })
             .collect();
-        for (tile, download) in downloads {
+        for (request, download) in downloads {
             if let Ok(Ok(bytes)) = download.join() {
-                insert_encoded(&tile.key, ArtSlot::Tile, &bytes);
+                insert_encoded(&request.key, request.slot, &bytes);
             }
         }
     });
     take_staged()
 }
 
-pub(crate) fn prefetch_episodes(session: &Session, entries: &[(String, String)]) {
-    let requests: Vec<_> = entries
-        .iter()
-        .map(|(key, path)| (key.as_str(), MediaKind::Tv, ArtSlot::Episode, path))
-        .collect();
-    fetch_batch(session, &requests);
-}
 fn fetch_batch(session: &Session, requests: &[(&str, MediaKind, ArtSlot, &String)]) {
     // Keep connections and buffered responses bounded even for large libraries.
     for batch in requests.chunks(4) {
@@ -907,6 +995,43 @@ fn fbm(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn poster(key: &str) -> ArtRequest {
+        ArtRequest {
+            key: key.into(),
+            kind: MediaKind::Movie,
+            slot: ArtSlot::Tile,
+            path: format!("/thumb/{key}"),
+            source: ArtSource::Server,
+        }
+    }
+
+    #[test]
+    fn a_drawn_image_is_fetched_once_and_the_oldest_are_dropped() -> TestResult {
+        let cache = ArtworkCache::default();
+        let mut png = Cursor::new(vec![]);
+        image::DynamicImage::new_rgb8(2, 3).write_to(&mut png, image::ImageFormat::Png)?;
+        assert!(cache.want(poster("1")).is_none());
+        assert!(cache.want(poster("1")).is_none());
+        assert_eq!(cache.take_wanted(), [poster("1")]);
+        for key in ["1", "2", "3"] {
+            assert!(cache.insert_encoded(key, ArtSlot::Tile, png.get_ref()));
+        }
+        // 1 was drawn most recently, so 2 and 3 are older.
+        cache.want(poster("2"));
+        cache.want(poster("3"));
+        assert!(cache.want(poster("1")).is_some());
+        cache.take_wanted();
+        cache.trim(1);
+        assert!(cache.loaded("1", ArtSlot::Tile).is_some());
+        assert!(cache.loaded("3", ArtSlot::Tile).is_none());
+        // A dropped image can be asked for again.
+        cache.want(poster("3"));
+        assert_eq!(cache.take_wanted(), [poster("3")]);
+        Ok(())
+    }
 
     #[test]
     fn plex_images_replace_fallbacks_and_survive_bad_responses()
