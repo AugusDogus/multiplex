@@ -96,7 +96,7 @@ struct TVDetailView: View {
         case "photoalbum":
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: TVFrame.gap), count: 4), spacing: TVFrame.gap) {
                 ForEach(children) { photo in
-                    TVItemTile(item: photo, shape: .photo, width: TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth(columns: 4))
+                    TVItemTile(item: photo, shape: .photo, width: TVFrame.columnWidth(columns: 4))
                 }
             }
             .padding(.horizontal, TVFrame.inset)

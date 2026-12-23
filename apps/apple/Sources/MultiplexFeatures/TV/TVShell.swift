@@ -193,16 +193,12 @@ private struct TVDownloadsView: View {
     var body: some View {
         let entries = app.downloads.entries
         TVGridPage(notice: entries.isEmpty ? .message(Self.empty) : nil) {
-            EmptyView()
-        } controls: {
-            EmptyView()
-        } content: {
             ForEach(entries) { entry in
                 TVTile(
                     label: entry.item.detailTitle,
                     artwork: app.artwork(entry.item.posterPath, width: TVFrame.still, aspect: MultiplexTile.Shape.poster.aspect),
                     shape: .poster,
-                    width: TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth(),
+                    width: TVFrame.columnWidth(),
                     progress: progress(entry),
                     caption: TVCaption(title: entry.item.detailTitle, detail: status(entry)),
                     spotlight: app.spotlight(for: entry.item)

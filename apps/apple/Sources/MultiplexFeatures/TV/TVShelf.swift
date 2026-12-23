@@ -4,11 +4,10 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Tabs, the focused item's title block, and shelves that scroll one at a time into the same place.
-struct TVShelfPage<Tabs: View, Shelves: View>: View {
+/// The focused item's title block, and shelves that scroll one at a time into the same place.
+struct TVShelfPage<Shelves: View>: View {
     var resting: TVSpotlight?
     var isLoading = false
-    @ViewBuilder let tabs: () -> Tabs
     @ViewBuilder let shelves: () -> Shelves
     @State private var position = ScrollPosition(edge: .top)
     @Environment(\.multiplexTheme) private var theme
@@ -36,7 +35,6 @@ struct TVShelfPage<Tabs: View, Shelves: View>: View {
                 .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight - TVFrame.shelfTop)
             }
             .offset(y: TVFrame.shelfTop)
-            tabs()
         }
     }
 }
@@ -54,12 +52,6 @@ private struct HoldsShelfInPlace: ViewModifier {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                 if let shelf = stage?.shelf { scroller.scrollTo(shelf, anchor: .top) }
             }
-    }
-}
-
-extension TVShelfPage where Tabs == EmptyView {
-    init(resting: TVSpotlight? = nil, isLoading: Bool = false, @ViewBuilder shelves: @escaping () -> Shelves) {
-        self.init(resting: resting, isLoading: isLoading, tabs: { EmptyView() }, shelves: shelves)
     }
 }
 
@@ -197,7 +189,8 @@ struct TakesStage: ViewModifier {
 
 /// A library item: its artwork, its progress, and the actions behind a long press.
 struct TVItemTile: View {
-    let item: MediaItem
+    /// `nil` while it is still loading: the tile is there, and can have focus, before its item is.
+    let item: MediaItem?
     var shape: MultiplexTile.Shape = .poster
     var width: CGFloat?
     var captioned = false
@@ -210,20 +203,20 @@ struct TVItemTile: View {
     var body: some View {
         let width = width ?? TVFrame.tileWidth(for: shape)
         TVTile(
-            label: [item.detailTitle, item.detailSubtitle].compactMap { $0 }.joined(separator: ", "),
-            artwork: app.artwork(ItemTile.artworkPath(for: item, shape: shape), width: width * displayScale, aspect: shape.aspect, from: source),
+            label: item.map { [$0.detailTitle, $0.detailSubtitle].compactMap { $0 }.joined(separator: ", ") } ?? "Loading",
+            artwork: app.artwork(item.flatMap { ItemTile.artworkPath(for: $0, shape: shape) }, width: width * displayScale, aspect: shape.aspect, from: source),
             shape: shape,
             width: width,
-            progress: item.progressFraction,
-            badge: item.playable == .live ? .live : nil,
-            caption: captioned ? caption : nil,
-            spotlight: app.spotlight(for: item, on: source),
-            action: action ?? { app.open(item, on: source) }
+            progress: item?.progressFraction,
+            badge: item?.playable == .live ? .live : nil,
+            caption: captioned ? item.map(caption) ?? TVCaption(title: " ") : nil,
+            spotlight: item.map { app.spotlight(for: $0, on: source) },
+            action: action ?? { if let item { app.open(item, on: source) } }
         ) {
-            if item.isWatched, item.tracksWatchedState { TVWatchedMark() }
+            if let item, item.isWatched, item.tracksWatchedState { TVWatchedMark() }
         }
         .contextMenu {
-            if MediaItemMenu.applies(to: item), source == nil || source == app.server {
+            if let item, MediaItemMenu.applies(to: item), source == nil || source == app.server {
                 if action != nil {
                     Button("Details", systemImage: "info.circle") { app.open(item) }
                 }
@@ -232,7 +225,7 @@ struct TVItemTile: View {
         }
     }
 
-    private var caption: TVCaption {
+    private func caption(_ item: MediaItem) -> TVCaption {
         let detail = switch item.type {
         case "episode": [item.episodeCode, item.title].compactMap { $0 }.joined(separator: " · ")
         case "season": item.title

@@ -36,12 +36,18 @@ enum Loadable<Value: Sendable>: Sendable {
 @MainActor
 @Observable
 final class LibraryModel {
+    static let pageSize = 60
+
     let section: LibrarySection
     var tab = LibraryTab.recommended
     private(set) var query: LibraryQuery
     private(set) var types: [LibraryType] = []
     private(set) var values: [LibraryFilter: Loadable<[LibraryFilterValue]>] = [:]
+    #if os(tvOS)
+    let slots = LibrarySlots()
+    #else
     let pages = PagedItems()
+    #endif
     /// First letters of every title, while the list is sorted by title.
     private(set) var letters: [LibraryLetter] = []
     private(set) var hubs = Loadable<[SearchHub]>.loading
@@ -61,8 +67,12 @@ final class LibraryModel {
     func setQuery(_ next: LibraryQuery) {
         guard next != query else { return }
         query = next
-        pages.reset()
         letters = []
+        #if os(tvOS)
+        slots.reset()
+        #else
+        pages.reset()
+        #endif
         Task { await loadPage() }
     }
 
@@ -79,7 +89,11 @@ final class LibraryModel {
             if hubs.value == nil { await loadHubs() }
         case .library:
             if types.isEmpty { await loadTypes() }
+            #if os(tvOS)
+            if slots.total == nil { await loadPage() }
+            #else
             if pages.items.isEmpty { await loadPage() }
+            #endif
         case .collections:
             if collections.value == nil { await loadCollections() }
         case .playlists:
@@ -94,7 +108,11 @@ final class LibraryModel {
         switch tab {
         case .recommended: await loadHubs()
         case .library:
+            #if os(tvOS)
+            await slots.refresh { start in await page(start) }
+            #else
             await pages.refresh { start in await page(start) }
+            #endif
         case .collections: await loadCollections()
         case .playlists: await loadPlaylists()
         case .categories: await loadCategories()
@@ -102,13 +120,24 @@ final class LibraryModel {
     }
 
     func loadPage() async {
+        #if os(tvOS)
+        await loadPage(holding: 0)
+        #else
         await pages.loadNext { start in await page(start) }
+        #endif
     }
 
-    private func page(_ start: Int, size: Int = PagedItems.pageSize) async -> Result<LibraryPage, PlexError> {
+    #if os(tvOS)
+    /// Loads the page the item at `index` is on, unless it is loaded or on its way.
+    func loadPage(holding index: Int) async {
+        await slots.load(holding: index) { start in await page(start) }
+    }
+    #endif
+
+    private func page(_ start: Int) async -> Result<LibraryPage, PlexError> {
         let key = section.key, query = query
         return await app.fetch { ctx, server throws(PlexError) in
-            try await LibraryClient.browse(ctx, server, sectionKey: key, query: query, start: start, size: size)
+            try await LibraryClient.browse(ctx, server, sectionKey: key, query: query, start: start, size: Self.pageSize)
         }
     }
 
@@ -121,13 +150,6 @@ final class LibraryModel {
         }).value ?? []
         guard query == self.query else { return }
         letters = query.descending ? loaded.reversed() : loaded
-    }
-
-    /// The first item under `letter`, loading the list down to it first.
-    func item(startingAt letter: LibraryLetter) async -> MediaItem? {
-        let index = LibraryLetter.offset(of: letter, in: letters)
-        await pages.load(through: index) { start, size in await page(start, size: size) }
-        return pages.items.indices.contains(index) ? pages.items[index] : nil
     }
 
     /// Filters and sorts are extras: without them the grid still lists everything by title.

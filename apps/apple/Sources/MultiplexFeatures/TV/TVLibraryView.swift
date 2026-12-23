@@ -16,7 +16,11 @@ struct TVLibraryView: View {
     }
 
     var body: some View {
-        content(model)
+        // The tabs stay while what they show changes, or focus would fall off them at every switch.
+        TVScreen {
+            content(model)
+            TVLibraryTabs(model: model)
+        }
         .task {
             let current = model
             // Every tab loads now: switching never waits, and empty tabs are known and left out.
@@ -32,8 +36,6 @@ struct TVLibraryView: View {
         switch model.tab {
         case .recommended:
             TVShelfPage(resting: model.hubs.value?.first?.items.first.map { app.spotlight(for: $0) }, isLoading: model.hubs.isLoading) {
-                TVLibraryTabs(model: model)
-            } shelves: {
                 switch model.hubs {
                 case .loading: TVSkeletonShelf()
                 case let .failed(message): LoadFailure(message: message) { Task { await model.load(.recommended) } }.padding(.leading, TVFrame.inset)
@@ -69,10 +71,6 @@ struct TVLibraryView: View {
         @ViewBuilder tile: @escaping (Value) -> some View
     ) -> some View {
         TVGridPage(columns: columns, isLoading: state.isLoading, notice: state.failure.map { text in .failure(text) { Task { await model.load(model.tab) } } }) {
-            TVLibraryTabs(model: model)
-        } controls: {
-            EmptyView()
-        } content: {
             switch state {
             case .loading: TVSkeletonCells(columns: columns)
             case .failed: EmptyView()
@@ -110,16 +108,15 @@ enum TVGridNotice {
     case failure(String, retry: () -> Void)
 }
 
-/// Tabs, a row of controls, and a grid filling the rest of the screen.
-struct TVGridPage<Tabs: View, Controls: View, Content: View>: View {
+/// A row of controls and a grid filling the rest of the screen, with room for something on its right.
+struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
     var title: String?
     var columns = TVFrame.gridColumns
     var isLoading = false
     /// Shown in place of an empty grid.
     var notice: TVGridNotice?
-    var trailing: CGFloat = TVFrame.inset
-    @ViewBuilder let tabs: () -> Tabs
     @ViewBuilder let controls: () -> Controls
+    @ViewBuilder let trailing: () -> Trailing
     @ViewBuilder let content: () -> Content
     @State private var position = ScrollPosition(edge: .top)
     @Environment(\.multiplexTheme) private var theme
@@ -137,14 +134,11 @@ struct TVGridPage<Tabs: View, Controls: View, Content: View>: View {
                     spacing: theme.gap * 1.25
                 ) { content() }
                     .scrollTargetLayout()
-                    .padding(.leading, TVFrame.inset)
-                    .padding(.trailing, trailing)
-                    // Room for the lift of a focused tile in the first and last rows.
-                    .padding(.vertical, theme.gap)
+                    .padding(.horizontal, TVFrame.inset)
             }
+            // Room for the lift of a focused tile in whichever row is at the top.
+            .contentMargins(.vertical, theme.gap, for: .scrollContent)
             .scrollIndicators(.hidden)
-            // A focused row keeps clear of the bottom edge, captions and all, which brings it to the top.
-            .safeAreaPadding(.bottom, TVFrame.inset)
             // Rows stop whole at the top, never cut off under the controls.
             .scrollTargetBehavior(.viewAligned)
             .backToTop($position, isLoading: isLoading)
@@ -180,12 +174,15 @@ struct TVGridPage<Tabs: View, Controls: View, Content: View>: View {
             .frame(height: TVFrame.action)
             .padding(.leading, TVFrame.inset)
             .offset(y: Self.controlsTop)
-            tabs()
+            trailing().frame(width: TVFrame.screenWidth, alignment: .topTrailing)
         }
     }
 
-    static func columnWidth(columns: Int = TVFrame.gridColumns, trailing: CGFloat = TVFrame.inset) -> CGFloat {
-        (TVFrame.screenWidth - TVFrame.inset - trailing - TVFrame.gap * CGFloat(columns - 1)) / CGFloat(columns)
+}
+
+extension TVGridPage where Controls == EmptyView, Trailing == EmptyView {
+    init(columns: Int = TVFrame.gridColumns, isLoading: Bool = false, notice: TVGridNotice? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.init(columns: columns, isLoading: isLoading, notice: notice, controls: { EmptyView() }, trailing: { EmptyView() }, content: content)
     }
 }
 
@@ -196,7 +193,7 @@ struct TVSkeletonCells: View {
     var body: some View {
         let aspect = columns == TVFrame.gridColumns ? MultiplexTile.Shape.poster.aspect : MultiplexTile.Shape.still.aspect
         ForEach(0..<columns * 2, id: \.self) { index in
-            let block = SkeletonBlock(height: TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth(columns: columns) / CGFloat(aspect.ratio))
+            let block = SkeletonBlock(height: TVFrame.columnWidth(columns: columns) / CGFloat(aspect.ratio))
             if index == 0 { block.modifier(HoldsFocus()) } else { block }
         }
     }
@@ -205,93 +202,101 @@ struct TVSkeletonCells: View {
 /// Every item of the library, filtered and sorted, with a strip that jumps through the alphabet.
 private struct TVLibraryGrid: View {
     let model: LibraryModel
+    @State private var lastIndex = 0
+    @FocusState private var focused: Int?
 
     var body: some View {
-        let pages = model.pages
-        let shape = pages.items.first.map(MultiplexTile.Shape.hub(for:)) ?? .poster
+        let slots = model.slots
+        let shape = slots.item(at: 0).map(MultiplexTile.Shape.hub(for:)) ?? .poster
         ScrollViewReader { scroller in
-            TVGridPage(isLoading: pages.items.isEmpty && pages.failure == nil && pages.total != 0, notice: notice) {
-                ZStack(alignment: .topTrailing) {
-                    TVLibraryTabs(model: model)
-                    if model.letters.count > 1 {
-                        TVLetterStrip(letters: model.letters) { letter in
-                            guard let first = await model.item(startingAt: letter) else { return }
-                            withAnimation { scroller.scrollTo(first.id, anchor: .top) }
-                        }
+            TVGridPage(isLoading: slots.total == nil && slots.failure == nil, notice: notice) {
+                TVLibraryControls(model: model)
+            } trailing: {
+                if model.letters.count > 1 {
+                    TVLetterStrip(letters: model.letters, current: LibraryLetter.at(lastIndex, in: model.letters)) { letter in
+                        scroller.scrollTo(LibraryLetter.offset(of: letter, in: model.letters), anchor: .top)
                     }
                 }
-            } controls: {
-                TVLibraryControls(model: model)
             } content: {
-                if pages.items.isEmpty, notice == nil { TVSkeletonCells() }
-                ForEach(pages.items) { item in
-                    TVItemTile(item: item, shape: shape, width: Self.tileWidth, captioned: true)
-                        .onAppear {
-                            if item.ratingKey == pages.items.last?.ratingKey { Task { await model.loadPage() } }
+                if slots.total == nil, notice == nil { TVSkeletonCells() }
+                ForEach(0..<(slots.total ?? 0), id: \.self) { index in
+                    TVItemTile(item: slots.item(at: index), shape: shape, width: Self.tileWidth, captioned: true)
+                        .focused($focused, equals: index)
+                        .onChange(of: focused == index) { _, now in
+                            if now { withAnimation { scroller.scrollTo(index, anchor: .top) } }
                         }
+                        .onAppear { Task { await model.loadPage(holding: index) } }
                 }
             }
+        }
+        .onChange(of: focused) { _, now in
+            if let now { lastIndex = now }
         }
         .task(id: model.query) { await model.loadLetters() }
     }
 
     private var notice: TVGridNotice? {
-        guard model.pages.items.isEmpty else { return nil }
-        if let failure = model.pages.failure { return .failure(failure) { Task { await model.loadPage() } } }
-        return model.pages.total == 0 ? .message(LibraryTab.library.emptyMessage) : nil
+        if model.slots.total == 0 { return .message(LibraryTab.library.emptyMessage) }
+        guard model.slots.total == nil, let failure = model.slots.failure else { return nil }
+        return .failure(failure) { Task { await model.loadPage() } }
     }
 
-    private static let tileWidth = TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth()
+    private static let tileWidth = TVFrame.columnWidth()
 }
 
-/// `#` to `Z` down the right edge. Resting on a letter scrolls the grid to it.
+/// `#` to `Z` down the right edge: one control that Up and Down step through. Resting on a letter
+/// scrolls the grid to it.
 private struct TVLetterStrip: View {
     let letters: [LibraryLetter]
-    let jump: (LibraryLetter) async -> Void
-    @FocusState private var focused: LibraryLetter?
+    /// Where the grid is, which is where stepping starts.
+    let current: LibraryLetter?
+    let jump: (LibraryLetter) -> Void
+    @State private var chosen: LibraryLetter?
+    @FocusState private var isFocused: Bool
     @Environment(\.multiplexTheme) private var theme
 
     private static let settle = Duration.milliseconds(300)
 
     var body: some View {
         let height = (TVFrame.screenHeight - TVFrame.inset - TVFrame.safe) / CGFloat(max(letters.count, 27))
+        let marked = chosen ?? current
         VStack(spacing: 0) {
             ForEach(letters) { letter in
-                Button(letter.title) { Task { await jump(letter) } }
-                    .buttonStyle(TVLetterStyle(height: height))
-                    .focused($focused, equals: letter)
-                    .accessibilityLabel("Jump to \(letter.title)")
+                let isMarked = isFocused && letter == marked
+                Text(letter.title)
+                    .font(theme.fineFont.weight(.semibold))
+                    .foregroundStyle(isMarked ? theme.palette.onAccent.color : theme.palette.textSecondary.color)
+                    .frame(width: height * 1.6, height: height)
+                    .background(isMarked ? theme.palette.accent.color : .clear, in: Capsule())
             }
         }
-        .focusSection()
+        .focusable()
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            switch direction {
+            case .up: step(-1)
+            case .down: step(1)
+            default: break
+            }
+        }
+        .onChange(of: isFocused) { chosen = nil }
+        .task(id: chosen) {
+            guard let chosen else { return }
+            try? await Task.sleep(for: Self.settle)
+            if !Task.isCancelled { jump(chosen) }
+        }
         .padding(.top, TVFrame.inset)
         .padding(.trailing, TVFrame.safe / 2)
-        .task(id: focused) {
-            guard let focused else { return }
-            try? await Task.sleep(for: Self.settle)
-            if !Task.isCancelled { await jump(focused) }
-        }
+        .accessibilityElement()
+        .accessibilityLabel("Jump to a letter")
+        .accessibilityValue(marked?.title ?? "")
+        .accessibilityAdjustableAction { step($0 == .increment ? 1 : -1) }
     }
-}
 
-private struct TVLetterStyle: ButtonStyle {
-    let height: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration, height: height) }
-
-    private struct Label: View {
-        let configuration: Configuration
-        let height: CGFloat
-        @Environment(\.isFocused) private var isFocused
-        @Environment(\.multiplexTheme) private var theme
-
-        var body: some View {
-            configuration.label
-                .font(theme.fineFont.weight(.semibold))
-                .foregroundStyle(isFocused ? theme.palette.onAccent.color : theme.palette.textSecondary.color)
-                .frame(width: height * 1.6, height: height)
-                .background(isFocused ? theme.palette.accent.color : .clear, in: Capsule())
-        }
+    private func step(_ offset: Int) {
+        guard let marked = chosen ?? current ?? letters.first, let index = letters.firstIndex(of: marked) else { return }
+        chosen = letters[min(max(0, index + offset), letters.count - 1)]
     }
 }
 
@@ -317,7 +322,7 @@ private struct TVLibraryControls: View {
                 Menu(model.query.isFiltered ? "Filtered" : "All") { filters(type) }
             }
             if let type, !type.sorts.isEmpty { sorts(type) }
-            if let total = model.pages.total, total > 0 {
+            if let total = model.slots.total, total > 0 {
                 Text(MediaFormat.itemCount(total))
                     .font(theme.font(.overline).monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
@@ -384,7 +389,7 @@ private struct TVCuratedTile: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let width = TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth()
+        let width = TVFrame.columnWidth()
         TVTile(
             label: title,
             artwork: app.artwork(artworkPath, width: width * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
@@ -405,7 +410,7 @@ private struct TVCategoryTile: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        let width = TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth(columns: 3)
+        let width = TVFrame.columnWidth(columns: 3)
         TVTile(
             label: category.title,
             artwork: app.artwork(category.art ?? category.thumb, width: width * displayScale, aspect: MultiplexTile.Shape.still.aspect),
@@ -501,27 +506,34 @@ struct TVItemGrid<Controls: View>: View {
     let failure: String?
     let loadMore: () async -> Void
     @ViewBuilder let controls: () -> Controls
+    @FocusState private var focused: String?
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let shape = items.first.map(MultiplexTile.Shape.hub(for:)) ?? .poster
         let columns = shape.aspect.ratio > 1.2 ? 4 : TVFrame.gridColumns
-        TVGridPage(title: title, columns: columns, isLoading: items.isEmpty && isLoading, notice: notice) {
-            EmptyView()
-        } controls: {
-            controls()
-        } content: {
-            if items.isEmpty, notice == nil { TVSkeletonCells() }
-            ForEach(items) { item in
-                TVItemTile(
-                    item: item,
-                    shape: shape,
-                    width: TVGridPage<EmptyView, EmptyView, EmptyView>.columnWidth(columns: columns),
-                    captioned: true,
-                    action: item.type == "track" ? { app.play(item, queue: items) } : nil
-                )
-                .onAppear {
-                    if item.ratingKey == items.last?.ratingKey { Task { await loadMore() } }
+        ScrollViewReader { scroller in
+            TVGridPage(title: title, columns: columns, isLoading: items.isEmpty && isLoading, notice: notice) {
+                controls()
+            } trailing: {
+                EmptyView()
+            } content: {
+                if items.isEmpty, notice == nil { TVSkeletonCells() }
+                ForEach(items) { item in
+                    TVItemTile(
+                        item: item,
+                        shape: shape,
+                        width: TVFrame.columnWidth(columns: columns),
+                        captioned: true,
+                        action: item.type == "track" ? { app.play(item, queue: items) } : nil
+                    )
+                    .focused($focused, equals: item.ratingKey)
+                    .onChange(of: focused == item.ratingKey) { _, now in
+                        if now { withAnimation { scroller.scrollTo(item.id, anchor: .top) } }
+                    }
+                    .onAppear {
+                        if item.ratingKey == items.last?.ratingKey { Task { await loadMore() } }
+                    }
                 }
             }
         }
@@ -547,10 +559,6 @@ struct TVLibrariesView: View {
 
     var body: some View {
         TVGridPage(columns: 4) {
-            EmptyView()
-        } controls: {
-            EmptyView()
-        } content: {
             ForEach(app.serverLibraries) { libraries in
                 Section {
                     switch libraries.load {

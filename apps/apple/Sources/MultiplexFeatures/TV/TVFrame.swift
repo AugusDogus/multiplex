@@ -30,6 +30,11 @@ enum TVFrame {
     /// Title-safe edge, for chrome that sits outside the content column.
     static let safe = screenHeight * CGFloat(tier.safeAreaPct) / 100
 
+    /// Width of a cell in a grid between the page's insets.
+    static func columnWidth(columns: Int = gridColumns) -> CGFloat {
+        (screenWidth - inset * 2 - gap * CGFloat(columns - 1)) / CGFloat(columns)
+    }
+
     static func tileWidth(for shape: MultiplexTile.Shape) -> CGFloat {
         shape.aspect.ratio > 1.2 ? still : poster
     }
@@ -102,6 +107,23 @@ final class TVStage {
     }
 }
 
+/// The whole screen, whatever the system keeps for itself around it.
+struct TVScreen<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        // Laid over a color so it hangs from the screen's top left corner. By itself, a page of fixed
+        // height is centered in whatever the system leaves, which is shorter than the screen.
+        theme.palette.canvas.color
+            .overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) { content() }
+                    .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight, alignment: .topLeading)
+            }
+            .ignoresSafeArea()
+    }
+}
+
 /// Every page: the ambient backdrop with the page's content over it, edge to edge.
 struct TVPage<Content: View>: View {
     /// Shown until something on the page takes the stage.
@@ -113,25 +135,17 @@ struct TVPage<Content: View>: View {
     @ViewBuilder let content: (TVSpotlight?) -> Content
     @State private var stage = TVStage()
     @State private var isShown = false
-    @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         let shown = isPinned ? resting : stage.spotlight ?? resting
-        // Laid over a color so it hangs from the screen's top left corner. By itself, a page of fixed
-        // height is centered in whatever the system leaves, which is shorter than the screen.
-        theme.palette.canvas.color
-            .overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    TVAmbient(url: shown?.backdrop, isTintOnly: isTintOnly)
-                    content(shown)
-                }
-                .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight, alignment: .topLeading)
-            }
-            .ignoresSafeArea()
-            .environment(stage)
-            .onAppear { isShown = true }
-            .onDisappear { isShown = false }
-            .task(id: isShown) { if isShown { await keepFocus() } }
+        TVScreen {
+            TVAmbient(url: shown?.backdrop, isTintOnly: isTintOnly)
+            content(shown)
+        }
+        .environment(stage)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
+        .task(id: isShown) { if isShown { await keepFocus() } }
     }
 
     /// Focus can end up nowhere, after the player closes or a refresh replaces the focused tile, and

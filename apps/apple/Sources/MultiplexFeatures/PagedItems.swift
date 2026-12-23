@@ -13,8 +13,6 @@ final class PagedItems {
     private(set) var isLoading = false
     @ObservationIgnored private var generation = 0
 
-    static let pageSize = 60
-
     var hasMore: Bool { total.map { items.count < $0 } ?? true }
 
     func reset() {
@@ -45,16 +43,6 @@ final class PagedItems {
         case let .failure(error):
             failure = error.userFacingMessage
         }
-    }
-
-    /// Loads everything up to `index` in one request, for jumping far down a list. A page already
-    /// on its way is waited for first.
-    func load(through index: Int, _ page: (_ start: Int, _ size: Int) async -> Result<LibraryPage, PlexError>) async {
-        while isLoading {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-        }
-        guard index >= items.count else { return }
-        await loadNext { start in await page(start, index - start + Self.pageSize) }
     }
 
     /// Replaces what is shown with a fresh first page, keeping the old one until it arrives.
