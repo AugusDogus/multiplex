@@ -1295,6 +1295,8 @@ impl Worker {
         } else {
             self.fallback = false;
             self.apply_tracks = false;
+            // A tuned channel arrives already planned. Remember its transcode so closing ends it.
+            self.transcode = crate::quality::transcode_session(&url);
             url
         };
         let duration = media_item_duration_ms(item);

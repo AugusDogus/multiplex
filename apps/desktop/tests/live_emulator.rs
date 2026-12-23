@@ -68,7 +68,14 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
         assert_eq!(catalog.shelves[2].items[3].key(), "304");
         let live = &catalog.shelves[2].items[4];
         assert_eq!(mpx_desktop::state::media_item_title(live), "9.1 KXYZ");
-        assert_eq!(host.playback_url(&catalog, live)?.path(), "/tuned.m3u8");
+        // A tuned session streams only through the transcoder.
+        let tuned = host.playback_url(&catalog, live)?;
+        assert_eq!(tuned.path(), "/video/:/transcode/universal/start.m3u8");
+        assert!(
+            tuned
+                .query_pairs()
+                .any(|(name, value)| name == "path" && value == "/livetv/sessions/abc")
+        );
         for path in [
             "https://example.org/image",
             "//example.org/image",

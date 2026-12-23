@@ -117,6 +117,8 @@ public final class MPVPlaybackEngine: PlaybackController {
     @ObservationIgnored public let layer: CAMetalLayer
     @ObservationIgnored private let core: MPVCore
     @ObservationIgnored private var poll: Task<Void, Never>?
+    /// Waits for the server's transcode decision before opening the stream.
+    @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var endReported = false
 
     /// Returns `nil` when libmpv cannot be created or initialised on this device.
@@ -152,12 +154,31 @@ public final class MPVPlaybackEngine: PlaybackController {
             state.status = .failed("This item cannot be opened by the mpv player. Try the native player instead.")
             return
         }
+        opening?.cancel()
+        poll?.cancel()
         state = PlaybackState()
         state.status = .loading
         endReported = false
         core.setProperty("start", source.startMs > 0 ? String(Double(source.startMs) / 1000) : "none")
         core.setProperty("pause", autoplay ? "no" : "yes")
-        core.command(["loadfile", source.url.absoluteString, "replace"])
+        guard let decision = intent.transcodeDecisionURL else {
+            open(source.url)
+            return
+        }
+        core.command(["stop"])
+        opening = Task { [weak self] in
+            let failure = await TranscodeDecision.request(decision)
+            guard !Task.isCancelled, let self else { return }
+            if let failure {
+                state.status = .failed(failure)
+            } else {
+                open(source.url)
+            }
+        }
+    }
+
+    private func open(_ url: URL) {
+        core.command(["loadfile", url.absoluteString, "replace"])
         startPolling()
     }
 
@@ -176,6 +197,8 @@ public final class MPVPlaybackEngine: PlaybackController {
     }
 
     public func stop() {
+        opening?.cancel()
+        opening = nil
         poll?.cancel()
         poll = nil
         core.command(["stop"])

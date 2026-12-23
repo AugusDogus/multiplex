@@ -321,13 +321,19 @@ const OnNow = S.Struct({
 });
 type GridProgram = typeof GridProgram.Type;
 
-/** A tuned program: `/livetv/dvrs/{dvr}/channels/{id}/tune` answers with its live session part. */
+/**
+ * A tuned program: `/livetv/dvrs/{dvr}/channels/{id}/tune` answers with its live session. `key` is
+ * the session, which only the universal transcoder can stream; the part's own playlist is a 404.
+ */
 const TunedProgram = S.Struct({
+  key: S.String,
   title: S.optionalKey(S.String),
   Media: S.optionalKey(
     S.Array(S.Struct({ Part: S.optionalKey(S.Array(S.Struct({ key: S.String }))) })),
   ),
 });
+/** PMS answers once the tuner delivers, which can take well over ten seconds. */
+const tuneTimeoutMs = 30_000;
 const Tuned = S.Struct({
   MediaContainer: S.Struct({
     /** Why nothing was tuned. The status is still 200. */
@@ -348,8 +354,8 @@ const Tuned = S.Struct({
   }),
 });
 
-/** The first tuned program with a stream part, and that part's key. */
-function tunedPart(response: typeof Tuned.Type) {
+/** The first tuned program with a stream part: its live session and that part. */
+function tunedSession(response: typeof Tuned.Type) {
   const programs = (response.MediaContainer.MediaSubscription ?? [])
     .flatMap((sub) => sub.MediaGrabOperation ?? [])
     .flatMap((grab) =>
@@ -360,8 +366,8 @@ function tunedPart(response: typeof Tuned.Type) {
           : [grab.Metadata],
     );
   for (const program of programs) {
-    const key = program.Media?.[0]?.Part?.[0]?.key;
-    if (key !== undefined) return { title: program.title, key };
+    const part = program.Media?.[0]?.Part?.[0]?.key;
+    if (part !== undefined) return { title: program.title, key: program.key, part };
   }
   return undefined;
 }
@@ -780,13 +786,13 @@ export const Library = {
           `lists an unexpected guide identifier ("${channel.epgIdentifier}"), so its guide was not requested. Re-run the DVR guide setup in Plex settings.`,
         ),
       );
-    const playable = (key: string, program: string | undefined): MediaItem => ({
+    const playable = (key: string, part: string, program: string | undefined): MediaItem => ({
       ratingKey: channel.id,
       key,
       type: "channel",
       title: program === undefined ? channel.title : `${channel.title} · ${program}`,
       ...(channel.thumb !== undefined ? { thumb: channel.thumb } : {}),
-      Media: [{ container: "m3u8", Part: [{ key, container: "m3u8" }] }],
+      Media: [{ container: "m3u8", Part: [{ key: part, container: "m3u8" }] }],
     });
     // A real PMS hands out a live session for the channel; the emulator streams the guide's part.
     if (ctx.endpoints.kind === "Live" && channel.tuning !== undefined) {
@@ -799,18 +805,19 @@ export const Library = {
             identity: ctx.identity,
             token: server.accessToken,
             method: "POST",
+            timeoutMs: tuneTimeoutMs,
           }),
         ),
-        Effect.flatMap((response) => {
-          const part = tunedPart(response);
-          return part === undefined
-            ? Effect.fail(
-                unavailable(
-                  `could not be tuned. ${server.name} said: ${response.MediaContainer.message ?? "nothing about why."} Check the DVR in Plex settings, then try again.`,
-                ),
-              )
-            : Effect.succeed(playable(part.key, part.title));
-        }),
+        Effect.flatMap((response) =>
+          Effect.gen(function* () {
+            const tuned = tunedSession(response);
+            if (tuned === undefined)
+              return yield* unavailable(
+                `could not be tuned. ${server.name} said: ${response.MediaContainer.message ?? "nothing about why."} Check the DVR in Plex settings, then try again.`,
+              );
+            return playable(tuned.key, tuned.part, tuned.title);
+          }),
+        ),
       );
     }
     // Built as a literal path so `tv.plex.providers.epg.xmltv:73` keeps its colon (never `%3A`).
@@ -857,7 +864,7 @@ export const Library = {
               "has nothing streamable on air right now. The DVR may have no free tuner or no guide data for this hour; check the DVR in Plex settings, then try again.",
             ),
           );
-        return Effect.succeed(playable(first.part.key, first.program.title));
+        return Effect.succeed(playable(first.part.key, first.part.key, first.program.title));
       }),
     );
   },

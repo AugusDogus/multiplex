@@ -616,7 +616,7 @@ pub fn serve_catalog(
                 json!({"MediaContainer":{"Channel":[{"id":"305","callSign":"KXYZ","vcn":"9.1"}]}})
             }
             ("POST", "/livetv/dvrs/77/channels/305/tune") => {
-                json!({"MediaContainer":{"MediaSubscription":[{"MediaGrabOperation":[{"Metadata":{"Media":[{"Part":[{"key":"/tuned.m3u8"}]}]}}]}]}})
+                json!({"MediaContainer":{"MediaSubscription":[{"MediaGrabOperation":[{"Metadata":{"key":"/livetv/sessions/abc","Media":[{"Part":[{"key":"/livetv/sessions/abc/1/index.m3u8"}]}]}}]}]}})
             }
             ("GET", "/guide/lineups/dvr/channels") => {
                 json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"},{"id":"302","title":"News"}]}})

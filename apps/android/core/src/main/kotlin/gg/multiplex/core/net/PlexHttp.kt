@@ -98,7 +98,10 @@ class PlexHttp(
         // Never follow redirects: a token could leak off-origin, and an unauthenticated
         // `/identity` probe could be redirected to spoof another server's identity.
         val callClient = client.newBuilder().apply {
-            if (timeoutMs != null) callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            if (timeoutMs != null) {
+                callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            }
             followRedirects(false)
             followSslRedirects(false)
         }.build()

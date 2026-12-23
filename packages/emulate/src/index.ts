@@ -48,6 +48,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
   let catalog = library(fixture);
   const watch = rooms();
   const transcodes = new Set<string>();
+  const decided = new Set<string>();
   let fault: typeof Fault.Type = {};
   function drop() {
     if (!fault.dropNext) return false;
@@ -62,6 +63,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       session = auth(fixture);
       catalog = library(fixture);
       transcodes.clear();
+      decided.clear();
       watch.reset();
       fault = {};
       return Response.json({ reset: true });
@@ -96,7 +98,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       }
       if (fixture === "stress" && token === "stress-offline-nas")
         return Response.json({ error: "Simulated unreachable stress server" }, { status: 503 });
-      const media = await streams(url, req.method === "GET" ? transcodes : undefined);
+      const media = await streams(url, req.method === "GET" ? { transcodes, decided } : undefined);
       if (media) return media;
     }
     const id = session.tokens.get(token);
@@ -144,6 +146,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     stop() {
       clearInterval(timer);
       transcodes.clear();
+      decided.clear();
       watch.reset();
       return server.stop(true);
     },

@@ -2,6 +2,7 @@ package gg.multiplex.android.playback
 
 import android.content.Intent
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -10,11 +11,17 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import gg.multiplex.android.MultiplexApplication
+import gg.multiplex.core.playback.PlaybackPlanner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,7 +71,10 @@ class PlaybackService : MediaSessionService() {
         val renderers = DefaultRenderersFactory(this)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
+        val http = DefaultHttpDataSource.Factory()
+        val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec -> spec.also { decide(http, it) } }
         val player = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -99,6 +109,17 @@ class PlaybackService : MediaSessionService() {
             }
         })
         session = MediaSession.Builder(this, player).build()
+    }
+
+    /** Runs on the loader thread before every stream opens, so retries and queued songs are covered too. */
+    private fun decide(http: DefaultHttpDataSource.Factory, spec: DataSpec) {
+        val url = PlaybackPlanner.decisionUrl(spec.uri.toString()) ?: return
+        val request = http.createDataSource()
+        try {
+            request.open(DataSpec(url.toUri()))
+        } finally {
+            request.close()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

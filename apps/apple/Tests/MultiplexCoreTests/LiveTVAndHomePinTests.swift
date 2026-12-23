@@ -64,8 +64,8 @@ struct LiveTVAndHomePinTests {
         let http = FakeHTTP([
             "10-0-0-2.abc.plex.direct/livetv/dvrs/7/channels/5.1/tune": FakeHTTP.json(#"""
             {"MediaContainer":{"MediaSubscription":[{"MediaGrabOperation":[{"Metadata":{
-              "ratingKey":"live-1","key":"/livetv/sessions/abc","type":"clip","title":"Evening News",
-              "Media":[{"onAir":true,"Part":[{"key":"/livetv/sessions/abc/index.m3u8","container":"m3u8"}]}]
+              "ratingKey":"live-1","key":"/livetv/sessions/abc","type":"episode","title":"Evening News","duration":1800000,
+              "Media":[{"container":"mpegts","Part":[{"key":"/livetv/sessions/abc/1/index.m3u8","container":"mpegts"}]}]
             }}]}]}}
             """#),
         ])
@@ -77,6 +77,25 @@ struct LiveTVAndHomePinTests {
         let tuned = try await LibraryClient.tune(ctx, Fixtures.server, dvr: dvr, channel: channel)
         #expect(tuned.title == "Evening News")
         #expect(tuned.playable == .live)
+        // The session plays through the transcoder; its part's own playlist is a 404 on a real PMS.
+        let intent = try PlaybackPlanner.plan(
+            identity: Fixtures.identity, server: Fixtures.server, item: tuned, decoder: .avFoundation,
+            offsetSeconds: 0, viewport: (width: 1, height: 1), transcodeSession: "s-9"
+        )
+        guard case let .hls(url, .video, true, 0) = intent else {
+            Issue.record("expected live HLS, got \(intent)")
+            return
+        }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(url.path == "/video/:/transcode/universal/start.m3u8")
+        #expect(query.first { $0.name == "path" }?.value == "/livetv/sessions/abc")
+        #expect(intent.transcodeSessionID == "s-9")
+        #expect(!query.contains { $0.name == "X-Plex-Session-Identifier" })
+        // PMS refuses the stream until this same session has asked for a decision.
+        let decision = try #require(intent.transcodeDecisionURL)
+        #expect(decision.path == "/video/:/transcode/universal/decision")
+        #expect(decision.query == url.query)
+        #expect(PlaybackIntent.direct(url: url, media: .video, container: "mp4").transcodeDecisionURL == nil)
         let request = try #require(await http.requests.last)
         #expect(request.method == .post)
         #expect(request.url.path == "/livetv/dvrs/7/channels/5.1/tune")

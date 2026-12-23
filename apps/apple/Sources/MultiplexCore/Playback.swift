@@ -115,13 +115,24 @@ public enum PlaybackIntent: Sendable, Equatable {
 
     /// Returns the PMS universal transcode `session` identifier when this intent uses `/transcode/universal/start.m3u8`.
     public var transcodeSessionID: String? {
-        guard case let .hls(url, _, false, _) = self,
+        guard case let .hls(url, _, _, _) = self,
               url.path.contains("/transcode/universal/start.m3u8"),
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let session = items.first(where: { $0.name == "session" })?.value,
               !session.isEmpty
         else { return nil }
         return session
+    }
+
+    /// The decision to request right before opening this intent's transcode, or nil when it opens none.
+    /// PMS answers the stream with HTTP 400 without one, and counts it only for the session it names.
+    public var transcodeDecisionURL: URL? {
+        guard transcodeSessionID != nil, case let .hls(url, _, _, _) = self,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        parts.percentEncodedPath = parts.percentEncodedPath
+            .replacingOccurrences(of: "/universal/start.m3u8", with: "/universal/decision")
+        return parts.url
     }
 }
 
@@ -177,8 +188,9 @@ public enum PlaybackPlanner {
             ("offset", "0"),
             ("waitForSegments", "1"),
             ("session", session),
-            ("X-Plex-Session-Identifier", session),
         ]
+        // PMS serves no media for a tuned channel to an identifier it was not tuned with.
+        if !item.isTunedSession { items.append(("X-Plex-Session-Identifier", session)) }
         if media == .video, let bitrate = quality.maxVideoBitrate {
             items.append(("maxVideoBitrate", String(bitrate)))
             items.append(("videoQuality", "100"))
@@ -265,6 +277,20 @@ public enum PlaybackPlanner {
         switch playable {
         case .image:
             return .image(url: try LibraryClient.imageURL(server, path: part.key, width: viewport.width, height: viewport.height))
+        // A tuned channel's session streams only through the transcoder; its own playlist is a 404.
+        // The tuner's audio (often AC-3) is always converted.
+        case .live where item.isTunedSession:
+            let url = try transcodeURL(
+                identity: identity,
+                server: server,
+                item: item,
+                media: .video,
+                decoder: decoder,
+                quality: quality,
+                forceHLSAudioRemux: true,
+                session: transcodeSession
+            )
+            return .hls(url: url, media: .video, live: true, startSeconds: 0)
         case .live:
             let url = try PlexURL.server(server.uri, key: part.key, items: sessionParams(identity: identity, server: server), operation: op)
             return .hls(url: url, media: .video, live: true, startSeconds: 0)

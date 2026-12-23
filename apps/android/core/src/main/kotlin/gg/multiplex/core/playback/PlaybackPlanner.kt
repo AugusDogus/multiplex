@@ -13,6 +13,7 @@ import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.resolveUrl
 import gg.multiplex.core.net.valueOrNull
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
 enum class MediaTrack { Video, Audio }
@@ -116,6 +117,9 @@ object SubtitleMime {
 }
 
 object PlaybackPlanner {
+    /** Live sessions a real PMS opens when it tunes a channel. Only its transcoder can stream them. */
+    private const val TUNED_SESSIONS = "/livetv/sessions/"
+
     fun plan(
         identity: ClientIdentity,
         server: VerifiedServer,
@@ -150,6 +154,27 @@ object PlaybackPlanner {
         val live = item.type == "channel" || (container == "m3u8" && item.duration == null)
         val startMs = if (live) 0 else maxOf(0, offsetMs)
         val subtitles = if (track == MediaTrack.Video && !live) sidecars(server, item) else emptyList()
+
+        if (live && item.key.startsWith(TUNED_SESSIONS)) {
+            val transcodeSession = newSession()
+            // The tuner's audio codec is not known yet (often AC-3), so it is always converted. No
+            // X-Plex-Session-Identifier: PMS serves no media to one the channel was not tuned with.
+            val url = session(identity, server, "/video/:/transcode/universal/start.m3u8") { builder ->
+                builder.setQueryParameter("session", transcodeSession)
+                builder.setQueryParameter("path", item.key)
+                builder.setQueryParameter("protocol", "hls")
+                builder.setQueryParameter("waitForSegments", "1")
+                builder.setQueryParameter("directPlay", "0")
+                builder.setQueryParameter("directStream", if (quality.cap == null) "1" else "0")
+                builder.setQueryParameter("directStreamAudio", "0")
+                builder.setQueryParameter("subtitles", "none")
+                quality.cap?.let { cap ->
+                    builder.setQueryParameter("maxVideoBitrate", cap.maxVideoBitrateKbps.toString())
+                    builder.setQueryParameter("videoResolution", cap.resolution)
+                }
+            } ?: return unsupported(item, "the server address is invalid")
+            return PlexResult.ok(PlaybackIntent.Hls(track, url, live = true, startMs = 0, transcodeSession = transcodeSession))
+        }
 
         if (container == "m3u8") {
             val url = session(identity, server, part.key) { builder ->
@@ -219,6 +244,17 @@ object PlaybackPlanner {
                 burnedSubtitleStreamId = burned?.id,
             ),
         )
+    }
+
+    /**
+     * The decision to request right before opening [streamUrl], or null when it opens no transcode. PMS
+     * answers the stream with HTTP 400 without one, and counts it only for the session it names.
+     */
+    fun decisionUrl(streamUrl: String): String? {
+        val url = streamUrl.toHttpUrlOrNull() ?: return null
+        val last = url.pathSize - 1
+        if (!url.encodedPath.endsWith("/:/transcode/universal/start.m3u8") || url.queryParameter("session") == null) return null
+        return url.newBuilder().setPathSegment(last, "decision").build().toString()
     }
 
     /**

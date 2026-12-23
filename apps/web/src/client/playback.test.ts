@@ -4,7 +4,13 @@ import { ClientIdentity, Endpoints } from "./config";
 import { PlaybackUnsupported } from "./errors";
 import { candidates, type Resource, type VerifiedServer } from "./discovery";
 import type { MediaItem, Stream } from "./library";
-import { type MediaEnvironment, type PlaybackIntent, planPlayback, Quality } from "./playback";
+import {
+  type MediaEnvironment,
+  Playback,
+  type PlaybackIntent,
+  planPlayback,
+  Quality,
+} from "./playback";
 import { Streams } from "./streams";
 
 const ctx = { endpoints: Endpoints.live(), identity: ClientIdentity.make("planner-test") };
@@ -97,6 +103,33 @@ test("falls back to universal HLS with waitForSegments=1 and the resume offset",
     "X-Plex-Token": "server-token",
     "X-Plex-Client-Identifier": "planner-test",
   });
+});
+
+const channel = (key: string, part: string): MediaItem => ({
+  ratingKey: "301",
+  key,
+  type: "channel",
+  title: "News",
+  Media: [{ container: "m3u8", Part: [{ key: part, container: "m3u8" }] }],
+});
+
+test("a tuned channel plays its live session through the transcoder; a guide part plays as is", async () => {
+  const tuned = Result.getOrThrow(
+    await plan(channel("/livetv/sessions/abc", "/livetv/sessions/abc/1/index.m3u8"), env(true), 42),
+  );
+  expect(tuned).toMatchObject({ kind: "Hls", live: true, startSeconds: 0 });
+  if (tuned.kind !== "Hls") throw new Error("expected HLS");
+  const url = new URL(tuned.url);
+  expect(url.pathname).toBe("/video/:/transcode/universal/start.m3u8");
+  expect(url.searchParams.get("path")).toBe("/livetv/sessions/abc");
+  expect(url.searchParams.get("directStreamAudio")).toBe("0");
+  expect(tuned.session?.id).toBe(url.searchParams.get("session") ?? "missing");
+
+  const guide = Result.getOrThrow(
+    await plan(channel("/livetv/301/news.m3u8", "/livetv/301/news.m3u8"), env(true)),
+  );
+  if (guide.kind !== "Hls") throw new Error("expected HLS");
+  expect(new URL(guide.url).pathname).toBe("/livetv/301/news.m3u8");
 });
 
 test("a quality cap skips direct play and asks the transcoder for that bitrate and size", async () => {
@@ -545,5 +578,28 @@ test("non-finite offsetSeconds clamps to offset=0 instead of NaN", async () => {
   if (intent.kind === "Hls") {
     expect(new URL(intent.url).searchParams.get("offset")).toBe("0");
     expect(intent.startSeconds).toBe(0);
+  }
+});
+
+test("PMS decides a transcode under the stream's own session before it opens; other streams ask nothing", async () => {
+  const asked: URL[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0]) => {
+      asked.push(new URL(input instanceof Request ? input.url : input));
+      return Response.json({ MediaContainer: { generalDecisionCode: 1001 } });
+    },
+    { preconnect: original.preconnect },
+  );
+  try {
+    const stream = Result.getOrThrow(await plan(movie, env(false)));
+    if (stream.kind !== "Hls") throw new Error("expected HLS");
+    await Effect.runPromise(Playback.decide(ctx, server, movie, stream));
+    const direct = Result.getOrThrow(await plan(movie, env(true)));
+    await Effect.runPromise(Playback.decide(ctx, server, movie, direct));
+    expect(asked.map((url) => url.pathname)).toEqual(["/video/:/transcode/universal/decision"]);
+    expect(asked[0]?.search).toBe(new URL(stream.url).search);
+  } finally {
+    globalThis.fetch = original;
   }
 });

@@ -25,6 +25,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// enough from these, not from the time observer.
     @ObservationIgnored private var bufferObservers: [NSKeyValueObservation] = []
     @ObservationIgnored private var hdrTask: Task<Void, Never>?
+    /// The server must decide how to transcode before the player opens the stream.
+    @ObservationIgnored private var decisionTask: Task<Void, Never>?
+    @ObservationIgnored private var isAwaitingDecision = false
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
@@ -61,6 +64,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     private func removeObservers() {
         hdrTask?.cancel()
         hdrTask = nil
+        decisionTask?.cancel()
+        decisionTask = nil
         tracksTask?.cancel()
         tracksTask = nil
         audibleGroup = nil
@@ -146,7 +151,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         if let subtitleRule = Self.makeNativeSubtitleStyleRule() {
             item.textStyleRules = [subtitleRule]
         }
-        player.replaceCurrentItem(with: item)
+        let decision = intent.transcodeDecisionURL
+        if decision == nil { player.replaceCurrentItem(with: item) }
         let pipPossible = state.isPictureInPicturePossible
         let pipActive = state.isPictureInPictureActive
         state = PlaybackState()
@@ -157,7 +163,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         // Wait until `.readyToPlay` before issuing the single resume seek so HLS transcodes
         // (which always request `offset=0`) never double-offset or drop early seeks.
         pendingResumeSeekMs = source.startMs > 0 ? source.startMs : nil
-        pendingAutoplay = source.startMs > 0 ? autoplay : false
+        isAwaitingDecision = decision != nil
+        pendingAutoplay = source.startMs > 0 || isAwaitingDecision ? autoplay : false
         resumeTargetMs = pendingResumeSeekMs
         state.positionMs = source.startMs
 
@@ -190,16 +197,32 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 self.onEnded?()
             }
         }
-        if !source.isLive {
-            let url = source.url
-            hdrTask = Task { [weak self] in
-                let isHDR = await Self.containsHDR(url)
+        if let decision {
+            decisionTask = Task { [weak self] in
+                let failure = await TranscodeDecision.request(decision)
                 guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
-                self.state.isHDR = isHDR
+                self.isAwaitingDecision = false
+                if let failure {
+                    self.pendingAutoplay = false
+                    self.state.status = .failed(failure)
+                    return
+                }
+                self.player.replaceCurrentItem(with: item)
+                if !source.isLive { self.detectHDR(source.url, generation: generation) }
             }
+            return
         }
+        if !source.isLive { detectHDR(source.url, generation: generation) }
         if source.startMs == 0 && autoplay {
             player.play()
+        }
+    }
+
+    private func detectHDR(_ url: URL, generation: UInt64) {
+        hdrTask = Task { [weak self] in
+            let isHDR = await Self.containsHDR(url)
+            guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
+            self.state.isHDR = isHDR
         }
     }
 
@@ -246,7 +269,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     }
 
     public func play() {
-        if resumeTargetMs != nil {
+        if resumeTargetMs != nil || isAwaitingDecision {
             pendingAutoplay = true
             return
         }
@@ -307,6 +330,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         pendingResumeSeekMs = nil
         resumeTargetMs = nil
         pendingAutoplay = false
+        isAwaitingDecision = false
         removeObservers()
         #if os(iOS)
         if pipController?.isPictureInPictureActive == true {

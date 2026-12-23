@@ -572,15 +572,20 @@ impl Client {
         let request = request
             .body(body.map(|v| v.to_string()).unwrap_or_default())
             .map_err(|_| failed())?;
-        let response = if path == "/identity" {
-            // Probe ranked candidates quickly without shortening normal PMS requests.
-            request
+        // Probe ranked candidates quickly without shortening normal PMS requests. PMS answers a tune
+        // once the tuner delivers, which can take well over ten seconds.
+        let limit = match path {
+            "/identity" => Some(3),
+            _ if path.starts_with("/livetv/dvrs/") && path.ends_with("/tune") => Some(30),
+            _ => None,
+        };
+        let response = match limit {
+            Some(seconds) => request
                 .with_agent(&self.agent)
                 .configure()
-                .timeout_global(Some(Duration::from_secs(3)))
-                .run()
-        } else {
-            self.agent.run(request)
+                .timeout_global(Some(Duration::from_secs(seconds)))
+                .run(),
+            None => self.agent.run(request),
         }
         .map_err(|_| failed())?;
         if !response.status().is_success() {
@@ -1280,14 +1285,24 @@ impl Session {
             .map_err(|_| Error::Invalid(path.clone()))?;
         // The live session is inside the subscription Plex opened for it. A refusal is also a 200,
         // with only a message.
-        let part = response
-            .pointer("/MediaContainer/MediaSubscription/0/MediaGrabOperation/0/Metadata/Media/0/Part/0/key")
+        let live = response
+            .pointer("/MediaContainer/MediaSubscription/0/MediaGrabOperation/0/Metadata/key")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                let why = response.pointer("/MediaContainer/message").and_then(Value::as_str);
+                let why = response
+                    .pointer("/MediaContainer/message")
+                    .and_then(Value::as_str);
                 Error::Tune(why.unwrap_or("nothing about why.").to_owned())
             })?;
-        self.stream(part)
+        // Only the transcoder streams a live session. The part's own playlist is a 404.
+        let url = self.hls_path(
+            live,
+            crate::quality::Quality::Original,
+            Uuid::new_v4(),
+            crate::quality::Subtitles::Off,
+        )?;
+        self.prime_transcode(&url)?;
+        Ok(url)
     }
     pub(crate) fn emulator_origin(&self) -> Option<&str> {
         self.client.emulator.as_deref()

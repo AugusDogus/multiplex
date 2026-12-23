@@ -707,6 +707,7 @@ describe("live TV guide fallbacks", () => {
             MediaGrabOperation: [
               {
                 Metadata: {
+                  key: "/livetv/sessions/abc",
                   title: "News",
                   Media: [{ Part: [{ key: "/livetv/sessions/abc/1/index.m3u8" }] }],
                 },
@@ -729,8 +730,9 @@ describe("live TV guide fallbacks", () => {
     ]);
     expect(item).toMatchObject({
       type: "channel",
-      key: "/livetv/sessions/abc/1/index.m3u8",
+      key: "/livetv/sessions/abc",
       title: "Multiplex TV · News",
+      Media: [{ Part: [{ key: "/livetv/sessions/abc/1/index.m3u8" }] }],
     });
     const emulator = { ...ctx, endpoints: Endpoints.emulator("http://127.0.0.1:32401") };
     const fromGuide = Result.getOrThrow(await run(Library.liveStream(emulator, server, tunable)));

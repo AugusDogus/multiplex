@@ -1,8 +1,8 @@
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema as S } from "effect";
 import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { HttpStatusError, NetworkError, PlaybackUnsupported } from "./errors";
-import { redact } from "./http";
+import { redact, requestJson } from "./http";
 import { Library, type MediaItem } from "./library";
 import { ServerPath } from "./serverPath";
 import { Streams } from "./streams";
@@ -141,6 +141,9 @@ const videoMime: Record<string, string> = {
   webm: "video/webm",
 };
 
+/** Live sessions a real PMS opens when it tunes a channel. Only its transcoder can stream them. */
+const tunedSessions = "/livetv/sessions/";
+
 function hlsEngine(env: MediaEnvironment): HlsEngine | undefined {
   if (env.mseSupported) return "hls.js";
   if (env.canPlayNativeHls) return "native";
@@ -209,6 +212,20 @@ function transcodeUrl(
 type StopFailure = NetworkError | HttpStatusError;
 
 export const Playback = {
+  /**
+   * Have PMS decide how it will transcode `intent`, without which it answers the stream itself with
+   * HTTP 400. The decision counts only for the session it names, so it repeats the stream's query.
+   */
+  decide: (ctx: PlexContext, server: VerifiedServer, item: MediaItem, intent: PlaybackIntent) => {
+    if (intent.kind !== "Hls" || intent.session === undefined) return Effect.succeed(intent);
+    const url = new URL(intent.url);
+    url.pathname = `${transcoderRoot(intent.session.media)}/decision`;
+    return requestJson(`Prepare "${item.title}" on ${server.name}`, url, S.Unknown, {
+      identity: ctx.identity,
+      token: server.accessToken,
+    }).pipe(Effect.as(intent));
+  },
+
   /**
    * End a universal transcode session so PMS frees the transcoder at once instead of after its
    * idle timeout; audio sessions stop on `/music`, video ones on `/video`. `fetch` starts
@@ -329,6 +346,26 @@ export function planPlayback(
       !isAudio && !live && (quality.kind === "Capped" || tracks.kind === "Transcoded");
     // Direct play would sound the file's first audio track, not the part's selected or default one.
     const directAudioMatches = isAudio || Streams.directPlaysCurrentAudio(item);
+
+    if (live && item.key.startsWith(tunedSessions)) {
+      const engine = hlsEngine(env);
+      if (!engine)
+        return yield* unsupported(item, "this browser supports neither MSE nor native HLS");
+      // The tuner's audio codec is unknown here (often AC-3), so it is always converted.
+      const { url, session } = transcodeUrl(ctx, server, item, kind, 0, {
+        quality,
+        audio: "Convert",
+      });
+      return {
+        kind: "Hls",
+        engine,
+        media: kind,
+        url,
+        session,
+        live: true,
+        startSeconds: 0,
+      } satisfies PlaybackIntent;
+    }
 
     if (container === "m3u8" && !mustTranscode) {
       const engine = hlsEngine(env);

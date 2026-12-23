@@ -75,7 +75,7 @@ public struct TVHomeView: View {
                                 onSeeAll: { path.append(TVLibraryDestination.liveTV) }
                             ) { airing in
                                 ItemTile(item: airing.item, shape: .channel) {
-                                    app.play(airing.item)
+                                    Task { await app.watch(airing) }
                                 }
                             }
                         }

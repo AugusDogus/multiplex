@@ -94,7 +94,7 @@ private data class TuneGrab(@SerialName("Metadata") @Serializable(TunedProgram::
 private data class TuneSubscription(@SerialName("MediaGrabOperation") val grabs: List<TuneGrab> = emptyList())
 
 /**
- * `POST /livetv/dvrs/{dvr}/channels/{channel}/tune`: the live session's part, inside the subscription
+ * `POST /livetv/dvrs/{dvr}/channels/{channel}/tune`: the live session, inside the subscription
  * Plex opened for it. A refusal is also a 200, with only a [message].
  */
 @Serializable
@@ -102,7 +102,7 @@ private data class TuneBody(
     @SerialName("MediaSubscription") val subscriptions: List<TuneSubscription> = emptyList(),
     val message: String? = null,
 ) {
-    val partKey: String? get() = subscriptions.flatMap { it.grabs }.flatMap { it.metadata }.firstNotNullOfOrNull { it.firstPart?.key }
+    val session: MediaItem? get() = subscriptions.flatMap { it.grabs }.flatMap { it.metadata }.firstOrNull { it.firstPart != null }
 }
 
 @Serializable
@@ -123,9 +123,10 @@ class LibraryClient(private val http: PlexHttp) {
         path: String,
         body: KSerializer<T>,
         method: HttpMethod = HttpMethod.GET,
+        timeoutMs: Long? = null,
     ): PlexResult<T> =
         resolveUrl(operation, server.uri, path).flatMap { url ->
-            http.json(operation, url, Container.serializer(body), token = server.accessToken, method = method)
+            http.json(operation, url, Container.serializer(body), token = server.accessToken, method = method, timeoutMs = timeoutMs)
         }.map { it.container }
 
     suspend fun sections(server: VerifiedServer): PlexResult<List<Section>> =
@@ -326,14 +327,14 @@ class LibraryClient(private val http: PlexHttp) {
      * Tunes [channelIdentifier] on [dvr] (`POST /livetv/dvrs/{dvr}/channels/{channel}/tune`) and
      * returns the part key of the live session PMS started, to be planned like any HLS part.
      */
-    suspend fun tune(server: VerifiedServer, dvr: Dvr, channelIdentifier: String): PlexResult<String> {
+    suspend fun tune(server: VerifiedServer, dvr: Dvr, channelIdentifier: String): PlexResult<MediaItem> {
         val operation = "Tune channel $channelIdentifier on DVR ${dvr.key}"
         if (channelIdentifier.isBlank() || channelIdentifier in setOf(".", "..")) {
             return PlexResult.err(PlexError.ItemNotFound(channelIdentifier, "The guide named no tunable channel. Nothing was tuned; pick another airing."))
         }
-        return pms(server, operation, "/livetv/dvrs/${encode(dvr.key)}/channels/${encode(channelIdentifier)}/tune", TuneBody.serializer(), HttpMethod.POST)
+        return pms(server, operation, "/livetv/dvrs/${encode(dvr.key)}/channels/${encode(channelIdentifier)}/tune", TuneBody.serializer(), HttpMethod.POST, TUNE_TIMEOUT_MS)
             .flatMap { body ->
-                body.partKey?.let { PlexResult.ok(it) } ?: PlexResult.err(
+                body.session?.let { PlexResult.ok(it) } ?: PlexResult.err(
                     PlexError.ItemNotFound(
                         channelIdentifier,
                         "This channel could not be tuned. ${server.name} said: ${body.message ?: "nothing about why."} Check the DVR in Plex settings, then try again.",
@@ -391,6 +392,9 @@ class LibraryClient(private val http: PlexHttp) {
         private const val SEARCH_LIMIT = 20
         private const val SECTION_HUB_COUNT = 12
         private const val HTTP_NOT_FOUND = 404
+
+        /** PMS answers a tune once the tuner delivers, which can take well over ten seconds. */
+        private const val TUNE_TIMEOUT_MS = 30_000L
 
         /** A playable leaf only; Plex playlists hold movies, episodes, tracks and photos, never their containers. */
         private fun playlistTypeOf(item: MediaItem): PlaylistType? = PlaylistType.forItem(item)

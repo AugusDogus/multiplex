@@ -1189,23 +1189,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun tune(server: VerifiedServer, dvr: Dvr, airing: EpgAiring, channel: Channel?) {
         val scope = scopeOn(server) ?: return
         if (graph.plex.endpoints is Endpoints.Emulator || airing.channelIdentifier.isBlank()) {
-            airing.partKey?.let { playChannel(server, airing, channel, it) }
+            airing.partKey?.let { playChannel(server, airing, channel, it, it) }
             return
         }
         viewModelScope.launch {
             val tuned = graph.library.tune(server, dvr, airing.channelIdentifier)
             if (scopeOn(server) != scope) return@launch
             when (tuned) {
-                is PlexResult.Ok -> playChannel(server, airing, channel, tuned.value)
+                is PlexResult.Ok -> playChannel(server, airing, channel, tuned.value.key, tuned.value.firstPart?.key ?: tuned.value.key)
                 is PlexResult.Err -> _notice.value = tuned.error.message
             }
         }
     }
 
-    private fun playChannel(server: VerifiedServer, airing: EpgAiring, channel: Channel?, part: String) {
+    private fun playChannel(server: VerifiedServer, airing: EpgAiring, channel: Channel?, key: String, part: String) {
         val item = MediaItem(
             ratingKey = airing.ratingKey,
-            key = part,
+            key = key,
             type = "channel",
             title = channel?.title ?: airing.title,
             media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part(part, "m3u8")))),

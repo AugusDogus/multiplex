@@ -170,7 +170,7 @@ public struct LiveTVView: View {
             }
             ForEach(Array(cells.enumerated()), id: \.element.airing.id) { column, cell in
                 let shape = RoundedRectangle(cornerRadius: theme.tileRadius)
-                Button { app.play(cell.airing.item) } label: {
+                Button { Task { await app.watch(cell.airing) } } label: {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(cell.airing.item.grandparentTitle ?? cell.airing.title)
                             .font(theme.font(.overline).weight(.semibold))

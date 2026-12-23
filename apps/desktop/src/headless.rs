@@ -315,12 +315,14 @@ pub fn capture_player(
     let transcode =
         (url.path() == "/video/:/transcode/universal/start.m3u8").then(uuid::Uuid::new_v4);
     let url = if let Some(id) = transcode {
-        session.hls(
+        let hls = session.hls(
             item.key(),
             crate::quality::Quality::Original,
             id,
             crate::quality::Subtitles::Off,
-        )?
+        )?;
+        session.prime_transcode(&hls)?;
+        hls
     } else {
         url
     };

@@ -452,6 +452,13 @@ test("video and music transcodes close independently without leaking sessions", 
   const music = "/music/:/transcode/universal";
   const active = async () =>
     S.decodeUnknownSync(Status)(await (await request("/emulate/status")).json()).activeTranscodes;
+  const decide = (root: string, session: string) =>
+    request(`${root}/decision?session=${session}`).then((r) => r.status);
+  // As on a real PMS, a decision for another session does not count.
+  expect(await decide(video, "bad")).toBe(200);
+  expect((await request(video + "/start.m3u8?session=film")).status).toBe(400);
+  expect(await decide(video, "film")).toBe(200);
+  expect(await decide(music, "track")).toBe(200);
   expect((await request(video + "/start.m3u8?session=bad&offset=120")).status).toBe(416);
   expect((await request(video + "/start.m3u8?session=probe", "", "HEAD")).status).toBe(200);
   expect(await active()).toBe(0);
@@ -469,6 +476,7 @@ test("video and music transcodes close independently without leaking sessions", 
 });
 
 test("faults and reset are isolated to one server", async () => {
+  await request("/video/:/transcode/universal/decision?session=film");
   await request("/video/:/transcode/universal/start.m3u8?session=film");
   const token = await approve();
   expect((await request("/emulate/fault", "", "POST", { latencyMs: -1 })).status).toBe(400);

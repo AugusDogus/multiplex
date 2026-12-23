@@ -77,6 +77,32 @@ class OfflineTranscodeGuideTest {
     }
 
     @Test
+    fun `a tuned channel plays its live session through the transcoder`() {
+        val part = Part("/livetv/sessions/5d57/abc/index.m3u8", "m3u8")
+        val tuned = MediaItem(ratingKey = "9", key = "/livetv/sessions/5d57", type = "channel", title = "News", media = listOf(MediaInfo(container = "m3u8", parts = listOf(part))))
+        val plan = ok(PlaybackPlanner.plan(identity, server, tuned, canDirectPlay, 5_000, Viewport(1f, 1f), newSession = { "s-9" })).hls()
+        val url = plan.url.toHttpUrl()
+        assertTrue(plan.live)
+        assertEquals("s-9", plan.transcodeSession)
+        assertEquals("/video/:/transcode/universal/start.m3u8", url.encodedPath)
+        assertEquals("/livetv/sessions/5d57", url.queryParameter("path"))
+        assertEquals("0", url.queryParameter("directStreamAudio"))
+        assertNull(url.queryParameter("offset"))
+        assertNull(url.queryParameter("X-Plex-Session-Identifier"))
+    }
+
+    @Test
+    fun `a transcode stream names the decision PMS needs first, for the same session, and nothing else does`() {
+        val stream = ok(PlaybackPlanner.plan(identity, server, movie(), cannotDirectPlay, 0, Viewport(1f, 1f), newSession = { "s-1" })).hls().url
+        val decision = PlaybackPlanner.decisionUrl(stream)?.toHttpUrl()
+        assertEquals("/video/:/transcode/universal/decision", decision?.encodedPath)
+        assertEquals(stream.toHttpUrl().query, decision?.query)
+        assertNull(PlaybackPlanner.decisionUrl("https://pms.example/library/parts/9/file.mp4"))
+        assertNull(PlaybackPlanner.decisionUrl("https://pms.example/video/:/transcode/universal/session/s-1/base/index.m3u8"))
+        assertNull(PlaybackPlanner.decisionUrl("content://media/1"))
+    }
+
+    @Test
     fun `a selected embedded subtitle is burned in when transcoding, side-loaded files and off are not`() {
         val pgs = Stream(id = 3, streamType = 3, codec = "pgs", language = "English", selected = true)
         val vobsub = Stream(id = 4, streamType = 3, codec = "vobsub", language = "English", selected = true)
@@ -145,7 +171,9 @@ class OfflineTranscodeGuideTest {
             val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
             val part = "/livetv/sessions/5d57/abc/index.m3u8?offset=-1.000000"
             pms.enqueue(json("""{"MediaContainer":{"size":1,"MediaSubscription":[{"key":"1172","MediaGrabOperation":[{"status":"inprogress","Metadata":{"ratingKey":"419989","key":"/livetv/sessions/5d57","type":"episode","title":"The Oddfather","Media":[{"container":"mpegts","protocol":"hls","Part":[{"key":"$part","container":"mpegts"}]}]}}]}]}}"""))
-            assertEquals(part, ok(library.tune(pms.verified(), dvr, "C2.50.tunarr.com")))
+            val tuned = ok(library.tune(pms.verified(), dvr, "C2.50.tunarr.com"))
+            assertEquals("/livetv/sessions/5d57", tuned.key)
+            assertEquals(part, tuned.firstPart?.key)
             pms.enqueue(json("""{"MediaContainer":{"size":0,"message":"Could not tune channel.","status":-1}}"""))
             val refused = library.tune(pms.verified(), dvr, "2") as PlexResult.Err
             assertTrue(refused.error.message.contains("Could not tune channel."))

@@ -322,7 +322,9 @@ export function Transport(props: TransportProps) {
             if (!data.fatal) return;
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !recovered.network) {
               recovered.network = true;
-              hls.startLoad();
+              // Without a parsed manifest there is nothing for `startLoad` to resume.
+              if (hls.levels.length === 0) hls.loadSource(intent.url);
+              else hls.startLoad();
               return;
             }
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered.media) {

@@ -130,7 +130,9 @@ export function createWebClient(ctx: PlexContext) {
     liveStream: (server: VerifiedServer, channel: Channel) =>
       Library.liveStream(ctx, server, channel),
     plan: (server: VerifiedServer, item: MediaItem, env: MediaEnvironment, options: PlanOptions) =>
-      planPlayback(ctx, server, item, env, options),
+      planPlayback(ctx, server, item, env, options).pipe(
+        Effect.flatMap((intent) => Playback.decide(ctx, server, item, intent)),
+      ),
     stopTranscode: (
       server: VerifiedServer,
       session: TranscodeSession,

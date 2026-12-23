@@ -166,6 +166,22 @@ extension PlaybackIntent {
     }
 }
 
+/// Asks PMS how it will transcode a stream, which it requires before serving one.
+enum TranscodeDecision {
+    /// Returns what went wrong, or nil once the stream can open. A server without the endpoint (404)
+    /// needs no decision.
+    static func request(_ url: URL, transport: any HTTPTransport = URLSessionHTTPTransport()) async -> String? {
+        let request = HTTPRequest(method: .get, url: url, headers: ["Accept": "application/json"], body: nil, timeout: .seconds(15))
+        do throws(PlexError) {
+            let status = try await transport.send(request, operation: "Prepare the stream").status
+            if (200..<300).contains(status) || status == 404 { return nil }
+            return "Your Plex server could not prepare this stream (HTTP \(status)). Try again, or pick a lower quality."
+        } catch {
+            return "\(error.userFacingMessage) Try again."
+        }
+    }
+}
+
 @MainActor
 public enum PlaybackEngines {
     public static func make(_ backend: PlaybackBackend) -> any PlaybackController {

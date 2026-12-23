@@ -589,12 +589,16 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
     headers: { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store" },
   });
 }
-export async function streams(url: URL, transcodes?: Set<string>) {
+/** Sessions streaming now, and sessions the transcoder has decided how to play. */
+type Transcoder = { readonly transcodes: Set<string>; readonly decided: Set<string> };
+export async function streams(url: URL, transcoder?: Transcoder) {
   const path = url.pathname;
+  const session = url.searchParams.get("session");
   if (
     path === "/video/:/transcode/universal/decision" ||
     path === "/music/:/transcode/universal/decision"
   ) {
+    if (session) transcoder?.decided.add(session);
     return Response.json({
       MediaContainer: {
         size: 1,
@@ -605,16 +609,22 @@ export async function streams(url: URL, transcodes?: Set<string>) {
       },
     });
   }
-  if (path === transcode || path === "/music/:/transcode/universal/start.m3u8")
-    return playlist(url.searchParams, false, transcodes);
+  if (path === transcode || path === "/music/:/transcode/universal/start.m3u8") {
+    // A real PMS refuses a session's stream until that same session has asked for a decision.
+    if (session && transcoder && !transcoder.decided.has(session))
+      return Response.json(
+        { error: "Ask /transcode/universal/decision for this session first" },
+        { status: 400 },
+      );
+    return playlist(url.searchParams, false, transcoder?.transcodes);
+  }
   if (
     path === "/video/:/transcode/universal/stop" ||
     path === "/music/:/transcode/universal/stop"
   ) {
-    const session = url.searchParams.get("session");
     if (!session)
       return Response.json({ error: "Supply the transcode session ID." }, { status: 400 });
-    transcodes?.delete(session);
+    transcoder?.transcodes.delete(session);
     return new Response(null, { status: 200 });
   }
   if (path === "/livetv/301/live.m3u8") return playlist(url.searchParams, true);

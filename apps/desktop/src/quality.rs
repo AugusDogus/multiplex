@@ -58,6 +58,11 @@ impl Subtitles {
         }
     }
 }
+/// The transcode session `url` opens, if it asks for one.
+pub(crate) fn transcode_session(url: &Url) -> Option<uuid::Uuid> {
+    let (_, id) = url.query_pairs().find(|(name, _)| name == "session")?;
+    uuid::Uuid::parse_str(&id).ok()
+}
 impl Session {
     /// Original here means uncapped fallback after a failed direct decode.
     pub fn transcode_url(&self, key: &str, quality: Quality) -> Result<Url> {
@@ -70,10 +75,19 @@ impl Session {
         session: uuid::Uuid,
         subtitles: Subtitles,
     ) -> Result<Url> {
-        let path = metadata_path(key)?;
+        self.hls_path(&metadata_path(key)?, quality, session, subtitles)
+    }
+    /// Transcodes whatever PMS serves at `path`: a library item or a tuned live session.
+    pub(crate) fn hls_path(
+        &self,
+        path: &str,
+        quality: Quality,
+        session: uuid::Uuid,
+        subtitles: Subtitles,
+    ) -> Result<Url> {
         let mut url = self.stream("/video/:/transcode/universal/start.m3u8")?;
         url.query_pairs_mut().extend_pairs([
-            ("path", path.as_str()),
+            ("path", path),
             ("protocol", "hls"),
             ("directPlay", "0"),
             (

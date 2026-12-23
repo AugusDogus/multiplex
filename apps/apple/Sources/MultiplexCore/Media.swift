@@ -1478,13 +1478,16 @@ public struct MediaInfo: Codable, Sendable, Hashable {
     public let beginsAt: Int?
     public let endsAt: Int?
     public let onAir: Bool?
-    public let parts: [MediaPart]
+    private let listedParts: [MediaPart]?
+
+    /// Files or streams to play. Guide airings list none; a channel has one only once it is tuned.
+    public var parts: [MediaPart] { listedParts ?? [] }
 
     enum CodingKeys: String, CodingKey {
         case container, duration, videoCodec, audioCodec, width, height, bitrate
         case videoResolution, videoFrameRate, audioChannels
         case channelIdentifier, channelTitle, channelCallSign, beginsAt, endsAt, onAir
-        case parts = "Part"
+        case listedParts = "Part"
     }
 }
 
@@ -1746,8 +1749,11 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// A live session a real PMS opened by tuning a channel.
+    var isTunedSession: Bool { key.hasPrefix("/livetv/sessions/") }
+
     var isLive: Bool {
-        if type == "channel" { return true }
+        if type == "channel" || isTunedSession { return true }
         guard let found = firstPart else { return false }
         // EPG grid entries carry airing windows and play the tuner's live HLS stream.
         if found.media.onAir == true || found.media.beginsAt != nil { return true }
@@ -2432,6 +2438,9 @@ public enum LibraryClient {
     }
 
     /// Path of the Plex tune request for `channel` on `dvr`.
+    /// PMS answers a tune once the tuner delivers, which can take well over ten seconds.
+    private static let tuneTimeout: Duration = .seconds(30)
+
     public static func tunePath(dvr: DVR, channel: LiveChannel) -> String {
         "/livetv/dvrs/\(PlexURL.encodePathSegment(dvr.key))/channels/\(PlexURL.encodePathSegment(channel.id))/tune"
     }
@@ -2442,7 +2451,7 @@ public enum LibraryClient {
         let op = "Tune \(channel.displayName) on DVR \(dvr.key)"
         let path = tunePath(dvr: dvr, channel: channel)
         let url = try PlexURL.server(server.uri, key: path, operation: op)
-        let tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken)
+        let tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken, timeout: tuneTimeout)
         guard let item = tuned.item else {
             throw .tuneRefused(channel: channel.displayName, server: server.name, reason: tuned.MediaContainer.message)
         }

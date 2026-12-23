@@ -930,6 +930,17 @@ public final class AppModel {
         }
     }
 
+    /// Watches a program on now. A real guide lists no stream, so its channel is tuned; the test
+    /// emulator has no tuner and lists the stream on the airing.
+    public func watch(_ airing: EpgAiring) async {
+        if airing.item.firstPart != nil { return play(airing.item) }
+        guard let channel = channels.first(where: { $0.id == airing.channelIdentifier }) else {
+            presentNotice("\(airing.title) is on a channel your DVR no longer lists. Refresh Live TV, then try again.")
+            return
+        }
+        await tune(channel)
+    }
+
     /// Tunes a Live TV channel on the server's DVR and plays the tuned session.
     public func tune(_ channel: LiveChannel) async {
         guard let server, let dvr else { return }
