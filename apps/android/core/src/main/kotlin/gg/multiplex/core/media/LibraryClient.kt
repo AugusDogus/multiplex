@@ -16,6 +16,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonTransformingSerializer
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URLEncoder
 import kotlin.math.roundToInt
@@ -78,13 +82,27 @@ private data class RawChannel(
     }
 }
 
-/** `POST /livetv/dvrs/{dvr}/channels/{channel}/tune`: the tuned session's part, wrapped in `Metadata` or bare `Media`. */
+/** One program, which Plex sends bare here though it lists programs everywhere else. */
+private object TunedProgram : JsonTransformingSerializer<List<MediaItem>>(ListSerializer(MediaItem.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement = element as? JsonArray ?: JsonArray(listOf(element))
+}
+
+@Serializable
+private data class TuneGrab(@SerialName("Metadata") @Serializable(TunedProgram::class) val metadata: List<MediaItem> = emptyList())
+
+@Serializable
+private data class TuneSubscription(@SerialName("MediaGrabOperation") val grabs: List<TuneGrab> = emptyList())
+
+/**
+ * `POST /livetv/dvrs/{dvr}/channels/{channel}/tune`: the live session's part, inside the subscription
+ * Plex opened for it. A refusal is also a 200, with only a [message].
+ */
 @Serializable
 private data class TuneBody(
-    @SerialName("Metadata") val metadata: List<MediaItem> = emptyList(),
-    @SerialName("Media") val media: List<MediaInfo> = emptyList(),
+    @SerialName("MediaSubscription") val subscriptions: List<TuneSubscription> = emptyList(),
+    val message: String? = null,
 ) {
-    val partKey: String? get() = metadata.firstOrNull()?.media.orEmpty().ifEmpty { media }.firstOrNull()?.parts?.firstOrNull()?.key
+    val partKey: String? get() = subscriptions.flatMap { it.grabs }.flatMap { it.metadata }.firstNotNullOfOrNull { it.firstPart?.key }
 }
 
 @Serializable
@@ -318,7 +336,7 @@ class LibraryClient(private val http: PlexHttp) {
                 body.partKey?.let { PlexResult.ok(it) } ?: PlexResult.err(
                     PlexError.ItemNotFound(
                         channelIdentifier,
-                        "${server.name} tuned channel $channelIdentifier but returned no stream. Check the tuner is free in Plex, then retry.",
+                        "This channel could not be tuned. ${server.name} said: ${body.message ?: "nothing about why."} Check the DVR in Plex settings, then try again.",
                     ),
                 )
             }
@@ -326,7 +344,8 @@ class LibraryClient(private val http: PlexHttp) {
 
     /**
      * EPG airings overlapping [beginsAtMs, endsAtMs], using Plex range operators
-     * (`beginsAt<=end` and `endsAt>=start`) so programs already on air are included. When the
+     * (`beginsAt<=end` and `endsAt>=start`) so programs already on air are included.
+     * Asks for movies and episodes (`type=1,4`): `type=1` alone leaves every TV channel blank. When the
      * grid is empty or missing (HTTP 404), falls back to the provider's `/hubs/onnow/all` hub.
      */
     suspend fun guide(server: VerifiedServer, dvr: Dvr, beginsAtMs: Long, endsAtMs: Long): PlexResult<List<EpgAiring>> {
@@ -335,7 +354,7 @@ class LibraryClient(private val http: PlexHttp) {
         val grid = pms(
             server,
             operation,
-            "$provider/grid?type=1&beginsAt<=${endsAtMs / 1_000}&endsAt>=${beginsAtMs / 1_000}",
+            "$provider/grid?type=1,4&beginsAt<=${endsAtMs / 1_000}&endsAt>=${beginsAtMs / 1_000}",
             MetadataBody.serializer(),
         ).map { EpgAiring.fromGrid(it.metadata) }
         val missing = grid is PlexResult.Err && (grid.error as? PlexError.Http)?.status == HTTP_NOT_FOUND

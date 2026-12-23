@@ -82,4 +82,17 @@ struct LiveTVAndHomePinTests {
         #expect(request.url.path == "/livetv/dvrs/7/channels/5.1/tune")
         #expect(request.headers["X-Plex-Token"] == Fixtures.server.accessToken)
     }
+
+    @Test func aRefusedTuneSaysWhatPlexSaid() async throws {
+        let http = FakeHTTP([
+            "10-0-0-2.abc.plex.direct/livetv/dvrs/7/channels/5.1/tune": FakeHTTP.json(
+                #"{"MediaContainer":{"size":0,"message":"Could not tune channel.","status":-1}}"#
+            ),
+        ])
+        let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: http)
+        let dvr = DVR(key: "7", epgIdentifier: nil, lineup: "lineup://antenna", devices: nil)
+        await #expect(throws: PlexError.tuneRefused(channel: "KQED", server: Fixtures.server.name, reason: "Could not tune channel.")) {
+            _ = try await LibraryClient.tune(ctx, Fixtures.server, dvr: dvr, channel: LiveChannel(id: "5.1", callSign: "KQED"))
+        }
+    }
 }

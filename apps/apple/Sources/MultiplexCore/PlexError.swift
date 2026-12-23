@@ -48,6 +48,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
     /// A Plex key was not a server-relative path, so no authenticated request was made for it.
     case unsafeServerPath(operation: String, key: String)
     case playbackUnsupported(ratingKey: String, title: String, reason: String)
+    /// Plex answered a tune with a reason instead of a stream.
+    case tuneRefused(channel: String, server: String, reason: String?)
     case syncPlay(SyncPlayFailure)
 
     public var description: String {
@@ -88,6 +90,8 @@ public enum PlexError: Error, Sendable, Equatable, CustomStringConvertible {
             "That PIN is not correct for \(profile). You are still on your current profile; check the 4-digit PIN and try again."
         case let .itemNotFound(key, server):
             "\(server) has no item at \(key). It may have been removed; pick something else to watch."
+        case let .tuneRefused(channel, server, reason):
+            "\(channel) could not be tuned. \(server) said: \(reason ?? "nothing about why.") Check the DVR in Plex settings, then try again."
         case let .playbackUnsupported(_, title, reason):
             "Cannot play \"\(title)\": \(reason). Ask the server owner to enable transcoding, or try another device."
         case let .syncPlay(failure):

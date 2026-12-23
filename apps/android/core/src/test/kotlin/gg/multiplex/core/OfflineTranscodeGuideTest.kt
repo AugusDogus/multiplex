@@ -129,10 +129,26 @@ class OfflineTranscodeGuideTest {
             assertEquals(listOf("301"), guide.map { it.ratingKey })
             val url = pms.takeRequest().url
             assertEquals("/tv.plex.providers.epg.xmltv:73/grid", url.encodedPath)
+            // Episodes as well as movies: `1` alone leaves every TV channel blank.
+            assertEquals("1,4", url.queryParameter("type"))
             assertEquals("16200", url.queryParameter("beginsAt<"))
             assertEquals("1800", url.queryParameter("endsAt>"))
             assertNull(url.queryParameter("beginsAt"))
             assertEquals(1, pms.requestCount)
+        }
+    }
+
+    @Test
+    fun `a tuned channel's stream is read from its subscription, and a refusal says why`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val library = LibraryClient(PlexHttp(OkHttpClient(), identity))
+            val part = "/livetv/sessions/5d57/abc/index.m3u8?offset=-1.000000"
+            pms.enqueue(json("""{"MediaContainer":{"size":1,"MediaSubscription":[{"key":"1172","MediaGrabOperation":[{"status":"inprogress","Metadata":{"ratingKey":"419989","key":"/livetv/sessions/5d57","type":"episode","title":"The Oddfather","Media":[{"container":"mpegts","protocol":"hls","Part":[{"key":"$part","container":"mpegts"}]}]}}]}]}}"""))
+            assertEquals(part, ok(library.tune(pms.verified(), dvr, "C2.50.tunarr.com")))
+            pms.enqueue(json("""{"MediaContainer":{"size":0,"message":"Could not tune channel.","status":-1}}"""))
+            val refused = library.tune(pms.verified(), dvr, "2") as PlexResult.Err
+            assertTrue(refused.error.message.contains("Could not tune channel."))
         }
     }
 

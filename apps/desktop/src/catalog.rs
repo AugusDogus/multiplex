@@ -924,7 +924,8 @@ impl Session {
             // The guide opens on the current hour, so it needs what began within it too.
             let begin = now.saturating_sub(GUIDE_HOUR);
             let end = now + GUIDE_HOUR * (crate::state::GUIDE_HOURS + 1);
-            let path = format!("/{epg}/grid?type=1&beginsAt={begin}&endsAt={end}");
+            // Movies and episodes that overlap the window: `beginsAt<=` its end, `endsAt>=` its start.
+            let path = format!("/{epg}/grid?type=1,4&beginsAt%3C={end}&endsAt%3E={begin}");
             let mut listings = self.optional_items(&path)?;
             if !listings.iter().flat_map(|i| &i.media).any(|m| {
                 m.channel_identifier

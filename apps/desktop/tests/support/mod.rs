@@ -616,7 +616,7 @@ pub fn serve_catalog(
                 json!({"MediaContainer":{"Channel":[{"id":"305","callSign":"KXYZ","vcn":"9.1"}]}})
             }
             ("POST", "/livetv/dvrs/77/channels/305/tune") => {
-                json!({"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/tuned.m3u8"}]}]}]}})
+                json!({"MediaContainer":{"MediaSubscription":[{"MediaGrabOperation":[{"Metadata":{"Media":[{"Part":[{"key":"/tuned.m3u8"}]}]}}]}]}})
             }
             ("GET", "/guide/lineups/dvr/channels") => {
                 json!({"MediaContainer":{"Channel":[{"id":"301","title":"TV"},{"id":"302","title":"News"}]}})
@@ -624,6 +624,9 @@ pub fn serve_catalog(
             ("GET", "/guide/grid") => {
                 grids += 1;
                 assert!(!query.contains("channelGridKey"));
+                // Episodes too, and by overlap: `type=1` or an exact start leaves a real guide blank.
+                assert!(query.starts_with("type=1,4&beginsAt%3C="), "{query}");
+                assert!(query.contains("&endsAt%3E="), "{query}");
                 json!({"MediaContainer":{"Metadata":[{"ratingKey":"301","type":"clip","title":"On Air",
                 "Media":[{"channelIdentifier":"301","onAir":true,"beginsAt":0,"endsAt":4102444800u64,"Part":[{"key":"/live.m3u8"}]}]}]}})
             }

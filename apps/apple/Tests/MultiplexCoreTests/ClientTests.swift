@@ -1066,6 +1066,8 @@ struct DailyDriverLibraryTests {
         let urls = await http.requests.map(\.url.absoluteString)
         #expect(urls.allSatisfy { !$0.contains("%3A") })
         #expect(urls.first?.contains("/tv.plex.providers.epg.xmltv:73/grid") == true)
+        let grid = URLComponents(string: urls.first ?? "")?.queryItems
+        #expect(grid?.first { $0.name == "type" }?.value == "1,4")
         #expect(urls.last?.contains("/tv.plex.providers.epg.xmltv:73/hubs/onnow/all") == true)
     }
 

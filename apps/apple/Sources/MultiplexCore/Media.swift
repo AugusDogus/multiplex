@@ -2120,6 +2120,8 @@ public enum LibraryClient {
         struct Container: Decodable {
             let MediaSubscription: [Subscription]?
             let Metadata: [MediaItem]?
+            /// Why nothing was tuned; the status is still 200.
+            let message: String?
         }
         let MediaContainer: Container
 
@@ -2441,7 +2443,9 @@ public enum LibraryClient {
         let path = tunePath(dvr: dvr, channel: channel)
         let url = try PlexURL.server(server.uri, key: path, operation: op)
         let tuned = try await ctx.json(op, .post, url: url, as: Tuned.self, token: server.accessToken)
-        guard let item = tuned.item else { throw .itemNotFound(key: path, server: server.name) }
+        guard let item = tuned.item else {
+            throw .tuneRefused(channel: channel.displayName, server: server.name, reason: tuned.MediaContainer.message)
+        }
         return item
     }
 
@@ -2483,7 +2487,8 @@ public enum LibraryClient {
                 ctx, server, "Load guide for DVR \(dvr.key)",
                 path: "/\(provider)/grid",
                 query: [
-                    ("type", "1"),
+                    // Movies and episodes; `1` alone leaves every TV channel blank.
+                    ("type", "1,4"),
                     ("beginsAt<", String(Int(end.timeIntervalSince1970))),
                     ("endsAt>", String(Int(start.timeIntervalSince1970))),
                 ],

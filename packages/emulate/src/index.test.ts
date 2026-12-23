@@ -140,11 +140,19 @@ test("literal-colon EPG grid and on-now hub include the live program", async () 
   const token = await approve();
   const provider = "/tv.plex.providers.epg.xmltv:73";
   await Promise.all(
-    ["/grid", "/hubs/onnow/all"].map(async (suffix) => {
+    ["/grid?type=1,4", "/grid?channelGridKey=301", "/hubs/onnow/all"].map(async (suffix) => {
       const response = await request(provider + suffix, token);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         MediaContainer: { Metadata: [{ onAir: true, Media: [{ channelID: 301 }] }] },
+      });
+    }),
+  );
+  // Movies only, another channel, or no question at all: nothing, as on a real server.
+  await Promise.all(
+    ["/grid?type=1", "/grid?channelGridKey=9", "/grid"].map(async (suffix) => {
+      expect(await (await request(provider + suffix, token)).json()).toMatchObject({
+        MediaContainer: { size: 0 },
       });
     }),
   );
@@ -317,7 +325,7 @@ test("real segment bytes, precise offsets, tuner, live window, music and photos"
     [
       "/livetv/dvrs",
       "/tv.plex.providers.epg.xmltv:71/lineups/dvr/channels",
-      "/tv.plex.providers.epg.xmltv:71/grid",
+      "/tv.plex.providers.epg.xmltv:71/grid?type=1,4",
     ].map(async (path) => {
       expect(await (await request(path, token)).json()).toMatchObject({
         MediaContainer: { size: 1 },
@@ -897,7 +905,7 @@ test("sections sort before paging and episodes expose streams, art and markers",
   });
   expect(await read("/livetv/epg/channels")).toMatchObject({
     MediaContainer: {
-      Channel: [{ type: "channel", Media: [{ Part: [{ key: "/livetv/301/live.m3u8" }] }] }],
+      Channel: [{ key: "301", title: "Multiplex TV", channelVcn: "1", callSign: "MPX" }],
     },
   });
 });

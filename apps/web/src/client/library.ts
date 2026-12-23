@@ -330,6 +330,8 @@ const TunedProgram = S.Struct({
 });
 const Tuned = S.Struct({
   MediaContainer: S.Struct({
+    /** Why nothing was tuned. The status is still 200. */
+    message: S.optionalKey(S.String),
     MediaSubscription: S.optionalKey(
       S.Array(
         S.Struct({
@@ -372,14 +374,16 @@ function normalizeChannel(
   dvr: { readonly key: string; readonly epgIdentifier: string },
 ): Channel {
   const vcn = raw.vcn ?? raw.channelVcn;
+  // `/livetv/epg/channels` names the guide's grid key `key`; other channel lists say `gridKey`.
+  const gridKey = raw.gridKey ?? raw.key;
+  // The same key tunes the channel. Its `identifier` is the tuner's own number, which Plex refuses.
+  const tuned = raw.identifier === undefined ? undefined : (raw.key ?? raw.identifier);
   return {
     id: raw.id ?? raw.key ?? raw.identifier ?? raw.title,
     title: raw.title,
     epgIdentifier: dvr.epgIdentifier,
-    ...(raw.identifier !== undefined
-      ? { tuning: { dvrKey: dvr.key, channelIdentifier: raw.identifier } }
-      : {}),
-    ...(raw.gridKey !== undefined ? { gridKey: raw.gridKey } : {}),
+    ...(tuned !== undefined ? { tuning: { dvrKey: dvr.key, channelIdentifier: tuned } } : {}),
+    ...(gridKey !== undefined ? { gridKey } : {}),
     ...(raw.callSign !== undefined ? { callSign: raw.callSign } : {}),
     ...(vcn !== undefined ? { vcn } : {}),
     ...(raw.thumb !== undefined ? { thumb: raw.thumb } : {}),
@@ -802,7 +806,7 @@ export const Library = {
           return part === undefined
             ? Effect.fail(
                 unavailable(
-                  "was tuned but the server returned no stream. The DVR may have no free tuner; check the DVR in Plex settings, then try again.",
+                  `could not be tuned. ${server.name} said: ${response.MediaContainer.message ?? "nothing about why."} Check the DVR in Plex settings, then try again.`,
                 ),
               )
             : Effect.succeed(playable(part.key, part.title));

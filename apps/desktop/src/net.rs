@@ -25,6 +25,10 @@ pub enum Error {
     Transport(String),
     #[error("Plex returned HTTP {1} for {0}")]
     Status(String, u16),
+    #[error(
+        "This channel could not be tuned. The server said: {0} Check the DVR in Plex settings, then try again."
+    )]
+    Tune(String),
     #[error("Invalid Plex response for {0}")]
     Invalid(String),
     #[error("No reachable PMS matched its advertised machine ID and connection policy")]
@@ -1274,11 +1278,15 @@ impl Session {
             )?
             .read_json()
             .map_err(|_| Error::Invalid(path.clone()))?;
+        // The live session is inside the subscription Plex opened for it. A refusal is also a 200,
+        // with only a message.
         let part = response
-            .pointer("/MediaContainer/Metadata/0/Media/0/Part/0/key")
-            .or_else(|| response.pointer("/MediaContainer/Media/0/Part/0/key"))
+            .pointer("/MediaContainer/MediaSubscription/0/MediaGrabOperation/0/Metadata/Media/0/Part/0/key")
             .and_then(Value::as_str)
-            .ok_or(Error::Invalid(path))?;
+            .ok_or_else(|| {
+                let why = response.pointer("/MediaContainer/message").and_then(Value::as_str);
+                Error::Tune(why.unwrap_or("nothing about why.").to_owned())
+            })?;
         self.stream(part)
     }
     pub(crate) fn emulator_origin(&self) -> Option<&str> {

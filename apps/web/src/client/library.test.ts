@@ -304,6 +304,24 @@ const grid = (media: Record<string, unknown>) =>
   });
 
 describe("live TV", () => {
+  test("a lineup's own key looks up its guide, as real servers name it", async () => {
+    stub((url) =>
+      Response.json({
+        MediaContainer: url.pathname.endsWith("/dvrs")
+          ? { Dvr: [{ key: "73", epgIdentifier: "tv.plex.providers.epg.xmltv:73", lineup: "l" }] }
+          : { Channel: [{ identifier: "1", key: "C1.tunarr", channelVcn: "1", title: "Sitcoms" }] },
+      }),
+    );
+    expect(Result.getOrThrow(await run(Library.channels(ctx, server)))).toMatchObject([
+      {
+        id: "C1.tunarr",
+        gridKey: "C1.tunarr",
+        tuning: { channelIdentifier: "C1.tunarr" },
+        vcn: "1",
+      },
+    ]);
+  });
+
   test("tunes to what the guide says is on air for the channel", async () => {
     const calls = stub(() => grid({ channelIdentifier: "301", onAir: true }));
     const item = Result.getOrThrow(await run(Library.liveStream(ctx, server, channel)));
@@ -721,10 +739,12 @@ describe("live TV guide fallbacks", () => {
   });
 
   test("a tune that returns no stream says so", async () => {
-    stub(() => Response.json({ MediaContainer: { MediaSubscription: [] } }));
+    const message = "Could not tune channel. Please check your tuner or antenna.";
+    stub(() => Response.json({ MediaContainer: { size: 0, message, status: -1 } }));
     const tunable: Channel = { ...channel, tuning: { dvrKey: "7", channelIdentifier: "002" } };
     const result = await run(Library.liveStream(ctx, server, tunable));
     expect(Result.isFailure(result) && result.failure).toBeInstanceOf(LiveTvUnavailable);
+    expect(Result.isFailure(result) && result.failure.message).toContain(message);
   });
 
   test("an unexpected EPG identifier is refused before any request", async () => {

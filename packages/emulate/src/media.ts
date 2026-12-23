@@ -62,12 +62,25 @@ function guide(path: string, url: URL) {
     };
     return Response.json({ MediaContainer: { size: 1, Dvr: [dvr] } });
   }
-  if (
-    route === "/lineups/dvr/channels" ||
-    path === "/livetv/channels" ||
-    path === "/livetv/epg/channels"
-  )
+  // A real server's lineup names the grid key `key` and has no `id` or `gridKey`.
+  if (path === "/livetv/epg/channels") {
+    const { title, vcn: channelVcn, callSign, gridKey: key } = channel;
+    return Response.json({
+      MediaContainer: { size: 1, Channel: [{ key, title, channelVcn, callSign, thumb }] },
+    });
+  }
+  if (route === "/lineups/dvr/channels" || path === "/livetv/channels")
     return Response.json({ MediaContainer: { size: 1, Channel: [channel] } });
+  // As on a real server, the grid answers one channel by its key or programs by their type. What is
+  // on air here is an episode (4), so asking for movies alone (1) lists nothing.
+  if (route === "/grid") {
+    const type = url.searchParams.get("type");
+    const key = url.searchParams.get("channelGridKey");
+    const listed =
+      (key === null || key === channel.gridKey) &&
+      (type === null ? key !== null : type.split(",").includes("4"));
+    if (!listed) return metadata([]);
+  }
   if (route === "/grid" || route === "/hubs/onnow/all" || path === "/livetv/epg") {
     const beginsAt = Math.floor(Date.now() / 1800000) * 1800;
     return metadata([
