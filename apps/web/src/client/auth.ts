@@ -17,6 +17,10 @@ const PlexUser = S.Struct({
   username: S.String,
   title: S.String,
   thumb: S.optionalKey(S.String),
+  email: S.optionalKey(S.NullOr(S.String)),
+  subscription: S.optionalKey(S.NullOr(S.Struct({ active: S.Boolean }))),
+  /** The plan by name, such as "Lifetime Plex Pass". */
+  subscriptionDescription: S.optionalKey(S.NullOr(S.String)),
   authToken: S.optionalKey(S.String),
 });
 type PlexUser = typeof PlexUser.Type;

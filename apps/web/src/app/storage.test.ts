@@ -47,6 +47,7 @@ const movie: MediaItem = {
 };
 
 const snapshot: CatalogSnapshot = {
+  hubs: [],
   user: { id: 1, uuid: "u-1", username: "alice", title: "Alice" },
   server: {
     name: "Multiplex Local",
@@ -172,6 +173,7 @@ describe("CatalogCache", () => {
       libraries: snapshot.libraries,
       channels: [],
       continueWatching: snapshot.continueWatching,
+      hubs: snapshot.hubs ?? [],
       pinned: snapshot.pinned ?? [],
     },
   });

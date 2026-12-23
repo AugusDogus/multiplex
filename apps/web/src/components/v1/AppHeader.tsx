@@ -186,7 +186,7 @@ export function AppHeader({
       )}
     >
       {centerLayout ? (
-        <div className="flex w-full min-w-0 flex-col gap-1 px-4 py-2 md:grid md:grid-cols-[minmax(2rem,1fr)_auto_minmax(2rem,1fr)] md:items-center md:gap-x-2 md:px-8 md:py-0">
+        <div className="flex w-full min-w-0 flex-col gap-1 px-4 py-2 md:grid md:grid-cols-[minmax(2rem,1fr)_auto_minmax(max-content,1fr)] md:items-center md:gap-x-2 md:px-8 md:py-0">
           <div className="flex w-full min-w-0 items-center md:col-start-1">{leading}</div>
           {/* Below `md` this is its own full-bleed row, so tabs scroll to the screen edges. */}
           <div className="-mx-4 flex min-w-0 overflow-hidden md:col-start-2 md:mx-0 md:justify-center">

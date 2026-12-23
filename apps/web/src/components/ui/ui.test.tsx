@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { Glob } from "bun";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PlaybackIntent } from "../../client/playback";
-import { activeGroup, type SettingsGroup } from "./PlayerSettings";
+import type { SettingsGroup } from "./PlayerSettings";
 import { Captions, ScrollLock, StreamStart } from "./Transport";
 import {
   DriftStatus,
   MultiplexLogo,
   multiplexLogoPath,
+  People,
   PlayerSettings,
   Room,
   RoomPanel,
@@ -102,7 +103,7 @@ describe("Transport", () => {
     expect(solo).toContain('aria-label="Fullscreen"');
     expect(solo).toContain('aria-label="Close"');
     expect(solo).toContain("Wild Strawberries");
-    expect(solo).toContain("1957 · 91 min");
+    expect(solo).toContain("<span>1957</span><span>91 min</span>");
     expect(solo).toContain('data-layer="buffered"');
     expect(solo).toContain('data-layer="played"');
     // Solo playback: no room controls, no drift badge, no seat dots.
@@ -132,14 +133,6 @@ describe("Transport", () => {
     });
     expect(DriftStatus.label({ kind: "Seeking", driftMs: -900 })).toBe("Resyncing 0.9s");
   });
-});
-
-const group = (id: string, count: number): SettingsGroup => ({
-  id,
-  label: id[0]?.toUpperCase() + id.slice(1),
-  choices: Array.from({ length: count }, (_, i) => ({ id: `${id}-${i}`, label: `${id} ${i}` })),
-  selected: `${id}-0`,
-  onSelect: noop,
 });
 
 describe("Player settings, skips and up next", () => {
@@ -194,34 +187,42 @@ describe("Player settings, skips and up next", () => {
     expect(withTracks).toContain('aria-label="Settings"');
   });
 
-  test("settings popover lists radio choices and omits groups with nothing to pick", () => {
-    const html = renderToStaticMarkup(
+  test("the menu shows every setting's value, and only real choices open", () => {
+    const groups: readonly SettingsGroup[] = [
+      {
+        id: "subtitles",
+        label: "Subtitles",
+        choices: [
+          { id: "off", label: "None" },
+          { id: "4", label: "English (SRT)" },
+        ],
+        selected: "4",
+        onSelect: noop,
+      },
+      {
+        id: "audio",
+        label: "Audio Stream",
+        choices: [{ id: "2", label: "Only track" }],
+        selected: "2",
+        onSelect: noop,
+      },
+    ];
+    const menu = renderToStaticMarkup(
       <PlayerSettings
-        groups={[
-          {
-            id: "subtitles",
-            label: "Subtitles",
-            choices: [
-              { id: "off", label: "Off" },
-              { id: "4", label: "English (SRT)" },
-            ],
-            selected: "4",
-            onSelect: noop,
-          },
-          {
-            id: "audio",
-            label: "Audio",
-            choices: [{ id: "2", label: "Only track" }],
-            selected: "2",
-            onSelect: noop,
-          },
-        ]}
+        groups={groups}
+        toggles={[{ label: "Auto Play", on: true, onChange: noop }]}
       />,
     );
-    expect(html).toContain('role="radiogroup"');
-    expect(html).toMatch(/role="radio"[^>]*aria-checked="false"[^>]*>Off</);
-    expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>English \(SRT\)</);
-    expect(html).not.toContain("Only track");
+    expect(menu).toMatch(/<button[^>]*><span[^>]*>Subtitles<\/span><span[^>]*>English \(SRT\)</);
+    expect(menu).toMatch(/<div[^>]*><span[^>]*>Audio Stream<\/span><span[^>]*>Only track</);
+    expect(menu).toMatch(/role="switch"[^>]*aria-checked="true"[^>]*>Auto Play</);
+    expect(menu).not.toContain('role="radio"');
+
+    const pane = renderToStaticMarkup(<PlayerSettings groups={groups} initial="subtitles" />);
+    expect(pane).toMatch(/role="radio"[^>]*aria-checked="false".*?None<\/button>/);
+    expect(pane).toMatch(/role="radio"[^>]*aria-checked="true".*?English \(SRT\)<\/button>/);
+    expect(pane).toContain('aria-label="Back from Subtitles"');
+    expect(pane).not.toContain("Auto Play");
   });
 
   test("Skip Intro shows only while the playhead is inside the marker", () => {
@@ -319,29 +320,9 @@ describe("Player settings, skips and up next", () => {
     );
     expect(renderToStaticMarkup(<Transport {...solo} intent={vod} />)).not.toContain("<track");
   });
-
-  test("settings use segmented tabs so Quality and Speed stay reachable; one list shows", () => {
-    const groups = [
-      group("audio", 3),
-      group("subtitles", 40),
-      group("quality", 4),
-      group("speed", 6),
-    ];
-    const html = renderToStaticMarkup(<PlayerSettings groups={groups} />);
-    expect(html.match(/role="tab"/g)).toHaveLength(4);
-    expect(html).toMatch(/role="tab"[^>]*aria-selected="true"[^>]*>Audio</);
-    expect(html).toMatch(/role="tab"[^>]*>Quality</);
-    expect(html).toMatch(/role="tab"[^>]*>Speed</);
-    expect(html).toContain('role="tabpanel"');
-    expect(html).toContain("audio 2");
-    expect(html).not.toContain("subtitles 39");
-    expect(activeGroup(groups, "speed")?.id).toBe("speed");
-    expect(activeGroup(groups, "gone")?.id).toBe("audio");
-    expect(activeGroup([], undefined)).toBeUndefined();
-  });
 });
 
-/** Each seat's status line in rendered Room markup. */
+/** Each person's status line in rendered Room markup. */
 const seatStates = (html: string) =>
   [...html.matchAll(/<(?:span|p) class="mpx-seat__state[^"]*">(.*?)<\/(?:span|p)>/g)].map(
     (m) => m[1],
@@ -351,6 +332,10 @@ describe("Room", () => {
   const props: RoomProps = {
     title: "Movie Night",
     seats,
+    people: People.of(
+      seats.map((seat) => ({ name: seat.name, you: seat.you })),
+      seats,
+    ),
     isHost: true,
     onStart: noop,
     onLeave: noop,
@@ -381,14 +366,33 @@ describe("Room", () => {
       const buttons = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1] ?? "");
       expect(buttons.some((label) => /ready|buffering/i.test(label))).toBe(false);
     }
-    expect(seatStates(renderToStaticMarkup(<Room {...props} />))).toEqual([
-      "Host · Ready",
-      "Buffering",
+    // Who is still buffering is the status line's business, not each person's.
+    expect(renderToStaticMarkup(<Room {...props} />)).toContain("Waiting for bob to buffer");
+  });
+
+  test("the lobby lists everyone invited, and who is here", () => {
+    const alice = { name: "alice", host: true, you: true, ready: true };
+    const people = People.of(
+      [
+        { name: "Alice A.", you: true },
+        { name: "Viewer 81", you: false },
+        { name: "Viewer 82", you: false },
+      ],
+      [
+        alice,
+        { name: "viewer81", host: false, you: false, ready: true },
+        { name: "carol", host: false, you: false, ready: null },
+      ],
+    );
+    expect(people.map((person) => [person.name, person.status])).toEqual([
+      ["Alice A.", "In lobby"],
+      ["Viewer 81", "In lobby"],
+      ["Viewer 82", "Invited"],
+      ["carol", "In lobby"],
     ]);
-    expect(seatStates(renderToStaticMarkup(<Room {...props} seats={buffering} />))).toEqual([
-      "Host · Buffering",
-      "Buffering",
-    ]);
+    const html = renderToStaticMarkup(<Room {...props} people={people} />);
+    expect(seatStates(html)).toEqual(["In lobby", "In lobby", "Invited", "In lobby"]);
+    expect(html).toContain("4 invited");
   });
 });
 
@@ -513,15 +517,6 @@ describe("settings popover polish", () => {
     onSelect: noop,
   };
 
-  test("choices carry an SVG checkmark slot, shown only on the selected row", () => {
-    const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
-    expect(html).not.toMatch(/[○•]/);
-    expect(html.match(/class="mpx-settings__check[^"]*"/g)).toHaveLength(3);
-    expect(html).toMatch(
-      /aria-checked="true"[^>]*>English \(SRT\)<span class="mpx-settings__check[^"]*" aria-hidden="true"><svg class="mpx-player-icon[^"]*"/,
-    );
-  });
-
   test("the popover grows from the gear button, never from nothing", () => {
     const html = renderToStaticMarkup(<PlayerSettings groups={[subtitles]} />);
     expect(html).toContain("origin-[calc(100%-3.5rem)_100%]");
@@ -546,6 +541,10 @@ describe("Watch Together invite", () => {
   const lobby: RoomProps = {
     title: "Movie Night",
     seats,
+    people: People.of(
+      seats.map((seat) => ({ name: seat.name, you: seat.you })),
+      seats,
+    ),
     isHost: true,
     onStart: noop,
     onLeave: noop,
@@ -569,7 +568,7 @@ describe("Watch Together invite", () => {
 
   test("only the host can invite more friends, and the lobby never shows a room code", () => {
     const host = renderToStaticMarkup(<Room {...lobby} onInviteFriends={noop} />);
-    expect(host).toContain(">Invite Friends</button>");
+    expect(host).toContain('aria-label="Invite Friends"');
     expect(host).not.toContain("room-1");
     expect(
       renderToStaticMarkup(<Room {...lobby} isHost={false} onInviteFriends={noop} />),

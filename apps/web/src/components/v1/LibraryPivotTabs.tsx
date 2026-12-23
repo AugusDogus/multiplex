@@ -1,4 +1,4 @@
-import { Layers, LibraryBig, ListVideo, Sparkles, type LucideIcon } from "lucide-react";
+import { Layers, LayoutGrid, LibraryBig, ListVideo, Sparkles, type LucideIcon } from "lucide-react";
 import {
   type CSSProperties,
   type TransitionEvent,
@@ -8,12 +8,11 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import type { LibraryPivot } from "~/client/browse";
 import { cn } from "~/lib/utils";
 
-export type LibraryPivotId = "recommended" | "library" | "collections" | "playlists";
-
 interface PivotOption {
-  readonly id: LibraryPivotId;
+  readonly id: LibraryPivot;
   readonly label: string;
   readonly icon: LucideIcon;
 }
@@ -23,6 +22,7 @@ const PIVOTS: readonly PivotOption[] = [
   { id: "library", label: "Library", icon: LibraryBig },
   { id: "collections", label: "Collections", icon: Layers },
   { id: "playlists", label: "Playlists", icon: ListVideo },
+  { id: "categories", label: "Categories", icon: LayoutGrid },
 ];
 
 interface PillMetrics {
@@ -72,15 +72,15 @@ function pillStyle(pill: PillMetrics): CSSProperties {
 }
 
 export interface LibraryPivotTabsProps {
-  readonly active: LibraryPivotId;
-  readonly onSelect: (pivot: LibraryPivotId) => void;
+  readonly active: LibraryPivot;
+  readonly onSelect: (pivot: LibraryPivot) => void;
   readonly className?: string;
 }
 
 export function LibraryPivotTabs({ active, onSelect, className }: LibraryPivotTabsProps) {
   const scrollRef = useRef<HTMLElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
-  const tabRefs = useRef(new Map<LibraryPivotId, HTMLButtonElement>());
+  const tabRefs = useRef(new Map<LibraryPivot, HTMLButtonElement>());
   const hasMeasuredRef = useRef(false);
   const slidingRef = useRef(false);
   const moveRafRef = useRef(0);
@@ -89,7 +89,7 @@ export function LibraryPivotTabs({ active, onSelect, className }: LibraryPivotTa
   const [pill, setPill] = useState<PillMetrics>(EMPTY_PILL);
   const [motionEnabled, setMotionEnabled] = useState(false);
 
-  const movePillToTab = (pivotId: LibraryPivotId, options?: { readonly snap?: boolean }) => {
+  const movePillToTab = (pivotId: LibraryPivot, options?: { readonly snap?: boolean }) => {
     const targetTab = tabRefs.current.get(pivotId);
     if (!targetTab) return;
 

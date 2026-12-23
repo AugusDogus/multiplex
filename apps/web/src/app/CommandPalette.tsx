@@ -1,28 +1,54 @@
 import { Result } from "effect";
-import { ArrowDown, ArrowUp, Search } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Bookmark,
+  Check,
+  Home,
+  type LucideIcon,
+  Monitor,
+  Moon,
+  Search,
+  Settings,
+  Sun,
+} from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import type { VerifiedServer } from "../client/discovery";
+import { Facts } from "../client/facts";
 import type { WebClient } from "../client/index";
-import { Library, type MediaItem, type SearchGroup } from "../client/library";
+import { Library, type MediaItem } from "../client/library";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
-import type { Catalog } from "./Home";
+import { itemPosterThumb } from "./Home";
 import { Spinner } from "./Loading";
-import { Palette, type PaletteAction, type PaletteRow } from "./palette";
+import {
+  type Found,
+  type FoundGroup,
+  Palette,
+  type PaletteAction,
+  type PaletteRow,
+} from "./palette";
 import { describe, runResult } from "./run";
-import { useServerImage } from "./serverImages";
+import { ServerImages, useServerImage } from "./serverImages";
 
 const debounceMs = 150;
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
-export const paletteKeys: readonly string[] = mac ? ["⌘", "K"] : ["Ctrl", "K"];
+const paletteKeys: readonly string[] = mac ? ["⌘", "K"] : ["Ctrl", "K"];
 
 type Results =
   | { readonly kind: "Idle" }
   | { readonly kind: "Searching"; readonly query: string }
   | { readonly kind: "Failed"; readonly query: string; readonly message: string }
-  | { readonly kind: "Found"; readonly query: string; readonly groups: readonly SearchGroup[] };
+  | {
+      readonly kind: "Found";
+      readonly query: string;
+      readonly groups: readonly FoundGroup[];
+      /** Servers that could not be searched, so missing results are not a mystery. */
+      readonly failed: readonly string[];
+    };
 
-export function Keys(props: { readonly keys: readonly string[] }) {
+function Keys(props: { readonly keys: readonly string[] }) {
   return (
     <span className="inline-flex items-center gap-1">
       {props.keys.map((key) => (
@@ -64,7 +90,7 @@ function KeyDialog(props: {
       onClick={(event) => {
         if (event.target === event.currentTarget) props.onClose();
       }}
-      className="fixed inset-0 m-auto max-h-[82vh] w-[min(600px,calc(100vw-2rem))] overflow-hidden rounded-2xl border bg-transparent p-0 text-foreground backdrop:bg-black/50 backdrop:backdrop-blur-xs"
+      className="fixed inset-0 mx-auto mt-[10vh] mb-auto max-h-[82vh] w-[min(600px,calc(100vw-2rem))] overflow-hidden rounded-2xl border bg-transparent p-0 text-foreground backdrop:bg-black/50 backdrop:backdrop-blur-xs"
     >
       <div className="glass-panel flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border bg-(--glass-popover) shadow-dialog">
         {props.children}
@@ -73,14 +99,25 @@ function KeyDialog(props: {
   );
 }
 
-function subtitle(item: MediaItem) {
-  const parts = [
+const actionIcons: Record<PaletteAction["icon"], LucideIcon> = {
+  home: Home,
+  watchlist: Bookmark,
+  settings: Settings,
+  light: Sun,
+  dark: Moon,
+  system: Monitor,
+};
+
+/** `The Show · S1 · E2 · 2024 · Episode` */
+const subtitle = (item: MediaItem) =>
+  [
+    item.type === "episode" ? item.grandparentTitle : item.parentTitle,
     Library.episodeCode(item),
-    item.grandparentTitle ?? item.parentTitle,
     item.year === undefined ? undefined : String(item.year),
-  ];
-  return parts.filter((p) => p !== undefined).join(" · ");
-}
+    Facts.typeLabel(item.type),
+  ]
+    .filter((part) => part !== undefined)
+    .join(" · ");
 
 function RowThumb(props: { readonly thumb: string | undefined }) {
   const src = useServerImage(props.thumb);
@@ -98,12 +135,14 @@ function RowThumb(props: { readonly thumb: string | undefined }) {
 }
 
 function Row(props: {
+  readonly client: WebClient;
   readonly row: PaletteRow;
   readonly active: boolean;
   readonly onHover: () => void;
   readonly onRun: () => void;
 }) {
   const { row, active } = props;
+  const Icon = row.kind === "Action" ? actionIcons[row.action.icon] : undefined;
   return (
     <li
       id={row.id}
@@ -118,19 +157,25 @@ function Row(props: {
     >
       {row.kind === "Action" ? (
         <>
-          <span className="truncate font-medium">{row.action.label}</span>
-          {row.action.keys ? <Keys keys={row.action.keys} /> : null}
+          {Icon ? <Icon className="text-icon-muted size-4 shrink-0" aria-hidden="true" /> : null}
+          <span className="flex-1 truncate font-medium">{row.action.label}</span>
+          {row.action.current ? (
+            <Check className="text-icon-muted size-4 shrink-0" aria-label="In use" />
+          ) : null}
         </>
       ) : (
-        <div className="flex min-w-0 items-center gap-3">
-          <RowThumb thumb={row.item.thumb ?? row.item.grandparentArt} />
-          <div className="min-w-0">
-            <p className="truncate font-medium">{row.item.title}</p>
-            {subtitle(row.item) ? (
-              <p className="text-muted-foreground truncate text-xs">{subtitle(row.item)}</p>
-            ) : null}
+        <ServerImages client={props.client} server={row.found.server}>
+          <div className="flex w-full min-w-0 items-center gap-3">
+            <RowThumb thumb={itemPosterThumb(row.found.item)} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{row.found.item.title}</p>
+              <p className="text-muted-foreground truncate text-xs">{subtitle(row.found.item)}</p>
+            </div>
+            <span className="text-muted-foreground max-w-32 truncate text-xs">
+              {row.found.server.name}
+            </span>
           </div>
-        </div>
+        </ServerImages>
       )}
     </li>
   );
@@ -138,12 +183,13 @@ function Row(props: {
 
 export function CommandPalette(props: {
   readonly client: WebClient;
-  readonly catalog: Catalog;
+  /** Every connected server; all of them are searched. */
+  readonly servers: readonly VerifiedServer[];
   readonly actions: readonly PaletteAction[];
-  readonly onSelectItem: (item: MediaItem) => void;
+  readonly onSelect: (found: Found) => void;
   readonly onClose: () => void;
 }) {
-  const { client, catalog } = props;
+  const { client, servers } = props;
   const [text, setText] = useState("");
   const [results, setResults] = useState<Results>({ kind: "Idle" });
   const [active, setActive] = useState(0);
@@ -158,12 +204,29 @@ export function CommandPalette(props: {
     let cancelled = false;
     const timer = setTimeout(() => {
       setResults({ kind: "Searching", query });
-      runResult(client.search(catalog.server, query)).then((result) => {
+      void Promise.all(
+        servers.map(async (server) => ({
+          server,
+          result: await runResult(client.search(server, query)),
+        })),
+      ).then((answers) => {
         if (cancelled) return;
+        const found = answers.flatMap(({ server, result }) =>
+          Result.isSuccess(result) ? [{ server, groups: result.success }] : [],
+        );
+        const failures = answers.flatMap(({ server, result }) =>
+          Result.isFailure(result) ? [{ name: server.name, why: describe(result.failure) }] : [],
+        );
+        const [first] = failures;
         setResults(
-          Result.isSuccess(result)
-            ? { kind: "Found", query, groups: result.success }
-            : { kind: "Failed", query, message: describe(result.failure) },
+          found.length === 0 && first !== undefined
+            ? { kind: "Failed", query, message: first.why }
+            : {
+                kind: "Found",
+                query,
+                groups: Palette.merge(found),
+                failed: failures.map((failure) => failure.name),
+              },
         );
       });
     }, debounceMs);
@@ -171,7 +234,7 @@ export function CommandPalette(props: {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, catalog.server, text]);
+  }, [client, servers, text]);
 
   const query = text.trim();
   const found = results.kind === "Found" && results.query === query ? results.groups : [];
@@ -185,7 +248,7 @@ export function CommandPalette(props: {
 
   function run(row: PaletteRow) {
     if (row.kind === "Action") row.action.run();
-    else props.onSelectItem(row.item);
+    else props.onSelect(row.found);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -202,7 +265,7 @@ export function CommandPalette(props: {
 
   const position = new Map(rows.map((row, i) => [row.id, i]));
   return (
-    <KeyDialog label="Command palette" onClose={props.onClose}>
+    <KeyDialog label="Search and actions" onClose={props.onClose}>
       <div className="flex items-center gap-2.5 border-b px-4 py-3">
         <Search className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
         <input
@@ -214,7 +277,7 @@ export function CommandPalette(props: {
           aria-autocomplete="list"
           aria-activedescendant={current?.id}
           aria-label="Search or jump to"
-          placeholder={`Search ${catalog.server.name} or jump to`}
+          placeholder="Search"
           value={text}
           autoFocus
           spellCheck={false}
@@ -250,6 +313,7 @@ export function CommandPalette(props: {
             {section.rows.map((row) => (
               <Row
                 key={row.id}
+                client={client}
                 row={row}
                 active={row.id === current?.id}
                 onHover={() => setActive(position.get(row.id) ?? 0)}
@@ -263,15 +327,15 @@ export function CommandPalette(props: {
       <footer className="text-muted-foreground flex items-center justify-between gap-3 border-t px-4 py-2.5 text-xs">
         <div className="flex items-center gap-3">
           {results.kind === "Searching" ? (
-            <Spinner label={`Searching ${catalog.server.name}`} />
+            <Spinner label="Searching your servers" />
           ) : results.kind === "Failed" ? (
             <span role="alert" className="text-destructive">
               {results.message}
             </span>
           ) : results.kind === "Found" && rows.length === 0 ? (
-            <span role="status">
-              Nothing on {catalog.server.name} matches “{results.query}”.
-            </span>
+            <span role="status">No results for “{results.query}”</span>
+          ) : results.kind === "Found" && results.failed.length > 0 ? (
+            <span role="status">Could not search {results.failed.join(", ")}.</span>
           ) : (
             <span className="flex items-center gap-3">
               <span className="inline-flex items-center gap-1">

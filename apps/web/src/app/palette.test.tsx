@@ -1,29 +1,31 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import { Palette, type PaletteAction } from "./palette";
 import { ShortcutsDialog } from "./CommandPalette";
 
 const noop = () => {};
-const action = (id: string, label: string, extra: Partial<PaletteAction> = {}): PaletteAction => ({
+const action = (id: string, label: string, keywords: readonly string[] = []): PaletteAction => ({
   id,
   label,
-  group: "Go to",
   icon: "home",
+  keywords,
   run: noop,
-  ...extra,
 });
 const actions: readonly PaletteAction[] = [
-  action("home", "Home"),
-  action("library-1", "Movies", { icon: "library", keywords: ["library"] }),
-  action("library-2", "TV Shows", { icon: "library", keywords: ["library"] }),
-  action("settings", "Settings", {
-    group: "Actions",
-    icon: "settings",
-    keywords: ["theme", "sign", "out"],
-  }),
-  action("shortcuts", "Keyboard shortcuts", { group: "Actions", icon: "keyboard", keys: ["?"] }),
+  action("home", "Go to Home", ["navigation"]),
+  action("watchlist", "Open Watchlist", ["saved", "later"]),
+  action("theme-dark", "Use dark mode", ["theme", "appearance"]),
 ];
+const server = (name: string): VerifiedServer => ({
+  name,
+  machineIdentifier: name.toLowerCase(),
+  uri: "https://example.plex.direct:32400",
+  accessToken: "token",
+  local: true,
+  relay: false,
+});
 const item = (ratingKey: string, title: string): MediaItem => ({
   ratingKey,
   key: `/library/metadata/${ratingKey}`,
@@ -31,46 +33,47 @@ const item = (ratingKey: string, title: string): MediaItem => ({
   title,
 });
 
-describe("command palette", () => {
-  test("an empty query lists every action, Go to before Actions", () => {
-    const sections = Palette.sections(actions, "", []);
-    expect(sections.map((s) => s.title)).toEqual(["Go to", "Actions"]);
-    expect(sections.flatMap((s) => s.rows.map((r) => r.id))).toEqual([
-      "action-home",
-      "action-library-1",
-      "action-library-2",
-      "action-settings",
-      "action-shortcuts",
-    ]);
-  });
+const ids = (query: string) =>
+  Palette.sections(actions, query, []).flatMap((s) => s.rows.map((r) => r.id));
 
-  test("each query word must start a word of the label or its keywords", () => {
-    const ids = (query: string) =>
-      Palette.sections(actions, query, []).flatMap((s) => s.rows.map((r) => r.id));
-    expect(ids("mov")).toEqual(["action-library-1"]);
-    expect(ids("library")).toEqual(["action-library-1", "action-library-2"]);
-    expect(ids("sign out")).toEqual(["action-settings"]);
-    expect(ids("SHORT")).toEqual(["action-shortcuts"]);
-    expect(ids("ovies")).toEqual([]);
+describe("command palette", () => {
+  test("an empty query lists every action", () => {
+    expect(ids("")).toEqual(["action-home", "action-watchlist", "action-theme-dark"]);
     expect(ids("  ")).toHaveLength(actions.length);
   });
 
-  test("search results follow matching actions in the server's grouping", () => {
-    const sections = Palette.sections(actions, "home", [
+  test("each query word must start a word of the label or its keywords", () => {
+    expect(ids("ho")).toEqual(["action-home"]);
+    expect(ids("DARK theme")).toEqual(["action-theme-dark"]);
+    expect(ids("ome")).toEqual([]);
+  });
+
+  test("results from every server share one list, each naming its server", () => {
+    const haus = server("Haus");
+    const cabin = server("Cabin");
+    const found = Palette.merge([
       {
-        kind: "movies",
-        label: "Movies",
-        items: [item("10", "Home Alone"), item("11", "Homeward")],
+        server: haus,
+        groups: [{ kind: "movies", label: "Movies", items: [item("10", "Home Alone")] }],
       },
-      { kind: "shows", label: "TV Shows", items: [item("20", "Homeland")] },
+      {
+        server: cabin,
+        groups: [
+          { kind: "movies", label: "Movies", items: [item("10", "Homeward")] },
+          { kind: "shows", label: "TV Shows", items: [item("20", "Homeland")] },
+        ],
+      },
     ]);
-    expect(sections.map((s) => s.title)).toEqual(["Go to", "Movies", "TV Shows"]);
+    const sections = Palette.sections(actions, "home", found);
+    expect(sections.map((s) => s.title)).toEqual(["Actions", "Movies", "TV Shows"]);
+    // The same key on two servers is two different titles.
     expect(sections.flatMap((s) => s.rows.map((r) => r.id))).toEqual([
       "action-home",
-      "item-movies-10",
-      "item-movies-11",
-      "item-shows-20",
+      "item-haus-10",
+      "item-cabin-10",
+      "item-cabin-20",
     ]);
+    expect(found[0]?.found.map((f) => f.server.name)).toEqual(["Haus", "Cabin"]);
   });
 
   test("arrow keys wrap at both ends and an empty list stays put", () => {

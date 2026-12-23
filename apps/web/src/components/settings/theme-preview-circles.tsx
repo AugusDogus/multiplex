@@ -98,17 +98,18 @@ export function ThemeSwatch({
             )}
           >
             <ThemePreviewCircle colors={colors} mode={mode} />
-            <span
-              aria-hidden="true"
-              className={cn(
-                "pointer-events-none absolute right-0 bottom-0 flex size-5 items-center justify-center rounded-full border",
-                selected
-                  ? "bg-background text-foreground shadow-sm"
-                  : "bg-muted text-muted-foreground",
-              )}
-            >
-              {mode === "light" ? <SunIcon className="size-3" /> : <MoonIcon className="size-3" />}
-            </span>
+            {selected ? (
+              <span
+                aria-hidden="true"
+                className="bg-background text-foreground pointer-events-none absolute right-0 bottom-0 flex size-5 items-center justify-center rounded-full border shadow-sm"
+              >
+                {mode === "light" ? (
+                  <SunIcon className="size-3" />
+                ) : (
+                  <MoonIcon className="size-3" />
+                )}
+              </span>
+            ) : null}
           </button>
         }
       />

@@ -7,9 +7,9 @@ import type { WebClient } from "../client/index";
 import type { Collection, MediaItem } from "../client/library";
 import type { Playlist } from "../client/playlists";
 import type { WatchlistEntry } from "../client/watchlist";
-import { canRemoveFromContinueWatching, Details, PlaylistForm } from "./Details";
+import { canRemoveFromContinueWatching, Details, isListed } from "./Details";
 import { type Catalog, Home, type WatchlistState } from "./Home";
-import { ListBody, type OpenList, type SectionExtras, SectionShelves } from "./LibraryView";
+import { HubRows, ListBody, type OpenList } from "./LibraryView";
 
 const noop = () => {};
 const accepted = () => Promise.resolve(true);
@@ -40,6 +40,7 @@ const catalog = (extra: Partial<Catalog> = {}): Catalog => ({
   libraries: [],
   channels: [],
   continueWatching: [],
+  hubs: [],
   pinned: [],
   ...extra,
 });
@@ -79,8 +80,8 @@ const home = (watchlist: WatchlistState) =>
       onSelectWatchlist={noop}
       onPlay={noop}
       onWatchTogether={noop}
-      onTune={noop}
-      onOpenLibrary={noop}
+      onOpenHub={noop}
+      onOpenWatchlist={noop}
     />,
   );
 
@@ -100,24 +101,9 @@ const details = (item: MediaItem, data: Catalog, watchlist: WatchlistState) =>
     />,
   );
 
-const form = (item: MediaItem, playlists: readonly Playlist[]) =>
-  html(
-    <PlaylistForm
-      client={client}
-      server={server}
-      item={item}
-      playlists={playlists}
-      onCreated={noop}
-    />,
-  );
-
-const shelves = (extras: SectionExtras) =>
-  html(<SectionShelves catalog={catalog()} extras={extras} onSelect={noop} onOpen={noop} />);
-
 const body = (list: OpenList, overrides: Partial<Parameters<typeof ListBody>[0]> = {}) =>
   html(
     <ListBody
-      catalog={catalog()}
       list={list}
       shape="poster"
       items={{ kind: "Loaded", items: [movie("101"), movie("102")] }}
@@ -159,88 +145,52 @@ describe("Details: Continue Watching and watchlist", () => {
     );
   });
 
-  test("the watchlist toggle says where the title is", () => {
-    const on = details(movie("1"), catalog(), known(entry("d1")));
-    expect(on).toMatch(/aria-pressed="true"[^>]*>.*Remove from Watchlist</);
-    const off = details(movie("1"), catalog(), known(entry("other")));
-    expect(off).toMatch(/aria-pressed="false"[^>]*>.*Add to Watchlist</);
+  test("the watchlist action knows where the title is", () => {
+    expect(isListed(known(entry("d1")), movie("1"))).toBe(true);
+    expect(isListed(known(entry("other")), movie("1"))).toBe(false);
   });
 
-  test("no toggle before the watchlist loads, without a plex:// GUID, or for episodes", () => {
-    const toggle = /(Add to|Remove from) Watchlist/;
-    expect(details(movie("1"), catalog(), { kind: "Unknown" })).not.toMatch(toggle);
+  test("no action before the watchlist loads, without a plex:// GUID, or for episodes", () => {
+    expect(isListed({ kind: "Unknown" }, movie("1"))).toBeUndefined();
     expect(
-      details(movie("1", { guid: "com.plexapp.agents.imdb://tt1" }), catalog(), known()),
-    ).not.toMatch(toggle);
-    expect(details(movie("1", { type: "episode" }), catalog(), known())).not.toMatch(toggle);
+      isListed(known(), movie("1", { guid: "com.plexapp.agents.imdb://tt1" })),
+    ).toBeUndefined();
+    expect(isListed(known(), movie("1", { type: "episode" }))).toBeUndefined();
   });
 });
 
-/** The opening tag of the button whose text ends in `label`. */
-const button = (page: string, label: string) =>
-  [...page.matchAll(/(<button[^>]*>)(.*?)<\/button>/gs)].find((m) =>
-    m[2]?.replace(/<[^>]*>/g, "").endsWith(label),
-  )?.[1];
-
-describe("Details: the mobile action row", () => {
-  test("Play and Watch Together stay on the row; the rest moves into the overflow menu", () => {
-    const page = details(movie("1", { guid: "plex://movie/abc" }), catalog(), known());
-    for (const label of ["Play", "Watch Together"])
-      expect(button(page, label)).not.toMatch(/[" ]hidden[" ]/);
-    for (const label of ["Mark Watched", "Add to Watchlist", "Add to Playlist"])
-      expect(button(page, label)).toMatch(/[" ]hidden md:inline-flex|md:inline-flex.*[" ]hidden/);
-  });
-
-  test("with nothing to play, Mark Watched keeps its place on the row", () => {
-    const page = details(movie("9", { type: "show" }), catalog(), known());
-    expect(button(page, "Mark Watched")).not.toMatch(/[" ]hidden[" ]/);
+describe("Details: the action row", () => {
+  test("Play, watched, Share and More, with everything else in the menu", () => {
+    const page = details(movie("1"), catalog(), known());
+    expect(page).toMatch(/>Play</);
+    expect(page).toContain('aria-label="Mark Watched"');
+    expect(page).toMatch(/>Share</);
+    expect(page).toContain('aria-label="More options for Movie 1"');
+    // The menu's items are not on the row itself.
+    expect(page).not.toMatch(/>(Watch Together|Add to Watchlist|Add to Playlist)</);
   });
 });
 
-describe("Add to playlist", () => {
-  test("offers the playlists that accept the item, then a new one", () => {
-    const page = form(movie("1"), [
-      playlist("801", { title: "Friday Night" }),
-      playlist("802", { title: "Smart", smart: true }),
-      playlist("803", { title: "Songs", playlistType: "audio" }),
-    ]);
-    expect(page).toContain('<option value="801" selected="">Friday Night</option>');
-    expect(page).not.toContain("Smart");
-    expect(page).not.toContain("Songs");
-    expect(page).toContain("New playlist");
-    expect(page).not.toContain('aria-label="New playlist name"');
-    expect(page).toMatch(/type="submit"[^>]*>Add to Playlist</);
-  });
-
-  test("with nothing to add to, it names a new playlist and waits for a title", () => {
-    const page = form(movie("1"), [playlist("803", { playlistType: "audio" })]);
-    expect(page).toContain('<option value="new" selected="">New playlist</option>');
-    expect(page).toContain('aria-label="New playlist name"');
-    expect(page).toMatch(/type="submit"[^>]*disabled=""[^>]*>Add to Playlist</);
-  });
-});
-
-describe("Library section extras", () => {
-  test("hubs, collections and playlists each become a shelf", () => {
-    const page = shelves({
-      hubs: [
-        { id: "movie.recentlyadded.1", title: "Recently Added in Movies", items: [movie("1")] },
-      ],
-      collections: [collection],
-      playlists: [playlist("801", { title: "Friday Night", leafCount: 3 })],
-    });
+describe("Library tabs", () => {
+  test("each of the server's rows is a carousel of its items", () => {
+    const page = html(
+      <HubRows
+        title="Movies"
+        hubs={[
+          { id: "movie.recentlyadded.1", title: "Recently Added in Movies", items: [movie("1")] },
+          { id: "movie.empty.1", title: "Nothing Here", items: [] },
+        ]}
+        onSelect={noop}
+      />,
+    );
     expect(page).toContain(">Recently Added in Movies<");
     expect(page).toContain('aria-label="Movie 1, 2005"');
-    expect(page).toContain(">Collections<");
-    expect(page).toContain('aria-label="Sci-Fi Classics, 2 items"');
-    expect(page).toContain(">Playlists<");
-    expect(page).toContain('aria-label="Friday Night, 3 items"');
+    expect(page).not.toContain("Nothing Here");
   });
 
-  test("a section with no extras draws nothing above its grid", () => {
-    expect(shelves({ hubs: [], collections: [], playlists: [] })).toBe("");
-    expect(shelves({ hubs: [], collections: [collection], playlists: [] })).not.toContain(
-      "Playlists",
+  test("a library Plex has no rows for says so", () => {
+    expect(html(<HubRows title="Movies" hubs={[]} onSelect={noop} />)).toContain(
+      "Plex has no recommendations for Movies yet.",
     );
   });
 

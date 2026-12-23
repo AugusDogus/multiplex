@@ -1,22 +1,16 @@
 import {
   ArrowLeft,
-  ArrowUpRight,
-  BadgeCheck,
-  Bell,
   ChevronsUpDown,
   Command,
-  CreditCard,
   Home,
   LogOut,
-  type LucideIcon,
   MoreHorizontal,
+  Palette,
   Settings,
-  Sparkles,
 } from "lucide-react";
 import { useState } from "react";
-import type { Destination } from "~/app/Header";
 import { InAppLink } from "~/app/inAppLink";
-import { Route } from "~/app/router";
+import { type Destination, Route } from "~/app/router";
 import type { LibraryRow } from "~/app/serverLibraries";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
@@ -35,12 +29,14 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "~/components/ui/sidebar";
 import { useSidebar } from "~/components/ui/sidebar-context";
+import { Account, type AccountLink } from "./account";
 import {
   type LibraryRowActions,
   rowKey,
@@ -57,51 +53,6 @@ export interface AppSidebarProps extends SidebarAllProps {
   readonly onNavigate: (destination: Destination) => void;
   readonly onSettings: () => void;
   readonly onSignOut: () => void;
-}
-
-/** Account pages Plex hosts itself, each opening in a new tab. */
-const PLEX_LINKS: readonly {
-  readonly label: string;
-  readonly href: string;
-  readonly icon: LucideIcon;
-}[] = [
-  {
-    label: "Plex Subscription",
-    href: "https://clients.plex.tv/subscription",
-    icon: Sparkles,
-  },
-  {
-    label: "Account",
-    href: "https://app.plex.tv/desktop/#!/settings/account",
-    icon: BadgeCheck,
-  },
-  { label: "Billing", href: "https://clients.plex.tv/users/payments", icon: CreditCard },
-  {
-    label: "Notifications",
-    href: "https://app.plex.tv/desktop/#!/settings/notifications",
-    icon: Bell,
-  },
-];
-
-function initials(name: string): string {
-  return (
-    name
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part[0]?.toUpperCase() ?? "")
-      .join("") || "U"
-  );
-}
-
-function safeAvatarUrl(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" ? parsed.href : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function AppSidebar({
@@ -132,8 +83,9 @@ export function AppSidebar({
     },
   };
 
-  const avatarUrl = safeAvatarUrl(session.user.thumb);
-  const userInitials = initials(session.user.title);
+  const avatarUrl = Account.avatar(session.user);
+  const userInitials = Account.initials(session.user.title);
+  const subscription = Account.subscription(session.user);
 
   return (
     <Sidebar variant="inset" collapsible="offcanvas">
@@ -169,7 +121,37 @@ export function AppSidebar({
       </SidebarHeader>
 
       <SidebarContent>
-        {page === "main" ? (
+        {current.kind === "Settings" ? (
+          <SidebarGroup>
+            <SidebarGroupLabel>Settings</SidebarGroupLabel>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive onClick={closeMobile}>
+                  <Palette />
+                  <span>Appearance</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  render={
+                    <a
+                      href={Route.format(Route.home)}
+                      onClick={(event) =>
+                        InAppLink.follow(event, () => {
+                          closeMobile();
+                          onNavigate("Home");
+                        })
+                      }
+                    />
+                  }
+                >
+                  <ArrowLeft />
+                  <span>Back to Multiplex</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroup>
+        ) : page === "main" ? (
           <SidebarGroup>
             <SidebarMenu>
               <SidebarMenuItem>
@@ -251,7 +233,7 @@ export function AppSidebar({
                 <div className="grid flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{session.user.title}</span>
                   <span className="text-sidebar-muted-foreground truncate text-xs">
-                    {session.user.username}
+                    {Account.detail(session.user)}
                   </span>
                 </div>
                 <ChevronsUpDown className="ml-auto size-4" />
@@ -276,23 +258,18 @@ export function AppSidebar({
                           {session.user.title}
                         </span>
                         <span className="text-muted-foreground truncate text-xs">
-                          {session.user.username}
+                          {Account.detail(session.user)}
                         </span>
                       </div>
                     </div>
                   </MenuGroupLabel>
                 </MenuGroup>
                 <MenuSeparator />
+                <PlexLink {...subscription} />
+                <MenuSeparator />
                 <MenuGroup>
-                  {PLEX_LINKS.map(({ label, href, icon: Icon }) => (
-                    <MenuItem
-                      key={href}
-                      render={<a href={href} target="_blank" rel="noopener noreferrer" />}
-                    >
-                      <Icon />
-                      <span className="flex-1">{label}</span>
-                      <ArrowUpRight className="text-muted-foreground size-3.5" />
-                    </MenuItem>
+                  {Account.links.map((link) => (
+                    <PlexLink key={link.href} {...link} />
                   ))}
                 </MenuGroup>
                 <MenuSeparator />
@@ -305,6 +282,7 @@ export function AppSidebar({
                   <Settings />
                   Settings
                 </MenuItem>
+                <MenuSeparator />
                 <MenuItem onClick={onSignOut}>
                   <LogOut />
                   Log out
@@ -315,5 +293,14 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
+  );
+}
+
+function PlexLink({ label, href, icon: Icon }: AccountLink) {
+  return (
+    <MenuItem render={<a href={href} target="_blank" rel="noopener noreferrer" />}>
+      <Icon />
+      {label}
+    </MenuItem>
   );
 }

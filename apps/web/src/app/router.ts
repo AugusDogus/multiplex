@@ -1,4 +1,5 @@
 import { Result, Schema as S } from "effect";
+import { BrowseQuery, type LibraryPivot } from "../client/browse";
 import { MediaKind } from "../client/library";
 
 /**
@@ -8,7 +9,10 @@ import { MediaKind } from "../client/library";
  * - `/` Home
  * - `/library` the Library, on the first kind the server has
  * - `/library/:kind` the Library on one kind (`movies`, `tv`, `music`, `live-tv`, `photos`)
- * - `/library?section=:key` the Library on one library section, by its Plex section key
+ * - `/library?section=:key` the Library on one library section, by its Plex section key; `&pivot=`
+ *   picks its tab, and `&sort=`, `&type=` and any filter narrow the Library tab
+ * - `/hub?key=:key&title=:title` everything in one Home row
+ * - `/watchlist` the whole Plex watchlist
  * - `/rooms` Watch Together rooms
  * - `/settings` or `/settings/appearance` Appearance and settings
  * - `/item/:ratingKey` an item's details
@@ -18,17 +22,35 @@ import { MediaKind } from "../client/library";
 export type Route =
   | { readonly kind: "Home" }
   | { readonly kind: "Library"; readonly media: MediaKind | null }
-  | { readonly kind: "Section"; readonly sectionKey: string }
+  | {
+      readonly kind: "Section";
+      readonly sectionKey: string;
+      /** Which of the library's tabs; Recommended when absent. */
+      readonly pivot?: LibraryPivot;
+      /** Filters and sort of the Library tab, when the viewer changed them. */
+      readonly query?: BrowseQuery;
+    }
+  /** Everything in one Home row. `key` is the list the server gave for it. */
+  | { readonly kind: "Hub"; readonly key: string; readonly title: string }
+  /** The whole Plex watchlist. */
+  | { readonly kind: "Watchlist" }
   | { readonly kind: "Rooms" }
   | { readonly kind: "Settings" }
   | { readonly kind: "Item"; readonly ratingKey: string }
   | { readonly kind: "Watch"; readonly ratingKey: string }
   | { readonly kind: "Room"; readonly roomId: string };
 
+/** The places the shell navigates to by name. */
+export type Destination = "Home" | "Library" | "Rooms";
+
 const keyPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const keyedPath = /^\/(item|watch|room|r)\/([^/]+)\/?$/;
 const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
+const watchlistPath = /^\/watchlist\/?$/;
 const roomsPath = /^\/rooms\/?$/;
+const hubPath = /^\/hub\/?$/;
+/** Lists a server may hand out for a Home row; anything else is not a page. */
+const hubKeyPattern = /^\/(?:library|hubs)\/[^\s\\#]{1,512}$/;
 const settingsPath = /^\/settings(?:\/appearance)?\/?$/;
 
 const kindSlugs = {
@@ -42,11 +64,50 @@ const kindSlugs = {
 const kindOfSlug = (slug: string): MediaKind | undefined =>
   MediaKind.all.find((kind) => kindSlugs[kind] === slug);
 
-function library(slug: string | undefined, section: string | null): Route | undefined {
-  if (slug === undefined)
-    return section !== null && isKey(section)
-      ? { kind: "Section", sectionKey: section }
-      : { kind: "Library", media: null };
+const pivots: readonly LibraryPivot[] = [
+  "recommended",
+  "library",
+  "collections",
+  "playlists",
+  "categories",
+];
+const filterName = /^[A-Za-z][A-Za-z0-9.]{0,40}$/;
+const own = new Set(["section", "pivot", "type", "sort"]);
+
+/** Tab, filters and sort from a library address; parts that make no sense are left out. */
+function section(sectionKey: string, params: URLSearchParams): Route {
+  const pivot = pivots.find((p) => p === params.get("pivot"));
+  if (pivot !== "library")
+    return {
+      kind: "Section",
+      sectionKey,
+      ...(pivot === undefined || pivot === "recommended" ? {} : { pivot }),
+    };
+  const type = params.get("type");
+  const [sort, direction] = (params.get("sort") ?? "").split(":");
+  const filters = Object.fromEntries(
+    Array.from(params).filter(([name]) => !own.has(name) && filterName.test(name)),
+  );
+  const query: BrowseQuery = {
+    ...(type !== null && /^\d{1,3}$/.test(type) ? { type } : {}),
+    ...(sort !== undefined && filterName.test(sort)
+      ? { sort: { key: sort, direction: direction === "desc" ? "desc" : "asc" } }
+      : {}),
+    filters,
+  };
+  return {
+    kind: "Section",
+    sectionKey,
+    pivot,
+    ...(BrowseQuery.same(query, BrowseQuery.empty) ? {} : { query }),
+  };
+}
+
+function library(slug: string | undefined, params: URLSearchParams): Route | undefined {
+  if (slug === undefined) {
+    const key = params.get("section");
+    return key !== null && isKey(key) ? section(key, params) : { kind: "Library", media: null };
+  }
   const media = kindOfSlug(slug);
   return media === undefined ? undefined : { kind: "Library", media };
 }
@@ -90,9 +151,16 @@ export const Route = {
     if (roomId !== null && isKey(roomId)) return { kind: "Room", roomId };
     if (url.pathname === "/" || url.pathname === "") return Route.home;
     if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
+    if (watchlistPath.test(url.pathname)) return { kind: "Watchlist" };
     if (settingsPath.test(url.pathname)) return { kind: "Settings" };
+    if (hubPath.test(url.pathname)) {
+      const key = url.searchParams.get("key") ?? "";
+      return hubKeyPattern.test(key)
+        ? { kind: "Hub", key, title: url.searchParams.get("title")?.slice(0, 120) || "More" }
+        : undefined;
+    }
     const shelf = libraryPath.exec(url.pathname);
-    if (shelf) return library(shelf[1], url.searchParams.get("section"));
+    if (shelf) return library(shelf[1], url.searchParams);
     const match = keyedPath.exec(url.pathname);
     const prefix = match?.[1];
     const key = match?.[2] === undefined ? undefined : decodeSegment(match[2]);
@@ -106,7 +174,17 @@ export const Route = {
       case "Library":
         return route.media === null ? "/library" : `/library/${kindSlugs[route.media]}`;
       case "Section":
-        return `/library?${new URLSearchParams({ section: route.sectionKey })}`;
+        return `/library?${new URLSearchParams({
+          section: route.sectionKey,
+          ...(route.pivot === undefined || route.pivot === "recommended"
+            ? {}
+            : { pivot: route.pivot }),
+          ...(route.query === undefined ? {} : BrowseQuery.params(route.query)),
+        })}`;
+      case "Watchlist":
+        return "/watchlist";
+      case "Hub":
+        return `/hub?${new URLSearchParams({ key: route.key, title: route.title })}`;
       case "Rooms":
         return "/rooms";
       case "Settings":

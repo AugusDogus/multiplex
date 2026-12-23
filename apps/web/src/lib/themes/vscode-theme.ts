@@ -273,9 +273,14 @@ function parseTheme(source: string, filename?: string): ThemeResult<VsCodeTheme>
       error: "Theme files must be smaller than 1 MB. Export just the color theme and try again.",
     };
   }
+  const json = parseJsonc(source);
+  return json.ok ? fromObject(json.value, filename) : json;
+}
+
+/** JSON as VS Code writes it: comments and trailing commas allowed. */
+function parseJsonc(source: string): ThemeResult<unknown> {
   try {
-    const value: unknown = JSON.parse(stripJsonc(source));
-    return fromObject(value, filename);
+    return { ok: true, value: JSON.parse(stripJsonc(source)) };
   } catch {
     return {
       ok: false,
@@ -287,6 +292,7 @@ function parseTheme(source: string, filename?: string): ThemeResult<VsCodeTheme>
 
 export const VsCodeTheme = {
   parse: parseTheme,
+  jsonc: parseJsonc,
   fromObject,
   maxBytes: MAX_BYTES,
 } as const;

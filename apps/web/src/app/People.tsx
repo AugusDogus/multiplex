@@ -1,12 +1,19 @@
 import { Result } from "effect";
-import { Check, Lock, UserPlus, Users } from "lucide-react";
+import { Check, Lock } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import type { Session } from "../client/auth";
-import { Avatar as PlexAvatar, type Friend, Friends, type HomeUser } from "../client/home";
+import {
+  Avatar as PlexAvatar,
+  type Friend,
+  Friends,
+  Home as HomeProfile,
+  type HomeUser,
+} from "../client/home";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Button } from "../components/ui/button";
+import { DialogFooter, DialogPanel } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { cn } from "../lib/utils";
 import { ListSkelly } from "./Loading";
@@ -39,23 +46,124 @@ function useFriends(client: WebClient, session: Session) {
   return friends;
 }
 
+/** Friends as rows to choose from, under who is chosen so far. */
 function FriendPicker(props: {
-  readonly friends: readonly Friend[];
+  readonly friends: Load<readonly Friend[]>;
   readonly picked: ReadonlySet<number>;
   readonly onToggle: (id: number) => void;
+  readonly onClear: () => void;
+  /** Already in the room, so not offered. */
+  readonly members?: ReadonlySet<number>;
 }) {
+  const { friends, picked, members } = props;
+  if (friends.kind === "Loading")
+    return <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />;
+  if (friends.kind === "Failed")
+    return (
+      <p className="text-destructive text-sm" role="alert">
+        {friends.message}
+      </p>
+    );
+  if (friends.value.length === 0)
+    return (
+      <p className="text-muted-foreground text-sm">
+        No Plex friends to invite yet. {addFriendsHint}
+      </p>
+    );
+  const open = friends.value.filter((friend) => members?.has(friend.id) !== true);
+  if (open.length === 0)
+    return (
+      <p className="text-muted-foreground text-sm">
+        Everyone on your Plex friends list is already in this room.
+      </p>
+    );
+  const chosen = open.filter((friend) => picked.has(friend.id));
   return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label="Friends to invite">
-      {props.friends.map((friend) => (
-        <PersonChip
-          key={friend.id}
-          name={friend.title}
-          avatar={Friends.avatar(friend)}
-          pressed={props.picked.has(friend.id)}
-          onClick={() => props.onToggle(friend.id)}
-        />
-      ))}
+    <div className="flex flex-col gap-3">
+      {/* Always this tall, so the first pick does not move the list. */}
+      <div className="bg-muted/40 flex h-12 items-center gap-3 rounded-lg px-3 text-sm">
+        {chosen.length === 0 ? (
+          <span className="text-muted-foreground">Select friends below to invite them.</span>
+        ) : (
+          <>
+            <span className="flex -space-x-2" aria-hidden="true">
+              {chosen.slice(0, 5).map((friend) => (
+                <FriendAvatar
+                  key={friend.id}
+                  friend={friend}
+                  className="ring-background size-7 ring-2"
+                />
+              ))}
+            </span>
+            <span className="font-medium">{friendsLabel(chosen.length)} selected</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="ml-auto"
+              onClick={props.onClear}
+            >
+              Clear
+            </Button>
+          </>
+        )}
+      </div>
+      <p className="text-muted-foreground text-sm">Plex friends</p>
+      <div
+        className="-mr-1 flex max-h-72 flex-col gap-1 overflow-y-auto pr-1"
+        role="group"
+        aria-label="Friends to invite"
+      >
+        {open.map((friend) => {
+          const selected = picked.has(friend.id);
+          return (
+            <button
+              key={friend.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => props.onToggle(friend.id)}
+              className={cn(
+                "hover:bg-accent focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2",
+                selected && "bg-accent",
+              )}
+            >
+              <FriendAvatar friend={friend} className="size-9" />
+              <span className="min-w-0 flex-1">
+                <span className="line-clamp-1 font-medium">{friend.title}</span>
+                {friend.username !== undefined && friend.username !== friend.title ? (
+                  <span className="text-muted-foreground line-clamp-1 text-xs">
+                    {friend.username}
+                  </span>
+                ) : null}
+              </span>
+              <span
+                className={cn(
+                  "flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors",
+                  selected
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-muted-foreground/30",
+                )}
+              >
+                {selected ? <Check className="size-3.5" strokeWidth={3} /> : null}
+              </span>
+            </button>
+          );
+        })}
+      </div>
     </div>
+  );
+}
+
+function FriendAvatar(props: { readonly friend: Friend; readonly className: string }) {
+  const { friend } = props;
+  const url = Friends.avatar(friend);
+  return (
+    <Avatar className={props.className}>
+      {url ? <AvatarImage src={url} alt="" /> : null}
+      <AvatarFallback className="text-xs font-medium">
+        {friend.title.slice(0, 1).toUpperCase()}
+      </AvatarFallback>
+    </Avatar>
   );
 }
 
@@ -105,60 +213,51 @@ function PersonChip(props: {
   );
 }
 
-export function Invite(props: {
-  readonly client: WebClient;
-  readonly session: Session;
+type InviteActions = {
   readonly item: MediaItem;
   readonly onStart: (users: readonly number[]) => Promise<void>;
-}) {
+  readonly onCancel: () => void;
+};
+
+/** Who to watch with, before the room exists. Fills a dialog. */
+export function Invite(
+  props: InviteActions & { readonly client: WebClient; readonly session: Session },
+) {
   const friends = useFriends(props.client, props.session);
-  return <InviteForm item={props.item} friends={friends} onStart={props.onStart} />;
+  return <InviteForm {...props} friends={friends} />;
 }
 
-export function InviteForm(props: {
-  readonly item: MediaItem;
-  readonly friends: Load<readonly Friend[]>;
-  readonly onStart: (users: readonly number[]) => Promise<void>;
-}) {
+export function InviteForm(props: InviteActions & { readonly friends: Load<readonly Friend[]> }) {
   const { friends } = props;
-  const { picked, toggle } = usePicked();
+  const { picked, toggle, clear } = usePicked();
   const [starting, setStarting] = useState(false);
 
   return (
-    <div className="flex flex-col gap-5">
-      <p className="text-muted-foreground line-clamp-2 text-sm">
-        Invite friends to watch <strong className="text-foreground">{props.item.title}</strong> with
-        you.
-      </p>
-      {friends.kind === "Loading" ? (
-        <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />
-      ) : friends.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {friends.message} The room can still start with just you.
-        </p>
-      ) : friends.value.length === 0 ? (
-        <p className="text-muted-foreground text-sm">
-          No Plex friends to invite yet. {addFriendsHint}
-        </p>
-      ) : (
-        <FriendPicker friends={friends.value} picked={picked} onToggle={toggle} />
-      )}
-      <div className="flex justify-end gap-2">
+    <>
+      <DialogPanel className="flex flex-col gap-3">
+        <FriendPicker friends={friends} picked={picked} onToggle={toggle} onClear={clear} />
+        {friends.kind === "Failed" ? (
+          <p className="text-muted-foreground text-sm">The room can still start with just you.</p>
+        ) : null}
+      </DialogPanel>
+      <DialogFooter>
+        <Button type="button" variant="outline" disabled={starting} onClick={props.onCancel}>
+          Cancel
+        </Button>
         <Button
           type="button"
-          size="lg"
           loading={starting}
+          className="min-w-32"
           onClick={async () => {
             setStarting(true);
             await props.onStart([...picked]);
             setStarting(false);
           }}
         >
-          <Users />
-          {picked.size === 0 ? "Start room" : `Start room with ${friendsLabel(picked.size)}`}
+          Create room
         </Button>
-      </div>
-    </div>
+      </DialogFooter>
+    </>
   );
 }
 
@@ -168,67 +267,58 @@ type Inviting =
   | { readonly kind: "Sent"; readonly count: number }
   | { readonly kind: "Failed"; readonly message: string };
 
-export function InviteFriends(props: {
+type RoomInvite = {
   readonly client: WebClient;
   readonly session: Session;
   readonly roomId: string;
   readonly members: ReadonlySet<number>;
-  readonly onInvited: (users: readonly number[]) => void;
+  readonly onInvited: (friends: readonly Friend[]) => void;
   readonly onDone: () => void;
-}) {
+};
+
+/** More people for a room already open: in a dialog from the lobby, in the panel over the video. */
+export function InviteFriends(props: RoomInvite) {
   const friends = useFriends(props.client, props.session);
   return <InviteFriendsForm {...props} friends={friends} />;
 }
 
-export function InviteFriendsForm(props: {
-  readonly client: WebClient;
-  readonly session: Session;
-  readonly roomId: string;
-  readonly members: ReadonlySet<number>;
-  readonly friends: Load<readonly Friend[]>;
-  readonly onInvited: (users: readonly number[]) => void;
-  readonly onDone: () => void;
-}) {
+export function InviteFriendsForm(
+  props: RoomInvite & { readonly friends: Load<readonly Friend[]> },
+) {
   const { client, session, friends } = props;
   const { picked, toggle, clear } = usePicked();
   const [inviting, setInviting] = useState<Inviting>({ kind: "Picking" });
-  const open =
-    friends.kind === "Loaded" ? friends.value.filter((f) => !props.members.has(f.id)) : [];
 
   async function invite() {
-    const users = [...picked];
+    const chosen =
+      friends.kind === "Loaded" ? friends.value.filter((friend) => picked.has(friend.id)) : [];
     setInviting({ kind: "Sending" });
-    const result = await runResult(client.rooms.invite(session, props.roomId, users));
+    const result = await runResult(
+      client.rooms.invite(
+        session,
+        props.roomId,
+        chosen.map((friend) => friend.id),
+      ),
+    );
     if (Result.isFailure(result))
       return setInviting({
         kind: "Failed",
         message: `${describe(result.failure)} Nobody new was invited; pick again to retry.`,
       });
     clear();
-    props.onInvited(users);
-    setInviting({ kind: "Sent", count: users.length });
+    props.onInvited(chosen);
+    setInviting({ kind: "Sent", count: chosen.length });
   }
 
   return (
     <section className="flex flex-col gap-4" aria-label="Invite Friends">
-      <h2 className="text-lg font-semibold">Invite Friends</h2>
-      {friends.kind === "Loading" ? (
-        <ListSkelly name="multiplex-friends" count={3} label="Loading Plex friends" />
-      ) : friends.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          {friends.message}
-        </p>
-      ) : friends.value.length === 0 ? (
-        <p className="text-muted-foreground text-sm">
-          No Plex friends to invite yet. {addFriendsHint}
-        </p>
-      ) : open.length === 0 ? (
-        <p className="text-muted-foreground text-sm">
-          Everyone on your Plex friends list is already in this room.
-        </p>
-      ) : (
-        <FriendPicker friends={open} picked={picked} onToggle={toggle} />
-      )}
+      <FriendPicker
+        friends={friends}
+        picked={picked}
+        members={props.members}
+        onToggle={toggle}
+        onClear={clear}
+      />
       {inviting.kind === "Sent" ? (
         <p className="text-muted-foreground text-sm" role="status">
           Invited {friendsLabel(inviting.count)} to the room.
@@ -239,18 +329,17 @@ export function InviteFriendsForm(props: {
           {inviting.message}
         </p>
       ) : null}
-      <div className="flex items-center gap-2">
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={props.onDone}>
+          Done
+        </Button>
         <Button
           type="button"
           loading={inviting.kind === "Sending"}
           disabled={picked.size === 0}
           onClick={invite}
         >
-          <UserPlus />
           {picked.size === 0 ? "Invite" : `Invite ${friendsLabel(picked.size)}`}
-        </Button>
-        <Button type="button" variant="ghost" onClick={props.onDone}>
-          Done
         </Button>
       </div>
     </section>
@@ -262,70 +351,39 @@ type Switching =
   | { readonly kind: "Prompt"; readonly user: HomeUser; readonly error: string | null }
   | { readonly kind: "Switching"; readonly user: HomeUser };
 
+/** Every profile of the Plex Home, from which one is watching now. Nothing outside a Home. */
 export function Profiles(props: {
-  readonly client: WebClient;
-  readonly session: Session;
-  readonly onSwitched: (token: string) => void;
+  readonly users: readonly HomeUser[];
+  readonly currentId: number;
+  /** Resolves to why the switch was refused, if it was. */
+  readonly onSwitch: (user: HomeUser, pin?: string) => Promise<string | undefined>;
 }) {
-  const { client, session } = props;
-  const [users, setUsers] = useState<Load<readonly HomeUser[]>>({ kind: "Loading" });
   const [state, setState] = useState<Switching>({ kind: "Idle" });
   const [pin, setPin] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
-    setUsers({ kind: "Loading" });
-    runResult(client.home.users(session)).then((result) => {
-      if (cancelled) return;
-      setUsers(
-        Result.isSuccess(result)
-          ? {
-              kind: "Loaded",
-              value: result.success.kind === "Home" ? result.success.users : [],
-            }
-          : { kind: "Failed", message: describe(result.failure) },
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, session]);
-
   async function doSwitch(user: HomeUser, enteredPin?: string) {
     setState({ kind: "Switching", user });
-    const result = await runResult(client.home.switchUser(session, user, enteredPin));
-    if (Result.isSuccess(result)) {
-      props.onSwitched(result.success);
-      return;
-    }
-    setState({ kind: "Prompt", user, error: describe(result.failure) });
+    const error = await props.onSwitch(user, enteredPin);
+    setState(error === undefined ? { kind: "Idle" } : { kind: "Prompt", user, error });
   }
 
   function submitPin(event: FormEvent) {
     event.preventDefault();
     if (state.kind !== "Prompt") return;
-    void doSwitch(state.user, pin);
+    void doSwitch(state.user, state.user.protected ? pin : undefined);
   }
 
-  if (users.kind === "Loading")
-    return <ListSkelly name="multiplex-profiles" count={2} label="Loading Plex Home profiles" />;
-  if (users.kind === "Failed")
-    return (
-      <p className="text-destructive text-sm" role="alert">
-        {users.message}
-      </p>
-    );
-  if (users.value.length <= 1) return null;
+  if (props.users.length <= 1) return null;
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap gap-2">
-        {users.value.map((user) => {
-          const current = user.id === session.user.id;
+        {props.users.map((user) => {
+          const current = user.id === props.currentId;
           return (
             <PersonChip
               key={user.id}
-              name={user.title}
+              name={HomeProfile.label(user)}
               avatar={PlexAvatar.httpsOnly(user.thumb)}
               pressed={current}
               disabled={current || state.kind === "Switching"}
@@ -349,7 +407,7 @@ export function Profiles(props: {
           className="bg-card/60 flex flex-wrap items-center gap-2 rounded-xl border p-3"
         >
           <Lock className="text-muted-foreground size-4" />
-          <span className="text-sm font-medium">{state.user.title} PIN</span>
+          <span className="text-sm font-medium">{HomeProfile.label(state.user)} PIN</span>
           <Input
             type="password"
             inputMode="numeric"

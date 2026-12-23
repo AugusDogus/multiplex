@@ -1,5 +1,5 @@
 import { Result } from "effect";
-import { FileVideo } from "lucide-react";
+import { ExternalLink, FileVideo } from "lucide-react";
 import { useEffect, useState } from "react";
 import { describe, runResult } from "~/app/run";
 import type { VerifiedServer } from "~/client/discovery";
@@ -7,9 +7,11 @@ import { Format } from "~/client/format";
 import type { WebClient } from "~/client/index";
 import type { MediaItem, Stream } from "~/client/library";
 import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
 import {
   Dialog,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogPanel,
   DialogPopup,
@@ -235,8 +237,49 @@ export function MediaInfoDialog({
             </div>
           )}
         </DialogPanel>
+        {current ? <ViewXml client={client} server={server} ratingKey={current.ratingKey} /> : null}
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/**
+ * The server's XML in a new tab. Fetched with the dialog, because the server's token travels in a
+ * header and never in a link.
+ */
+function ViewXml(props: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly ratingKey: string;
+}) {
+  const { client, server, ratingKey } = props;
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    let made: string | undefined;
+    setUrl(undefined);
+    void runResult(client.xml(server, ratingKey)).then((result) => {
+      if (!live || Result.isFailure(result)) return;
+      made = URL.createObjectURL(new Blob([result.success], { type: "application/xml" }));
+      setUrl(made);
+    });
+    return () => {
+      live = false;
+      if (made !== undefined) URL.revokeObjectURL(made);
+    };
+  }, [client, server, ratingKey]);
+  if (url === undefined) return null;
+  return (
+    <DialogFooter>
+      <Button
+        variant="outline"
+        size="sm"
+        render={<a href={url} target="_blank" rel="noreferrer" aria-label="View XML" />}
+      >
+        <ExternalLink />
+        View XML
+      </Button>
+    </DialogFooter>
   );
 }
 

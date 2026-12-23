@@ -1,0 +1,160 @@
+import { type Effect, Result } from "effect";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { BrowsePage } from "../client/browse";
+import type { MediaItem } from "../client/library";
+import { Button } from "../components/ui/button";
+import { Spinner as ButtonSpinner } from "../components/ui/spinner";
+import { ItemTile } from "./Home";
+import { GridSkelly } from "./Loading";
+import { describe, runResult } from "./run";
+
+const pageSize = 60;
+
+export type GridShape = "poster" | "square" | "photo";
+
+/** Every poster grid lines up on the same columns. */
+export const gridClass =
+  "grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 gap-y-5 sm:gap-x-4 md:justify-items-start";
+
+type Pages =
+  | { readonly kind: "Loading" }
+  | { readonly kind: "Failed"; readonly message: string }
+  | {
+      readonly kind: "Loaded";
+      readonly items: readonly MediaItem[];
+      /** Where the next page starts; rows Multiplex cannot show still count. */
+      readonly next: number;
+      readonly totalSize: number;
+      readonly more: "Idle" | "Loading" | { readonly failed: string };
+    };
+
+export type LoadPage = (options: {
+  readonly start: number;
+  readonly size: number;
+}) => Effect.Effect<BrowsePage, { readonly message: string }>;
+
+const merged = (now: readonly MediaItem[], added: readonly MediaItem[]) => {
+  const seen = new Set(now.map((item) => item.ratingKey));
+  return [...now, ...added.filter((item) => !seen.has(item.ratingKey))];
+};
+
+/** A long list as posters, loading the next page as its end comes into view. */
+export function PagedGrid(props: {
+  /** Names the list; a new key starts it over. */
+  readonly listKey: string;
+  readonly load: LoadPage;
+  readonly label: string;
+  readonly shape: GridShape;
+  readonly emptyMessage: string;
+  readonly onTotal?: ((total: number) => void) | undefined;
+  readonly onSelect: (item: MediaItem) => void;
+  readonly onPlay?: ((item: MediaItem) => void) | undefined;
+  readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
+}) {
+  const { listKey } = props;
+  const [pages, setPages] = useState<Pages>({ kind: "Loading" });
+  const [attempt, setAttempt] = useState(0);
+  const latest = useRef(props);
+  latest.current = props;
+  /** Which list an answer belongs to, so a late page never lands in another one. */
+  const run = useRef(0);
+
+  useEffect(() => {
+    const id = ++run.current;
+    setPages({ kind: "Loading" });
+    void runResult(latest.current.load({ start: 0, size: pageSize })).then((result) => {
+      if (id !== run.current) return;
+      if (Result.isFailure(result))
+        return setPages({ kind: "Failed", message: describe(result.failure) });
+      const { items, received, totalSize } = result.success;
+      setPages({ kind: "Loaded", items, next: received, totalSize, more: "Idle" });
+      latest.current.onTotal?.(totalSize);
+    });
+    return () => {
+      run.current += 1;
+    };
+  }, [listKey, attempt]);
+
+  const loadMore = useCallback(async () => {
+    if (pages.kind !== "Loaded" || pages.more === "Loading") return;
+    const id = run.current;
+    setPages({ ...pages, more: "Loading" });
+    const result = await runResult(latest.current.load({ start: pages.next, size: pageSize }));
+    if (id !== run.current) return;
+    if (Result.isFailure(result))
+      return setPages({ ...pages, more: { failed: describe(result.failure) } });
+    const { items, received, totalSize } = result.success;
+    setPages({
+      kind: "Loaded",
+      items: merged(pages.items, items),
+      next: pages.next + received,
+      // A page with nothing in it is the end, whatever total the server claims.
+      totalSize: received === 0 ? pages.next : totalSize,
+      more: "Idle",
+    });
+  }, [pages]);
+
+  const end = useRef<HTMLDivElement>(null);
+  const waiting = pages.kind === "Loaded" && pages.more === "Idle" && pages.next < pages.totalSize;
+  useEffect(() => {
+    const target = end.current;
+    if (!waiting || target === null) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadMore();
+      },
+      { rootMargin: "800px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [waiting, loadMore]);
+
+  if (pages.kind === "Loading")
+    return (
+      <GridSkelly
+        name="multiplex-library-grid"
+        shape={props.shape}
+        label={`Loading ${props.label}`}
+      />
+    );
+  if (pages.kind === "Failed")
+    return (
+      <p className="text-destructive text-sm" role="alert">
+        Could not load {props.label}: {pages.message}{" "}
+        <Button type="button" variant="ghost" size="sm" onClick={() => setAttempt((a) => a + 1)}>
+          Retry
+        </Button>
+      </p>
+    );
+  if (pages.items.length === 0)
+    return <p className="text-muted-foreground text-sm">{props.emptyMessage}</p>;
+
+  return (
+    <>
+      <ul className={gridClass} data-shape={props.shape} aria-label={`${props.label} items`}>
+        {pages.items.map((item) => (
+          <li key={item.ratingKey}>
+            <ItemTile
+              item={item}
+              onSelect={props.onSelect}
+              onPlay={props.onPlay}
+              onWatchTogether={props.onWatchTogether}
+            />
+          </li>
+        ))}
+      </ul>
+      <div ref={end} className="flex min-h-8 items-center justify-center" aria-live="polite">
+        {pages.more === "Loading" ? (
+          <ButtonSpinner aria-label={`Loading more ${props.label}`} />
+        ) : pages.more === "Idle" ? null : (
+          <p className="text-destructive text-sm" role="alert">
+            Could not load more {props.label}: {pages.more.failed}{" "}
+            <Button type="button" variant="ghost" size="sm" onClick={() => void loadMore()}>
+              Retry
+            </Button>
+          </p>
+        )}
+      </div>
+    </>
+  );
+}

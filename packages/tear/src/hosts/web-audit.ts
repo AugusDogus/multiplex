@@ -40,9 +40,11 @@ export type WebAuditAction =
   | { readonly kind: "open-poster-menu"; readonly titlePrefix: string }
   | { readonly kind: "click-menu-item"; readonly label: string }
   | { readonly kind: "open-library"; readonly label: string }
+  /** The phone library title, which opens the picker. */
+  | { readonly kind: "open-library-switcher" }
   | {
       readonly kind: "open-pivot";
-      readonly label: "Recommended" | "Library" | "Collections" | "Playlists";
+      readonly label: "Recommended" | "Library" | "Collections" | "Playlists" | "Categories";
     }
   | { readonly kind: "open-detail"; readonly titlePrefix: string }
   | { readonly kind: "play-from-detail" }
@@ -252,6 +254,9 @@ function createWebAuditHost(viewport: { readonly width: number; readonly height:
         case "click-menu-item":
           await page.locator('[role="menuitem"]', { hasText: action.label }).first().click();
           return { done: true };
+        case "open-library-switcher":
+          await page.locator('button[aria-label^="Switch library"]:visible').first().click();
+          return { done: true };
         case "open-library":
           await page
             .locator('[data-slot="sidebar"] a, [data-slot="sidebar"] button', {
@@ -295,7 +300,7 @@ function createWebAuditHost(viewport: { readonly width: number; readonly height:
             .click({ force: true });
           return { done: true };
         case "start-room":
-          await page.click("text=Start room");
+          await page.click("text=Create room");
           return { done: true };
         case "open-settings":
           await page.locator('[data-slot="sidebar-footer"] button').first().click();

@@ -2,6 +2,7 @@ import { Effect, Result } from "effect";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import { browserMediaEnvironment } from "../client/browser";
+import { Facts } from "../client/facts";
 import { Format } from "../client/format";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
@@ -14,7 +15,17 @@ import { ReadyPublisher } from "../client/syncplay/readiness";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../components/ui/dialog";
+import { itemPosterThumb } from "./Home";
+import {
   type CopyOutcome,
+  People,
   type PlaybackSample,
   Room,
   RoomPanel,
@@ -31,6 +42,8 @@ import { onPageExit } from "./pageExit";
 import { InviteFriends } from "./People";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
+import { useServerImage } from "./serverImages";
+import { Storage } from "./storage";
 import type { TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
@@ -104,15 +117,20 @@ function artwork(server: VerifiedServer, item: MediaItem) {
   return item.thumb ? Library.imageUrl(server, item.thumb, 600, 600) : undefined;
 }
 
-/** The player's metadata line, e.g. `1957 · 1h 36m`. Plex durations are milliseconds. */
-function meta(item: MediaItem): readonly string[] {
+/** The player's title block: an episode under its show, then year, runtime and library. */
+function heading(item: MediaItem) {
+  const { title, subtitle } = Facts.titles(item);
   const code = Library.episodeCode(item);
-  return [
-    ...(item.grandparentTitle === undefined ? [] : [item.grandparentTitle]),
-    ...(code === undefined ? [] : [code]),
-    ...(item.year === undefined || code !== undefined ? [] : [String(item.year)]),
-    ...(item.duration === undefined ? [] : [Format.duration(item.duration)]),
-  ];
+  return {
+    title,
+    ...(subtitle ? { detail: { text: subtitle, ...(code === undefined ? {} : { code }) } } : {}),
+    ...(item.contentRating ? { rating: item.contentRating } : {}),
+    meta: [
+      item.year === undefined ? undefined : String(item.year),
+      item.duration === undefined ? undefined : Format.duration(item.duration),
+      item.librarySectionTitle,
+    ].filter((fact) => fact !== undefined),
+  };
 }
 
 function skips(item: MediaItem): readonly SkipPrompt[] {
@@ -467,10 +485,10 @@ function useTrackSettings(args: {
   if (!hasQualityPicker) return { groups: [], textTrack, restore };
 
   const groups: SettingsGroup[] = [];
-  if (partId !== undefined && audio.length > 1)
+  if (partId !== undefined && audio.length > 0)
     groups.push({
       id: "audio",
-      label: "Audio",
+      label: "Audio Stream",
       choices: audio.map((c) => ({ id: String(c.stream.id), label: c.label })),
       selected: audioSelected,
       onSelect: (id) => {
@@ -486,7 +504,7 @@ function useTrackSettings(args: {
       id: "subtitles",
       label: "Subtitles",
       choices: [
-        { id: "off", label: "Off" },
+        { id: "off", label: "None" },
         ...subtitles.map((c) => ({ id: String(c.stream.id), label: c.label })),
       ],
       selected: subtitleSelected,
@@ -553,6 +571,7 @@ export function SoloPlayer(props: {
   });
   const [notice, setNotice] = useState<string | null>(null);
   const [next, setNext] = useState<MediaItem | undefined>(undefined);
+  const [autoPlay, setAutoPlay] = useState(Storage.autoPlay);
   const handle = useRef<TransportHandle>(null);
   const { item, intent } = planned;
   // A re-plan swaps in the item with its new stream pair; the episode itself never changes here.
@@ -606,7 +625,7 @@ export function SoloPlayer(props: {
         title: code ? `${code} · ${next.title}` : next.title,
         ...(next.grandparentTitle ? { detail: next.grandparentTitle } : {}),
         ...(credits ? { fromMs: credits.startMs } : {}),
-        autoplaySeconds: UpNext.autoplaySeconds,
+        ...(autoPlay ? { autoplaySeconds: UpNext.autoplaySeconds } : {}),
         onPlay: () => leave(() => props.onPlayNext(next)),
       }
     : undefined;
@@ -615,14 +634,27 @@ export function SoloPlayer(props: {
   return (
     <Transport
       intent={intent}
-      title={item.title}
-      meta={meta(item)}
+      {...heading(item)}
       {...(art ? { artworkUrl: art } : {})}
       startAtSeconds={start.atSeconds}
       autoplay={start.autoplay}
       drift={{ kind: "Solo" }}
       handle={handle}
       settings={settings.groups}
+      toggles={
+        intent.kind === "Image" || (intent.kind === "Hls" && intent.live)
+          ? []
+          : [
+              {
+                label: "Auto Play",
+                on: autoPlay,
+                onChange: (on) => {
+                  Storage.saveAutoPlay(on);
+                  setAutoPlay(on);
+                },
+              },
+            ]
+      }
       {...(settings.textTrack ? { textTrack: settings.textTrack } : {})}
       skips={skips(item)}
       {...(upNext ? { upNext } : {})}
@@ -658,10 +690,14 @@ export function TogetherSession(props: {
   const [start, setStart] = useState<Resume>({ atSeconds: 0, autoplay: false });
   const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
-  /** Plex user IDs in the room: the ones it was created with, plus friends invited since. */
-  const [members, setMembers] = useState<ReadonlySet<number>>(
-    () => new Set(props.room.users.map((u) => u.id)),
-  );
+  /** Friends invited since the room was opened; the room itself lists the ones before. */
+  const [invited, setInvited] = useState<
+    readonly { readonly id: number; readonly title: string }[]
+  >([]);
+  const members = [
+    ...props.room.users,
+    ...invited.filter((friend) => !props.room.users.some((user) => user.id === friend.id)),
+  ];
   const live = view.phase === "live";
   const item = planned?.item ?? props.item;
   const progress = useProgress(client, server, item, setNotice);
@@ -733,42 +769,53 @@ export function TogetherSession(props: {
       client={client}
       session={props.session}
       roomId={props.room.id}
-      members={members}
-      onInvited={(users) => setMembers((current) => new Set([...current, ...users]))}
+      members={new Set(members.map((member) => member.id))}
+      onInvited={(friends) => setInvited((now) => [...now, ...friends])}
       onDone={onDone}
     />
   );
+  const { title, detail, rating, meta } = heading(item);
+  const poster = useServerImage(itemPosterThumb(item), 320, 480);
+  const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
   const lobby =
     live && planned ? null : (
-      <div
-        role="dialog"
-        aria-label="Watch Together"
-        aria-modal="true"
-        className="bg-background fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto p-4"
-      >
-        <div className="flex w-full max-w-4xl flex-col gap-4">
-          {banner}
-          <Room
-            title={item.title}
-            seats={view.seats}
-            isHost={view.isHost}
-            onStart={() => act(sync.setPaused(false, 0))}
-            onLeave={() => exit(props.onLeave)}
-            link={link}
-            onInviteFriends={() => setPicking(true)}
-          />
-          {view.isHost && picking ? (
-            <div className="frost shadow-glass mx-auto w-full max-w-lg rounded-2xl border bg-(--glass-card) p-6">
-              {inviteFriends(() => setPicking(false))}
-            </div>
-          ) : null}
-          {!planned ? (
-            <div className="flex justify-center py-2">
-              <Spinner label="Preparing playback" />
-            </div>
-          ) : null}
-        </div>
-      </div>
+      <main className="flex min-w-0 flex-1 flex-col gap-4 p-4 pb-24 md:pb-8">
+        {banner}
+        <Room
+          title={title}
+          {...(detail ? { subtitle: detail.text } : {})}
+          badges={[Facts.typeLabel(item.type), ...meta.slice(0, 2), ...(rating ? [rating] : [])]}
+          {...(poster ? { posterUrl: poster } : {})}
+          {...(backdrop ? { backdropUrl: backdrop } : {})}
+          seats={view.seats}
+          people={People.of(
+            members.map((member) => {
+              const you = member.id === props.session.user.id;
+              return { name: you ? props.session.user.title : member.title, you };
+            }),
+            view.seats,
+          )}
+          isHost={view.isHost}
+          onStart={() => act(sync.setPaused(false, 0))}
+          onLeave={() => exit(props.onLeave)}
+          link={link}
+          onInviteFriends={() => setPicking(true)}
+        />
+        {!planned ? (
+          <div className="flex justify-center py-2">
+            <Spinner label="Preparing playback" />
+          </div>
+        ) : null}
+        <Dialog open={picking} onOpenChange={setPicking}>
+          <DialogPopup className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Invite Friends</DialogTitle>
+              <DialogDescription>Add more people to this Watch Together session.</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>{inviteFriends(() => setPicking(false))}</DialogPanel>
+          </DialogPopup>
+        </Dialog>
+      </main>
     );
   if (!planned) return lobby;
 
@@ -777,8 +824,7 @@ export function TogetherSession(props: {
     <>
       <Transport
         intent={planned.intent}
-        title={item.title}
-        meta={meta(item)}
+        {...heading(item)}
         subtitle={`Watching together · ${view.seats.length} in room`}
         {...(art ? { artworkUrl: art } : {})}
         startAtSeconds={start.atSeconds}
@@ -803,6 +849,7 @@ export function TogetherSession(props: {
         onSeek={(ms) => act(sync.seek(ms))}
         onPlayPause={(paused, ms) => act(sync.setPaused(paused, ms))}
         onClose={() => exit(props.onClose)}
+        hidden={lobby !== null}
       >
         {lobby ? null : banner}
       </Transport>

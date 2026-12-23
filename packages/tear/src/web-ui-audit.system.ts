@@ -481,8 +481,8 @@ const plan: readonly AuditStep[] = [
     label: "mobile-and-light",
   },
   { kind: "mobile", action: { kind: "open-mobile-libraries" } },
-  { kind: "advance", ms: 400 },
-  { kind: "mobile", action: { kind: "open-mobile-libraries" } },
+  { kind: "advance", ms: 600 },
+  { kind: "mobile", action: { kind: "open-library-switcher" } },
   { kind: "advance", ms: 400 },
   {
     kind: "mobile",

@@ -1,6 +1,6 @@
 import { Effect, Option, Result } from "effect";
 import { Command, Copy, Play, Users } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Auth, type Pin, type Session } from "../client/auth";
 import { ClientIdentity, Endpoints } from "../client/config";
@@ -16,8 +16,8 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
+  DialogDescription,
   DialogHeader,
-  DialogPanel,
   DialogPopup,
   DialogTitle,
 } from "../components/ui/dialog";
@@ -26,28 +26,29 @@ import { AddToPlaylistDialog } from "../components/v1/AddToPlaylistDialog";
 import { AppHeader, type AppHeaderBreadcrumb } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
 import { LibraryHeaderDropdown } from "../components/v1/LibraryPickerDrawer";
-import { type LibraryPivotId, LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
+import { LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
 import { LoginForm } from "../components/v1/LoginForm";
 import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import { MobileNav } from "../components/v1/MobileNav";
+import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
+import { type ThemeMode, useTheme } from "../lib/themes/use-theme";
 import { CatalogCache, type Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
-import { Details } from "./Details";
-import { connectionLabel, type Destination } from "./Header";
-import { type Catalog, Home, type WatchlistState } from "./Home";
-import { LibraryTabs, LibraryView, type PinSaving } from "./LibraryView";
-import { ListSkelly, LoadingShell, Spinner } from "./Loading";
-import type { PaletteAction } from "./palette";
-import { Invite, Profiles } from "./People";
+import { Details, isListed } from "./Details";
+import { type Catalog, Home, type HomeProps, type WatchlistState, WatchlistTile } from "./Home";
+import { LibraryTabs, LibraryView } from "./LibraryView";
+import { GridSkelly, ListSkelly, LoadingShell, Spinner } from "./Loading";
+import type { Found, PaletteAction } from "./palette";
+import { gridClass, PagedGrid } from "./PagedGrid";
+import { Invite } from "./People";
 import { PosterActionsProvider } from "./posterActions";
-import { Route } from "./router";
+import { type Destination, Route } from "./router";
 import { describe, runCancellable, runResult } from "./run";
 import { RoomLinks } from "./roomLinks";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { ServerImages } from "./serverImages";
 import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
-import { Theme } from "./theme";
 import { type Planned, type PositionProbe, prepare, SoloPlayer, TogetherSession } from "./Watch";
 
 type Screen =
@@ -72,15 +73,8 @@ type Joined = {
   readonly server: VerifiedServer;
 };
 
-/** The page under any sheet: one of the three top-level destinations. */
-type View =
-  | { readonly kind: "Home" }
-  /** `media` is `null` until a tab is picked: the Library then shows the server's first kind. */
-  | { readonly kind: "Library"; readonly media: MediaKind | null }
-  /** One library section by key, such as a pinned library from the header. */
-  | { readonly kind: "Section"; readonly sectionKey: string }
-  | { readonly kind: "Rooms" }
-  | { readonly kind: "Settings" };
+/** The page under any item, player or room. */
+type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;
 
 /** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
 type Stage =
@@ -98,6 +92,11 @@ type Modal =
   | { readonly kind: "Info"; readonly item: MediaItem }
   | { readonly kind: "Playlist"; readonly item: MediaItem }
   | { readonly kind: "Settings" };
+
+type PinSaving =
+  | { readonly kind: "Idle" }
+  /** Section keys repeat across servers, so the whole pin says which library is saving. */
+  | { readonly kind: "Saving"; readonly source: PinnedSource };
 
 function runViewTransition(update: () => void) {
   if (
@@ -151,16 +150,19 @@ function loadCatalog(
       Effect.result(client.continueWatching(server)),
       Effect.result(client.getPinnedSources(session)),
       client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
+      Effect.result(client.homeHubs(server)),
     ],
-    { concurrency: 5 },
+    { concurrency: 6 },
   ).pipe(
-    Effect.map(([libraries, channels, resume, pins, wl]) => {
+    Effect.map(([libraries, channels, resume, pins, wl, hubs]) => {
       const watchlistEntries = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
       const catalog: Catalog = {
         server,
         libraries,
         channels: Result.getOrElse(channels, () => []),
         continueWatching: Result.getOrElse(resume, () => []),
+        // Without them Home falls back to what each library added last.
+        hubs: Result.getOrElse(hubs, () => []),
         pinned: Result.getOrElse(pins, () => knownPins),
         ...(watchlistEntries === undefined ? {} : { watchlist: watchlistEntries }),
       };
@@ -287,18 +289,14 @@ const reinsert = (row: readonly MediaItem[], item: MediaItem, index: number) =>
 
 /** The view a route is drawn over: its own destination, else Home. */
 function viewOf(route: Route | undefined): View {
-  switch (route?.kind) {
-    case "Library":
-      return { kind: "Library", media: route.media };
-    case "Section":
-      return { kind: "Section", sectionKey: route.sectionKey };
-    case "Rooms":
-      return { kind: "Rooms" };
-    case "Settings":
-      return { kind: "Settings" };
-    default:
-      return home;
-  }
+  if (
+    route === undefined ||
+    route.kind === "Item" ||
+    route.kind === "Watch" ||
+    route.kind === "Room"
+  )
+    return home;
+  return route;
 }
 
 function routeOf(view: View, stage: Stage): Route {
@@ -334,8 +332,8 @@ const typing = (event: KeyboardEvent) =>
 export function App() {
   const [screen, setScreen] = useState<Screen>(boot);
   const [view, setView] = useState<View>(() => viewOf(currentRoute()));
-  const [libraryPivot, setLibraryPivot] = useState<LibraryPivotId>("recommended");
-  const [pivotSectionId, setPivotSectionId] = useState<string | null>(null);
+  /** The open item in full, which names its library and parents for the breadcrumbs. */
+  const [detailed, setDetailed] = useState<MediaItem>();
   const [stage, setStage] = useState<Stage>(idle);
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
@@ -376,9 +374,6 @@ export function App() {
   const routed = useRef(false);
   const booted = useRef(false);
   onRoute.current = () => {};
-
-  // The saved appearance applies before the first paint, whatever screen that is.
-  useLayoutEffect(() => Theme.apply(Storage.theme()), []);
 
   // An unknown address falls back to Home instead of rendering a page that does not exist.
   useEffect(() => {
@@ -433,6 +428,17 @@ export function App() {
     signedIn?.session.token,
     signedIn?.servers,
   );
+
+  // The phone's Library button returns to the library last open on this server.
+  const browsing = signedIn?.catalog.server.machineIdentifier;
+  const openSection = view.kind === "Section" ? view.sectionKey : undefined;
+  useEffect(() => {
+    if (browsing !== undefined && openSection !== undefined)
+      Storage.saveLibrary(browsing, openSection);
+  }, [browsing, openSection]);
+
+  const appearance = useTheme();
+  const homeUsers = useHomeUsers(signedIn?.client, signedIn?.session);
 
   // Every catalog Plex confirms becomes the next reload's first frame.
   useEffect(() => {
@@ -944,6 +950,16 @@ export function App() {
     else go(view, { kind: "Playing", planned: result.success });
   }
 
+  /** Open an item known only by key, such as an episode's show. */
+  async function openItem(ratingKey: string) {
+    const seq = ++navSeq.current;
+    const result = await resolveItem(ratingKey);
+    if (seq !== navSeq.current) return;
+    setStatus(null);
+    if (Result.isFailure(result)) return setNotice(describe(result.failure));
+    openDetails(result.success);
+  }
+
   function openDetails(item: MediaItem) {
     remember(item);
     go(view, { kind: "Details", item });
@@ -1127,10 +1143,7 @@ export function App() {
     // Pages draw over the current view; Home, a library or an unknown address replace it.
     const backdrop =
       route === undefined ||
-      route.kind === "Home" ||
-      route.kind === "Library" ||
-      route.kind === "Section" ||
-      route.kind === "Rooms"
+      !(route.kind === "Item" || route.kind === "Watch" || route.kind === "Room")
         ? viewOf(route)
         : view;
     const fallBack = (message: string) => {
@@ -1145,6 +1158,8 @@ export function App() {
       case "Home":
       case "Library":
       case "Section":
+      case "Hub":
+      case "Watchlist":
       case "Rooms":
       case "Settings":
         return settle(backdrop, idle);
@@ -1181,26 +1196,45 @@ export function App() {
     const owner = ownerOf(current);
     const { server } = catalog;
     const result = await runResult(
-      Effect.all([client.libraries(server), client.continueWatching(server)], { concurrency: 2 }),
+      Effect.all(
+        [
+          client.libraries(server),
+          client.continueWatching(server),
+          Effect.result(client.homeHubs(server)),
+        ],
+        { concurrency: 3 },
+      ),
     );
     if (!owns(readyRef.current, owner)) return;
     if (Result.isFailure(result))
       return setNotice(
         `Could not refresh ${server.name}: ${describe(result.failure)} What you see may be out of date.`,
       );
-    const [libraries, continueWatching] = result.success;
+    const [libraries, continueWatching, hubs] = result.success;
     setScreen((now) =>
       now.kind === "Ready" && owns(now.ready, owner)
         ? {
             kind: "Ready",
-            ready: { ...now.ready, catalog: { ...now.ready.catalog, libraries, continueWatching } },
+            ready: {
+              ...now.ready,
+              catalog: {
+                ...now.ready.catalog,
+                libraries,
+                continueWatching,
+                hubs: Result.getOrElse(hubs, () => now.ready.catalog.hubs),
+              },
+            },
             freshness: now.freshness,
           }
         : now,
     );
   }
 
-  async function switchServer(machineIdentifier: string, nextView: View = home) {
+  async function switchServer(
+    machineIdentifier: string,
+    nextView: View = home,
+    next: Stage = idle,
+  ) {
     const server = servers.find((s) => s.machineIdentifier === machineIdentifier);
     if (!server || server.machineIdentifier === catalog.server.machineIdentifier) return;
     const token = session.token;
@@ -1221,7 +1255,8 @@ export function App() {
     known.current.clear();
     setNotice(result.success.notice);
     // The page and its server change together: a section key means nothing on the old server.
-    go(nextView, idle, "replace", () =>
+    if (next.kind === "Details") remember(next.item);
+    go(nextView, next, next.kind === "None" ? "replace" : "push", () =>
       setScreen((now) =>
         now.kind === "Ready" && now.ready.session.token === token
           ? {
@@ -1245,6 +1280,13 @@ export function App() {
     const next: View = { kind: "Section", sectionKey };
     if (machineIdentifier === catalog.server.machineIdentifier) open(next);
     else void switchServer(machineIdentifier, next);
+  }
+
+  /** Open a search result, on whichever server has it. */
+  function openFound({ server, item }: Found) {
+    if (server.machineIdentifier === catalog.server.machineIdentifier) return openDetails(item);
+    setModal(closed);
+    void switchServer(server.machineIdentifier, home, { kind: "Details", item });
   }
 
   /** Swap in a pin list. Pins are account-wide, so they apply whichever server is shown. */
@@ -1290,61 +1332,42 @@ export function App() {
     await enterRoom(room.success, item, catalog.server, "push", seq);
   }
 
+  const themeAction = (theme: ThemeMode, label: string): PaletteAction => ({
+    id: `theme-${theme}`,
+    label,
+    icon: theme,
+    keywords: ["mode", "theme", "appearance"],
+    current: appearance.theme === theme,
+    run: () => {
+      appearance.setTheme(theme);
+      setModal(closed);
+    },
+  });
   const actions: readonly PaletteAction[] = [
-    { id: "home", label: "Home", group: "Go to", icon: "home", run: () => open(home) },
-    ...LibraryTabs.available(catalog).map((kind): PaletteAction => ({
-      id: `library-${kind}`,
-      label: MediaKind.label(kind),
-      group: "Go to",
-      icon: "library",
-      keywords: ["library"],
-      run: () => openLibrary(kind),
-    })),
     {
-      id: "rooms",
-      label: "Watch Together rooms",
-      group: "Go to",
-      icon: "users",
-      keywords: ["open", "join", "party"],
-      run: () => open({ kind: "Rooms" }),
-    },
-    ...servers
-      .filter((s) => s.machineIdentifier !== catalog.server.machineIdentifier)
-      .map((s): PaletteAction => ({
-        id: `server-${s.machineIdentifier}`,
-        label: `Switch server to ${s.name}`,
-        group: "Actions",
-        icon: "server",
-        run: () => {
-          setModal(closed);
-          void switchServer(s.machineIdentifier);
-        },
-      })),
-    {
-      id: "profile",
-      label: "Switch profile",
-      group: "Actions",
-      icon: "user",
-      keywords: ["plex", "home", "user", "account"],
-      run: () => open({ kind: "Settings" }),
+      id: "home",
+      label: "Go to Home",
+      icon: "home",
+      keywords: ["navigation"],
+      run: () => open(home),
     },
     {
-      id: "settings",
-      label: "Appearance & Settings",
-      group: "Actions",
+      id: "watchlist",
+      label: "Open Watchlist",
+      icon: "watchlist",
+      keywords: ["navigation", "saved", "later"],
+      run: () => open({ kind: "Watchlist" }),
+    },
+    {
+      id: "appearance",
+      label: "Appearance settings",
       icon: "settings",
-      keywords: ["account", "theme", "appearance", "dark", "light", "sign", "out", "server"],
+      keywords: ["preferences", "colors", "themes", "account", "profile", "server"],
       run: () => open({ kind: "Settings" }),
     },
-    {
-      id: "shortcuts",
-      label: "Keyboard shortcuts",
-      group: "Actions",
-      icon: "keyboard",
-      keywords: ["keys", "help", "hotkeys"],
-      keys: ["?"],
-      run: () => setModal({ kind: "Shortcuts" }),
-    },
+    themeAction("light", "Use light mode"),
+    themeAction("dark", "Use dark mode"),
+    themeAction("system", "Use system theme"),
   ];
 
   const closeModal = () => setModal(closed);
@@ -1366,20 +1389,17 @@ export function App() {
     onRetryServer: serverLibraries.retry,
   };
   const activeLibraryTab =
-    stage.kind !== "Details" && (view.kind === "Library" || view.kind === "Section")
+    stage.kind !== "Details" &&
+    stage.kind !== "Together" &&
+    (view.kind === "Library" || view.kind === "Section")
       ? LibraryTabs.select(LibraryTabs.of(catalog), view)
       : undefined;
   const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
-  const activeSectionId =
-    activeLibraryTab?.kind === "Section" ? activeLibraryTab.library.section.key : null;
-  // Section keys repeat across servers, and another server's library starts on its first pivot.
-  const pivotKey =
-    activeSectionId === null ? null : `${catalog.server.machineIdentifier}:${activeSectionId}`;
-  if (pivotKey !== pivotSectionId) {
-    setPivotSectionId(pivotKey);
-    setLibraryPivot("recommended");
-  }
+  const activeSectionKey =
+    activeLibraryTab?.kind === "Section" ? activeLibraryTab.library.section.key : undefined;
 
+  const saved = Storage.library(catalog.server.machineIdentifier);
+  const lastLibrary = saved !== undefined && LibraryTabs.has(catalog, saved) ? saved : undefined;
   const currentRouteVal: Route =
     stage.kind === "Details"
       ? { kind: "Item", ratingKey: stage.item.ratingKey }
@@ -1389,40 +1409,69 @@ export function App() {
           ? { kind: "Room", roomId: stage.joined.room.id }
           : view;
 
-  const breadcrumbs: AppHeaderBreadcrumb[] = (() => {
-    if (stage.kind === "Details") {
-      return [
-        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
-        { label: stage.item.title },
-      ];
+  /** Up from an item: its library, then its show and season. */
+  function itemCrumbs(row: MediaItem): readonly AppHeaderBreadcrumb[] {
+    const item = detailed?.ratingKey === row.ratingKey ? detailed : row;
+    const library = catalog.libraries.find(
+      (l) =>
+        l.section.key === String(item.librarySectionID) ||
+        l.items.some((i) => i.ratingKey === item.ratingKey),
+    );
+    return [
+      ...(library === undefined
+        ? []
+        : [
+            {
+              label: LibraryTabs.title(library),
+              href: Route.format({ kind: "Section", sectionKey: library.section.key }),
+              onClick: () => open({ kind: "Section", sectionKey: library.section.key }),
+            },
+          ]),
+      ...[
+        { ratingKey: item.grandparentRatingKey, label: item.grandparentTitle },
+        { ratingKey: item.parentRatingKey, label: item.parentTitle },
+      ].flatMap(({ ratingKey, label }) =>
+        ratingKey === undefined || label === undefined
+          ? []
+          : [
+              {
+                label,
+                href: Route.format({ kind: "Item", ratingKey }),
+                onClick: () => void openItem(ratingKey),
+              },
+            ],
+      ),
+      { label: item.title },
+    ];
+  }
+
+  const breadcrumbs = ((): readonly AppHeaderBreadcrumb[] => {
+    if (stage.kind === "Details") return itemCrumbs(stage.item);
+    if (stage.kind === "Together") return [{ label: "Watch Together" }];
+    switch (view.kind) {
+      case "Library":
+      case "Section":
+        return [{ label: activeLibraryTitle ?? "Library" }];
+      case "Hub":
+        return [{ label: view.title }];
+      case "Watchlist":
+        return [{ label: "Watchlist" }];
+      case "Rooms":
+        return [{ label: "Watch Together" }];
+      case "Settings":
+        return [{ label: "Settings" }, { label: "Appearance" }];
+      case "Home":
+        return [];
     }
-    if (view.kind === "Section") {
-      const lib = catalog.libraries.find((l) => l.section.key === view.sectionKey);
-      return [
-        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
-        { label: lib ? LibraryTabs.title(lib) : "Library" },
-      ];
-    }
-    if (view.kind === "Library") {
-      return [
-        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
-        { label: view.media ? MediaKind.label(view.media) : "Library" },
-      ];
-    }
-    if (view.kind === "Rooms") {
-      return [
-        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
-        { label: "Watch Together" },
-      ];
-    }
-    if (view.kind === "Settings") {
-      return [
-        { label: "Home", href: Route.format(Route.home), onClick: () => navigate("Home") },
-        { label: "Appearance & Settings" },
-      ];
-    }
-    return [];
   })();
+
+  /** Resolves to why Plex refused the switch, if it did. */
+  async function switchToProfile(user: HomeUser, pin?: string) {
+    const result = await runResult(client.home.switchUser(session, user, pin));
+    if (Result.isFailure(result)) return describe(result.failure);
+    switchProfile(client, result.success);
+    return undefined;
+  }
 
   async function setWatched(item: MediaItem, watched: boolean) {
     const result = await runResult(
@@ -1441,11 +1490,7 @@ export function App() {
     isWatched: (item: MediaItem) => Library.isWatched(item),
     hasWatchProgress: (item: MediaItem) => Library.hasWatchProgress(item),
     onSetWatched: (item: MediaItem, watched: boolean) => void setWatched(item, watched),
-    isOnWatchlist: (item: MediaItem) => {
-      if (watchlist.kind !== "Known" || item.type === "episode") return undefined;
-      const key = Watchlist.keyOf(item);
-      return key === undefined ? undefined : Watchlist.has(watchlist.entries, key);
-    },
+    isOnWatchlist: (item: MediaItem) => isListed(watchlist, item),
     onToggleWatchlist: (item: MediaItem, on: boolean) => void setOnWatchlist(item, on),
     onAddToPlaylist: (item: MediaItem) => setModal({ kind: "Playlist", item }),
     onGetInfo: (item: MediaItem) => setModal({ kind: "Info", item }),
@@ -1454,6 +1499,7 @@ export function App() {
   return (
     <ServerImages client={client} server={catalog.server}>
       <PosterActionsProvider value={posterActions}>
+        <OfflineBanner />
         <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
           <SidebarProvider className="h-full min-h-0 overflow-hidden">
             <AppSidebar
@@ -1470,8 +1516,14 @@ export function App() {
               <AppHeader
                 breadcrumbs={breadcrumbs}
                 center={
-                  activeSectionId !== null ? (
-                    <LibraryPivotTabs active={libraryPivot} onSelect={setLibraryPivot} />
+                  activeSectionKey !== undefined &&
+                  (view.kind === "Library" || view.kind === "Section") ? (
+                    <LibraryPivotTabs
+                      active={LibraryTabs.pivot(view)}
+                      onSelect={(pivot) =>
+                        go({ kind: "Section", sectionKey: activeSectionKey, pivot }, idle)
+                      }
+                    />
                   ) : undefined
                 }
                 mobile={
@@ -1501,7 +1553,26 @@ export function App() {
                 </div>
               ) : null}
 
-              {stage.kind === "Details" ? (
+              {stage.kind === "Together" ? (
+                <ServerImages client={client} server={stage.joined.server}>
+                  <TogetherSession
+                    key={stage.joined.room.id}
+                    client={client}
+                    server={stage.joined.server}
+                    session={session}
+                    room={stage.joined.room}
+                    sync={stage.joined.sync}
+                    item={stage.joined.item}
+                    probe={stage.joined.probe}
+                    onClose={() => back()}
+                    onLeave={() => {
+                      roomLinks.leave(stage.joined.room.id);
+                      back();
+                    }}
+                    onProgressSaved={refresh}
+                  />
+                </ServerImages>
+              ) : stage.kind === "Details" ? (
                 <Details
                   key={stage.item.ratingKey}
                   client={client}
@@ -1512,43 +1583,50 @@ export function App() {
                   onPlay={play}
                   onWatchTogether={(item) => setModal({ kind: "Invite", item })}
                   onChanged={refresh}
+                  onLoaded={setDetailed}
                   onSetWatchlist={setOnWatchlist}
                   onRemoveFromContinueWatching={removeFromContinueWatching}
                 />
               ) : view.kind === "Settings" ? (
-                <SettingsPage
-                  client={client}
+                <SettingsView
                   session={session}
                   server={catalog.server}
                   servers={servers}
+                  homeUsers={homeUsers}
                   onSwitchServer={(id) => void switchServer(id)}
-                  onSwitchProfile={(token) => switchProfile(client, token)}
-                  onSignOut={signOut}
+                  onSwitchProfile={switchToProfile}
                 />
               ) : view.kind === "Library" || view.kind === "Section" ? (
                 <LibraryView
-                  key={catalog.server.machineIdentifier}
                   client={client}
                   catalog={catalog}
                   route={view}
-                  pivot={libraryPivot}
-                  pinSaving={pinSaving}
-                  onTab={(tab) => go(LibraryTabs.route(tab), idle, "replace")}
-                  onTogglePin={(library, action) =>
-                    void togglePin(
-                      SidebarPins.forSection(
-                        catalog.server,
-                        library.section,
-                        catalog.server.accessToken === session.token,
-                      ),
-                      action,
-                    )
-                  }
+                  onRoute={(route, mode) => go(route, idle, mode)}
                   onSelect={openDetails}
                   onPlay={play}
                   onWatchTogether={(item) => setModal({ kind: "Invite", item })}
                   onTune={tune}
                 />
+              ) : view.kind === "Hub" ? (
+                <GridPage>
+                  <PagedGrid
+                    listKey={`${catalog.server.machineIdentifier}:${view.key}`}
+                    load={(options) => client.hubPage(catalog.server, view.key, options)}
+                    label={view.title}
+                    shape="poster"
+                    emptyMessage={`${view.title} is empty.`}
+                    onSelect={openDetails}
+                    onPlay={play}
+                    onWatchTogether={(item) => setModal({ kind: "Invite", item })}
+                  />
+                </GridPage>
+              ) : view.kind === "Watchlist" ? (
+                <GridPage>
+                  <WatchlistGrid
+                    watchlist={watchlist}
+                    onSelect={(entry) => void openWatchlisted(entry)}
+                  />
+                </GridPage>
               ) : view.kind === "Rooms" ? (
                 <Rooms
                   client={client}
@@ -1569,9 +1647,10 @@ export function App() {
                   onPlay={play}
                   onWatchTogether={(item) => setModal({ kind: "Invite", item })}
                   onRemoveFromContinueWatching={(item) => void removeFromContinueWatching(item)}
-                  onTune={tune}
-                  onOpenLibrary={openLibrary}
-                  onOpenSection={(sectionKey) => open({ kind: "Section", sectionKey })}
+                  onOpenHub={({ key, title }) => {
+                    if (key !== undefined) open({ kind: "Hub", key, title });
+                  }}
+                  onOpenWatchlist={() => open({ kind: "Watchlist" })}
                 />
               )}
             </SidebarInset>
@@ -1582,6 +1661,9 @@ export function App() {
               servers={servers}
               current={currentRouteVal}
               {...libraryPicker}
+              lastLibrary={lastLibrary}
+              homeUsers={homeUsers}
+              onSwitchProfile={switchToProfile}
               onNavigate={navigate}
               onSearch={() => setModal({ kind: "Palette" })}
               onSettings={() => open({ kind: "Settings" })}
@@ -1597,25 +1679,24 @@ export function App() {
             }}
           >
             <DialogPopup className="max-w-lg">
-              <DialogHeader>
-                <DialogTitle>
-                  Watch Together
-                  {modal.kind === "Invite" ? (
-                    <span className="sr-only"> · {modal.item.title}</span>
-                  ) : null}
-                </DialogTitle>
-              </DialogHeader>
-              <DialogPanel>
-                {modal.kind === "Invite" ? (
+              {modal.kind === "Invite" ? (
+                <>
+                  <DialogHeader>
+                    <DialogTitle>Watch Together</DialogTitle>
+                    <DialogDescription>
+                      Choose who can join the synchronized session for {modal.item.title}.
+                    </DialogDescription>
+                  </DialogHeader>
                   <Invite
                     key={modal.item.ratingKey}
                     client={client}
                     session={session}
                     item={modal.item}
                     onStart={(users) => startRoom(modal.item, users)}
+                    onCancel={closeModal}
                   />
-                ) : null}
-              </DialogPanel>
+                </>
+              ) : null}
             </DialogPopup>
           </Dialog>
 
@@ -1650,32 +1731,12 @@ export function App() {
               onProgressSaved={refresh}
             />
           ) : null}
-          {stage.kind === "Together" ? (
-            <ServerImages client={client} server={stage.joined.server}>
-              <TogetherSession
-                key={stage.joined.room.id}
-                client={client}
-                server={stage.joined.server}
-                session={session}
-                room={stage.joined.room}
-                sync={stage.joined.sync}
-                item={stage.joined.item}
-                probe={stage.joined.probe}
-                onClose={() => back()}
-                onLeave={() => {
-                  roomLinks.leave(stage.joined.room.id);
-                  back();
-                }}
-                onProgressSaved={refresh}
-              />
-            </ServerImages>
-          ) : null}
           {modal.kind === "Palette" ? (
             <CommandPalette
               client={client}
-              catalog={catalog}
+              servers={servers}
               actions={actions}
-              onSelectItem={openDetails}
+              onSelect={openFound}
               onClose={closeModal}
             />
           ) : null}
@@ -1686,24 +1747,17 @@ export function App() {
   );
 }
 
-function HomeWithRooms(props: {
+function HomeWithRooms({
+  client,
+  session,
+  revision,
+  ...props
+}: Omit<HomeProps, "rooms"> & {
   readonly client: WebClient;
   readonly session: Session;
   /** Changes when the rooms should be read again. */
   readonly revision: number;
-  readonly catalog: Catalog;
-  readonly watchlist: WatchlistState;
-  readonly onOpenRoom: (roomId: string) => void;
-  readonly onSelect: (item: MediaItem) => void;
-  readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
-  readonly onPlay: (item: MediaItem) => void;
-  readonly onWatchTogether: (item: MediaItem) => void;
-  readonly onRemoveFromContinueWatching: (item: MediaItem) => void;
-  readonly onTune: (channel: Channel) => void;
-  readonly onOpenLibrary: (kind: MediaKind) => void;
-  readonly onOpenSection: (sectionKey: string) => void;
 }) {
-  const { client, session, revision } = props;
   const [rooms, setRooms] = useState<readonly RoomData[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -1714,63 +1768,58 @@ function HomeWithRooms(props: {
       cancelled = true;
     };
   }, [client, session, revision]);
-  return (
-    <Home
-      catalog={props.catalog}
-      watchlist={props.watchlist}
-      rooms={rooms}
-      onOpenRoom={props.onOpenRoom}
-      onSelect={props.onSelect}
-      onSelectWatchlist={props.onSelectWatchlist}
-      onPlay={props.onPlay}
-      onWatchTogether={props.onWatchTogether}
-      onRemoveFromContinueWatching={props.onRemoveFromContinueWatching}
-      onTune={props.onTune}
-      onOpenLibrary={props.onOpenLibrary}
-      onOpenSection={props.onOpenSection}
-    />
-  );
+  return <Home {...props} rooms={rooms} />;
 }
 
-function SettingsPage(props: {
-  readonly client: WebClient;
-  readonly session: Session;
-  readonly server: VerifiedServer;
-  readonly servers: readonly VerifiedServer[];
-  readonly onSwitchServer: (machineIdentifier: string) => void;
-  readonly onSwitchProfile: (token: string) => void;
-  readonly onSignOut: () => void;
-}) {
-  const { client, session } = props;
-  const [homeUsers, setHomeUsers] = useState<readonly HomeUser[]>([]);
+/** The Plex Home's profiles, or none outside a Home. */
+function useHomeUsers(client: WebClient | undefined, session: Session | undefined) {
+  const [users, setUsers] = useState<readonly HomeUser[]>([]);
+  const token = session?.token;
   useEffect(() => {
+    setUsers([]);
+    if (client === undefined || session === undefined) return;
     let cancelled = false;
     void runResult(client.home.users(session)).then((result) => {
       if (!cancelled && Result.isSuccess(result) && result.success.kind === "Home")
-        setHomeUsers(result.success.users);
+        setUsers(result.success.users);
     });
     return () => {
       cancelled = true;
     };
-  }, [client, session]);
+    // The live session replaces the restored one with the same token.
+  }, [client, token]);
+  return users;
+}
 
-  async function handleSwitchProfile(user: HomeUser, pin?: string): Promise<string | undefined> {
-    const result = await runResult(client.home.switchUser(session, user, pin));
-    if (Result.isFailure(result)) return describe(result.failure);
-    props.onSwitchProfile(result.success);
-    return undefined;
-  }
-
+function GridPage({ children }: { readonly children: ReactNode }) {
   return (
-    <SettingsView
-      session={session}
-      server={props.server}
-      servers={props.servers}
-      homeUsers={homeUsers}
-      onSwitchServer={props.onSwitchServer}
-      onSwitchProfile={handleSwitchProfile}
-      onSignOut={props.onSignOut}
-    />
+    <main className="flex min-w-0 flex-1 flex-col px-4 py-4 pb-24 md:px-8 md:pb-10">
+      {children}
+    </main>
+  );
+}
+
+function WatchlistGrid(props: {
+  readonly watchlist: WatchlistState;
+  readonly onSelect: (entry: WatchlistEntry) => void;
+}) {
+  const { watchlist } = props;
+  if (watchlist.kind === "Unknown")
+    return <GridSkelly name="multiplex-watchlist" shape="poster" label="Loading your watchlist" />;
+  if (watchlist.entries.length === 0)
+    return (
+      <p className="text-muted-foreground text-sm">
+        Your Plex watchlist is empty. Add movies and shows to it from their menu.
+      </p>
+    );
+  return (
+    <ul className={gridClass} aria-label="Watchlist items">
+      {watchlist.entries.map((entry) => (
+        <li key={entry.ratingKey}>
+          <WatchlistTile entry={entry} onSelect={props.onSelect} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -1896,97 +1945,5 @@ export function RoomsView(props: {
         </ul>
       )}
     </main>
-  );
-}
-
-export function Settings(props: {
-  readonly ready: Ready;
-  readonly onSwitch: (machineIdentifier: string) => void;
-  readonly onSwitchProfile: (token: string) => void;
-  readonly onSignOut: () => void;
-}) {
-  const { session, catalog, client, servers } = props.ready;
-  const [theme, setTheme] = useState<Theme>(Theme.current);
-  function choose(next: Theme) {
-    setTheme(next);
-    Theme.apply(next);
-    Storage.saveTheme(next);
-  }
-  return (
-    <>
-      <dl className="web-facts">
-        <dt>Account</dt>
-        <dd>{session.user.title}</dd>
-        <dt>Server</dt>
-        <dd>
-          {catalog.server.name} ({connectionLabel(catalog.server)})
-        </dd>
-        <dt>Machine ID</dt>
-        <dd>
-          <code>{catalog.server.machineIdentifier}</code> · verified
-        </dd>
-        <dt>Mode</dt>
-        <dd>
-          {client.ctx.endpoints.kind === "Live"
-            ? "Live Plex"
-            : `Local emulator (${client.ctx.endpoints.origin})`}
-        </dd>
-      </dl>
-      <Profiles client={client} session={session} onSwitched={props.onSwitchProfile} />
-      {servers.length > 1 ? (
-        <fieldset className="web-field">
-          <legend>Servers</legend>
-          <ul className="web-list">
-            {servers.map((server) => {
-              const current = server.machineIdentifier === catalog.server.machineIdentifier;
-              return (
-                <li key={server.machineIdentifier} className="web-row">
-                  <span>
-                    <strong>{server.name}</strong>
-                    <span className="web-muted"> · {connectionLabel(server)}</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="mpx-button"
-                    data-variant={current ? "primary" : "secondary"}
-                    aria-pressed={current}
-                    disabled={current}
-                    onClick={() => props.onSwitch(server.machineIdentifier)}
-                  >
-                    {current ? "Browsing" : "Switch"}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </fieldset>
-      ) : null}
-      <fieldset className="web-field">
-        <legend>Appearance</legend>
-        <div className="web-row">
-          {Theme.all.map((option) => (
-            <button
-              key={option}
-              type="button"
-              className="mpx-button"
-              data-variant={theme === option ? "primary" : "secondary"}
-              aria-pressed={theme === option}
-              onClick={() => choose(option)}
-            >
-              {option[0]?.toUpperCase()}
-              {option.slice(1)}
-            </button>
-          ))}
-        </div>
-      </fieldset>
-      <button
-        type="button"
-        className="mpx-button"
-        data-variant="secondary"
-        onClick={props.onSignOut}
-      >
-        Sign out
-      </button>
-    </>
   );
 }

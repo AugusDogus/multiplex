@@ -39,6 +39,10 @@
     "copyRoomLink": "Copy Room Link",
     "leaveRoom": "Leave Room"
   },
+  "navigation": {
+    "description": "Top-level destinations of every phone client (mobile Web, iOS, Android), by label. Web v1 is the oracle. Order and grouping are each platform's own: native clients detach Search beside the tab pill.",
+    "mobileTabs": ["Home", "Library", "Search", "You"]
+  },
   "plexTogether": {
     "liveBaseUrl": "https://together.plex.tv",
     "liveEndpoints": [
@@ -122,7 +126,7 @@
       "player-solo",
       "player-room",
       "search",
-      "account-sheet"
+      "you"
     ],
     "apple": [
       "sign-in",

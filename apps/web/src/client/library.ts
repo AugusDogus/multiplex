@@ -10,7 +10,7 @@ import {
   UnsafeServerPath,
 } from "./errors";
 import { Format } from "./format";
-import { redact, requestBlob, requestJson } from "./http";
+import { redact, requestBlob, requestJson, requestText } from "./http";
 import { pms, pmsVoid, query, resolve } from "./pms";
 import { ServerPath } from "./serverPath";
 
@@ -138,6 +138,7 @@ export const MediaItem = S.Struct({
   audienceRating: S.optionalKey(S.Finite),
   originallyAvailableAt: S.optionalKey(S.String),
   librarySectionTitle: S.optionalKey(S.String),
+  librarySectionID: S.optionalKey(S.Union([S.Finite, S.FiniteFromString])),
   thumb: S.optionalKey(S.String),
   art: S.optionalKey(S.String),
   year: S.optionalKey(S.Int),
@@ -168,13 +169,6 @@ export type MediaItem = typeof MediaItem.Type;
 
 const Metadata = S.Struct({
   MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(MediaItem)) }),
-});
-const Page = S.Struct({
-  MediaContainer: S.Struct({
-    Metadata: S.optionalKey(S.Array(MediaItem)),
-    offset: S.optionalKey(S.Int),
-    totalSize: S.optionalKey(S.Int),
-  }),
 });
 const Sections = S.Struct({
   MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(Section)) }),
@@ -400,25 +394,6 @@ export type LibrarySection = {
 
 export type Library = LibrarySection & { readonly items: readonly MediaItem[] };
 
-/** Sort orders offered when browsing a whole section. Values are Plex `sort=` parameters. */
-export type LibrarySort = "addedAt:desc" | "titleSort" | "year:desc" | "rating:desc";
-export const LibrarySort = {
-  all: ["addedAt:desc", "titleSort", "year:desc", "rating:desc"] as const,
-  label: (sort: LibrarySort) =>
-    ({
-      "addedAt:desc": "Recently Added",
-      titleSort: "Title A-Z",
-      "year:desc": "Year",
-      "rating:desc": "Rating",
-    })[sort],
-} as const;
-
-type LibraryPage = {
-  readonly items: readonly MediaItem[];
-  readonly offset: number;
-  readonly totalSize: number;
-};
-
 /** Plex playback state names for `/:/timeline`. */
 export type TimelineState = "playing" | "paused" | "buffering" | "stopped";
 
@@ -499,35 +474,19 @@ export const Library = {
       ),
     ),
 
-  /** One page of a section. Servers that ignore paging still report a consistent total. */
-  page: (
-    ctx: PlexContext,
-    server: VerifiedServer,
-    sectionKey: string,
-    options: { readonly start: number; readonly size: number; readonly sort: LibrarySort },
-  ) =>
+  /** A section's newest items, enough to tell which libraries have anything to show. */
+  items: (ctx: PlexContext, server: VerifiedServer, sectionKey: string) =>
     pms(
       ctx,
       server,
       `List library section ${sectionKey}`,
       `/library/sections/${encodeURIComponent(sectionKey)}/all?${query({
-        sort: options.sort,
-        "X-Plex-Container-Start": options.start,
-        "X-Plex-Container-Size": options.size,
+        sort: "addedAt:desc",
+        "X-Plex-Container-Start": 0,
+        "X-Plex-Container-Size": 24,
       })}`,
-      Page,
-    ).pipe(
-      Effect.map((r): LibraryPage => {
-        const items = r.MediaContainer.Metadata ?? [];
-        const offset = r.MediaContainer.offset ?? options.start;
-        return { items, offset, totalSize: r.MediaContainer.totalSize ?? offset + items.length };
-      }),
-    ),
-
-  items: (ctx: PlexContext, server: VerifiedServer, sectionKey: string) =>
-    Library.page(ctx, server, sectionKey, { start: 0, size: 24, sort: "addedAt:desc" }).pipe(
-      Effect.map((page) => page.items),
-    ),
+      Metadata,
+    ).pipe(Effect.map((r) => r.MediaContainer.Metadata ?? [])),
 
   children: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
     pms(
@@ -949,6 +908,21 @@ export const Library = {
    * Artwork from {@link Library.imageUrl}, fetched with the server token in a header. Only URLs
    * on the verified server's origin are fetched, so the token never goes anywhere else.
    */
+  /** An item's metadata as the server's own XML, to read or attach to a bug report. */
+  xml: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) => {
+    const op = "Load Plex XML";
+    const path = `/library/metadata/${encodeURIComponent(ratingKey)}?${query({ includeChapters: 1, includeMarkers: 1 })}`;
+    return resolve(server, op, path).pipe(
+      Effect.flatMap((url) =>
+        requestText(op, url, {
+          identity: ctx.identity,
+          token: server.accessToken,
+          accept: "application/xml",
+        }),
+      ),
+    );
+  },
+
   image: (
     ctx: PlexContext,
     server: VerifiedServer,

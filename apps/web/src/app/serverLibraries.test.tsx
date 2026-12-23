@@ -59,6 +59,7 @@ const catalog = (extra: Partial<Catalog> = {}): Catalog => ({
   libraries: [films],
   channels: [],
   continueWatching: [],
+  hubs: [],
   pinned: [],
   ...extra,
 });

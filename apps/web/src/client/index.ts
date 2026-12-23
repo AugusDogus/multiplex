@@ -1,15 +1,11 @@
 import { Effect } from "effect";
 import { Auth, type Session } from "./auth";
+import { Browse, type BrowseFilter, type BrowseQuery } from "./browse";
 import type { PlexContext } from "./config";
 import { Discovery, type VerifiedServer } from "./discovery";
+import { Guide, type GuideWindow } from "./guide";
 import { Friends, Home, type HomeUser } from "./home";
-import {
-  type Channel,
-  Library,
-  type LibrarySort,
-  type MediaItem,
-  type TimelineReport,
-} from "./library";
+import { type Channel, Library, type MediaItem, type TimelineReport } from "./library";
 import {
   type MediaEnvironment,
   type PlanOptions,
@@ -51,11 +47,27 @@ export function createWebClient(ctx: PlexContext) {
     libraries: (server: VerifiedServer) => Library.all(ctx, server),
     /** One light request: which libraries a server has, without their items. */
     sections: (server: VerifiedServer) => Library.sections(ctx, server),
+    /** A page of a section, narrowed and sorted as the viewer asked. */
     page: (
       server: VerifiedServer,
       sectionKey: string,
-      options: { readonly start: number; readonly size: number; readonly sort: LibrarySort },
-    ) => Library.page(ctx, server, sectionKey, options),
+      options: { readonly start: number; readonly size: number; readonly query: BrowseQuery },
+    ) => Browse.page(ctx, server, sectionKey, options),
+    browseTypes: (server: VerifiedServer, sectionKey: string) =>
+      Browse.types(ctx, server, sectionKey),
+    filterValues: (server: VerifiedServer, filter: BrowseFilter) =>
+      Browse.values(ctx, server, filter),
+    categories: (server: VerifiedServer, sectionKey: string) =>
+      Browse.categories(ctx, server, sectionKey),
+    homeHubs: (server: VerifiedServer) => Browse.homeHubs(ctx, server),
+    hubPage: (
+      server: VerifiedServer,
+      key: string,
+      options: { readonly start: number; readonly size: number },
+    ) => Browse.hubPage(ctx, server, key, options),
+    /** What each channel airs in a window of time. */
+    guide: (server: VerifiedServer, channels: readonly Channel[], window: GuideWindow) =>
+      Guide.load(ctx, server, channels, window),
     item: (server: VerifiedServer, key: string) => Library.item(ctx, server, key),
     details: (server: VerifiedServer, ratingKey: string) => Library.details(ctx, server, ratingKey),
     children: (server: VerifiedServer, ratingKey: string) =>
@@ -86,6 +98,7 @@ export function createWebClient(ctx: PlexContext) {
     removeFromWatchlist: (session: Session, discoverKey: string) =>
       Watchlist.set(ctx, session.token, discoverKey, false),
     search: (server: VerifiedServer, query: string) => Library.search(ctx, server, query),
+    xml: (server: VerifiedServer, ratingKey: string) => Library.xml(ctx, server, ratingKey),
     image: (server: VerifiedServer, href: string) => Library.image(ctx, server, href),
     download: (server: VerifiedServer, item: MediaItem) => Library.download(ctx, server, item),
     timeline: (server: VerifiedServer, report: TimelineReport) =>

@@ -32,6 +32,7 @@ const placeholderCatalog: Catalog = {
   libraries: [],
   channels: [],
   continueWatching: [],
+  hubs: [],
   pinned: [],
 };
 
@@ -50,30 +51,33 @@ export function Spinner(props: { readonly label?: string; readonly className?: s
 /** Shape-matched shimmer grid for library sections, collections, and playlists. */
 export function GridSkelly(props: {
   readonly name: string;
-  readonly shape: "poster" | "square" | "channel" | "photo";
+  readonly shape: "poster" | "square" | "photo" | "category";
   readonly label: string;
 }) {
-  const boxClass =
-    props.shape === "square"
-      ? "h-[160px] w-[160px]"
-      : props.shape === "channel"
-        ? "h-[136px] w-[240px]"
-        : "h-[240px] w-[160px]";
+  const boxClass = props.shape === "square" ? "h-[160px] w-[160px]" : "h-[240px] w-[160px]";
   return (
     <Skelly name={props.name} loading visual="shimmer">
       <div aria-busy="true">
         <span className="sr-only" role="status">
           {props.label}
         </span>
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
-          {Array.from({ length: 12 }, (_, idx) => (
-            <div key={idx} className="flex flex-col gap-2">
-              <div className={cn("bg-muted rounded-md", boxClass)} />
-              <div className="bg-muted h-4 w-3/4 rounded" />
-              <div className="bg-muted h-3 w-1/2 rounded" />
-            </div>
-          ))}
-        </div>
+        {props.shape === "category" ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 9 }, (_, idx) => (
+              <div key={idx} className="bg-muted aspect-video rounded-lg" />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
+            {Array.from({ length: 12 }, (_, idx) => (
+              <div key={idx} className="flex flex-col gap-2">
+                <div className={cn("bg-muted rounded-md", boxClass)} />
+                <div className="bg-muted h-4 w-3/4 rounded" />
+                <div className="bg-muted h-3 w-1/2 rounded" />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </Skelly>
   );
@@ -188,8 +192,8 @@ export function LoadingShell(props: { readonly label: string }) {
             onSelect={noop}
             onPlay={noop}
             onWatchTogether={noop}
-            onTune={noop}
-            onOpenLibrary={noop}
+            onOpenHub={noop}
+            onOpenWatchlist={noop}
             loading
           />
         </SidebarInset>

@@ -1,4 +1,4 @@
-import { Check, Link2, LogOut, Play, UserPlus } from "lucide-react";
+import { Check, Link2, LogOut, Play, UserPlus, Users } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { cn } from "~/lib/utils";
 import { Avatar, AvatarFallback } from "./avatar";
@@ -42,47 +42,80 @@ export function SeatDots(props: { readonly seats: readonly SeatView[] }) {
 
 const initial = (name: string) => name.trim().slice(0, 1).toUpperCase() || "?";
 
-function SeatRow(props: { readonly seats: readonly SeatView[] }) {
-  const shown = props.seats.slice(0, MultiplexLimits.seatsMax);
+/** Someone the room was made for, whether or not they are here yet. */
+export type PersonView = {
+  readonly name: string;
+  readonly you: boolean;
+  readonly status: "In lobby" | "Invited";
+  /** Their place in the room, once they are connected. */
+  readonly seat?: SeatView | undefined;
+};
+
+/** SyncPlay seats use account names, rooms display names: "Viewer 36" is seated as "viewer36". */
+const seatKey = (name: string) => name.toLowerCase().replace(/\s+/g, "");
+
+export const People = {
+  /**
+   * Everyone invited, in the room's order, then anyone connected the invite list does not name.
+   * Seats carry names only, so a person is here when a seat has theirs.
+   */
+  of: (
+    invited: readonly { readonly name: string; readonly you: boolean }[],
+    seats: readonly SeatView[],
+  ): readonly PersonView[] => {
+    const seated = invited.map((person): PersonView => {
+      const seat = seats.find((s) =>
+        person.you ? s.you : !s.you && seatKey(s.name) === seatKey(person.name),
+      );
+      return { ...person, seat, status: person.you || seat ? "In lobby" : "Invited" };
+    });
+    return [
+      ...seated,
+      ...seats
+        .filter((seat) => !seat.you && !seated.some((person) => person.seat === seat))
+        .map((seat): PersonView => ({ name: seat.name, you: false, status: "In lobby", seat })),
+    ];
+  },
+} as const;
+
+function Participants(props: { readonly people: readonly PersonView[] }) {
   return (
-    <div className="bg-card/80 rounded-2xl border p-6">
+    <div className="rounded-2xl border p-6">
       <div className="mb-4 flex items-center justify-between gap-4">
-        <h2 className="text-lg font-semibold">Participants</h2>
-        <span className="text-muted-foreground text-sm">
-          {shown.length} {shown.length === 1 ? "viewer" : "viewers"}
-        </span>
+        <h2 className="text-xl font-semibold">Participants</h2>
+        <span className="text-muted-foreground text-sm">{props.people.length} invited</span>
       </div>
-      <ul className="grid gap-3 sm:grid-cols-2" aria-label="Seats">
-        {shown.map((seat) => (
+      <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Participants">
+        {props.people.map((person) => (
           <li
-            key={seat.name}
-            className="mpx-seat bg-background/70 flex items-center gap-3 rounded-xl border p-3"
-            data-host={seat.host}
-            data-ready={seat.ready === true}
+            key={person.name}
+            className="mpx-seat bg-card flex items-center gap-3 rounded-xl border p-3"
+            data-status={person.status}
+            data-seat={person.seat?.name}
+            data-ready={person.seat?.ready === true}
           >
             <div className="relative shrink-0">
-              <Avatar className="size-10">
-                <AvatarFallback className="text-sm font-medium">
-                  {initial(seat.name)}
+              <Avatar className="size-11">
+                <AvatarFallback className="text-xs font-medium">
+                  {initial(person.name)}
                 </AvatarFallback>
               </Avatar>
               <span
                 className={cn(
-                  "ring-background absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2",
-                  seat.ready === true ? "bg-emerald-500" : "bg-amber-400",
+                  "ring-card absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2",
+                  person.status === "In lobby" ? "bg-primary" : "bg-muted-foreground/40",
                 )}
                 aria-hidden="true"
               />
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="mpx-seat__name truncate text-sm font-medium">
-                {seat.name}
-                {seat.you ? " (you)" : ""}
+            <div className="min-w-0">
+              <p className="mpx-seat__name line-clamp-1 font-medium">
+                {person.name}
+                {person.you ? (
+                  <span className="text-muted-foreground font-normal"> (You)</span>
+                ) : null}
               </p>
-              <p className="mpx-seat__state text-muted-foreground text-xs">
-                {seat.host ? "Host · " : ""}
-                {seat.ready === true ? "Ready" : "Buffering"}
-              </p>
+              <p className="mpx-seat__state text-muted-foreground text-sm">{person.status}</p>
             </div>
           </li>
         ))}
@@ -121,7 +154,7 @@ function CopyLinkButton(props: { readonly link: RoomLink }) {
     <>
       <button
         type="button"
-        className="mpx-button mpx-copy border-input bg-popover text-foreground hover:bg-accent/60 inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border px-3.5 text-base font-medium transition-colors sm:h-9 sm:text-sm"
+        className="mpx-button mpx-copy border-input bg-popover text-foreground hover:bg-accent/60 inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border px-3 text-base font-medium transition-colors sm:h-8 sm:text-sm"
         data-state={state.kind}
         onClick={async () => {
           const outcome = await props.link.copy();
@@ -276,7 +309,14 @@ export type RoomPhase = "lobby" | "live";
 
 export type RoomProps = {
   readonly title: string;
+  /** The episode's name, when the title is its show. */
+  readonly subtitle?: string;
+  /** What the title is, such as Movie, 2024, 2h 1m, PG-13. */
+  readonly badges?: readonly string[];
+  readonly posterUrl?: string;
+  readonly backdropUrl?: string;
   readonly seats: readonly SeatView[];
+  readonly people: readonly PersonView[];
   readonly isHost: boolean;
   readonly onStart: () => void;
   readonly onLeave: () => void;
@@ -285,65 +325,98 @@ export type RoomProps = {
 };
 
 /**
- * v1 Watch Together Lobby card: frosted LobbyHero + LobbyParticipants with automatic buffer
- * readiness (no manual Ready button).
+ * The Watch Together lobby: what will play, who is coming, and Start for the host once everyone
+ * here has buffered (there is no manual ready button).
  */
 export function Room(props: RoomProps) {
   const buffering = bufferingStatus(props.seats);
+  const [first, ...rest] = props.badges ?? [];
   return (
     <section
-      className="mpx-room mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 md:p-8"
+      className="mpx-room mx-auto flex w-full max-w-5xl flex-col gap-6"
       data-phase="lobby"
+      aria-label="Watch Together lobby"
     >
-      <div className="frost shadow-glass flex flex-col gap-5 rounded-2xl border bg-(--glass-card) p-6">
-        <div className="flex flex-col gap-2">
-          <Badge variant="secondary" className="w-fit px-2">
-            Watch Together Lobby
-          </Badge>
-          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{props.title}</h1>
-        </div>
+      <div className="relative isolate overflow-hidden rounded-2xl border shadow-sm">
+        {props.backdropUrl ? (
+          <img
+            src={props.backdropUrl}
+            alt=""
+            className="absolute inset-0 -z-20 size-full object-cover"
+          />
+        ) : null}
+        <div className="from-background via-background/40 absolute inset-0 -z-10 bg-linear-to-t to-transparent" />
+        <div className="from-background via-background/80 to-background/30 absolute inset-0 -z-10 bg-linear-to-r" />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {props.isHost ? (
-            <Button
-              type="button"
-              variant={buffering === null ? "default" : "secondary"}
-              size="lg"
-              disabled={buffering !== null}
-              onClick={props.onStart}
-            >
-              <Play className="fill-current" />
-              Start
-            </Button>
-          ) : (
-            <span className="text-muted-foreground text-sm">Waiting for the host to start</span>
-          )}
-          {props.isHost && props.onInviteFriends ? (
-            <Button type="button" variant="secondary" size="lg" onClick={props.onInviteFriends}>
-              <UserPlus />
-              Invite Friends
-            </Button>
-          ) : null}
-          {props.link ? <CopyLinkButton link={props.link} /> : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="lg"
-            className="ml-auto"
-            onClick={props.onLeave}
-          >
-            <LogOut />
-            Leave Room
-          </Button>
-          {props.isHost && buffering !== null ? (
-            <p className="text-muted-foreground order-last basis-full text-sm" role="status">
-              {buffering}
+        <div className="flex flex-col gap-6 p-6 sm:flex-row sm:items-end sm:p-8">
+          <div className="bg-muted ring-border flex aspect-2/3 w-28 shrink-0 items-center justify-center self-start overflow-hidden rounded-xl shadow-2xl ring-1 sm:w-40">
+            {props.posterUrl ? (
+              <img src={props.posterUrl} alt="" className="size-full object-cover" />
+            ) : (
+              <Play className="text-muted-foreground size-10" aria-hidden="true" />
+            )}
+          </div>
+
+          <div className="flex min-w-0 flex-1 flex-col gap-3">
+            <p className="text-muted-foreground flex items-center gap-2 text-sm font-medium">
+              <Users className="size-4" aria-hidden="true" />
+              Watch Together
             </p>
-          ) : null}
+            <div className="flex min-w-0 flex-col gap-1">
+              <h1 className="text-3xl font-semibold tracking-tight">{props.title}</h1>
+              {props.subtitle ? (
+                <p className="text-muted-foreground text-lg">{props.subtitle}</p>
+              ) : null}
+            </div>
+            {first === undefined ? null : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary">{first}</Badge>
+                {rest.map((badge) => (
+                  <Badge key={badge} variant="outline">
+                    {badge}
+                  </Badge>
+                ))}
+              </div>
+            )}
+            <p className="text-muted-foreground text-sm" role="status">
+              {props.isHost
+                ? (buffering ?? "Everyone here is ready. Start when you like.")
+                : "Waiting for the host to start"}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {props.isHost && props.onInviteFriends ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label="Invite Friends"
+                  onClick={props.onInviteFriends}
+                >
+                  <UserPlus />
+                  Invite
+                </Button>
+              ) : null}
+              {props.link ? <CopyLinkButton link={props.link} /> : null}
+              <Button
+                type="button"
+                variant="outline"
+                aria-label="Leave Room"
+                onClick={props.onLeave}
+              >
+                <LogOut />
+                Leave
+              </Button>
+              {props.isHost ? (
+                <Button type="button" disabled={buffering !== null} onClick={props.onStart}>
+                  <Play className="fill-current" />
+                  Start
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </div>
       </div>
 
-      <SeatRow seats={props.seats} />
+      <Participants people={props.people} />
     </section>
   );
 }

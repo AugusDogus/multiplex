@@ -1,6 +1,12 @@
 import { Effect, Result } from "effect";
-import { ArrowDown, ArrowLeft, Check, Pin, PinOff, Trash2 } from "lucide-react";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import {
+  BrowseQuery,
+  type BrowseType,
+  type BrowseValue,
+  type LibraryPivot,
+} from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
@@ -8,45 +14,41 @@ import {
   type Channel,
   type Collection,
   type Library,
-  LibrarySort,
   MediaKind,
   type MediaItem,
   type SectionHub,
 } from "../client/library";
-import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
+import { SidebarPins } from "../client/pinnedSources";
 import { type Playlist, Playlists } from "../client/playlists";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
-import type { LibraryPivotId } from "../components/v1/LibraryPivotTabs";
+import { LibraryControls } from "../components/v1/LibraryControls";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
-import { cn } from "../lib/utils";
-import { type Catalog, ChannelTile, ItemTile, shelfTypes } from "./Home";
+import { type Catalog, ItemTile, shelfTypes } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { GridSkelly } from "./Loading";
+import { gridClass, type GridShape, PagedGrid } from "./PagedGrid";
 import { Route } from "./router";
 import { describe, runResult } from "./run";
-
-const pageSize = 60;
+import { useServerImage } from "./serverImages";
+import { TvGuide } from "./TvGuide";
 
 const tabOrder: readonly MediaKind[] = ["movies", "tv", "music", "liveTv", "photos"];
 
-type GridShape = "poster" | "square" | "channel" | "photo";
 const gridShape: Record<MediaKind, GridShape> = {
   movies: "poster",
   tv: "poster",
   music: "square",
-  liveTv: "channel",
+  liveTv: "poster",
   photos: "photo",
 };
 
-const shownIn = (library: Library, items: readonly MediaItem[]) =>
-  items.filter((i) => shelfTypes[library.kind].includes(i.type));
-
-const drawable = (library: Library) => shownIn(library, library.items).length > 0;
+const drawable = (library: Library) =>
+  library.items.some((item) => shelfTypes[library.kind].includes(item.type));
 
 export type LibraryRoute = Extract<Route, { readonly kind: "Library" | "Section" }>;
+export type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
 
 export type LibraryTab =
   | { readonly kind: "Section"; readonly library: Library; readonly pinned: boolean }
@@ -113,112 +115,59 @@ export const LibraryTabs = {
 
   title: sectionTitle,
 
+  /** Which of a library's tabs an address shows. */
+  pivot: (route: LibraryRoute): LibraryPivot =>
+    (route.kind === "Section" ? route.pivot : undefined) ?? "recommended",
+
   label: (tab: LibraryTab) =>
     tab.kind === "LiveTv" ? MediaKind.label("liveTv") : sectionTitle(tab.library),
-
-  count: (loaded: number, shown: number, totalSize: number) =>
-    Math.max(shown, totalSize - (loaded - shown)),
 } as const;
 
-const tabId = (tab: LibraryTab) =>
-  tab.kind === "LiveTv" ? "live-tv" : `section-${tab.library.section.key}`;
-
-export type PinSaving =
-  | { readonly kind: "Idle" }
-  /** Section keys repeat across servers, so the whole pin says which library is saving. */
-  | { readonly kind: "Saving"; readonly source: PinnedSource };
-
-export function LibraryView(props: {
-  readonly client: WebClient;
-  readonly catalog: Catalog;
-  readonly route: LibraryRoute;
-  readonly pivot?: LibraryPivotId | undefined;
-  readonly pinSaving: PinSaving;
-  readonly onTab: (tab: LibraryTab) => void;
-  readonly onTogglePin: (library: Library, action: PinAction) => void;
+type ItemActions = {
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay?: ((item: MediaItem) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
-  readonly onTune: (channel: Channel) => void;
-}) {
-  const { catalog } = props;
-  const tabs = useMemo(() => LibraryTabs.of(catalog), [catalog]);
-  const current = LibraryTabs.select(tabs, props.route);
-  const [sort, setSort] = useState<LibrarySort>("addedAt:desc");
-  const activePivot: LibraryPivotId = props.pivot ?? "library";
-  const showStandaloneHeader = props.pivot === undefined;
+};
 
+/** One library, on the tab its address names; or the Live TV guide. */
+export function LibraryView(
+  props: ItemActions & {
+    readonly client: WebClient;
+    readonly catalog: Catalog;
+    readonly route: LibraryRoute;
+    /** Another tab of this library, or the same one filtered or sorted differently. */
+    readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
+    readonly onTune: (channel: Channel) => void;
+  },
+) {
+  const { client, catalog, route } = props;
+  const current = useMemo(
+    () => LibraryTabs.select(LibraryTabs.of(catalog), route),
+    [catalog, route],
+  );
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-6 pb-24 md:px-8 md:pb-10">
-      {showStandaloneHeader ? (
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div
-            className="hidden flex-wrap items-center gap-2 md:flex"
-            role="navigation"
-            aria-label="Libraries"
-          >
-            {tabs.map((tab) => {
-              const active = current !== undefined && tabId(tab) === tabId(current);
-              return (
-                <a
-                  key={tabId(tab)}
-                  href={Route.format(LibraryTabs.route(tab))}
-                  aria-current={active ? "page" : undefined}
-                  onClick={(event) => InAppLink.follow(event, () => props.onTab(tab))}
-                  className={cn(
-                    "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-secondary text-secondary-foreground hover:bg-accent",
-                  )}
-                >
-                  {LibraryTabs.label(tab)}
-                </a>
-              );
-            })}
-          </div>
-
-          {current?.kind === "Section" ? (
-            <div className="ml-auto flex items-center gap-2">
-              <PinButton
-                tab={current}
-                server={catalog.server}
-                saving={props.pinSaving}
-                onToggle={props.onTogglePin}
-              />
-              <SortSelect sort={sort} onChange={setSort} />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
+    <main className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-4 pb-24 md:px-8 md:pb-10">
       {current === undefined ? (
         <p className="text-muted-foreground text-sm">
           {catalog.server.name} has no movie, TV, music, Live TV or photo libraries yet. Add one in
           Plex and it shows up here.
         </p>
       ) : current.kind === "LiveTv" ? (
-        <ul
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(240px,100%),1fr))] justify-items-center gap-4"
-          data-shape="channel"
-          aria-label="Live TV channels"
-        >
-          {catalog.channels.map((channel) => (
-            <li key={channel.id}>
-              <ChannelTile server={catalog.server} channel={channel} onTune={props.onTune} />
-            </li>
-          ))}
-        </ul>
+        <TvGuide
+          client={client}
+          server={catalog.server}
+          channels={catalog.channels}
+          onTune={props.onTune}
+        />
       ) : (
-        <SectionBrowser
+        <Section
           key={`${catalog.server.machineIdentifier}-${current.library.section.key}`}
-          client={props.client}
-          catalog={catalog}
+          client={client}
+          server={catalog.server}
           library={current.library}
-          pivot={activePivot}
-          showControls={!showStandaloneHeader}
-          sort={sort}
-          onSortChange={setSort}
+          pivot={LibraryTabs.pivot(route)}
+          query={route.kind === "Section" ? route.query : undefined}
+          onRoute={props.onRoute}
           onSelect={props.onSelect}
           onPlay={props.onPlay}
           onWatchTogether={props.onWatchTogether}
@@ -228,526 +177,385 @@ export function LibraryView(props: {
   );
 }
 
-function SortSelect(props: {
-  readonly sort: LibrarySort;
-  readonly onChange: (next: LibrarySort) => void;
-}) {
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <button
-            type="button"
-            aria-label="Sort by"
-            className="hover:bg-accent/60 focus-visible:ring-ring -ml-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium transition-colors outline-none focus-visible:ring-2"
-          />
-        }
-      >
-        <ArrowDown className="text-muted-foreground size-4" aria-hidden="true" />
-        <span>By {LibrarySort.label(props.sort)}</span>
-      </MenuTrigger>
-      <MenuPopup align="start">
-        {LibrarySort.all.map((option) => (
-          <MenuItem
-            key={option}
-            onClick={() => props.onChange(option)}
-            className="flex items-center justify-between gap-4"
-          >
-            <span>{LibrarySort.label(option)}</span>
-            {option === props.sort ? <Check className="size-4" /> : null}
-          </MenuItem>
-        ))}
-      </MenuPopup>
-    </Menu>
-  );
-}
-
-function PinButton(props: {
-  readonly tab: Extract<LibraryTab, { readonly kind: "Section" }>;
+type SectionProps = ItemActions & {
+  readonly client: WebClient;
   readonly server: VerifiedServer;
-  readonly saving: PinSaving;
-  readonly onToggle: (library: Library, action: PinAction) => void;
-}) {
-  const { tab, saving } = props;
-  const busy = saving.kind === "Saving";
-  const savingThis =
-    saving.kind === "Saving" &&
-    SidebarPins.isSection(saving.source, props.server.machineIdentifier, tab.library.section.key);
-  const title = sectionTitle(tab.library);
-  const label = tab.pinned ? "Unpin" : "Pin";
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      aria-label={tab.pinned ? `Unpin ${title} from the sidebar` : `Pin ${title} to the sidebar`}
-      aria-pressed={tab.pinned}
-      aria-busy={savingThis ? true : undefined}
-      disabled={busy}
-      onClick={() => props.onToggle(tab.library, tab.pinned ? "unpin" : "pin")}
-    >
-      {tab.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
-      {label}
-    </Button>
-  );
-}
-
-export type SectionExtras = {
-  readonly hubs: readonly SectionHub[];
-  readonly collections: readonly Collection[];
-  readonly playlists: readonly Playlist[];
+  readonly library: Library;
 };
 
-const noExtras: SectionExtras = { hubs: [], collections: [], playlists: [] };
-
-export type OpenList =
-  | { readonly kind: "Collection"; readonly collection: Collection }
-  | { readonly kind: "Playlist"; readonly playlist: Playlist };
-
-const soft = <A,>(effect: Effect.Effect<readonly A[], unknown>) =>
-  Effect.result(effect).pipe(Effect.map((r) => Result.getOrElse(r, () => [] as readonly A[])));
-
-function useSectionExtras(client: WebClient, server: VerifiedServer, library: Library) {
-  const [extras, setExtras] = useState<SectionExtras>(noExtras);
-  const [loading, setLoading] = useState(true);
+function Section(
+  props: SectionProps & {
+    readonly pivot: LibraryPivot;
+    readonly query: BrowseQuery | undefined;
+    readonly onRoute: (route: SectionRoute, mode: "push" | "replace") => void;
+  },
+) {
+  const { client, server, library, onRoute } = props;
   const sectionKey = library.section.key;
-  const kind = library.kind;
-
-  useEffect(() => {
-    let cancelled = false;
-    setExtras(noExtras);
-    setLoading(true);
-    runResult(
-      Effect.all(
-        [
-          soft(client.sectionHubs(server, sectionKey)),
-          soft(client.collections(server, sectionKey)),
-          soft(client.playlists(server)),
-        ],
-        { concurrency: 3 },
-      ),
-    ).then((result) => {
-      if (cancelled) return;
-      if (Result.isFailure(result)) {
-        setLoading(false);
-        return;
-      }
-      const [hubs, collections, allPlaylists] = result.success;
-      const playlistType = Playlists.forKind(kind);
-      const playlists =
-        playlistType === undefined
-          ? []
-          : allPlaylists.filter((p) => p.playlistType === playlistType);
-      setExtras({ hubs, collections, playlists });
-      setLoading(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, sectionKey, kind]);
-
-  const removePlaylist = (playlist: Playlist) =>
-    setExtras((now) => ({
-      ...now,
-      playlists: now.playlists.filter((p) => p.ratingKey !== playlist.ratingKey),
-    }));
-
-  return { extras, loading, removePlaylist };
+  const browse = (query: BrowseQuery): SectionRoute => ({
+    kind: "Section",
+    sectionKey,
+    pivot: "library",
+    ...(BrowseQuery.same(query, BrowseQuery.empty) ? {} : { query }),
+  });
+  const shared = {
+    client,
+    server,
+    library,
+    onSelect: props.onSelect,
+    onPlay: props.onPlay,
+    onWatchTogether: props.onWatchTogether,
+  };
+  switch (props.pivot) {
+    case "recommended":
+      return <Recommended {...shared} />;
+    case "library":
+      return (
+        <BrowseTab
+          {...shared}
+          query={props.query ?? BrowseQuery.empty}
+          onChange={(query) => onRoute(browse(query), "replace")}
+        />
+      );
+    case "collections":
+      return <Collections {...shared} />;
+    case "playlists":
+      return <LibraryPlaylists {...shared} />;
+    case "categories":
+      return (
+        <Categories
+          {...shared}
+          routeOf={(category) => browse(BrowseQuery.ofCategory(category.key))}
+          onOpen={(route) => onRoute(route, "push")}
+        />
+      );
+  }
 }
 
-type GridState =
+type Loaded<A> =
   | { readonly kind: "Loading" }
   | { readonly kind: "Failed"; readonly message: string }
-  | {
-      readonly kind: "Loaded";
-      readonly items: readonly MediaItem[];
-      readonly totalSize: number;
-      readonly loadingMore: boolean;
-      readonly moreError: string | null;
-    };
+  | { readonly kind: "Loaded"; readonly value: A };
 
-function SectionBrowser(props: {
-  readonly client: WebClient;
-  readonly catalog: Catalog;
-  readonly library: Library;
-  readonly pivot: LibraryPivotId;
-  readonly showControls: boolean;
-  readonly sort: LibrarySort;
-  readonly onSortChange: (next: LibrarySort) => void;
-  readonly onSelect: (item: MediaItem) => void;
-  readonly onPlay?: ((item: MediaItem) => void) | undefined;
-  readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
-}) {
-  const { client, catalog, library, pivot, showControls, sort } = props;
-  const {
-    extras,
-    loading: extrasLoading,
-    removePlaylist,
-  } = useSectionExtras(client, catalog.server, library);
-  const [openList, setOpenList] = useState<OpenList | null>(null);
+/** Load once per library; `retry` asks again after a failure. */
+function useLoaded<A>(
+  load: () => Effect.Effect<A, { readonly message: string }>,
+  dependencies: readonly unknown[],
+) {
+  const [state, setState] = useState<Loaded<A>>({ kind: "Loading" });
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<GridState>(() => ({
-    kind: "Loaded",
-    items: library.items,
-    totalSize: library.items.length,
-    loadingMore: false,
-    moreError: null,
-  }));
-
-  const shape = gridShape[library.kind];
-
-  useEffect(() => {
-    setOpenList(null);
-  }, [pivot]);
-
   useEffect(() => {
     let cancelled = false;
-    if (sort !== "addedAt:desc" || attempt > 0) setState({ kind: "Loading" });
-    runResult(
-      client.page(catalog.server, library.section.key, {
-        start: 0,
-        size: pageSize,
-        sort,
-      }),
-    ).then((result) => {
+    setState({ kind: "Loading" });
+    void runResult(load()).then((result) => {
       if (cancelled) return;
       setState(
         Result.isSuccess(result)
-          ? {
-              kind: "Loaded",
-              items: result.success.items,
-              totalSize: result.success.totalSize,
-              loadingMore: false,
-              moreError: null,
-            }
+          ? { kind: "Loaded", value: result.success }
           : { kind: "Failed", message: describe(result.failure) },
       );
     });
     return () => {
       cancelled = true;
     };
-  }, [client, catalog.server, library, sort, attempt]);
+  }, [...dependencies, attempt]);
+  return { state, setState, retry: () => setAttempt((a) => a + 1) };
+}
 
-  if (openList !== null) {
-    return (
-      <ListView
-        client={client}
-        catalog={catalog}
-        list={openList}
-        shape={shape}
-        onBack={() => setOpenList(null)}
-        onDeleted={(playlist) => {
-          removePlaylist(playlist);
-          setOpenList(null);
-        }}
-        onSelect={props.onSelect}
-      />
-    );
-  }
-
-  async function loadMore() {
-    if (state.kind !== "Loaded" || state.loadingMore) return;
-    setState({ ...state, loadingMore: true, moreError: null });
-    const result = await runResult(
-      client.page(catalog.server, library.section.key, {
-        start: state.items.length,
-        size: pageSize,
-        sort,
-      }),
-    );
-    setState((now) => {
-      if (now.kind !== "Loaded") return now;
-      if (Result.isFailure(result))
-        return { ...now, loadingMore: false, moreError: describe(result.failure) };
-      const seen = new Set(now.items.map((i) => i.ratingKey));
-      const added = result.success.items.filter((i) => !seen.has(i.ratingKey));
-      return {
-        kind: "Loaded",
-        items: [...now.items, ...added],
-        totalSize: result.success.totalSize,
-        loadingMore: false,
-        moreError: null,
-      };
-    });
-  }
-
-  const nonEmptyHubs = extras.hubs.filter((h) => h.items.length > 0);
-
-  if (pivot === "recommended") {
-    if (extrasLoading && nonEmptyHubs.length === 0) {
-      return (
-        <GridSkelly
-          name="multiplex-recommended"
-          shape={shape}
-          label={`Loading ${sectionTitle(library)} recommendations`}
-        />
-      );
-    }
-    if (nonEmptyHubs.length > 0) {
-      return (
-        <div className="-mx-4 flex flex-col gap-8 md:-mx-8">
-          {nonEmptyHubs.map((hub) => (
-            <MediaCarousel
-              key={hub.id}
-              header={<h2 className="text-2xl font-semibold tracking-tight">{hub.title}</h2>}
-            >
-              {hub.items.map((item) => (
-                <ItemTile
-                  key={item.ratingKey}
-                  server={catalog.server}
-                  item={item}
-                  channels={catalog.channels}
-                  onSelect={props.onSelect}
-                  onPlay={props.onPlay}
-                  onWatchTogether={props.onWatchTogether}
-                />
-              ))}
-            </MediaCarousel>
-          ))}
-        </div>
-      );
-    }
-  }
-
-  if (pivot === "collections") {
-    if (extrasLoading && extras.collections.length === 0) {
-      return (
-        <GridSkelly
-          name="multiplex-collections"
-          shape={shape}
-          label={`Loading ${sectionTitle(library)} collections`}
-        />
-      );
-    }
-    if (extras.collections.length === 0) {
-      return (
-        <p className="text-muted-foreground text-sm">
-          No collections in {sectionTitle(library)} yet.
-        </p>
-      );
-    }
-    return (
-      <ul
-        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
-        data-shape={shape}
-        aria-label={`${sectionTitle(library)} collections`}
-      >
-        {extras.collections.map((collection) => (
-          <li key={collection.ratingKey}>
-            <MediaPosterCard
-              title={collection.title}
-              subtitle={
-                collection.childCount === undefined
-                  ? undefined
-                  : Format.itemCount(collection.childCount)
-              }
-              thumb={collection.thumb}
-              shape={library.kind === "music" ? "square" : "poster"}
-              onOpen={() => setOpenList({ kind: "Collection", collection })}
-            />
-          </li>
-        ))}
-      </ul>
-    );
-  }
-
-  if (pivot === "playlists") {
-    if (extrasLoading && extras.playlists.length === 0) {
-      return (
-        <GridSkelly
-          name="multiplex-playlists"
-          shape={shape}
-          label={`Loading ${sectionTitle(library)} playlists`}
-        />
-      );
-    }
-    if (extras.playlists.length === 0) {
-      return (
-        <p className="text-muted-foreground text-sm">
-          No playlists for {sectionTitle(library)} yet.
-        </p>
-      );
-    }
-    return (
-      <ul
-        className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
-        data-shape={shape}
-        aria-label={`${sectionTitle(library)} playlists`}
-      >
-        {extras.playlists.map((playlist) => (
-          <li key={playlist.ratingKey}>
-            <MediaPosterCard
-              title={playlist.title}
-              subtitle={
-                playlist.leafCount === undefined ? undefined : Format.itemCount(playlist.leafCount)
-              }
-              thumb={playlist.composite}
-              shape={playlist.playlistType === "audio" ? "square" : "poster"}
-              onOpen={() => setOpenList({ kind: "Playlist", playlist })}
-            />
-          </li>
-        ))}
-      </ul>
-    );
-  }
-
+function LoadFailed(props: {
+  readonly what: string;
+  readonly message: string;
+  readonly onRetry: () => void;
+}) {
   return (
-    <div className="flex flex-col gap-6">
-      {!showControls ? (
-        <SectionShelves
-          catalog={catalog}
-          library={library}
-          extras={extras}
-          onSelect={props.onSelect}
-          onOpen={setOpenList}
-        />
-      ) : null}
-
-      {state.kind === "Loading" ? (
-        <GridSkelly
-          name="multiplex-library-grid"
-          shape={shape}
-          label={`Loading ${sectionTitle(library)}`}
-        />
-      ) : state.kind === "Failed" ? (
-        <p className="text-destructive text-sm" role="alert">
-          Could not load {sectionTitle(library)}: {state.message}{" "}
-          <Button type="button" variant="ghost" size="sm" onClick={() => setAttempt((a) => a + 1)}>
-            Retry
-          </Button>
-        </p>
-      ) : (
-        (() => {
-          const shown = shownIn(library, state.items);
-          const count = LibraryTabs.count(state.items.length, shown.length, state.totalSize);
-          const hasMore = state.items.length < state.totalSize;
-          return (
-            <section className="flex flex-col gap-4">
-              {showControls ? (
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <SortSelect sort={sort} onChange={props.onSortChange} />
-                  {count > 0 ? (
-                    <span className="text-muted-foreground ml-1 tabular-nums">{count}</span>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-xl font-semibold tracking-tight">{sectionTitle(library)}</h2>
-                  <Badge variant="secondary">{Format.itemCount(count)}</Badge>
-                </div>
-              )}
-              <ul
-                className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
-                data-shape={shape}
-                aria-label={`${sectionTitle(library)} items`}
-              >
-                {shown.map((item) => (
-                  <li key={item.ratingKey}>
-                    <ItemTile
-                      server={catalog.server}
-                      item={item}
-                      channels={catalog.channels}
-                      onSelect={props.onSelect}
-                      onPlay={props.onPlay}
-                      onWatchTogether={props.onWatchTogether}
-                    />
-                  </li>
-                ))}
-              </ul>
-              {state.moreError ? (
-                <p className="text-destructive text-sm" role="alert">
-                  {state.moreError}
-                </p>
-              ) : null}
-              {hasMore ? (
-                <div className="flex justify-center pt-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    loading={state.loadingMore}
-                    onClick={() => void loadMore()}
-                  >
-                    Load more
-                  </Button>
-                </div>
-              ) : null}
-            </section>
-          );
-        })()
-      )}
-    </div>
+    <p className="text-destructive text-sm" role="alert">
+      Could not load {props.what}: {props.message}{" "}
+      <Button type="button" variant="ghost" size="sm" onClick={props.onRetry}>
+        Retry
+      </Button>
+    </p>
   );
 }
 
-export function SectionShelves(props: {
-  readonly catalog: Catalog;
-  readonly library?: Library | undefined;
-  readonly extras: SectionExtras;
-  readonly onSelect: (item: MediaItem) => void;
-  readonly onOpen: (list: OpenList) => void;
-}) {
-  const { catalog, library, extras } = props;
-  const hubs = extras.hubs.filter((h) => h.items.length > 0);
-  if (hubs.length === 0 && extras.collections.length === 0 && extras.playlists.length === 0)
-    return null;
+const Quiet = ({ children }: { readonly children: string }) => (
+  <p className="text-muted-foreground text-sm">{children}</p>
+);
 
+function Recommended(props: SectionProps) {
+  const { client, server, library } = props;
+  const title = sectionTitle(library);
+  const { state, retry } = useLoaded(
+    () => client.sectionHubs(server, library.section.key),
+    [client, server, library.section.key],
+  );
+  if (state.kind === "Loading")
+    return (
+      <GridSkelly
+        name="multiplex-recommended"
+        shape={gridShape[library.kind]}
+        label={`Loading ${title} recommendations`}
+      />
+    );
+  if (state.kind === "Failed")
+    return <LoadFailed what={`${title} recommendations`} message={state.message} onRetry={retry} />;
+  return <HubRows {...props} title={title} hubs={state.value} />;
+}
+
+export function HubRows(
+  props: ItemActions & { readonly title: string; readonly hubs: readonly SectionHub[] },
+) {
+  const hubs = props.hubs.filter((hub) => hub.items.length > 0);
+  if (hubs.length === 0)
+    return <Quiet>{`Plex has no recommendations for ${props.title} yet.`}</Quiet>;
   return (
-    <div className="-mx-4 flex flex-col gap-6 md:-mx-8">
+    <div className="-mx-4 flex flex-col gap-8 md:-mx-8 md:gap-10">
       {hubs.map((hub) => (
         <MediaCarousel
           key={hub.id}
-          header={<h2 className="text-xl font-semibold tracking-tight">{hub.title}</h2>}
+          header={<h2 className="text-2xl font-semibold tracking-tight">{hub.title}</h2>}
         >
           {hub.items.map((item) => (
             <ItemTile
               key={item.ratingKey}
-              server={catalog.server}
               item={item}
-              channels={catalog.channels}
               onSelect={props.onSelect}
+              onPlay={props.onPlay}
+              onWatchTogether={props.onWatchTogether}
             />
           ))}
         </MediaCarousel>
       ))}
-      {extras.collections.length > 0 ? (
-        <MediaCarousel
-          header={<h2 className="text-xl font-semibold tracking-tight">Collections</h2>}
-        >
-          {extras.collections.map((collection) => (
-            <MediaPosterCard
-              key={collection.ratingKey}
-              title={collection.title}
-              subtitle={
-                collection.childCount === undefined
-                  ? undefined
-                  : Format.itemCount(collection.childCount)
-              }
-              thumb={collection.thumb}
-              shape={library?.kind === "music" ? "square" : "poster"}
-              onOpen={() => props.onOpen({ kind: "Collection", collection })}
-            />
-          ))}
-        </MediaCarousel>
-      ) : null}
-      {extras.playlists.length > 0 ? (
-        <MediaCarousel header={<h2 className="text-xl font-semibold tracking-tight">Playlists</h2>}>
-          {extras.playlists.map((playlist) => (
-            <MediaPosterCard
-              key={playlist.ratingKey}
-              title={playlist.title}
-              subtitle={
-                playlist.leafCount === undefined ? undefined : Format.itemCount(playlist.leafCount)
-              }
-              thumb={playlist.composite}
-              shape={playlist.playlistType === "audio" ? "square" : "poster"}
-              onOpen={() => props.onOpen({ kind: "Playlist", playlist })}
-            />
-          ))}
-        </MediaCarousel>
-      ) : null}
     </div>
   );
 }
+
+const noTypes: readonly BrowseType[] = [];
+
+function BrowseTab(
+  props: SectionProps & {
+    readonly query: BrowseQuery;
+    readonly onChange: (query: BrowseQuery) => void;
+  },
+) {
+  const { client, server, library, query } = props;
+  const sectionKey = library.section.key;
+  const title = sectionTitle(library);
+  const [total, setTotal] = useState<number>();
+  // Without them the library still lists by title; there is just nothing to filter by.
+  const { state: types } = useLoaded(
+    () => client.browseTypes(server, sectionKey),
+    [client, server, sectionKey],
+  );
+  const listKey = new URLSearchParams(BrowseQuery.params(query)).toString();
+  useEffect(() => setTotal(undefined), [listKey]);
+  return (
+    <section className="flex flex-col gap-4" aria-label={title}>
+      <LibraryControls
+        client={client}
+        server={server}
+        types={types.kind === "Loaded" ? types.value : noTypes}
+        query={query}
+        total={total}
+        onChange={props.onChange}
+      />
+      <PagedGrid
+        listKey={listKey}
+        load={(options) => client.page(server, sectionKey, { ...options, query })}
+        label={title}
+        shape={gridShape[library.kind]}
+        emptyMessage={
+          Object.keys(query.filters).length > 0
+            ? `Nothing in ${title} matches this filter.`
+            : `${title} has nothing here yet.`
+        }
+        onTotal={setTotal}
+        onSelect={props.onSelect}
+        onPlay={props.onPlay}
+        onWatchTogether={props.onWatchTogether}
+      />
+    </section>
+  );
+}
+
+function Collections(props: SectionProps) {
+  const { client, server, library } = props;
+  const title = sectionTitle(library);
+  const [open, setOpen] = useState<Collection | null>(null);
+  const { state, retry } = useLoaded(
+    () => client.collections(server, library.section.key),
+    [client, server, library.section.key],
+  );
+  if (open !== null)
+    return (
+      <ListView
+        {...props}
+        list={{ kind: "Collection", collection: open }}
+        shape={gridShape[library.kind]}
+        onBack={() => setOpen(null)}
+        onDeleted={() => setOpen(null)}
+      />
+    );
+  if (state.kind === "Loading")
+    return (
+      <GridSkelly
+        name="multiplex-collections"
+        shape={gridShape[library.kind]}
+        label={`Loading ${title} collections`}
+      />
+    );
+  if (state.kind === "Failed")
+    return <LoadFailed what={`${title} collections`} message={state.message} onRetry={retry} />;
+  if (state.value.length === 0) return <Quiet>{`No collections in ${title} yet.`}</Quiet>;
+  return (
+    <ul className={gridClass} aria-label={`${title} collections`}>
+      {state.value.map((collection) => (
+        <li key={collection.ratingKey}>
+          <MediaPosterCard
+            title={collection.title}
+            subtitle={
+              collection.childCount === undefined
+                ? undefined
+                : Format.itemCount(collection.childCount)
+            }
+            thumb={collection.thumb}
+            shape={library.kind === "music" ? "square" : "poster"}
+            onOpen={() => setOpen(collection)}
+          />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function LibraryPlaylists(props: SectionProps) {
+  const { client, server, library } = props;
+  const title = sectionTitle(library);
+  const playlistType = Playlists.forKind(library.kind);
+  const [open, setOpen] = useState<Playlist | null>(null);
+  const { state, setState, retry } = useLoaded(
+    () =>
+      client
+        .playlists(server)
+        .pipe(Effect.map((all) => all.filter((p) => p.playlistType === playlistType))),
+    [client, server, playlistType],
+  );
+  if (open !== null)
+    return (
+      <ListView
+        {...props}
+        list={{ kind: "Playlist", playlist: open }}
+        shape={gridShape[library.kind]}
+        onBack={() => setOpen(null)}
+        onDeleted={(playlist) => {
+          setState((now) =>
+            now.kind === "Loaded"
+              ? {
+                  kind: "Loaded",
+                  value: now.value.filter((p) => p.ratingKey !== playlist.ratingKey),
+                }
+              : now,
+          );
+          setOpen(null);
+        }}
+      />
+    );
+  if (state.kind === "Loading")
+    return (
+      <GridSkelly
+        name="multiplex-playlists"
+        shape={gridShape[library.kind]}
+        label={`Loading ${title} playlists`}
+      />
+    );
+  if (state.kind === "Failed")
+    return <LoadFailed what={`${title} playlists`} message={state.message} onRetry={retry} />;
+  if (state.value.length === 0) return <Quiet>{`No playlists for ${title} yet.`}</Quiet>;
+  return (
+    <ul className={gridClass} aria-label={`${title} playlists`}>
+      {state.value.map((playlist) => (
+        <li key={playlist.ratingKey}>
+          <MediaPosterCard
+            title={playlist.title}
+            subtitle={
+              playlist.leafCount === undefined ? undefined : Format.itemCount(playlist.leafCount)
+            }
+            thumb={playlist.composite}
+            shape={playlist.playlistType === "audio" ? "square" : "poster"}
+            onOpen={() => setOpen(playlist)}
+          />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Categories(
+  props: SectionProps & {
+    readonly routeOf: (category: BrowseValue) => SectionRoute;
+    readonly onOpen: (route: SectionRoute) => void;
+  },
+) {
+  const { client, server, library } = props;
+  const title = sectionTitle(library);
+  const { state, retry } = useLoaded(
+    () => client.categories(server, library.section.key),
+    [client, server, library.section.key],
+  );
+  if (state.kind === "Loading")
+    return (
+      <GridSkelly
+        name="multiplex-categories"
+        shape="category"
+        label={`Loading ${title} categories`}
+      />
+    );
+  if (state.kind === "Failed")
+    return <LoadFailed what={`${title} categories`} message={state.message} onRetry={retry} />;
+  if (state.value.length === 0) return <Quiet>No categories in this library.</Quiet>;
+  return (
+    <ul
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+      aria-label={`${title} categories`}
+    >
+      {state.value.map((category) => {
+        const route = props.routeOf(category);
+        return (
+          <li key={category.key}>
+            <CategoryTile category={category} route={route} onOpen={() => props.onOpen(route)} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function CategoryTile(props: {
+  readonly category: BrowseValue;
+  readonly route: SectionRoute;
+  readonly onOpen: () => void;
+}) {
+  const { category } = props;
+  const art = useServerImage(category.thumb, 640, 360);
+  return (
+    <a
+      href={Route.format(props.route)}
+      onClick={(event) => InAppLink.follow(event, props.onOpen)}
+      className="group bg-muted focus-visible:ring-ring relative flex aspect-video items-center justify-center overflow-hidden rounded-lg shadow-md transition-transform outline-none focus-visible:ring-2 active:scale-[0.99]"
+    >
+      {art === undefined ? null : (
+        <img src={art} alt="" className="absolute inset-0 size-full object-cover" />
+      )}
+      <span className="absolute inset-0 bg-black/45 transition-colors group-hover:bg-black/30" />
+      <span className="relative px-3 text-center text-lg font-semibold text-white drop-shadow">
+        {category.title}
+      </span>
+    </a>
+  );
+}
+
+export type OpenList =
+  | { readonly kind: "Collection"; readonly collection: Collection }
+  | { readonly kind: "Playlist"; readonly playlist: Playlist };
 
 const listTitle = (list: OpenList) =>
   list.kind === "Collection" ? list.collection.title : list.playlist.title;
@@ -763,16 +571,17 @@ type Deleting =
   | { readonly kind: "Deleting" }
   | { readonly kind: "Failed"; readonly message: string };
 
-function ListView(props: {
-  readonly client: WebClient;
-  readonly catalog: Catalog;
-  readonly list: OpenList;
-  readonly shape: GridShape;
-  readonly onBack: () => void;
-  readonly onDeleted: (playlist: Playlist) => void;
-  readonly onSelect: (item: MediaItem) => void;
-}) {
-  const { client, catalog, list } = props;
+function ListView(
+  props: ItemActions & {
+    readonly client: WebClient;
+    readonly server: VerifiedServer;
+    readonly list: OpenList;
+    readonly shape: GridShape;
+    readonly onBack: () => void;
+    readonly onDeleted: (playlist: Playlist) => void;
+  },
+) {
+  const { client, server, list } = props;
   const [items, setItems] = useState<ListItems>({ kind: "Loading" });
   const [attempt, setAttempt] = useState(0);
   const [deleting, setDeleting] = useState<Deleting>({ kind: "Idle" });
@@ -784,8 +593,8 @@ function ListView(props: {
     setItems({ kind: "Loading" });
     runResult(
       list.kind === "Collection"
-        ? client.collectionItems(catalog.server, ratingKey)
-        : client.playlistItems(catalog.server, ratingKey),
+        ? client.collectionItems(server, ratingKey)
+        : client.playlistItems(server, ratingKey),
     ).then((result) => {
       if (cancelled) return;
       setItems(
@@ -797,21 +606,20 @@ function ListView(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, catalog.server, list.kind, ratingKey, attempt]);
+  }, [client, server, list.kind, ratingKey, attempt]);
 
   async function remove(playlist: Playlist) {
     setDeleting({ kind: "Deleting" });
-    const result = await runResult(client.deletePlaylist(catalog.server, playlist));
+    const result = await runResult(client.deletePlaylist(server, playlist));
     if (Result.isSuccess(result)) return props.onDeleted(playlist);
     setDeleting({
       kind: "Failed",
-      message: `${describe(result.failure)} "${playlist.title}" is still on ${catalog.server.name}.`,
+      message: `${describe(result.failure)} "${playlist.title}" is still on ${server.name}.`,
     });
   }
 
   return (
     <ListBody
-      catalog={catalog}
       list={list}
       shape={props.shape}
       items={items}
@@ -823,23 +631,25 @@ function ListView(props: {
       }
       onCancelDelete={() => setDeleting({ kind: "Idle" })}
       onSelect={props.onSelect}
+      onPlay={props.onPlay}
+      onWatchTogether={props.onWatchTogether}
     />
   );
 }
 
-export function ListBody(props: {
-  readonly catalog: Catalog;
-  readonly list: OpenList;
-  readonly shape: GridShape;
-  readonly items: ListItems;
-  readonly deleting: Deleting;
-  readonly onBack: () => void;
-  readonly onRetry: () => void;
-  readonly onDelete: (playlist: Playlist) => void;
-  readonly onCancelDelete: () => void;
-  readonly onSelect: (item: MediaItem) => void;
-}) {
-  const { catalog, list, items, deleting } = props;
+export function ListBody(
+  props: ItemActions & {
+    readonly list: OpenList;
+    readonly shape: GridShape;
+    readonly items: ListItems;
+    readonly deleting: Deleting;
+    readonly onBack: () => void;
+    readonly onRetry: () => void;
+    readonly onDelete: (playlist: Playlist) => void;
+    readonly onCancelDelete: () => void;
+  },
+) {
+  const { list, items, deleting } = props;
   const title = listTitle(list);
   return (
     <section className="flex flex-col gap-5" aria-label={title}>
@@ -892,18 +702,14 @@ export function ListBody(props: {
       ) : items.items.length === 0 ? (
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
       ) : (
-        <ul
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(160px,100%),1fr))] justify-items-center gap-x-3 md:justify-items-start gap-y-5 sm:gap-x-4"
-          data-shape={props.shape}
-          aria-label={`${title} items`}
-        >
+        <ul className={gridClass} data-shape={props.shape} aria-label={`${title} items`}>
           {items.items.map((item) => (
             <li key={item.ratingKey}>
               <ItemTile
-                server={catalog.server}
                 item={item}
-                channels={catalog.channels}
                 onSelect={props.onSelect}
+                onPlay={props.onPlay}
+                onWatchTogether={props.onWatchTogether}
               />
             </li>
           ))}

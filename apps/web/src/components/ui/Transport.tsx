@@ -15,7 +15,8 @@ import { Arbiter, type ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness, type MediaActivity } from "../../client/syncplay/readiness";
 import { Img } from "./Img";
 import { PlayerIcon } from "./PlayerIcon";
-import { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
+import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./PlayerSettings";
+import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
 import { SeatDots, type SeatView } from "./Room";
 import { clock, SeekBar, VolumeSlider } from "./Scrubber";
 
@@ -164,8 +165,13 @@ export const StreamStart = {
 export type TransportProps = {
   readonly intent: PlaybackIntent;
   readonly title: string;
-  /** Metadata line under the title, e.g. `["1957", "96 min"]`; joined with the subtitle. */
+  /** Under the title: the episode's name after its number, or a tagline. */
+  readonly detail?: { readonly code?: string; readonly text: string };
+  /** The small line below, e.g. `["1957", "96 min", "Movies"]`. */
   readonly meta?: readonly string[];
+  /** Content rating, boxed at the head of the small line. */
+  readonly rating?: string;
+  /** Who is watching along, at the end of the small line. */
   readonly subtitle?: string;
   readonly artworkUrl?: string;
   /** Resume point in seconds; HLS timelines start at zero so this is a seek, not a URL offset. */
@@ -186,6 +192,12 @@ export type TransportProps = {
   readonly handle?: Ref<TransportHandle>;
   /** Track pickers (audio, subtitles, quality). Speed is added for solo VOD playback. */
   readonly settings?: readonly SettingsGroup[];
+  readonly toggles?: readonly SettingsToggle[];
+  /**
+   * Loading behind a Watch Together lobby: the media buffers, but the player is neither shown nor
+   * listening for keys.
+   */
+  readonly hidden?: boolean;
   readonly skips?: readonly SkipPrompt[];
   readonly upNext?: UpNextPrompt;
   /** Client-rendered subtitles for video, attached as a native `<track>`. */
@@ -217,7 +229,11 @@ const meter = (fraction: number): MeterVars => ({ "--left": fraction });
 const Player = {
   chromeIdleMs: 3000,
   skipSeconds: 10,
-  rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
+  rates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
+  /** Speed while the picture is held down. */
+  holdRate: 2,
+  /** How long the "+ 10" of a skip stays; skips within it add up. */
+  skipShownMs: 700,
   /** Up Next countdown refresh; well under a second so the shown number never lags. */
   countdownTickMs: 250,
 } as const;
@@ -262,6 +278,8 @@ export function Transport(props: TransportProps) {
   const [ended, setEnded] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  /** The skip just made, shown over the picture for a moment. */
+  const [skipped, setSkipped] = useState<number | null>(null);
   /** Recent pointer or key activity; lapses after `Player.chromeIdleMs`. */
   const [awake, setAwake] = useState(true);
   /** Keyboard focus is inside the chrome, so it must stay on screen. */
@@ -459,13 +477,14 @@ export function Transport(props: TransportProps) {
     const el = media.current;
     if (el && speedAllowed) el.playbackRate = rate;
   }, [rate, speedAllowed]);
+  const tracks = props.settings ?? [];
   const settingsGroups: readonly SettingsGroup[] = [
-    ...(props.settings ?? []),
+    ...tracks.filter((g) => g.id === "quality"),
     ...(speedAllowed
       ? [
           {
             id: "speed",
-            label: "Speed",
+            label: "Playback Speed",
             choices: Player.rates.map((r) => ({
               id: String(r),
               label: r === 1 ? "Normal" : `${r}×`,
@@ -475,8 +494,10 @@ export function Transport(props: TransportProps) {
           },
         ]
       : []),
+    ...tracks.filter((g) => g.id !== "quality"),
   ];
-  const hasSettings = settingsGroups.some((g) => g.choices.length > 1);
+  const toggles = props.toggles ?? [];
+  const hasSettings = toggles.length > 0 || settingsGroups.some((g) => g.choices.length > 1);
 
   const positionMs = time.current * 1000;
   const skipPrompt = live
@@ -536,9 +557,17 @@ export function Transport(props: TransportProps) {
     props.onSeek(target * 1000);
   }
 
+  const skipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(skipTimer.current), []);
   const skip = (seconds: number) => {
     const el = media.current;
-    if (el) seekTo(el.currentTime + seconds);
+    if (!el || live) return;
+    seekTo(el.currentTime + seconds);
+    setSkipped((now) =>
+      now !== null && Math.sign(now) === Math.sign(seconds) ? now + seconds : seconds,
+    );
+    clearTimeout(skipTimer.current);
+    skipTimer.current = setTimeout(() => setSkipped(null), Player.skipShownMs);
   };
 
   function toggleMute() {
@@ -567,7 +596,8 @@ export function Transport(props: TransportProps) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable]")) return;
-    // A modal over the player (such as the Watch Together lobby) owns the keyboard.
+    if (props.hidden) return;
+    // A modal over the player owns the keyboard.
     if (target?.closest("dialog[open]")) return;
     wake();
     const onSlider = Boolean(target?.closest('[role="slider"]'));
@@ -634,8 +664,29 @@ export function Transport(props: TransportProps) {
     blocked ||
     failure !== null;
 
-  /** A touch tap on hidden chrome reveals it rather than toggling playback. */
-  const tapRevealed = useRef(false);
+  const layout = usePhoneLayout();
+  // Photos and music have no picture to lay controls over, or to turn.
+  const phone = layout.phone && video;
+  const sideways = layout.sideways && video && props.hidden !== true;
+  const surface = usePlayerSurface({
+    frame: root,
+    sideways,
+    swipeCloses: phone,
+    holds: speedAllowed && !time.paused,
+    onHold: (holding) => {
+      const el = media.current;
+      if (el) el.playbackRate = holding ? Player.holdRate : rate;
+    },
+    onClick: togglePlay,
+    onDoubleClick: toggleFullscreen,
+    onTap: () => {
+      if (!chromeShown) return wake();
+      setPopover("None");
+      setAwake(false);
+    },
+    onDoubleTap: (side) => skip(side === "Back" ? -Player.skipSeconds : Player.skipSeconds),
+    onDismiss: props.onClose,
+  });
   const chromeFocusEvents = {
     onFocus: (event: FocusEvent<HTMLElement>) =>
       setChromeFocus(event.target.matches(":focus-visible")),
@@ -644,7 +695,7 @@ export function Transport(props: TransportProps) {
     },
   };
 
-  const metaLine = [...(props.meta ?? []), ...(props.subtitle ? [props.subtitle] : [])].join(" · ");
+  const facts = [...(props.meta ?? []), ...(props.subtitle ? [props.subtitle] : [])];
   const mediaEvents = {
     onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
       if (speedAllowed) event.currentTarget.playbackRate = rate;
@@ -713,16 +764,73 @@ export function Transport(props: TransportProps) {
   const iconButtonClass =
     "inline-flex size-10 cursor-pointer items-center justify-center rounded-full text-white/90 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:pointer-events-none disabled:opacity-40";
 
+  const centerButtonClass =
+    "pointer-events-auto flex cursor-pointer items-center justify-center rounded-full bg-black/50 text-white shadow-lg ring-1 ring-white/20 transition-transform duration-150 active:scale-95 disabled:opacity-50";
+  const roomButton = props.roomPanel ? (
+    <button
+      type="button"
+      className={cn(iconButtonClass, "w-auto shrink-0 gap-2 px-2.5 aria-expanded:bg-white/15")}
+      aria-expanded={popover === "Room"}
+      aria-label="Room"
+      onClick={() => toggle("Room")}
+    >
+      <PlayerIcon name="users" />
+      {/* Phones have no room for the dots; the panel lists every seat. */}
+      <span className="hidden sm:inline-flex">
+        <SeatDots seats={props.seats ?? []} />
+      </span>
+    </button>
+  ) : props.seats && props.seats.length > 0 ? (
+    <SeatDots seats={props.seats} />
+  ) : null;
+  const driftPill =
+    props.drift.kind !== "Solo" ? (
+      <span
+        className={cn(
+          "rounded-full px-2.5 whitespace-nowrap py-0.5 text-[11px] font-semibold tabular-nums",
+          props.drift.kind === "InSync"
+            ? "bg-emerald-500/20 text-emerald-300"
+            : props.drift.kind === "Seeking"
+              ? "bg-amber-500/20 text-amber-300"
+              : "bg-sky-500/20 text-sky-300",
+        )}
+        data-state={props.drift.kind}
+        role="status"
+      >
+        {DriftStatus.label(props.drift)}
+      </span>
+    ) : null;
+  const settingsButton = hasSettings ? (
+    <div className="relative">
+      <button
+        type="button"
+        className={cn(iconButtonClass, "aria-expanded:bg-white/15")}
+        aria-expanded={popover === "Settings"}
+        aria-label="Settings"
+        onClick={() => toggle("Settings")}
+      >
+        <PlayerIcon name="settings" small />
+      </button>
+    </div>
+  ) : null;
+
   return (
     <section
       ref={root}
-      className="group/transport fixed inset-0 z-50 flex flex-col bg-black text-white select-none"
+      className={cn(
+        "group/transport fixed z-50 flex flex-col bg-black text-white select-none [container-type:size]",
+        sideways
+          ? "top-1/2 left-1/2 h-svw w-svh -translate-1/2 rotate-90 [--edge-x:max(env(safe-area-inset-top),env(safe-area-inset-bottom))]"
+          : "inset-0 [--edge-x:max(env(safe-area-inset-left),env(safe-area-inset-right))]",
+        props.hidden && "invisible",
+      )}
+      inert={props.hidden === true}
       data-media={intent.kind === "Image" ? "photo" : intent.media}
       data-chrome={chromeShown ? "shown" : "hidden"}
       aria-label={`Now playing: ${props.title}`}
       onPointerDown={(event) => {
-        tapRevealed.current = event.pointerType === "touch" && !chromeShown;
-        wake();
+        // Touching the picture is a gesture of its own (`usePlayerSurface`), which decides.
+        if (event.pointerType === "mouse" || event.target !== media.current) wake();
       }}
       onPointerMove={(event) => {
         if (event.pointerType !== "touch") wake();
@@ -749,13 +857,11 @@ export function Transport(props: TransportProps) {
         ) : (
           <video
             ref={media}
-            className="size-full object-contain"
+            className="size-full touch-none object-contain [-webkit-touch-callout:none]"
             playsInline
             // Buffer ahead even while paused: a Watch Together lobby waits on it.
             preload="auto"
-            onClick={() => {
-              if (!tapRevealed.current) togglePlay();
-            }}
+            {...surface.handlers}
             {...mediaEvents}
           >
             {props.textTrack ? (
@@ -795,7 +901,7 @@ export function Transport(props: TransportProps) {
           {skipPrompt ? (
             <button
               type="button"
-              className="pointer-events-auto cursor-pointer rounded-full border border-white/20 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-xl backdrop-blur-md transition-colors hover:bg-white/20"
+              className="pointer-events-auto cursor-pointer rounded-md border border-white/20 bg-black/75 px-4 py-2 text-sm font-semibold text-white shadow-xl backdrop-blur-md transition-colors hover:bg-white/20"
               onClick={() => seekTo(skipPrompt.endMs / 1000)}
             >
               {skipPrompt.label}
@@ -854,35 +960,113 @@ export function Transport(props: TransportProps) {
           ) : null}
         </div>
       ) : null}
+      {phone ? (
+        <div
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-6 bg-black/30 transition-opacity duration-200 group-data-[chrome=hidden]/transport:invisible group-data-[chrome=hidden]/transport:opacity-0"
+          {...chromeFocusEvents}
+        >
+          <button
+            type="button"
+            className={cn(centerButtonClass, "size-14")}
+            aria-label={`Skip back ${Player.skipSeconds} seconds`}
+            disabled={live}
+            onClick={() => skip(-Player.skipSeconds)}
+          >
+            <PlayerIcon name="skipBack" className="size-7" />
+          </button>
+          <button
+            type="button"
+            className={cn(centerButtonClass, "size-20")}
+            aria-label={time.paused ? "Play" : "Pause"}
+            onClick={togglePlay}
+          >
+            <PlayerIcon name={time.paused ? "play" : "pause"} className="size-10" />
+          </button>
+          <button
+            type="button"
+            className={cn(centerButtonClass, "size-14")}
+            aria-label={`Skip forward ${Player.skipSeconds} seconds`}
+            disabled={live}
+            onClick={() => skip(Player.skipSeconds)}
+          >
+            <PlayerIcon name="skipForward" className="size-7" />
+          </button>
+        </div>
+      ) : null}
+      {surface.holding ? (
+        <p
+          className="pointer-events-none absolute top-6 left-1/2 z-20 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1.5 text-sm font-semibold"
+          role="status"
+        >
+          {Player.holdRate}× speed
+        </p>
+      ) : null}
+      {skipped === null ? null : (
+        <p
+          className={cn(
+            "pointer-events-none absolute inset-y-0 z-20 flex w-1/2 items-center px-16 text-xl font-semibold tabular-nums drop-shadow-md",
+            skipped > 0 ? "right-0 justify-end" : "left-0",
+          )}
+          role="status"
+        >
+          {skipped > 0 ? "+" : "-"} {Math.abs(skipped)}
+        </p>
+      )}
       <header
-        className="pointer-events-auto absolute inset-x-0 top-0 z-10 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-8 transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-6 md:pt-[max(1.5rem,env(safe-area-inset-top))]"
+        className="pointer-events-none absolute inset-x-0 top-0 z-20 grid grid-cols-[1fr_auto] items-start gap-4 bg-linear-to-b from-black/80 via-black/40 to-transparent px-[max(1.5rem,var(--edge-x))] pt-[max(1rem,env(safe-area-inset-top))] pb-12 transition-opacity duration-200 group-data-[chrome=hidden]/transport:opacity-0 md:pt-[max(1.5rem,env(safe-area-inset-top))]"
         data-edge="top"
         {...chromeFocusEvents}
       >
-        <div className="min-w-0">
-          <h2 className="truncate text-lg leading-tight font-semibold tracking-tight">
-            {props.title}
-          </h2>
-          {metaLine ? <p className="mt-0.5 truncate text-xs text-white/75">{metaLine}</p> : null}
+        <div className="min-w-0 max-w-4xl">
+          <h2 className="line-clamp-2 text-2xl font-bold md:text-3xl">{props.title}</h2>
+          {props.detail ? (
+            <div className="mt-2 flex items-center gap-2 text-white/90">
+              {props.detail.code ? (
+                <span className="shrink-0 rounded bg-white/20 px-2 py-1 text-sm font-medium">
+                  {props.detail.code}
+                </span>
+              ) : null}
+              <p className="line-clamp-1 text-lg">{props.detail.text}</p>
+            </div>
+          ) : null}
+          {facts.length > 0 || props.rating ? (
+            <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-white/70">
+              {props.rating ? (
+                <span className="rounded border border-white/30 px-1 text-xs">{props.rating}</span>
+              ) : null}
+              {facts.map((fact) => (
+                <span key={fact}>{fact}</span>
+              ))}
+            </p>
+          ) : null}
         </div>
-        <button
-          type="button"
-          className={cn(iconButtonClass, "-mt-2.5 -mr-2.5")}
-          aria-label="Close"
-          onClick={props.onClose}
-        >
-          <PlayerIcon name="close" />
-        </button>
+        <div className="pointer-events-auto -mt-1 -mr-2.5 flex items-center gap-1 group-data-[chrome=hidden]/transport:pointer-events-none">
+          {phone ? (
+            <>
+              {driftPill}
+              {roomButton}
+              {settingsButton}
+            </>
+          ) : null}
+          <button
+            type="button"
+            className={iconButtonClass}
+            aria-label="Close"
+            onClick={props.onClose}
+          >
+            <PlayerIcon name="close" />
+          </button>
+        </div>
       </header>
       {intent.kind === "Image" ? null : (
         <div
-          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-4 pt-10 pb-[max(1rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0 md:px-6 md:pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          className="pointer-events-auto absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 bg-linear-to-t from-black/90 via-black/60 to-transparent px-[max(1.5rem,var(--edge-x))] pt-10 pb-[max(1rem,env(safe-area-inset-bottom))] transition-opacity duration-200 group-data-[chrome=hidden]/transport:pointer-events-none group-data-[chrome=hidden]/transport:opacity-0"
           data-edge="bottom"
           {...chromeFocusEvents}
         >
           {/* Anchored to the whole bottom bar, so it opens above the scrubber, never over it. */}
           {hasSettings && popover === "Settings" ? (
-            <PlayerSettings groups={settingsGroups} />
+            <PlayerSettings groups={settingsGroups} toggles={toggles} />
           ) : null}
           {popover === "Room" ? props.roomPanel : null}
           {failure ? (
@@ -909,114 +1093,69 @@ export function Transport(props: TransportProps) {
               onCommit={seekTo}
             />
           )}
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-            <div className="flex min-w-0 items-center gap-2.5" data-side="start">
-              {props.roomPanel ? (
-                <button
-                  type="button"
-                  className={cn(
-                    iconButtonClass,
-                    "-ml-2.5 w-auto shrink-0 gap-2 px-2.5 aria-expanded:bg-white/15",
-                  )}
-                  aria-expanded={popover === "Room"}
-                  aria-label="Room"
-                  onClick={() => toggle("Room")}
-                >
-                  <PlayerIcon name="users" />
-                  {/* Phones have no room for the dots; the panel lists every seat. */}
-                  <span className="hidden sm:inline-flex">
-                    <SeatDots seats={props.seats ?? []} />
-                  </span>
-                </button>
-              ) : props.seats && props.seats.length > 0 ? (
-                <SeatDots seats={props.seats} />
-              ) : null}
-              {props.drift.kind !== "Solo" ? (
-                <span
-                  className={cn(
-                    // Phones have no room for it beside Play, so it sits above the scrubber there.
-                    "rounded-full px-2.5 whitespace-nowrap max-sm:absolute max-sm:top-3 max-sm:left-4 py-0.5 text-[11px] font-semibold tabular-nums",
-                    props.drift.kind === "InSync"
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : props.drift.kind === "Seeking"
-                        ? "bg-amber-500/20 text-amber-300"
-                        : "bg-sky-500/20 text-sky-300",
-                  )}
-                  data-state={props.drift.kind}
-                  role="status"
-                >
-                  {DriftStatus.label(props.drift)}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex items-center justify-center gap-2">
-              <button
-                type="button"
-                className={iconButtonClass}
-                aria-label={`Skip back ${Player.skipSeconds} seconds`}
-                disabled={live}
-                onClick={() => skip(-Player.skipSeconds)}
-              >
-                <PlayerIcon name="skipBack" />
-              </button>
-              <button
-                type="button"
-                className="inline-flex size-12 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-lg transition-transform hover:scale-105 active:scale-95 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:outline-none"
-                data-size="large"
-                aria-label={time.paused ? "Play" : "Pause"}
-                onClick={togglePlay}
-              >
-                <PlayerIcon name={time.paused ? "play" : "pause"} className="size-6" />
-              </button>
-              <button
-                type="button"
-                className={iconButtonClass}
-                aria-label={`Skip forward ${Player.skipSeconds} seconds`}
-                disabled={live}
-                onClick={() => skip(Player.skipSeconds)}
-              >
-                <PlayerIcon name="skipForward" />
-              </button>
-            </div>
-            <div className="-mr-2.5 flex items-center justify-end gap-1.5" data-side="end">
-              {/* Phones use hardware volume; dropping it there keeps Play/Pause centered. */}
-              <div className="hidden items-center gap-0 sm:mr-2 sm:flex">
+          {phone ? null : (
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2.5" data-side="start">
+                {roomButton}
+                {driftPill}
+              </div>
+              <div className="flex items-center justify-center gap-2">
                 <button
                   type="button"
                   className={iconButtonClass}
-                  aria-label={volume.muted ? "Unmute" : "Mute"}
-                  onClick={toggleMute}
+                  aria-label={`Skip back ${Player.skipSeconds} seconds`}
+                  disabled={live}
+                  onClick={() => skip(-Player.skipSeconds)}
                 >
-                  <PlayerIcon
-                    name={volume.muted || volume.level === 0 ? "volumeOff" : "volume"}
-                    small
-                  />
+                  <PlayerIcon name="skipBack" />
                 </button>
-                <VolumeSlider level={volume.level} muted={volume.muted} onChange={changeVolume} />
+                <button
+                  type="button"
+                  className={iconButtonClass}
+                  data-size="large"
+                  aria-label={time.paused ? "Play" : "Pause"}
+                  onClick={togglePlay}
+                >
+                  <PlayerIcon name={time.paused ? "play" : "pause"} className="size-6" />
+                </button>
+                <button
+                  type="button"
+                  className={iconButtonClass}
+                  aria-label={`Skip forward ${Player.skipSeconds} seconds`}
+                  disabled={live}
+                  onClick={() => skip(Player.skipSeconds)}
+                >
+                  <PlayerIcon name="skipForward" />
+                </button>
               </div>
-              {hasSettings ? (
-                <div className="relative">
+              <div className="-mr-2.5 flex items-center justify-end gap-1.5" data-side="end">
+                {/* Phones use hardware volume; dropping it there keeps Play/Pause centered. */}
+                <div className="hidden items-center gap-0 sm:mr-2 sm:flex">
                   <button
                     type="button"
-                    className={cn(iconButtonClass, "aria-expanded:bg-white/15")}
-                    aria-expanded={popover === "Settings"}
-                    aria-label="Settings"
-                    onClick={() => toggle("Settings")}
+                    className={iconButtonClass}
+                    aria-label={volume.muted ? "Unmute" : "Mute"}
+                    onClick={toggleMute}
                   >
-                    <PlayerIcon name="settings" small />
+                    <PlayerIcon
+                      name={volume.muted || volume.level === 0 ? "volumeOff" : "volume"}
+                      small
+                    />
                   </button>
+                  <VolumeSlider level={volume.level} muted={volume.muted} onChange={changeVolume} />
                 </div>
-              ) : null}
-              <button
-                type="button"
-                className={iconButtonClass}
-                aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
-                onClick={toggleFullscreen}
-              >
-                <PlayerIcon name={fullscreen ? "minimize" : "maximize"} small />
-              </button>
+                {settingsButton}
+                <button
+                  type="button"
+                  className={iconButtonClass}
+                  aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+                  onClick={toggleFullscreen}
+                >
+                  <PlayerIcon name={fullscreen ? "minimize" : "maximize"} small />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </section>

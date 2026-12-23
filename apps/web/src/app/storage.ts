@@ -2,7 +2,6 @@ import { Result, Schema as S } from "effect";
 import { MediaItem, MediaKind } from "../client/library";
 import { PinnedSource } from "../client/pinnedSources";
 import { WatchlistEntry } from "../client/watchlist";
-import { Theme } from "./theme";
 
 /**
  * Per-browser conveniences only: a stable Plex client identifier, the last sign-in, the last
@@ -71,6 +70,17 @@ const CachedCatalog = S.Struct({
     }),
   ),
   continueWatching: S.Array(MediaItem),
+  /** Absent in snapshots saved before Home showed the server's own rows. */
+  hubs: S.optionalKey(
+    S.Array(
+      S.Struct({
+        id: S.String,
+        title: S.String,
+        key: S.optionalKey(S.String),
+        items: S.Array(MediaItem),
+      }),
+    ),
+  ),
   /** Absent in snapshots saved before pins were synced. */
   pinned: S.optionalKey(S.Array(PinnedSource)),
   /** Absent in snapshots saved before watchlist caching. */
@@ -80,7 +90,6 @@ type CachedCatalog = typeof CachedCatalog.Type;
 export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session">;
 
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
-const decodeTheme = S.decodeUnknownResult(S.Literals(Theme.all));
 const decodeCatalog = S.decodeUnknownResult(S.fromJsonString(CachedCatalog));
 const PendingAuth = S.Struct({ id: S.Int, code: S.String });
 export type PendingAuth = typeof PendingAuth.Type;
@@ -90,8 +99,9 @@ const keys = {
   clientId: "mpx.clientId",
   session: "mpx.session",
   server: "mpx.server",
+  library: "mpx.library",
   catalog: "mpx.catalog",
-  theme: "mpx.theme",
+  autoPlay: "mpx.autoPlay",
   pendingAuth: "mpx.pendingAuth",
 } as const;
 
@@ -136,15 +146,19 @@ export const Storage = {
   },
   saveSession: (session: SavedSession | null) =>
     write(keys.session, session === null ? null : JSON.stringify(session)),
-  /** The appearance last picked in Settings; anything unknown reads as following the system. */
-  theme: (): Theme => {
-    const decoded = decodeTheme(read(keys.theme));
-    return Result.isSuccess(decoded) ? decoded.success : "system";
-  },
-  saveTheme: (theme: Theme) => write(keys.theme, theme === "system" ? null : theme),
+  /** Whether the next episode plays on its own when one ends. */
+  autoPlay: () => read(keys.autoPlay) !== "off",
+  saveAutoPlay: (on: boolean) => write(keys.autoPlay, on ? null : "off"),
   /** Machine identifier of the server last chosen in the switcher. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
+  /** The library last opened on a server, which its Library button returns to. */
+  library: (machineIdentifier: string) => {
+    const [server, section] = (read(keys.library) ?? "").split("/");
+    return server === machineIdentifier && section ? section : undefined;
+  },
+  saveLibrary: (machineIdentifier: string, sectionKey: string) =>
+    write(keys.library, `${machineIdentifier}/${sectionKey}`),
 
   /**
    * The last verified catalog for this sign-in, as a hint to paint Home on the first frame.
@@ -162,10 +176,8 @@ export const Storage = {
       write(keys.catalog, null);
       return undefined;
     }
-    const { scope: saved, user, server, libraries, continueWatching, pinned } = decoded.success;
-    return sameScope(saved, scope) && decoded.success.session === session
-      ? { user, server, libraries, continueWatching, ...(pinned === undefined ? {} : { pinned }) }
-      : undefined;
+    const { version: _, scope: saved, session: owner, ...snapshot } = decoded.success;
+    return sameScope(saved, scope) && owner === session ? snapshot : undefined;
   },
   /**
    * Saves a snapshot unless it would persist a secret: any of `secrets` (the session and server

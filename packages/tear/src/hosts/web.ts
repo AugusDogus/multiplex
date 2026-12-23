@@ -19,7 +19,7 @@ export type WebAction =
   | { readonly kind: "connect" }
   | { readonly kind: "approve" }
   | { readonly kind: "close-sheet" }
-  /** Hero "Watch Together", then "Start room" in the invite sheet. */
+  /** Hero "Watch Together", then "Create room" in the invite sheet. */
   | { readonly kind: "watch-together" }
   | { readonly kind: "start-room" };
 
@@ -349,7 +349,7 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
           .click({ force: true });
         return { done: true };
       case "start-room":
-        await page.click("text=Start room");
+        await page.click("text=Create room");
         return { done: true };
     }
   },
@@ -375,14 +375,12 @@ export const webHost = browser<void, WebAction, WebSnapshot>({
           if (!room) return null;
           const match = /^\/(?:room|r)\/([^/]+)/.exec(window.location.pathname);
           const id = match?.[1] ? decodeURIComponent(match[1]) : "";
-          const seats = Array.from(room.querySelectorAll(".mpx-seat"), (seat) => {
-            const raw = seat.querySelector(".mpx-seat__name")?.textContent ?? "";
-            return {
-              username: raw.replace(/ \(you\)$/, ""),
-              isYou: raw.endsWith(" (you)"),
-              ready: seat.getAttribute("data-ready") === "true",
-            };
-          });
+          // Only people connected to the room have a seat; the rest are invited.
+          const seats = Array.from(room.querySelectorAll(".mpx-seat[data-seat]"), (seat) => ({
+            username: seat.getAttribute("data-seat") ?? "",
+            isYou: seat.querySelector(".mpx-seat__name")?.textContent?.endsWith(" (You)") === true,
+            ready: seat.getAttribute("data-ready") === "true",
+          }));
           return {
             id,
             phase: room.getAttribute("data-phase") ?? "",

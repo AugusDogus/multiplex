@@ -1,10 +1,19 @@
-import { Home, Library as LibraryIcon, LogOut, Palette, Search, Server } from "lucide-react";
+import {
+  Check,
+  Home,
+  Library as LibraryIcon,
+  LogOut,
+  Search,
+  Server,
+  Settings,
+} from "lucide-react";
 import { useState } from "react";
-import type { Destination } from "~/app/Header";
 import { InAppLink } from "~/app/inAppLink";
-import { Route } from "~/app/router";
+import { Profiles } from "~/app/People";
+import { type Destination, Route } from "~/app/router";
 import type { Session } from "~/client/auth";
 import type { VerifiedServer } from "~/client/discovery";
+import type { HomeUser } from "~/client/home";
 import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
 import { Button } from "~/components/ui/button";
 import {
@@ -15,12 +24,18 @@ import {
   DrawerTitle,
 } from "~/components/ui/drawer";
 import { cn } from "~/lib/utils";
+import { Account, type AccountLink } from "./account";
 import { LibraryPickerDrawer, type LibraryPickerProps } from "./LibraryPickerDrawer";
 
 export interface MobileNavProps extends LibraryPickerProps {
   readonly session: Session;
   readonly server: VerifiedServer;
   readonly servers: readonly VerifiedServer[];
+  /** Key of the library last open on this server. */
+  readonly lastLibrary: string | undefined;
+  /** The Plex Home's profiles; empty outside a Home. */
+  readonly homeUsers: readonly HomeUser[];
+  readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<string | undefined>;
   readonly onNavigate: (destination: Destination) => void;
   readonly onSearch: () => void;
   readonly onSettings: () => void;
@@ -30,20 +45,13 @@ export interface MobileNavProps extends LibraryPickerProps {
 
 type NavOverlay = "libraries" | "you";
 
-function safeAvatarUrl(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" ? parsed.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function MobileNav({
   session,
   server,
   servers,
+  lastLibrary,
+  homeUsers,
+  onSwitchProfile,
   onNavigate,
   onSearch,
   onSettings,
@@ -53,26 +61,19 @@ export function MobileNav({
 }: MobileNavProps) {
   const { current, pins } = picker;
   const [overlay, setOverlay] = useState<NavOverlay | null>(null);
-  const avatarUrl = safeAvatarUrl(session.user.thumb);
-  const initials =
-    session.user.title
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part[0]?.toUpperCase() ?? "")
-      .join("") || "U";
+  const { user } = session;
+  const avatarUrl = Account.avatar(user);
+  const initials = Account.initials(user.title);
 
   const isHome = overlay === null && current.kind === "Home";
   const isLibrary =
     overlay === "libraries" ||
     (overlay === null && (current.kind === "Library" || current.kind === "Section"));
-  const isYou =
-    overlay === "you" ||
-    (overlay === null &&
-      (current.kind === "Settings" || current.kind === "Rooms" || current.kind === "Room"));
+  const isYou = overlay === "you";
 
-  // Only a pin on the server being browsed opens without switching servers.
-  const firstPin = pins.find((row) => row.active)?.source;
+  // Back to the library last open on this server, else its first pin; a pin elsewhere would
+  // switch servers, so without either the picker opens.
+  const sectionKey = lastLibrary ?? pins.find((row) => row.active)?.source.directoryID;
 
   return (
     <>
@@ -90,15 +91,15 @@ export function MobileNav({
             onNavigate("Home");
           }}
         />
-        {firstPin !== undefined && current.kind !== "Library" && current.kind !== "Section" ? (
+        {sectionKey !== undefined ? (
           <MobileTabLink
             label="Library"
-            href={Route.format({ kind: "Section", sectionKey: firstPin.directoryID })}
+            href={Route.format({ kind: "Section", sectionKey })}
             active={isLibrary}
             icon={LibraryIcon}
             onClick={() => {
               setOverlay(null);
-              picker.onOpenServerSection(firstPin.machineIdentifier, firstPin.directoryID);
+              picker.onOpenServerSection(server.machineIdentifier, sectionKey);
             }}
           />
         ) : (
@@ -135,7 +136,7 @@ export function MobileNav({
           )}
         >
           <Avatar className={cn("size-5", isYou && "ring-foreground ring-1 ring-offset-1")}>
-            {avatarUrl ? <AvatarImage src={avatarUrl} alt={session.user.title} /> : null}
+            {avatarUrl ? <AvatarImage src={avatarUrl} alt={user.title} /> : null}
             <AvatarFallback className="text-[10px]">{initials}</AvatarFallback>
           </Avatar>
           <span>You</span>
@@ -152,19 +153,58 @@ export function MobileNav({
         <DrawerPopup className="max-h-[85vh]" showBar>
           <DrawerHeader className="sr-only">
             <DrawerTitle>Your account</DrawerTitle>
-            <DrawerDescription>Manage server, appearance, and sign out.</DrawerDescription>
+            <DrawerDescription>Manage your account, subscription, and sign out.</DrawerDescription>
           </DrawerHeader>
-          <div className="flex flex-col gap-1 px-3 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+          <div className="flex flex-col gap-1 overflow-y-auto px-3 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
             <div className="flex items-center gap-3 px-2 pt-2 pb-4">
               <Avatar className="size-12">
-                {avatarUrl ? <AvatarImage src={avatarUrl} alt={session.user.title} /> : null}
+                {avatarUrl ? <AvatarImage src={avatarUrl} alt={user.title} /> : null}
                 <AvatarFallback>{initials}</AvatarFallback>
               </Avatar>
               <div className="grid min-w-0 flex-1 leading-tight">
-                <span className="truncate text-base font-semibold">{session.user.title}</span>
-                <span className="text-muted-foreground truncate text-sm">{server.name}</span>
+                <span className="truncate text-base font-semibold">{user.title}</span>
+                <span className="text-muted-foreground truncate text-sm">
+                  {Account.detail(user)}
+                </span>
               </div>
             </div>
+
+            <YouLink {...Account.subscription(user)} />
+            <Divider />
+
+            {homeUsers.length > 1 ? (
+              <>
+                <div className="px-2 py-2">
+                  <Profiles users={homeUsers} currentId={user.id} onSwitch={onSwitchProfile} />
+                </div>
+                <Divider />
+              </>
+            ) : null}
+
+            {servers.length > 1 ? (
+              <>
+                {servers.map((entry) => {
+                  const active = entry.machineIdentifier === server.machineIdentifier;
+                  return (
+                    <button
+                      key={entry.machineIdentifier}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setOverlay(null);
+                        onSwitchServer(entry.machineIdentifier);
+                      }}
+                      className={cn(youRow, active && "font-medium")}
+                    >
+                      <Server className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                      {active ? <Check className="size-4 shrink-0" /> : null}
+                    </button>
+                  );
+                })}
+                <Divider />
+              </>
+            ) : null}
 
             <button
               type="button"
@@ -172,40 +212,15 @@ export function MobileNav({
                 setOverlay(null);
                 onSettings();
               }}
-              className="text-foreground active:bg-accent/60 flex items-center gap-3 rounded-md px-3 py-3 text-left text-sm"
+              className={youRow}
             >
-              <Palette className="size-4" />
-              Appearance &amp; Settings
+              <Settings className="size-4" />
+              Settings
             </button>
-
-            {servers.length > 1 ? (
-              <>
-                <div className="bg-border my-1 h-px" />
-                <div className="flex flex-col gap-1">
-                  {servers.map((entry) => (
-                    <button
-                      key={entry.machineIdentifier}
-                      type="button"
-                      onClick={() => {
-                        setOverlay(null);
-                        onSwitchServer(entry.machineIdentifier);
-                      }}
-                      className={cn(
-                        "active:bg-accent/60 flex items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm",
-                        entry.machineIdentifier === server.machineIdentifier
-                          ? "bg-accent font-medium"
-                          : "text-foreground",
-                      )}
-                    >
-                      <Server className="size-4" />
-                      <span className="truncate">{entry.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : null}
-
-            <div className="bg-border my-1 h-px" />
+            {Account.links.map((link) => (
+              <YouLink key={link.href} {...link} />
+            ))}
+            <Divider />
 
             <Button
               type="button"
@@ -223,6 +238,20 @@ export function MobileNav({
         </DrawerPopup>
       </Drawer>
     </>
+  );
+}
+
+const youRow =
+  "text-foreground active:bg-accent/60 flex items-center gap-3 rounded-md px-3 py-3 text-left text-sm";
+
+const Divider = () => <div className="bg-border my-1 h-px shrink-0" />;
+
+function YouLink({ label, href, icon: Icon }: AccountLink) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={youRow}>
+      <Icon className="size-4" />
+      {label}
+    </a>
   );
 }
 

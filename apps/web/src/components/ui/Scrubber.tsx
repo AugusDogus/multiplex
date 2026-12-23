@@ -22,9 +22,14 @@ const leftPct = (fraction: number): CSSProperties => ({
   left: `${clamp(fraction, 0, 1) * 100}%`,
 });
 
-function fractionAt(track: HTMLElement, clientX: number) {
-  const rect = track.getBoundingClientRect();
-  return rect.width > 0 ? clamp((clientX - rect.left) / rect.width, 0, 1) : 0;
+/** The phone player lies on its side, so there a track runs down the screen instead of across. */
+function fractionAt(
+  track: HTMLElement,
+  at: { readonly clientX: number; readonly clientY: number },
+) {
+  const { left, top, width, height } = track.getBoundingClientRect();
+  const [offset, length] = height > width ? [at.clientY - top, height] : [at.clientX - left, width];
+  return length > 0 ? clamp(offset / length, 0, 1) : 0;
 }
 
 /**
@@ -40,7 +45,7 @@ function dragHandlers(
     const track = event.currentTarget;
     if (!track.hasPointerCapture(event.pointerId)) return;
     track.releasePointerCapture(event.pointerId);
-    onEnd(fractionAt(track, event.clientX));
+    onEnd(fractionAt(track, event));
   };
   return {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
@@ -49,11 +54,11 @@ function dragHandlers(
       const track = event.currentTarget;
       track.setPointerCapture(event.pointerId);
       track.focus();
-      onMove(fractionAt(track, event.clientX));
+      onMove(fractionAt(track, event));
     },
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
       if (event.currentTarget.hasPointerCapture(event.pointerId))
-        onMove(fractionAt(event.currentTarget, event.clientX));
+        onMove(fractionAt(event.currentTarget, event));
     },
     onPointerUp: end,
     onPointerCancel: end,
@@ -115,7 +120,7 @@ export function SeekBar(props: SeekBarProps) {
 
   return (
     <div className="grid grid-cols-[auto_1fr_auto] items-center gap-3">
-      <span className="min-w-10 text-left font-mono text-xs text-white/80 tabular-nums select-none">
+      <span className="min-w-12 text-right font-mono text-sm text-white/90 tabular-nums select-none">
         {clock(current)}
       </span>
       <div
@@ -134,11 +139,11 @@ export function SeekBar(props: SeekBarProps) {
         onPointerMove={(event) => {
           drag.onPointerMove(event);
           if (ready && event.pointerType !== "touch")
-            setHover(fractionAt(event.currentTarget, event.clientX));
+            setHover(fractionAt(event.currentTarget, event));
         }}
         onPointerLeave={() => setHover(null)}
       >
-        <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 group-hover:h-2 group-focus-visible:ring-2 group-focus-visible:ring-white/80 group-data-[dragging=true]:h-2">
+        <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/20 transition-[height] duration-150 group-hover:h-3 group-focus-visible:ring-2 group-focus-visible:ring-white/80 group-data-[dragging=true]:h-3">
           <span
             className="absolute inset-y-0 left-0 rounded-full bg-white/25"
             data-layer="buffered"
@@ -150,14 +155,6 @@ export function SeekBar(props: SeekBarProps) {
             style={widthPct(ready ? current / duration : 0)}
           />
         </div>
-        {ready ? (
-          <span
-            className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-sm transition-transform duration-150 group-hover:scale-125 group-data-[dragging=true]:scale-125"
-            data-layer="thumb"
-            style={leftPct(current / duration)}
-            aria-hidden="true"
-          />
-        ) : null}
         {hover !== null && !dragging ? (
           <span
             className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded-md bg-black/85 px-2 py-0.5 font-mono text-[11px] whitespace-nowrap text-white tabular-nums shadow-md"
@@ -168,7 +165,7 @@ export function SeekBar(props: SeekBarProps) {
           </span>
         ) : null}
       </div>
-      <span className="min-w-10 text-right font-mono text-xs text-white/80 tabular-nums select-none">
+      <span className="min-w-12 text-left font-mono text-sm text-white/90 tabular-nums select-none">
         {clock(duration)}
       </span>
     </div>

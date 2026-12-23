@@ -1,6 +1,5 @@
 export { type ImageSource, ImageSourceContext } from "./Img";
 export { MultiplexLogo, multiplexLogoPath } from "./MultiplexLogo";
-export { PlayerIcon } from "./PlayerIcon";
 export { PlayerSettings, type SettingsGroup } from "./PlayerSettings";
 export {
   Room,
@@ -9,6 +8,7 @@ export {
   type RoomPanelProps,
   type RoomPhase,
   type RoomProps,
+  People,
   type SeatView,
 } from "./Room";
 export {

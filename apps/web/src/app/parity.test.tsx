@@ -16,13 +16,16 @@ import { BufferReadiness, type BufferSnapshot, ReadyPublisher } from "../client/
 import { connectSyncPlay, type SyncPlaySession } from "../client/syncplay/session";
 import type { Room } from "../client/together";
 import { RoomPanel } from "../components/ui";
-import { Connect, RoomsView, Settings } from "./App";
+import { MobileNav } from "../components/v1/MobileNav";
+import { SettingsView } from "../components/v1/SettingsView";
+import { Connect, RoomsView } from "./App";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
 import { Details } from "./Details";
-import { type Catalog, Feature, Home } from "./Home";
+import { type Catalog, Home } from "./Home";
 import { LibraryView } from "./LibraryView";
 import { InviteFriendsForm, InviteForm } from "./People";
 import type { PaletteAction } from "./palette";
+import { Route } from "./router";
 import { runResult } from "./run";
 import { type Planned, SoloPlayer, TogetherSession } from "./Watch";
 
@@ -48,6 +51,7 @@ const Contract = S.Struct({
     copyRoomLink: S.String,
     leaveRoom: S.String,
   }),
+  navigation: S.Struct({ mobileTabs: S.Array(S.String) }),
   syncplayWire: S.Struct({
     liveAllowedTopLevelKeys: S.Array(S.String),
     liveBannedTopLevelKeys: S.Array(S.String),
@@ -90,12 +94,9 @@ describe("formatting vectors", () => {
       expect(Format.duration(v.durationMs)).toBe(v.expected);
   });
 
-  test("time left, as the Home hero shows it", () => {
+  test("time left, as item pages show it", () => {
     for (const v of contract.formatting.remainingTime) {
       expect(Format.remainingTime(v.durationMs, v.viewOffsetMs)).toBe(v.expected);
-      if (v.viewOffsetMs === 0) continue;
-      const resuming = movie("r", { duration: v.durationMs, viewOffset: v.viewOffsetMs });
-      expect(Feature.of(catalog({ continueWatching: [resuming] }))?.meta).toContain(v.expected);
     }
   });
 
@@ -438,6 +439,7 @@ function catalog(extra: Partial<Catalog> = {}): Catalog {
     ],
     channels: [channel],
     continueWatching: [episode],
+    hubs: [],
     pinned: [],
     ...extra,
   };
@@ -449,9 +451,9 @@ const friends: readonly Friend[] = [
 ];
 
 const actions: readonly PaletteAction[] = [
-  { id: "home", label: "Home", group: "Go to", icon: "home", run: noop },
-  { id: "rooms", label: "Watch Together rooms", group: "Go to", icon: "users", run: noop },
-  { id: "settings", label: "Settings", group: "Actions", icon: "settings", run: noop },
+  { id: "home", label: "Go to Home", icon: "home", run: noop },
+  { id: "watchlist", label: "Open Watchlist", icon: "watchlist", run: noop },
+  { id: "appearance", label: "Appearance settings", icon: "settings", run: noop },
 ];
 
 const env = {
@@ -517,11 +519,11 @@ const screens: readonly Screen[] = [
         onSelect={noop}
         onPlay={noop}
         onWatchTogether={noop}
-        onTune={noop}
-        onOpenLibrary={noop}
+        onOpenHub={noop}
+        onOpenWatchlist={noop}
       />
     ),
-    controls: ["Continue Watching", "S1 · E1", "The Show", "Movies", "Live TV"],
+    controls: ["Continue Watching", "S1 · E1", "The Show", "Recently Added in Movies"],
   },
   {
     name: "library",
@@ -529,15 +531,13 @@ const screens: readonly Screen[] = [
       <LibraryView
         client={client}
         catalog={catalog()}
-        route={{ kind: "Library", media: "tv" }}
-        pinSaving={{ kind: "Idle" }}
-        onTab={noop}
-        onTogglePin={noop}
+        route={{ kind: "Section", sectionKey: "2", pivot: "library" }}
+        onRoute={noop}
         onSelect={noop}
         onTune={noop}
       />
     ),
-    controls: ["Movies", "TV Shows", "Live TV", "Photos", "Sort by"],
+    controls: ["Sort by Title", "Loading TV Shows"],
   },
   {
     name: "rooms",
@@ -560,15 +560,7 @@ const screens: readonly Screen[] = [
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
-    controls: [
-      "Play",
-      labels.watchTogether,
-      labels.markWatched,
-      labels.addToPlaylist,
-      "More options for",
-      "2005",
-      "2h 1m",
-    ],
+    controls: ["Play", labels.markWatched, "Share", "More options for", "2005", "2h 1m"],
   },
   {
     name: "details-movie",
@@ -586,7 +578,7 @@ const screens: readonly Screen[] = [
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />
     ),
-    controls: [labels.resume, labels.watchTogether],
+    controls: [labels.resume, labels.markWatched],
   },
   {
     name: "details-show",
@@ -618,7 +610,7 @@ const screens: readonly Screen[] = [
         onProgressSaved={noop}
       />
     ),
-    controls: ["Feature m1", "2005 · 2h 1m", "<video"],
+    controls: ["Feature m1", "2005", "2h 1m", "<video"],
   },
   {
     name: "watch-solo",
@@ -652,9 +644,9 @@ const screens: readonly Screen[] = [
     ),
     controls: [
       "Watch Together",
-      "Lobby",
-      "Host · Ready",
-      "Buffering",
+      "Participants",
+      "In lobby",
+      "Waiting for sam to buffer",
       "Start",
       labels.inviteFriends,
       labels.copyRoomLink,
@@ -681,25 +673,27 @@ const screens: readonly Screen[] = [
     element: (
       <CommandPalette
         client={client}
-        catalog={catalog()}
+        servers={[server]}
         actions={actions}
-        onSelectItem={noop}
+        onSelect={noop}
         onClose={noop}
       />
     ),
-    controls: ["Home", "Watch Together rooms", "Settings"],
+    controls: ["Go to Home", "Open Watchlist", "Appearance settings"],
   },
   {
     name: "settings",
     element: (
-      <Settings
-        ready={{ client, session, servers: [server], catalog: catalog() }}
-        onSwitch={noop}
-        onSwitchProfile={noop}
-        onSignOut={noop}
+      <SettingsView
+        session={session}
+        server={server}
+        servers={[server]}
+        homeUsers={[]}
+        onSwitchServer={noop}
+        onSwitchProfile={() => Promise.resolve(undefined)}
       />
     ),
-    controls: ["Appearance", "System", "Light", "Dark", "Sign out", "Live Plex"],
+    controls: ["Appearance", "Color scheme", "System", "Light", "Dark", "Themes", "Add theme"],
   },
   {
     name: "people-invite",
@@ -708,16 +702,22 @@ const screens: readonly Screen[] = [
         item={movie("m1")}
         friends={{ kind: "Loaded", value: friends }}
         onStart={resolved}
+        onCancel={noop}
       />
     ),
-    controls: ["Sam", "Alex", "Start room"],
+    controls: ["Sam", "Alex", "Create room"],
   },
   {
     name: "people-invite",
     element: (
-      <InviteForm item={movie("m1")} friends={{ kind: "Loaded", value: [] }} onStart={resolved} />
+      <InviteForm
+        item={movie("m1")}
+        friends={{ kind: "Loaded", value: [] }}
+        onStart={resolved}
+        onCancel={noop}
+      />
     ),
-    controls: ["Add Plex friends at plex.tv to invite them to Watch Together.", "Start room"],
+    controls: ["Add Plex friends at plex.tv to invite them to Watch Together.", "Create room"],
   },
   {
     name: "people-invite",
@@ -726,9 +726,10 @@ const screens: readonly Screen[] = [
         item={movie("m1")}
         friends={{ kind: "Failed", message: "plex.tv could not be reached." }}
         onStart={resolved}
+        onCancel={noop}
       />
     ),
-    controls: ["plex.tv could not be reached.", "Start room"],
+    controls: ["plex.tv could not be reached.", "Create room"],
   },
   {
     name: "people-invite",
@@ -776,6 +777,35 @@ const textOf = (html: string) =>
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">");
+
+test("the phone nav has exactly the contract's tabs", () => {
+  const html = renderToStaticMarkup(
+    <MobileNav
+      session={session}
+      server={server}
+      servers={[server]}
+      lastLibrary={undefined}
+      homeUsers={[]}
+      onSwitchProfile={() => Promise.resolve(undefined)}
+      current={Route.home}
+      pinning={null}
+      groups={[]}
+      pins={[]}
+      onNavigate={noop}
+      onSearch={noop}
+      onSettings={noop}
+      onSwitchServer={noop}
+      onSignOut={noop}
+      onOpenServerSection={noop}
+      onTogglePin={noop}
+      onOpenLiveTv={noop}
+      onRetryServer={noop}
+    />,
+  );
+  // Each tab is an icon followed by its label; the avatar's initials are not a tab.
+  const tabs = [...html.matchAll(/<span>([^<]+)<\/span><\/(?:a|button)>/g)].map((m) => m[1]);
+  expect(tabs.toSorted()).toEqual([...contract.navigation.mobileTabs].toSorted());
+});
 
 describe("every web screen", () => {
   // The room lobby builds its link from `window.location`; nothing else of the DOM is needed.

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Effect, Result } from "effect";
+import { Browse, BrowseQuery } from "./browse";
 import { ClientIdentity, Endpoints } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { HttpStatusError, LiveTvUnavailable, UnsafeServerPath } from "./errors";
@@ -181,9 +182,9 @@ describe("paged browse", () => {
       }),
     );
     const page = Result.getOrThrow(
-      await run(Library.page(ctx, server, "1", { start: 60, size: 60, sort: "titleSort" })),
+      await run(Browse.page(ctx, server, "1", { start: 60, size: 60, query: BrowseQuery.empty })),
     );
-    expect(page).toMatchObject({ offset: 60, totalSize: 500 });
+    expect(page).toMatchObject({ received: 2, totalSize: 500 });
     expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({
       sort: "titleSort",
       "X-Plex-Container-Start": "60",
@@ -194,9 +195,9 @@ describe("paged browse", () => {
   test("servers that ignore paging report what they returned as the total", async () => {
     stub(() => Response.json({ MediaContainer: { Metadata: [movie("1"), movie("2")] } }));
     const page = Result.getOrThrow(
-      await run(Library.page(ctx, server, "1", { start: 0, size: 60, sort: "addedAt:desc" })),
+      await run(Browse.page(ctx, server, "1", { start: 0, size: 60, query: BrowseQuery.empty })),
     );
-    expect(page).toMatchObject({ offset: 0, totalSize: 2 });
+    expect(page).toMatchObject({ received: 2, totalSize: 2 });
   });
 });
 

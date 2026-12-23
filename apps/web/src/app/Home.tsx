@@ -1,9 +1,9 @@
 import { ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { Skelly } from "use-skelly/react";
+import type { HomeHub } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
-import { Format } from "../client/format";
-import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
+import { type Channel, Library, type MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
 import type { Room } from "../client/together";
 import { Together } from "../client/together";
@@ -21,6 +21,8 @@ export type Catalog = {
   readonly libraries: readonly Library[];
   readonly channels: readonly Channel[];
   readonly continueWatching: readonly MediaItem[];
+  /** The server's own Home rows. */
+  readonly hubs: readonly HomeHub[];
   /** The account's synced sidebar pins, across every server, in the account's order. */
   readonly pinned: readonly PinnedSource[];
   /** Account watchlist fetched in parallel with the catalog so Home renders with zero CLS. */
@@ -68,68 +70,25 @@ export function itemPosterThumb(item: MediaItem): string | undefined {
 
 function itemSubtitle(item: MediaItem): string | undefined {
   if (item.type === "episode") {
-    const code = Library.episodeCode(item);
-    return [code, item.title].filter((part) => part && part.length > 0).join(" · ") || undefined;
+    const lines = [item.title, Library.episodeCode(item)].filter(Boolean);
+    return lines.length > 0 ? lines.join("\n") : undefined;
   }
-  const facts = [
-    item.year === undefined ? undefined : String(item.year),
-    item.type === "movie" && item.duration ? Format.duration(item.duration) : undefined,
-  ].filter((v): v is string => v !== undefined);
-  return facts.length > 0 ? facts.join(" · ") : undefined;
+  if (item.year !== undefined) return String(item.year);
+  return item.type === "show" ? "TV Show" : undefined;
 }
 
 export const canWatchTogether = (item: MediaItem) =>
   Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type);
 
-export type Feature = {
-  readonly item: MediaItem;
-  readonly title: string;
-  readonly meta: readonly string[];
-  readonly art: string | undefined;
-  readonly action: "Resume" | "Play";
-};
-
-export const Feature = {
-  of: (catalog: Catalog): Feature | undefined => {
-    const item =
-      catalog.continueWatching.find(canWatchTogether) ??
-      catalog.libraries.flatMap((l) => l.items).find(canWatchTogether);
-    if (item === undefined) return undefined;
-    const episode = item.type === "episode";
-    const time =
-      item.viewOffset && item.duration && item.viewOffset < item.duration
-        ? Format.remainingTime(item.duration, item.viewOffset)
-        : item.duration
-          ? Format.duration(item.duration)
-          : undefined;
-    const meta = episode
-      ? [Library.episodeCode(item), item.title, time]
-      : [item.year === undefined ? undefined : String(item.year), time];
-    return {
-      item,
-      title: episode ? (item.grandparentTitle ?? item.title) : item.title,
-      meta: meta.filter((v): v is string => v !== undefined && v !== ""),
-      art: (episode ? (item.grandparentArt ?? item.art) : item.art) ?? item.thumb,
-      action: Library.progress(item) === undefined ? "Play" : "Resume",
-    };
-  },
-
-  resumeShelf: (
-    continueWatching: readonly MediaItem[],
-    feature: Feature | undefined,
-  ): readonly MediaItem[] =>
-    feature && continueWatching.length > 3
-      ? continueWatching.filter((i) => i.ratingKey !== feature.item.ratingKey)
-      : continueWatching,
-} as const;
-
 export function ItemTile(props: {
-  readonly server: VerifiedServer;
   readonly item: MediaItem;
-  readonly channels: readonly Channel[];
+  readonly priority?: boolean;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay?: ((item: MediaItem) => void) | undefined;
   readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
+  /** Set for a Continue Watching card. */
+  readonly onRemoveFromContinueWatching?: ((item: MediaItem) => void) | undefined;
+  readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
 }) {
   const { item } = props;
   const actions = usePosterActions();
@@ -143,7 +102,14 @@ export function ItemTile(props: {
       href={Route.format({ kind: "Item", ratingKey: item.ratingKey })}
       progress={Library.progress(item)}
       watched={Library.isWatched(item)}
+      priority={props.priority ?? false}
       onOpen={() => props.onSelect(item)}
+      onNavigateClick={props.onNavigateClick}
+      onRemoveFromContinueWatching={
+        props.onRemoveFromContinueWatching
+          ? () => props.onRemoveFromContinueWatching?.(item)
+          : undefined
+      }
       onPlay={props.onPlay && Library.isPlayable(item) ? () => props.onPlay?.(item) : undefined}
       onWatchTogether={
         props.onWatchTogether && canWatchTogether(item)
@@ -174,26 +140,6 @@ export function ItemTile(props: {
   );
 }
 
-export function ChannelTile(props: {
-  readonly server: VerifiedServer;
-  readonly channel: Channel;
-  readonly onTune: (channel: Channel) => void;
-}) {
-  const { channel } = props;
-  return (
-    <MediaPosterCard
-      title={channel.title}
-      subtitle={channel.callSign}
-      thumb={channel.thumb}
-      shape="channel"
-      badge={channel.vcn ?? channel.callSign ?? "TV"}
-      live
-      onOpen={() => props.onTune(channel)}
-      onPlay={() => props.onTune(channel)}
-    />
-  );
-}
-
 export interface HomeProps {
   readonly catalog: Catalog;
   readonly watchlist: WatchlistState;
@@ -204,9 +150,8 @@ export interface HomeProps {
   readonly onPlay: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onRemoveFromContinueWatching?: ((item: MediaItem) => void) | undefined;
-  readonly onTune: (channel: Channel) => void;
-  readonly onOpenLibrary: (kind: MediaKind) => void;
-  readonly onOpenSection?: ((sectionKey: string) => void) | undefined;
+  readonly onOpenHub: (hub: HomeHub) => void;
+  readonly onOpenWatchlist: () => void;
   readonly loading?: boolean;
 }
 
@@ -218,46 +163,45 @@ const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 8 }, (_, in
   year: 2025,
 }));
 
+const placeholderHubs: readonly HomeHub[] = ["Recently Added Movies", "Recently Added TV"].map(
+  (title) => ({ id: title, title, items: PLACEHOLDER_ITEMS }),
+);
+
+/**
+ * The rows Home shows: the server's own, else (servers without `/hubs`) what each movie and show
+ * library added last.
+ */
+export const homeRows = (catalog: Catalog): readonly HomeHub[] =>
+  catalog.hubs.length > 0
+    ? catalog.hubs
+    : catalog.libraries.flatMap((library) => {
+        if (library.kind !== "movies" && library.kind !== "tv") return [];
+        const items = library.items.filter((i) => shelfTypes[library.kind].includes(i.type));
+        const { key, title } = library.section;
+        return items.length === 0
+          ? []
+          : [{ id: `section-${key}`, title: `Recently Added in ${title}`, items }];
+      });
+
+const onPhone = () => window.matchMedia("(max-width: 767px)").matches;
+
 export function Home(props: HomeProps) {
   const { catalog, loading = false } = props;
-  const actions = usePosterActions();
   const [drawerItem, setDrawerItem] = useState<MediaItem | null>(null);
   const rooms = props.rooms ?? [];
-  const allItems = catalog.libraries.flatMap((l) => l.items);
   const itemByKey = new Map(
-    [...catalog.continueWatching, ...allItems].map((item) => [item.key, item]),
+    [...catalog.continueWatching, ...catalog.libraries.flatMap((l) => l.items)].map((item) => [
+      item.key,
+      item,
+    ]),
   );
-
-  const continueWatchingItems = loading ? PLACEHOLDER_ITEMS : catalog.continueWatching;
-  const watchlistEntries = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
-
-  const shelves = loading
-    ? [
-        {
-          key: "skelly-movies",
-          title: "Movies",
-          kind: "movies" as MediaKind,
-          items: PLACEHOLDER_ITEMS,
-        },
-        {
-          key: "skelly-tv",
-          title: "TV Shows",
-          kind: "tv" as MediaKind,
-          items: PLACEHOLDER_ITEMS,
-        },
-      ]
-    : catalog.libraries
-        .map((lib) => ({
-          key: lib.section.key,
-          title: lib.section.title || MediaKind.label(lib.kind),
-          kind: lib.kind,
-          items: lib.items.filter((item) => shelfTypes[lib.kind].includes(item.type)),
-        }))
-        .filter((shelf) => shelf.items.length > 0);
+  const hubs = loading ? placeholderHubs : homeRows(catalog);
+  const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
+  const empty = catalog.continueWatching.length === 0 && hubs.length === 0;
 
   return (
     <Skelly name="home-v1" loading={loading} visual="shimmer">
-      <div className="flex min-w-0 flex-1 flex-col gap-8 py-6 pb-24 md:gap-10 md:pb-8">
+      <div className="flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8">
         {!loading && rooms.length > 0 && props.onOpenRoom ? (
           <WatchTogetherRow
             rooms={rooms}
@@ -269,226 +213,84 @@ export function Home(props: HomeProps) {
           />
         ) : null}
 
-        {continueWatchingItems.length > 0 ? (
-          <MediaCarousel
-            header={<h2 className="text-2xl font-semibold tracking-tight">Continue Watching</h2>}
-          >
-            {continueWatchingItems.map((item, index) => (
-              <MediaPosterCard
-                key={item.ratingKey}
-                title={itemDisplayTitle(item)}
-                subtitle={itemSubtitle(item)}
-                thumb={itemPosterThumb(item)}
-                shape="poster"
-                href={
-                  loading ? undefined : Route.format({ kind: "Item", ratingKey: item.ratingKey })
-                }
-                progress={loading ? undefined : Library.progress(item)}
-                watched={!loading && Library.isWatched(item)}
-                priority={index < 6}
-                skeleton={loading}
-                onOpen={() => props.onSelect(item)}
-                onNavigateClick={
-                  loading
-                    ? undefined
-                    : (event) => {
-                        if (
-                          typeof window !== "undefined" &&
-                          window.matchMedia("(max-width: 767px)").matches
-                        ) {
-                          event.preventDefault();
-                          setDrawerItem(item);
-                        }
-                      }
-                }
-                onPlay={loading ? undefined : () => props.onPlay(item)}
-                onWatchTogether={
-                  !loading && canWatchTogether(item) ? () => props.onWatchTogether(item) : undefined
-                }
-                onMarkWatched={
-                  !loading && actions && Library.canMarkWatched(item) && !actions.isWatched(item)
-                    ? () => actions.onSetWatched(item, true)
-                    : undefined
-                }
-                onMarkUnwatched={
-                  !loading &&
-                  actions &&
-                  Library.canMarkWatched(item) &&
-                  (actions.isWatched(item) || actions.hasWatchProgress(item))
-                    ? () => actions.onSetWatched(item, false)
-                    : undefined
-                }
-                onToggleWatchlist={
-                  !loading && actions && actions.isOnWatchlist(item) !== undefined
-                    ? () => actions.onToggleWatchlist(item, !actions.isOnWatchlist(item))
-                    : undefined
-                }
-                onWatchlist={!loading ? actions?.isOnWatchlist(item) : undefined}
-                onAddToPlaylist={
-                  !loading && actions ? () => actions.onAddToPlaylist(item) : undefined
-                }
-                onGetInfo={
-                  !loading && actions && Library.isPlayable(item)
-                    ? () => actions.onGetInfo(item)
-                    : undefined
-                }
-                onRemoveFromContinueWatching={
-                  !loading && props.onRemoveFromContinueWatching
-                    ? () => props.onRemoveFromContinueWatching?.(item)
-                    : undefined
-                }
-              />
-            ))}
+        {loading || catalog.continueWatching.length > 0 ? (
+          <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>
+            {loading
+              ? PLACEHOLDER_ITEMS.map(placeholderCard)
+              : catalog.continueWatching.map((item, index) => (
+                  <ItemTile
+                    key={item.ratingKey}
+                    item={item}
+                    priority={index < 6}
+                    onSelect={props.onSelect}
+                    onPlay={props.onPlay}
+                    onWatchTogether={props.onWatchTogether}
+                    onRemoveFromContinueWatching={props.onRemoveFromContinueWatching}
+                    onNavigateClick={(event) => {
+                      if (!onPhone()) return;
+                      event.preventDefault();
+                      setDrawerItem(item);
+                    }}
+                  />
+                ))}
           </MediaCarousel>
         ) : null}
 
-        {!loading && watchlistEntries.length > 0 ? (
+        {!loading && watchlist.length > 0 ? (
           <MediaCarousel
             header={
-              <div className="flex flex-col gap-0.5">
-                <h2 className="text-2xl font-semibold tracking-tight">Watchlist</h2>
-                <p className="text-muted-foreground text-xs">Plex Discover</p>
-              </div>
+              <RowLink route={{ kind: "Watchlist" }} onOpen={props.onOpenWatchlist}>
+                Watchlist
+              </RowLink>
             }
           >
-            {watchlistEntries.map((entry, index) => (
-              <MediaPosterCard
+            {watchlist.map((entry, index) => (
+              <WatchlistTile
                 key={entry.ratingKey}
-                title={entry.title}
-                subtitle={entry.year === undefined ? undefined : String(entry.year)}
-                thumb={entry.thumb}
-                shape="poster"
+                entry={entry}
                 priority={index < 6}
-                skeleton={loading}
-                onOpen={() => props.onSelectWatchlist(entry)}
+                onSelect={props.onSelectWatchlist}
               />
             ))}
           </MediaCarousel>
         ) : null}
 
-        {!loading && catalog.channels.length > 0 ? (
+        {hubs.map((hub) => (
           <MediaCarousel
+            key={hub.id}
             header={
-              <div className="flex flex-col gap-0.5">
-                <a
-                  href={Route.format({ kind: "Library", media: "liveTv" })}
-                  onClick={(event) => InAppLink.follow(event, () => props.onOpenLibrary("liveTv"))}
-                  className="group inline-flex items-center gap-1 text-2xl font-semibold tracking-tight hover:underline"
+              loading || hub.key === undefined ? (
+                <RowTitle>{hub.title}</RowTitle>
+              ) : (
+                <RowLink
+                  route={{ kind: "Hub", key: hub.key, title: hub.title }}
+                  onOpen={() => props.onOpenHub(hub)}
                 >
-                  <span>Live TV</span>
-                  <ChevronRight className="text-muted-foreground size-5 transition-transform group-hover:translate-x-0.5" />
-                </a>
-                <p className="text-muted-foreground text-xs">{catalog.server.name}</p>
-              </div>
+                  {hub.title}
+                </RowLink>
+              )
             }
           >
-            {catalog.channels.slice(0, 20).map((channel) => (
-              <ChannelTile
-                key={channel.id}
-                server={catalog.server}
-                channel={channel}
-                onTune={props.onTune}
-              />
-            ))}
+            {loading
+              ? hub.items.map(placeholderCard)
+              : hub.items.map((item, index) => (
+                  <ItemTile
+                    key={item.ratingKey}
+                    item={item}
+                    priority={index < 6}
+                    onSelect={props.onSelect}
+                    onPlay={props.onPlay}
+                    onWatchTogether={props.onWatchTogether}
+                  />
+                ))}
           </MediaCarousel>
-        ) : null}
+        ))}
 
-        {shelves.map((shelf) => {
-          const href = loading
-            ? undefined
-            : props.onOpenSection
-              ? Route.format({ kind: "Section", sectionKey: shelf.key })
-              : Route.format({ kind: "Library", media: shelf.kind });
-          return (
-            <MediaCarousel
-              key={shelf.key}
-              header={
-                <div className="flex flex-col gap-0.5">
-                  {href ? (
-                    <a
-                      href={href}
-                      onClick={(event) =>
-                        InAppLink.follow(event, () =>
-                          props.onOpenSection
-                            ? props.onOpenSection(shelf.key)
-                            : props.onOpenLibrary(shelf.kind),
-                        )
-                      }
-                      className="group inline-flex items-center gap-1 text-2xl font-semibold tracking-tight hover:underline"
-                    >
-                      <span>{shelf.title}</span>
-                      <ChevronRight className="text-muted-foreground size-5 transition-transform group-hover:translate-x-0.5" />
-                    </a>
-                  ) : (
-                    <h2 className="text-2xl font-semibold tracking-tight">{shelf.title}</h2>
-                  )}
-                  <p className="text-muted-foreground text-xs">{catalog.server.name}</p>
-                </div>
-              }
-            >
-              {shelf.items.slice(0, 24).map((item, index) => (
-                <MediaPosterCard
-                  key={item.ratingKey}
-                  title={itemDisplayTitle(item)}
-                  subtitle={itemSubtitle(item)}
-                  thumb={itemPosterThumb(item)}
-                  shape={cardShape(item)}
-                  href={
-                    loading ? undefined : Route.format({ kind: "Item", ratingKey: item.ratingKey })
-                  }
-                  progress={loading ? undefined : Library.progress(item)}
-                  watched={!loading && Library.isWatched(item)}
-                  priority={index < 6}
-                  skeleton={loading}
-                  onOpen={() => props.onSelect(item)}
-                  onPlay={
-                    !loading && Library.isPlayable(item) ? () => props.onPlay(item) : undefined
-                  }
-                  onWatchTogether={
-                    !loading && canWatchTogether(item)
-                      ? () => props.onWatchTogether(item)
-                      : undefined
-                  }
-                  onMarkWatched={
-                    !loading && actions && Library.canMarkWatched(item) && !actions.isWatched(item)
-                      ? () => actions.onSetWatched(item, true)
-                      : undefined
-                  }
-                  onMarkUnwatched={
-                    !loading &&
-                    actions &&
-                    Library.canMarkWatched(item) &&
-                    (actions.isWatched(item) || actions.hasWatchProgress(item))
-                      ? () => actions.onSetWatched(item, false)
-                      : undefined
-                  }
-                  onToggleWatchlist={
-                    !loading && actions && actions.isOnWatchlist(item) !== undefined
-                      ? () => actions.onToggleWatchlist(item, !actions.isOnWatchlist(item))
-                      : undefined
-                  }
-                  onWatchlist={!loading ? actions?.isOnWatchlist(item) : undefined}
-                  onAddToPlaylist={
-                    !loading && actions ? () => actions.onAddToPlaylist(item) : undefined
-                  }
-                  onGetInfo={
-                    !loading && actions && Library.isPlayable(item)
-                      ? () => actions.onGetInfo(item)
-                      : undefined
-                  }
-                />
-              ))}
-            </MediaCarousel>
-          );
-        })}
-
-        {!loading &&
-        catalog.continueWatching.length === 0 &&
-        shelves.length === 0 &&
-        catalog.channels.length === 0 ? (
-          <div className="text-muted-foreground px-4 text-sm md:px-8">
-            No libraries are available on {catalog.server.name}.
-          </div>
+        {!loading && empty ? (
+          <p className="text-muted-foreground px-4 text-sm md:px-8">
+            {catalog.server.name} has nothing to show on Home yet. Add movies or shows to it in Plex
+            and they appear here.
+          </p>
         ) : null}
 
         {!loading ? (
@@ -508,3 +310,59 @@ export function Home(props: HomeProps) {
     </Skelly>
   );
 }
+
+/** A row title that opens everything in the row. */
+function RowLink(props: {
+  readonly route: Route;
+  readonly onOpen: () => void;
+  readonly children: string;
+}) {
+  return (
+    <h2 className="text-2xl font-semibold tracking-tight">
+      <a
+        href={Route.format(props.route)}
+        onClick={(event) => InAppLink.follow(event, props.onOpen)}
+        className="group focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm outline-none focus-visible:ring-2"
+      >
+        {props.children}
+        <ChevronRight
+          aria-hidden="true"
+          className="text-muted-foreground size-5 transition-transform group-hover:translate-x-0.5"
+        />
+      </a>
+    </h2>
+  );
+}
+
+export function WatchlistTile(props: {
+  readonly entry: WatchlistEntry;
+  readonly priority?: boolean;
+  readonly onSelect: (entry: WatchlistEntry) => void;
+}) {
+  const { entry } = props;
+  return (
+    <MediaPosterCard
+      title={entry.title}
+      subtitle={entry.year === undefined ? undefined : String(entry.year)}
+      thumb={entry.thumb}
+      shape="poster"
+      priority={props.priority ?? false}
+      onOpen={() => props.onSelect(entry)}
+    />
+  );
+}
+
+function RowTitle({ children }: { readonly children: string }) {
+  return <h2 className="text-2xl font-semibold tracking-tight">{children}</h2>;
+}
+
+const placeholderCard = (item: MediaItem) => (
+  <MediaPosterCard
+    key={item.ratingKey}
+    title={item.title}
+    subtitle={itemSubtitle(item)}
+    shape="poster"
+    skeleton
+    onOpen={() => {}}
+  />
+);

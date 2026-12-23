@@ -1,4 +1,4 @@
-import { Result } from "effect";
+import { Effect, Result } from "effect";
 import {
   Bookmark,
   BookmarkCheck,
@@ -14,27 +14,28 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
+import { Facts } from "../client/facts";
 import { Format } from "../client/format";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem, type MetadataRole } from "../client/library";
-import { type Playlist, Playlists } from "../client/playlists";
+import { Playlists } from "../client/playlists";
 import { Watchlist } from "../client/watchlist";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Spinner as ButtonSpinner } from "../components/ui/spinner";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { MediaProgressBar } from "../components/v1/MediaProgressBar";
-import { useMediaQuery } from "../hooks/use-media-query";
 import { cn } from "../lib/utils";
 import { type Catalog, canWatchTogether, itemPosterThumb, type WatchlistState } from "./Home";
-import { ListSkelly, Spinner } from "./Loading";
+import { InAppLink } from "./inAppLink";
+import { ListSkelly } from "./Loading";
 import { usePosterActions } from "./posterActions";
+import { Route } from "./router";
 import { describe, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 
@@ -43,9 +44,15 @@ type Load<A> =
   | { readonly kind: "Failed"; readonly message: string }
   | { readonly kind: "Loaded"; readonly value: A };
 
-function useChildren(client: WebClient, server: VerifiedServer, ratingKey: string) {
+/** Containers whose children this page lists. */
+const listsChildren = (item: MediaItem) => !Library.isPlayable(item);
+
+function useChildren(client: WebClient, server: VerifiedServer, item: MediaItem) {
   const [state, setState] = useState<Load<readonly MediaItem[]>>({ kind: "Loading" });
+  const { ratingKey } = item;
+  const wanted = listsChildren(item);
   useEffect(() => {
+    if (!wanted) return;
     let cancelled = false;
     setState({ kind: "Loading" });
     runResult(client.children(server, ratingKey)).then((result) => {
@@ -59,11 +66,33 @@ function useChildren(client: WebClient, server: VerifiedServer, ratingKey: strin
     return () => {
       cancelled = true;
     };
-  }, [client, server, ratingKey]);
+  }, [client, server, ratingKey, wanted]);
   return state;
 }
 
-const runtime = (ms: number | undefined) => (ms === undefined ? undefined : Format.duration(ms));
+/**
+ * The whole item. Rows and grids carry a short copy without cast, director or streams, so the
+ * page draws that at once and fills in the rest from the item's own metadata. If that fails the
+ * short copy stays and the reason is shown.
+ */
+function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem) {
+  const [full, setFull] = useState<MediaItem | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    runResult(client.details(server, item.ratingKey)).then((result) => {
+      if (cancelled) return;
+      if (Result.isSuccess(result)) setFull(result.success);
+      else setError(describe(result.failure));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // A changed row means its progress or watched state changed, so the full copy is read again.
+  }, [client, server, item]);
+  return { item: full?.ratingKey === item.ratingKey ? full : item, error };
+}
 
 type Actions = {
   readonly onSelect: (item: MediaItem) => void;
@@ -71,7 +100,7 @@ type Actions = {
   readonly onWatchTogether: (item: MediaItem) => void;
 };
 
-/** Full-page v1 MediaItemDetails layout: DetailsHero, technical badges, playlists, seasons/episodes. */
+/** v1's item page: hero, technical strip, seasons or episodes, cast. */
 export function Details(
   props: Actions & {
     readonly client: WebClient;
@@ -79,183 +108,177 @@ export function Details(
     readonly item: MediaItem;
     readonly watchlist: WatchlistState;
     readonly onChanged: () => void;
+    /** The whole item arrived, with the library and parents a row may not name. */
+    readonly onLoaded?: ((item: MediaItem) => void) | undefined;
     readonly onSetWatchlist: (item: MediaItem, on: boolean) => Promise<boolean>;
     readonly onRemoveFromContinueWatching: (item: MediaItem) => Promise<boolean>;
   },
 ) {
-  const { client, catalog, item } = props;
-  const actions: Actions = {
-    onSelect: props.onSelect,
-    onPlay: props.onPlay,
-    onWatchTogether: props.onWatchTogether,
-  };
-  const playable = Library.isPlayable(item);
-  const backdropSrc = useServerImage(item.grandparentArt ?? item.art ?? item.thumb);
-  const posterSrc = useServerImage(itemPosterThumb(item));
-  const [failedPoster, setFailedPoster] = useState<string | undefined>(undefined);
-  const remaining =
-    item.viewOffset && item.duration && item.viewOffset < item.duration
-      ? Format.remainingTime(item.duration, item.viewOffset)
-      : undefined;
-  const ratingScore = item.audienceRating ?? item.rating;
-  const directors = item.Director?.map((d) => d.tag).filter(Boolean) ?? [];
-  const genres = item.Genre?.map((g) => g.tag).filter(Boolean) ?? [];
-  const episodeCode = item.type === "episode" ? Library.episodeCode(item) : undefined;
-  const summaryFacts = [
-    item.year === undefined ? undefined : String(item.year),
-    item.contentRating,
-    runtime(item.duration),
-    episodeCode && episodeCode.length > 0 ? episodeCode : undefined,
-    item.studio,
-  ].filter((v): v is string => v !== undefined && v.length > 0);
-  const secondaryTitle =
-    item.type === "episode" && item.grandparentTitle
-      ? item.grandparentTitle
-      : item.tagline && item.tagline.length > 0
-        ? item.tagline
-        : undefined;
+  const { client, catalog } = props;
+  const { server } = catalog;
+  const { item, error } = useFullItem(client, server, props.item);
+  const children = useChildren(client, server, item);
+  const { onLoaded } = props;
+  useEffect(() => onLoaded?.(item), [onLoaded, item]);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-8 px-4 py-6 pb-24 md:px-8 lg:pb-12">
-      {/* v1 DetailsHero: edge-to-edge compact grid on mobile, lush inset hero card on desktop */}
-      <section className="lg:bg-card relative -mx-4 -mt-6 overflow-hidden md:-mx-8 lg:mx-0 lg:mt-0 lg:rounded-2xl lg:border lg:shadow-lg">
-        {backdropSrc ? (
-          <div className="pointer-events-none absolute inset-0 overflow-hidden">
-            <img
-              src={backdropSrc}
-              alt=""
-              className="size-full scale-105 object-cover opacity-30 blur-md lg:opacity-25 lg:blur-xl"
-              decoding="async"
-            />
-            <div className="from-background via-background/95 to-background/65 lg:via-background/85 lg:to-background/60 absolute inset-0 bg-linear-to-t" />
-          </div>
-        ) : null}
-
-        <div className="relative grid grid-cols-[108px_minmax(0,1fr)] items-center gap-x-4 gap-y-4 px-4 py-5 md:px-8 lg:grid-cols-[210px_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8 lg:gap-y-5 lg:p-8">
-          {/* Poster */}
-          <div className="flex flex-col gap-2 self-start lg:row-span-2">
-            <div className="bg-muted ring-border relative aspect-2/3 w-full overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl">
-              {posterSrc && posterSrc !== failedPoster ? (
-                <img
-                  src={posterSrc}
-                  alt=""
-                  className="size-full rounded-[inherit] object-cover"
-                  decoding="async"
-                  onError={() => setFailedPoster(posterSrc)}
-                />
-              ) : (
-                <div className="flex size-full items-center justify-center">
-                  <Play className="text-muted-foreground size-10 lg:size-12" />
-                </div>
-              )}
-              {Library.progress(item) !== undefined ? (
-                <MediaProgressBar
-                  value={(Library.progress(item) ?? 0) * 100}
-                  className="absolute right-0 bottom-0 left-0 h-1.5 bg-black/40"
-                  fillClassName="bg-primary"
-                />
-              ) : null}
-            </div>
-            {remaining ? (
-              <div className="bg-primary text-primary-foreground lg:bg-muted lg:text-foreground rounded-md px-2 py-1.5 text-center text-xs font-semibold shadow-sm lg:px-3 lg:py-2 lg:text-sm lg:font-medium">
-                {remaining}
-              </div>
-            ) : null}
-          </div>
-
-          {/* Title & Rich Metadata */}
-          <div className="flex min-w-0 flex-col justify-center gap-1.5 self-center lg:gap-2 lg:self-start">
-            <div className="hidden flex-wrap items-center gap-2 lg:flex">
-              <Badge variant="secondary" className="capitalize">
-                {item.type}
-              </Badge>
-              {item.librarySectionTitle ? (
-                <Badge variant="outline">{item.librarySectionTitle}</Badge>
-              ) : null}
-              <Badge variant="outline">{catalog.server.name}</Badge>
-            </div>
-            <h1 className="text-lg leading-snug font-semibold tracking-tight text-pretty sm:text-2xl sm:text-balance lg:text-4xl lg:leading-10 lg:font-bold">
-              {item.title}
-            </h1>
-            {secondaryTitle ? (
-              <p className="text-muted-foreground text-sm sm:text-base lg:text-lg">
-                {secondaryTitle}
-              </p>
-            ) : null}
-            {directors.length > 0 ? (
-              <p className="text-muted-foreground text-xs sm:text-sm">
-                Directed by {directors.slice(0, 3).join(", ")}
-              </p>
-            ) : null}
-            {summaryFacts.length > 0 ? (
-              <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm">
-                {summaryFacts.map((fact, index) => (
-                  <span key={`${fact}-${index}`} className="inline-flex items-center gap-2">
-                    {index > 0 ? <span aria-hidden="true">·</span> : null}
-                    <span>{fact}</span>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-            {genres.length > 0 ? (
-              <>
-                <p className="text-muted-foreground hidden text-sm lg:block">
-                  {genres.slice(0, 5).join(" · ")}
-                </p>
-                <div className="scrollbar-hide -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 lg:hidden">
-                  {genres.slice(0, 5).map((genre) => (
-                    <Badge
-                      key={genre}
-                      variant="secondary"
-                      className="shrink-0 text-[11px] font-normal"
-                    >
-                      {genre}
-                    </Badge>
-                  ))}
-                </div>
-              </>
-            ) : null}
-            {ratingScore !== undefined ? (
-              <div className="flex items-center gap-1.5 text-xs font-medium sm:text-sm">
-                <Star className="fill-primary text-primary size-3.5 sm:size-4" />
-                <span>{ratingScore.toFixed(1)}</span>
-                <span className="text-muted-foreground">/ 10</span>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Actions & Summary */}
-          <div className="col-span-2 flex min-w-0 flex-col gap-4 lg:col-span-1">
-            <HeroActions {...props} />
-
-            {item.summary ? (
-              <p className="text-muted-foreground max-w-3xl text-sm leading-6 text-pretty lg:order-1 lg:text-base">
-                {item.summary}
-              </p>
-            ) : null}
-          </div>
-        </div>
-      </section>
-
-      {/* v1 TechnicalDetails grid */}
-      <TechnicalDetails item={item} />
-
-      {/* Children (Seasons / Episodes / Tracks) */}
-      {item.type === "show" ? (
-        <Seasons client={client} catalog={catalog} show={item} {...actions} />
-      ) : item.type === "season" ? (
-        <Episodes client={client} server={catalog.server} season={item} {...actions} />
-      ) : playable ? null : (
-        <Children client={client} catalog={catalog} item={item} onSelect={props.onSelect} />
+    <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:pt-4 lg:gap-8 lg:pb-8">
+      <Hero {...props} item={item} episodes={children} />
+      {error === null ? null : (
+        <p className="text-muted-foreground text-sm" role="status">
+          Some details could not be loaded: {error}
+        </p>
       )}
-
-      {/* v1 Cast & Crew */}
+      {item.summary ? <Synopsis summary={item.summary} /> : null}
+      <TechnicalStrip item={item} />
+      {listsChildren(item) ? (
+        <ItemChildren
+          client={client}
+          catalog={catalog}
+          item={item}
+          children={children}
+          onSelect={props.onSelect}
+          onPlay={props.onPlay}
+        />
+      ) : null}
       <CastGrid roles={item.Role} />
     </div>
   );
 }
 
 type DetailsProps = Parameters<typeof Details>[0];
+type HeroProps = DetailsProps & { readonly episodes: Load<readonly MediaItem[]> };
+
+function Hero(props: HeroProps) {
+  const { catalog, item } = props;
+  const backdrop = useServerImage(item.art ?? item.grandparentArt, 1280, 720);
+  const poster = useServerImage(itemPosterThumb(item), 440, 660);
+  const remaining =
+    item.viewOffset && item.duration && item.viewOffset < item.duration
+      ? Format.remainingTime(item.duration, item.viewOffset)
+      : undefined;
+  const { title, subtitle } = Facts.titles(item);
+  const directors = Facts.directors(item);
+  const facts = Facts.summary(item);
+  const genres = item.Genre?.map((g) => g.tag) ?? [];
+  const rating = Facts.rating(item);
+  const code = Library.episodeCode(item);
+
+  return (
+    <section className="relative isolate -mx-4 overflow-hidden lg:mx-0 lg:rounded-2xl">
+      {backdrop ? (
+        <img
+          src={backdrop}
+          alt=""
+          decoding="async"
+          className="absolute inset-0 -z-20 size-full object-cover"
+        />
+      ) : null}
+      <div className="from-background via-background/96 to-background/75 lg:via-background/90 lg:to-background/40 absolute inset-0 -z-10 bg-linear-to-t lg:bg-linear-to-r" />
+      <div className="from-background via-background/30 absolute inset-0 -z-10 hidden bg-linear-to-t to-transparent lg:block" />
+
+      <div className="grid grid-cols-[108px_minmax(0,1fr)] gap-4 px-4 py-5 lg:grid-cols-[220px_minmax(0,48rem)] lg:grid-rows-[auto_1fr] lg:gap-x-6 lg:gap-y-5 lg:p-8">
+        <div className="flex flex-col gap-2 self-start lg:row-span-2 lg:gap-3">
+          <Poster src={poster} title={item.title} />
+          {remaining ? (
+            <div className="bg-primary text-primary-foreground lg:bg-muted lg:text-foreground rounded-md px-2 py-1.5 text-center text-xs font-semibold shadow-sm lg:px-3 lg:py-2 lg:text-sm lg:font-medium lg:shadow-none">
+              {remaining}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex min-w-0 flex-col justify-center gap-2 self-center lg:self-start">
+          <div className="hidden flex-wrap items-center gap-2 lg:flex">
+            <Badge variant="secondary">{Facts.typeLabel(item.type)}</Badge>
+            {item.librarySectionTitle ? (
+              <Badge variant="outline">{item.librarySectionTitle}</Badge>
+            ) : null}
+            <Badge variant="outline">{catalog.server.name}</Badge>
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight text-pretty lg:text-5xl lg:text-balance">
+            {title}
+          </h1>
+          {subtitle ? (
+            <p className="text-foreground/75 lg:text-muted-foreground text-base lg:text-2xl">
+              {subtitle}
+            </p>
+          ) : null}
+          {directors ? <p className="text-muted-foreground">Directed by {directors}</p> : null}
+          {facts.length > 0 || code !== undefined ? (
+            <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
+              {facts.map((fact) => (
+                <span key={fact}>{fact}</span>
+              ))}
+              {code === undefined ? null : item.parentRatingKey === undefined ? (
+                <span>{code}</span>
+              ) : (
+                <a
+                  href={Route.format({ kind: "Item", ratingKey: item.parentRatingKey })}
+                  className="hover:text-foreground hover:underline"
+                >
+                  {code}
+                </a>
+              )}
+            </div>
+          ) : null}
+          {genres.length > 0 ? (
+            <>
+              <p className="text-muted-foreground hidden text-sm lg:block">
+                {Facts.genres(genres)}
+              </p>
+              <div className="scrollbar-hide -mx-1 flex gap-2.5 overflow-x-auto px-1 pb-0.5 lg:hidden">
+                {genres.map((genre) => (
+                  <Badge key={genre} variant="secondary" className="shrink-0 text-xs font-normal">
+                    {genre}
+                  </Badge>
+                ))}
+              </div>
+            </>
+          ) : null}
+          {rating ? (
+            <div className="flex items-center gap-2 text-sm">
+              <Star className="fill-primary text-primary size-4" aria-hidden="true" />
+              <span>
+                <span className="sr-only">Rated </span>
+                {rating}
+              </span>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="col-span-2 flex min-w-0 flex-col gap-5 lg:col-span-1">
+          <HeroActions {...props} />
+          {item.summary ? (
+            <p className="text-muted-foreground hidden max-w-3xl leading-6 lg:block">
+              {item.summary}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Poster({ src, title }: { readonly src: string | undefined; readonly title: string }) {
+  const [failed, setFailed] = useState<string | undefined>(undefined);
+  return (
+    <div className="bg-muted ring-border relative aspect-2/3 overflow-hidden rounded-lg shadow-2xl ring-1 lg:rounded-xl">
+      {src && src !== failed ? (
+        <img
+          src={src}
+          alt={`${title} poster`}
+          decoding="async"
+          className="size-full object-cover"
+          onError={() => setFailed(src)}
+        />
+      ) : (
+        <div className="flex size-full items-center justify-center">
+          <Play className="text-muted-foreground size-10 lg:size-12" />
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** The Continue Watching episode a show's own page resumes, if there is one. */
 export function resumeEpisode(
@@ -279,42 +302,71 @@ export function canRemoveFromContinueWatching(
   );
 }
 
-type OverflowAction = {
-  readonly id: string;
-  readonly label: string;
-  readonly icon: ReactNode;
-  readonly run: () => void;
-  readonly destructive?: boolean;
-  readonly busy?: boolean;
-  /** Set when the row already draws this action from `md` up. */
-  readonly mobileOnly?: boolean;
-  /** Set when the result shows on the item itself. */
-  readonly keepOpen?: boolean;
+/**
+ * What Play starts. A show or season plays its first unwatched episode, else its first one; a
+ * show already in Continue Watching picks up there.
+ */
+const nextEpisode = (client: WebClient, server: VerifiedServer, item: MediaItem) =>
+  client.children(server, item.ratingKey).pipe(
+    Effect.flatMap((children) => {
+      if (item.type === "season") return Effect.succeed(firstToWatch(children));
+      const season = defaultSeason(children);
+      return season === undefined
+        ? Effect.succeed(undefined)
+        : client.children(server, season.ratingKey).pipe(Effect.map(firstToWatch));
+    }),
+  );
+
+const firstToWatch = (episodes: readonly MediaItem[]) => {
+  const playable = episodes.filter(Library.isPlayable);
+  return playable.find((episode) => !Library.isWatched(episode)) ?? playable[0];
 };
 
-const secondaryButton = "min-h-11 min-w-11 md:min-h-0 md:min-w-0";
+function usePlay(props: HeroProps) {
+  const { client, catalog, item, episodes } = props;
+  const [state, setState] = useState<Finding>({ kind: "Idle" });
+  const resume = resumeEpisode(item, catalog.continueWatching);
+  const known =
+    resume ??
+    (Library.isPlayable(item)
+      ? item
+      : item.type === "season" && episodes.kind === "Loaded"
+        ? firstToWatch(episodes.value)
+        : undefined);
+  const code = resume === undefined ? undefined : Library.episodeCode(resume);
+  const label = known !== undefined && Library.progress(known) !== undefined ? "Resume" : "Play";
 
-function HeroActions(props: DetailsProps) {
+  async function play() {
+    if (known !== undefined) return props.onPlay(known);
+    if (state.kind === "Finding") return;
+    setState({ kind: "Finding" });
+    const found = await runResult(nextEpisode(client, catalog.server, item));
+    if (Result.isFailure(found))
+      return setState({ kind: "Failed", message: describe(found.failure) });
+    if (found.success === undefined)
+      return setState({ kind: "Failed", message: `${item.title} has no episodes to play yet.` });
+    setState({ kind: "Idle" });
+    props.onPlay(found.success);
+  }
+
+  return {
+    available: known !== undefined || item.type === "show" || item.type === "season",
+    label: code === undefined ? label : `${label} ${code}`,
+    state,
+    play,
+  };
+}
+
+function HeroActions(props: HeroProps) {
   const { client, catalog, item } = props;
   const { server } = catalog;
   const posterActions = usePosterActions();
-  const isMobile = useMediaQuery("max-md");
+  const play = usePlay(props);
   const watched = useWatched(client, server, item, props.onChanged);
   const download = useDownload(client, server, item);
   const share = useShareLink();
   const listing = useWatchlistToggle(props.watchlist, item, props.onSetWatchlist);
   const [removing, setRemoving] = useState(false);
-  const [playlistOpen, setPlaylistOpen] = useState(false);
-
-  const resume = resumeEpisode(item, catalog.continueWatching);
-  const resumeCode = resume ? Library.episodeCode(resume) : undefined;
-  const primary = resume
-    ? { target: resume, label: resumeCode ? `Resume ${resumeCode}` : "Resume" }
-    : Library.isPlayable(item)
-      ? { target: item, label: item.viewOffset ? "Resume" : "Play" }
-      : undefined;
-  const watchTogether = canWatchTogether(item);
-  const canAddToPlaylist = Playlists.typeOf(item) !== undefined;
 
   async function remove() {
     setRemoving(true);
@@ -322,178 +374,136 @@ function HeroActions(props: DetailsProps) {
     setRemoving(false);
   }
 
-  const overflow: OverflowAction[] = [];
-  if (primary && watched.canMarkWatched)
-    overflow.push({
-      id: "watched",
-      label: "Mark Watched",
-      icon: <Check />,
-      run: () => void watched.set(true),
-      busy: watched.state.kind === "Saving" && watched.state.target,
-      mobileOnly: true,
+  const watchedLabel = watched.watched ? "Mark Unwatched" : "Mark Watched";
+  const more: MenuAction[] = [];
+  if (canWatchTogether(item))
+    more.push({
+      id: "together",
+      label: "Watch Together",
+      icon: <Users />,
+      run: () => props.onWatchTogether(item),
     });
-  if (listing)
-    overflow.push({
+  if (posterActions !== null && Playlists.typeOf(item) !== undefined)
+    more.push({
+      id: "playlist",
+      label: "Add to Playlist",
+      icon: <ListPlus />,
+      run: () => posterActions.onAddToPlaylist(item),
+    });
+  if (listing !== undefined)
+    more.push({
       id: "watchlist",
       label: listing.label,
       icon: listing.icon,
       run: () => void listing.toggle(),
       busy: listing.saving,
-      mobileOnly: true,
     });
-  if (canAddToPlaylist)
-    overflow.push({
-      id: "playlist",
-      label: "Add to Playlist",
-      icon: <ListPlus />,
-      run: () => setPlaylistOpen(true),
-      mobileOnly: true,
-    });
-  if (watched.canMarkUnwatched)
-    overflow.push({
+  if (watched.inProgress)
+    more.push({
       id: "unwatched",
       label: "Mark Unwatched",
       icon: <EyeOff />,
       run: () => void watched.set(false),
-      busy: watched.state.kind === "Saving" && !watched.state.target,
-    });
-  if (posterActions && (item.Media?.length ?? 0) > 0)
-    overflow.push({
-      id: "info",
-      label: "Get Info",
-      icon: <FileText />,
-      run: () => posterActions.onGetInfo(item),
     });
   if (download.available)
-    overflow.push({
+    more.push({
       id: "download",
       label: "Download",
       icon: <Download />,
       run: () => void download.save(),
       busy: download.state.kind === "Downloading",
     });
-  overflow.push({
-    id: "share",
-    label: share.copied ? "Link copied" : "Share",
-    icon: share.copied ? <Check /> : <Share2 />,
-    run: () => void share.copy(),
-    keepOpen: true,
-  });
+  if (posterActions !== null && (item.Media?.length ?? 0) > 0)
+    more.push({
+      id: "info",
+      label: "Get Info",
+      icon: <FileText />,
+      run: () => posterActions.onGetInfo(item),
+    });
   if (canRemoveFromContinueWatching(item, catalog.continueWatching))
-    overflow.push({
+    more.push({
       id: "remove",
       label: "Remove from Continue Watching",
       icon: <Trash2 />,
       run: () => void remove(),
-      destructive: true,
       busy: removing,
     });
 
   return (
-    <div className="flex flex-col gap-2.5 pt-0.5 lg:order-2 lg:pt-1">
-      {/* On mobile, Play, Watch Together and the overflow menu share one row; from md up, primary
-          actions sit above the secondary ones. */}
-      <div className="flex flex-wrap items-center gap-2 md:flex-col md:items-start md:gap-2.5">
-        {primary || watchTogether ? (
-          <div className="contents md:flex md:flex-wrap md:items-center md:gap-2.5">
-            {primary ? (
-              <Button
-                type="button"
-                size="lg"
-                className="min-h-11 flex-1 max-[359px]:px-2! max-[359px]:text-sm md:flex-none"
-                onClick={() => props.onPlay(primary.target)}
-              >
-                <Play className="fill-current" />
-                {primary.label}
-              </Button>
-            ) : null}
-            {watchTogether ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="lg"
-                className="min-h-11 max-md:px-3 max-md:text-sm max-[359px]:px-2!"
-                onClick={() => props.onWatchTogether(item)}
-              >
-                <Users className="max-[359px]:hidden" />
-                Watch Together
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-        <div className="contents md:flex md:flex-wrap md:items-center md:gap-2">
-          {watched.canMarkWatched ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={cn(
-                secondaryButton,
-                primary ? "hidden md:inline-flex" : "flex-1 md:flex-none",
-              )}
-              disabled={watched.state.kind === "Saving"}
-              loading={watched.state.kind === "Saving" && watched.state.target}
-              onClick={() => void watched.set(true)}
-            >
-              <Check />
-              Mark Watched
-            </Button>
-          ) : null}
-          {listing ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="hidden md:inline-flex"
-              aria-pressed={listing.listed}
-              loading={listing.saving}
-              onClick={listing.toggle}
-            >
-              {listing.icon}
-              {listing.label}
-            </Button>
-          ) : null}
-          {canAddToPlaylist ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="hidden md:inline-flex"
-              aria-expanded={playlistOpen}
-              onClick={() => setPlaylistOpen((open) => !open)}
-            >
-              <ListPlus />
-              Add to Playlist
-            </Button>
-          ) : null}
-          <OverflowMenu
-            title={item.title}
-            actions={overflow.filter((action) => isMobile || !action.mobileOnly)}
-          />
-        </div>
-      </div>
-
-      <ActionError state={watched.state} />
-      <ActionError state={download.state} />
-
-      {playlistOpen ? <AddToPlaylist client={client} server={server} item={item} /> : null}
+    <div className="flex flex-wrap items-center gap-2">
+      {play.available ? (
+        <Button
+          type="button"
+          size="lg"
+          className="min-h-11 flex-1 lg:min-h-0 lg:flex-none"
+          loading={play.state.kind === "Finding"}
+          onClick={() => void play.play()}
+        >
+          <Play className="fill-current" />
+          {play.label}
+        </Button>
+      ) : null}
+      {watched.applies ? (
+        <Button
+          type="button"
+          variant={watched.watched ? "secondary" : "outline"}
+          size="icon"
+          className={heroButton}
+          aria-label={watchedLabel}
+          title={watchedLabel}
+          loading={watched.state.kind === "Saving"}
+          onClick={() => void watched.set(!watched.watched)}
+        >
+          <Check className={watched.watched ? "text-primary" : undefined} />
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant={share.state === "Copied" ? "secondary" : "outline"}
+        className="min-h-11 lg:min-h-0"
+        aria-label={share.state === "Copied" ? "Link copied" : "Copy share link"}
+        onClick={() => void share.copy()}
+      >
+        {share.state === "Copied" ? <Check /> : <Share2 />}
+        <span className="min-w-14 text-center">
+          {share.state === "Copied" ? "Copied" : "Share"}
+        </span>
+      </Button>
+      {more.length > 0 ? <MoreMenu title={item.title} actions={more} /> : null}
+      <Problem message={play.state.kind === "Failed" ? play.state.message : undefined} />
+      <Problem message={watched.state.kind === "Failed" ? watched.state.message : undefined} />
+      <Problem message={download.state.kind === "Failed" ? download.state.message : undefined} />
+      <Problem
+        message={
+          share.state === "Refused"
+            ? "This browser did not allow copying. Copy the address bar instead."
+            : undefined
+        }
+      />
     </div>
   );
 }
 
-function ActionError({ state }: { readonly state: Saving | Marking }) {
-  if (state.kind !== "Failed") return null;
+const heroButton = "min-h-11 min-w-11 lg:min-h-0 lg:min-w-0";
+
+function Problem({ message }: { readonly message: string | undefined }) {
+  if (message === undefined) return null;
   return (
-    <p className="text-destructive text-sm" role="alert">
-      {state.message}
+    <p className="text-destructive basis-full text-sm" role="alert">
+      {message}
     </p>
   );
 }
 
-function OverflowMenu(props: {
-  readonly title: string;
-  readonly actions: readonly OverflowAction[];
-}) {
+type MenuAction = {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly run: () => void;
+  readonly busy?: boolean;
+};
+
+function MoreMenu(props: { readonly title: string; readonly actions: readonly MenuAction[] }) {
   const busy = props.actions.some((action) => action.busy);
   return (
     <Menu>
@@ -502,8 +512,8 @@ function OverflowMenu(props: {
           <Button
             type="button"
             variant="outline"
-            size="icon-sm"
-            className={secondaryButton}
+            size="icon"
+            className={heroButton}
             aria-label={`More options for ${props.title}`}
             aria-busy={busy || undefined}
           />
@@ -512,19 +522,11 @@ function OverflowMenu(props: {
         {busy ? <ButtonSpinner /> : <MoreHorizontal />}
       </MenuTrigger>
       <MenuPopup align="end">
-        {props.actions.map((action, index) => (
-          <Fragment key={action.id}>
-            {action.destructive && index > 0 ? <MenuSeparator /> : null}
-            <MenuItem
-              variant={action.destructive ? "destructive" : "default"}
-              closeOnClick={!action.keepOpen}
-              disabled={action.busy ?? false}
-              onClick={action.run}
-            >
-              {action.icon}
-              {action.label}
-            </MenuItem>
-          </Fragment>
+        {props.actions.map((action) => (
+          <MenuItem key={action.id} disabled={action.busy ?? false} onClick={action.run}>
+            {action.icon}
+            {action.label}
+          </MenuItem>
         ))}
       </MenuPopup>
     </Menu>
@@ -532,29 +534,21 @@ function OverflowMenu(props: {
 }
 
 function useShareLink() {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  const [state, setState] = useState<"Idle" | "Copied" | "Refused">("Idle");
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 
   async function copy() {
-    if (typeof window === "undefined" || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopied(true);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Ignore clipboard denials.
-    }
+    const copied = await (navigator.clipboard?.writeText(window.location.href).then(
+      () => true,
+      () => false,
+    ) ?? Promise.resolve(false));
+    setState(copied ? "Copied" : "Refused");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState("Idle"), 2500);
   }
 
-  return { copied, copy };
+  return { state, copy };
 }
 
 type Saving =
@@ -588,9 +582,14 @@ function useDownload(client: WebClient, server: VerifiedServer, item: MediaItem)
   return { available: Result.isSuccess(Library.downloadUrl(server, item)), state, save };
 }
 
+type Finding =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Finding" }
+  | { readonly kind: "Failed"; readonly message: string };
+
 type Marking =
   | { readonly kind: "Idle" }
-  | { readonly kind: "Saving"; readonly target: boolean }
+  | { readonly kind: "Saving" }
   | { readonly kind: "Failed"; readonly message: string };
 
 function useWatched(
@@ -599,44 +598,52 @@ function useWatched(
   item: MediaItem,
   onChanged: () => void,
 ) {
-  const [watched, setWatched] = useState(() => Library.isWatched(item));
-  const [hasProgress, setHasProgress] = useState(() => Library.hasWatchProgress(item));
+  /** What the viewer just chose, until the item itself says the same. */
+  const [chosen, setChosen] = useState<boolean | undefined>(undefined);
   const [state, setState] = useState<Marking>({ kind: "Idle" });
+  useEffect(() => setChosen(undefined), [item]);
+
   async function set(target: boolean) {
     if (state.kind === "Saving") return;
-    setState({ kind: "Saving", target });
+    setState({ kind: "Saving" });
     const result = await runResult(
       target ? client.scrobble(server, item.ratingKey) : client.unscrobble(server, item.ratingKey),
     );
     if (Result.isFailure(result))
       return setState({ kind: "Failed", message: describe(result.failure) });
-    setWatched(target);
-    setHasProgress(target);
+    setChosen(target);
     setState({ kind: "Idle" });
     onChanged();
   }
-  const applies = Library.canMarkWatched(item);
+  const watched = chosen ?? Library.isWatched(item);
   return {
-    canMarkWatched: applies && !watched,
-    canMarkUnwatched: applies && (watched || hasProgress),
+    applies: Library.canMarkWatched(item),
+    watched,
+    /** Partly watched: neither state of the toggle clears it, so the menu offers it. */
+    inProgress: chosen === undefined && !watched && Library.hasWatchProgress(item),
     state,
     set,
   };
 }
 
 /** The item's watchlist state and toggle, or `undefined` where Plex Discover cannot list it. */
+/** Whether a title is on the watchlist; `undefined` while unknown or when it cannot be listed. */
+export function isListed(watchlist: WatchlistState, item: MediaItem): boolean | undefined {
+  const key = Watchlist.keyOf(item);
+  return watchlist.kind !== "Known" || key === undefined || item.type === "episode"
+    ? undefined
+    : Watchlist.has(watchlist.entries, key);
+}
+
 function useWatchlistToggle(
   watchlist: WatchlistState,
   item: MediaItem,
   onSet: (item: MediaItem, on: boolean) => Promise<boolean>,
 ) {
   const [saving, setSaving] = useState(false);
-  const discoverKey = Watchlist.keyOf(item);
-  if (watchlist.kind !== "Known" || discoverKey === undefined || item.type === "episode")
-    return undefined;
-  const listed = Watchlist.has(watchlist.entries, discoverKey);
+  const listed = isListed(watchlist, item);
+  if (listed === undefined) return undefined;
   return {
-    listed,
     saving,
     label: listed ? "Remove from Watchlist" : "Add to Watchlist",
     icon: listed ? <BookmarkCheck /> : <Bookmark />,
@@ -648,66 +655,44 @@ function useWatchlistToggle(
   };
 }
 
-function TechnicalDetails({ item }: { readonly item: MediaItem }) {
-  const media = item.Media?.[0];
-  const part = media?.Part[0];
-  const streams = part?.Stream ?? [];
-  const rows: { readonly label: string; readonly value: string }[] = [];
+const synopsisLength = 280;
 
-  if (media) {
-    const videoParts = [
-      media.videoResolution
-        ? media.videoResolution.toUpperCase()
-        : media.width && media.height
-          ? `${media.width}×${media.height}`
-          : undefined,
-      media.videoCodec?.toUpperCase(),
-      media.bitrate ? `${(media.bitrate / 1000).toFixed(1)} Mbps` : undefined,
-    ].filter((v): v is string => Boolean(v));
-    if (videoParts.length > 0) rows.push({ label: "Video", value: videoParts.join(" · ") });
-
-    const audioParts = [
-      media.audioCodec?.toUpperCase(),
-      media.audioChannels
-        ? media.audioChannels === 6
-          ? "5.1"
-          : media.audioChannels === 8
-            ? "7.1"
-            : `${media.audioChannels}.0`
-        : undefined,
-    ].filter((v): v is string => Boolean(v));
-    if (audioParts.length > 0) rows.push({ label: "Audio", value: audioParts.join(" · ") });
-
-    const containerParts = [
-      media.container?.toUpperCase(),
-      part?.size ? `${(part.size / (1024 * 1024 * 1024)).toFixed(2)} GB` : undefined,
-    ].filter((v): v is string => Boolean(v));
-    if (containerParts.length > 0)
-      rows.push({ label: "Container", value: containerParts.join(" · ") });
-  }
-
-  const subtitles = Array.from(
-    new Set(
-      streams
-        .filter((s) => s.streamType === 3)
-        .map((s) => s.language ?? s.displayTitle)
-        .filter((v): v is string => Boolean(v)),
-    ),
-  );
-  if (subtitles.length > 0) {
-    rows.push({ label: "Subtitles", value: subtitles.slice(0, 5).join(", ") });
-  }
-  if (item.studio) rows.push({ label: "Studio", value: item.studio });
-  if (item.originallyAvailableAt)
-    rows.push({ label: "Released", value: item.originallyAvailableAt });
-
-  if (rows.length === 0) return null;
-
+/** Phones read the summary in its own card, folded when it is long. */
+function Synopsis({ summary }: { readonly summary: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = summary.length > synopsisLength;
   return (
-    <section className="bg-card grid gap-4 rounded-xl border p-4 text-sm sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
+    <section
+      aria-labelledby="details-synopsis"
+      className="bg-card ring-border/60 rounded-2xl p-5 shadow-sm ring-1 lg:hidden"
+    >
+      <h2 id="details-synopsis" className="mb-3 text-base font-semibold tracking-tight">
+        About
+      </h2>
+      <p className="text-foreground/90 text-[15px] leading-7">
+        {long && !expanded ? `${summary.slice(0, synopsisLength).trimEnd()}\u2026` : summary}
+      </p>
+      {long ? (
+        <button
+          type="button"
+          className="text-primary mt-3 cursor-pointer text-sm font-medium hover:underline"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "Show less" : "Read more"}
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+function TechnicalStrip({ item }: { readonly item: MediaItem }) {
+  const rows = Facts.technical(item);
+  if (rows.length === 0) return null;
+  return (
+    <section className="bg-card grid gap-3 rounded-xl border p-4 text-sm sm:grid-cols-3">
       {rows.map((row) => (
         <div key={row.label} className="flex flex-col gap-1">
-          <span className="text-muted-foreground text-xs">{row.label}</span>
+          <span className="text-muted-foreground">{row.label}</span>
           <span className="font-medium">{row.value}</span>
         </div>
       ))}
@@ -717,242 +702,111 @@ function TechnicalDetails({ item }: { readonly item: MediaItem }) {
 
 function CastGrid({ roles }: { readonly roles: readonly MetadataRole[] | undefined }) {
   if (!roles || roles.length === 0) return null;
-
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-2xl font-semibold tracking-tight">Cast &amp; Crew</h2>
       <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:mx-0 md:px-0">
         {roles.slice(0, 18).map((person) => (
-          <CastMember
-            key={`${person.tag}-${person.role ?? "role"}`}
-            name={person.tag}
-            role={person.role}
-            thumb={person.thumb}
-          />
+          <CastMember key={`${person.tag}-${person.role ?? "role"}`} person={person} />
         ))}
       </div>
     </section>
   );
 }
 
-function CastMember({
-  name,
-  role,
-  thumb,
-}: {
-  readonly name: string;
-  readonly role?: string | undefined;
-  readonly thumb?: string | undefined;
-}) {
-  const imageSrc = useServerImage(thumb);
-  const initials = name
+function CastMember({ person }: { readonly person: MetadataRole }) {
+  const image = useServerImage(person.thumb, 160, 160);
+  const initials = person.tag
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
-
   return (
-    <div className="flex w-28 shrink-0 flex-col items-center gap-2.5 text-center sm:w-32">
+    <div className="flex w-32 shrink-0 flex-col items-center gap-3 text-center">
       <Avatar className="size-20">
-        {imageSrc ? <AvatarImage src={imageSrc} alt={name} /> : null}
+        {image ? <AvatarImage src={image} alt="" /> : null}
         <AvatarFallback>{initials}</AvatarFallback>
       </Avatar>
-      <div className="flex w-full flex-col gap-1">
-        <p className="line-clamp-2 text-sm leading-5 font-medium">{name}</p>
-        {role ? (
-          <p className="text-muted-foreground line-clamp-2 text-xs leading-4">{role}</p>
+      <div className="flex w-full flex-col gap-2">
+        <p className="line-clamp-2 text-sm leading-5 font-medium">{person.tag}</p>
+        {person.role ? (
+          <p className="text-muted-foreground line-clamp-3 text-xs leading-5">{person.role}</p>
         ) : null}
       </div>
     </div>
   );
 }
 
-/** The playlist form under the hero actions; mounted only once the viewer asks for it. */
-function AddToPlaylist(props: {
-  readonly client: WebClient;
-  readonly server: VerifiedServer;
-  readonly item: MediaItem;
-}) {
-  const { client, server, item } = props;
-  const [playlists, setPlaylists] = useState<Load<readonly Playlist[]>>({ kind: "Loading" });
+const childLabel = (item: MediaItem) =>
+  item.type === "show" ? "seasons" : item.type === "season" ? "episodes" : "items";
 
-  useEffect(() => {
-    let cancelled = false;
-    setPlaylists({ kind: "Loading" });
-    runResult(client.playlists(server)).then((result) => {
-      if (cancelled) return;
-      setPlaylists(
-        Result.isSuccess(result)
-          ? { kind: "Loaded", value: result.success }
-          : { kind: "Failed", message: describe(result.failure) },
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, item]);
-
-  if (playlists.kind === "Loading") {
-    return (
-      <div className="flex items-center gap-2 pt-1">
-        <Spinner label="Loading playlists" />
-      </div>
-    );
-  }
-  if (playlists.kind === "Failed") {
-    return (
-      <p className="text-destructive text-sm" role="alert">
-        {playlists.message}
-      </p>
-    );
-  }
-
-  return (
-    <PlaylistForm
-      client={client}
-      server={server}
-      item={item}
-      playlists={playlists.value}
-      onCreated={(created) =>
-        setPlaylists((now) =>
-          now.kind === "Loaded" ? { kind: "Loaded", value: [...now.value, created] } : now,
-        )
-      }
-    />
-  );
-}
-
-const newPlaylist = "new";
-
-type Adding =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Saving" }
-  | { readonly kind: "Added"; readonly title: string }
-  | { readonly kind: "Failed"; readonly message: string };
-
-export function PlaylistForm(props: {
-  readonly client: WebClient;
-  readonly server: VerifiedServer;
-  readonly item: MediaItem;
-  readonly playlists: readonly Playlist[];
-  readonly onCreated: (playlist: Playlist) => void;
-}) {
-  const { client, server, item } = props;
-  const [choice, setChoice] = useState<string | undefined>(undefined);
-  const [title, setTitle] = useState("");
-  const [state, setState] = useState<Adding>({ kind: "Idle" });
-  const accepting = Playlists.accepting(props.playlists, item);
-  const selected = choice ?? accepting[0]?.ratingKey ?? newPlaylist;
-  const target = accepting.find((p) => p.ratingKey === selected);
-  const name = title.trim();
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (target === undefined && name === "") return;
-    setState({ kind: "Saving" });
-    if (target !== undefined) {
-      const result = await runResult(client.addToPlaylist(server, target, item));
-      return setState(
-        Result.isSuccess(result)
-          ? { kind: "Added", title: target.title }
-          : { kind: "Failed", message: describe(result.failure) },
-      );
-    }
-    const result = await runResult(client.createPlaylist(server, name, item));
-    if (Result.isFailure(result))
-      return setState({ kind: "Failed", message: describe(result.failure) });
-    const created = result.success;
-    props.onCreated(created);
-    setChoice(created.ratingKey);
-    setTitle("");
-    setState({ kind: "Added", title: created.title });
-  }
-
-  return (
-    <div className="flex flex-col gap-2 pt-1">
-      <form
-        className="flex flex-wrap items-center gap-2"
-        aria-label={`Add ${item.title} to a playlist`}
-        onSubmit={submit}
-      >
-        <label className="sr-only" htmlFor="playlist-select">
-          Playlist
-        </label>
-        <select
-          id="playlist-select"
-          className="border-input bg-background text-foreground focus-visible:ring-ring h-9 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2"
-          value={selected}
-          onChange={(e) => {
-            setChoice(e.target.value);
-            setState({ kind: "Idle" });
-          }}
-        >
-          {accepting.map((p) => (
-            <option key={p.ratingKey} value={p.ratingKey}>
-              {p.title}
-            </option>
-          ))}
-          <option value={newPlaylist}>New playlist</option>
-        </select>
-        {target === undefined ? (
-          <Input
-            aria-label="New playlist name"
-            placeholder="New playlist name"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="w-52"
-          />
-        ) : null}
-        <Button
-          type="submit"
-          variant="secondary"
-          loading={state.kind === "Saving"}
-          disabled={target === undefined && name === ""}
-        >
-          Add to Playlist
-        </Button>
-      </form>
-      {state.kind === "Added" ? (
-        <p className="text-muted-foreground text-xs" role="status">
-          Added to {state.title}.
-        </p>
-      ) : null}
-      {state.kind === "Failed" ? (
-        <p className="text-destructive text-xs" role="alert">
-          {state.message} {item.title} was not added; try again.
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-function Children(props: {
+function ItemChildren(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
   readonly item: MediaItem;
+  readonly children: Load<readonly MediaItem[]>;
   readonly onSelect: (item: MediaItem) => void;
+  readonly onPlay: (item: MediaItem) => void;
 }) {
-  const { catalog } = props;
-  const children = useChildren(props.client, catalog.server, props.item.ratingKey);
+  const { item, children } = props;
+  const label = childLabel(item);
   if (children.kind === "Loading")
-    return <ListSkelly name="multiplex-details-items" count={3} label="Loading items" />;
+    return <ListSkelly name={`multiplex-details-${label}`} count={3} label={`Loading ${label}`} />;
   if (children.kind === "Failed")
     return (
       <p className="text-destructive text-sm" role="alert">
-        {children.message}
+        Could not load {label}: {children.message}
       </p>
     );
+  if (children.value.length === 0)
+    return <p className="text-muted-foreground text-sm">No {label} here yet.</p>;
+  if (item.type === "show")
+    return (
+      <section className="flex flex-col gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight">Seasons</h2>
+        <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:mx-0 md:px-0">
+          {children.value.map((season) => (
+            <SeasonCard key={season.ratingKey} season={season} onSelect={props.onSelect} />
+          ))}
+        </div>
+      </section>
+    );
+  if (item.type === "season")
+    return (
+      <section className="flex flex-col gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight">
+          {Format.episodeCount(children.value.length)}
+        </h2>
+        <div className="grid gap-3 sm:grid-cols-2 sm:gap-5 xl:grid-cols-3">
+          {children.value.map((episode) => (
+            <EpisodeCard
+              key={episode.ratingKey}
+              episode={episode}
+              onSelect={props.onSelect}
+              onPlay={props.onPlay}
+            />
+          ))}
+        </div>
+      </section>
+    );
+  return <OtherChildren items={children.value} onSelect={props.onSelect} />;
+}
+
+function OtherChildren(props: {
+  readonly items: readonly MediaItem[];
+  readonly onSelect: (item: MediaItem) => void;
+}) {
   return (
     <MediaCarousel
-      className="-mx-4 md:-mx-8"
+      className="-mx-4"
       header={
-        <h2 className="text-xl font-semibold tracking-tight">
-          {Format.itemCount(children.value.length)}
+        <h2 className="text-2xl font-semibold tracking-tight">
+          {Format.itemCount(props.items.length)}
         </h2>
       }
     >
-      {children.value.map((child) => (
+      {props.items.map((child) => (
         <MediaPosterCard
           key={child.ratingKey}
           title={child.title}
@@ -971,187 +825,135 @@ export function defaultSeason(seasons: readonly MediaItem[]) {
   return seasons.find((s) => !Library.isWatched(s) && s.index !== 0) ?? seasons[0];
 }
 
-function Seasons(
-  props: Actions & {
-    readonly client: WebClient;
-    readonly catalog: Catalog;
-    readonly show: MediaItem;
-  },
-) {
-  const { client, catalog } = props;
-  const children = useChildren(client, catalog.server, props.show.ratingKey);
-  const [chosen, setChosen] = useState<string | undefined>(undefined);
-  if (children.kind === "Loading")
-    return <ListSkelly name="multiplex-details-seasons" count={3} label="Loading seasons" />;
-  if (children.kind === "Failed")
-    return (
-      <p className="text-destructive text-sm" role="alert">
-        {children.message}
-      </p>
-    );
-  const seasons = children.value;
-  if (seasons.length === 0) return null;
-  const selected = seasons.find((s) => s.ratingKey === chosen) ?? defaultSeason(seasons);
-  if (!selected) return null;
-
+function SeasonCard(props: {
+  readonly season: MediaItem;
+  readonly onSelect: (item: MediaItem) => void;
+}) {
+  const { season } = props;
+  const poster = useServerImage(season.thumb ?? season.parentThumb, 300, 450);
+  const watched =
+    season.leafCount && season.viewedLeafCount
+      ? Math.min(100, (season.viewedLeafCount / season.leafCount) * 100)
+      : 0;
   return (
-    <section className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Seasons">
-        {seasons.map((season) => {
-          const active = season.ratingKey === selected.ratingKey;
-          return (
-            <button
-              key={season.ratingKey}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setChosen(season.ratingKey)}
-              className={cn(
-                "cursor-pointer rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
-                active
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-secondary text-secondary-foreground hover:bg-accent",
-              )}
-            >
-              {season.title}
-            </button>
-          );
-        })}
+    <a
+      href={Route.format({ kind: "Item", ratingKey: season.ratingKey })}
+      onClick={(event) => InAppLink.follow(event, () => props.onSelect(season))}
+      className="focus-visible:ring-ring group flex w-40 shrink-0 flex-col gap-3 rounded-xl focus-visible:ring-2 focus-visible:outline-none"
+    >
+      <div className="bg-muted ring-border relative aspect-2/3 overflow-hidden rounded-xl shadow-lg ring-1 transition-shadow group-hover:shadow-xl">
+        {poster ? (
+          <img
+            src={poster}
+            alt=""
+            decoding="async"
+            className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+          />
+        ) : (
+          <div className="flex size-full items-center justify-center">
+            <Play className="text-muted-foreground size-10" />
+          </div>
+        )}
+        {season.leafCount ? (
+          <Badge className="absolute top-2 right-2 shadow-sm">{season.leafCount}</Badge>
+        ) : null}
+        {watched > 0 ? (
+          <MediaProgressBar
+            value={watched}
+            className="absolute inset-x-0 bottom-0 h-1 bg-black/40"
+            fillClassName="bg-primary"
+          />
+        ) : null}
       </div>
-      <Episodes
-        client={client}
-        server={catalog.server}
-        season={selected}
-        onSelect={props.onSelect}
-        onPlay={props.onPlay}
-        onWatchTogether={props.onWatchTogether}
-      />
-    </section>
+      <div className="flex flex-col gap-1">
+        <h3 className="line-clamp-2 text-sm leading-5 font-medium">{season.title}</h3>
+        {season.leafCount ? (
+          <p className="text-muted-foreground text-xs">{Format.episodeCount(season.leafCount)}</p>
+        ) : null}
+      </div>
+    </a>
   );
 }
 
-function Episodes(
-  props: Actions & {
-    readonly client: WebClient;
-    readonly server: VerifiedServer;
-    readonly season: MediaItem;
-  },
-) {
-  const children = useChildren(props.client, props.server, props.season.ratingKey);
-  if (children.kind === "Loading")
-    return <ListSkelly name="multiplex-details-episodes" count={4} label="Loading episodes" />;
-  if (children.kind === "Failed")
-    return (
-      <p className="text-destructive text-sm" role="alert">
-        {children.message}
-      </p>
-    );
-  if (children.value.length === 0) {
-    return <p className="text-muted-foreground text-sm">No episodes in this season.</p>;
-  }
-
-  return (
-    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      {children.value.map((episode) => (
-        <EpisodeCard
-          key={episode.ratingKey}
-          episode={episode}
-          onSelect={props.onSelect}
-          onPlay={props.onPlay}
-          onWatchTogether={props.onWatchTogether}
-        />
-      ))}
-    </div>
-  );
-}
-
-function EpisodeCard({
-  episode,
-  onSelect,
-  onPlay,
-  onWatchTogether,
-}: {
+/** A still beside the text on phones, above it from `sm` up. */
+function EpisodeCard(props: {
   readonly episode: MediaItem;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: (item: MediaItem) => void;
-  readonly onWatchTogether: (item: MediaItem) => void;
 }) {
-  const thumb = useServerImage(episode.thumb ?? episode.art);
-  const [failedThumb, setFailedThumb] = useState<string | undefined>(undefined);
+  const { episode } = props;
+  const still = useServerImage(episode.thumb ?? episode.art, 480, 270);
+  const [failed, setFailed] = useState<string | undefined>(undefined);
   const progress = Library.progress(episode);
-  const code = Library.episodeCode(episode);
-  const dur = runtime(episode.duration);
-
+  const watched = Library.isWatched(episode);
+  const href = Route.format({ kind: "Item", ratingKey: episode.ratingKey });
+  const open = (event: Parameters<typeof InAppLink.follow>[0]) =>
+    InAppLink.follow(event, () => props.onSelect(episode));
   return (
-    <article className="group flex min-w-0 flex-col gap-3">
-      <div className="bg-muted relative aspect-video overflow-hidden rounded-xl shadow-lg">
-        <button
-          type="button"
-          onClick={() => onSelect(episode)}
+    <article className="group flex min-w-0 gap-3 sm:flex-col">
+      <div className="relative aspect-video w-[132px] shrink-0 self-start overflow-hidden rounded-lg shadow-md sm:w-full sm:rounded-xl sm:shadow-lg">
+        <a
+          href={href}
+          onClick={open}
           aria-label={`View details for ${episode.title}`}
-          className="block size-full cursor-pointer text-left"
+          className="bg-muted block size-full"
         >
-          {thumb && thumb !== failedThumb ? (
+          {still && still !== failed ? (
             <img
-              src={thumb}
+              src={still}
               alt=""
-              className="size-full rounded-[inherit] object-cover transition-transform duration-200 group-hover:scale-105"
               decoding="async"
-              onError={() => setFailedThumb(thumb)}
+              className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+              onError={() => setFailed(still)}
             />
           ) : (
             <div className="flex size-full items-center justify-center">
-              <Play className="text-muted-foreground size-10" />
+              <Play className="text-muted-foreground size-8 sm:size-10" />
             </div>
           )}
           <div className="pointer-events-none absolute inset-0 bg-linear-to-t from-black/60 via-transparent to-transparent opacity-80" />
-          {progress !== undefined && progress > 0 ? (
+          {watched && progress === undefined ? (
+            <span className="absolute top-2 right-2 flex size-5 items-center justify-center rounded-full bg-black/65 text-white">
+              <Check className="size-3" aria-hidden="true" />
+              <span className="sr-only">Watched</span>
+            </span>
+          ) : null}
+          {progress === undefined ? null : (
             <MediaProgressBar
               value={progress * 100}
-              className="absolute right-0 bottom-0 left-0 h-1 bg-white/25"
+              className="absolute inset-x-0 bottom-0 h-1 bg-black/40"
               fillClassName="bg-primary"
             />
-          ) : null}
-        </button>
-
+          )}
+        </a>
         {Library.isPlayable(episode) ? (
           <Button
             type="button"
             size="icon"
-            className="absolute top-1/2 left-1/2 size-12 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover:opacity-100"
-            onClick={() => onPlay(episode)}
+            className={cn(
+              "absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-lg sm:size-12",
+              "transition-opacity sm:pointer-fine:opacity-0 sm:pointer-fine:group-focus-within:opacity-100 sm:pointer-fine:group-hover:opacity-100",
+            )}
+            onClick={() => props.onPlay(episode)}
             aria-label={`Play ${episode.title}`}
           >
             <Play className="fill-current" />
           </Button>
         ) : null}
       </div>
-
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex items-start justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => onSelect(episode)}
-            className="focus-visible:ring-ring min-w-0 cursor-pointer rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
-          >
-            <h3 className="line-clamp-2 text-sm leading-5 font-medium">{episode.title}</h3>
-          </button>
-          {canWatchTogether(episode) ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="-my-1 sm:-my-0.5"
-              aria-label={`Watch Together ${episode.title}`}
-              onClick={() => onWatchTogether(episode)}
-            >
-              <Users className="size-3.5" />
-            </Button>
-          ) : null}
-        </div>
-        <p className="text-muted-foreground text-xs">{[code, dur].filter(Boolean).join(" · ")}</p>
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-0.5 sm:justify-start sm:py-0">
+        <a
+          href={href}
+          onClick={open}
+          className="focus-visible:ring-ring rounded-sm focus-visible:ring-2 focus-visible:outline-none"
+        >
+          <h3 className="line-clamp-2 text-sm leading-5 font-medium">{episode.title}</h3>
+        </a>
+        <p className="text-muted-foreground text-xs">{Facts.episodeLine(episode)}</p>
         {episode.summary ? (
-          <p className="text-muted-foreground line-clamp-2 text-xs leading-5">{episode.summary}</p>
+          <p className="text-muted-foreground line-clamp-2 text-xs leading-5 sm:line-clamp-3 sm:text-sm sm:leading-6">
+            {episode.summary}
+          </p>
         ) : null}
       </div>
     </article>
