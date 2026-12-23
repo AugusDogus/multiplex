@@ -27,6 +27,28 @@ static MpxStatus plex_headers(const char *source, const char *url,
   return MPX_OK;
 }
 
+/* A real PMS judges the client by header as well as query, and refuses
+ * platforms it does not know with 400. "Web" is always accepted. */
+static MpxStatus transcode_headers(const char *source, const char *url,
+                                   char *headers, size_t cap) {
+  MpxStatus st = plex_headers(source, url, headers, cap);
+  if (st != MPX_OK)
+    return st;
+  const char *session = strstr(url, "session=");
+  int len = 0;
+  if (session) {
+    session += strlen("session=");
+    len = (int)strcspn(session, "&");
+  }
+  size_t used = strlen(headers);
+  int n = snprintf(headers + used, cap - used,
+                   "Accept: application/json\r\n" MPX_PLEX_PLAYER_HEADERS
+                   "%s%.*s%s",
+                   len ? "X-Plex-Client-Identifier: " : "", len,
+                   len ? session : "", len ? "\r\n" : "");
+  return n < 0 || (size_t)n >= cap - used ? MPX_ERR_BUFFER_TOO_SMALL : MPX_OK;
+}
+
 typedef enum BodyKind { PLAYLIST, DIRECT, TRANSPORT_STREAM } BodyKind;
 typedef struct MediaSink {
   MpxMediaPlayer *player;
@@ -63,26 +85,11 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   }
   MpxHttpResponse response = {0};
   char headers[512];
-  MpxStatus st = plex_headers(p->url, url, headers, sizeof(headers));
+  MpxStatus st = is_plex_start
+                     ? transcode_headers(p->url, url, headers, sizeof(headers))
+                     : plex_headers(p->url, url, headers, sizeof(headers));
   if (st != MPX_OK)
     return st;
-  if (is_plex_start) {
-    const char *sess = strstr(url, "session=");
-    size_t sess_len = 0;
-    if (sess) {
-      sess += 8;
-      sess_len = strcspn(sess, "&");
-    }
-    size_t used = strlen(headers);
-    int added =
-        snprintf(headers + used, sizeof(headers) - used,
-                 "X-Plex-Product: Multiplex\r\nX-Plex-Version: 2.0.0\r\n"
-                 "X-Plex-Platform: Console\r\nX-Plex-Device: Console\r\n%s%.*s%s",
-                 sess_len ? "X-Plex-Client-Identifier: " : "", (int)sess_len,
-                 sess_len ? sess : "", sess_len ? "\r\n" : "");
-    if (added < 0 || (size_t)added >= sizeof(headers) - used)
-      return MPX_ERR_BUFFER_TOO_SMALL;
-  }
   MediaSink sink = {p, kind, 0};
   uint64_t prev_v_pes = p->ts.video_pes_count,
            prev_a_pes = p->ts.audio_pes_count;
@@ -124,8 +131,40 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
   return MPX_OK;
 }
 
+/* A real PMS answers start.m3u8 with 400 until the same session has asked for
+ * a decision with the same query, so ask right before every start, including
+ * a restart whose offset changed. Only a 401 or a dead link is final here:
+ * servers without the route answer 404 and start anyway. */
+static MpxStatus ask_decision(MpxMediaPlayer *p, const char *url) {
+  static const char start[] = "/transcode/universal/start.m3u8?";
+  const char *at = strstr(url, start);
+  if (!at)
+    return MPX_OK;
+  MpxStatus st = mpx_hls_validate_plex_url(url);
+  if (st != MPX_OK)
+    return st;
+  char decision[MPX_HLS_URI_MAX + 32], headers[512];
+  int n = snprintf(decision, sizeof(decision),
+                   "%.*s/transcode/universal/decision?hasMDE=1&%s",
+                   (int)(at - url), url, at + sizeof(start) - 1);
+  if (n < 0 || (size_t)n >= sizeof(decision))
+    return MPX_ERR_BUFFER_TOO_SMALL;
+  st = transcode_headers(p->url, url, headers, sizeof(headers));
+  if (st != MPX_OK)
+    return st;
+  MpxHttpResponse response = {0};
+  st = p->net.http_request(p->net.ctx, "GET", decision, headers, NULL, 0,
+                           p->net_buf, p->net_buf_cap, &response);
+  if (response.status_code == 401)
+    return MPX_ERR_UNAUTHORIZED;
+  return st == MPX_ERR_BUFFER_TOO_SMALL ? MPX_OK : st;
+}
+
 static MpxStatus playlist(MpxMediaPlayer *p, bool first) {
-  MpxStatus st = fetch(p, p->playlist_url, PLAYLIST);
+  MpxStatus st = first ? ask_decision(p, p->playlist_url) : MPX_OK;
+  if (st != MPX_OK)
+    return st;
+  st = fetch(p, p->playlist_url, PLAYLIST);
   if (st != MPX_OK)
     return st;
   if (first) {

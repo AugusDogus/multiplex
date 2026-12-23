@@ -17,6 +17,14 @@ typedef struct MpxPlexClient {
   uint32_t ws_idle_ping_ms, ws_pong_timeout_ms;
   uint32_t ws_handle;
   bool ws_connected, ws_clock_started;
+  /* Network delay, measured from the pings both sides stamp. */
+  bool ws_measured, ws_stamp_pending, ws_has_local_position;
+  double ws_average_ms;
+  uint32_t ws_round_trip_ms, ws_forward_ms;
+  uint64_t ws_local_position_ms;
+  /* The signed-in Plex account, once /api/v2/user has answered. */
+  uint64_t account_id;
+  char account_name[32];
   MpxNetHal net;
   MpxStorageHal storage;
   uint8_t *io_buf;
@@ -48,6 +56,7 @@ typedef struct MpxPlexRoom {
   char syncplay_url[256];
   MpxPlexRoomUser users[MPX_PLEX_MAX_ROOM_USERS];
   size_t user_count;
+  uint64_t created_by; /* 0 when the server does not say. */
 } MpxPlexRoom;
 
 MpxStatus mpx_plex_init(MpxPlexClient *client, MpxNetHal net,
@@ -139,6 +148,8 @@ MpxStatus mpx_plex_create_room_for_media(MpxPlexClient *client,
 MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *client,
                                         const char *advertised_url,
                                         char *out_url, size_t out_cap);
+/* Plex account of the room's host, or 0. */
+uint64_t mpx_plex_room_host(const MpxPlexRoom *room);
 void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
                                const char *local_device_id);
 /* Calls DELETE /rooms/{id} on live together.plex.tv or POST /rooms/{id}/leave
@@ -162,6 +173,10 @@ MpxStatus mpx_plex_ws_poll_sync(MpxPlexClient *client, MpxSyncState *sync,
 /* Like mpx_plex_ws_poll_sync, plus updates app->seats from List and Set frames. */
 MpxStatus mpx_plex_ws_poll_room(MpxPlexClient *client, MpxApp *app,
                                 uint64_t now_ms, MpxSyncEvent *event);
+/* Where the player really is, for answering server ticks. Call before polling;
+ * measured is false while nothing is playing. */
+void mpx_plex_ws_set_local_position(MpxPlexClient *client, bool measured,
+                                    uint64_t position_ms);
 MpxStatus mpx_plex_ws_send_ready(MpxPlexClient *client, bool is_ready);
 MpxStatus mpx_plex_ws_send_state(MpxPlexClient *client, uint64_t command_id,
                                  uint64_t position_ms, bool paused);

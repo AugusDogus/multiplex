@@ -874,7 +874,12 @@ MpxSyncOutcome mpx_app_apply_remote_sync(MpxApp *app, const MpxSyncEvent *evt) {
     out.status = MPX_ERR_INVALID_ARG;
     return out;
   }
-  out = mpx_sync_apply(&app->sync, evt);
+  /* The room's clock runs on past the end. There is nothing to seek to. */
+  MpxSyncEvent bounded = *evt;
+  if (app->player_dur_ms > 0u && bounded.position_ms > app->player_dur_ms) {
+    bounded.position_ms = app->player_dur_ms;
+  }
+  out = mpx_sync_apply(&app->sync, &bounded);
   if (out.accepted) {
     app->last_drift_ms = (int32_t)out.drift_ms;
     app->sync_ok = out.action != MPX_SYNC_ACTION_HARD_SEEK;

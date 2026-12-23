@@ -1240,6 +1240,22 @@ static void run_solo_hud_checks(MpxApp app) {
   }
 }
 
+static void run_past_the_end_test(void) {
+  static MpxApp app;
+  EXPECT(mpx_app_init(&app, NULL, 0u) == MPX_OK, "init end-of-title app");
+  app.player_dur_ms = 120000u;
+  MpxSyncEvent evt = {.kind = MPX_SYNC_EVT_REMOTE_STATE,
+                      .now_ms = 10u,
+                      .command_id = 1u,
+                      .position_ms = 500000u,
+                      .has_local_position = true,
+                      .local_position_ms = 119000u};
+  MpxSyncOutcome out = mpx_app_apply_remote_sync(&app, &evt);
+  EXPECT(out.accepted && out.position_ms == 120000u &&
+             app.player_pos_ms == 120000u,
+         "a room clock past the end never seeks past the end");
+}
+
 static void run_app_controller_tests(void) {
   static MpxApp app;
   static MpxDrawList list;
@@ -2839,6 +2855,7 @@ int main(int argc, char **argv) {
   run_http_and_extractors_tests();
   run_hls_tests();
   run_atlas_tests();
+  run_past_the_end_test();
   run_app_controller_tests();
   run_detail_watch_state_tests();
   run_live_mode_parity_sweep_tests();

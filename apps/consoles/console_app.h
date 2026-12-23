@@ -852,6 +852,11 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
   /* Drain a bounded number of frames per video frame. */
   for (int i = 0; i < 4 && s->plex.ws_connected; ++i) {
     MpxSyncEvent evt;
+    uint64_t at = 0u;
+    bool measured = s->playing_key[0] != '\0' && s->player != NULL &&
+                    s->player->state == MPX_PLAYER_PLAYING &&
+                    media->get_position_ms(media->ctx, &at) == MPX_OK;
+    mpx_plex_ws_set_local_position(&s->plex, measured, at);
     MpxStatus st =
         mpx_plex_ws_poll_room(&s->plex, &s->app, s->now_ms, &evt);
     if (st == MPX_OK) {

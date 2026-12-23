@@ -567,6 +567,9 @@ static void update_room(uint64_t frame_ms) {
                        g_app.screen == MPX_SCREEN_ROOM;
        ++i) {
     MpxSyncEvent evt;
+    mpx_plex_ws_set_local_position(
+        &g_plex, current_media() && g_gx.media_ctx.state == MPX_PLAYER_PLAYING,
+        g_gx.media_ctx.position_ms);
     MpxStatus st = mpx_plex_ws_poll_room(&g_plex, &g_app, frame_ms, &evt);
     if (st == MPX_OK) {
       apply_remote(&evt);

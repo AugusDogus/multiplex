@@ -219,6 +219,8 @@ MpxStatus mpx_plex_resolve_syncplay_url(const MpxPlexClient *c,
 static void forget_token(MpxPlexClient *c) {
   memset(c->token, 0, sizeof(c->token));
   memset(c->account_token, 0, sizeof(c->account_token));
+  c->account_id = 0;
+  c->account_name[0] = 0;
 }
 
 MpxStatus mpx_plex_set_endpoints(MpxPlexClient *c, const char *auth,
@@ -386,8 +388,10 @@ static MpxStatus request_into(MpxPlexClient *c, PlexRoute route,
              c->client_id);
   n = snprintf(headers, sizeof(headers),
                "Accept: %s\r\nX-Plex-Product: %s\r\n"
-               "X-Plex-Version: 2.0.0\r\nX-Plex-Platform: Console\r\n"
-               "X-Plex-Device: Console\r\nX-Plex-Client-Identifier: %s\r\n"
+               "X-Plex-Version: 2.0.0\r\nX-Plex-Platform: Web\r\n"
+               "X-Plex-Device: Console\r\n"
+               "X-Plex-Device-Name: Multiplex Console\r\n"
+               "X-Plex-Client-Identifier: %s\r\n"
                "%s%s%s%s%s",
                route == ARTWORK ? "image/jpeg" : "application/json",
                route == SETTINGS ? "Plex Web" : "Multiplex", c->client_id,
@@ -743,6 +747,12 @@ static MpxStatus read_sidebar(MpxPlexClient *c, SidebarSettings *settings) {
       NULL, &user);
   if (st != MPX_OK)
     return st;
+  (void)mpx_json_find_u64(user, "id", &c->account_id);
+  if (mpx_json_find_str(user, "title", c->account_name,
+                        sizeof(c->account_name)) != MPX_OK ||
+      !c->account_name[0])
+    (void)mpx_json_find_str(user, "username", c->account_name,
+                            sizeof(c->account_name));
   if (mpx_json_find_value(user, "settings", &entries) != MPX_OK ||
       entries.ptr[0] != '[')
     return MPX_ERR_PARSE;
@@ -1059,6 +1069,10 @@ static MpxStatus append_items(CatalogCollection arr,
       st = catalog_id(arr.xml, obj, "id", item.rating_key);
       if (st == MPX_ERR_NOT_FOUND)
         st = catalog_id(arr.xml, obj, "gridKey", item.rating_key);
+      /* A real lineup names the grid key "key" and has no other ID. It also
+       * tunes the channel; "identifier" is the tuner's own number. */
+      if (st == MPX_ERR_NOT_FOUND)
+        st = catalog_id(arr.xml, obj, "key", item.rating_key);
       if (st == MPX_ERR_NOT_FOUND)
         st = catalog_id(arr.xml, obj, "channelIdentifier", item.rating_key);
     }
@@ -1689,21 +1703,6 @@ MpxStatus mpx_plex_start_playback(MpxPlexClient *c, MpxMediaHal *media,
     if (n < 0 || (size_t)n >= sizeof(url) - len)
       return MPX_ERR_BUFFER_TOO_SMALL;
   }
-  /* Prime PMS universal transcode decision (hasMDE=1) before start.m3u8; live
-   * PMS requires a decision for fresh sessions, while older emulators may
-   * return 404 and accept start.m3u8 directly. */
-  const char *q = strchr(url, '?');
-  if (q) {
-    char dec_path[MPX_HLS_URI_MAX + 32];
-    int dn =
-        snprintf(dec_path, sizeof(dec_path),
-                 "/video/:/transcode/universal/decision?hasMDE=1&%s", q + 1);
-    if (dn > 0 && (size_t)dn < sizeof(dec_path)) {
-      MpxStatus dst = request(c, PMS, "GET", dec_path, NULL);
-      if (dst == MPX_ERR_UNAUTHORIZED)
-        return dst;
-    }
-  }
   st = media->open_stream(media->ctx, kind, url, start);
   if (st == MPX_ERR_UNAUTHORIZED)
     unauthorized(c);
@@ -1864,8 +1863,30 @@ static MpxStatus read_room(MpxStrSlice obj, MpxPlexRoom *out) {
         room.users[room.user_count++] = u;
     }
   }
+  (void)mpx_json_find_u64(obj, "createdBy", &room.created_by);
   *out = room;
   return MPX_OK;
+}
+
+/* When a host leaves, Plex takes only the host off the room and keeps listing
+ * it to everyone invited until it expires. With nobody else there, there is
+ * nothing to join. */
+static bool abandoned(const MpxPlexClient *c, const MpxPlexRoom *room) {
+  if (!c->account_id || !room->created_by || room->created_by == c->account_id)
+    return false;
+  for (size_t i = 0; i < room->user_count; ++i)
+    if (room->users[i].plex_user_id != c->account_id)
+      return false;
+  return true;
+}
+
+uint64_t mpx_plex_room_host(const MpxPlexRoom *room) {
+  if (!room)
+    return 0;
+  /* The emulator names no creator and lists the host first. */
+  return room->created_by        ? room->created_by
+         : room->user_count > 0u ? room->users[0].plex_user_id
+                                 : 0u;
 }
 
 void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
@@ -1955,7 +1976,7 @@ static MpxStatus list_rooms(MpxPlexClient *c, const char *together,
     if (st != MPX_OK)
       return st;
     MpxPlexRoom room;
-    if (read_room(obj, &room) == MPX_OK &&
+    if (read_room(obj, &room) == MPX_OK && !abandoned(c, &room) &&
         (!source || mpx_plex_source_uri_matches(source, room.source_uri)))
       rooms[count++] = room;
   }
@@ -2076,6 +2097,8 @@ MpxStatus mpx_plex_ws_connect_for_media(MpxPlexClient *c, const char *room,
   c->ws_last_command = 0;
   c->ws_clock_started = false;
   c->ws_last_rx_ms = c->ws_ping_sent_ms = 0;
+  c->ws_measured = c->ws_has_local_position = c->ws_stamp_pending = false;
+  c->ws_round_trip_ms = c->ws_forward_ms = 0;
   copy_str_cap(c->ws_room, sizeof(c->ws_room), room);
   copy_str_cap(c->ws_source_uri, sizeof(c->ws_source_uri),
                source_uri ? source_uri : "");
@@ -2150,8 +2173,10 @@ MpxStatus mpx_plex_ws_send_state_ex(MpxPlexClient *c, uint64_t command,
   if (n < 0 || (size_t)n >= sizeof(json))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxStatus st = send_json(c, json, (size_t)n);
-  if (st == MPX_OK)
+  if (st == MPX_OK) {
     c->ws_last_command = command;
+    c->ws_stamp_pending = true;
+  }
   return st;
 }
 
@@ -2332,6 +2357,54 @@ static MpxStatus reply_ping(MpxPlexClient *c, MpxStrSlice frame) {
   return st == MPX_OK ? MPX_ERR_INCOMPLETE : st;
 }
 
+/* SyncPlay's own estimate of how old a frame is on arrival: half the average
+ * round trip, plus any part of the last one the server does not see. */
+static void measure_latency(MpxPlexClient *c, MpxStrSlice state, uint64_t now) {
+  enum { MAX_ROUND_TRIP_MS = 60000 }; /* Longer is a stale or foreign stamp. */
+  MpxStrSlice ping, value;
+  uint64_t sent, server;
+  if (!c->ws_stamp_pending ||
+      mpx_json_find_value(state, "ping", &ping) != MPX_OK ||
+      mpx_json_find_value(ping, "clientLatencyCalculation", &value) != MPX_OK ||
+      milliseconds(value, &sent) != MPX_OK || !sent ||
+      mpx_json_find_value(ping, "serverRtt", &value) != MPX_OK ||
+      milliseconds(value, &server) != MPX_OK || sent > now ||
+      now - sent > MAX_ROUND_TRIP_MS)
+    return;
+  /* Each stamp measures one trip, however often a server repeats it. */
+  c->ws_stamp_pending = false;
+  double trip = (double)(now - sent);
+  c->ws_average_ms =
+      c->ws_measured ? c->ws_average_ms * 0.85 + trip * 0.15 : trip;
+  c->ws_measured = true;
+  c->ws_round_trip_ms = (uint32_t)(now - sent);
+  double extra = trip - (double)server;
+  c->ws_forward_ms =
+      (uint32_t)(c->ws_average_ms / 2.0 + (extra > 0.0 ? extra : 0.0) + 0.5);
+}
+
+/* The server adds network delay to whatever it is told, so echoing its own
+ * number would run the room about 1% fast. A player following the room
+ * answers with where it really is; one still loading or far off echoes, so it
+ * catches up without dragging everyone else back. */
+static uint64_t reported_position(const MpxPlexClient *c,
+                                  const MpxSyncEvent *event, uint64_t server) {
+  uint64_t room = event->position_ms, at = c->ws_local_position_ms;
+  uint64_t gap = at > room ? at - room : room - at;
+  return event->paused || server || !c->ws_has_local_position ||
+                 gap > mpx_drift_config_default().hard_seek_threshold_ms
+             ? room
+             : at;
+}
+
+void mpx_plex_ws_set_local_position(MpxPlexClient *c, bool measured,
+                                    uint64_t position_ms) {
+  if (!c)
+    return;
+  c->ws_has_local_position = measured;
+  c->ws_local_position_ms = position_ms;
+}
+
 static MpxStatus acknowledge_state(MpxPlexClient *c, MpxStrSlice state,
                                    const MpxSyncEvent *event, uint64_t server) {
   MpxStrSlice ping, latency;
@@ -2340,7 +2413,11 @@ static MpxStatus acknowledge_state(MpxPlexClient *c, MpxStrSlice state,
     st = mpx_json_find_value(ping, "latencyCalculation", &latency);
   if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
     return st;
-  char tail[128] = {0};
+  char tail[160] = {0}, trip[40] = {0};
+  if (c->ws_round_trip_ms)
+    snprintf(trip, sizeof(trip), ",\"clientRtt\":%" PRIu32 ".%03u",
+             c->ws_round_trip_ms / 1000,
+             (unsigned)(c->ws_round_trip_ms % 1000));
   if (st == MPX_OK) {
     /* Validate decimal seconds but echo the original precision. */
     uint64_t ms;
@@ -2348,22 +2425,25 @@ static MpxStatus acknowledge_state(MpxPlexClient *c, MpxStrSlice state,
       return MPX_ERR_PARSE;
     int n = snprintf(tail, sizeof(tail),
                      ",\"ping\":{\"latencyCalculation\":%.*s,"
-                     "\"clientLatencyCalculation\":%" PRIu64 ".%03u}",
+                     "\"clientLatencyCalculation\":%" PRIu64 ".%03u%s}",
                      (int)latency.len, latency.ptr, event->now_ms / 1000,
-                     (unsigned)(event->now_ms % 1000));
+                     (unsigned)(event->now_ms % 1000), trip);
     if (n < 0 || (size_t)n >= sizeof(tail))
       return MPX_ERR_BUFFER_TOO_SMALL;
   }
-  char json[320];
+  uint64_t position = reported_position(c, event, server);
+  char json[384];
   int n =
       snprintf(json, sizeof(json),
                "{\"State\":{\"playstate\":{\"paused\":%s,\"position\":%" PRIu64
                ".%03u,\"doSeek\":false},\"ignoringOnTheFly\":"
                "{\"client\":0,\"server\":%" PRIu64 "}%s}}",
-               event->paused ? "true" : "false", event->position_ms / 1000,
-               (unsigned)(event->position_ms % 1000), server, tail);
+               event->paused ? "true" : "false", position / 1000,
+               (unsigned)(position % 1000), server, tail);
   if (n < 0 || (size_t)n >= sizeof(json))
     return MPX_ERR_BUFFER_TOO_SMALL;
+  if (tail[0])
+    c->ws_stamp_pending = true;
   return send_json(c, json, (size_t)n);
 }
 
@@ -2436,6 +2516,10 @@ static MpxStatus decode_frame(MpxPlexClient *c, const MpxSyncState *sync,
       mpx_json_find_value(playstate, "position", &pos) != MPX_OK ||
       milliseconds(pos, &event.position_ms) != MPX_OK)
     return MPX_ERR_PARSE;
+  measure_latency(c, state, now);
+  /* The room played on while this frame was on its way. */
+  if (!event.paused)
+    event.position_ms += c->ws_forward_ms;
   MpxStrSlice author;
   if (mpx_json_find_value(playstate, "setBy", &author) == MPX_OK &&
       author.len && author.ptr[0] == '"') {

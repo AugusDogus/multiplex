@@ -54,7 +54,8 @@ type Member = {
   username: string;
   userId: number;
   isReady: boolean | null;
-  clientTime: number;
+  /** The client's own stamp and when it came. Handed back once, as SyncPlay's server does. */
+  stamp: { readonly sent: number; readonly arrivedMs: number } | undefined;
 };
 function createRoom(id: string, host: number, url: URL, input: typeof RoomFields.Type) {
   const users = new Set([host, ...(input.users ?? [])]);
@@ -86,6 +87,9 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
   }
   function state(peer: Socket, author?: Socket, ack = 0, doSeek = false) {
     const mine = author === peer;
+    const member = peers.get(peer);
+    const stamp = member?.stamp;
+    if (member) member.stamp = undefined;
     peer.send(
       JSON.stringify({
         State: {
@@ -95,7 +99,10 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
           ping: {
             serverRtt: 0,
             latencyCalculation: Date.now() / 1000,
-            clientLatencyCalculation: peers.get(peer)?.clientTime ?? 0,
+            // The time the stamp waited here is not network delay.
+            clientLatencyCalculation: stamp
+              ? stamp.sent + (performance.now() - stamp.arrivedMs) / 1000
+              : 0,
           },
         },
       }),
@@ -120,7 +127,7 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
   function join(peer: Socket, username: string) {
     const { userId } = peer.data;
     if (!users.has(userId)) return peer.close(1008, "Join the room first");
-    peers.set(peer, { username, userId, isReady: null, clientTime: 0 });
+    peers.set(peer, { username, userId, isReady: null, stamp: undefined });
     peer.send(JSON.stringify({ Hello: { version: "1.6.4", room: { name: id }, username } }));
     presence(username, "joined");
     state(peer);
@@ -142,7 +149,8 @@ function createRoom(id: string, host: number, url: URL, input: typeof RoomFields
     }
     if ("State" in frame) {
       const { playstate, ignoringOnTheFly: counters, commandId: claim, ping } = frame.State;
-      member.clientTime = ping?.clientLatencyCalculation ?? 0;
+      if (ping?.clientLatencyCalculation)
+        member.stamp = { sent: ping.clientLatencyCalculation, arrivedMs: performance.now() };
       // Legacy observers echo server ticks with client=0. Relays must not become new claims.
       const ack = counters?.client ?? 0;
       if (claim === undefined && counters && ack === 0) return;

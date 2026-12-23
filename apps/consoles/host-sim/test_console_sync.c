@@ -395,6 +395,8 @@ typedef struct Client {
   MpxSockNetContext *net_ctx;
   MpxMediaPlayer *player;
   MpxAppConfig cfg;
+  MpxStatus (*submit)(void *ctx, const MpxDrawList *list);
+  uint64_t frames;
 } Client;
 
 static MpxPs4Context g_ps4;
@@ -499,9 +501,22 @@ static bool ws_origin_is(const char *https_origin) {
          strcmp(g_a_ws_origin + 6, https_origin + 8) == 0;
 }
 
+/* Rasterizing 1080p under ASan costs over 100 ms, which would leave the rooms
+ * running at 7 fps. Present one frame in ten, and every one with input. */
+static MpxStatus skip_drawlist(void *ctx, const MpxDrawList *list) {
+  (void)ctx;
+  (void)list;
+  return MPX_OK;
+}
+
 static void frame(Client *c, uint32_t buttons, uint64_t now_us) {
+  enum { PRESENT_EVERY = 10 };
   MpxInputState input = {0};
   input.buttons_pressed = buttons;
+  if (c->submit == NULL)
+    c->submit = c->hal.gfx.submit_drawlist;
+  bool present = buttons != 0u || c->frames++ % PRESENT_EVERY == 0u;
+  c->hal.gfx.submit_drawlist = present ? c->submit : skip_drawlist;
   mpx_console_app_frame(c->s, &c->hal, &c->cfg, input, now_us);
 }
 

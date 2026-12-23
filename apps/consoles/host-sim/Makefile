@@ -47,9 +47,6 @@ TARGET := $(BUILD_DIR)/mpx-host-sim
 SYNC_TEST := $(BUILD_DIR)/test-console-sync
 SYNC_TEST_SRCS := $(CURDIR)/test_console_sync.c $(CURDIR)/../ps4/ps4_hal.c \
 	$(CURDIR)/../switch/switch_hal.c
-SYNC_TEST_DEPS := $(SYNC_TEST_SRCS) $(CURDIR)/../console_app.h $(CURDIR)/../console_artwork.h \
-	$(CURDIR)/../ps4/ps4_hal.h $(CURDIR)/../switch/switch_hal.h \
-	$(CURDIR)/test-console-sync.sh $(CORE_SRCS) $(TLS_SRCS) Makefile
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer
 
@@ -57,20 +54,37 @@ SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 
 all: $(TARGET)
 
-$(TARGET): $(HOST_SRCS) $(CURDIR)/avcodec_decode.h $(CURDIR)/../cinema.h $(CORE_DIR)/include/mpx_font_atlas.h $(CORE_SRCS) $(TLS_SRCS) Makefile
-	@mkdir -p $(BUILD_DIR) $(OUT_DIR)
-	$(CC) $(CFLAGS) -I$(CORE_DIR)/include $(AV_CFLAGS) $(TLS_CFLAGS) \
-		$(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(AV_LIBS) $(TLS_LIBS) -lm -o $@
+# One object per source, so `make -j` compiles in parallel and an edit only
+# rebuilds what it touches.
+REL_FLAGS = $(CFLAGS) -I$(CORE_DIR)/include $(AV_CFLAGS) $(TLS_CFLAGS)
+SAN_FLAGS = $(CFLAGS) $(SANITIZE) -DMPX_HOST_CONTRACT_CHECK \
+	-I$(CORE_DIR)/include $(TLS_CFLAGS) $(shell pkg-config --cflags openssl)
+REL_OBJS := $(patsubst %.c,$(BUILD_DIR)/rel/%.o,\
+	$(notdir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS)))
+SAN_OBJS := $(patsubst %.c,$(BUILD_DIR)/san/%.o,\
+	$(notdir $(CORE_SRCS) $(TLS_SRCS) $(SYNC_TEST_SRCS)))
+vpath %.c $(sort $(dir $(CORE_SRCS) $(TLS_SRCS) $(HOST_SRCS) $(SYNC_TEST_SRCS)))
 
-$(SYNC_TEST): $(SYNC_TEST_DEPS)
+$(BUILD_DIR)/rel/%.o: %.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(REL_FLAGS) -MMD -c $< -o $@
+
+$(BUILD_DIR)/san/%.o: %.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SAN_FLAGS) -MMD -c $< -o $@
+
+-include $(wildcard $(BUILD_DIR)/rel/*.d $(BUILD_DIR)/san/*.d)
+
+$(TARGET): $(REL_OBJS)
+	@mkdir -p $(OUT_DIR)
+	$(CC) $(REL_OBJS) $(AV_LIBS) $(TLS_LIBS) -lm -o $@
+
+$(SYNC_TEST): $(SAN_OBJS)
 ifeq ($(TLS_SRCS),)
 	$(error make test needs Mbed TLS (mbedtls, mbedx509, mbedcrypto) visible to pkg-config)
 endif
-	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(SANITIZE) -DMPX_HOST_CONTRACT_CHECK -I$(CORE_DIR)/include \
-		$(TLS_CFLAGS) $(shell pkg-config --cflags openssl) \
-		$(CORE_SRCS) $(TLS_SRCS) $(SYNC_TEST_SRCS) \
-		$(TLS_LIBS) $(shell pkg-config --libs openssl) -lm -o $@
+	$(CC) $(SANITIZE) $(SAN_OBJS) $(TLS_LIBS) $(shell pkg-config --libs openssl) \
+		-lm -o $@
 
 test: $(SYNC_TEST)
 	sh $(CURDIR)/test-console-sync.sh $(SYNC_TEST)

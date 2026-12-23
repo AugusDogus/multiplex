@@ -267,6 +267,7 @@ static void server_sidebar(int fd, char *req, size_t used, size_t cap) {
 
 /* Returns false when the main thread asked the server to stop. */
 static bool server_handle(int fd) {
+  static bool decided;
   char req[8192];
   size_t used = 0u;
   req[0] = '\0';
@@ -312,8 +313,13 @@ static bool server_handle(int fd) {
                    "PMS hero or poster dimensions");
       server_respond(fd, "200 OK", "image/jpeg", jpeg_420, sizeof(jpeg_420));
     }
+  } else if (strstr(req, "GET /video/:/transcode/universal/decision?")) {
+    decided = strstr(req, "hasMDE=1&") != NULL &&
+              strstr(req, "X-Plex-Platform: Web\r\n") != NULL;
+    server_respond(fd, "200 OK", "application/json", "{}", 2u);
   } else if (strncmp(req, "GET /video/:/transcode/universal/start.m3u8?", 44) ==
              0) {
+    SERVER_CHECK(decided, "Plex start.m3u8 only requested after a decision");
     const char *eol = strstr(req, " HTTP/1.1\r\n");
     const char *wait = strstr(req, "waitForSegments=1");
     SERVER_CHECK(wait != NULL && eol != NULL && wait < eol,

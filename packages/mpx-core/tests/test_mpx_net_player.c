@@ -375,6 +375,7 @@ static void library_page(int fd, const char *req) {
 
 static bool handle_request(int fd) {
   static unsigned stops;
+  static char decided[2048];
   char req[4096] = {0};
   size_t used = 0;
   while (!strstr(req, "\r\n\r\n")) {
@@ -454,10 +455,20 @@ static bool handle_request(int fd) {
                          "duration=120000 ")) {
     send_text(fd, "HTTP/1.1 204 No Content\r\n\r\n");
   } else if (strstr(req, "GET /video/:/transcode/universal/decision?")) {
-    assert(strstr(req, "hasMDE=1&") &&
-           strstr(req, "X-Plex-Platform: Console\r\n"));
+    const char *query = strstr(req, "decision?hasMDE=1&");
+    assert(query && strstr(req, "X-Plex-Platform: Web\r\n"));
+    query += strlen("decision?hasMDE=1&");
+    snprintf(decided, sizeof(decided), "%.*s", (int)strcspn(query, " "), query);
     respond(fd, "{\"MediaContainer\":{\"generalDecisionCode\":1001}}");
   } else if (strstr(req, "GET /video/:/transcode/universal/start.m3u8?")) {
+    /* As a real PMS: 400 until this very query has been decided. */
+    const char *query = strstr(req, "start.m3u8?") + strlen("start.m3u8?");
+    assert(strstr(req, "X-Plex-Platform: Web\r\n"));
+    if (strlen(decided) != strcspn(query, " ") ||
+        strncmp(decided, query, strlen(decided))) {
+      send_text(fd, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+      return false;
+    }
     if (strstr(req, "X-Plex-Token=expired-playlist ")) {
       send_text(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
       return false;
@@ -736,6 +747,10 @@ static MpxStatus transcode_request(void *ctx, const char *method,
     assert(!strcmp(headers, origins->headers[i]));
     origins->attempts[i]++;
     resp->status_code = origins->status[i];
+    return MPX_OK;
+  }
+  if (strstr(url, "/decision?")) {
+    resp->status_code = 200;
     return MPX_OK;
   }
   const char playlist[] = "#EXTM3U\n#EXTINF:2,\n/clip.ts\n#EXT-X-ENDLIST\n";
@@ -1275,6 +1290,66 @@ static void test_live_sync(void) {
   assert(mpx_plex_ws_poll(&c, 2000, &event) == MPX_ERR_PARSE && !live.sent[0]);
 }
 
+/* spec/conformance/README.md, "Answering server ticks" and "Network delay". */
+static void test_live_ticks(void) {
+  LiveSync live = {0};
+  uint8_t buf[512];
+  MpxPlexClient c = {
+      .ws_connected = true,
+      .ws_handle = 1,
+      .net = {.ctx = &live, .ws_poll = live_poll, .ws_send = live_send},
+      .io_buf = buf,
+      .io_cap = sizeof(buf)};
+  MpxSyncEvent event;
+  const char *tick =
+      "{\"State\":{\"playstate\":{\"paused\":false,\"position\":100},"
+      "\"ping\":{\"latencyCalculation\":9,\"clientLatencyCalculation\":5.0,"
+      "\"serverRtt\":0.02}}}";
+  live.frame = tick;
+  c.ws_stamp_pending = true;
+  mpx_plex_ws_set_local_position(&c, true, 100200);
+  OK(mpx_plex_ws_poll(&c, 5100, &event));
+  /* 100 ms round trip: half of it, plus the 80 ms the server does not see. */
+  assert(c.ws_round_trip_ms == 100 && c.ws_forward_ms == 130 &&
+         event.position_ms == 100130);
+  assert(strstr(live.sent, "\"position\":100.200,") &&
+         strstr(live.sent, "\"clientRtt\":0.100"));
+  /* The average moves by 15% of the new sample. */
+  live.frame = tick;
+  OK(mpx_plex_ws_poll(&c, 5200, &event));
+  assert(c.ws_round_trip_ms == 200 && c.ws_forward_ms == 238);
+  /* A player further than 400 ms off must not drag the room to it. */
+  live.frame = tick;
+  mpx_plex_ws_set_local_position(&c, true, 90000);
+  OK(mpx_plex_ws_poll(&c, 5100, &event));
+  assert(strstr(live.sent, "\"position\":100.") &&
+         !strstr(live.sent, "\"position\":90.000"));
+  /* Nothing measured, paused, or a peer's change: echo the room. */
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":true,\"position\":100}}}";
+  mpx_plex_ws_set_local_position(&c, true, 100100);
+  OK(mpx_plex_ws_poll(&c, 5200, &event));
+  assert(event.position_ms == 100000 &&
+         strstr(live.sent, "\"position\":100.000,"));
+  /* A repeated stamp is old, not slow: this frame answered without one. */
+  c.ws_stamp_pending = false;
+  live.frame = tick;
+  uint32_t before = c.ws_forward_ms;
+  OK(mpx_plex_ws_poll(&c, 60000, &event));
+  assert(c.ws_forward_ms == before);
+  uint64_t forward = c.ws_forward_ms;
+  live.frame = "{\"State\":{\"playstate\":{\"paused\":false,\"position\":100},"
+               "\"ignoringOnTheFly\":{\"server\":4}}}";
+  OK(mpx_plex_ws_poll(&c, 5300, &event));
+  assert(event.position_ms == 100000 + forward &&
+         !strstr(live.sent, "\"position\":100.100,"));
+  /* A stamp from another clock is not a network. */
+  live.frame =
+      "{\"State\":{\"playstate\":{\"paused\":false,\"position\":1},"
+      "\"ping\":{\"clientLatencyCalculation\":999,\"serverRtt\":0}}}";
+  OK(mpx_plex_ws_poll(&c, 5400, &event));
+  assert(c.ws_forward_ms == forward);
+}
+
 static MpxStatus room_request(void *ctx, const char *method, const char *url,
                               const char *headers, const uint8_t *body,
                               size_t len, uint8_t *buf, size_t cap,
@@ -1389,6 +1464,17 @@ static void test_rooms(void) {
               "\"sourceUri\":5}]}";
   OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
   assert(!count);
+  /* Plex keeps listing a closed room to everyone who was invited. */
+  c.account_id = 7;
+  c.net.ctx = "{\"rooms\":["
+              "{\"id\":\"closed\",\"createdBy\":9,\"users\":[{\"id\":7}]},"
+              "{\"id\":\"mine\",\"createdBy\":7,\"users\":[{\"id\":7}]},"
+              "{\"id\":\"open\",\"createdBy\":9,\"users\":[{\"id\":7},"
+              "{\"id\":9,\"title\":\"Sam\"}]}]}";
+  OK(mpx_plex_list_rooms(&c, base, rooms, 2, &count));
+  assert(count == 2 && !strcmp(rooms[0].code, "mine") &&
+         mpx_plex_room_host(&rooms[0]) == 7 && !strcmp(rooms[1].code, "open") &&
+         mpx_plex_room_host(&rooms[1]) == 9);
   c.net.ctx = "{\"id\":\"created\",\"title\":\"A \\\"movie\\\" \\\\ test\\n\","
               "\"sourceUri\":\"server://id/library/metadata/102\","
               "\"syncplayHost\":\"sp2.plex.tv\"}";
@@ -1776,7 +1862,6 @@ static void test_tls(const char *ca_file, const char *cert, const char *key) {
 typedef struct LiveQuirksHttp {
   int dvr_403_hits;
   int legacy_epg_hits;
-  int decision_hits;
   int start_hits;
 } LiveQuirksHttp;
 
@@ -1786,6 +1871,7 @@ static MpxStatus live_quirks_http(void *ctx, const char *method,
                                   uint8_t *out, size_t cap,
                                   MpxHttpResponse *resp) {
   (void)method;
+  (void)headers;
   (void)body;
   (void)body_len;
   LiveQuirksHttp *q = ctx;
@@ -1815,12 +1901,6 @@ static MpxStatus live_quirks_http(void *ctx, const char *method,
     q->legacy_epg_hits++;
     payload = "<html>404 Not Found</html>";
     resp->status_code = 404;
-  } else if (strstr(url, "/video/:/transcode/universal/decision")) {
-    q->decision_hits++;
-    assert(strstr(url, "hasMDE=1") != NULL);
-    assert(headers && strstr(headers, "X-Plex-Platform: Console") != NULL);
-    payload = "{\"MediaContainer\":{\"generalDecisionCode\":1001}}";
-    resp->status_code = 200;
   } else {
     resp->status_code = 404;
   }
@@ -1837,7 +1917,6 @@ static MpxStatus fake_media_open_count(void *ctx, MpxMediaKind kind,
   (void)start;
   LiveQuirksHttp *q = ctx;
   q->start_hits++;
-  assert(q->decision_hits == 1);
   assert(strstr(url, "directPlay=0") != NULL);
   assert(strstr(url, "directStream=1") != NULL);
   assert(strstr(url, "videoQuality=100") != NULL);
@@ -1874,12 +1953,12 @@ static void test_live_pms_quirks(void) {
                        .open_stream = fake_media_open_count,
                        .play = fake_media_play_ok};
   OK(mpx_plex_start_playback(&c, &media, "383633", MPX_MEDIA_MOVIE, 0));
-  assert(state.decision_hits == 1 && state.start_hits == 1);
+  assert(state.start_hits == 1);
   strcpy(c.auth_base_url, "https://plex.tv");
   strcpy(c.server_base_url, "http://pms.test");
   assert(mpx_plex_start_playback(&c, &media, "383633", MPX_MEDIA_MOVIE, 0) ==
          MPX_ERR_INVALID_ARG);
-  assert(state.decision_hits == 1 && state.start_hits == 1);
+  assert(state.start_hits == 1);
 }
 
 typedef struct {
@@ -2165,6 +2244,7 @@ int main(int argc, char **argv) {
   test_pending_stop_and_catchup();
   test_two_pending_stops();
   test_live_sync();
+  test_live_ticks();
   test_liveness();
   test_live_claim();
   test_sync_endpoints();
