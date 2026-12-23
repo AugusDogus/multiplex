@@ -114,6 +114,7 @@ struct DetailView: View {
                 titleBlock
             }
             if !isMusic { actions }
+            downloadLine
         }
         .padding(.horizontal, theme.edgeInset)
         .padding(.top, theme.gap)
@@ -195,6 +196,21 @@ struct DetailView: View {
 
     private var libraryTitle: String? {
         shown.librarySectionTitle ?? app.libraryRef(for: shown).flatMap { app.section(for: $0)?.title }
+    }
+
+    /// Where this item's copy stands; the menu starts, cancels and removes it.
+    @ViewBuilder private var downloadLine: some View {
+        if let entry = app.downloads.entry(for: shown.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier) {
+            let (text, color) = switch entry.status {
+            case let .preparing(progress): ("Preparing, \(Int((progress * 100).rounded()))%", theme.palette.textSecondary.color)
+            case let .downloading(progress): ("Downloading, \(Int((progress * 100).rounded()))%", theme.palette.textSecondary.color)
+            case .completed: ("Downloaded to this device", theme.palette.textSecondary.color)
+            case let .failed(message): (message, theme.palette.warning.color)
+            }
+            Text(text)
+                .font(theme.font(.caption).monospacedDigit())
+                .foregroundStyle(color)
+        }
     }
 
     private var actions: some View {

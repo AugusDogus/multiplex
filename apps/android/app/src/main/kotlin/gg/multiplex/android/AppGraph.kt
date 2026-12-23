@@ -16,6 +16,7 @@ import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.syncplay.OkHttpSyncPlayTransport
 import gg.multiplex.core.together.TogetherClient
 import kotlinx.coroutines.CoroutineScope
@@ -90,6 +91,7 @@ class AppGraph(context: Context) {
     val auth = PlexAuth(plex, http)
     val discovery = Discovery(plex, http)
     val library = LibraryClient(http)
+    val conversions = OfflineConversions(http)
     val together = TogetherClient(plex, http)
     val plexHome = PlexHomeClient(plex, http)
     val friends = FriendsClient(plex, http)

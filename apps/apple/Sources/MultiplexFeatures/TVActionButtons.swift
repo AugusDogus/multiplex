@@ -22,7 +22,7 @@ struct DownloadActionButton: View {
     var body: some View {
         if let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier) {
             switch entry.status {
-            case let .downloading(progress):
+            case let .preparing(progress), let .downloading(progress):
                 Button {
                     app.downloads.cancelDownload(key: entry.key)
                 } label: {
@@ -54,7 +54,7 @@ struct DownloadActionButton: View {
             case .failed:
                 Button {
                     if let server = app.server {
-                        app.downloads.startDownload(item, server: server)
+                        app.downloads.startDownload(item, server: server, context: app.context)
                     }
                 } label: {
                     if iconOnly {
@@ -68,7 +68,7 @@ struct DownloadActionButton: View {
             }
         } else if item.firstPart != nil, item.playable == .video || item.playable == .audio, let server = app.server {
             Button {
-                app.downloads.startDownload(item, server: server)
+                app.downloads.startDownload(item, server: server, context: app.context)
             } label: {
                 if iconOnly {
                     Label("Download", systemImage: "arrow.down.circle")

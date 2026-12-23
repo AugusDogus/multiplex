@@ -73,7 +73,7 @@ private struct DownloadMenuItems: View {
     var body: some View {
         let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier)
         switch entry?.status {
-        case let .downloading(progress)?:
+        case let .preparing(progress)?, let .downloading(progress)?:
             Button("Cancel Download (\(Int((progress * 100).rounded()))%)", systemImage: "stop.circle") {
                 if let entry { app.downloads.cancelDownload(key: entry.key) }
             }
@@ -87,7 +87,7 @@ private struct DownloadMenuItems: View {
         case .failed?, nil:
             if item.playable == .video || item.playable == .audio, let server = app.server {
                 Button(entry == nil ? "Download" : "Retry Download", systemImage: "arrow.down.circle") {
-                    app.downloads.startDownload(item, server: server)
+                    app.downloads.startDownload(item, server: server, context: app.context)
                 }
             }
         }

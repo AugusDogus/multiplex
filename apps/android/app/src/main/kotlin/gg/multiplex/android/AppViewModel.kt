@@ -44,6 +44,7 @@ import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.offline.OfflineSync
 import gg.multiplex.core.offline.ProgressQueue
@@ -737,12 +738,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Offline downloads
 
-    /** Downloads the original file of a movie, episode or track into app storage. */
+    /** Downloads a movie, episode or track into app storage: the original file, or a converted copy when this device cannot play it. */
     fun download(server: VerifiedServer, item: MediaItem) {
         val scope = scopeOn(server) ?: return
         viewModelScope.launch {
             val full = if (item.firstPart == null) graph.library.metadata(server, item.ratingKey).valueOrNull() ?: item else item
             if (scopeOn(server) != scope) return@launch
+            if (OfflineConversions.isNeeded(full, decoders)) {
+                graph.downloads.startConverted(scope.key(full.ratingKey), server, full, graph.conversions)
+                return@launch
+            }
             when (val url = LibraryClient.downloadUrl(server, full)) {
                 is PlexResult.Err -> _notice.value = url.error.message
                 is PlexResult.Ok -> graph.downloads.start(scope.key(full.ratingKey), server.name, full, url.value)

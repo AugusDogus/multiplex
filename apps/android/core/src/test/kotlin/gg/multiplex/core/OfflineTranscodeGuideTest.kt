@@ -17,6 +17,7 @@ import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.offline.OfflineSync
 import gg.multiplex.core.offline.PendingProgress
 import gg.multiplex.core.offline.ProgressQueue
+import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
@@ -74,6 +75,32 @@ class OfflineTranscodeGuideTest {
         assertEquals("s-2", second.transcodeSession)
         val live = MediaItem(ratingKey = "9", key = "/livetv/9", type = "channel", title = "News", media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part("/livetv/9/live.m3u8", "m3u8")))))
         assertNull((ok(PlaybackPlanner.plan(identity, server, live, canDirectPlay, 0, Viewport(1f, 1f))).hls()).transcodeSession)
+    }
+
+    @Test
+    fun `a file this device cannot play is converted on the server, then dropped from its queue`() = runTest {
+        assertTrue(OfflineConversions.isNeeded(movie(), cannotDirectPlay))
+        assertFalse(OfflineConversions.isNeeded(movie(), canDirectPlay))
+        MockWebServer().use { pms ->
+            pms.start()
+            val conversions = OfflineConversions(PlexHttp(OkHttpClient(), identity))
+            val server = pms.verified()
+            pms.enqueue(json("""{"MediaContainer":{"DownloadQueue":[{"id":2,"status":"done"}]}}"""))
+            pms.enqueue(json("""{"MediaContainer":{"AddedQueueItems":[{"key":"/library/metadata/1","id":20}]}}"""))
+            val copy = ok(conversions.start(server, movie()))
+            assertEquals("mkv", copy.item.firstPart?.container)
+            assertEquals("aac", copy.item.media.first().audioCodec)
+            pms.enqueue(json("""{"MediaContainer":{"DownloadQueueItem":[{"id":20,"status":"processing","TranscodeSession":{"progress":40.0}}]}}"""))
+            pms.enqueue(json("""{"MediaContainer":{"DownloadQueueItem":[{"id":20,"status":"available"}]}}"""))
+            val progress = mutableListOf<Float>()
+            ok(conversions.await(server, copy, progress::add))
+            assertEquals(listOf(0.4f), progress)
+            assertEquals("/downloadQueue/2/item/20/media", ok(conversions.fileUrl(server, copy)).toHttpUrl().encodedPath)
+            pms.enqueue(MockResponse.Builder().code(204).build())
+            ok(conversions.discard(server, copy))
+            val sent = List(5) { pms.takeRequest().let { "${it.method} ${it.url.encodedPath}" } }
+            assertEquals(listOf("POST /downloadQueue", "POST /downloadQueue/2/add", "GET /downloadQueue/2/items/20", "GET /downloadQueue/2/items/20", "DELETE /downloadQueue/2/items/20"), sent)
+        }
     }
 
     @Test

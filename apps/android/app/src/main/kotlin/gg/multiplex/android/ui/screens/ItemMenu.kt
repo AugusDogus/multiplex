@@ -110,7 +110,7 @@ fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, do
             MenuEntry(
                 when (download) {
                     null, is DownloadState.Failed -> ItemAction.Download
-                    is DownloadState.Running -> ItemAction.CancelDownload
+                    is DownloadState.Preparing, is DownloadState.Running -> ItemAction.CancelDownload
                     is DownloadState.Done -> ItemAction.DeleteDownload
                 },
             ),

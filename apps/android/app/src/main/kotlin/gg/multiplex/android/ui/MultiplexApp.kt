@@ -57,6 +57,7 @@ import gg.multiplex.android.ui.screens.LoadingScreen
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
 import gg.multiplex.android.ui.screens.OfflineLibrary
 import gg.multiplex.android.ui.screens.SignInScreen
+import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.theme.Multiplex
 
 /** What the bottom chrome on screen covers, in px and with system insets, so a notice floats right above it. */
@@ -77,6 +78,7 @@ fun MultiplexApp(viewModel: AppViewModel) {
     val chrome = remember { BottomChrome() }
     val pip = (LocalActivity.current as? MainActivity)?.inPictureInPicture == true
     val online by viewModel.online.collectAsStateWithLifecycle()
+    val playback by viewModel.engine.status.collectAsStateWithLifecycle()
     CompositionLocalProvider(LocalNotice provides notice, LocalBottomChrome provides chrome, LocalPhotoOrigin provides viewModel.photoOrigin) {
         Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
             Screens(viewModel)
@@ -90,7 +92,9 @@ fun MultiplexApp(viewModel: AppViewModel) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
-                    OfflineBanner(visible = !online)
+                    // A downloaded video on screen needs no network, so there is nothing to wait for.
+                    val watchingDownload = chrome.playerPx != null && (playback as? PlaybackStatus.Active)?.nowPlaying?.local == true
+                    OfflineBanner(visible = !online && !watchingDownload)
                     if (notice != null) {
                         NoticeTimeout(notice)
                         MultiplexNotice(notice)

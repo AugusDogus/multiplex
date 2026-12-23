@@ -366,6 +366,7 @@ private fun DownloadLine(state: DownloadState?) {
     val palette = Multiplex.palette
     val (text, color) = when (state) {
         null -> return
+        is DownloadState.Preparing -> "Preparing, ${(state.fraction * 100).toInt()}%" to palette.textSecondary
         is DownloadState.Running -> (state.fraction?.let { "Downloading, ${(it * 100).toInt()}%" } ?: "Downloading") to palette.textSecondary
         is DownloadState.Done -> "Downloaded to this device" to palette.textSecondary
         is DownloadState.Failed -> state.error.message to palette.warning

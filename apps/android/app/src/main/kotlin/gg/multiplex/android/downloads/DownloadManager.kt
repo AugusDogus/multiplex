@@ -1,10 +1,14 @@
 package gg.multiplex.android.downloads
 
+import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexJson
+import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.flatMap
 import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.DownloadRecord
+import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,6 +34,9 @@ import java.security.MessageDigest
 
 /** Lifecycle of one offline copy, keyed by [DownloadKey] in [DownloadManager.states]. */
 sealed interface DownloadState {
+    /** The server is repackaging the file into one this device plays. */
+    data class Preparing(val fraction: Float) : DownloadState
+
     data class Running(val receivedBytes: Long, val totalBytes: Long?) : DownloadState {
         /** 0..1 when the server sent a length; null renders an indeterminate indicator. */
         val fraction: Float? get() = totalBytes?.takeIf { it > 0 }?.let { (receivedBytes.toFloat() / it).coerceIn(0f, 1f) }
@@ -47,7 +54,7 @@ sealed interface DownloadState {
 }
 
 /**
- * Downloads original media files for offline playback, scoped by Plex Home profile and server:
+ * Downloads original media files (or copies the server converts first) for offline playback, scoped by Plex Home profile and server:
  * `root/<profile>/<server>/<ratingKey>.<container>`. A copy is complete exactly when its
  * `<ratingKey>.json` [DownloadRecord] sits next to the media file; bytes stream into a `.part`
  * file first, so an interrupted download never looks done.
@@ -89,18 +96,48 @@ class DownloadManager(
     fun local(key: DownloadKey): DownloadState.Done? = _states.value[key] as? DownloadState.Done
 
     /** Starts downloading [item] from the authenticated [url]; a running or finished copy is kept. */
-    fun start(key: DownloadKey, serverName: String, item: MediaItem, url: String) {
+    fun start(key: DownloadKey, serverName: String, item: MediaItem, url: String) =
+        run(key, item) { fetch(DownloadRecord(key, serverName, item), url) }
+
+    /** Has the server repackage [item] first, then downloads that copy and drops it from the server. */
+    fun startConverted(key: DownloadKey, server: VerifiedServer, item: MediaItem, conversions: OfflineConversions) = run(key, item) {
+        _states.update { it + (key to DownloadState.Preparing(0f)) }
+        val copy = when (val started = conversions.start(server, item)) {
+            is PlexResult.Err -> return@run failed(item, started.error)
+            is PlexResult.Ok -> started.value
+        }
+        try {
+            val url = conversions.await(server, copy) { progress -> _states.update { it + (key to DownloadState.Preparing(progress)) } }
+                .flatMap { conversions.fileUrl(server, copy) }
+            when (url) {
+                is PlexResult.Err -> failed(item, url.error)
+                is PlexResult.Ok -> fetch(DownloadRecord(key, server.name, copy.item), url.value)
+            }
+        } catch (e: CancellationException) {
+            partFile(key, copy.item).delete()
+            throw e
+        } finally {
+            // Outlives a cancelled download, so the server never keeps converting for nobody. The copy
+            // expires on the server by itself if this fails.
+            scope.launch(io) { conversions.discard(server, copy) }
+        }
+    }
+
+    private fun failed(item: MediaItem, error: PlexError): DownloadState =
+        DownloadState.Failed(error as? PlexError.Download ?: PlexError.Download(item.ratingKey, error.message))
+
+    private fun run(key: DownloadKey, item: MediaItem, download: suspend () -> DownloadState) {
         if (key.ratingKey != item.ratingKey || key.profileUuid.isBlank() || key.serverMachineId.isBlank()) {
             val error = PlexError.Download(key.ratingKey, "Download ownership could not be verified. Reopen this item from your server and retry.")
             _states.update { it + (key to DownloadState.Failed(error)) }
             return
         }
         val existing = _states.value[key]
-        if (existing is DownloadState.Running || existing is DownloadState.Done) return
+        if (existing is DownloadState.Preparing || existing is DownloadState.Running || existing is DownloadState.Done) return
         _states.update { it + (key to DownloadState.Running(0, null)) }
         jobs[key] = scope.launch(io) {
             val outcome = try {
-                fetch(DownloadRecord(key, serverName, item), url)
+                download()
             } catch (e: CancellationException) {
                 partFile(key, item).delete()
                 throw e

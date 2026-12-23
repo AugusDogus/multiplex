@@ -81,7 +81,7 @@ public struct DownloadsView: View {
             }
             Spacer(minLength: 0)
             switch entry.status {
-            case .downloading:
+            case .preparing, .downloading:
                 Button("Cancel", systemImage: "xmark.circle") {
                     app.downloads.cancelDownload(key: entry.key)
                 }
@@ -91,7 +91,8 @@ public struct DownloadsView: View {
                 Button("Play", systemImage: "play.fill") {
                     app.playDownloaded(entry)
                 }
-                .multiplexButton(prominent: true)
+                .labelStyle(.iconOnly)
+                .multiplexButton(prominent: true, shape: .circle)
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     app.downloads.deleteDownload(key: entry.key)
                 }
@@ -100,7 +101,7 @@ public struct DownloadsView: View {
             case .failed:
                 if let server = app.server, server.machineIdentifier == entry.key.serverMachineIdentifier {
                     Button("Retry", systemImage: "arrow.clockwise") {
-                        app.downloads.startDownload(entry.item, server: server)
+                        app.downloads.startDownload(entry.item, server: server, context: app.context)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
@@ -128,10 +129,11 @@ public struct DownloadsView: View {
     @ViewBuilder
     private func statusLabel(for entry: DownloadEntry) -> some View {
         switch entry.status {
-        case let .downloading(progress):
+        case let .preparing(progress), let .downloading(progress):
+            let verb = if case .preparing = entry.status { "Preparing" } else { "Downloading" }
             VStack(alignment: .leading, spacing: theme.gap / 4) {
                 ProgressView(value: progress)
-                Text("Downloading \(Int((progress * 100).rounded()))%")
+                Text("\(verb) \(Int((progress * 100).rounded()))%")
                     .font(theme.font(.caption).monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
             }

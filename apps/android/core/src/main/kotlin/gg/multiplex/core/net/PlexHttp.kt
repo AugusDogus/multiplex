@@ -29,7 +29,7 @@ enum class HttpMethod { GET, POST, PUT, DELETE }
 /** Thin typed HTTP boundary over OkHttp. Every response is decoded here or rejected as a value. */
 class PlexHttp(
     private val client: OkHttpClient,
-    private val identity: ClientIdentity,
+    val identity: ClientIdentity,
 ) {
     suspend fun <T> json(
         operation: String,
