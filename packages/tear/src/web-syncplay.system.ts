@@ -96,7 +96,9 @@ export default test<Act, State, typeof hosts>({
     if (!page || !bob) return;
     if (page.screen === "ready") {
       expect(page.server, "signed-in-server").toEqual("Multiplex Local");
-      assert(page.tiles > 0, "home-has-tiles", "signed in, but the home screen shows no titles");
+      // A room is a page of its own, so Home is only there without one.
+      if (!page.room)
+        assert(page.tiles > 0, "home-has-tiles", "signed in, but the home screen shows no titles");
     }
     if (!page.room) return;
     w.collect("page-in-room");
