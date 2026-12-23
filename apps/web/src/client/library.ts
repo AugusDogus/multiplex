@@ -920,7 +920,9 @@ export const Library = {
       ),
       Effect.flatMap((href) => {
         const url = new URL(href);
-        const name = decodeURIComponent(url.pathname.split("/").at(-1) ?? "") || item.title;
+        // Part keys all end in `file.mkv`; the path on the server has the file's own name.
+        const path = item.Media?.[0]?.Part[0]?.file ?? decodeURIComponent(url.pathname);
+        const name = path.split(/[/\\]/).at(-1) || item.title;
         // A whole film can take a long time; only a stalled connection should give up.
         return requestBlob(op, url, {
           identity: ctx.identity,

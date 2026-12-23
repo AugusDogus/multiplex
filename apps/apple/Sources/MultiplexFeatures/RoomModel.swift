@@ -584,7 +584,10 @@ public final class RoomModel {
             }
         case let .hardSeek(target, paused):
             // The room's clock runs on past the end; a finished video stays finished.
-            if !paused, controller.state.status == .ended, target + 500 >= controller.state.durationMs ?? .max { return }
+            if !paused, controller.state.status == .ended, target + 500 >= controller.state.durationMs ?? .max {
+                sync = .inSync
+                return
+            }
             controller.setRate(1)
             controller.seek(toMs: target)
             if paused { controller.pause() } else { controller.play() }

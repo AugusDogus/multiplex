@@ -412,6 +412,8 @@ pub fn serve_catalog(
                     params.get("X-Plex-Platform").map(AsRef::as_ref),
                     Some("Web")
                 );
+                // A real server judges the header too, and refuses "linux".
+                assert_eq!(header("x-plex-platform:"), Some("web"));
                 json!({"MediaContainer":{"generalDecisionCode":1001,"transcodeDecisionCode":1001}})
             }
             ("GET", "/video/:/transcode/universal/stop") => {

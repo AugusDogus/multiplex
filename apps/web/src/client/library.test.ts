@@ -638,6 +638,15 @@ describe("page exit and downloads", () => {
     };
     const result = await run(Library.download(ctx, server, item));
     expect(Result.isSuccess(result) && result.success.filename).toBe("My File.mkv");
+    // Real part keys all end in `file.mkv`, whatever the file is called on the server.
+    const real: MediaItem = {
+      ...item,
+      Media: [
+        { Part: [{ key: "/library/parts/9/1/file.mkv", file: "/tv/Show/S1E1 - Pilot.mkv" }] },
+      ],
+    };
+    const named = await run(Library.download(ctx, server, real));
+    expect(Result.isSuccess(named) && named.success.filename).toBe("S1E1 - Pilot.mkv");
     expect(Result.isSuccess(result) && (await result.success.blob.text())).toBe("bytes");
     expect(calls[0]?.url.searchParams.has("X-Plex-Token")).toBe(false);
     expect(headers(calls[0]).get("X-Plex-Token")).toBe("server-token");

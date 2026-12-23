@@ -609,6 +609,8 @@ pub struct DesktopState {
     pub(crate) info_xml: InfoXml,
     /// Library on another server being opened, until that server connects or fails.
     opening: Option<Arc<PinnedSource>>,
+    /// Channel being tuned, which can take over ten seconds, until it plays or fails.
+    pub(crate) tuning: Option<String>,
     /// Index of the connected server in `servers`. Names are not unique, so never match on them.
     pub(crate) active_server: Option<usize>,
     /// Machine identifier of the connected server.
@@ -702,6 +704,7 @@ impl DesktopState {
             shared_key: None,
             info_xml: InfoXml::default(),
             opening: None,
+            tuning: None,
             active_server: None,
             machine_id: None,
             rooms_request: Arc::new(()),
@@ -1160,6 +1163,7 @@ impl DesktopState {
                         self.joining = None;
                         self.creating_room = false;
                         self.opening = None;
+                        self.tuning = None;
                         // Whatever this dialog was waiting for is not coming.
                         if matches!(
                             self.panel,
@@ -1434,6 +1438,7 @@ impl DesktopState {
                         surface.set_waker(wake.clone());
                     }
                     self.cinema = Cinema::new(surface, details);
+                    self.tuning = None;
                     self.panel = Panel::Closed;
                 }
                 Update::Setting(setting) => self.cinema.apply_setting(setting),

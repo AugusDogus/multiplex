@@ -454,6 +454,11 @@ impl DesktopState {
     }
 
     pub(crate) fn tune(&mut self, channel: &str) {
+        if self.tuning.is_some() {
+            return;
+        }
+        // A room keeps playing its own title and refuses at once.
+        self.tuning = self.room.room_id.is_empty().then(|| channel.to_owned());
         self.play_channel(channel);
     }
 

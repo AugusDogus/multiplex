@@ -1175,6 +1175,55 @@ fn home_watch_together_row_renders_active_rooms_and_joins_on_click()
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn a_channel_being_tuned_says_so_until_it_plays_or_fails() -> TestResult {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let (controller, commands, updates) = Controller::test_channels();
+    rt.state.mode = Mode::Online(controller);
+    rt.state.room = WatchTogetherState::empty("desktop", &[]);
+    let is_live = |item: &MediaItem| item.media_kind() == MediaKind::LiveTv;
+    let live = rt
+        .state
+        .shelves
+        .iter()
+        .position(|shelf| shelf.items.iter().any(is_live))
+        .ok_or("live shelf")?;
+    let shelf = &mut rt.state.shelves[live];
+    shelf.kind = MediaKind::LiveTv;
+    shelf.items.retain(is_live);
+    rt.state.open_library(Some(live));
+    let now = crate::net::now_ms();
+    let airing = serde_json::json!({
+        "airingId": "a", "channelKey": "live-ch-4-1", "title": "Evening News",
+        "subtitle": null, "seasonNumber": null, "episodeNumber": null,
+        "startsAtMs": now - 60_000, "endsAtMs": now + 3_600_000, "isLive": true
+    });
+    rt.state.guide = vec![serde_json::from_value(airing)?];
+    rt.frame(0.);
+    let tuning = |rt: &rune::Runtime<DesktopState>| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Tuning Evening News Live")
+    };
+    assert!(!tuning(&rt));
+    rt.click("airing-a");
+    rt.frame(0.);
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Play(_))));
+    assert!(tuning(&rt));
+    // A second press while waiting must not tune twice.
+    rt.click("airing-a");
+    assert!(!commands.try_iter().any(|c| matches!(c, Command::Play(_))));
+    updates
+        .send(Update::Status("No tuner".into()))
+        .map_err(|_| "status")?;
+    rt.update(|state, _| {
+        state.poll_live();
+    });
+    rt.frame(0.);
+    assert!(!tuning(&rt));
+    Ok(())
+}
+
 fn signed_in(id: u64) -> Account {
     serde_json::from_value(serde_json::json!({ "id": id })).unwrap_or_default()
 }

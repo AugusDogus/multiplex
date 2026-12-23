@@ -570,7 +570,16 @@ impl Client {
                 },
             )
             .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
-            .header("X-Plex-Platform", std::env::consts::OS)
+            // Live PMS answers a transcode request from "linux" or "macos" with HTTP 400, whatever
+            // platform its query names.
+            .header(
+                "X-Plex-Platform",
+                if path.starts_with("/video/:/transcode/") {
+                    "Web"
+                } else {
+                    std::env::consts::OS
+                },
+            )
             .header("X-Plex-Device", "Desktop")
             .header("X-Plex-Device-Name", "Multiplex Desktop")
             .header("X-Plex-Client-Identifier", &self.device);

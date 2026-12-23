@@ -156,4 +156,4 @@ interface PlaybackEngine {
 }
 
 /** How close to its end a video counts as finished. */
-private const val END_SLACK_MS = 500L
+internal const val END_SLACK_MS = 500L

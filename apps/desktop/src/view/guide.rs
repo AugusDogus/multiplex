@@ -124,7 +124,8 @@ fn grid(
                     .guide
                     .iter()
                     .filter(|airing| airing.channel_key == channel.channel_key);
-                programs(i, channel, airings, window, track)
+                let tuning = s.tuning.as_ref() == Some(&channel.channel_key);
+                programs(i, channel, airings, window, track, tuning)
             }));
     let mut guide = row()
         .key("guide-grid")
@@ -246,6 +247,7 @@ fn programs<'a>(
     airings: impl Iterator<Item = &'a EpgAiring>,
     window: GuideWindow,
     track: f32,
+    tuning: bool,
 ) -> El {
     let shown: Vec<_> = airings
         .filter_map(|airing| {
@@ -315,6 +317,12 @@ fn programs<'a>(
                     .font(font(TypeRole::Overline, 0.0))
                     .color(ink)
                     .truncate()
+            }))
+            .children((tuning && airing.is_live).then(|| {
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .label(format!("Tuning {}", channel.title))
+                    .child(spinner(space::XL).color(ink))
             }))
     }))
 }

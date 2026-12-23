@@ -190,7 +190,12 @@ impl Scope {
         }
     }
     pub fn list(&self) -> LocalResult<Vec<Saved>> {
-        self.list_in(&self.dir()?)
+        // Looking must not create a folder for every account that never saves anything.
+        let dir = self.path(&directory()?);
+        if !dir.try_exists()? {
+            return Ok(Vec::new());
+        }
+        self.list_in(&dir)
     }
     fn list_in(&self, dir: &Path) -> LocalResult<Vec<Saved>> {
         let mut rows = Vec::new();

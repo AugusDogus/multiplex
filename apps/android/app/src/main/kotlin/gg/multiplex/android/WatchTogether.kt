@@ -1,5 +1,6 @@
 package gg.multiplex.android
 
+import gg.multiplex.android.playback.END_SLACK_MS
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.net.PlexResult
@@ -137,6 +138,8 @@ object WatchTogether {
             machine.authority == Authority.Claimed -> SyncStatus.Syncing
             machine.paused -> SyncStatus.Paused
             local == null -> SyncStatus.Connected
+            // Finished: the room's clock runs on, and there is nothing left to catch up with.
+            local.durationMs?.let { local.positionMs >= it - END_SLACK_MS } == true -> SyncStatus.InSync
             local.paused || local.buffering || local.error != null -> SyncStatus.Syncing
             // Small drift shows as the arbiter's rate nudge; past the hard threshold the player is about to seek.
             machine.playbackRate != 1.0 -> SyncStatus.Syncing
