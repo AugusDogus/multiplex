@@ -26,6 +26,7 @@ import gg.multiplex.android.ui.tv.TvPage
 import gg.multiplex.android.ui.tv.TvSettings
 import gg.multiplex.android.ui.tv.TvStage
 import gg.multiplex.android.ui.tv.VIDEO
+import gg.multiplex.android.ui.tv.asksWho
 import gg.multiplex.android.ui.tv.averageOf
 import gg.multiplex.android.ui.tv.backStep
 import gg.multiplex.android.ui.tv.cardsOf
@@ -125,6 +126,14 @@ class TvPagesTest {
         assertEquals(BackStep.OpenMenu, backStep(0, menuOpen = false, menuByBack = false, pages = 1, atTop = true))
         assertEquals(BackStep.Exit, backStep(0, menuOpen = true, menuByBack = true, pages = 1, atTop = true))
         assertEquals("opened by pressing left, Back means never mind", BackStep.CloseMenu, backStep(0, menuOpen = true, menuByBack = false, pages = 1, atTop = true))
+    }
+
+    @Test
+    fun `who is watching is asked once after signing in, and not again of the profile picked`() {
+        assertFalse(asksWho(signedIn = false, askedAs = null, current = "augie"))
+        assertTrue(asksWho(signedIn = true, askedAs = null, current = "augie"))
+        assertTrue("still up while the PIN is typed", asksWho(signedIn = true, askedAs = "augie", current = "augie"))
+        assertFalse(asksWho(signedIn = true, askedAs = "augie", current = "kid"))
     }
 
     // Home

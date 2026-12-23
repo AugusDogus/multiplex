@@ -58,23 +58,34 @@ internal fun TvApp(viewModel: AppViewModel) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     // The picker follows signing in, never an ordinary launch, and goes once someone is chosen.
     var askWho by rememberSaveable { mutableStateOf(false) }
+    var askedAs by rememberSaveable { mutableStateOf<String?>(null) }
     CompositionLocalProvider(LocalPhotoOrigin provides viewModel.photoOrigin) {
         Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
             when (val p = phase) {
                 Phase.Starting -> TvConnecting("Starting Multiplex")
                 is Phase.Connecting -> TvConnecting(p.message)
                 is Phase.SignIn -> {
-                    LaunchedEffect(Unit) { askWho = true }
+                    LaunchedEffect(Unit) {
+                        askWho = true
+                        askedAs = null
+                    }
                     TvSignIn(p.step, viewModel::startLink)
                 }
                 is Phase.Failed -> TvFailure(viewModel, p)
                 // Everything under the shell belongs to one profile and one selected server.
-                is Phase.Ready -> key(p.home.scope) { TvShell(viewModel, p.home, askWho) { askWho = false } }
+                is Phase.Ready -> key(p.home.scope) {
+                    val asking = asksWho(askWho, askedAs, p.home.session.user.uuid)
+                    LaunchedEffect(asking) { if (asking) askedAs = p.home.session.user.uuid else askWho = false }
+                    TvShell(viewModel, p.home, asking) { askWho = false }
+                }
             }
             TvNotices(viewModel, Modifier.align(Alignment.BottomStart))
         }
     }
 }
+
+/** Whether to ask who is watching: after signing in, until the profile that was asked has given way to another. */
+internal fun asksWho(signedIn: Boolean, askedAs: String?, current: String): Boolean = signedIn && (askedAs == null || askedAs == current)
 
 @Composable
 private fun TvFailure(viewModel: AppViewModel, failure: Phase.Failed) {
@@ -201,6 +212,7 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
                         home.session.user,
                         nowPlaying = active?.nowPlaying?.takeIf { it.track == MediaTrack.Audio }?.title,
                         open = nav.menuOpen,
+                        active = layer == TvLayer.Menu,
                         nav.menuFocus,
                         onSelect = nav::select,
                         onProfile = { nav.openPanel(TvPanel.Account) },

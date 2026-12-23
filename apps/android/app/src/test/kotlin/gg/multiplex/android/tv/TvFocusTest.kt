@@ -28,14 +28,20 @@ import androidx.compose.ui.unit.dp
 import gg.multiplex.android.ui.tv.Direction
 import gg.multiplex.android.ui.tv.FocusRow
 import gg.multiplex.android.ui.tv.FocusSpot
+import gg.multiplex.android.ui.tv.MenuItem
+import gg.multiplex.android.ui.tv.PanelEntry
 import gg.multiplex.android.ui.tv.ShelfTitle
 import gg.multiplex.android.ui.tv.Tv
 import gg.multiplex.android.ui.tv.TvColumn
 import gg.multiplex.android.ui.tv.TvFocus
 import gg.multiplex.android.ui.tv.TvFocusScope
+import gg.multiplex.android.ui.tv.TvMenu
+import gg.multiplex.android.ui.tv.TvPage
+import gg.multiplex.android.ui.tv.TvPanelList
 import gg.multiplex.android.ui.tv.TvRow
 import gg.multiplex.android.ui.tv.TvTheme
 import gg.multiplex.android.ui.tv.focusSpot
+import gg.multiplex.core.auth.PlexUser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -207,6 +213,32 @@ class TvFocusTest {
         compose.waitForIdle()
         assertOneFocus()
         node("b1").assertIsFocused()
+    }
+
+    @Test
+    fun `the account panel takes focus from the open menu it covers, and gives it back`() {
+        val menu = TvFocus()
+        val panel = TvFocus()
+        var open by mutableStateOf(false)
+        val items = listOf(MenuItem(TvPage.Search, "Search"), MenuItem(TvPage.Home, "Home"))
+        compose.setContent {
+            TvTheme {
+                TvMenu(items, TvPage.Home, PlexUser(1, "u", "augie", "Augie"), null, open = true, active = !open, menu, {}, { open = true }, {}, {})
+                if (open) TvPanelList(panel, active = true, "Augie", listOf(PanelEntry("switch", "Switch") {}, PanelEntry("out", "Sign Out") {}))
+            }
+        }
+        press(Direction.Down)
+        compose.runOnIdle { open = true }
+        compose.waitForIdle()
+        assertOneFocus()
+        assertEquals("switch", panel.landed?.item)
+        press(Direction.Down)
+        assertEquals("out", panel.landed?.item)
+        val before = menu.current
+        compose.runOnIdle { open = false }
+        compose.waitForIdle()
+        assertOneFocus()
+        assertEquals(before, menu.landed)
     }
 
     @Test

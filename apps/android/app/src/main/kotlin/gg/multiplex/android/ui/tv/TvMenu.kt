@@ -97,6 +97,8 @@ internal fun TvMenu(
     /** The song playing behind the pages, which the menu leads back to. */
     nowPlaying: String?,
     open: Boolean,
+    /** Whether it has focus: not while a panel is over it. */
+    active: Boolean,
     focus: TvFocus,
     onSelect: (TvPage) -> Unit,
     onProfile: () -> Unit,
@@ -106,7 +108,7 @@ internal fun TvMenu(
     val rows = remember(items, nowPlaying == null) {
         (listOf(PROFILE) + items.map { it.page.key } + listOfNotNull(NOW_PLAYING.takeIf { nowPlaying != null })).map { FocusRow(it, listOf(it)) }
     }
-    TvFocusScope(focus, rows, active = open, Modifier.fillMaxHeight(), onEdge = { if (it == Direction.Right) onClose() }) {
+    TvFocusScope(focus, rows, active, Modifier.fillMaxHeight(), onEdge = { if (it == Direction.Right) onClose() }) {
         if (open) {
             OpenMenu(items, selected, user, nowPlaying, onSelect, onProfile, onNowPlaying)
         } else {
