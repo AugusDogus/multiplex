@@ -22,6 +22,7 @@ interface Entry {
   readonly parentRatingKey?: string;
   readonly grandparentRatingKey?: string;
   readonly year?: number;
+  readonly thumb?: string;
 }
 
 const described = new Set(["movie", "show", "season", "episode"]);
@@ -44,6 +45,8 @@ export function describe(entry: Entry) {
     studio: "Multiplex Pictures",
     audienceRating: 8.7,
     Genre: genresOf(entry),
+    // Backdrops reuse the poster, so pages that lay text over one can be checked.
+    ...(entry.thumb === undefined ? {} : { art: entry.thumb }),
     ...(entry.year === undefined ? {} : { originallyAvailableAt: `${entry.year}-06-15` }),
   };
 }
