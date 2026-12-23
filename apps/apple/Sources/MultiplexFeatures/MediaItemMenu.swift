@@ -17,14 +17,27 @@ struct MediaItemMenu: View {
         ["movie", "show", "season", "episode", "clip", "artist", "album", "track", "photo"].contains(item.type)
     }
 
+    #if os(tvOS)
+    /// A remote steps through every row, so ones that cannot be used are left out, and so are the
+    /// ones an item's own page has as buttons beside this menu.
+    private var showsUnavailable: Bool { false }
+    private var repeatsPageButtons: Bool { !onOwnPage }
+    /// The side panel also holds the whole summary, which the page cuts at three lines.
+    private var hasInfo: Bool { item.media?.isEmpty == false || item.summary?.isEmpty == false }
+    #else
+    private var showsUnavailable: Bool { true }
+    private var repeatsPageButtons: Bool { true }
+    private var hasInfo: Bool { item.media?.isEmpty == false }
+    #endif
+
     private var isVideo: Bool { ["movie", "show", "season", "episode", "clip"].contains(item.type) }
 
     var body: some View {
-        if isVideo {
+        if isVideo, repeatsPageButtons {
             Button(WatchTogetherCopy.title, systemImage: "person.2") { app.inviteToWatch(item) }
         }
-        if item.type != "photo", item.type != "artist" {
-            let canQueue = app.canQueue(item)
+        let canQueue = app.canQueue(item)
+        if item.type != "photo", item.type != "artist", canQueue || showsUnavailable {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                 Task { await app.enqueue(item, next: true) }
             }
@@ -37,7 +50,7 @@ struct MediaItemMenu: View {
         if PlexPlaylist.kind(for: item) != nil {
             Button("Add to Playlist", systemImage: "text.badge.plus") { app.router.sheet = .playlist(item) }
         }
-        if app.canWatchlist(item) {
+        if app.canWatchlist(item), repeatsPageButtons {
             let isOn = app.isOnWatchlist(item)
             Button(isOn ? "Remove from Watchlist" : "Add to Watchlist", systemImage: isOn ? "bookmark.slash" : "bookmark") {
                 Task { await app.toggleWatchlist(item) }
@@ -55,8 +68,10 @@ struct MediaItemMenu: View {
             }
         }
         DownloadMenuItems(app: app, item: item)
-        Button("Get Info", systemImage: "info.circle") { app.router.sheet = .info(item) }
-            .disabled(item.media?.isEmpty ?? true)
+        if hasInfo || showsUnavailable {
+            Button("Get Info", systemImage: "info.circle") { app.router.sheet = .info(item) }
+                .disabled(!hasInfo)
+        }
         if app.continueWatching.contains(where: { $0.ratingKey == item.ratingKey }) {
             Button("Remove from Continue Watching", systemImage: "xmark.circle") {
                 Task { await app.removeFromContinueWatching(item) }

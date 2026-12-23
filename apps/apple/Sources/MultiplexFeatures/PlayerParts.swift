@@ -96,6 +96,11 @@ struct SkipMarkerPill: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
+        #if os(tvOS)
+        Button(marker.kind == .credits ? "Skip Credits" : "Skip Intro", systemImage: "forward.end.fill", action: action)
+            .font(theme.font(.caption).weight(.semibold))
+            .multiplexGlassButton()
+        #else
         Button(action: action) {
             Label(marker.kind == .credits ? "Skip Credits" : "Skip Intro", systemImage: "forward.end.fill")
                 .font(theme.font(.caption).weight(.semibold))
@@ -105,6 +110,7 @@ struct SkipMarkerPill: View {
                 .multiplexGlass(in: Capsule(), interactive: true)
         }
         .multiplexPressStyle()
+        #endif
     }
 }
 
@@ -156,7 +162,7 @@ struct UpNextCard: View {
         }
         .padding(theme.gap / 2)
         .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius), interactive: true)
-        .frame(maxWidth: theme.posterWidth * 3)
+        .frame(maxWidth: theme.posterWidth * 3, alignment: .trailing)
     }
 
     private var headerText: String {

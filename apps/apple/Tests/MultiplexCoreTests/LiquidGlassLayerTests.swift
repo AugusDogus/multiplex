@@ -13,7 +13,7 @@ struct LiquidGlassLayerTests {
         "MultiplexRoom.swift": 2, // room panel, notice pill above it
         "PhotoLightboxView.swift": 1, // Close over the photo
         "PlaybackChrome.swift": 1, // round player buttons
-        "PlayerParts.swift": 3, // error card, skip pill, Up Next card
+        "PlayerParts.swift": 4, // error card, skip pill (touch and TV), Up Next card
         "PlayerScreen.swift": 4, // seek indicator, 2x badge, play, back and forward
         "RootView.swift": 2, // offline mini player, notice banner
         "TVPanel.swift": 1, // side panel

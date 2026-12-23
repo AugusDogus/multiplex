@@ -143,8 +143,9 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
             .scrollTargetBehavior(.viewAligned)
             .backToTop($position, isLoading: isLoading)
             .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight - Self.gridTop)
-            .offset(y: Self.gridTop)
+            // Reached from anywhere above, however few items it has.
             .focusSection()
+            .padding(.top, Self.gridTop)
             Group {
                 switch notice {
                 case nil: EmptyView()
@@ -171,9 +172,10 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
                 }
                 controls()
             }
-            .frame(height: TVFrame.action)
             .padding(.leading, TVFrame.inset)
-            .offset(y: Self.controlsTop)
+            .frame(width: TVFrame.screenWidth, height: TVFrame.action, alignment: .leading)
+            .focusSection()
+            .padding(.top, Self.controlsTop)
             trailing().frame(width: TVFrame.screenWidth, alignment: .topTrailing)
         }
     }

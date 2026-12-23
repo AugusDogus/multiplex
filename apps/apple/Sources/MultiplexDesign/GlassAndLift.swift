@@ -187,8 +187,17 @@ private struct ButtonBody<Surface: ViewModifier>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isFocused) private var isFocused
 
+    /// On Apple TV the accent marks focus, so it can only be on the focused button.
+    private var isFilled: Bool {
+        #if os(tvOS)
+        isFocused
+        #else
+        prominent
+        #endif
+    }
+
     private var foregroundColor: Color {
-        if prominent {
+        if isFilled {
             return theme.palette.onAccent.color
         }
         if configuration.role == .destructive {
@@ -210,15 +219,6 @@ private struct ButtonBody<Surface: ViewModifier>: View {
         sizedLabel
             .foregroundStyle(foregroundColor)
             .modifier(surface)
-            .overlay {
-                #if os(tvOS)
-                Capsule()
-                    .strokeBorder(
-                        MultiplexTokens.Focus.outlineColor.color,
-                        lineWidth: isFocused ? CGFloat(MultiplexTokens.Focus.outlineWidthPx) : 0
-                    )
-                #endif
-            }
             .scaleEffect(scale)
             .opacity(configuration.isPressed ? theme.palette.textSecondary.alpha : 1)
             .animation(
@@ -254,10 +254,15 @@ private struct ButtonBody<Surface: ViewModifier>: View {
 
 private struct ContentButtonSurface: ViewModifier {
     let prominent: Bool
+    #if os(tvOS)
+    @Environment(\.isFocused) private var isFilled
+    #else
+    private var isFilled: Bool { prominent }
+    #endif
     @Environment(\.multiplexTheme) private var theme
 
     func body(content: Content) -> some View {
-        if prominent {
+        if isFilled {
             content.background(theme.palette.accent.color, in: Capsule())
         } else {
             content
@@ -269,10 +274,15 @@ private struct ContentButtonSurface: ViewModifier {
 
 private struct GlassButtonSurface: ViewModifier {
     let prominent: Bool
+    #if os(tvOS)
+    @Environment(\.isFocused) private var isFilled
+    #else
+    private var isFilled: Bool { prominent }
+    #endif
     @Environment(\.multiplexTheme) private var theme
 
     func body(content: Content) -> some View {
-        if prominent {
+        if isFilled {
             content.background(theme.palette.accent.color, in: Capsule())
         } else {
             content

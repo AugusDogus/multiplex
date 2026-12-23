@@ -54,7 +54,9 @@ struct TVSpotlight: Equatable {
 extension AppModel {
     /// `item` as a title block and backdrop.
     func spotlight(for item: MediaItem, on source: VerifiedServer? = nil) -> TVSpotlight {
-        let backdrop = item.art ?? item.grandparentArt
+        // Music has covers, not backdrops: stretched across the page they only repeat the tile.
+        let isMusic = ["artist", "album", "track"].contains(item.type)
+        let backdrop = isMusic ? item.art ?? item.grandparentArt : item.backdropPath
         let runtime = item.type == "episode" || item.type == "movie" ? item.timeLeft : nil
         let facts = item.detailFacts.map { $0 == item.runtimeLabel ? (runtime ?? $0) : $0 }
         return TVSpotlight(
@@ -228,7 +230,9 @@ private struct TVAmbient: View {
 enum TVImage {
     static func load(_ url: URL) async -> UIImage? {
         guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
-        return await UIImage(data: data)?.byPreparingForDisplay()
+        guard let image = UIImage(data: data) else { return nil }
+        // Decoding ahead only saves a hitch, and it refuses some formats that still draw.
+        return await image.byPreparingForDisplay() ?? image
     }
 }
 

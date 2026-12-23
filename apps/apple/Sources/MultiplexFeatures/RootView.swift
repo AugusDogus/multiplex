@@ -57,6 +57,9 @@ struct SignInView: View {
                 Text(AppleScreenCopy.signInButton)
                     #if os(iOS)
                     .frame(maxWidth: .infinity)
+                    #else
+                    // A focused label can measure narrower than it draws, which cuts it short.
+                    .fixedSize()
                     #endif
             }
             .multiplexButton(prominent: true)

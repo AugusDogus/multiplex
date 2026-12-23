@@ -177,16 +177,17 @@ struct TVFriendPanel: View {
 private struct TVPlaylistPanel: View {
     let item: MediaItem
     @State private var name = ""
+    @State private var isNaming = false
     @State private var isSaving = false
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         TVPanel(title: "Add to Playlist", detail: item.detailTitle) {
-            TextField("New playlist name", text: $name)
-                .font(theme.font(.caption))
-                .onSubmit { save { await app.createPlaylist(titled: name, with: item) } }
+            TVPanelRow(title: "New Playlist", symbol: "plus") {
+                name = item.detailTitle
+                isNaming = true
+            }
             if let kind = PlexPlaylist.kind(for: item) {
                 ForEach(app.playlists(of: kind).filter { !$0.smart }) { playlist in
                     TVPanelRow(title: playlist.title, detail: playlist.leafCount.map(MediaFormat.itemCount), symbol: "list.bullet") {
@@ -194,6 +195,14 @@ private struct TVPlaylistPanel: View {
                     }
                 }
             }
+        }
+        .alert("New Playlist", isPresented: $isNaming) {
+            TextField("Playlist name", text: $name)
+            Button("Create") { save { await app.createPlaylist(titled: name, with: item) } }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\"\(item.title)\" will be its first item.")
         }
     }
 
