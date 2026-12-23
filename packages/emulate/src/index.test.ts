@@ -1040,3 +1040,31 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
     MediaContainer: { offset: 1, totalSize: 2, size: 1, Metadata: [{ ratingKey: "102" }] },
   });
 });
+
+const decodePin = S.decodeUnknownSync(S.Struct({ id: S.Int, authToken: S.NullOr(S.String) }));
+const decodeServers = S.decodeUnknownSync(
+  S.Array(S.Struct({ name: S.String, clientIdentifier: S.String, accessToken: S.String })),
+);
+
+test("the stress fixture's shared server answers as itself with its own token", async () => {
+  const stress = startEmulator(0, { fixture: "stress" });
+  try {
+    const at = (path: string, token: string, method = "GET") =>
+      fetch(new URL(path, stress.url), { method, headers: { "X-Plex-Token": token } });
+    const pin = decodePin(await (await at("/api/v2/pins", "", "POST")).json());
+    const { authToken } = decodePin(
+      await (await at(`/emulate/pins/${pin.id}/approve`, "", "POST")).json(),
+    );
+    const servers = decodeServers(await (await at("/api/v2/resources", authToken ?? "")).json());
+    const archive = servers.find((entry) => entry.name === "Multiplex Archive");
+    expect(archive).toBeDefined();
+    const token = archive?.accessToken ?? "";
+    expect(await (await at("/identity", token)).json()).toMatchObject({
+      MediaContainer: { machineIdentifier: archive?.clientIdentifier },
+    });
+    expect((await at("/library/sections", token)).status).toBe(200);
+    expect((await at("/library/sections", "archive.made-up")).status).toBe(401);
+  } finally {
+    await stress.stop();
+  }
+});

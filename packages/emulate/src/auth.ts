@@ -170,6 +170,18 @@ function user(id: number, authToken: string, admin: boolean, settings: readonly 
     },
   };
 }
+const archiveIdentifier = "multiplex-archive-pms";
+
+/** A shared server hands each account its own token, which names both. */
+export const ArchiveToken = {
+  of: (accountToken: string) => `archive.${accountToken}`,
+  /** Which server a token asks for, and the account behind it. */
+  resolve: (token: string, fixture: EmulateFixture) =>
+    fixture === "stress" && token.startsWith("archive.")
+      ? { machineIdentifier: archiveIdentifier, token: token.slice("archive.".length) }
+      : { machineIdentifier, token },
+} as const;
+
 export function resources(
   url: URL,
   accessToken: string,
@@ -216,21 +228,20 @@ export function resources(
       },
     ],
   };
+  const archive = {
+    ...primary,
+    name: "Multiplex Archive",
+    owned: false,
+    clientIdentifier: archiveIdentifier,
+  };
   // The stale fixture models one unreachable server. Healthy discovery also
   // advertises a shared server whose identity must be independently verified.
   if (stale) return [primary];
-  const healthy = [
-    primary,
-    {
-      ...primary,
-      name: "Multiplex Archive",
-      owned: false,
-      clientIdentifier: "multiplex-archive-pms",
-    },
-  ];
-  if (fixture !== "stress") return healthy;
+  if (fixture !== "stress") return [primary, archive];
   return [
-    ...healthy,
+    primary,
+    // Here the shared server is real: its own token answers as itself, with the same library.
+    { ...archive, accessToken: ArchiveToken.of(accessToken) },
     {
       ...primary,
       name: "Unreachable Home NAS (Offline Stress Test)",

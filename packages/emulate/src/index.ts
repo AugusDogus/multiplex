@@ -1,5 +1,5 @@
 import { Result, Schema as S } from "effect";
-import { auth, resources } from "./auth";
+import { ArchiveToken, auth, resources } from "./auth";
 import type { EmulateFixture } from "./catalog";
 import { library, machineIdentifier, streams } from "./media";
 import { rooms } from "./rooms";
@@ -54,7 +54,8 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     fault = { ...fault, dropNext: fault.dropNext - 1 };
     return true;
   }
-  async function route(req: Request, url: URL, token: string) {
+  async function route(req: Request, url: URL, sent: string) {
+    const { token, machineIdentifier: asked } = ArchiveToken.resolve(sent, fixture);
     const path = url.pathname;
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (req.method === "POST" && path === "/emulate/reset") {
@@ -88,9 +89,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     if (read) {
       if (path === "/identity") {
         const idForToken =
-          fixture === "stress" && token === "stress-offline-nas"
-            ? "multiplex-offline-nas"
-            : machineIdentifier;
+          fixture === "stress" && token === "stress-offline-nas" ? "multiplex-offline-nas" : asked;
         return Response.json({
           MediaContainer: { machineIdentifier: idForToken, size: 0, version: "1.40.0" },
         });
