@@ -37,9 +37,11 @@ public final class RoomModel {
     public private(set) var joiningRoomID: String?
     /// `Invited 2 friends` for ~2s after a successful in-room invite.
     public private(set) var inviteConfirmation: String?
-    private var roster: [Seat] = []
-    /// What the active room plays, for reopening its player after it was closed.
-    @ObservationIgnored private var roomItem: MediaItem?
+    public private(set) var roster: [Seat] = []
+    /// Whether the room was playing when it last said so, for the lobby's Join.
+    public private(set) var isRoomPlaying = false
+    /// What the active room plays, for its lobby and for reopening its player after it was closed.
+    public private(set) var roomItem: MediaItem?
     /// Loaded room media by `sourceUri`.
     private var mediaBySource: [String: Media] = [:]
 
@@ -49,6 +51,10 @@ public final class RoomModel {
     @ObservationIgnored var servers: [VerifiedServer] = []
     /// Makes `server` the active server before a room on it is joined.
     @ObservationIgnored var onRoomServer: (@MainActor (VerifiedServer) async -> Void)?
+    /// The room was joined and its lobby can show.
+    @ObservationIgnored var onJoined: (@MainActor () -> Void)?
+    /// The room was left or ended, so its lobby has nothing to show.
+    @ObservationIgnored var onLeft: (@MainActor () -> Void)?
     @ObservationIgnored weak var player: PlayerModel?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private var syncPlay: SyncPlaySession?
@@ -63,6 +69,12 @@ public final class RoomModel {
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
     @ObservationIgnored private var mediaTask: Task<Void, Never>?
+    /// iPhone and iPad wait in the lobby page until playback starts; Apple TV waits in the player.
+    #if os(iOS)
+    private static let opensPlayerOnJoin = false
+    #else
+    private static let opensPlayerOnJoin = true
+    #endif
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
 
     init(context: PlexContext) {
@@ -149,7 +161,7 @@ public final class RoomModel {
     public func join(_ id: String) async {
         if isActive, room?.id == id {
             // Rejoining would leave first, and a host leaving ends the room for everyone.
-            reopenPlayer()
+            if let onJoined { onJoined() } else { reopenPlayer() }
             return
         }
         guard let session else { return }
@@ -168,6 +180,7 @@ public final class RoomModel {
             self.error = error
             return false
         }
+        await reloadRoom()
         inviteConfirmation = WatchTogetherCopy.invited(friendIDs.count)
         inviteReset?.cancel()
         inviteReset = Task { [weak self] in
@@ -176,6 +189,19 @@ public final class RoomModel {
             self.inviteConfirmation = nil
         }
         return true
+    }
+
+    /// Reloads who is invited to the active room. A failure keeps the last known list.
+    func reloadRoom() async {
+        guard let session, let current = room else { return }
+        do throws(PlexError) {
+            let loaded = try await Together.get(context, session: session, id: current.id)
+            guard room?.id == loaded.id else { return }
+            room = loaded
+            rooms = rooms.map { $0.id == loaded.id ? loaded : $0 }
+        } catch {
+            Self.log.error("Room \(current.id, privacy: .public) not refreshed: \(error.description, privacy: .public)")
+        }
     }
 
     /// Resolves the room's media on any discovered server and loads it before joining SyncPlay,
@@ -220,10 +246,11 @@ public final class RoomModel {
             player?.isRoomActive = true
             error = nil
             if let player {
-                player.prepareForRoom(item)
+                player.prepareForRoom(item, presenting: Self.opensPlayerOnJoin)
                 awaitReadiness(of: player, then: syncPlay)
                 reportReadiness(of: player, to: syncPlay)
             }
+            onJoined?()
         } catch {
             self.error = error
             resetLocalState()
@@ -256,7 +283,7 @@ public final class RoomModel {
             player.isFullScreen = true
             return
         }
-        player.prepareForRoom(roomItem)
+        player.prepareForRoom(roomItem, presenting: true)
         awaitReadiness(of: player, then: syncPlay)
     }
 
@@ -368,6 +395,23 @@ public final class RoomModel {
         }
     }
 
+    /// Ends a room this account hosts, from its card on Home.
+    func remove(_ target: Room) async {
+        if room?.id == target.id { return leave() }
+        guard let session else { return }
+        do throws(PlexError) {
+            try await Together.remove(context, session: session, id: target.id)
+            rooms.removeAll { $0.id == target.id }
+        } catch {
+            self.error = error
+        }
+        await refreshRooms()
+    }
+
+    func isHosted(_ room: Room) -> Bool {
+        session.map { WatchTogether.isHost(of: room, userID: $0.user.id) } ?? false
+    }
+
     /// Leaves any room and forgets the account's room list (sign-out, profile switch).
     func reset() {
         leave()
@@ -393,10 +437,16 @@ public final class RoomModel {
         inviteConfirmation = nil
         playerReady = false
         if syncPlay != nil { player?.controller.setRate(1) }
+        #if os(iOS)
+        // Prepared behind the lobby and never opened: nothing is left to play it for.
+        if syncPlay != nil, let player, !player.isFullScreen, case .video = player.presentation { player.stop() }
+        #endif
         syncPlay = nil
         room = nil
         roomItem = nil
+        isRoomPlaying = false
         player?.isRoomActive = false
+        onLeft?()
         seats = []
         roster = []
         sync = .solo
@@ -470,6 +520,7 @@ public final class RoomModel {
         case let .playback(outcome, _):
             // Before the room's item is ready, keep the room state in the session's machine and
             // apply the latest snapshot once (see `awaitReadiness`); never act on a loading player.
+            noteRoomPlaying(outcome.action)
             guard playerReady else { return }
             apply(outcome.action)
         case let .protocolError(message):
@@ -485,12 +536,28 @@ public final class RoomModel {
         }
     }
 
+    private func noteRoomPlaying(_ action: SyncplayAction) {
+        switch action {
+        case let .hardSeek(_, paused), let .broadcast(_, paused, _): isRoomPlaying = !paused
+        case .softNudge: isRoomPlaying = true
+        case .none: break
+        }
+    }
+
+    /// Playback is starting: opens the prepared player over the lobby.
+    private func openPlayerOnStart() {
+        guard let player, !player.isFullScreen else { return }
+        player.isFullScreen = true
+    }
+
     /// Applies an arbitrated action to the local engine: rate nudge for small drift,
     /// hard seek for large drift or play/pause changes. Broadcasts are already local.
     private func apply(_ action: SyncplayAction) {
         guard let controller = player?.controller else { return }
         nudgeReset?.cancel()
         nudgeReset = nil
+        noteRoomPlaying(action)
+        if isRoomPlaying { openPlayerOnStart() }
         switch action {
         case .none:
             if case .correcting = sync { controller.setRate(1) }

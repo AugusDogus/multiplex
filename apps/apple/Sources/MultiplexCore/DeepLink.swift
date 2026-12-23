@@ -1,10 +1,17 @@
 import Foundation
 
 /// Incoming custom scheme (`multiplex://room/<id>`) or Universal Link on `multiplex.gg`
-/// (`/r/<id>`, `/room/<id>` or `/watch/<id>`). Parsing only: Multiplex never builds outbound
-/// room links; friends are invited through Plex (`POST /rooms/{id}/invite`).
+/// (`/r/<id>`, `/room/<id>` or `/watch/<id>`). Friends are invited through Plex
+/// (`POST /rooms/{id}/invite`); `webURL` only brings someone already invited to the lobby.
 public enum MultiplexDeepLink: Sendable, Equatable, Hashable {
     case room(id: String)
+
+    /// The link Copy Room Link copies; it opens the room in the app on a device that has it.
+    public var webURL: URL? {
+        switch self {
+        case let .room(id): URL(string: "https://multiplex.gg/room/\(PlexURL.encodePathSegment(id))")
+        }
+    }
 
     public init?(url: URL) {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),

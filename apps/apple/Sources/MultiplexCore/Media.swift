@@ -59,6 +59,13 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
     public let channels: Int?
     public let width: Int?
     public let height: Int?
+    public let bitDepth: Int?
+    /// Frames per second, as Plex sends it (`23.976`).
+    public let frameRate: Double?
+    public let profile: String?
+    /// Kilobits per second.
+    public let bitrate: Double?
+    public let audioChannelLayout: String?
     public let selected: Bool
     public let forced: Bool
     public let hearingImpaired: Bool
@@ -619,7 +626,8 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, streamType, index, key, codec, language, languageCode, displayTitle, extendedDisplayTitle
-        case title, channels, width, height, selected, forced, hearingImpaired
+        case title, channels, width, height, bitDepth, frameRate, profile, bitrate, audioChannelLayout
+        case selected, forced, hearingImpaired
         case isDefault = "default"
     }
 
@@ -637,6 +645,11 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         channels: Int? = nil,
         width: Int? = nil,
         height: Int? = nil,
+        bitDepth: Int? = nil,
+        frameRate: Double? = nil,
+        profile: String? = nil,
+        bitrate: Double? = nil,
+        audioChannelLayout: String? = nil,
         selected: Bool = false,
         forced: Bool = false,
         hearingImpaired: Bool = false,
@@ -655,6 +668,11 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         self.channels = channels
         self.width = width
         self.height = height
+        self.bitDepth = bitDepth
+        self.frameRate = frameRate
+        self.profile = profile
+        self.bitrate = bitrate
+        self.audioChannelLayout = audioChannelLayout
         self.selected = selected
         self.forced = forced
         self.hearingImpaired = hearingImpaired
@@ -676,6 +694,11 @@ public struct MediaStream: Codable, Sendable, Hashable, Identifiable {
         channels = try c.decodeIfPresent(Int.self, forKey: .channels)
         width = try c.decodeIfPresent(Int.self, forKey: .width)
         height = try c.decodeIfPresent(Int.self, forKey: .height)
+        bitDepth = c.decodeOptionalFlexibleInt(forKey: .bitDepth)
+        frameRate = c.decodeOptionalFlexibleDouble(forKey: .frameRate)
+        profile = try? c.decodeIfPresent(String.self, forKey: .profile)
+        bitrate = c.decodeOptionalFlexibleDouble(forKey: .bitrate)
+        audioChannelLayout = try? c.decodeIfPresent(String.self, forKey: .audioChannelLayout)
         selected = try c.decodeFlexibleBool(forKey: .selected)
         forced = try c.decodeFlexibleBool(forKey: .forced)
         hearingImpaired = try c.decodeFlexibleBool(forKey: .hearingImpaired)
@@ -749,6 +772,12 @@ extension KeyedDecodingContainer {
     func decodeOptionalFlexibleInt(forKey key: Key) -> Int? {
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
         if let raw = try? decodeIfPresent(String.self, forKey: key) { return Int(raw) }
+        return nil
+    }
+
+    func decodeOptionalFlexibleDouble(forKey key: Key) -> Double? {
+        if let value = try? decodeIfPresent(Double.self, forKey: key) { return value }
+        if let raw = try? decodeIfPresent(String.self, forKey: key) { return Double(raw) }
         return nil
     }
 }
@@ -1399,18 +1428,32 @@ public struct MediaPart: Codable, Sendable, Hashable {
     public let key: String
     public let container: String?
     public let duration: Double?
+    /// Path of the file on the server.
+    public let file: String?
+    /// Bytes.
+    public let size: Double?
     public let streams: [MediaStream]?
 
     enum CodingKeys: String, CodingKey {
-        case id, key, container, duration
+        case id, key, container, duration, file, size
         case streams = "Stream"
     }
 
-    public init(id: Int? = nil, key: String, container: String? = nil, duration: Double? = nil, streams: [MediaStream]? = nil) {
+    public init(
+        id: Int? = nil,
+        key: String,
+        container: String? = nil,
+        duration: Double? = nil,
+        file: String? = nil,
+        size: Double? = nil,
+        streams: [MediaStream]? = nil
+    ) {
         self.id = id
         self.key = key
         self.container = container
         self.duration = duration
+        self.file = file
+        self.size = size
         self.streams = streams
     }
 }
@@ -1424,6 +1467,11 @@ public struct MediaInfo: Codable, Sendable, Hashable {
     public let width: Int?
     public let height: Int?
     public let bitrate: Double?
+    /// `1080`, `4k` or `sd`, as Plex names it.
+    public let videoResolution: String?
+    /// `24p`, as Plex names it.
+    public let videoFrameRate: String?
+    public let audioChannels: Int?
     public let channelIdentifier: String?
     public let channelTitle: String?
     public let channelCallSign: String?
@@ -1434,8 +1482,76 @@ public struct MediaInfo: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case container, duration, videoCodec, audioCodec, width, height, bitrate
+        case videoResolution, videoFrameRate, audioChannels
         case channelIdentifier, channelTitle, channelCallSign, beginsAt, endsAt, onAir
         case parts = "Part"
+    }
+}
+
+/// A named credit or genre on an item. Cast entries also carry the character and a photo.
+public struct MediaTag: Codable, Sendable, Hashable {
+    public let tag: String
+    public let role: String?
+    public let thumb: String?
+
+    public init(tag: String, role: String? = nil, thumb: String? = nil) {
+        self.tag = tag
+        self.role = role
+        self.thumb = thumb
+    }
+}
+
+/// A display-only number Plex sends as a number or a numeric string depending on version.
+/// Anything else reads as absent, so it never costs the item it belongs to.
+struct LenientNumber: Codable, Sendable, Hashable {
+    let value: Double?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        value = (try? c.decode(Double.self)) ?? (try? c.decode(String.self)).flatMap(Double.init)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        if let value { try c.encode(value) } else { try c.encodeNil() }
+    }
+}
+
+/// Decodes every element it can and skips the rest. Hubs mix item kinds Multiplex cannot open
+/// (people, online extras); one of those must not hide the rest of the hub.
+struct LossyArray<Element: Decodable>: Decodable {
+    let elements: [Element]
+
+    private struct Skipped: Decodable {}
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        var elements: [Element] = []
+        while !c.isAtEnd {
+            if let element = try? c.decode(Element.self) {
+                elements.append(element)
+            } else {
+                _ = try c.decode(Skipped.self)
+            }
+        }
+        self.elements = elements
+    }
+}
+
+/// A Plex library section ID, sent as a number or a numeric string depending on the endpoint.
+public struct SectionID: Codable, Sendable, Hashable {
+    public let key: String
+
+    public init(_ key: String) { self.key = key }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let number = try? c.decode(Int.self) { key = String(number) } else { key = try c.decode(String.self) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(key)
     }
 }
 
@@ -1451,6 +1567,10 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let thumb: String?
     public let art: String?
     public let year: Int?
+    public let contentRating: String?
+    /// Critic and audience scores out of 10.
+    private let rawRating: LenientNumber?
+    private let rawAudienceRating: LenientNumber?
     public let index: Int?
     public let parentIndex: Int?
     public let duration: Double?
@@ -1463,23 +1583,44 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let grandparentTitle: String?
     public let parentRatingKey: String?
     public let grandparentRatingKey: String?
+    public let parentThumb: String?
     public let grandparentThumb: String?
     public let grandparentArt: String?
+    /// The library the item is in. Plex sends these on an item's own metadata and on most hubs.
+    public let librarySectionID: SectionID?
+    public let librarySectionTitle: String?
+    private let rawChildCount: LenientNumber?
     public let leafCount: Int?
     public private(set) var viewedLeafCount: Int?
     public let media: [MediaInfo]?
     public let markers: [MediaMarker]?
+    public let genres: [MediaTag]?
+    /// Credits come only with an item's own `/library/metadata/{id}`, never on list rows.
+    public let directors: [MediaTag]?
+    public let cast: [MediaTag]?
 
     public var id: String { ratingKey }
 
     enum CodingKeys: String, CodingKey {
         case ratingKey, key, guid, type, title, summary, thumb, art, year, index, parentIndex, duration, viewOffset
+        case contentRating
+        case rawRating = "rating"
+        case rawAudienceRating = "audienceRating"
         case viewCount, lastViewedAt, addedAt
         case parentTitle, grandparentTitle, parentRatingKey, grandparentRatingKey
-        case grandparentThumb, grandparentArt, leafCount, viewedLeafCount
+        case parentThumb, grandparentThumb, grandparentArt, leafCount, viewedLeafCount
+        case librarySectionID, librarySectionTitle
+        case rawChildCount = "childCount"
         case media = "Media"
         case markers = "Marker"
+        case genres = "Genre"
+        case directors = "Director"
+        case cast = "Role"
     }
+
+    public var rating: Double? { rawRating?.value }
+    public var audienceRating: Double? { rawAudienceRating?.value }
+    public var childCount: Int? { rawChildCount?.value.map { Int($0) } }
 
     public enum Playable: Sendable, Equatable {
         case video
@@ -1814,9 +1955,10 @@ public struct MusicQueue: Sendable, Equatable {
         index = repeatMode == .all ? (index - 1 + tracks.count) % tracks.count : max(0, index - 1)
     }
 
-    public mutating func enqueue(_ track: MediaItem) {
-        guard track.playable == .audio else { return }
-        tracks.append(track)
+    /// Adds `items`' playable tracks right after the current one (`next`) or at the end.
+    public mutating func enqueue(_ items: [MediaItem], next: Bool) {
+        let playable = items.filter { $0.playable == .audio }
+        tracks.insert(contentsOf: playable, at: next ? index + 1 : tracks.count)
     }
 }
 
@@ -1833,7 +1975,31 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
     public let type: String?
     public let title: String
     public let size: Int?
+    /// Server path of the hub's full list; absent when there is none.
+    public let key: String?
+    /// Whether the server holds more than `items`.
+    public let more: Bool
     public let items: [MediaItem]
+
+    /// A copy with `transform` applied to the item `ratingKey`.
+    public func updatingItem(_ ratingKey: String, _ transform: (MediaItem) -> MediaItem) -> SearchHub {
+        SearchHub(
+            hubIdentifier: hubIdentifier, type: type, title: title, size: size, key: key, more: more,
+            items: items.map { $0.ratingKey == ratingKey ? transform($0) : $0 }
+        )
+    }
+
+    /// Whether the hub's title opens a full grid.
+    public var hasFullList: Bool {
+        guard let key, !key.isEmpty, !items.isEmpty else { return false }
+        return more || (size ?? 0) > items.count
+    }
+
+    /// Whether this is a Continue Watching hub, which Home already shows as its own row.
+    public var isContinueWatching: Bool {
+        guard let hubIdentifier else { return false }
+        return [".continue", ".inprogress", "home.ondeck"].contains { hubIdentifier.contains($0) }
+    }
 
     public var id: String { hubIdentifier ?? "\(type ?? "hub"):\(title)" }
 
@@ -1849,15 +2015,17 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case hubIdentifier, type, title, size
+        case hubIdentifier, type, title, size, key, more
         case items = "Metadata"
     }
 
-    public init(hubIdentifier: String? = nil, type: String? = nil, title: String, size: Int? = nil, items: [MediaItem]) {
+    public init(hubIdentifier: String? = nil, type: String? = nil, title: String, size: Int? = nil, key: String? = nil, more: Bool = false, items: [MediaItem]) {
         self.hubIdentifier = hubIdentifier
         self.type = type
         self.title = title
         self.size = size
+        self.key = key
+        self.more = more
         self.items = items
     }
 
@@ -1867,7 +2035,9 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
         type = try c.decodeIfPresent(String.self, forKey: .type)
         title = try c.decode(String.self, forKey: .title)
         size = try c.decodeIfPresent(Int.self, forKey: .size)
-        items = try c.decodeIfPresent([MediaItem].self, forKey: .items) ?? []
+        key = try c.decodeIfPresent(String.self, forKey: .key)
+        more = try c.decodeFlexibleBool(forKey: .more)
+        items = try c.decodeIfPresent(LossyArray<MediaItem>.self, forKey: .items)?.elements ?? []
     }
 }
 

@@ -38,7 +38,9 @@ private struct MultiplexGlass<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if Self.usesGlass(tier: theme.tier, backdrop: backdrop, reduceTransparency: reduceTransparency) {
             let glass: SwiftUI.Glass = interactive ? .regular.interactive() : .regular
-            content.glassEffect(glass, in: shape)
+            // Glass takes its content out of hit testing: without a shape of its own, every button
+            // on it or drawn with it is seen but never tapped.
+            content.glassEffect(glass, in: shape).contentShape(shape)
         } else {
             content.background(theme.palette.surface2.color, in: shape)
         }

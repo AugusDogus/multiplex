@@ -42,6 +42,60 @@ public struct PlexUser: Codable, Sendable, Equatable {
     public let username: String
     public let title: String
     public let thumb: String?
+    public let email: String?
+    public let subscription: PlexSubscription?
+    /// What Plex calls the plan, such as `Lifetime Plex Pass`.
+    public let subscriptionDescription: String?
+
+    public init(
+        id: Int,
+        uuid: String,
+        username: String,
+        title: String,
+        thumb: String?,
+        email: String? = nil,
+        subscription: PlexSubscription? = nil,
+        subscriptionDescription: String? = nil
+    ) {
+        self.id = id
+        self.uuid = uuid
+        self.username = username
+        self.title = title
+        self.thumb = thumb
+        self.email = email
+        self.subscription = subscription
+        self.subscriptionDescription = subscriptionDescription
+    }
+
+    public var hasPlexPass: Bool { subscription?.active ?? false }
+
+    /// The Plex Pass line on the account drawer: the plan's name, or an offer without one.
+    public var plexPassLabel: String {
+        guard hasPlexPass else { return "Upgrade to Plex Pass" }
+        guard let subscriptionDescription, !subscriptionDescription.isEmpty else { return "Plex Pass" }
+        return subscriptionDescription
+    }
+}
+
+/// Plex Pass state on the account.
+public struct PlexSubscription: Codable, Sendable, Equatable {
+    public let active: Bool
+
+    public init(active: Bool) { self.active = active }
+
+    public init(from decoder: Decoder) throws {
+        active = try decoder.container(keyedBy: CodingKeys.self).decodeFlexibleBool(forKey: .active)
+    }
+}
+
+/// Plex's own account pages, opened in the browser.
+public enum PlexAccountPage {
+    public static let account = builtIn("https://app.plex.tv/desktop/#!/settings/account")
+    public static let billing = builtIn("https://clients.plex.tv/users/payments")
+
+    public static func plexPass(for user: PlexUser) -> URL {
+        user.hasPlexPass ? builtIn("https://clients.plex.tv/subscription") : builtIn("https://www.plex.tv/plans/")
+    }
 }
 
 /// A signed-in account: the token stays next to the identity that obtained it.

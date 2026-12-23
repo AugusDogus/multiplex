@@ -1,0 +1,225 @@
+#if os(iOS) || os(tvOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Live TV guide: channels by hour with a now line.
+public struct LiveTVView: View {
+    let embedded: Bool
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    public init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
+
+    public var body: some View {
+        if embedded {
+            content
+        } else {
+            NavigationStack {
+                content
+            }
+        }
+    }
+
+    private var content: some View {
+        Group {
+            if app.channels.isEmpty {
+                Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
+                    .font(theme.font(.body))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .padding(theme.edgeInset)
+            } else {
+                TimelineView(.everyMinute) { context in
+                    guide(now: context.date)
+                }
+            }
+        }
+        .navigationTitle(MediaKind.liveTV.label)
+        .refreshable { await app.refreshGuide() }
+        #if os(iOS)
+        .toolbar {
+            if !embedded {
+                ToolbarItem(placement: .topBarLeading) {
+                    MultiplexLogo(size: theme.size(.title))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                }
+            }
+        }
+        #endif
+    }
+
+    /// Channels down the side, hours across the top, and a line at the current minute. The channel
+    /// column stays put while the hours scroll sideways.
+    private func guide(now: Date) -> some View {
+        let start = EpgGuide.windowStart(containing: now, slotMinutes: Self.hour)
+        return GeometryReader { proxy in
+            let isNarrow = proxy.size.width < proxy.size.height
+            let hours = AppModel.guideSlots * MultiplexTokens.Primitive.epgSlotMinutes / Self.hour
+            let channelWidth = proxy.size.width * CGFloat(MultiplexTokens.Primitive.epgChannelColumnPct / 100)
+            let available = proxy.size.width - theme.edgeInset * 2 - channelWidth
+            let grid = Grid(
+                start: start,
+                hours: hours,
+                // A phone shows an hour and a half at a time; wider screens show the whole window.
+                hourWidth: isNarrow ? available / 1.5 : available / CGFloat(hours),
+                channelWidth: channelWidth,
+                rowHeight: max(theme.vh(MultiplexTokens.Primitive.epgRowHeightVh), theme.gap * 3),
+                headerHeight: theme.gap * 2
+            )
+            ScrollView {
+                HStack(alignment: .top, spacing: 0) {
+                    channelColumn(grid)
+                    ScrollView(.horizontal) { programs(grid, now: now) }
+                        .scrollIndicators(.hidden)
+                }
+                .background(theme.palette.surface1.color)
+                .clipShape(RoundedRectangle(cornerRadius: theme.sheetRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: theme.sheetRadius)
+                        .strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx))
+                }
+                .padding(theme.edgeInset)
+            }
+        }
+    }
+
+    private nonisolated static let hour = 60
+
+    private struct Grid {
+        let start: Date
+        let hours: Int
+        let hourWidth: CGFloat
+        let channelWidth: CGFloat
+        let rowHeight: CGFloat
+        let headerHeight: CGFloat
+
+        var width: CGFloat { hourWidth * CGFloat(hours) }
+
+        func offset(of date: Date) -> CGFloat {
+            CGFloat(date.timeIntervalSince(start) / TimeInterval(LiveTVView.hour * 60)) * hourWidth
+        }
+    }
+
+    private func channelColumn(_ grid: Grid) -> some View {
+        VStack(spacing: 0) {
+            Text("Today")
+                .font(theme.font(.overline))
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .frame(height: grid.headerHeight)
+            ForEach(app.channels) { channel in
+                Button { Task { await app.tune(channel) } } label: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(channel.displayName)
+                            .font(theme.font(.overline).weight(.medium))
+                            .foregroundStyle(theme.palette.textPrimary.color)
+                        if let number = channel.vcn {
+                            Text(number)
+                                .font(theme.fineFont)
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                        }
+                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, theme.gap / 2)
+                    .frame(width: grid.channelWidth, height: grid.rowHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tune \(channel.displayName)")
+            }
+        }
+        .frame(width: grid.channelWidth)
+        .overlay(alignment: .trailing) {
+            theme.hairlineColor.frame(width: CGFloat(theme.capabilities.minStrokePx))
+        }
+    }
+
+    private func programs(_ grid: Grid, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(0..<grid.hours, id: \.self) { hour in
+                    Text(grid.start.addingTimeInterval(TimeInterval(hour * Self.hour * 60)), format: .dateTime.hour().minute())
+                        .font(theme.font(.overline).weight(.medium).monospacedDigit())
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .padding(.leading, theme.gap / 2)
+                        .frame(width: grid.hourWidth, height: grid.headerHeight, alignment: .leading)
+                }
+            }
+            ForEach(Array(app.channels.enumerated()), id: \.element.id) { row, channel in
+                programRow(grid, channel: channel, row: row)
+                    #if os(tvOS)
+                    .focusSection()
+                    #endif
+            }
+        }
+        .frame(width: grid.width, alignment: .leading)
+        .overlay(alignment: .topLeading) { nowLine(grid, now: now) }
+        .padding(.bottom, theme.gap / 4)
+    }
+
+    private func programRow(_ grid: Grid, channel: LiveChannel, row: Int) -> some View {
+        let cells = EpgGuide.row(app.guide, channel: channel.id, start: grid.start, slots: grid.hours, slotMinutes: Self.hour)
+        return ZStack(alignment: .leading) {
+            if cells.isEmpty {
+                Text("No programming scheduled")
+                    .font(theme.fineFont)
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .padding(.leading, theme.gap / 2)
+            }
+            ForEach(Array(cells.enumerated()), id: \.element.airing.id) { column, cell in
+                let shape = RoundedRectangle(cornerRadius: theme.tileRadius)
+                Button { app.play(cell.airing.item) } label: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(cell.airing.item.grandparentTitle ?? cell.airing.title)
+                            .font(theme.font(.overline).weight(.semibold))
+                        if let code = cell.airing.item.episodeCode { Text(code).font(theme.fineFont) }
+                    }
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(1)
+                    .padding(theme.gap / 3)
+                    .frame(
+                        width: max(0, cell.spanSlots * grid.hourWidth - theme.gap / 6),
+                        height: grid.rowHeight - theme.gap / 6,
+                        alignment: .topLeading
+                    )
+                    .background(tint(row + column).opacity(cell.airing.onAir ? 0.5 : 0.25), in: shape)
+                }
+                .multiplexTileStyle()
+                .offset(x: cell.startSlot * grid.hourWidth)
+                .disabled(!cell.airing.onAir)
+                .accessibilityLabel("\(cell.airing.title) on \(channel.displayName)\(cell.airing.onAir ? ", on now" : "")")
+            }
+        }
+        .frame(width: grid.width, height: grid.rowHeight, alignment: .leading)
+    }
+
+    /// Neighbouring programs take different colors, so their edges read at a glance.
+    private func tint(_ index: Int) -> Color {
+        let palette = theme.palette
+        let colors = [palette.host, palette.syncActive, palette.warning, palette.live]
+        return colors[index % colors.count].color
+    }
+
+    private func nowLine(_ grid: Grid, now: Date) -> some View {
+        VStack(spacing: 0) {
+            Text(now, format: .dateTime.hour().minute())
+                .font(theme.fineFont.weight(.medium).monospacedDigit())
+                .foregroundStyle(theme.palette.onAccent.color)
+                .fixedSize()
+                .padding(.horizontal, theme.gap / 3)
+                .padding(.vertical, theme.gap / 8)
+                .background(theme.palette.accent.color, in: RoundedRectangle(cornerRadius: theme.tileRadius / 2))
+                .frame(height: grid.headerHeight)
+            theme.palette.accent.color
+                .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx))
+        }
+        .frame(width: 0)
+        // The label stays whole at the start of the hour.
+        .offset(x: max(theme.gap * 1.6, grid.offset(of: now)))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif

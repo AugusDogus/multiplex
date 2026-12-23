@@ -63,6 +63,15 @@ public struct MultiplexSheetRow: View {
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Rows read at arm's length on iPhone and iPad, and across the room on Apple TV.
+    private static var isTouch: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     public init(
         title: String,
         subtitle: String? = nil,
@@ -82,12 +91,12 @@ public struct MultiplexSheetRow: View {
             HStack(spacing: theme.gap / 2) {
                 VStack(alignment: .leading, spacing: theme.gap / 4) {
                     Text(title)
-                        .font(theme.font(.body))
+                        .font(Self.isTouch ? theme.font(.caption) : theme.font(.body))
                         .foregroundStyle(theme.palette.textPrimary.color)
                         .lineLimit(2)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(theme.font(.caption))
+                            .font(Self.isTouch ? theme.fineFont : theme.font(.caption))
                             .foregroundStyle(theme.palette.textSecondary.color)
                             .lineLimit(1)
                     }
@@ -95,7 +104,7 @@ public struct MultiplexSheetRow: View {
                 Spacer(minLength: 0)
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(theme.font(.body).weight(.semibold))
+                        .font((Self.isTouch ? theme.font(.caption) : theme.font(.body)).weight(.semibold))
                         .foregroundStyle(theme.palette.accent.color)
                         .transition(.opacity)
                 } else if let unselectedSymbol {

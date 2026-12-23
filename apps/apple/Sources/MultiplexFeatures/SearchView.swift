@@ -1,123 +1,150 @@
-#if os(iOS) || os(tvOS)
+#if os(iOS)
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Global Plex search across Movies, TV Shows, Episodes, Music, Photos and Live TV.
-public struct SearchView: View {
+/// Search across every connected server. Each result names its server and type.
+struct SearchView: View {
     @State private var query = ""
-    @State private var hubs: [SearchHub] = []
-    @State private var isSearching = false
-    @State private var path: [MediaItem] = []
-    @State private var lightbox: MediaItem?
+    @State private var state = SearchState.idle
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    public init() {}
-
-    public var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: theme.gap) {
-                    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        Text("Search movies, TV shows, episodes, music and photos on \(app.server?.name ?? "your server").")
-                            .font(theme.font(.body))
-                            .foregroundStyle(theme.palette.textSecondary.color)
-                            .padding(theme.edgeInset)
-                    } else if isSearching && hubs.isEmpty {
-                        ProgressView("Searching")
-                            .font(theme.font(.body))
-                            .padding(theme.edgeInset)
-                    } else if hubs.isEmpty {
-                        Text("No results for \"\(trimmed)\".")
-                            .font(theme.font(.body))
-                            .foregroundStyle(theme.palette.textSecondary.color)
-                            .padding(theme.edgeInset)
-                    } else {
-                        ForEach(hubs) { hub in
-                            MultiplexShelf(hub.title, items: hub.items) { item in
-                                ItemTile(item: item, shape: tileShape(for: item)) {
-                                    open(item)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, theme.gap)
-            }
-            .navigationTitle("Search")
-            .searchable(text: $query, prompt: AppleScreenCopy.searchPrompt)
-            .navigationDestination(for: MediaItem.self) { item in
-                DetailView(item: item, reveal: { open($0) })
-            }
-            #if os(iOS)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    MultiplexLogo(size: theme.size(.title))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ServerSwitcherMenu()
-                }
-            }
-            #endif
-        }
-        .fullScreenCover(item: $lightbox) { photo in
-            PhotoLightboxView(photo: photo) { lightbox = nil }
-                .environment(app)
-                .environment(\.multiplexTheme, theme)
-        }
-        .onChange(of: app.server?.machineIdentifier) {
-            // Results and drill-ins belong to the previous server; never show them for the new one.
-            hubs = []
-            path = []
-            lightbox = nil
-        }
-        .task(id: SearchKey(query: query, server: app.server?.machineIdentifier)) {
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                hubs = []
-                isSearching = false
-                return
-            }
-            isSearching = true
-            hubs = []
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            let found = await app.search(trimmed)
-            guard !Task.isCancelled else { return }
-            hubs = found
-            isSearching = false
-        }
+    private enum SearchState {
+        case idle
+        case searching
+        case found(SearchResults)
+        case failed(String)
     }
 
-    /// Re-runs search when the query or the active server changes.
     private struct SearchKey: Equatable {
         let query: String
-        let server: String?
+        let servers: [String]
     }
 
-    private func open(_ item: MediaItem) {
-        switch item.playable {
-        case .image:
-            lightbox = item
-        case .audio, .live:
-            app.play(item)
-        case .video, nil:
-            path.append(item)
+    /// Lets typing settle before asking every server.
+    private static let settle = Duration.milliseconds(300)
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: theme.gap) {
+                switch state {
+                case .idle:
+                    message("Search every library on \(serverNames).")
+                case .searching:
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(theme.gap * 2)
+                        .accessibilityLabel("Searching media")
+                case let .failed(text):
+                    LoadFailure(message: "Media search failed. \(text)") { Task { await search() } }
+                case let .found(results):
+                    if results.isEmpty { message("No results for \"\(trimmed)\".") }
+                    ForEach(results.sections) { section in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(section.group.label)
+                                .font(theme.font(.overline))
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                                .padding(.horizontal, theme.edgeInset)
+                                .padding(.bottom, theme.gap / 4)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(section.results) { SearchRow(result: $0) }
+                        }
+                    }
+                    if !results.unreachable.isEmpty {
+                        message("\(results.unreachable.formatted(.list(type: .and))) did not answer, so its libraries are missing here.")
+                    }
+                }
+            }
+            .padding(.vertical, theme.gap / 2)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: AppleScreenCopy.searchPrompt)
+        .task(id: SearchKey(query: trimmed, servers: app.servers.map(\.machineIdentifier))) {
+            guard !trimmed.isEmpty else { return state = .idle }
+            // Never show the previous query's results for this one.
+            state = .searching
+            try? await Task.sleep(for: Self.settle)
+            guard !Task.isCancelled else { return }
+            await search()
         }
     }
 
-    private func tileShape(for item: MediaItem) -> MultiplexTile.Shape {
-        switch item.type {
-        case "episode": .still
-        case "channel": .channel
-        case "artist", "album", "track": .album
-        case "photo", "photoalbum": .photo
-        default: .poster
+    private func search() async {
+        state = .searching
+        let result = await app.searchEverywhere(trimmed)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case let .success(results): state = .found(results)
+        case let .failure(error): state = .failed(error.userFacingMessage)
         }
+    }
+
+    private var serverNames: String {
+        app.servers.isEmpty ? "your Plex servers" : app.servers.map(\.name).formatted(.list(type: .and))
+    }
+
+    private func message(_ text: String) -> some View {
+        Text(text)
+            .font(theme.font(.overline))
+            .foregroundStyle(theme.palette.textSecondary.color)
+            .frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center)
+            .padding(theme.edgeInset)
+    }
+}
+
+private struct SearchRow: View {
+    let result: SearchResult
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let size = theme.gap * 2.4
+        Button { app.open(result.item, on: result.server) } label: {
+            HStack(spacing: theme.gap * 0.7) {
+                theme.palette.surface3.color
+                    .frame(width: size, height: size)
+                    .overlay {
+                        AsyncImage(url: app.artwork(
+                            result.item.posterPath, width: size * displayScale,
+                            aspect: MultiplexTokens.Primitive.tileAlbum, from: result.server
+                        )) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Text(result.item.typeLabel.prefix(1))
+                                .font(theme.fineFont)
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius / 2))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(result.item.title)
+                        .font(theme.font(.overline).weight(.medium))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                    Text(result.detail)
+                        .font(theme.fineFont)
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                }
+                Spacer(minLength: theme.gap / 2)
+                Text(result.server.name)
+                    .font(theme.fineFont)
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .layoutPriority(1)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, theme.edgeInset)
+            .padding(.vertical, theme.gap / 2)
+            .contentShape(Rectangle())
+        }
+        .multiplexPressStyle()
+        .accessibilityElement(children: .combine)
     }
 }
 #endif

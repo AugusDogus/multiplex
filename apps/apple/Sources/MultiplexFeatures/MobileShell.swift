@@ -3,43 +3,74 @@ import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
+import UIKit
 
-/// Shared iPhone and iPad shell: native iOS 26 Liquid Glass floating 2-tab pill (Home, Library)
-/// + 1 detached `.tabRole(.search)` Search tab. Every library (Movies, TV Shows, Music,
-/// Live TV, Photos, Downloads) lives behind the Library tab's section switcher, and active
-/// Watch Together rooms appear at the top of Home.
+/// iPhone and iPad shell: the Liquid Glass tab bar with Home, Library and You, plus a detached
+/// Search tab. You opens the account drawer over the current page and is never selected.
 public struct MultiplexMobileShell: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @State private var selection = AppTab.home
+    @State private var profileIcon: UIImage?
 
     public init() {}
 
     public var body: some View {
         @Bindable var player = app.player
-        TabView(selection: $selection) {
+        @Bindable var router = app.router
+        TabView(selection: Binding(get: { router.tab }, set: { router.select($0) })) {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
-                HomeView().musicAccessory()
+                PageStack(path: $router.home) { HomeView() }
             }
             Tab("Library", systemImage: "square.grid.2x2.fill", value: AppTab.library) {
-                LibraryView().musicAccessory()
+                PageStack(path: $router.library) { LibraryView() }
+            }
+            Tab(value: AppTab.you) {
+                Color.clear
+            } label: {
+                Label {
+                    Text("You")
+                } icon: {
+                    if let profileIcon {
+                        Image(uiImage: profileIcon)
+                    } else {
+                        Image(systemName: "person.crop.circle.fill")
+                    }
+                }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
-                SearchView().musicAccessory()
+                PageStack(path: $router.search) { SearchView() }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        .onChange(of: app.requestedTab) { _, next in
-            if let next {
-                selection = next
-                app.requestedTab = nil
-            }
+        // Opening Search is the wish to type, so the keyboard comes with it.
+        .tabViewSearchActivation(.searchTabSelection)
+        .task(id: app.session?.user.thumb) {
+            profileIcon = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb))
+        }
+        .onChange(of: app.requestedTab, initial: true) { _, next in
+            guard let next else { return }
+            router.select(next)
+            app.requestedTab = nil
+        }
+        .sheet(item: $router.sheet) { sheet in
+            AppSheetView(sheet: sheet)
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
+        }
+        .fullScreenCover(item: $router.lightbox) { photo in
+            PhotoLightboxView(photo: photo) { router.lightbox = nil }
+                .environment(app)
+                .environment(\.multiplexTheme, theme)
         }
         .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
             PlayerScreen()
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
+        }
+        .onChange(of: app.player.isFullScreen) { _, isOpen in
+            // A sheet left open would keep the player from appearing.
+            if isOpen { router.sheet = nil }
         }
     }
 
@@ -48,26 +79,76 @@ public struct MultiplexMobileShell: View {
     }
 }
 
-private extension View {
-    /// Music keeps playing across tabs; the mini-player floats on glass above the tab bar.
-    func musicAccessory() -> some View {
-        modifier(MusicAccessory())
+/// One tab's pages. Banners and the mini player belong to each page, so the page makes room for
+/// them and pushed pages keep them.
+private struct PageStack<Root: View>: View {
+    @Binding var path: [AppRoute]
+    @ViewBuilder let root: () -> Root
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            root()
+                .modifier(PageChrome())
+                .navigationDestination(for: AppRoute.self) { route in
+                    page(for: route).modifier(PageChrome())
+                }
+        }
+    }
+
+    @ViewBuilder private func page(for route: AppRoute) -> some View {
+        switch route {
+        case let .item(item): DetailView(item: item)
+        case let .hub(title, key): HubPage(title: title, key: key)
+        case let .curated(list): CuratedListView(list: list)
+        case .lobby: LobbyView()
+        }
     }
 }
 
-private struct MusicAccessory: ViewModifier {
+/// What every page carries: canvas, offline and notice banners at the top, music at the bottom.
+struct PageChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if case .music = app.player.presentation {
-                MiniPlayer()
-                    .multiplexGlass(in: Capsule(), interactive: true)
-                    .padding(.horizontal, theme.edgeInset)
-                    .padding(.bottom, theme.gap / 2)
+        content
+            .multiplexTabBarEdgeProtection()
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if app.connectivity.isOffline { OfflineBanner() }
+                    NoticeBanner()
+                }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if case .music = app.player.presentation {
+                    MiniPlayer()
+                        .multiplexGlass(in: Capsule(), interactive: true)
+                        .padding(.horizontal, theme.edgeInset)
+                        .padding(.bottom, theme.gap / 2)
+                }
+            }
+            .background(theme.palette.canvas.color.ignoresSafeArea())
+    }
+}
+
+/// Quietly says the device has no network. It leaves by itself once there is one again.
+private struct OfflineBanner: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Label {
+            Text(AppleScreenCopy.offline)
+                .foregroundStyle(theme.palette.textPrimary.color)
+        } icon: {
+            Image(systemName: "wifi.slash")
+                .foregroundStyle(theme.palette.warning.color)
         }
+        .font(theme.font(.overline))
+        .padding(.horizontal, theme.gap * 0.8)
+        .padding(.vertical, theme.gap * 0.45)
+        .multiplexGlass(in: Capsule())
+        .padding(.vertical, theme.gap / 3)
+        .accessibilityAddTraits(.isStaticText)
     }
 }
 #endif

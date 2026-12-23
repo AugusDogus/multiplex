@@ -26,12 +26,15 @@ public final class PlayerModel {
         case music(MediaItem)
     }
 
-    public static let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    public static let availableSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     static let timelineInterval = Duration.seconds(10)
     static let autoScrobbleThreshold = 0.90
     static let upNextLeadMs: UInt64 = 30_000
     static let upNextPostEndCountdownSeconds = 10
     static let noticeCooldown = Duration.seconds(30)
+    /// Speed while a press is held on the video.
+    static let holdSpeed = 2.0
+    private static let autoPlayDefaultsKey = "gg.multiplex.autoPlaysNextEpisode"
 
     public private(set) var presentation: Presentation = .none
     public private(set) var queue: MusicQueue?
@@ -43,6 +46,15 @@ public final class PlayerModel {
     public private(set) var upNextEpisode: MediaItem?
     public var upNextDismissed = false
     public private(set) var upNextPostEndRemaining: Int?
+    /// Whether the next episode starts by itself. Remembered between launches.
+    public var autoPlaysNextEpisode: Bool = UserDefaults.standard.object(forKey: PlayerModel.autoPlayDefaultsKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoPlaysNextEpisode, forKey: Self.autoPlayDefaultsKey)
+            if !autoPlaysNextEpisode { cancelUpNextCountdown() }
+        }
+    }
+    /// True while a press holds playback at double speed.
+    public private(set) var isHoldingFastForward = false
     public private(set) var selectedPlexAudioID: Int?
     public private(set) var selectedPlexSubtitleID: Int?
     public private(set) var sidecarSubtitles: SubtitleTrack?
@@ -134,9 +146,9 @@ public final class PlayerModel {
         return item.activeMarker(at: controller.state.positionMs)
     }
 
-    /// Remaining seconds shown in the Up Next countdown badge.
+    /// Remaining seconds shown in the Up Next countdown badge; `nil` when it will not start by itself.
     public var upNextCountdownSeconds: Int? {
-        guard shouldShowUpNext else { return nil }
+        guard autoPlaysNextEpisode, shouldShowUpNext else { return nil }
         if let postEnd = upNextPostEndRemaining {
             return max(0, postEnd)
         }
@@ -166,7 +178,8 @@ public final class PlayerModel {
 
     /// Loads a Watch Together room's item paused at the start of its timeline. The room, not
     /// personal resume state or autoplay, decides where playback is; `RoomModel` applies it.
-    func prepareForRoom(_ item: MediaItem) {
+    /// - Parameter presenting: Whether the player opens now, or stays behind the room's lobby.
+    func prepareForRoom(_ item: MediaItem, presenting: Bool) {
         if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
             flushStopped(previous)
         }
@@ -181,7 +194,7 @@ public final class PlayerModel {
         activeDownloadKey = nil
         sidecarSubtitles = nil
         start(item, presentation: .video(item), resumeAtMs: 0, autoplay: false)
-        isFullScreen = true
+        isFullScreen = presenting
     }
 
     /// Plans and starts `item`. Tracks start a queue (`queue` defaults to just this track).
@@ -588,6 +601,8 @@ public final class PlayerModel {
     }
 
     private func flushStopped(_ snapshot: TimelineSnapshot) {
+        // Nothing was watched (a lobby left before it started): never overwrite the resume point.
+        guard snapshot.positionMs > 0 else { return }
         let progress = Double(snapshot.positionMs) / Double(snapshot.durationMs)
         let reachedScrobble = snapshot.alreadyScrobbled || progress >= Self.autoScrobbleThreshold
 
@@ -747,6 +762,20 @@ public final class PlayerModel {
         controller.setRate(speed)
     }
 
+    /// Plays at double speed until `endFastForward`. Never in a Watch Together room, where a local
+    /// speed would pull this viewer out of sync, and never on live channels.
+    func beginFastForward() {
+        guard !isRoomActive, current?.playable == .video, controller.state.status == .playing else { return }
+        isHoldingFastForward = true
+        controller.setRate(Self.holdSpeed)
+    }
+
+    func endFastForward() {
+        guard isHoldingFastForward else { return }
+        isHoldingFastForward = false
+        controller.setRate(playbackSpeed)
+    }
+
     /// Switches playback quality (Original / 1080p / 720p / 480p) and reloads at the current position,
     /// serialized strictly behind any in-flight `PUT /library/parts/{id}` stream switch.
     /// Preserves existing playback and `quality` if PMS stream reconciliation fails.
@@ -858,7 +887,7 @@ public final class PlayerModel {
 
     private func startUpNextPostEndCountdown() {
         cancelUpNextCountdown()
-        guard !isRoomActive, !upNextDismissed, upNextEpisode != nil else { return }
+        guard autoPlaysNextEpisode, !isRoomActive, !upNextDismissed, upNextEpisode != nil else { return }
         upNextPostEndRemaining = Self.upNextPostEndCountdownSeconds
         upNextCountdownTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -1301,6 +1330,13 @@ public final class PlayerModel {
         start(queue.current, presentation: .music(queue.current))
     }
 
+    /// Adds tracks after the current one (`next`) or at the end of the playing music queue.
+    func enqueue(_ tracks: [MediaItem], next: Bool) {
+        guard var queue else { return }
+        queue.enqueue(tracks, next: next)
+        self.queue = queue
+    }
+
     public func cycleRepeat() {
         guard var queue else { return }
         queue.repeatMode = switch queue.repeatMode {
@@ -1332,6 +1368,7 @@ public final class PlayerModel {
         upNextEpisode = nil
         upNextDismissed = false
         playbackSpeed = 1.0
+        isHoldingFastForward = false
         resetTrackSwitchState()
         sidecarSubtitles = nil
         activeDownloadKey = nil

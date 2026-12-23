@@ -37,7 +37,6 @@ struct SidebarPinsTests {
 
     static let anime = section("7", "show", "Anime")
     static let movies = section("1", "movie", "Movies")
-    static let shows = section("2", "show", "TV Shows")
     static let kids = section("9", "show", "Kids")
 
     /// Decodes the `experience` value a `POST /api/v2/user/settings` body carries.
@@ -250,22 +249,6 @@ struct SidebarPinsTests {
         await #expect(throws: PlexError.httpStatus(operation: "Pin library", url: "https://clients.plex.tv/api/v2/user/settings?sharedSettings=1", status: 500)) {
             _ = try await PlexSidebarPins.setPinned(true, PinnedSource(section: Self.kids, server: Fixtures.server), ctx, token: "t")
         }
-    }
-
-    @Test func librariesOrderPinnedFirstInPinOrderThenServerOrder() throws {
-        let url = PlexSidebarPins.clientsOrigin(.live)
-        let pins = try PlexSidebarPins.parse(Data(try Self.userBody().utf8), operation: "Load", url: url)
-        let libraries = [Self.movies, Self.shows, Self.kids, Self.anime, Self.section("4", "artist", "Music")]
-            .map { Library(kind: MediaKind(sectionType: $0.type) ?? .movies, section: $0, items: []) }
-
-        let ordered = pins.ordered(libraries, machineIdentifier: "machine-1")
-        #expect(ordered.map(\.section.title) == ["Anime", "Movies", "TV Shows", "Kids", "Music"])
-
-        // Pins belong to a server: machine-2 has only its own Anime (directory 7) pinned.
-        let elsewhere = pins.ordered(libraries, machineIdentifier: "machine-2")
-        #expect(elsewhere.map(\.section.title) == ["Anime", "Movies", "TV Shows", "Kids", "Music"])
-        let other = pins.ordered(libraries, machineIdentifier: "machine-3")
-        #expect(other.map(\.section.title) == ["Movies", "TV Shows", "Kids", "Anime", "Music"])
     }
 
     @Test func pinAndUnpinHelpersKeepOrderAndAreIdempotent() throws {

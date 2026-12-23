@@ -30,9 +30,12 @@ struct ParityContract: Decodable {
         let liveRequiredPostHelloFrames: [String]
     }
 
+    struct Navigation: Decodable { let mobileTabs: [String] }
+
     struct Screens: Decodable { let apple: [String] }
 
     let formatting: Formatting
+    let navigation: Navigation
     let plexTogether: PlexTogether
     let syncplayWire: SyncPlayWireRules
     let bannedLiveUiStrings: [String]
@@ -48,6 +51,20 @@ struct ParityContract: Decodable {
     static func load() throws -> ParityContract {
         let file = repoRoot.appendingPathComponent("spec/conformance/parity.contract.json")
         return try JSONDecoder().decode(ParityContract.self, from: Data(contentsOf: file))
+    }
+}
+
+/// SwiftUI cannot be built on Linux, so the tab bar is read from its source.
+@Suite("Parity contract: navigation")
+struct ParityNavigationTests {
+    @Test func phoneTabsMatchTheContract() throws {
+        let shell = try String(
+            contentsOf: ParityContract.repoRoot.appendingPathComponent("apps/apple/Sources/MultiplexFeatures/MobileShell.swift"),
+            encoding: .utf8
+        )
+        let tabs = shell.matches(of: /value: AppTab\.(\w+)/).map { $0.1.capitalized }
+        #expect(tabs.count == Set(tabs).count)
+        #expect(try Set(tabs) == Set(ParityContract.load().navigation.mobileTabs))
     }
 }
 

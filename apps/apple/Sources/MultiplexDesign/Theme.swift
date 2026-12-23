@@ -37,17 +37,8 @@ public struct MultiplexTheme: Sendable, Equatable {
 
     public func vh(_ percent: Double) -> CGFloat { CGFloat(percent * viewportHeight / 100) }
 
-    /// Compact iPhone hero as a fraction of `heroHeightVh` (~41vh plus the status-bar bleed, about
-    /// 44% of the physical screen) so a full poster row and the next shelf header clear the tab bar.
-    private static let compactHeroFraction = 0.66
-
-    /// Hero height: full `heroHeightVh` on wide/TV displays, restrained on compact portrait iPhones.
-    public func heroHeight(isCompact: Bool) -> CGFloat {
-        let pct = isCompact
-            ? MultiplexTokens.Primitive.heroHeightVh * Self.compactHeroFraction
-            : MultiplexTokens.Primitive.heroHeightVh
-        return vh(pct)
-    }
+    /// Height of Apple TV's featured hero.
+    public var heroHeight: CGFloat { vh(MultiplexTokens.Primitive.heroHeightVh) }
 
     public var gap: CGFloat { CGFloat(capabilities.posterGapPx) * scale }
 
@@ -56,14 +47,14 @@ public struct MultiplexTheme: Sendable, Equatable {
 
     /// Full posters per compact iPhone shelf row and library grid row; shelves let the next
     /// poster peek by half of `shelfPeekFraction` so the row reads as scrollable without crowding.
-    public static let compactPostersPerRow = 3
+    public static let compactPostersPerRow = 2
 
     /// True when the viewport is a portrait phone canvas where poster rows size to width.
     private var isPortraitViewport: Bool {
         viewportWidth > 0 && viewportWidth < viewportHeight
     }
 
-    /// Compact iPhone shelf poster width: three full posters plus a quiet peek of the fourth.
+    /// Compact iPhone shelf poster width: two full posters plus a quiet peek of the third.
     /// Falls back to `posterWidth` until width is known or in landscape.
     public var compactPosterWidth: CGFloat {
         guard isPortraitViewport else { return posterWidth }
@@ -73,7 +64,7 @@ public struct MultiplexTheme: Sendable, Equatable {
         return max(0, available / (columns + peek))
     }
 
-    /// Compact iPhone library grid column width: three posters edge to edge between insets.
+    /// Compact iPhone library grid column width: two posters edge to edge between insets.
     public var compactGridPosterWidth: CGFloat {
         compactGridWidth(columns: Self.compactPostersPerRow)
     }
@@ -95,7 +86,7 @@ public struct MultiplexTheme: Sendable, Equatable {
         palette.textPrimary.color.opacity(MultiplexTokens.Focus.glowColor.alpha / 4)
     }
 
-    /// Shared height of the quiet controls in screen headers: the server pill, Pin and the logo disc.
+    /// Shared height of the quiet controls in screen headers: library tabs, filters and sorts.
     public var headerControlHeight: CGFloat { size(.body) + gap * 0.7 }
 
     public var tileRadius: CGFloat { CGFloat(MultiplexTokens.Primitive.tileRadiusPx) }
@@ -141,9 +132,10 @@ public struct MultiplexTheme: Sendable, Equatable {
             .weight(emphasis)
     }
 
-    /// Smallest legible text for the tier (`minTextPx`), for dense secondary metadata under tiles.
+    /// The quietest text, for dense secondary metadata: just under `overline`, and never below the
+    /// tier's smallest legible size (`minTextPx`), which is what a phone gets.
     public var fineFont: Font {
-        let size = CGFloat(MultiplexTokens.Typography.minTextPx(for: tier))
+        let size = max(CGFloat(MultiplexTokens.Typography.minTextPx(for: tier)), size(.overline) * 0.85)
         return resolvedFont(families: MultiplexTokens.Typography.textFamilies, size: size, textStyle: .caption2, headline: false)
             .weight(weight)
     }
@@ -175,6 +167,19 @@ public struct MultiplexTheme: Sendable, Equatable {
             ladder.indices.contains(index), ladder.indices.contains(base)
         else { return 1 }
         return CGFloat(ladder[index] / ladder[base])
+    }
+
+    /// This theme for the video player: always dark, and sized by the longer side, so text and
+    /// controls keep their upright size when a phone turns to landscape.
+    public var forPlayer: MultiplexTheme {
+        MultiplexTheme(
+            tier: tier,
+            prefersLight: false,
+            viewportHeight: max(viewportHeight, viewportWidth),
+            viewportWidth: min(viewportHeight, viewportWidth),
+            topSafeAreaInset: topSafeAreaInset,
+            dynamicTypeSize: dynamicTypeSize
+        )
     }
 
     public static let fallback = MultiplexTheme(
@@ -217,16 +222,21 @@ private struct ThemeRoot: ViewModifier {
             .tint(theme.palette.accent.color)
             .foregroundStyle(theme.palette.textPrimary.color)
             .background(theme.palette.canvas.color.ignoresSafeArea())
-            .onGeometryChange(for: ViewportMetrics.self) { proxy in
-                ViewportMetrics(
-                    height: Double(proxy.size.height),
-                    width: Double(proxy.size.width),
-                    topSafeAreaInset: proxy.safeAreaInsets.top
-                )
-            } action: { newMetrics in
-                if newMetrics.height > 0 {
-                    metrics = newMetrics
-                }
+            .background {
+                // Measured past the keyboard: type must not shrink while someone is typing.
+                Color.clear
+                    .onGeometryChange(for: ViewportMetrics.self) { proxy in
+                        ViewportMetrics(
+                            height: Double(proxy.size.height),
+                            width: Double(proxy.size.width),
+                            topSafeAreaInset: proxy.safeAreaInsets.top
+                        )
+                    } action: { newMetrics in
+                        if newMetrics.height > 0 {
+                            metrics = newMetrics
+                        }
+                    }
+                    .ignoresSafeArea(.keyboard)
             }
             .preferredColorScheme(MultiplexTokens.capabilities(for: tier).lightMode ? nil : .dark)
     }

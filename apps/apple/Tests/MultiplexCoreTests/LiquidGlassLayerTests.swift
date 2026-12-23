@@ -9,15 +9,15 @@ struct LiquidGlassLayerTests {
     /// Every floating glass surface, by file.
     static let floatingSites: [String: Int] = [
         "GlassAndLift.swift": 1, // the floating button style itself
-        "LibraryView.swift": 1, // header Pin pill
-        "LiveAndPhotos.swift": 1, // lightbox Close over the photo
-        "MobileShell.swift": 1, // mini player
+        "MobileShell.swift": 2, // mini player, offline banner
         "MultiplexRoom.swift": 2, // room panel, notice pill above it
         "MultiplexTV.swift": 1, // mini player
-        "MultiplexTransport.swift": 5, // back, quiet play, forward, deck chip, deck circle
-        "PlayerViews.swift": 4, // seek indicator, error card, skip pill, Up Next card
+        "MultiplexTransport.swift": 4, // tvOS deck: back, quiet play, forward, deck chip
+        "PhotoLightboxView.swift": 1, // Close over the photo
+        "PlaybackChrome.swift": 1, // round player buttons
+        "PlayerParts.swift": 3, // error card, skip pill, Up Next card
+        "PlayerScreen.swift": 4, // seek indicator, 2x badge, play, back and forward
         "RootView.swift": 2, // offline mini player, notice banner
-        "ServerSwitcher.swift": 2, // server pill, header mark pill
     ]
 
     @Test func glassAppearsOnlyOnKnownFloatingSites() throws {
@@ -25,11 +25,10 @@ struct LiquidGlassLayerTests {
         #expect(sites == Self.floatingSites)
     }
 
-    /// The tier, HDR and Reduce Transparency gate only holds if nothing goes around it. The one
-    /// system style is the friend picker's toolbar confirm button, which is navigation chrome.
+    /// The tier, HDR and Reduce Transparency gate only holds if nothing goes around it.
     @Test func rawGlassStaysBehindTheGate() throws {
         #expect(try Self.count(#"\.glassEffect\(|GlassEffectContainer\("#) == ["GlassAndLift.swift": 2])
-        #expect(try Self.count(#"\.buttonStyle\(\.glass"#) == ["PlayerViews.swift": 1])
+        #expect(try Self.count(#"\.buttonStyle\(\.glass"#).isEmpty)
     }
 
     /// Matches of `pattern` per source file, ignoring comment lines and files without any.

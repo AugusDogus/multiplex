@@ -7,13 +7,6 @@ import Observation
 import os
 import Security
 
-/// Primary navigation tabs on iPhone/iPad (2 primary tabs + 1 detached Search tab).
-public enum AppTab: Hashable, Sendable {
-    case home
-    case library
-    case search
-}
-
 /// App-wide state shared by the iPhone/iPad and Apple TV shells. All Plex traffic is
 /// client-direct: plex.tv, the verified PMS endpoint, together.plex.tv and SyncPlay.
 @MainActor
@@ -33,6 +26,10 @@ public final class AppModel {
     public private(set) var servers: [VerifiedServer] = []
     public private(set) var server: VerifiedServer?
     public private(set) var continueWatching: [MediaItem] = []
+    /// The current server's home hubs, under Plex's own titles.
+    public private(set) var homeHubs: [SearchHub] = []
+    /// Every connected server's libraries, for the library switcher.
+    public private(set) var serverLibraries: [ServerLibraries] = []
     public private(set) var libraries: [Library] = []
     /// The account's Plex-synced sidebar pins (`clients.plex.tv`), shared with every Plex client.
     /// `nil` until loaded, or when they could not be read.
@@ -50,6 +47,8 @@ public final class AppModel {
     public private(set) var watchlist: [WatchlistItem] = []
     /// The Discover key whose Watchlist change is being saved.
     public private(set) var watchlistChangeInFlight: String?
+    /// Changes whenever watched state or progress does, so pages holding their own items reload.
+    public private(set) var libraryRevision = 0
     /// Playlists on the current server.
     public private(set) var playlists: [PlexPlaylist] = []
     public private(set) var pendingDeepLink: MultiplexDeepLink?
@@ -62,6 +61,8 @@ public final class AppModel {
     public let player: PlayerModel
     public let room: RoomModel
     public let downloads: DownloadsManager
+    public let router = AppRouter()
+    public let connectivity = Connectivity()
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private var linkTask: Task<Void, Never>?
     @ObservationIgnored private var watchlistTask: Task<Void, Never>?
@@ -96,6 +97,8 @@ public final class AppModel {
 
     private static let selectedServerDefaultsKey = "gg.multiplex.selectedServerMachineID"
     private static let log = Logger(subsystem: "gg.multiplex", category: "AppModel")
+
+    private static let lastLibraryDefaultsKey = "gg.multiplex.lastLibrary"
 
     private var activeProfileDefaultsKey: String {
         "gg.multiplex.activeProfileUUID:\(context.endpoints.credentialScope)"
@@ -153,6 +156,7 @@ public final class AppModel {
         player.downloads = downloads
         player.onProgressCommitted = { [weak self] in
             guard let self else { return }
+            self.libraryRevision += 1
             Task { await self.refreshContinueWatching() }
         }
         player.onNotice = { [weak self] message in
@@ -163,6 +167,14 @@ public final class AppModel {
         }
         room.onRoomServer = { [weak self] server in
             await self?.switchServer(server)
+        }
+        #if os(iOS)
+        room.onJoined = { [weak self] in self?.router.showLobby() }
+        room.onLeft = { [weak self] in self?.router.closeLobby() }
+        #endif
+        connectivity.onReconnect = { [weak self] in
+            guard let self, self.phase == .ready else { return }
+            Task { await self.refresh() }
         }
     }
 
@@ -249,6 +261,8 @@ public final class AppModel {
     /// Drops everything shown for the current profile, so nothing from it stays visible while
     /// (or if) another profile fails to load.
     private func clearAccountState() {
+        router.reset()
+        serverLibraries = []
         sidebarPins = nil
         pinChangeInFlight = nil
         watchlistChangeInFlight = nil
@@ -262,6 +276,7 @@ public final class AppModel {
     /// Drops everything shown for the current server.
     private func clearServerState() {
         continueWatching = []
+        homeHubs = []
         libraries = []
         playlists = []
         dvr = nil
@@ -344,6 +359,7 @@ public final class AppModel {
             // A newer sign-in or profile switch owns the phase now.
             guard accountScope == scope else { return }
             phase = .ready
+            loadServerLibraries()
             refreshWatchlistInBackground()
             await refreshAccountExtras()
             await consumePendingDeepLink()
@@ -391,7 +407,14 @@ public final class AppModel {
     }
 
     public func switchServer(_ next: VerifiedServer) async {
-        guard next.machineIdentifier != server?.machineIdentifier else { return }
+        guard activate(next) else { return }
+        await refresh()
+    }
+
+    /// Makes `next` the current server at once, without waiting for its libraries. `false` when it
+    /// already is.
+    private func activate(_ next: VerifiedServer) -> Bool {
+        guard next.machineIdentifier != server?.machineIdentifier else { return false }
         player.stop()
         room.leave()
         server = next
@@ -399,8 +422,103 @@ public final class AppModel {
         player.server = next
         room.server = next
         clearServerState()
+        router.clearPages()
         UserDefaults.standard.set(next.machineIdentifier, forKey: Self.selectedServerDefaultsKey)
-        await refresh()
+        return true
+    }
+
+    // MARK: Opening pages
+
+    /// Opens `item` in the selected tab: photos in the lightbox, music and channels in the player,
+    /// everything else on its page. An item on another server makes that server current first.
+    public func open(_ item: MediaItem, on source: VerifiedServer? = nil) {
+        if let source, activate(source) { Task { await refresh() } }
+        switch item.playable {
+        case .image: router.lightbox = item
+        case .audio, .live: play(item)
+        case .video, nil: router.push(.item(item))
+        }
+    }
+
+    /// The library `item` is in, when Plex says or its page was opened from it.
+    func libraryRef(for item: MediaItem) -> LibraryRef? {
+        guard let server else { return nil }
+        if let id = item.librarySectionID { return .section(server: server.machineIdentifier, key: id.key) }
+        let keys = Set([item.ratingKey, item.parentRatingKey, item.grandparentRatingKey].compactMap { $0 })
+        let home = libraries.first { library in library.items.contains { keys.contains($0.ratingKey) } }
+        return home.map { .section(server: server.machineIdentifier, key: $0.section.key) }
+    }
+
+    func section(for ref: LibraryRef) -> LibrarySection? {
+        guard case let .section(machine, key) = ref else { return nil }
+        return serverLibraries.first { $0.id == machine }?.sections.first { $0.key == key }
+            ?? (machine == server?.machineIdentifier ? libraries.first { $0.section.key == key }?.section : nil)
+    }
+
+    /// The library the Library tab shows: the last one used, else the first pinned one.
+    var currentLibrary: LibraryRef? {
+        LibraryRef.opening(
+            last: lastLibrary,
+            pins: pinnedSources,
+            servers: serverLibraries,
+            activeServer: server?.machineIdentifier
+        )
+    }
+
+    private var lastLibrary: LibraryRef? = UserDefaults.standard.data(forKey: AppModel.lastLibraryDefaultsKey)
+        .flatMap { try? JSONDecoder().decode(LibraryRef.self, from: $0) }
+
+    /// Shows `ref` in the Library tab and remembers it. A library on another server makes that
+    /// server current.
+    func openLibrary(_ ref: LibraryRef) {
+        if let owner = servers.first(where: { $0.machineIdentifier == ref.server }), activate(owner) {
+            Task { await refresh() }
+        }
+        lastLibrary = ref
+        if let data = try? JSONEncoder().encode(ref) { UserDefaults.standard.set(data, forKey: Self.lastLibraryDefaultsKey) }
+        router.library = []
+        router.sheet = nil
+        router.select(.library)
+    }
+
+    /// Invites friends to watch `item`. A show or season invites them to the episode Play starts.
+    func inviteToWatch(_ item: MediaItem) {
+        if item.playable == .video {
+            router.sheet = .invite(item)
+            return
+        }
+        Task {
+            if let target = await playTarget(for: item) { router.sheet = .invite(target.episode) }
+        }
+    }
+
+    // MARK: Libraries on every server
+
+    /// Loads each connected server's libraries for the switcher, side by side.
+    private func loadServerLibraries() {
+        serverLibraries = servers.map { ServerLibraries(server: $0) }
+        for server in servers { reloadLibraries(on: server) }
+    }
+
+    func reloadLibraries(on server: VerifiedServer) {
+        guard let scope = accountScope else { return }
+        setLibraries(.loading, on: server)
+        Task { [context] in
+            let load: ServerLibraries.Load
+            do throws(PlexError) {
+                let catalog = try await LibraryClient.catalog(context, server)
+                load = .loaded(sections: catalog.sections, hasLiveTV: catalog.hasLiveTV)
+            } catch {
+                Self.log.error("Libraries on \(server.name, privacy: .public) unavailable: \(error.description, privacy: .public)")
+                load = .failed
+            }
+            if accountScope == scope { setLibraries(load, on: server) }
+        }
+    }
+
+    private func setLibraries(_ load: ServerLibraries.Load, on server: VerifiedServer) {
+        guard let index = serverLibraries.firstIndex(where: { $0.id == server.machineIdentifier }) else { return }
+        serverLibraries[index].load = load
     }
 
     // MARK: Library
@@ -411,11 +529,13 @@ public final class AppModel {
         guard let server, let session, let scope = serverScope else { return }
         async let pins = Self.loadSidebarPins(context, token: session.token)
         async let loadedPlaylists = Self.loadPlaylists(context, server)
+        async let loadedHubs = Self.loadHomeHubs(context, server)
         let loadedLibraries = try await LibraryClient.all(context, server)
         guard serverScope == scope else { return }
         libraries = loadedLibraries
         applyLoadedSidebarPins(await pins, scope: scope.account)
         applyLoadedPlaylists(await loadedPlaylists, scope: scope)
+        applyLoadedHomeHubs(await loadedHubs, scope: scope)
         await refreshContinueWatching()
         guard serverScope == scope else { return }
         // Live TV is optional: servers without a DVR (or without Plex Pass) answer 403/404.
@@ -466,6 +586,26 @@ public final class AppModel {
         }
     }
 
+    nonisolated private static func loadHomeHubs(_ context: PlexContext, _ server: VerifiedServer) async -> Result<[SearchHub], PlexError> {
+        do throws(PlexError) {
+            return .success(try await LibraryClient.homeHubs(context, server))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func applyLoadedHomeHubs(_ result: Result<[SearchHub], PlexError>, scope: ServerScope) {
+        guard serverScope == scope else { return }
+        switch result {
+        case let .success(hubs):
+            homeHubs = hubs
+        case .failure(.httpStatus(_, _, 404)):
+            homeHubs = []
+        case let .failure(error):
+            presentNotice("Some of Home could not be loaded. \(error.userFacingMessage)")
+        }
+    }
+
     /// Clears `item`'s resume point on the server so it leaves Continue Watching. Watched state
     /// is unchanged.
     @discardableResult
@@ -476,6 +616,7 @@ public final class AppModel {
             guard serverScope == scope else { return true }
             updateCached(item.ratingKey) { $0.clearingResumePoint() }
             continueWatching.removeAll { $0.ratingKey == item.ratingKey }
+            libraryRevision += 1
             await refreshContinueWatching()
             return true
         } catch {
@@ -488,7 +629,8 @@ public final class AppModel {
     public func refreshGuide(now: Date = Date()) async {
         guard let server, let dvr, let scope = serverScope else { return }
         let slotMinutes = MultiplexTokens.Primitive.epgSlotMinutes
-        let start = EpgGuide.windowStart(containing: now, slotMinutes: slotMinutes)
+        // From the top of the hour, which is where the guide's first column starts.
+        let start = EpgGuide.windowStart(containing: now, slotMinutes: 60)
         let end = start.addingTimeInterval(TimeInterval(slotMinutes * 60 * Self.guideSlots))
         do throws(PlexError) {
             let airings = try await LibraryClient.guide(context, server, dvr: dvr, from: start, to: end)
@@ -501,8 +643,8 @@ public final class AppModel {
         }
     }
 
-    /// Visible guide width, in `epgSlotMinutes` slots.
-    public static let guideSlots = 6
+    /// Guide width, in `epgSlotMinutes` slots.
+    public static let guideSlots = 8
 
     public func libraries(of kind: MediaKind) -> [Library] {
         libraries.filter { $0.kind == kind }
@@ -515,28 +657,16 @@ public final class AppModel {
         sidebarPins?.pinnedSources ?? []
     }
 
-    /// Every library on the current server, pinned ones first in Plex pin order.
-    public var orderedLibraries: [Library] {
-        guard let server, let sidebarPins else { return libraries }
-        return sidebarPins.ordered(libraries, machineIdentifier: server.machineIdentifier)
+    func isPinned(_ section: LibrarySection, on server: VerifiedServer) -> Bool {
+        sidebarPins?.isPinned(.library(machineIdentifier: server.machineIdentifier, sectionKey: section.key)) ?? false
     }
 
-    public func pinIdentity(for library: Library) -> PinnedSource.Identity? {
-        guard let server else { return nil }
-        return PinnedSource.Identity.library(machineIdentifier: server.machineIdentifier, sectionKey: library.section.key)
-    }
-
-    public func isLibraryPinned(_ library: Library) -> Bool {
-        guard let identity = pinIdentity(for: library) else { return false }
-        return sidebarPins?.isPinned(identity) ?? false
-    }
-
-    /// Pins or unpins `library` in Plex. The change shows at once and is rolled back, with a
+    /// Pins or unpins a library in Plex. The change shows at once and is rolled back, with a
     /// notice, if Plex does not save it.
-    public func togglePinnedLibrary(_ library: Library) async {
-        guard let session, let server, let scope = accountScope, pinChangeInFlight == nil else { return }
-        let source = PinnedSource(section: library.section, server: server)
-        let pin = !isLibraryPinned(library)
+    func togglePin(_ section: LibrarySection, on server: VerifiedServer) async {
+        guard let session, let scope = accountScope, pinChangeInFlight == nil else { return }
+        let source = PinnedSource(section: section, server: server)
+        let pin = !isPinned(section, on: server)
         let before = sidebarPins
         pinChangeInFlight = source.identity
         defer { if accountScope == scope { pinChangeInFlight = nil } }
@@ -549,10 +679,9 @@ public final class AppModel {
         } catch {
             guard accountScope == scope else { return }
             sidebarPins = before
-            let title = library.section.title
             let outcome = pin
-                ? "Could not pin \"\(title)\" in Plex, so it is still unpinned."
-                : "Could not unpin \"\(title)\" in Plex, so it is still pinned."
+                ? "Could not pin \"\(section.title)\" in Plex, so it is still unpinned."
+                : "Could not unpin \"\(section.title)\" in Plex, so it is still pinned."
             presentNotice("\(outcome) \(error.userFacingMessage)")
         }
     }
@@ -659,55 +788,23 @@ public final class AppModel {
         }
     }
 
-    // MARK: Section hubs, collections and playlists
+    // MARK: Library requests and playlists
 
-    /// Curated hubs for one library section; empty when the server has none.
-    public func sectionHubs(for section: LibrarySection) async -> [SearchHub] {
-        guard let server, let scope = serverScope else { return [] }
+    /// Runs one library request against the current server for a page that shows its own failure.
+    func fetch<T: Sendable>(
+        _ work: (PlexContext, VerifiedServer) async throws(PlexError) -> T
+    ) async -> Result<T, PlexError> {
+        guard let server else { return .failure(.noServerFound) }
         do throws(PlexError) {
-            let hubs = try await LibraryClient.sectionHubs(context, server, sectionKey: section.key)
-            return serverScope == scope ? hubs : []
+            return .success(try await work(context, server))
         } catch {
-            Self.log.error("Hubs for section \(section.key, privacy: .public) unavailable: \(error.description, privacy: .public)")
-            return []
-        }
-    }
-
-    /// Collections in one library section; empty when the server has none.
-    public func collections(in section: LibrarySection) async -> [PlexCollection] {
-        guard let server, let scope = serverScope else { return [] }
-        do throws(PlexError) {
-            let collections = try await LibraryClient.collections(context, server, sectionKey: section.key)
-            return serverScope == scope ? collections : []
-        } catch {
-            Self.log.error("Collections for section \(section.key, privacy: .public) unavailable: \(error.description, privacy: .public)")
-            return []
-        }
-    }
-
-    public func items(in collection: PlexCollection) async -> [MediaItem] {
-        guard let server else { return [] }
-        do throws(PlexError) {
-            return try await LibraryClient.collectionItems(context, server, collection: collection.ratingKey)
-        } catch {
-            presentNotice(error.userFacingMessage)
-            return []
+            return .failure(error)
         }
     }
 
     /// Playlists holding `kind` on the current server.
     public func playlists(of kind: PlexPlaylist.Kind) -> [PlexPlaylist] {
         playlists.filter { $0.kind == kind }
-    }
-
-    public func items(in playlist: PlexPlaylist) async -> [MediaItem] {
-        guard let server else { return [] }
-        do throws(PlexError) {
-            return try await PlaylistClient.items(context, server, playlist: playlist.ratingKey)
-        } catch {
-            presentNotice(error.userFacingMessage)
-            return []
-        }
     }
 
     public func refreshPlaylists() async {
@@ -791,6 +888,38 @@ public final class AppModel {
         }
     }
 
+    /// Searches every connected server.
+    func searchEverywhere(_ query: String) async -> Result<SearchResults, PlexError> {
+        do throws(PlexError) {
+            return .success(try await LibraryClient.search(context, servers, query: query))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// What Play starts for `item`: itself, or the next episode of a show or season.
+    func playTarget(for item: MediaItem) async -> NextEpisode.Target? {
+        guard let server else { return nil }
+        if item.playable != nil { return NextEpisode.Target(episode: item, season: []) }
+        do throws(PlexError) {
+            switch item.type {
+            case "season":
+                let episodes = try await LibraryClient.children(context, server, of: item.ratingKey)
+                return NextEpisode.pick(from: episodes).map { NextEpisode.Target(episode: $0, season: episodes) }
+            case "show":
+                let seasons = try await LibraryClient.children(context, server, of: item.ratingKey, includeMarkers: false)
+                return try await NextEpisode.target(inShowSeasons: seasons) { [context] season throws(PlexError) in
+                    try await LibraryClient.children(context, server, of: season.ratingKey)
+                }
+            default:
+                return nil
+            }
+        } catch {
+            presentNotice("Could not find an episode of \"\(item.title)\" to play. \(error.userFacingMessage)")
+            return nil
+        }
+    }
+
     public func children(of item: MediaItem) async -> [MediaItem] {
         guard let server else { return [] }
         do throws(PlexError) {
@@ -851,6 +980,7 @@ public final class AppModel {
             return false
         }
         guard serverScope == scope else { return true }
+        libraryRevision += 1
         await refreshContinueWatching()
         await refreshCachedShow(of: item)
         return true
@@ -860,6 +990,7 @@ public final class AppModel {
     private func updateCached(_ ratingKey: String, _ transform: (MediaItem) -> MediaItem) {
         libraries = libraries.map { $0.updatingItem(ratingKey, transform) }
         continueWatching = continueWatching.map { $0.ratingKey == ratingKey ? transform($0) : $0 }
+        homeHubs = homeHubs.map { $0.updatingItem(ratingKey, transform) }
     }
 
     /// Reloads the show an episode or season belongs to, so its tile carries the new count of
@@ -921,6 +1052,22 @@ public final class AppModel {
             room.leave()
         }
         player.play(item, queue: queue, episodeQueue: episodeQueue)
+    }
+
+    /// Plays `item` from the beginning, ignoring its resume point.
+    func restart(_ item: MediaItem) {
+        play(item.clearingResumePoint())
+    }
+
+    /// Whether Play Next and Add to Queue apply to `item`: only while music plays from this server.
+    func canQueue(_ item: MediaItem) -> Bool {
+        QueueAction.isAvailable(for: item, playing: player.current, isPlayingFromServer: player.hasMatchingPlaybackServer)
+    }
+
+    /// Adds a track, or an album's tracks, to the playing queue.
+    func enqueue(_ item: MediaItem, next: Bool) async {
+        let tracks = item.type == "album" ? await children(of: item) : [item]
+        player.enqueue(tracks, next: next)
     }
 
     /// Closes the player. A Watch Together room stays open, one tap away on Home's Watch Together

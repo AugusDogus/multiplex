@@ -28,9 +28,9 @@ public struct MultiplexRootView<Ready: View>: View {
                 FailureView(message: error.userFacingMessage)
             case .ready:
                 ready()
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        NoticeBanner()
-                    }
+                    #if os(tvOS)
+                    .safeAreaInset(edge: .top, spacing: 0) { NoticeBanner() }
+                    #endif
             }
         }
         .task { await app.start() }
@@ -42,25 +42,54 @@ struct SignInView: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(spacing: theme.gap) {
-            BrandMark()
-            Button(AppleScreenCopy.signInButton) { app.beginSignIn() }
-                .multiplexButton(prominent: true)
+        SignInCard {
+            VStack(spacing: theme.gap / 3) {
+                Text(AppleScreenCopy.welcome)
+                    .font(theme.font(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Text(AppleScreenCopy.welcomeDetail)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            .multilineTextAlignment(.center)
+            Button { app.beginSignIn() } label: {
+                Text(AppleScreenCopy.signInButton)
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity)
+                    #endif
+            }
+            .multiplexButton(prominent: true)
+            #if os(iOS)
+            Text("By continuing, you agree to the [Terms of Service](https://www.plex.tv/about/privacy-legal/plex-terms-of-service/) and [Privacy Policy](https://www.plex.tv/about/privacy-legal/).")
+                .font(theme.fineFont)
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .tint(theme.palette.textPrimary.color)
+                .multilineTextAlignment(.center)
+            #endif
         }
-        .padding(theme.edgeInset)
     }
 }
 
-/// Logo and name shared by the signed-out screens.
-private struct BrandMark: View {
+/// The card both signed-out screens sit on, under the logo.
+private struct SignInCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(spacing: theme.gap) {
-            MultiplexLogo(size: theme.size(.display) * 1.5)
+        let shape = RoundedRectangle(cornerRadius: theme.sheetRadius)
+        VStack(spacing: theme.gap * 1.2) {
+            MultiplexLogo(size: theme.size(.title))
                 .foregroundStyle(theme.palette.textPrimary.color)
-            Text("Multiplex").font(theme.font(.display))
+                .padding(theme.gap * 0.7)
+                .background(theme.palette.surface3.color, in: RoundedRectangle(cornerRadius: theme.sheetRadius * 0.75))
+            content()
         }
+        .padding(theme.gap * 1.6)
+        .frame(maxWidth: theme.posterWidth * 2.4)
+        .background(theme.palette.surface1.color, in: shape)
+        .overlay { shape.strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
+        .padding(theme.edgeInset)
     }
 }
 
@@ -73,8 +102,7 @@ struct LinkCodeView: View {
 
     var body: some View {
         let address = AppleScreenCopy.linkAddress(link)
-        VStack(spacing: theme.gap) {
-            BrandMark()
+        SignInCard {
             Text(AppleScreenCopy.linkPrompt(address: address))
                 .font(theme.font(.body))
                 .foregroundStyle(theme.palette.textSecondary.color)
@@ -92,7 +120,6 @@ struct LinkCodeView: View {
             Button("Cancel", role: .cancel) { app.cancelSignIn() }
                 .multiplexButton()
         }
-        .padding(theme.edgeInset)
     }
 
     @ViewBuilder
@@ -155,6 +182,13 @@ private struct OfflineDownloadsCover: View {
         @Bindable var player = app.player
         NavigationStack {
             DownloadsView(embedded: true, offlineMode: true)
+                .safeAreaInset(edge: .bottom) {
+                    if case .music = app.player.presentation {
+                        MiniPlayer()
+                            .multiplexGlass(in: Capsule(), interactive: true)
+                            .padding(.horizontal, theme.edgeInset)
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close", action: dismiss)
@@ -166,13 +200,6 @@ private struct OfflineDownloadsCover: View {
                         }
                     }
                 }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if case .music = app.player.presentation {
-                MiniPlayer()
-                    .multiplexGlass(in: Capsule(), interactive: true)
-                    .padding(.horizontal, theme.edgeInset)
-            }
         }
         .fullScreenCover(isPresented: $player.isFullScreen, onDismiss: dismissedPlayer) {
             PlayerScreen()
@@ -211,7 +238,7 @@ struct NoticeBanner: View {
                 Text(notice)
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textPrimary.color)
-                    .lineLimit(3)
+                    .lineLimit(5)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Button {
@@ -297,11 +324,12 @@ struct ItemTile: View {
         switch item.type {
         case "episode":
             if presentsAsShowPoster {
-                return item.episodeCode ?? item.title
+                return [item.title, item.episodeCode].compactMap { $0 }.joined(separator: " · ")
             }
             return item.heroMetadataLine ?? item.grandparentTitle
         case "album", "track": return item.parentTitle ?? item.grandparentTitle
-        default: return item.year.map(String.init)
+        case "photo", "channel": return nil
+        default: return item.year.map(String.init) ?? item.typeLabel
         }
     }
 

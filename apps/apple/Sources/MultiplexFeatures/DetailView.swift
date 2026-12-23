@@ -1,0 +1,596 @@
+#if os(iOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// The page of a movie, show, season, episode, artist or album. It opens with what the list row
+/// knew and always loads the full item, since rows carry no credits.
+struct DetailView: View {
+    let item: MediaItem
+    @State private var full: MediaItem?
+    @State private var children: [MediaItem] = []
+    @State private var target: NextEpisode.Target?
+    @State private var isLoading = true
+    @State private var isSavingWatched = false
+    /// Everything above the page: status bar, navigation bar and any banner.
+    @State private var topInset: CGFloat = 0
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// Longer summaries start folded.
+    private static let foldedSummaryLength = 280
+    private static let maxCast = 18
+
+    private struct LoadKey: Equatable {
+        let ratingKey: String
+        let revision: Int
+    }
+
+    private var shown: MediaItem { full ?? item }
+    private var isCompact: Bool { CardLayout.isCompact(sizeClass) }
+    private var isMusic: Bool { ["artist", "album"].contains(item.type) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: theme.gap * 1.4) {
+                header
+                if let summary = shown.summary, !summary.isEmpty {
+                    AboutCard(summary: summary, foldedLength: Self.foldedSummaryLength)
+                        .padding(.horizontal, theme.edgeInset)
+                }
+                if !shown.technicalFacts.isEmpty { technicalStrip }
+                childSection
+                castSection
+            }
+            .padding(.bottom, theme.gap * 1.5)
+            .background(alignment: .top) { backdrop }
+        }
+        // On an iPad the breadcrumb sits on the page under the tab bar, so content must not show through.
+        .scrollEdgeEffectStyle(isCompact ? .automatic : .hard, for: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
+        .navigationTitle(shown.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { Breadcrumb(app: app, theme: theme, item: shown) }
+        }
+        .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.libraryRevision)) { await load() }
+        .refreshable { await load() }
+    }
+
+    // MARK: Header
+
+    /// Art runs behind the navigation bar and the header, clear at the top and gone below it.
+    private var backdrop: some View {
+        let height = theme.vh(isCompact ? 38 : 50) + topInset
+        let canvas = theme.palette.canvas.color
+        return Color.clear
+            .frame(height: height)
+            .overlay {
+                AsyncImage(url: app.artwork(
+                    shown.backdropPath,
+                    pixelWidth: Int(max(CGFloat(theme.viewportWidth), height * 16 / 9) * displayScale),
+                    pixelHeight: Int(height * displayScale)
+                )) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.clear
+                }
+            }
+            .clipped()
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: canvas.opacity(0.35), location: 0),
+                        .init(color: canvas.opacity(0.62), location: 0.45),
+                        .init(color: canvas, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .padding(.top, -topInset)
+            .accessibilityHidden(true)
+    }
+
+    private var header: some View {
+        let posterWidth = isCompact ? theme.gap * 6.2 : theme.posterWidth
+        let shape: MultiplexTile.Shape = isMusic ? .album : .poster
+        return VStack(alignment: .leading, spacing: theme.gap) {
+            HStack(alignment: .center, spacing: theme.gap) {
+                VStack(spacing: theme.gap / 2) {
+                    poster(width: posterWidth, shape: shape)
+                    if let timeLeft = shown.timeLeft {
+                        Text(timeLeft)
+                            .font(theme.fineFont.weight(.semibold))
+                            .foregroundStyle(theme.palette.onAccent.color)
+                            .frame(width: posterWidth)
+                            .padding(.vertical, theme.gap / 3)
+                            .background(theme.palette.accent.color, in: RoundedRectangle(cornerRadius: theme.tileRadius))
+                    }
+                }
+                titleBlock
+            }
+            if !isMusic { actions }
+        }
+        .padding(.horizontal, theme.edgeInset)
+        .padding(.top, theme.gap)
+    }
+
+    private func poster(width: CGFloat, shape: MultiplexTile.Shape) -> some View {
+        let radius = RoundedRectangle(cornerRadius: theme.tileRadius)
+        return theme.palette.surface3.color
+            .frame(width: width, height: width / CGFloat(shape.aspect.ratio))
+            .overlay {
+                AsyncImage(url: app.artwork(shown.posterPath, width: width * displayScale, aspect: shape.aspect)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: isMusic ? "music.note" : "film")
+                        .font(theme.font(.title))
+                        .foregroundStyle(theme.palette.textTertiary.color)
+                }
+            }
+            .clipShape(radius)
+            .overlay { radius.strokeBorder(theme.hairlineColor, lineWidth: theme.hairline) }
+            .shadow(color: MultiplexTokens.dark.canvas.color.opacity(0.4), radius: theme.gap / 2, y: theme.gap / 4)
+            .accessibilityHidden(true)
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: theme.gap * 0.4) {
+            FlowLayout(spacing: theme.gap / 3) {
+                BadgeLabel(text: shown.typeLabel)
+                if let library = libraryTitle { BadgeLabel(text: library, outlined: true) }
+                if let server = app.server { BadgeLabel(text: server.name, outlined: true) }
+            }
+            Text(shown.detailTitle)
+                .font(isCompact ? theme.font(.body).weight(.semibold) : theme.font(.display))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle = shown.detailSubtitle {
+                Text(subtitle)
+                    .font(isCompact ? theme.font(.caption) : theme.font(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color.opacity(0.8))
+            }
+            if let directors = shown.directedBy {
+                Text(directors)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            facts
+            if let genres = shown.genres, !genres.isEmpty {
+                FlowLayout(spacing: theme.gap / 2) {
+                    ForEach(genres, id: \.tag) { BadgeLabel(text: $0.tag) }
+                }
+            }
+            if let rating = shown.ratingPercent {
+                Label(rating, systemImage: "star.fill")
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .accessibilityLabel("Rated \(rating)")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Year, runtime, rating. An episode's `S1 · E1` opens its season.
+    private var facts: some View {
+        FlowLayout(spacing: theme.gap / 2) {
+            ForEach(shown.detailFacts, id: \.self) { fact in
+                if fact == shown.episodeCode, let season = shown.parentRatingKey {
+                    Button(fact) { open(ratingKey: season) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the season")
+                } else {
+                    Text(fact)
+                }
+            }
+        }
+        .font(theme.font(.overline))
+        .foregroundStyle(theme.palette.textSecondary.color)
+    }
+
+    private var libraryTitle: String? {
+        shown.librarySectionTitle ?? app.libraryRef(for: shown).flatMap { app.section(for: $0)?.title }
+    }
+
+    private var actions: some View {
+        HStack(spacing: theme.gap / 2) {
+            Button {
+                if let target { app.play(target.episode, episodeQueue: target.season) }
+            } label: {
+                ActionLabel((target?.episode.viewOffset ?? 0) > 0 ? "Resume" : "Play", "play.fill")
+                    .frame(maxWidth: isCompact ? .infinity : nil)
+            }
+            .multiplexButton(prominent: true)
+            .disabled(target == nil)
+            .opacity(target == nil && !isLoading ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
+            Button { Task { await toggleWatched() } } label: {
+                if isSavingWatched {
+                    ProgressView()
+                } else {
+                    Image(systemName: shown.isWatched ? "checkmark.circle.fill" : "checkmark")
+                }
+            }
+            .multiplexButton(shape: .circle)
+            .disabled(isSavingWatched)
+            .accessibilityLabel(shown.isWatched ? "Mark Unwatched" : "Mark Watched")
+            if let server = app.server, let link = LibraryClient.shareURL(server, item: shown) {
+                ShareLink(item: link, subject: Text(shown.detailTitle)) {
+                    ActionLabel("Share", "square.and.arrow.up")
+                }
+                .multiplexButton()
+            }
+            Menu { MediaItemMenu(app: app, item: shown, onOwnPage: true) } label: {
+                Image(systemName: "ellipsis")
+            }
+            .multiplexButton(shape: .circle)
+            .accessibilityLabel("More actions")
+        }
+        .font(theme.font(.caption).weight(.medium))
+    }
+
+    // MARK: Below the header
+
+    private var technicalStrip: some View {
+        let layout = isCompact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.gap * 0.7))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: theme.gap))
+        return PageCard {
+            layout {
+                ForEach(shown.technicalFacts) { fact in
+                    VStack(alignment: .leading, spacing: theme.gap / 5) {
+                        Text(fact.label).foregroundStyle(theme.palette.textSecondary.color)
+                        Text(fact.value)
+                            .fontWeight(.medium)
+                            .foregroundStyle(theme.palette.textPrimary.color)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .font(theme.font(.overline))
+        }
+        .padding(.horizontal, theme.edgeInset)
+    }
+
+    @ViewBuilder private var childSection: some View {
+        switch item.type {
+        case "show" where !children.isEmpty:
+            MultiplexShelf("Seasons", items: children) { SeasonCard(season: $0) }
+        case "season" where !children.isEmpty:
+            VStack(alignment: .leading, spacing: theme.gap * 0.7) {
+                SectionTitle(MediaFormat.count(children.count, "episode") ?? "Episodes")
+                LazyVGrid(
+                    columns: isCompact ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: theme.posterWidth * 2), spacing: theme.gap)],
+                    alignment: .leading,
+                    spacing: theme.gap * 0.7
+                ) {
+                    ForEach(children) { episode in
+                        EpisodeRow(episode: episode) { app.play(episode, episodeQueue: children) }
+                    }
+                }
+                .padding(.horizontal, theme.edgeInset)
+            }
+        case "artist" where !children.isEmpty:
+            MultiplexShelf("Albums", items: children) { ItemCard(item: $0, shape: .album) }
+        case "album":
+            TrackList(tracks: children)
+        case "photoalbum":
+            LazyVGrid(columns: CardLayout.grid(for: .photo, theme: theme, isCompact: isCompact).columns, spacing: theme.gap) {
+                ForEach(children) {
+                    ItemCard(item: $0, shape: .photo, width: CardLayout.grid(for: .photo, theme: theme, isCompact: isCompact).width)
+                }
+            }
+            .padding(.horizontal, theme.edgeInset)
+        case "show" where isLoading, "season" where isLoading:
+            SkeletonShelf()
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var castSection: some View {
+        if let cast = full?.cast, !cast.isEmpty {
+            VStack(alignment: .leading, spacing: theme.gap * 0.7) {
+                SectionTitle("Cast & Crew")
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: theme.gap * 0.7) {
+                        ForEach(Array(cast.prefix(Self.maxCast).enumerated()), id: \.offset) { _, person in
+                            CastMember(person: person)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
+            }
+        }
+    }
+
+    // MARK: Loading
+
+    private func load() async {
+        defer { isLoading = false }
+        async let metadata = app.metadata(for: item.ratingKey)
+        if item.playable == nil {
+            children = await app.children(of: item)
+        }
+        if let loaded = await metadata { full = loaded }
+        guard !Task.isCancelled, !isMusic, item.type != "photoalbum" else { return }
+        switch item.type {
+        case "season":
+            target = NextEpisode.pick(from: children).map { NextEpisode.Target(episode: $0, season: children) }
+        case "show":
+            target = await app.playTarget(for: item)
+        default:
+            target = shown.playable == nil ? nil : NextEpisode.Target(episode: shown, season: [])
+        }
+    }
+
+    private func toggleWatched() async {
+        isSavingWatched = true
+        await app.setWatched(!shown.isWatched, for: shown)
+        isSavingWatched = false
+    }
+
+    private func open(ratingKey: String) {
+        Task {
+            if let item = await app.metadata(for: ratingKey) { app.open(item) }
+        }
+    }
+}
+
+/// `Movies › First Light`: the library an item is in and, for an episode or season, its show.
+///
+/// Lives in the toolbar, which can render before the environment reaches it.
+private struct Breadcrumb: View {
+    let app: AppModel
+    let theme: MultiplexTheme
+    let item: MediaItem
+
+    var body: some View {
+        let library = app.libraryRef(for: item)
+        HStack(spacing: theme.gap / 3) {
+            if let library, let title = item.librarySectionTitle ?? app.section(for: library)?.title {
+                crumb(title) { app.openLibrary(library) }
+                separator
+            }
+            if let show = showCrumb {
+                crumb(show.title) {
+                    Task {
+                        if let item = await app.metadata(for: show.key) { app.open(item) }
+                    }
+                }
+                separator
+            }
+            Text(item.title)
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .lineLimit(1)
+        }
+        .font(theme.font(.overline))
+    }
+
+    private var showCrumb: (title: String, key: String)? {
+        let show: (String?, String?) = switch item.type {
+        case "episode": (item.grandparentTitle, item.grandparentRatingKey)
+        case "season": (item.parentTitle, item.parentRatingKey)
+        default: (nil, nil)
+        }
+        guard let title = show.0, let key = show.1 else { return nil }
+        return (title, key)
+    }
+
+    private func crumb(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .lineLimit(1)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+    }
+
+    private var separator: some View {
+        Image(systemName: "chevron.right")
+            .font(theme.fineFont)
+            .foregroundStyle(theme.palette.textTertiary.color)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Rounded card on a page.
+struct PageCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: theme.sheetRadius * 0.75)
+        content()
+            .padding(theme.gap)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.palette.surface1.color, in: shape)
+            .overlay { shape.strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
+    }
+}
+
+/// Heading over a part of a page.
+struct SectionTitle: View {
+    let text: String
+    @Environment(\.multiplexTheme) private var theme
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(theme.font(.body).weight(.bold))
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .padding(.horizontal, theme.edgeInset)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct AboutCard: View {
+    let summary: String
+    let foldedLength: Int
+    @State private var isExpanded = false
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let folds = summary.count > foldedLength
+        PageCard {
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                Text("About")
+                    .font(theme.font(.caption).weight(.semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Text(summary)
+                    .font(theme.font(.overline))
+                    .lineSpacing(theme.gap / 3)
+                    .foregroundStyle(theme.palette.textPrimary.color.opacity(0.9))
+                    .lineLimit(folds && !isExpanded ? 6 : nil)
+                if folds {
+                    Button(isExpanded ? "Show less" : "Read more") { isExpanded.toggle() }
+                        .font(theme.font(.overline).weight(.medium))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+/// A season's poster with its episode count and how much of it is watched.
+private struct SeasonCard: View {
+    let season: MediaItem
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let width = MultiplexTile.width(for: .poster, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
+        MultiplexTile(
+            title: season.title,
+            subtitle: season.leafCount.flatMap { MediaFormat.count($0, "episode") },
+            artwork: app.artwork(season.thumb ?? season.parentThumb, width: width * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
+            shape: .poster,
+            progress: season.watchedFraction,
+            width: width,
+            action: { app.open(season) }
+        )
+        .overlay(alignment: .topTrailing) {
+            Menu { MediaItemMenu(app: app, item: season) } label: { CardMenuLabel() }
+                .accessibilityLabel("More actions for \(season.title)")
+        }
+    }
+}
+
+/// An episode in its season: the still plays it, the text opens its page.
+private struct EpisodeRow: View {
+    let episode: MediaItem
+    let play: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        HStack(alignment: .center, spacing: theme.gap * 0.7) {
+            still
+            Button { app.open(episode) } label: {
+                VStack(alignment: .leading, spacing: theme.gap / 5) {
+                    Text(episode.title)
+                        .font(theme.font(.overline).weight(.medium))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .lineLimit(2)
+                    HStack(spacing: theme.gap / 4) {
+                        Text(episode.episodeListLabel)
+                        if episode.isWatched {
+                            Image(systemName: "checkmark.circle.fill").accessibilityLabel("Watched")
+                        }
+                    }
+                    if let summary = episode.summary, !summary.isEmpty {
+                        Text(summary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .font(theme.fineFont)
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .multiplexPressStyle()
+            .accessibilityHint("Opens the episode")
+        }
+        .contextMenu { MediaItemMenu(app: app, item: episode) }
+    }
+
+    private var still: some View {
+        let aspect = MultiplexTokens.Primitive.tileStill
+        let width = theme.gap * 7.6
+        let playSize = theme.gap * 2.5
+        return Button(action: play) {
+            theme.palette.surface3.color
+                .frame(width: width, height: width / CGFloat(aspect.ratio))
+                .overlay {
+                    AsyncImage(url: app.artwork(episode.thumb, width: width * displayScale, aspect: aspect)) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.clear
+                    }
+                }
+                .overlay {
+                    Image(systemName: "play.fill")
+                        .font(theme.font(.overline))
+                        .foregroundStyle(theme.palette.onAccent.color)
+                        .frame(width: playSize, height: playSize)
+                        .background(theme.palette.accent.color, in: Circle())
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let progress = episode.progressFraction {
+                        MultiplexTokens.dark.textPrimary.color
+                            .frame(width: width * progress, height: CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+        }
+        .multiplexTileStyle()
+        .accessibilityLabel("Play \(episode.title)")
+    }
+}
+
+private struct CastMember: View {
+    let person: MediaTag
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let size = theme.gap * 4.6
+        VStack(spacing: theme.gap / 3) {
+            PersonAvatar(name: person.tag, url: photo(size: size), size: size)
+            Text(person.tag)
+                .font(theme.font(.overline).weight(.medium))
+                .foregroundStyle(theme.palette.textPrimary.color)
+            if let role = person.role, !role.isEmpty {
+                Text(role)
+                    .font(theme.fineFont)
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .frame(width: size * 1.45)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Plex serves cast photos from its own CDN; the media server resizes them like any artwork.
+    private func photo(size: CGFloat) -> URL? {
+        app.artwork(person.thumb, width: size * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)
+    }
+}
+#endif

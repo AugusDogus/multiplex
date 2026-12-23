@@ -1,0 +1,158 @@
+#if os(iOS) || os(tvOS)
+import Foundation
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Offline downloads list with progress, cancellation, retry, deletion, and direct offline playback.
+public struct DownloadsView: View {
+    let embedded: Bool
+    let offlineMode: Bool
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    public init(embedded: Bool = false, offlineMode: Bool = false) {
+        self.embedded = embedded
+        self.offlineMode = offlineMode
+    }
+
+    public var body: some View {
+        if embedded {
+            content
+        } else {
+            NavigationStack {
+                content
+            }
+        }
+    }
+
+    private var visibleEntries: [DownloadEntry] {
+        offlineMode ? app.downloads.completedEntries : app.downloads.entries
+    }
+
+    private var content: some View {
+        Group {
+            if visibleEntries.isEmpty {
+                VStack(spacing: theme.gap / 2) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(theme.font(.display))
+                        .foregroundStyle(theme.palette.textTertiary.color)
+                    Text("No Offline Downloads")
+                        .font(theme.font(.title))
+                    Text("Download movies or episodes from their details page to watch without a connection.")
+                        .font(theme.font(.body))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(theme.edgeInset)
+            } else {
+                List {
+                    if offlineMode {
+                        Section {
+                            Label("Offline mode. Resume progress syncs automatically when you reconnect.", systemImage: "wifi.slash")
+                                .font(theme.font(.caption))
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                        }
+                    }
+                    ForEach(visibleEntries) { entry in
+                        downloadRow(entry)
+                    }
+                }
+            }
+        }
+        .navigationTitle(offlineMode ? "Offline Downloads" : "Downloads")
+    }
+
+    private func downloadRow(_ entry: DownloadEntry) -> some View {
+        HStack(spacing: theme.gap) {
+            VStack(alignment: .leading, spacing: theme.gap / 4) {
+                Text(entry.item.title)
+                    .font(theme.font(.body))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(1)
+                if let subtitle = rowSubtitle(for: entry) {
+                    Text(subtitle)
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .lineLimit(1)
+                }
+                statusLabel(for: entry)
+            }
+            Spacer(minLength: 0)
+            switch entry.status {
+            case .downloading:
+                Button("Cancel", systemImage: "xmark.circle") {
+                    app.downloads.cancelDownload(key: entry.key)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+            case .completed:
+                Button("Play", systemImage: "play.fill") {
+                    app.playDownloaded(entry)
+                }
+                .multiplexButton(prominent: true)
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    app.downloads.deleteDownload(key: entry.key)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+            case .failed:
+                if let server = app.server, server.machineIdentifier == entry.key.serverMachineIdentifier {
+                    Button("Retry", systemImage: "arrow.clockwise") {
+                        app.downloads.startDownload(entry.item, server: server)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                }
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    app.downloads.deleteDownload(key: entry.key)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func rowSubtitle(for entry: DownloadEntry) -> String? {
+        var parts: [String] = []
+        if let meta = entry.item.heroMetadataLine {
+            parts.append(meta)
+        }
+        if let serverName = entry.serverName, !serverName.isEmpty {
+            parts.append(serverName)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func statusLabel(for entry: DownloadEntry) -> some View {
+        switch entry.status {
+        case let .downloading(progress):
+            VStack(alignment: .leading, spacing: theme.gap / 4) {
+                ProgressView(value: progress)
+                Text("Downloading \(Int((progress * 100).rounded()))%")
+                    .font(theme.font(.caption).monospacedDigit())
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+        case let .completed(_, byteCount):
+            let sizeText = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
+            if let offline = app.downloads.offlineProgress(for: entry.key), offline.durationMs > 0 {
+                let pct = min(100, Int((Double(offline.positionMs) / Double(offline.durationMs) * 100).rounded()))
+                Text(offline.shouldScrobble ? "Watched offline · \(sizeText)" : "Resume \(pct)% · \(sizeText)")
+                    .font(theme.font(.caption).monospacedDigit())
+                    .foregroundStyle(theme.palette.syncActive.color)
+            } else {
+                Text("Ready offline · \(sizeText)")
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.syncActive.color)
+            }
+        case let .failed(message):
+            Text(message)
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.warning.color)
+                .lineLimit(2)
+        }
+    }
+}
+#endif

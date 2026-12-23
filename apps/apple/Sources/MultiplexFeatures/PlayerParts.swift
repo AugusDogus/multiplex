@@ -1,0 +1,294 @@
+#if os(iOS) || os(tvOS)
+import Foundation
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Sidecar subtitles inside the video picture's own bounds, lifted clear of the player's controls.
+struct SubtitleOverlay: View {
+    let text: String
+    /// Height at the foot of the screen the controls take.
+    let clearance: CGFloat
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        GeometryReader { proxy in
+            let container = proxy.size
+            let aspect = aspectRatio
+            let fitted: CGSize = aspect > container.width / max(1, container.height)
+                ? CGSize(width: container.width, height: container.width / aspect)
+                : CGSize(width: container.height * aspect, height: container.height)
+            let letterbox = max(0, (container.height - fitted.height) / 2)
+            let highest = max(theme.gap / 2, fitted.height * 0.35)
+            Text(text)
+                .font(theme.font(.body))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, theme.gap)
+                .padding(.vertical, theme.gap / 3)
+                .background(
+                    theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+                    in: RoundedRectangle(cornerRadius: theme.tileRadius)
+                )
+                .padding(.horizontal, theme.edgeInset)
+                .padding(.bottom, min(highest, max(theme.gap / 2, clearance - letterbox)))
+                .frame(width: fitted.width, height: fitted.height, alignment: .bottom)
+                .position(x: container.width / 2, y: container.height / 2)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private var aspectRatio: CGFloat {
+        if let ratio = app.player.controller.state.videoAspectRatio, ratio > 0 { return CGFloat(ratio) }
+        if let media = app.player.current?.firstPart?.media, let width = media.width, let height = media.height, width > 0, height > 0 {
+            return CGFloat(width) / CGFloat(height)
+        }
+        return CGFloat(MultiplexTokens.Primitive.heroBackdrop.ratio)
+    }
+}
+
+/// Playback stopped on a problem: retry, try another quality, or close.
+struct PlaybackErrorCard: View {
+    let message: String
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: theme.gap) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(theme.font(.display))
+                .foregroundStyle(theme.palette.warning.color)
+            Text(message)
+                .font(theme.font(.body))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .multilineTextAlignment(.center)
+            HStack(spacing: theme.gap / 2) {
+                Button("Retry", systemImage: "arrow.clockwise") { app.player.retryCurrent() }
+                    .multiplexButton(prominent: true)
+                if app.player.hasMatchingPlaybackServer {
+                    Menu {
+                        ForEach(PlaybackQuality.allCases) { option in
+                            Button(option.label) { app.player.setQuality(option) }
+                        }
+                    } label: {
+                        Label("Pick Quality", systemImage: "slider.horizontal.3")
+                    }
+                    .multiplexButton()
+                }
+                Button("Close", role: .cancel) { app.closePlayer() }
+                    .multiplexButton()
+            }
+        }
+        .padding(theme.edgeInset)
+        .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+        .padding(theme.edgeInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Skip Intro or Skip Credits, while one is playing.
+struct SkipMarkerPill: View {
+    let marker: MediaMarker
+    let action: () -> Void
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Button(action: action) {
+            Label(marker.kind == .credits ? "Skip Credits" : "Skip Intro", systemImage: "forward.end.fill")
+                .font(theme.font(.caption).weight(.semibold))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .padding(.horizontal, theme.gap)
+                .padding(.vertical, theme.gap / 2)
+                .multiplexGlass(in: Capsule(), interactive: true)
+        }
+        .multiplexPressStyle()
+    }
+}
+
+/// The next episode, with a countdown when it starts by itself.
+struct UpNextCard: View {
+    let episode: MediaItem
+    let countdownSeconds: Int?
+    let onPlay: () -> Void
+    let onDismiss: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let aspect = MultiplexTokens.Primitive.tileStill
+        let thumbWidth = theme.posterWidth * 0.9
+        HStack(spacing: theme.gap / 2) {
+            AsyncImage(
+                url: app.artwork(
+                    episode.thumb ?? episode.art ?? episode.grandparentArt,
+                    width: thumbWidth * displayScale,
+                    aspect: aspect
+                )
+            ) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                theme.palette.surface3.color
+            }
+            .frame(width: thumbWidth, height: thumbWidth / CGFloat(aspect.ratio))
+            .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+
+            VStack(alignment: .leading, spacing: theme.gap / 4) {
+                Text(headerText)
+                    .font(theme.font(.overline).monospacedDigit())
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                Text(episodeTitle)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(2)
+                HStack(spacing: theme.gap / 2) {
+                    Button("Play Now", systemImage: "play.fill", action: onPlay)
+                        .multiplexButton(prominent: true)
+                    Button("Dismiss", systemImage: "xmark", action: onDismiss)
+                        .labelStyle(.iconOnly)
+                        .multiplexButton(shape: .circle)
+                }
+                .font(theme.font(.caption))
+            }
+        }
+        .padding(theme.gap / 2)
+        .multiplexGlass(in: RoundedRectangle(cornerRadius: theme.sheetRadius), interactive: true)
+        .frame(maxWidth: theme.posterWidth * 3)
+    }
+
+    private var headerText: String {
+        if let seconds = countdownSeconds {
+            return "Up Next in \(seconds)s"
+        }
+        return "Up Next"
+    }
+
+    private var episodeTitle: String {
+        guard let code = episode.episodeCode else { return episode.title }
+        return "\(code) \(episode.title)"
+    }
+}
+
+/// Active Watch Together room: SyncPlay status, roster with automatic buffer readiness, host
+/// Start, Plex friend invites, reconnect after a drop, and leave. The host presents the friend
+/// picker, so it survives the panel closing when playback starts.
+struct RoomPanel: View {
+    let onInvite: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        if app.room.room != nil {
+            // No title: the player's header already names what is playing.
+            MultiplexRoom(
+                title: nil,
+                sync: app.room.sync,
+                seats: app.room.seats,
+                notice: app.room.inviteConfirmation,
+                isActive: app.room.isActive,
+                startControl: app.roomStartControl,
+                onInvite: onInvite,
+                onReconnect: { Task { await app.room.reconnect() } },
+                onLeave: { app.room.leave() }
+            )
+        } else {
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                Text(WatchTogetherCopy.title)
+                    .font(theme.font(.title))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                Text(WatchTogetherCopy.noRooms)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            .padding(theme.gap)
+            .multiplexRoomPanel()
+        }
+    }
+}
+
+extension AppModel {
+    /// Start shows while the room is paused: enabled for the host once everyone is ready,
+    /// a waiting hint for guests.
+    var roomStartControl: MultiplexRoom.StartControl {
+        guard room.link == .connected, player.controller.state.status != .playing else { return .hidden }
+        guard room.isHost else { return .waitingForHost }
+        return .host(enabled: room.canStart, start: { self.room.startForEveryone() })
+    }
+}
+
+/// Compact now-playing bar for music: artwork, title, play/pause and next.
+public struct MiniPlayer: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    public init() {}
+
+    public var body: some View {
+        if case let .music(track) = app.player.presentation {
+            let state = app.player.controller.state
+            let height = theme.vh(MultiplexTokens.Primitive.miniPlayerHeightVh) * Self.heightShare
+            let art = height - theme.gap * 0.8
+            let artist = track.grandparentTitle ?? track.parentTitle
+            HStack(spacing: theme.gap * 0.6) {
+                AsyncImage(url: app.artwork(track.thumb, width: art * displayScale, aspect: MultiplexTokens.Primitive.miniPlayerArtwork)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    theme.palette.surface3.color
+                }
+                .frame(width: art * CGFloat(MultiplexTokens.Primitive.miniPlayerArtwork.ratio), height: art)
+                .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(track.title)
+                        .font(theme.font(.caption).weight(.medium))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                    if let artist, !artist.isEmpty {
+                        Text(artist)
+                            .font(theme.font(.overline))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                control(state.status == .playing ? "Pause" : "Play", state.status == .playing ? "pause.fill" : "play.fill") { app.togglePlay() }
+                control("Next", "forward.fill") { app.player.next() }
+                control("Repeat", repeatSymbol) { app.player.cycleRepeat() }
+            }
+            .padding(.horizontal, theme.gap)
+            .frame(height: height)
+            .task(id: state.positionMs / 1000) { app.player.publishNowPlaying() }
+        }
+    }
+
+    /// The bar floats over a phone's tab bar, so it is slimmer there than across a TV.
+    #if os(iOS)
+    private static let heightShare: CGFloat = 0.85
+    #else
+    private static let heightShare: CGFloat = 1
+    #endif
+
+    private func control(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(theme.font(.caption).weight(.semibold))
+                #if os(iOS)
+                .frame(width: 36, height: 44)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .multiplexPressStyle()
+        .accessibilityLabel(label)
+    }
+
+    private var repeatSymbol: String {
+        switch app.player.queue?.repeatMode {
+        case .one: "repeat.1"
+        case .all: "repeat"
+        case .off, nil: "arrow.forward"
+        }
+    }
+}
+#endif

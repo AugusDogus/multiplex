@@ -28,6 +28,7 @@ private enum Destination: Hashable {
     case home
     case media(MediaKind)
     case search
+    case you
 }
 
 private struct TVShell: View {
@@ -39,7 +40,7 @@ private struct TVShell: View {
         @Bindable var player = app.player
         TabView(selection: $selection) {
             Tab("Home", systemImage: "house.fill", value: Destination.home) {
-                HomeView()
+                TVHomeView()
             }
             ForEach(MediaKind.allCases, id: \.self) { kind in
                 Tab(kind.label, systemImage: kind.systemImage, value: Destination.media(kind)) {
@@ -47,13 +48,17 @@ private struct TVShell: View {
                 }
             }
             Tab("Search", systemImage: "magnifyingglass", value: Destination.search, role: .search) {
-                SearchView()
+                TVSearchView()
+            }
+            Tab("You", systemImage: "person.crop.circle.fill", value: Destination.you) {
+                TVAccountView()
             }
         }
         .onChange(of: app.requestedTab) { _, next in
             guard let next else { return }
             switch next {
             case .home: selection = .home
+            case .you: selection = .you
             case .library: selection = .media(.movies)
             case .search: selection = .search
             }

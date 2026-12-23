@@ -112,26 +112,6 @@ public struct SidebarPins: Sendable, Equatable {
         })
     }
 
-    /// `libraries` from `machineIdentifier` with pinned sections first in exact pin order, then
-    /// the rest in server order.
-    public func ordered(_ libraries: [Library], machineIdentifier: String) -> [Library] {
-        var rank: [PinnedSource.Identity: Int] = [:]
-        for (index, pin) in pinnedSources.enumerated() where rank[pin.identity] == nil {
-            rank[pin.identity] = index
-        }
-        let ranked = libraries.enumerated().map { offset, library in
-            (library, rank[.library(machineIdentifier: machineIdentifier, sectionKey: library.section.key)], offset)
-        }
-        return ranked.sorted { lhs, rhs in
-            switch (lhs.1, rhs.1) {
-            case let (l?, r?): l < r
-            case (.some, nil): true
-            case (nil, .some): false
-            case (nil, nil): lhs.2 < rhs.2
-            }
-        }.map(\.0)
-    }
-
     private var sidebar: [String: JSONValue] {
         experience["sidebarSettings"]?.objectValue ?? [:]
     }

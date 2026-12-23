@@ -80,7 +80,7 @@ public struct MultiplexTile: View {
     }
 
     /// Shelf tile width. Wide shapes (stills, channels) span two poster columns plus the gap.
-    /// Compact portrait iPhones size posters so three fit across with a quiet peek of the fourth.
+    /// Compact portrait iPhones size posters so two fit across with a quiet peek of the third.
     public static func width(for shape: Shape, theme: MultiplexTheme, isCompact: Bool = false) -> CGFloat {
         let poster = isCompact ? theme.compactPosterWidth : theme.posterWidth
         let gap = isCompact ? theme.compactGap : theme.gap
@@ -169,15 +169,21 @@ public struct MultiplexTile: View {
     private func badgeLabel(_ badge: Badge) -> some View {
         HStack(spacing: theme.gap / 6) {
             if badge == .together {
-                Image(systemName: "person.2.fill")
+                Image(systemName: "person.2")
             }
             Text(badge == .live ? "LIVE" : "Together")
                 .lineLimit(1)
         }
         .font(theme.font(.overline))
-        .foregroundStyle(theme.palette.onState.color)
-        .padding(.horizontal, theme.gap / 3)
-        .background(badge == .live ? theme.palette.live.color : theme.palette.syncActive.color, in: Capsule())
+        .foregroundStyle(badge == .live ? theme.palette.onState.color : MultiplexTokens.dark.textPrimary.color)
+        .padding(.horizontal, theme.gap / 2)
+        .padding(.vertical, theme.gap / 6)
+        .background(
+            badge == .live
+                ? theme.palette.live.color
+                : MultiplexTokens.dark.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity),
+            in: Capsule()
+        )
         .padding(theme.gap / 3)
     }
 

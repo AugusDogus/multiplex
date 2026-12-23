@@ -1,4 +1,4 @@
-#if os(iOS) || os(tvOS)
+#if os(tvOS)
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
@@ -7,35 +7,19 @@ import SwiftUI
 /// Hero plus shelves for Movies, TV Shows or Music, with Continue Watching and drill-in details.
 public struct BrowseView: View {
     let kind: MediaKind
-    let embedded: Bool
-    let onReveal: ((MediaItem) -> Void)?
     @State private var path: [MediaItem] = []
     @State private var inviteItem: MediaItem?
     @State private var lightbox: MediaItem?
-    #if os(iOS)
-    @State private var isHeaderElevated = false
-    #endif
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
 
-    public init(kind: MediaKind, embedded: Bool = false, onReveal: ((MediaItem) -> Void)? = nil) {
+    public init(kind: MediaKind) {
         self.kind = kind
-        self.embedded = embedded
-        self.onReveal = onReveal
     }
 
     public var body: some View {
-        Group {
-            if embedded {
-                browseContent
-            } else {
-                NavigationStack(path: $path) {
-                    browseContent
-                }
-            }
+        NavigationStack(path: $path) {
+            browseContent
         }
         .multiplexSheet(isPresented: Binding(get: { inviteItem != nil }, set: { if !$0 { inviteItem = nil } })) {
             if let item = inviteItem {
@@ -54,23 +38,12 @@ public struct BrowseView: View {
         let libraries = app.libraries(of: kind)
         let all = libraries.flatMap(\.items)
         let featured = all.first(where: { $0.art != nil }) ?? all.first
-        #if os(iOS)
-        let isCompact = horizontalSizeClass == .compact
-        let elevationThreshold: CGFloat = featured != nil
-            ? max(theme.gap, theme.heroHeight(isCompact: isCompact) * 0.62)
-            : theme.gap * 0.5
-        #endif
 
         return ZStack(alignment: .top) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap) {
                     if let featured {
-                        FeaturedHero(item: featured, bleedTop: !embedded, reveal: { reveal($0) })
-                    } else if !embedded {
-                        #if os(iOS)
-                        Color.clear
-                            .frame(height: theme.topSafeAreaInset + theme.size(.display) + theme.gap)
-                        #endif
+                        FeaturedHero(item: featured, bleedTop: true, reveal: { reveal($0) })
                     }
                     let resume = continueWatchingItems(fallbackFrom: all, excluding: featured)
                     if !resume.isEmpty {
@@ -101,30 +74,11 @@ public struct BrowseView: View {
                     }
                 }
             }
-            .ignoresSafeArea(edges: embedded ? Edge.Set() : .top)
+            .ignoresSafeArea(edges: .top)
             .refreshable { await app.refresh() }
-            #if os(iOS)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                guard !embedded else { return false }
-                return (geometry.contentOffset.y + geometry.contentInsets.top) > elevationThreshold
-            } action: { _, elevated in
-                if !embedded {
-                    isHeaderElevated = elevated
-                }
-            }
-            #endif
-
-            #if os(iOS)
-            if !embedded {
-                FloatingHeroHeader(title: kind.label, elevated: isHeaderElevated)
-            }
-            #endif
         }
-        .navigationDestination(for: MediaItem.self) { item in DetailView(item: item, reveal: { reveal($0) }) }
+        .navigationDestination(for: MediaItem.self) { item in TVDetailView(item: item, reveal: { reveal($0) }) }
         .navigationTitle(kind.label)
-        #if os(iOS)
-        .modifier(BrowseNavigationChrome(embedded: embedded))
-        #endif
     }
 
     private func continueWatchingItems(fallbackFrom all: [MediaItem], excluding featured: MediaItem?) -> [MediaItem] {
@@ -146,9 +100,7 @@ public struct BrowseView: View {
     }
 
     private func reveal(_ item: MediaItem) {
-        if let onReveal {
-            onReveal(item)
-        } else if item.playable == .image {
+        if item.playable == .image {
             lightbox = item
         } else {
             path.append(item)
@@ -163,30 +115,10 @@ public struct BrowseView: View {
     }
 }
 
-#if os(iOS)
-private struct BrowseNavigationChrome: ViewModifier {
-    let embedded: Bool
-
-    func body(content: Content) -> some View {
-        if embedded {
-            content
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ServerSwitcherMenu()
-                    }
-                }
-        } else {
-            content.toolbar(.hidden, for: .navigationBar)
-        }
-    }
-}
-#endif
 
 struct FeaturedHero: View {
     let item: MediaItem
     let bleedTop: Bool
-    let summaryWhenCompact: Bool
     let titleLineLimit: Int
     /// Opens a container item; `nil` when the hero already shows that item's detail page.
     let reveal: ((MediaItem) -> Void)?
@@ -195,33 +127,21 @@ struct FeaturedHero: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
 
     init(
         item: MediaItem,
         bleedTop: Bool = false,
-        summaryWhenCompact: Bool = true,
         titleLineLimit: Int = 2,
         reveal: ((MediaItem) -> Void)?
     ) {
         self.item = item
         self.bleedTop = bleedTop
-        self.summaryWhenCompact = summaryWhenCompact
         self.titleLineLimit = titleLineLimit
         self.reveal = reveal
     }
 
     var body: some View {
-        let isCompact: Bool = {
-            #if os(iOS)
-            return horizontalSizeClass == .compact
-            #else
-            return false
-            #endif
-        }()
-        let heroHeight = theme.heroHeight(isCompact: isCompact) + (bleedTop ? theme.topSafeAreaInset : 0)
+        let heroHeight = theme.heroHeight + (bleedTop ? theme.topSafeAreaInset : 0)
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         let effectiveWidth = containerWidth > 0 ? containerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
@@ -237,7 +157,6 @@ struct FeaturedHero: View {
             summary: item.summary,
             backdrop: app.artwork(backdropPath, pixelWidth: pixelWidth, pixelHeight: pixelHeight),
             bleedTop: bleedTop,
-            summaryWhenCompact: summaryWhenCompact,
             titleLineLimit: titleLineLimit
         ) {
             if item.playable != nil {
@@ -299,16 +218,12 @@ struct DetailPageChrome: ViewModifier {
             .ignoresSafeArea(edges: .top)
             .background(theme.palette.canvas.color.ignoresSafeArea())
             .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(removing: .title)
-            #endif
     }
 }
 
 /// Item detail: shows use `ShowDetailView` (season picker + vertical episode list);
 /// artists and albums drill into tracks; movies/episodes expose watched state, downloads & metadata.
-struct DetailView: View {
+struct TVDetailView: View {
     let item: MediaItem
     let reveal: (MediaItem) -> Void
     @State private var detailedItem: MediaItem?
@@ -321,7 +236,7 @@ struct DetailView: View {
 
     var body: some View {
         if item.type == "show" {
-            ShowDetailView(show: item)
+            TVShowDetailView(show: item)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap) {
@@ -399,9 +314,7 @@ struct DetailView: View {
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
         .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
-        #if os(tvOS)
         .focusSection()
-        #endif
     }
 
     private func updateWatched(_ watched: Bool) async {
@@ -433,36 +346,6 @@ struct DetailView: View {
         case "artist": "Albums"
         default: "More"
         }
-    }
-}
-
-struct TrackList: View {
-    let tracks: [MediaItem]
-    @Environment(AppModel.self) private var app
-    @Environment(\.multiplexTheme) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: theme.gap / 2) {
-            ForEach(tracks) { track in
-                Button {
-                    app.play(track, queue: tracks)
-                } label: {
-                    HStack(spacing: theme.gap) {
-                        Text(track.index.map(String.init) ?? "·")
-                            .font(theme.font(.caption).monospacedDigit())
-                            .foregroundStyle(theme.palette.textTertiary.color)
-                        Text(track.title).font(theme.font(.body)).lineLimit(1)
-                        Spacer()
-                        if app.player.current?.ratingKey == track.ratingKey {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(theme.palette.accent.color)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, theme.edgeInset)
     }
 }
 #endif

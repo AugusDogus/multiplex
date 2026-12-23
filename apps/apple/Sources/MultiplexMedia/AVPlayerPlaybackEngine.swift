@@ -21,6 +21,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var readyObserver: NSKeyValueObservation?
+    /// Time stands still while paused, so a player waiting in a lobby learns that it has buffered
+    /// enough from these, not from the time observer.
+    @ObservationIgnored private var bufferObservers: [NSKeyValueObservation] = []
     @ObservationIgnored private var hdrTask: Task<Void, Never>?
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
@@ -29,6 +32,9 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var pendingResumeSeekMs: UInt64?
     @ObservationIgnored private var pendingAutoplay = false
+    /// The resume point from load until the player has reached it. Reported as the position
+    /// meanwhile: a track switch reloading in between must carry it on, not the start.
+    @ObservationIgnored private var resumeTargetMs: UInt64?
     #if os(iOS)
     @ObservationIgnored private var pipController: AVPictureInPictureController?
     @ObservationIgnored private var pipPossibleObserver: NSKeyValueObservation?
@@ -62,6 +68,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         fallbackAudioTracks = []
         readyObserver?.invalidate()
         readyObserver = nil
+        bufferObservers = []
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -151,6 +158,8 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         // (which always request `offset=0`) never double-offset or drop early seeks.
         pendingResumeSeekMs = source.startMs > 0 ? source.startMs : nil
         pendingAutoplay = source.startMs > 0 ? autoplay : false
+        resumeTargetMs = pendingResumeSeekMs
+        state.positionMs = source.startMs
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
@@ -160,6 +169,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
                 guard let self, self.loadGeneration == generation else { return }
                 let status = self.player.currentItem?.status ?? .unknown
                 self.handleItemStatus(status, generation: generation)
+            }
+        }
+        bufferObservers = [\.isPlaybackLikelyToKeepUp, \.isPlaybackBufferFull].map { (path: KeyPath<AVPlayerItem, Bool>) in
+            item.observe(path, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.tick(self.player.currentTime())
+                }
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -194,26 +211,24 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             refreshMediaTracks()
             if let resumeMs = pendingResumeSeekMs {
                 pendingResumeSeekMs = nil
-                let shouldPlay = pendingAutoplay
-                pendingAutoplay = false
+                resumeTargetMs = resumeMs
                 let target = CMTime(value: CMTimeValue(resumeMs), timescale: 1000)
                 player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        guard let self, self.loadGeneration == generation else { return }
+                        guard let self, self.loadGeneration == generation, self.resumeTargetMs == resumeMs else { return }
+                        self.resumeTargetMs = nil
                         self.state.positionMs = resumeMs
                         self.state.sampledAtMs = PlaybackState.clockMs()
-                        if shouldPlay {
-                            self.player.play()
-                        }
+                        self.playIfPending()
                     }
                 }
-            } else if pendingAutoplay {
-                pendingAutoplay = false
-                player.play()
+            } else {
+                playIfPending()
             }
         case .failed:
             state.isReadyToPlay = false
             pendingResumeSeekMs = nil
+            resumeTargetMs = nil
             pendingAutoplay = false
             let detail = player.currentItem?.error?.localizedDescription ?? "Unable to open media stream"
             state.status = .failed("Playback stopped: \(detail). Try again, or pick a lower quality.")
@@ -224,8 +239,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
     }
 
+    private func playIfPending() {
+        guard pendingAutoplay else { return }
+        pendingAutoplay = false
+        player.play()
+    }
+
     public func play() {
-        if pendingResumeSeekMs != nil && !state.isReadyToPlay {
+        if resumeTargetMs != nil {
             pendingAutoplay = true
             return
         }
@@ -240,11 +261,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public func seek(toMs positionMs: UInt64) {
         if !state.isReadyToPlay {
             pendingResumeSeekMs = positionMs
+            resumeTargetMs = positionMs
             state.positionMs = positionMs
             state.sampledAtMs = PlaybackState.clockMs()
             return
         }
         pendingResumeSeekMs = nil
+        resumeTargetMs = nil
+        playIfPending()
         player.seek(to: CMTime(value: CMTimeValue(positionMs), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
         state.positionMs = positionMs
         state.sampledAtMs = PlaybackState.clockMs()
@@ -281,6 +305,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     public func stop() {
         loadGeneration &+= 1
         pendingResumeSeekMs = nil
+        resumeTargetMs = nil
         pendingAutoplay = false
         removeObservers()
         #if os(iOS)
@@ -461,7 +486,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
 
     private func tick(_ time: CMTime) {
         if time.isNumeric, time.seconds.isFinite, time.seconds >= 0 {
-            if pendingResumeSeekMs == nil {
+            if resumeTargetMs == nil {
                 state.positionMs = UInt64(time.seconds * 1000)
                 state.sampledAtMs = PlaybackState.clockMs()
             }
@@ -482,6 +507,10 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
             state.status = .failed("Playback stopped: \(error.localizedDescription). Try again, or pick a lower quality.")
             return
         }
+        if resumeTargetMs != nil {
+            state.status = pendingAutoplay ? .loading : .paused
+            return
+        }
         switch player.timeControlStatus {
         case .playing: state.status = .playing
         case .paused: state.status = .paused
@@ -494,7 +523,7 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
     /// is neither likely to keep up nor full.
     private func isBuffering() -> Bool {
         guard let item = player.currentItem else { return false }
-        if pendingResumeSeekMs != nil { return true }
+        if resumeTargetMs != nil { return true }
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { return true }
         return !item.isPlaybackLikelyToKeepUp && !item.isPlaybackBufferFull
     }

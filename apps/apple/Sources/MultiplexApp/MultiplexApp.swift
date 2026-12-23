@@ -8,6 +8,7 @@ import UIKit
 /// iPhone and iPad entry point for SwiftPM / xtool builds.
 @main
 struct MultiplexApp: App {
+    @UIApplicationDelegateAdaptor(MultiplexAppDelegate.self) private var appDelegate
     @State private var model = AppModel(
         tier: .tier1,
         platform: "iOS",

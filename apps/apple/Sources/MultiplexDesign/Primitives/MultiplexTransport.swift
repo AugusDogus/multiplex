@@ -1,26 +1,10 @@
-#if os(iOS) || os(tvOS)
+#if os(tvOS)
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Watch Together sync indicator shown in the transport header.
-public enum MultiplexSyncState: Sendable, Equatable {
-    case solo
-    case inSync
-    case correcting(rate: Double)
-    /// The SyncPlay socket dropped and is being re-opened.
-    case reconnecting
-    /// The SyncPlay socket dropped; the room is no longer in sync until reconnected.
-    case disconnected
-}
-
-/// Cinema player deck inspired by Crucible's docked/floating Liquid Glass layout:
-/// - In portrait (docked below the video), controls float directly on the pure-black canvas with
-///   no enclosing box: sleek custom scrubber with elapsed / remaining digits, a prominent white
-///   Play/Pause hero circle flanked by Liquid Glass ±10s circles, and an equal-width row of Liquid
-///   Glass control capsules.
-/// - In landscape (compact height) and on tvOS, the same controls condense and float over the foot
-///   of the picture on a canvas scrim. Each control is its own glass island (withdrawn over HDR via
-///   `chromeBackdrop`), so no glass panel wraps them.
+/// Apple TV's player deck over the foot of the picture on a canvas scrim: scrubber with elapsed and
+/// remaining time, Play/Pause between the 10-second skips, and a row of control capsules. Each
+/// control is its own glass island (withdrawn over HDR via `chromeBackdrop`).
 public struct MultiplexTransport<Accessory: View>: View {
     public typealias SyncState = MultiplexSyncState
 
@@ -34,15 +18,7 @@ public struct MultiplexTransport<Accessory: View>: View {
     let onTogglePlay: () -> Void
     let onSeek: (UInt64) -> Void
     let accessory: Accessory
-    @State private var isScrubbing = false
-    @State private var scrubFraction: Double = 0
     @Environment(\.multiplexTheme) private var theme
-    #if os(iOS)
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    #endif
-
-    /// Skip interval for the back/forward buttons and tvOS left/right presses.
-    public static var skipMs: UInt64 { 10_000 }
 
     /// - Parameter playIsProminent: `false` quiets Play to a glass circle like its neighbours, for
     ///   while a room lobby's Start is the primary action.
@@ -70,44 +46,23 @@ public struct MultiplexTransport<Accessory: View>: View {
         self.accessory = accessory()
     }
 
-    private var isFloating: Bool {
-        #if os(iOS)
-        return verticalSizeClass == .compact
-        #else
-        return true
-        #endif
-    }
-
     private var fraction: Double {
         guard let durationMs, durationMs > 0 else { return 0 }
         return min(1, Double(positionMs) / Double(durationMs))
     }
 
-    private var displayedFraction: Double {
-        isScrubbing ? scrubFraction : fraction
-    }
-
-    private var displayedPositionMs: UInt64 {
-        guard isScrubbing, let durationMs, durationMs > 0 else { return positionMs }
-        return UInt64((min(1, max(0, scrubFraction)) * Double(durationMs)).rounded())
-    }
-
     private var remainingMs: UInt64 {
-        guard let durationMs, durationMs > displayedPositionMs else { return 0 }
-        return durationMs - displayedPositionMs
+        guard let durationMs, durationMs > positionMs else { return 0 }
+        return durationMs - positionMs
     }
 
     public var body: some View {
         let glowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx)
-        let playSize: CGFloat = isFloating
-            ? max(theme.size(.display) * 1.1, glowRadius * 5)
-            : max(theme.size(.display) * 1.35, glowRadius * 6)
-        let sideSize: CGFloat = isFloating
-            ? max(theme.size(.title) * 1.5, glowRadius * 4)
-            : max(theme.size(.title) * 1.75, theme.tileRadius * 7)
-        let sectionGap: CGFloat = isFloating ? theme.gap * 0.7 : theme.gap * 1.35
+        let playSize: CGFloat = max(theme.size(.display) * 1.1, glowRadius * 5)
+        let sideSize: CGFloat = max(theme.size(.title) * 1.5, glowRadius * 4)
+        let sectionGap: CGFloat = theme.gap * 0.7
 
-        let deckContent = VStack(spacing: sectionGap) {
+        VStack(spacing: sectionGap) {
             scrubberBlock
             transportTrio(playSize: playSize, sideSize: sideSize)
             HStack(spacing: theme.gap * 0.6) {
@@ -118,28 +73,14 @@ public struct MultiplexTransport<Accessory: View>: View {
         .multiplexGlassGroup()
         .frame(maxWidth: CGFloat(theme.capabilities.posterWidth) * 3.1)
         .frame(maxWidth: .infinity)
-
-        Group {
-            if isFloating {
-                deckContent
-                    .padding(.horizontal, theme.edgeInset)
-                    .padding(.top, theme.gap * 1.5)
-                    .padding(.bottom, theme.edgeInset)
-                    .background { footScrim }
-            } else {
-                // Docked portrait deck: open pure-black cinema theater canvas with NO enclosing card.
-                deckContent
-                    .padding(.horizontal, theme.edgeInset)
-                    .padding(.top, theme.gap * 0.5)
-                    .padding(.bottom, theme.edgeInset)
-            }
-        }
-        #if os(tvOS)
+        .padding(.horizontal, theme.edgeInset)
+        .padding(.top, theme.gap * 1.5)
+        .padding(.bottom, theme.edgeInset)
+        .background { footScrim }
         .onMoveCommand { direction in
             if direction == .left { skip(back: true) }
             if direction == .right { skip(back: false) }
         }
-        #endif
     }
 
     /// Mirrors the player's top scrim so the scrubber and times stay legible over bright video.
@@ -165,11 +106,11 @@ public struct MultiplexTransport<Accessory: View>: View {
                         .foregroundStyle(theme.palette.live.color)
                     Spacer()
                 } else {
-                    Text(Self.clock(displayedPositionMs))
+                    Text(PlaybackClock.text(positionMs))
                         .font(theme.font(.caption).monospacedDigit())
                         .foregroundStyle(theme.palette.textSecondary.color)
                     Spacer()
-                    Text(remainingMs > 0 ? "−\(Self.clock(remainingMs))" : Self.clock(0))
+                    Text(remainingMs > 0 ? "−\(PlaybackClock.text(remainingMs))" : PlaybackClock.text(0))
                         .font(theme.font(.caption).monospacedDigit())
                         .foregroundStyle(theme.palette.textSecondary.color)
                 }
@@ -181,26 +122,24 @@ public struct MultiplexTransport<Accessory: View>: View {
     @ViewBuilder private var cinemaScrubber: some View {
         let trackHeight = CGFloat(MultiplexTokens.Primitive.transportScrubberHeightPx)
         let glowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx)
-        let thumbIdle = trackHeight * 3.5
-        let thumbActive = trackHeight * 4.5
-        let thumbSize = isScrubbing ? thumbActive : thumbIdle
+        let thumbSize = trackHeight * 3.5
         let trackScrimOpacity = MultiplexTokens.Primitive.sheetScrimOpacity * 0.4
         let thumbShadowOpacity = MultiplexTokens.Primitive.sheetScrimOpacity * 0.75
 
         if let durationMs, durationMs > 0, !isLive {
             GeometryReader { proxy in
                 let width = max(1, proxy.size.width)
-                let progress = CGFloat(min(1, max(0, displayedFraction)))
+                let progress = CGFloat(min(1, max(0, fraction)))
                 let fillWidth = max(0, min(width, width * progress))
                 let thumbX = min(max(thumbSize / 2, fillWidth), width - thumbSize / 2)
 
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(theme.palette.textPrimary.color.opacity(trackScrimOpacity))
-                        .frame(height: isScrubbing ? trackHeight * 1.25 : trackHeight)
+                        .frame(height: trackHeight)
                     Capsule()
                         .fill(theme.palette.accent.color)
-                        .frame(width: fillWidth, height: isScrubbing ? trackHeight * 1.25 : trackHeight)
+                        .frame(width: fillWidth, height: trackHeight)
                     Circle()
                         .fill(theme.palette.accent.color)
                         .frame(width: thumbSize, height: thumbSize)
@@ -212,28 +151,11 @@ public struct MultiplexTransport<Accessory: View>: View {
                         .position(x: thumbX, y: proxy.size.height / 2)
                 }
                 .contentShape(Rectangle())
-                #if os(iOS)
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let clamped = min(1, max(0, Double(value.location.x / width)))
-                            scrubFraction = clamped
-                            isScrubbing = true
-                        }
-                        .onEnded { value in
-                            let clamped = min(1, max(0, Double(value.location.x / width)))
-                            scrubFraction = clamped
-                            isScrubbing = false
-                            let targetMs = UInt64((clamped * Double(durationMs)).rounded())
-                            onSeek(targetMs)
-                        }
-                )
-                #endif
             }
             .frame(height: glowRadius * 3)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback position")
-            .accessibilityValue("\(Self.clock(displayedPositionMs)) of \(Self.clock(durationMs))")
+            .accessibilityValue("\(PlaybackClock.text(positionMs)) of \(PlaybackClock.text(durationMs))")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: skip(back: false)
@@ -317,18 +239,7 @@ public struct MultiplexTransport<Accessory: View>: View {
 
     private func skip(back: Bool) {
         guard let durationMs else { return }
-        let target = back
-            ? (positionMs > Self.skipMs ? positionMs - Self.skipMs : 0)
-            : min(durationMs, positionMs + Self.skipMs)
-        onSeek(target)
-    }
-
-    public static func clock(_ ms: UInt64) -> String {
-        let total = ms / 1000
-        let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60)
-        let mm = minutes < 10 && hours > 0 ? "0\(minutes)" : "\(minutes)"
-        let ss = seconds < 10 ? "0\(seconds)" : "\(seconds)"
-        return hours > 0 ? "\(hours):\(mm):\(ss)" : "\(mm):\(ss)"
+        onSeek(PlaybackClock.skipped(from: positionMs, back: back, durationMs: durationMs))
     }
 }
 
@@ -337,9 +248,6 @@ public struct MultiplexDeckChipLabel: View {
     let title: String
     let systemImage: String
     @Environment(\.multiplexTheme) private var theme
-    #if os(iOS)
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    #endif
 
     public init(_ title: String, systemImage: String) {
         self.title = title
@@ -348,13 +256,7 @@ public struct MultiplexDeckChipLabel: View {
 
     private var height: CGFloat {
         let glowRadius = CGFloat(MultiplexTokens.Focus.glowRadiusPx)
-        #if os(iOS)
-        return verticalSizeClass == .compact
-            ? max(theme.size(.body) * 1.75, glowRadius * 3.5)
-            : max(theme.size(.body) * 2, glowRadius * 4)
-        #else
         return max(theme.size(.body) * 2, glowRadius * 4)
-        #endif
     }
 
     public var body: some View {
@@ -372,29 +274,6 @@ public struct MultiplexDeckChipLabel: View {
         .padding(.horizontal, theme.gap * 0.6)
         .frame(maxWidth: .infinity, minHeight: height)
         .multiplexGlass(in: Capsule(), interactive: true)
-    }
-}
-
-/// Circular Liquid Glass top-bar icon button for the cinema player.
-public struct MultiplexDeckCircleIcon: View {
-    let systemImage: String
-    @Environment(\.multiplexTheme) private var theme
-
-    public init(systemImage: String) {
-        self.systemImage = systemImage
-    }
-
-    nonisolated public static func diameter(for theme: MultiplexTheme) -> CGFloat {
-        max(theme.size(.body) * 1.9, theme.sheetRadius * 2.75)
-    }
-
-    public var body: some View {
-        let size = Self.diameter(for: theme)
-        Image(systemName: systemImage)
-            .font(.system(size: max(theme.size(.overline), theme.sheetRadius), weight: .semibold))
-            .foregroundStyle(theme.palette.textPrimary.color)
-            .frame(width: size, height: size)
-            .multiplexGlass(in: Circle(), interactive: true)
     }
 }
 #endif

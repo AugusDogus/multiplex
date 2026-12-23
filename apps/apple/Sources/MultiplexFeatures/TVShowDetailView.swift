@@ -1,4 +1,4 @@
-#if os(iOS) || os(tvOS)
+#if os(tvOS)
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
@@ -6,7 +6,7 @@ import SwiftUI
 
 /// Full TV show drill-down: show backdrop hero, season picker pills, and vertical episode list
 /// with thumbnails, duration, progress bars, watched badges, Play and Watch Together actions.
-public struct ShowDetailView: View {
+public struct TVShowDetailView: View {
     let show: MediaItem
     @State private var detailedShow: MediaItem?
     @State private var seasons: [MediaItem] = []
@@ -19,9 +19,6 @@ public struct ShowDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
 
     public init(show: MediaItem) {
         self.show = show
@@ -74,14 +71,7 @@ public struct ShowDetailView: View {
     }
 
     private var showHero: some View {
-        let isCompact: Bool = {
-            #if os(iOS)
-            return horizontalSizeClass == .compact
-            #else
-            return false
-            #endif
-        }()
-        let heroHeight = theme.heroHeight(isCompact: isCompact) + theme.topSafeAreaInset
+        let heroHeight = theme.heroHeight + theme.topSafeAreaInset
         let aspect = MultiplexTokens.Primitive.heroBackdrop
         let effectiveWidth = heroContainerWidth > 0 ? heroContainerWidth : heroHeight * CGFloat(aspect.ratio)
         let pixelWidth = Int((effectiveWidth * displayScale).rounded())
@@ -128,9 +118,7 @@ public struct ShowDetailView: View {
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
         .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
-        #if os(tvOS)
         .focusSection()
-        #endif
     }
 
     /// Marks every season at once, including ones already loaded behind the season picker.
@@ -191,9 +179,7 @@ public struct ShowDetailView: View {
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.viewAligned)
         .contentMargins(.horizontal, theme.edgeInset, for: .scrollContent)
-        #if os(tvOS)
         .focusSection()
-        #endif
     }
 
     private var episodeList: some View {
@@ -250,38 +236,19 @@ private struct EpisodeRow: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
 
     var body: some View {
-        let isCompact: Bool = {
-            #if os(iOS)
-            return horizontalSizeClass == .compact
-            #else
-            return false
-            #endif
-        }()
-        // Beside the thumbnail an iPhone has no room for five actions, so they take their own row.
-        VStack(alignment: .leading, spacing: theme.gap / 2) {
-            HStack(alignment: .top, spacing: theme.gap) {
-                thumbnailButton
-                VStack(alignment: .leading, spacing: theme.gap / 4) {
-                    details
-                    if !isCompact {
-                        actions
-                            .padding(.top, theme.gap / 4)
-                    }
-                }
-                Spacer(minLength: 0)
+        HStack(alignment: .top, spacing: theme.gap) {
+            thumbnailButton
+            VStack(alignment: .leading, spacing: theme.gap / 4) {
+                details
+                actions
+                    .padding(.top, theme.gap / 4)
             }
-            if isCompact { actions }
+            Spacer(minLength: 0)
         }
         .padding(theme.gap / 2)
         .background(theme.palette.surface1.color, in: RoundedRectangle(cornerRadius: theme.tileRadius))
-        #if os(iOS)
-        .contextMenu { menu }
-        #endif
     }
 
     private var thumbnailButton: some View {
@@ -290,10 +257,8 @@ private struct EpisodeRow: View {
         }
         .multiplexTileStyle()
         .accessibilityLabel("Play \(episode.title)")
-        #if os(tvOS)
         // tvOS opens context menus from the focused control, never from the row around it.
         .contextMenu { menu }
-        #endif
     }
 
     @ViewBuilder private var menu: some View {
@@ -346,9 +311,7 @@ private struct EpisodeRow: View {
                 .multiplexButton(shape: .circle)
         }
         .font(theme.font(.caption))
-        #if os(tvOS)
         .focusSection()
-        #endif
     }
 
     private func episodeThumbnail(width: CGFloat, aspect: MultiplexAspect) -> some View {

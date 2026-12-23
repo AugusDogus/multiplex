@@ -1,97 +1,96 @@
-#if os(iOS) || os(tvOS)
+#if os(iOS)
 import MultiplexCore
 import MultiplexDesign
 import SwiftUI
 
-/// "Mark Watched" and "Mark Unwatched", each shown only when it would change something, so a
-/// partly watched item offers both. Hosts style them (glass, icon only, menu rows).
-struct WatchedStateButtons: View {
+/// The actions behind `…` on every card and details page, in v1's order.
+///
+/// Takes the model as a value: menus and toolbars can render before the environment reaches them.
+struct MediaItemMenu: View {
+    let app: AppModel
     let item: MediaItem
-    let onSet: (Bool) -> Void
+    /// The item's own page has a watched button beside this menu, so only cards and rows list Mark Watched.
+    var onOwnPage = false
+
+    /// Channels, collections and people have nothing to act on.
+    static func applies(to item: MediaItem) -> Bool {
+        ["movie", "show", "season", "episode", "clip", "artist", "album", "track", "photo"].contains(item.type)
+    }
+
+    private var isVideo: Bool { ["movie", "show", "season", "episode", "clip"].contains(item.type) }
 
     var body: some View {
-        if !item.isWatched {
-            Button("Mark Watched", systemImage: "checkmark") { onSet(true) }
+        if isVideo {
+            Button(WatchTogetherCopy.title, systemImage: "person.2") { app.inviteToWatch(item) }
         }
-        if item.hasWatchProgress {
-            Button("Mark Unwatched", systemImage: "eye.slash") { onSet(false) }
+        if item.type != "photo", item.type != "artist" {
+            let canQueue = app.canQueue(item)
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                Task { await app.enqueue(item, next: true) }
+            }
+            .disabled(!canQueue)
+            Button("Add to Queue", systemImage: "text.append") {
+                Task { await app.enqueue(item, next: false) }
+            }
+            .disabled(!canQueue)
+        }
+        if PlexPlaylist.kind(for: item) != nil {
+            Button("Add to Playlist", systemImage: "text.badge.plus") { app.router.sheet = .playlist(item) }
+        }
+        if app.canWatchlist(item) {
+            let isOn = app.isOnWatchlist(item)
+            Button(isOn ? "Remove from Watchlist" : "Add to Watchlist", systemImage: isOn ? "bookmark.slash" : "bookmark") {
+                Task { await app.toggleWatchlist(item) }
+            }
+            .disabled(app.watchlistChangeInFlight != nil)
+        }
+        if item.tracksWatchedState, !item.isWatched, !onOwnPage {
+            Button("Mark Watched", systemImage: "checkmark") {
+                Task { await app.setWatched(true, for: item) }
+            }
+        }
+        if item.tracksWatchedState, item.hasWatchProgress {
+            Button("Mark Unwatched", systemImage: "eye.slash") {
+                Task { await app.setWatched(false, for: item) }
+            }
+        }
+        DownloadMenuItems(app: app, item: item)
+        Button("Get Info", systemImage: "info.circle") { app.router.sheet = .info(item) }
+            .disabled(item.media?.isEmpty ?? true)
+        if app.continueWatching.contains(where: { $0.ratingKey == item.ratingKey }) {
+            Button("Remove from Continue Watching", systemImage: "xmark.circle") {
+                Task { await app.removeFromContinueWatching(item) }
+            }
         }
     }
 }
 
-/// The actions every movie, show and episode shares, for context menus and the hero's More menu.
-struct MediaItemActions: View {
+/// Download, its progress, or what to do with a finished one.
+private struct DownloadMenuItems: View {
     let app: AppModel
     let item: MediaItem
-    let details: () -> Void
-    let invite: () -> Void
-    var inContinueWatching = false
-    /// Runs after Plex saves a change, for screens holding their own copy of `item`.
-    var onChange: @MainActor () async -> Void = {}
 
     var body: some View {
-        Button("Details", systemImage: "info.circle", action: details)
-        if item.playable == .video {
-            Button(WatchTogetherCopy.title, systemImage: "person.2.fill", action: invite)
-        }
-        WatchedStateButtons(item: item) { watched in
-            Task {
-                if await app.setWatched(watched, for: item) { await onChange() }
+        let entry = app.downloads.entry(for: item.ratingKey, serverMachineIdentifier: app.server?.machineIdentifier)
+        switch entry?.status {
+        case let .downloading(progress)?:
+            Button("Cancel Download (\(Int((progress * 100).rounded()))%)", systemImage: "stop.circle") {
+                if let entry { app.downloads.cancelDownload(key: entry.key) }
             }
-        }
-        if inContinueWatching {
-            Button("Remove from Continue Watching", systemImage: "xmark.circle") {
-                Task {
-                    if await app.removeFromContinueWatching(item) { await onChange() }
+        case .completed?:
+            Button("Play Download", systemImage: "arrow.down.circle.fill") {
+                if let entry { app.playDownloaded(entry) }
+            }
+            Button("Remove Download", systemImage: "trash", role: .destructive) {
+                if let entry { app.downloads.deleteDownload(key: entry.key) }
+            }
+        case .failed?, nil:
+            if item.playable == .video || item.playable == .audio, let server = app.server {
+                Button(entry == nil ? "Download" : "Retry Download", systemImage: "arrow.down.circle") {
+                    app.downloads.startDownload(item, server: server)
                 }
             }
         }
-    }
-}
-
-/// Context menu for a tile: touch and hold on iPhone and iPad, press and hold on Apple TV.
-/// Items Plex keeps no watched state for (music, photos, Live TV) get none.
-private struct MediaItemMenu: ViewModifier {
-    let item: MediaItem
-    let details: () -> Void
-    let invite: () -> Void
-    let inContinueWatching: Bool
-    let onChange: @MainActor () async -> Void
-    @Environment(AppModel.self) private var app
-
-    func body(content: Content) -> some View {
-        if item.tracksWatchedState {
-            content.contextMenu {
-                MediaItemActions(
-                    app: app,
-                    item: item,
-                    details: details,
-                    invite: invite,
-                    inContinueWatching: inContinueWatching,
-                    onChange: onChange
-                )
-            }
-        } else {
-            content
-        }
-    }
-}
-
-extension View {
-    func mediaItemMenu(
-        _ item: MediaItem,
-        details: @escaping () -> Void,
-        invite: @escaping () -> Void,
-        inContinueWatching: Bool = false,
-        onChange: @escaping @MainActor () async -> Void = {}
-    ) -> some View {
-        modifier(MediaItemMenu(
-            item: item,
-            details: details,
-            invite: invite,
-            inContinueWatching: inContinueWatching,
-            onChange: onChange
-        ))
     }
 }
 #endif
