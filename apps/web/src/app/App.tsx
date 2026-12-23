@@ -940,12 +940,15 @@ export function App() {
 
   async function tune(channel: Channel) {
     const seq = ++navSeq.current;
+    // A tuner can take over ten seconds to deliver.
+    setStatus(`Tuning ${channel.title}`);
     const result = await runResult(
       client
         .liveStream(catalog.server, channel)
         .pipe(Effect.flatMap((item) => prepare(client, catalog.server, item))),
     );
     if (seq !== navSeq.current) return;
+    setStatus(null);
     if (Result.isFailure(result)) setNotice(describe(result.failure));
     else go(view, { kind: "Playing", planned: result.success });
   }

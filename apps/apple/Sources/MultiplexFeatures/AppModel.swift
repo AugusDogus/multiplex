@@ -39,6 +39,8 @@ public final class AppModel {
     public private(set) var pinChangeInFlight: PinnedSource.Identity?
     public private(set) var dvr: DVR?
     public private(set) var channels: [LiveChannel] = []
+    /// The channel being tuned, which can take over ten seconds.
+    public private(set) var tuning: LiveChannel.ID?
     public private(set) var guide: [EpgAiring] = []
     public private(set) var homeUsers: [HomeUser] = []
     public private(set) var friends: [PlexFriend] = []
@@ -943,7 +945,9 @@ public final class AppModel {
 
     /// Tunes a Live TV channel on the server's DVR and plays the tuned session.
     public func tune(_ channel: LiveChannel) async {
-        guard let server, let dvr else { return }
+        guard let server, let dvr, tuning == nil else { return }
+        tuning = channel.id
+        defer { tuning = nil }
         do throws(PlexError) {
             play(try await LibraryClient.tune(context, server, dvr: dvr, channel: channel))
         } catch {

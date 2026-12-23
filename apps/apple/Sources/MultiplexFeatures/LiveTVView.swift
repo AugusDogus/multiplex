@@ -185,6 +185,11 @@ public struct LiveTVView: View {
                         alignment: .topLeading
                     )
                     .background(tint(row + column).opacity(cell.airing.onAir ? 0.5 : 0.25), in: shape)
+                    .overlay {
+                        if cell.airing.onAir, app.tuning == channel.id {
+                            ProgressView().accessibilityLabel("Tuning \(channel.displayName)")
+                        }
+                    }
                 }
                 .multiplexTileStyle()
                 .offset(x: cell.startSlot * grid.hourWidth)

@@ -65,7 +65,8 @@ struct LiveTVAndHomePinTests {
             "10-0-0-2.abc.plex.direct/livetv/dvrs/7/channels/5.1/tune": FakeHTTP.json(#"""
             {"MediaContainer":{"MediaSubscription":[{"MediaGrabOperation":[{"Metadata":{
               "ratingKey":"live-1","key":"/livetv/sessions/abc","type":"episode","title":"Evening News","duration":1800000,
-              "Media":[{"container":"mpegts","Part":[{"key":"/livetv/sessions/abc/1/index.m3u8","container":"mpegts"}]}]
+              "Media":[{"id":"384011","container":"mpegts","Part":[{"id":"385307","key":"/livetv/sessions/abc/1/index.m3u8","container":"mpegts",
+                "Stream":[{"id":"1648180","streamType":2,"codec":"aac","index":1,"selected":true}]}]}]
             }}]}]}}
             """#),
         ])

@@ -1456,6 +1456,18 @@ public struct MediaPart: Codable, Sendable, Hashable {
         self.size = size
         self.streams = streams
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Library parts number their id; a tuned channel's part sends it as text.
+        id = c.decodeOptionalFlexibleInt(forKey: .id)
+        key = try c.decode(String.self, forKey: .key)
+        container = try c.decodeIfPresent(String.self, forKey: .container)
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration)
+        file = try c.decodeIfPresent(String.self, forKey: .file)
+        size = try c.decodeIfPresent(Double.self, forKey: .size)
+        streams = try c.decodeIfPresent([MediaStream].self, forKey: .streams)
+    }
 }
 
 /// One `Media` entry of a Plex item. EPG grid entries also carry channel and airing fields.
