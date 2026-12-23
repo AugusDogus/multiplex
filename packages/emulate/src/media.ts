@@ -109,6 +109,42 @@ function guide(path: string, url: URL) {
     ]);
   }
 }
+/**
+ * A real server answers 200 whether or not it tuned. Success names the live session, which only
+ * the transcoder can stream; the part's own playlist is a 404. A refusal says why in `message`.
+ */
+function tune(dvr: string | undefined, key: string | undefined) {
+  if (dvr !== "1" || key !== channel.gridKey)
+    return Response.json({
+      MediaContainer: { size: 0, message: "Could not tune channel. Please check your tuner." },
+    });
+  const session = `/livetv/sessions/${crypto.randomUUID()}`;
+  return Response.json({
+    MediaContainer: {
+      size: 1,
+      MediaSubscription: [
+        {
+          key: "1",
+          type: "4",
+          title: "This Episode",
+          MediaGrabOperation: [
+            {
+              status: "inprogress",
+              Metadata: {
+                ratingKey: "301",
+                key: session,
+                type: "episode",
+                title: "On Air",
+                Media: [{ id: 301, Part: [{ id: 301, key: `${session}/index.m3u8` }] }],
+              },
+            },
+          ],
+        },
+      ],
+    },
+  });
+}
+
 const hubTitles = new Map([
   ["movie", "Movies"],
   ["show", "TV Shows"],
@@ -350,6 +386,8 @@ export function library(fixture: EmulateFixture = "default") {
         return new Response(null, { status: 200 });
       }
     }
+    const tuned = /^\/livetv\/dvrs\/([^/]+)\/channels\/([^/]+)\/tune$/.exec(path);
+    if (req.method === "POST" && tuned) return tune(tuned[1], tuned[2]);
     if (req.method === "GET" || req.method === "POST") {
       const result = history.update(req, url);
       if (result) return result;
@@ -383,6 +421,13 @@ export function library(fixture: EmulateFixture = "default") {
         ? { Marker: markers }
         : {}),
     });
+    // The hub's own `key`, which a client pages it from.
+    if (path === "/hubs/continueWatching/items")
+      return page(
+        req,
+        q,
+        history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
+      );
     if (path === "/hubs/continueWatching")
       return metadata(
         history.recent().flatMap((key) => items.filter((i) => i.ratingKey === key).map(decorate)),
@@ -420,6 +465,68 @@ export function library(fixture: EmulateFixture = "default") {
       );
       return Response.json({ MediaContainer: { size: Directory?.length ?? 0, Directory } });
     }
+    const inProgress = /^\/hubs\/sections\/(\d+)\/continueWatching\/items$/.exec(path)?.[1];
+    if (inProgress)
+      return page(
+        req,
+        q,
+        history
+          .recent()
+          .filter((k) => k.startsWith(inProgress))
+          .flatMap((k) => items.filter((i) => i.ratingKey === k).map(decorate)),
+      );
+    /** How many titles start with each letter, in title order: the jump strip. */
+    const letters = /^\/library\/sections\/(\d+)\/firstCharacter$/.exec(path)?.[1];
+    if (letters) {
+      const sec = sections.find((s) => s.key === letters);
+      if (!sec) return Response.json({ error: "Unknown library section." }, { status: 404 });
+      const counts = new Map<string, number>();
+      for (const { title, type } of items) {
+        if (type !== sec.type) continue;
+        const letter = /^[a-z]/i.test(title) ? title.slice(0, 1).toUpperCase() : "#";
+        counts.set(letter, (counts.get(letter) ?? 0) + 1);
+      }
+      const Directory = Array.from(counts)
+        .toSorted(([a], [b]) => a.localeCompare(b))
+        .map(([title, size]) => ({ size, key: encodeURIComponent(title), title }));
+      return Response.json({ MediaContainer: { size: Directory.length, Directory } });
+    }
+    const related = /^\/library\/metadata\/(\d+)\/related$/.exec(path)?.[1];
+    if (related) {
+      const from = items.find((i) => i.ratingKey === related);
+      const Metadata = items
+        .filter((i) => i.type === from?.type && i.ratingKey !== related)
+        .map(decorate);
+      const Hub =
+        Metadata.length > 0
+          ? [
+              {
+                hubIdentifier: `${from?.type}.similar`,
+                key: `/library/metadata/${related}/similar`,
+                type: from?.type,
+                title: "Related",
+                size: Metadata.length,
+                Metadata,
+              },
+            ]
+          : [];
+      return Response.json({ MediaContainer: { size: Hub.length, Hub } });
+    }
+    const leavesOf = /^\/library\/metadata\/(\d+)\/allLeaves$/.exec(path)?.[1];
+    if (leavesOf)
+      return page(
+        req,
+        q,
+        items
+          .filter(
+            (i) =>
+              i.type === "episode" &&
+              (i.parentRatingKey === leavesOf ||
+                ("grandparentRatingKey" in i && i.grandparentRatingKey === leavesOf)),
+          )
+          .map(decorate)
+          .filter(rowFilter(q)),
+      );
     const sectionHub = /^\/hubs\/sections\/(\d+)$/.exec(path)?.[1];
     if (sectionHub) {
       const sec = sections.find((s) => s.key === sectionHub);
@@ -437,6 +544,7 @@ export function library(fixture: EmulateFixture = "default") {
           ? [
               {
                 hubIdentifier: `${sec.type}.inprogress.${sectionHub}`,
+                key: `/hubs/sections/${sectionHub}/continueWatching/items`,
                 type: sec.type,
                 title: "Continue Watching",
                 size: cwItems.length,
@@ -448,6 +556,7 @@ export function library(fixture: EmulateFixture = "default") {
           ? [
               {
                 hubIdentifier: `${sec.type}.recentlyadded.${sectionHub}`,
+                key: `/library/sections/${sectionHub}/all?sort=addedAt:desc`,
                 type: sec.type,
                 title: `Recently Added in ${sec.title}`,
                 size: recentItems.length,
@@ -589,6 +698,7 @@ async function playlist(q: URLSearchParams, live: boolean, transcodes?: Set<stri
     headers: { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store" },
   });
 }
+const knownPlatforms = new Set(["web", "chrome", "safari", "firefox", "ios", "tvos", "android"]);
 /** Sessions streaming now, and sessions the transcoder has decided how to play. */
 type Transcoder = { readonly transcodes: Set<string>; readonly decided: Set<string> };
 export async function streams(url: URL, transcoder?: Transcoder) {
@@ -610,13 +720,18 @@ export async function streams(url: URL, transcoder?: Transcoder) {
     });
   }
   if (path === transcode || path === "/music/:/transcode/universal/start.m3u8") {
+    // It judges the client by name too, and refuses platforms it does not know.
+    const platform = url.searchParams.get("X-Plex-Platform");
+    if (platform !== null && !knownPlatforms.has(platform.toLowerCase()))
+      return Response.json({ error: `Unknown platform "${platform}"` }, { status: 400 });
     // A real PMS refuses a session's stream until that same session has asked for a decision.
     if (session && transcoder && !transcoder.decided.has(session))
       return Response.json(
         { error: "Ask /transcode/universal/decision for this session first" },
         { status: 400 },
       );
-    return playlist(url.searchParams, false, transcoder?.transcodes);
+    const live = url.searchParams.get("path")?.startsWith("/livetv/sessions/") ?? false;
+    return playlist(url.searchParams, live, transcoder?.transcodes);
   }
   if (
     path === "/video/:/transcode/universal/stop" ||

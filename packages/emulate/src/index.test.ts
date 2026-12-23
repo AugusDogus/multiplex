@@ -1107,3 +1107,45 @@ test("shows and seasons count their watched episodes", async () => {
     .MediaContainer.Metadata;
   expect(shows.find((show) => show.ratingKey === "201")?.viewedLeafCount).toBe(1);
 });
+
+test("pages Continue Watching, related titles, leaves and letters as a real server does", async () => {
+  const token = await approve();
+  const get = async (path: string) => (await request(path, token)).json();
+  await request("/:/timeline?ratingKey=101&state=paused&time=20000&duration=120000", token);
+  expect(
+    await get("/hubs/continueWatching/items?X-Plex-Container-Start=0&X-Plex-Container-Size=1"),
+  ).toMatchObject({ MediaContainer: { totalSize: 1, Metadata: [{ ratingKey: "101" }] } });
+  expect(await get("/library/metadata/101/related")).toMatchObject({
+    MediaContainer: { Hub: [{ Metadata: [{ ratingKey: "102" }] }] },
+  });
+  expect(await get("/library/metadata/201/allLeaves?X-Plex-Container-Size=1")).toMatchObject({
+    MediaContainer: { totalSize: 4, Metadata: [{ ratingKey: "203" }] },
+  });
+  expect(await get("/library/sections/1/firstCharacter?type=1")).toMatchObject({
+    MediaContainer: {
+      Directory: [
+        { title: "A", size: 1 },
+        { title: "F", size: 1 },
+      ],
+    },
+  });
+});
+
+test("tunes a channel by its guide key and streams the session through the transcoder", async () => {
+  const token = await approve();
+  const tune = async (key: string) =>
+    (await request(`/livetv/dvrs/1/channels/${key}/tune`, token, "POST")).json();
+  expect(await tune("1")).toMatchObject({
+    MediaContainer: { message: expect.stringContaining("Could not tune") },
+  });
+  const tuned = await tune("301");
+  const key = tuned.MediaContainer.MediaSubscription[0].MediaGrabOperation[0].Metadata.key;
+  expect(key).toStartWith("/livetv/sessions/");
+  const query = `path=${encodeURIComponent(key)}&session=live`;
+  await request(`/video/:/transcode/universal/decision?${query}`);
+  const playlist = await (await request(`/video/:/transcode/universal/start.m3u8?${query}`)).text();
+  expect(playlist).not.toContain("#EXT-X-ENDLIST");
+  expect((await request(`${key}/index.m3u8`, token)).status).toBe(404);
+  const unknown = `${query}&X-Plex-Platform=linux`;
+  expect((await request(`/video/:/transcode/universal/start.m3u8?${unknown}`)).status).toBe(400);
+});
