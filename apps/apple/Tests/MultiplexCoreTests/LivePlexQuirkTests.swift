@@ -1,7 +1,9 @@
+import Foundation
 import Testing
 @testable import MultiplexCore
 
-@Suite struct SyncPlayLatencyTests {
+/// Behavior only a real Plex server showed.
+@Suite struct LivePlexQuirkTests {
     @Test func aFrameIsAsOldAsHalfTheRoundTripPlusWhatTheServerDoesNotSee() {
         let ping: [String: JSONValue] = ["clientLatencyCalculation": .integer(10), "serverRtt": .number(0.1)]
         func measured(_ now: UInt64, _ ping: [String: JSONValue]?) -> Latency {
@@ -15,6 +17,22 @@ import Testing
         #expect(even.answer(ping)?["clientRtt"] == .number(0.1))
         #expect(measured(9_000, ping) == Latency())
         #expect(measured(10_100, nil) == Latency())
+    }
+
+    @Test func aRoomEveryoneElseLeftIsAbandonedForItsGuestsOnly() throws {
+        func room(createdBy: String, users: String) throws -> Room {
+            try JSONDecoder().decode(Room.self, from: Data(#"{"id":"r","title":"t",\#(createdBy)"users":[\#(users)]}"#.utf8))
+        }
+        let me = #"{"id":2,"title":"me"}"#, host = #"{"id":1,"title":"host"}"#
+        #expect(try room(createdBy: #""createdBy":1,"#, users: me).isAbandoned(for: 2))
+        #expect(try !room(createdBy: #""createdBy":1,"#, users: "\(host),\(me)").isAbandoned(for: 2))
+        #expect(try !room(createdBy: #""createdBy":2,"#, users: me).isAbandoned(for: 2))
+        #expect(try !room(createdBy: "", users: me).isAbandoned(for: 2))
+    }
+
+    @Test func aTrackPlexHasNotNumberedYetNeverCostsTheItem() throws {
+        let json = #"{"key":"/p","Stream":[{"streamType":3,"codec":"eia_608","embeddedInVideo":"1"},{"id":7,"streamType":2,"codec":"aac"}]}"#
+        #expect(try JSONDecoder().decode(MediaPart.self, from: Data(json.utf8)).streams?.map(\.id) == [7])
     }
 
     @Test func heartbeatsAreAnsweredWithWhereThePlayerIsUnlessItIsFarOff() {

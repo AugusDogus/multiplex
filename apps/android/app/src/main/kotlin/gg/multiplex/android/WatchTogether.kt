@@ -71,7 +71,7 @@ object WatchTogether {
     fun serverFor(source: SourceUri, servers: List<VerifiedServer>): VerifiedServer? =
         servers.firstOrNull { it.machineIdentifier == source.machineIdentifier }
 
-    /** Only a successful create names the host; the roster alone never does. */
+    /** Only a successful create, or Plex naming the room's creator, makes a host; the roster alone never does. */
     fun isHost(snapshot: RoomSnapshot, hostUsername: String?): Boolean =
         hostUsername != null && hostUsername == snapshot.machine.localDeviceId
 

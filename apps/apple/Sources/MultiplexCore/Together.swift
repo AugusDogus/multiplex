@@ -14,6 +14,15 @@ public struct Room: Codable, Sendable, Equatable, Identifiable {
     public let syncplayHost: String?
     public let syncplayPort: Int?
     public let users: [RoomUser]
+    /// The account that made the room; live Plex only.
+    public var createdBy: Int?
+
+    /// A closed room, for the account `userID`: when its host leaves, Plex takes only the host off it and
+    /// keeps listing it to everyone invited until it expires. With nobody else left there is nothing to join.
+    public func isAbandoned(for userID: Int) -> Bool {
+        guard let createdBy, createdBy != userID else { return false }
+        return users.allSatisfy { $0.id == userID }
+    }
 
     public var source: SourceURI? { sourceUri.flatMap(SourceURI.init(parsing:)) }
 }
@@ -86,6 +95,7 @@ public enum Together {
     public static func list(_ ctx: PlexContext, session: PlexSession) async throws(PlexError) -> [Room] {
         let op = "List Watch Together rooms"
         return try await ctx.json(op, url: url(ctx, "/rooms", op), as: RoomList.self, token: session.token).rooms
+            .filter { !$0.isAbandoned(for: session.user.id) }
     }
 
     public static func get(_ ctx: PlexContext, session: PlexSession, id: String) async throws(PlexError) -> Room {

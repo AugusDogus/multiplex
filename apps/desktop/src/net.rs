@@ -308,6 +308,17 @@ pub struct Room {
     pub users: Vec<User>,
     pub syncplay_host: Option<String>,
     pub syncplay_port: Option<u16>,
+    /// The account that made the room; live Plex only.
+    pub created_by: Option<u64>,
+}
+
+impl Room {
+    /// A closed room, for the account `user`: when its host leaves, Plex takes only the host off it
+    /// and keeps listing it to everyone invited until it expires. With nobody else left there is
+    /// nothing to join.
+    fn is_abandoned(&self, user: u64) -> bool {
+        self.created_by.is_some_and(|host| host != user) && self.users.iter().all(|u| u.id == user)
+    }
 }
 
 const LIBRARY_PROVIDER: &str = "com.plexapp.plugins.library";
@@ -1465,11 +1476,13 @@ impl Session {
         struct Rooms {
             rooms: Vec<Room>,
         }
-        Ok(self
+        let mut rooms = self
             .room_request("GET", "/rooms", None)?
             .read_json::<Rooms>()
             .map_err(|_| Error::Invalid("room list".into()))?
-            .rooms)
+            .rooms;
+        rooms.retain(|room| !room.is_abandoned(self.user.id));
+        Ok(rooms)
     }
     pub fn create(&self, title: &str, key: &str, users: &[u64]) -> Result<Room> {
         let body = json!({"title":title,"sourceUri":self.source(key),"users":users});

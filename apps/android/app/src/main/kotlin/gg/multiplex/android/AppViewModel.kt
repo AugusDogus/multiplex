@@ -138,7 +138,7 @@ sealed interface TogetherState {
         val room: Room,
         val session: SyncPlaySession,
         val itemRatingKey: String?,
-        // The room roster does not identify its creator. Only a successful create tells us who hosted.
+        // The roster does not identify the creator: a successful create does, or live Plex naming them.
         val hostUsername: String?,
     ) : TogetherState
 }
@@ -1472,7 +1472,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     "This room’s video is unavailable on ${server.name}. Check your server access and rejoin the room."
                 }
             }
-            enter(h, joined, media, hostUsername = null)
+            // The host may be back after restarting the app.
+            enter(h, joined, media, hostUsername = h.session.user.username.takeIf { joined.createdBy == h.session.user.id })
         }
     }
 

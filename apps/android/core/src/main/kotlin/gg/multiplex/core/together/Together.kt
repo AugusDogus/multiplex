@@ -29,7 +29,15 @@ data class Room(
     val syncplayHost: String? = null,
     val syncplayPort: Int? = null,
     val users: List<RoomUser> = emptyList(),
-)
+    /** The account that made the room; live Plex only. */
+    val createdBy: Long? = null,
+) {
+    /**
+     * A closed room, for the account [userId]: when its host leaves, Plex takes only the host off it and
+     * keeps listing it to everyone invited until it expires. With nobody else left there is nothing to join.
+     */
+    fun isAbandoned(userId: Long): Boolean = createdBy != null && createdBy != userId && users.all { it.id == userId }
+}
 
 @Serializable
 data class RoomInput(val title: String, val sourceUri: String, val users: List<Long> = emptyList())
@@ -77,7 +85,7 @@ class TogetherClient(private val context: PlexContext, private val http: PlexHtt
     suspend fun list(session: Session): PlexResult<List<Room>> =
         resolveUrl("List Watch Together rooms", context.endpoints.together, "/rooms").flatMap {
             http.json("List Watch Together rooms", it, RoomList.serializer(), token = session.token)
-        }.map { it.rooms }
+        }.map { list -> list.rooms.filterNot { it.isAbandoned(session.user.id) } }
 
     suspend fun get(session: Session, id: String): PlexResult<Room> =
         resolveUrl("Load Watch Together room", context.endpoints.together, roomPath(id)).flatMap {

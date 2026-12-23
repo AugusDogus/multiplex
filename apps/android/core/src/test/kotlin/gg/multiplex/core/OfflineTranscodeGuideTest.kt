@@ -13,17 +13,19 @@ import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.offline.OfflineSync
 import gg.multiplex.core.offline.PendingProgress
 import gg.multiplex.core.offline.ProgressQueue
-import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.playback.DecoderSupport
 import gg.multiplex.core.playback.PlaybackIntent
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.ProgressAction
 import gg.multiplex.core.playback.Viewport
+import gg.multiplex.core.together.Room
+import gg.multiplex.core.together.RoomUser
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -75,6 +77,17 @@ class OfflineTranscodeGuideTest {
         assertEquals("s-2", second.transcodeSession)
         val live = MediaItem(ratingKey = "9", key = "/livetv/9", type = "channel", title = "News", media = listOf(MediaInfo(container = "m3u8", parts = listOf(Part("/livetv/9/live.m3u8", "m3u8")))))
         assertNull((ok(PlaybackPlanner.plan(identity, server, live, canDirectPlay, 0, Viewport(1f, 1f))).hls()).transcodeSession)
+    }
+
+    @Test
+    fun `a track Plex has not numbered yet never costs the item, and a room everyone else left is abandoned`() {
+        val part = PlexJson.decodeFromString(Part.serializer(), """{"key":"/p","Stream":[{"streamType":3,"codec":"eia_608"},{"id":7,"streamType":2,"codec":"aac"}]}""")
+        assertEquals(listOf(7L), part.streams.map { it.id })
+        val me = RoomUser(2, "me")
+        assertTrue(Room("r", "t", users = listOf(me), createdBy = 1).isAbandoned(2))
+        assertFalse(Room("r", "t", users = listOf(RoomUser(1, "host"), me), createdBy = 1).isAbandoned(2))
+        assertFalse(Room("r", "t", users = listOf(me), createdBy = 2).isAbandoned(2))
+        assertFalse(Room("r", "t", users = listOf(me)).isAbandoned(2))
     }
 
     @Test

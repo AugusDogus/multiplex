@@ -50,6 +50,7 @@ fn connect(listener: &TcpListener, session: &Session) -> TestResult<(Syncplay, P
         users: vec![],
         syncplay_host: None,
         syncplay_port: None,
+        created_by: None,
     };
     let (mut client, mut peer) = thread::scope(|scope| -> TestResult<_> {
         let client = scope.spawn(|| Syncplay::connect(session, room));

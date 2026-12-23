@@ -1,4 +1,4 @@
-import { Effect, Result, Schema as S } from "effect";
+import { Effect, Result, Schema as S, SchemaTransformation } from "effect";
 import { ClientIdentity, type PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import {
@@ -73,6 +73,22 @@ const Stream = S.Struct({
   /** Present for sidecar (external) subtitle files. */
   key: S.optionalKey(S.String),
 });
+/**
+ * A part's streams. Plex can list captions built into the video before it gives them an id. They
+ * cannot be picked without one, and must not cost the whole item.
+ */
+const Listed = S.Union([Stream, S.Struct({ id: S.optionalKey(S.Undefined) })]);
+type Listed = typeof Listed.Type;
+const IdentifiedStreams = S.Array(Listed).pipe(
+  S.decodeTo(
+    S.Array(S.toType(Stream)),
+    SchemaTransformation.transform({
+      decode: (streams): readonly (typeof Stream.Type)[] =>
+        streams.filter((stream) => stream.id !== undefined),
+      encode: (streams: readonly (typeof Stream.Type)[]): readonly Listed[] => streams,
+    }),
+  ),
+);
 export type Stream = typeof Stream.Type;
 
 const MetadataTag = S.Struct({
@@ -103,7 +119,7 @@ const Part = S.Struct({
   container: S.optionalKey(S.String),
   videoProfile: S.optionalKey(S.String),
   audioProfile: S.optionalKey(S.String),
-  Stream: S.optionalKey(S.Array(Stream)),
+  Stream: S.optionalKey(IdentifiedStreams),
 });
 const Media = S.Struct({
   id: S.optionalKey(S.Int),

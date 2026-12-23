@@ -14,6 +14,8 @@ export const Room = S.Struct({
   syncplayHost: S.optionalKey(S.String),
   syncplayPort: S.optionalKey(S.Int),
   users: S.Array(RoomUser),
+  /** The account that made the room; live Plex only. */
+  createdBy: S.optionalKey(S.Int),
 });
 export type Room = typeof Room.Type;
 
@@ -33,6 +35,18 @@ const libraryProvider = "com.plexapp.plugins.library";
 
 const get = (ctx: PlexContext, session: Session, id: string) =>
   requestJson("Load Watch Together room", url(ctx, roomPath(id)), Room, opts(ctx, session));
+
+/**
+ * A closed room: when its host leaves, Plex takes only the host off it and keeps listing it to
+ * everyone invited until it expires. With nobody else left there is nothing to join.
+ */
+const isAbandoned = (room: Room, session: Session) =>
+  room.createdBy !== undefined &&
+  room.createdBy !== session.user.id &&
+  room.users.every((user) => user.id === session.user.id);
+
+/** Who made the room. The emulator does not say, and lists the host first. */
+export const hostId = (room: Room) => room.createdBy ?? room.users[0]?.id;
 
 /** Direct `together.plex.tv` room CRUD. No Multiplex service sits in between. */
 export const Together = {
@@ -59,7 +73,7 @@ export const Together = {
       url(ctx, "/rooms"),
       S.Struct({ rooms: S.Array(Room) }),
       opts(ctx, session),
-    ).pipe(Effect.map((r) => r.rooms)),
+    ).pipe(Effect.map((r) => r.rooms.filter((room) => !isAbandoned(room, session)))),
 
   get,
 

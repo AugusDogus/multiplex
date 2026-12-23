@@ -407,7 +407,10 @@ impl Syncplay {
         tcp.set_read_timeout(Some(Duration::from_millis(30)))
             .map_err(|_| Error::Socket)?;
         let device = session.device().to_owned();
-        let mut state = WatchTogetherState::empty(&device, &room.users);
+        let mut users = room.users.clone();
+        // The first seat is the host's, and live Plex says whose that is.
+        users.sort_by_key(|user| room.created_by.is_some_and(|host| user.id != host));
+        let mut state = WatchTogetherState::empty(&device, &users);
         state.room_id = room.id;
         state.room_title = room.title;
         state.local_user_id = session.user.id;

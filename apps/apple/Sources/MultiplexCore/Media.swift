@@ -1466,7 +1466,8 @@ public struct MediaPart: Codable, Sendable, Hashable {
         duration = try c.decodeIfPresent(Double.self, forKey: .duration)
         file = try c.decodeIfPresent(String.self, forKey: .file)
         size = try c.decodeIfPresent(Double.self, forKey: .size)
-        streams = try c.decodeIfPresent([MediaStream].self, forKey: .streams)
+        // Plex lists captions built into the video without an id. They cannot be picked, and must not cost the item.
+        streams = try c.decodeIfPresent(LossyArray<MediaStream>.self, forKey: .streams)?.elements
     }
 }
 

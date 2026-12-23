@@ -867,3 +867,35 @@ describe("section extras and Continue Watching removal", () => {
     expect(calls[0]?.url.pathname).toBe("/library/sections/..%2F..%2Fevil.example%2Fx/collections");
   });
 });
+
+test("a track Plex has not numbered yet never costs the item", async () => {
+  stub(() =>
+    Response.json({
+      MediaContainer: {
+        Metadata: [
+          {
+            ratingKey: "1",
+            key: "/library/metadata/1",
+            type: "episode",
+            title: "Pilot",
+            Media: [
+              {
+                Part: [
+                  {
+                    key: "/p",
+                    Stream: [
+                      { streamType: 3, codec: "eia_608" },
+                      { id: 7, streamType: 2, codec: "aac" },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  const item = Result.getOrThrow(await run(Library.details(ctx, server, "1")));
+  expect(item.Media?.[0]?.Part[0]?.Stream?.map((track) => track.id)).toEqual([7]);
+});

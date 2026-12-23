@@ -1,9 +1,14 @@
 package gg.multiplex.core.media
 
-import kotlinx.serialization.SerialName
 import gg.multiplex.core.net.LenientBoolean
 import gg.multiplex.core.net.LenientInt
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 /** The five first-class Multiplex media kinds. */
 enum class MediaKind(val label: String) {
@@ -29,6 +34,15 @@ enum class MediaKind(val label: String) {
 
 @Serializable
 data class Section(val key: String, val type: String, val title: String)
+
+/**
+ * A part's streams. Plex can list captions built into the video before it gives them an id. They
+ * cannot be picked without one, and must not cost the whole item.
+ */
+private object IdentifiedStreams : JsonTransformingSerializer<List<Stream>>(ListSerializer(Stream.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        if (element is JsonArray) JsonArray(element.filter { it is JsonObject && "id" in it }) else element
+}
 
 /** Plex `Stream.streamType`: 1 video, 2 audio, 3 subtitle. Other stream types are ignored. */
 enum class StreamKind(val wire: Int) {
@@ -94,7 +108,7 @@ data class Part(
     /** File size in bytes. */
     val size: Long? = null,
     val duration: Long? = null,
-    @SerialName("Stream") val streams: List<Stream> = emptyList(),
+    @SerialName("Stream") @Serializable(IdentifiedStreams::class) val streams: List<Stream> = emptyList(),
 ) {
     fun streams(kind: StreamKind): List<Stream> = streams.filter { it.kind == kind }
 }

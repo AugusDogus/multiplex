@@ -32,7 +32,7 @@ public enum LobbyRoster {
     public static func participants(room: Room, seats: [Seat], localUser: PlexUser, friends: [PlexFriend] = []) -> [LobbyParticipant] {
         let friendsByID = Dictionary(friends.map { ($0.id, $0) }) { first, _ in first }
         var unmatched = seats
-        var list = room.users.enumerated().map { offset, user in
+        var list = room.users.map { user in
             let isLocal = user.id == localUser.id
             let friend = friendsByID[user.id]
             let names = Set(
@@ -49,7 +49,7 @@ public enum LobbyRoster {
                 name: user.title.isEmpty ? (friend?.displayName ?? "User \(user.id)") : user.title,
                 thumb: friend?.thumb ?? (isLocal ? localUser.thumb : nil),
                 isLocal: isLocal,
-                isHost: offset == 0,
+                isHost: WatchTogether.isHost(of: room, userID: user.id),
                 status: isLocal || seat != nil ? .inLobby : .invited
             )
         }

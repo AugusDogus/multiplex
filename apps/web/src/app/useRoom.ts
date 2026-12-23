@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import { Arbiter } from "../client/syncplay/arbiter";
 import type { SyncPlaySession } from "../client/syncplay/session";
-import type { Room } from "../client/together";
+import { hostId, type Room } from "../client/together";
 import { DriftStatus, type RoomPhase, type SeatView, type SyncCommand } from "../components/ui";
 
 export type RoomView = {
@@ -17,9 +17,9 @@ export type RoomView = {
 /** React view of one SyncPlay session. Only remote decisions become player commands. */
 export function useRoom(sync: SyncPlaySession, room: Room, session: Session): RoomView {
   const seq = useRef(0);
-  const host = room.users[0];
-  const isHost = host?.id === session.user.id;
-  // Seats carry usernames only, so a guest knows the host by the name the room lists first.
+  const host = room.users.find((user) => user.id === hostId(room));
+  const isHost = hostId(room) === session.user.id;
+  // Seats carry usernames only, so a guest knows the host by the name the room lists.
   const hostName = isHost ? sync.username : host?.title;
   const [seats, setSeats] = useState(() => sync.seats());
   const [live, setLive] = useState(() => sync.hasAuthoritativeState());

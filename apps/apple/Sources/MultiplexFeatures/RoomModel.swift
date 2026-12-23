@@ -516,7 +516,7 @@ public final class RoomModel {
             break
         case let .seats(list):
             roster = list
-            let hostTitle = room?.users.first?.title
+            let hostTitle = room.flatMap { room in room.users.first { WatchTogether.isHost(of: room, userID: $0.id) }?.title }
             let selfIsHost = isHost
             seats = list.map {
                 .init(

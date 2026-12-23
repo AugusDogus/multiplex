@@ -113,6 +113,18 @@ fn text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     })
 }
 
+/// A part's streams. Plex can list captions built into the video before it gives them an id. They
+/// cannot be picked without one, and must not cost the whole item.
+fn identified_streams<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Stream>, D::Error> {
+    Vec::<serde_json::Value>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|stream| stream.get("id").is_some())
+        .map(|stream| serde_json::from_value(stream).map_err(serde::de::Error::custom))
+        .collect()
+}
+
 /// A number PMS may send as text. Unreadable values are dropped, so one odd field cannot hide a
 /// whole library.
 pub(crate) fn number<'de, D: Deserializer<'de>, T: std::str::FromStr>(
@@ -183,7 +195,7 @@ pub struct Part {
     pub size: Option<u64>,
     #[serde(deserialize_with = "number")]
     pub duration: Option<u64>,
-    #[serde(rename = "Stream")]
+    #[serde(rename = "Stream", deserialize_with = "identified_streams")]
     pub streams: Vec<Stream>,
 }
 

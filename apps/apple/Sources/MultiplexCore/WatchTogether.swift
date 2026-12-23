@@ -1,12 +1,12 @@
 import Foundation
 
 /// Watch Together room rules shared by the iPhone, iPad and Apple TV shells, matching Web and
-/// Desktop: the first room user is the host, the host starts once everyone present is ready,
+/// Desktop: the room's creator is the host, the host starts once everyone present is ready,
 /// and a departing host deletes the room on Plex.
 public enum WatchTogether {
-    /// Whether `userID` hosts `room` (Plex lists the host first).
+    /// Whether `userID` hosts `room` (live Plex says who made it; otherwise the first user is the host).
     public static func isHost(of room: Room, userID: Int) -> Bool {
-        room.users.first?.id == userID
+        (room.createdBy ?? room.users.first?.id) == userID
     }
 
     /// The host may start once at least one viewer is seated and every seat is ready.
@@ -23,7 +23,7 @@ public enum WatchTogether {
 
     /// What leaving a room asks of `together.plex.tv`.
     public enum Departure: Sendable, Equatable {
-        /// Host leaves: `DELETE /rooms/{id}` ends the room for everyone.
+        /// Host leaves: `DELETE /rooms/{id}`. Plex keeps the room for its guests, who no longer see it (`Room.isAbandoned`).
         case deleteRoom
         /// Guest on the emulator: `POST /rooms/{id}/leave` drops membership.
         case leaveEmulatorRoom

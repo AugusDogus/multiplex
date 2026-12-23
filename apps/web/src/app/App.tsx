@@ -10,7 +10,7 @@ import { createWebClient, type WebClient } from "../client/index";
 import { type Channel, Library, MediaKind, type MediaItem } from "../client/library";
 import { type PinAction, type PinnedSource, SidebarPins } from "../client/pinnedSources";
 import type { SyncPlaySession } from "../client/syncplay/session";
-import { type Room as RoomData, Together } from "../client/together";
+import { hostId, type Room as RoomData, Together } from "../client/together";
 import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -695,7 +695,7 @@ export function App() {
       else setRoomsRevision((n) => n + 1);
       return;
     }
-    const isHost = joined.room.users[0]?.id === session.user.id;
+    const isHost = hostId(joined.room) === session.user.id;
     void runResult(
       isHost
         ? client.rooms.remove(session, joined.room.id)
