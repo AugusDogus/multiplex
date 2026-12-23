@@ -107,16 +107,19 @@ private const val TITLE_LINES = 2
 /** How tall title art may be, as a share of the block it sits in. */
 private const val TITLE_ART_FRACTION = 0.3f
 
+/** Tabs take the top of the block, so what is under them gives a little. */
+private const val COMPACT_ART_FRACTION = 0.2f
+
 /**
  * The page's title block, top left: title art or the title, one line of facts, then the summary.
  * It keeps clear of the first shelf whatever it holds.
  */
 @Composable
-internal fun TvTitleBlock(stage: TvStage, modifier: Modifier = Modifier) {
+internal fun TvTitleBlock(stage: TvStage, modifier: Modifier = Modifier, compact: Boolean = false) {
     val palette = Multiplex.palette
     val type = MaterialTheme.typography
     Column(modifier.widthIn(max = Tv.copyWidth), verticalArrangement = Arrangement.spacedBy(Tv.half)) {
-        StageTitle(stage)
+        StageTitle(stage, compact)
         stage.subtitle?.let { Text(it, style = type.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         if (stage.facts.isNotEmpty() || stage.rating != null || stage.score != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tv.half + Tv.quarter)) {
@@ -136,16 +139,16 @@ internal fun TvTitleBlock(stage: TvStage, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun StageTitle(stage: TvStage) {
+private fun StageTitle(stage: TvStage, compact: Boolean) {
     val style = MaterialTheme.typography.displaySmall
     val server = stage.server
     val path = stage.titleArt
     var failed by remember(path) { mutableStateOf(false) }
-    val height = Tv.shelfTop * TITLE_ART_FRACTION
+    val height = Tv.shelfTop * if (compact) COMPACT_ART_FRACTION else TITLE_ART_FRACTION
     val width = Multiplex.viewport.width * (MultiplexTokens.Primitive.HeroLogoMaxWidthPct / 100f)
     val url = if (server == null || path == null) null else with(LocalDensity.current) { LibraryClient.titleArtUrl(server, path, width.toPx(), height.toPx()) }
     if (url == null || failed) {
-        Text(stage.title, style = style, color = Multiplex.palette.textPrimary, maxLines = TITLE_LINES, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+        Text(stage.title, style = style, color = Multiplex.palette.textPrimary, maxLines = if (compact && stage.subtitle != null) 1 else TITLE_LINES, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
         return
     }
     AsyncImage(
@@ -155,7 +158,7 @@ private fun StageTitle(stage: TvStage) {
         alignment = Alignment.BottomStart,
         onError = { failed = true },
         // The box keeps its height while the art loads, so nothing below it moves.
-        modifier = Modifier.height(height).widthIn(max = width).semantics { heading() },
+        modifier = Modifier.padding(bottom = Tv.quarter).height(height).widthIn(max = width).semantics { heading() },
     )
 }
 
@@ -213,15 +216,35 @@ internal fun TvBackdrop(stage: TvStage?, modifier: Modifier = Modifier) {
     }
 }
 
-/** The mean color of [bitmap], already tiny. */
+/** The color of [bitmap], already tiny. */
 internal fun average(bitmap: Bitmap): Color {
     val pixels = IntArray(bitmap.width * bitmap.height)
     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
     return averageOf(pixels) ?: Color.Transparent
 }
 
+/**
+ * The mean of [pixels], each counting for as much as it is colorful. A plain mean of any film still
+ * is gray; this is the color someone would name it by. Artwork with no color at all stays gray.
+ */
 internal fun averageOf(pixels: IntArray): Color? {
     if (pixels.isEmpty()) return null
-    fun channel(shift: Int) = pixels.sumOf { (it shr shift and 0xFF).toLong() }.toFloat() / pixels.size / 0xFF
-    return Color(channel(16), channel(8), channel(0))
+    var red = 0f
+    var green = 0f
+    var blue = 0f
+    var total = 0f
+    for (pixel in pixels) {
+        val r = (pixel shr 16 and 0xFF) / 255f
+        val g = (pixel shr 8 and 0xFF) / 255f
+        val b = (pixel and 0xFF) / 255f
+        val weight = maxOf(r, g, b) - minOf(r, g, b) + LEAST_WEIGHT
+        red += r * weight
+        green += g * weight
+        blue += b * weight
+        total += weight
+    }
+    return Color(red / total, green / total, blue / total)
 }
+
+/** What a gray pixel counts for beside a colorful one. */
+private const val LEAST_WEIGHT = 0.02f

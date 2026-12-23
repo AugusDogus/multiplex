@@ -289,10 +289,12 @@ class TvPagesTest {
     }
 
     @Test
-    fun `the canvas takes the mean color of the artwork`() {
-        val mean = averageOf(intArrayOf(0xFFFF0000.toInt(), 0xFF000000.toInt()))
-        assertEquals(0.5f, mean?.red ?: -1f, 0.01f)
-        assertEquals(0f, mean?.blue ?: -1f, 0.01f)
+    fun `the canvas takes the color the artwork is known by, not the gray it averages to`() {
+        val mostlyGray = IntArray(20) { if (it < 4) 0xFFE02020.toInt() else 0xFF808080.toInt() }
+        val color = averageOf(mostlyGray)
+        assertTrue("red leads, got $color", color != null && color.red > color.green * 2)
+        val gray = averageOf(IntArray(4) { 0xFF404040.toInt() })
+        assertEquals(gray?.red ?: -1f, gray?.blue ?: -2f, 0.01f)
         assertNull(averageOf(intArrayOf()))
     }
 

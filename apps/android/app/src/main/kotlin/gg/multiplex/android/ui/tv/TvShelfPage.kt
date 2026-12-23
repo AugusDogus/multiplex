@@ -47,8 +47,12 @@ internal fun PageTabs(tabs: TvTabSet?) {
 /** Pages that open the menu on the way out to the left. */
 internal fun menuEdge(nav: TvNavigator): (Direction) -> Unit = { if (it == Direction.Left) nav.openMenu() }
 
-/** Play on the remote starts what is focused without going to its page first. */
-internal fun isPlayKey(event: KeyEvent): Boolean = event.key == Key.MediaPlay || event.key == Key.MediaPlayPause
+/** Play on the remote starts what is focused, unless something is playing already, which it then controls. */
+internal fun playKey(event: KeyEvent, viewModel: AppViewModel, play: () -> Unit): Boolean {
+    if ((event.key != Key.MediaPlay && event.key != Key.MediaPlayPause) || viewModel.engine.status.value is PlaybackStatus.Active) return false
+    if (event.type == KeyEventType.KeyUp) play()
+    return true
+}
 
 /** What pressing [card] does. */
 internal fun TvNavigator.openCard(card: TvCardModel, viewModel: AppViewModel) {
@@ -107,13 +111,11 @@ internal fun TvShelfPage(
         onEdge = menuEdge(nav),
         onKey = { event ->
             val title = (card as? TvCardModel.Title)?.takeIf { focus.current?.row == shelf.key && plays(it.item) }
-            if (title == null || !isPlayKey(event) || viewModel.engine.status.value is PlaybackStatus.Active) return@TvFocusScope false
-            if (event.type == KeyEventType.KeyUp) nav.play(title.server, title.item, title.siblings)
-            true
+            title != null && playKey(event, viewModel) { nav.play(title.server, title.item, title.siblings) }
         },
     ) {
         PageTabs(tabs)
-        if (stage != null) TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs != null)))
+        if (stage != null) TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs != null)), compact = tabs != null)
         Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
             when {
                 shelves == null -> TvShelvesSkeleton("Loading")

@@ -42,7 +42,7 @@ internal fun itemShelves(server: VerifiedServer, details: ItemDetails): List<TvS
     val item = details.item
     val children = details.children.orEmpty()
     val seasons = children.filter { it.type == "season" }.map { season ->
-        TvCardModel.Title(server, season, captions = listOfNotNull(season.leafCount?.takeIf { it > 0 }?.let(MediaFacts::episodeCount)))
+        TvCardModel.Title(server, season, captions = listOfNotNull(season.leafCount?.takeIf { it > 0 }?.let(MediaFacts::episodeCount)), ownName = true)
     }
     val albums = children.filter { it.type == "album" }.map { TvCardModel.Title(server, it, captions = listOfNotNull(it.year?.toString())) }
     val cast = item.roles.take(MAX_CAST).mapIndexed { index, person -> TvCardModel.Person(server, person.tag, person.role, person.thumb, MediaFacts.castPath(item, person), key = "$index:${person.tag}") }
@@ -86,7 +86,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
         tracks.mapIndexed { index, track -> trackRow(index, track) } +
         grid?.rows.orEmpty().map { it.copy(start = false) } +
         shelves.map { it.row.copy(start = false) }
-    TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+    TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav), onKey = { event -> playKey(event, viewModel) { (details.target as? PlayState.Ready)?.let { nav.play(server, it.item, if (it.item.type == "track") children else listOf(it.item)) } } }) {
         TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabbed = false)))
         Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
             TvColumn(rows.map { it.key }) {
@@ -185,9 +185,10 @@ private fun TvSeasonPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavi
         active,
         Modifier.fillMaxSize(),
         onEdge = menuEdge(nav),
+        onKey = { event -> playKey(event, viewModel) { episode?.let { nav.play(server, it) } } },
     ) {
         if (tabs.size > 1) PageTabs(TvTabSet(tabs, open) { open = it })
-        TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs.size > 1)))
+        TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs.size > 1)), compact = tabs.size > 1)
         Column(Modifier.padding(top = Tv.shelfTop), verticalArrangement = Arrangement.spacedBy(Tv.half)) {
             when {
                 episodes == null && details.error == null -> TvShelvesSkeleton("Loading ${season.title}", shape = CardShape.Still)

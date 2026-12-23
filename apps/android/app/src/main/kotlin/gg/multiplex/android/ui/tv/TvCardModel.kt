@@ -65,8 +65,10 @@ internal sealed interface TvCardModel {
         val captions: List<String>? = null,
         /** The key within its shelf, for shelves that mix servers. */
         override val key: String = item.ratingKey,
+        /** Whether the page already says what this belongs to, so a season is "Season 2" rather than its show. */
+        val ownName: Boolean = false,
     ) : TvCardModel {
-        override val label: String get() = tileTitle(MediaFacts.title(item))
+        override val label: String get() = if (ownName) item.title else tileTitle(MediaFacts.title(item))
         override val lines: List<String> get() = captions ?: MediaFacts.cardLines(item)
         override val image: String? get() = if (shape == CardShape.Still) still(item) else MediaFacts.poster(item)
         override val stage: TvStage get() = TvStage.of(server, item)
@@ -136,6 +138,8 @@ internal fun airingStage(server: VerifiedServer, channel: Channel, airing: EpgAi
 @Composable
 internal fun TvModelCard(spot: FocusSpot, card: TvCardModel, captioned: Boolean, onOpen: () -> Unit, onOptions: () -> Unit, width: Dp = card.shape.width) {
     val item = (card as? TvCardModel.Title)?.item
+    // Something being watched again is on its way through, whatever it was before.
+    val resuming = item?.progress?.takeIf { it > 0f }
     val hasOptions = when (card) {
         is TvCardModel.Title -> canMark(card.item)
         is TvCardModel.OpenRoom -> !card.joined
@@ -153,10 +157,10 @@ internal fun TvModelCard(spot: FocusSpot, card: TvCardModel, captioned: Boolean,
         captioned = captioned,
         progress = when (card) {
             is TvCardModel.OnAir -> card.progress
-            is TvCardModel.Title -> card.item.progress?.takeIf { it > 0f && !card.item.isWatched }
+            is TvCardModel.Title -> resuming
             else -> null
         },
-        watched = item?.isWatched == true && card.shape == CardShape.Still,
+        watched = item?.isWatched == true && resuming == null && card.shape == CardShape.Still,
     ) {
         when (card) {
             is TvCardModel.OpenRoom -> {
