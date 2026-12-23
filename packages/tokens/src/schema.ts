@@ -10,7 +10,7 @@ import { Result } from "./result.ts";
 export const TIERS = ["tier1", "tier2", "tier3", "tier4"] as const;
 export type Tier = (typeof TIERS)[number];
 
-export const PRIMITIVES = ["Tile", "Shelf", "Hero", "Sheet", "Transport", "Room"] as const;
+export const PRIMITIVES = ["Tile", "Shelf", "Hero", "Sheet", "Frame", "Transport", "Room"] as const;
 
 export const TYPE_ROLES = ["display", "title", "body", "caption", "overline"] as const;
 export type TypeRole = (typeof TYPE_ROLES)[number];
@@ -119,6 +119,22 @@ export type Multiplex = {
       readonly maxHeightPct: number;
       readonly scrimOpacity: number;
       readonly lightbox: { readonly standard: Aspect; readonly wide: Aspect };
+    };
+    readonly Frame: {
+      readonly gridColumns: number;
+      readonly gridColumnsSd: number;
+      readonly ambientTint: number;
+      readonly contentInsetPx: number;
+      readonly railItemPx: number;
+      readonly menuWidthPx: number;
+      readonly menuItemHeightPx: number;
+      readonly tabHeightPx: number;
+      readonly shelfTopPx: number;
+      readonly copyMaxWidthPx: number;
+      readonly stillWidthPx: number;
+      readonly avatarPx: number;
+      readonly actionButtonPx: number;
+      readonly panelWidthPx: number;
     };
     readonly Transport: {
       readonly barHeightVh: number;
@@ -528,6 +544,22 @@ const read = (r: Reader): Multiplex => ({
         standard: r.aspect("primitive.Sheet.lightbox.standard"),
         wide: r.aspect("primitive.Sheet.lightbox.wide"),
       },
+    },
+    Frame: {
+      gridColumns: r.number("primitive.Frame.gridColumns"),
+      gridColumnsSd: r.number("primitive.Frame.gridColumnsSd"),
+      ambientTint: r.number("primitive.Frame.ambientTint"),
+      contentInsetPx: r.px("primitive.Frame.contentInsetPx"),
+      railItemPx: r.px("primitive.Frame.railItemPx"),
+      menuWidthPx: r.px("primitive.Frame.menuWidthPx"),
+      menuItemHeightPx: r.px("primitive.Frame.menuItemHeightPx"),
+      tabHeightPx: r.px("primitive.Frame.tabHeightPx"),
+      shelfTopPx: r.px("primitive.Frame.shelfTopPx"),
+      copyMaxWidthPx: r.px("primitive.Frame.copyMaxWidthPx"),
+      stillWidthPx: r.px("primitive.Frame.stillWidthPx"),
+      avatarPx: r.px("primitive.Frame.avatarPx"),
+      actionButtonPx: r.px("primitive.Frame.actionButtonPx"),
+      panelWidthPx: r.px("primitive.Frame.panelWidthPx"),
     },
     Transport: {
       barHeightVh: r.number("primitive.Transport.barHeightVh"),

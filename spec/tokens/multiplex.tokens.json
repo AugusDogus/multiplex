@@ -631,6 +631,79 @@
         }
       }
     },
+    "Frame": {
+      "$description": "The 10-foot page frame shared by Apple TV, Android TV and consoles: rail, tabs, title block, shelves and side panel. See spec/design/tv.md. Pixel values are at the 1080p reference and scale with logical height.",
+      "gridColumns": {
+        "$type": "number",
+        "$value": 6,
+        "$description": "Posters across a library grid on Tier 2 and 3."
+      },
+      "gridColumnsSd": {
+        "$type": "number",
+        "$value": 4,
+        "$description": "Posters across a library grid on Tier 4."
+      },
+      "ambientTint": {
+        "$type": "number",
+        "$value": 0.35,
+        "$description": "How much of the focused artwork's own color tints the canvas. Tiers without alpha layers bake it."
+      },
+      "contentInsetPx": {
+        "$type": "dimension",
+        "$value": { "value": 128, "unit": "px" },
+        "$description": "Left edge of page content: everything clears the collapsed rail."
+      },
+      "railItemPx": {
+        "$type": "dimension",
+        "$value": { "value": 48, "unit": "px" },
+        "$description": "Square focus target of a collapsed rail icon."
+      },
+      "menuWidthPx": {
+        "$type": "dimension",
+        "$value": { "value": 384, "unit": "px" },
+        "$description": "Width of the open menu."
+      },
+      "menuItemHeightPx": {
+        "$type": "dimension",
+        "$value": { "value": 64, "unit": "px" },
+        "$description": "Row height in the menu and in side panels."
+      },
+      "tabHeightPx": {
+        "$type": "dimension",
+        "$value": { "value": 48, "unit": "px" },
+        "$description": "Pill of page tabs at the top."
+      },
+      "shelfTopPx": {
+        "$type": "dimension",
+        "$value": { "value": 504, "unit": "px" },
+        "$description": "Top of the first shelf header. Above it is the title block."
+      },
+      "copyMaxWidthPx": {
+        "$type": "dimension",
+        "$value": { "value": 720, "unit": "px" },
+        "$description": "Widest title art, headline or summary, so artwork stays visible beside it."
+      },
+      "stillWidthPx": {
+        "$type": "dimension",
+        "$value": { "value": 512, "unit": "px" },
+        "$description": "Episode, channel and room cards."
+      },
+      "avatarPx": {
+        "$type": "dimension",
+        "$value": { "value": 240, "unit": "px" },
+        "$description": "Cast portraits."
+      },
+      "actionButtonPx": {
+        "$type": "dimension",
+        "$value": { "value": 64, "unit": "px" },
+        "$description": "Round page action. The focused one widens to show its label."
+      },
+      "panelWidthPx": {
+        "$type": "dimension",
+        "$value": { "value": 640, "unit": "px" },
+        "$description": "Side panel for options, player settings and long text."
+      }
+    },
     "Transport": {
       "$description": "Playback controls for video and the Music mini-player.",
       "barHeightVh": {

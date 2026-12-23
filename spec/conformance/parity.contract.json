@@ -43,6 +43,16 @@
     "description": "Top-level destinations of every phone client (mobile Web, iOS, Android), by label. Web v1 is the oracle. You is a button that opens a drawer over the current screen; it is never a page and never the selected tab.",
     "mobileTabs": ["Home", "Library", "Search", "You"]
   },
+  "tvNavigation": {
+    "description": "Menu and page tabs of every remote- or gamepad-driven client (Apple TV, Android TV, consoles), in order, by label. Pinned libraries go between leading and trailing under their own names. See spec/design/tv.md.",
+    "menuLeading": ["Search", "Home"],
+    "menuTrailing": ["Live TV", "All Libraries", "Downloads"],
+    "libraryTabs": ["Recommended", "Library", "Collections", "Playlists", "Categories"],
+    "homeShelves": ["Watch Together", "Continue Watching", "Watchlist", "On Now"],
+    "itemActions": ["Play", "Watch Together", "Mark Watched", "Watchlist", "More"],
+    "playerSettings": ["Quality", "Subtitles", "Audio", "Speed"],
+    "bannedDestinations": ["Discover", "On Demand", "Trending", "Activity"]
+  },
   "plexTogether": {
     "liveBaseUrl": "https://together.plex.tv",
     "liveEndpoints": [

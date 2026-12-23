@@ -78,7 +78,7 @@ export const CAP_FIELDS: ReadonlyArray<{
 export const primitiveScalars = (
   m: Multiplex,
 ): ReadonlyArray<readonly [string, number, CapKind]> => {
-  const { Tile, Shelf, Hero, Sheet, Transport, Room } = m.primitive;
+  const { Tile, Shelf, Hero, Sheet, Frame, Transport, Room } = m.primitive;
   return [
     ["tileRadiusPx", Tile.radiusPx, "int"],
     ["shelfPeekFraction", Shelf.peekFraction, "float"],
@@ -92,6 +92,20 @@ export const primitiveScalars = (
     ["sheetRadiusPx", Sheet.radiusPx, "int"],
     ["sheetMaxHeightPct", Sheet.maxHeightPct, "float"],
     ["sheetScrimOpacity", Sheet.scrimOpacity, "float"],
+    ["frameGridColumns", Frame.gridColumns, "int"],
+    ["frameGridColumnsSd", Frame.gridColumnsSd, "int"],
+    ["frameAmbientTint", Frame.ambientTint, "float"],
+    ["frameContentInsetPx", Frame.contentInsetPx, "int"],
+    ["frameRailItemPx", Frame.railItemPx, "int"],
+    ["frameMenuWidthPx", Frame.menuWidthPx, "int"],
+    ["frameMenuItemHeightPx", Frame.menuItemHeightPx, "int"],
+    ["frameTabHeightPx", Frame.tabHeightPx, "int"],
+    ["frameShelfTopPx", Frame.shelfTopPx, "int"],
+    ["frameCopyMaxWidthPx", Frame.copyMaxWidthPx, "int"],
+    ["frameStillWidthPx", Frame.stillWidthPx, "int"],
+    ["frameAvatarPx", Frame.avatarPx, "int"],
+    ["frameActionButtonPx", Frame.actionButtonPx, "int"],
+    ["framePanelWidthPx", Frame.panelWidthPx, "int"],
     ["transportBarHeightVh", Transport.barHeightVh, "float"],
     ["transportScrubberHeightPx", Transport.scrubberHeightPx, "int"],
     ["miniPlayerHeightVh", Transport.miniPlayer.heightVh, "float"],
