@@ -1,0 +1,186 @@
+#if os(tvOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Home: open Watch Together rooms, Continue Watching, the Watchlist, what is on now, then the
+/// server's own hubs under Plex's titles.
+struct TVHomeView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+
+    private static let onNowLimit = 16
+
+    var body: some View {
+        let onNow = Array(app.guide.filter(\.onAir).prefix(Self.onNowLimit))
+        TVShelfPage(resting: isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) }) {
+            if !app.room.rooms.isEmpty {
+                TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
+            }
+            if !app.continueWatching.isEmpty {
+                TVShelf("Continue Watching", items: app.continueWatching) { item in
+                    TVItemTile(item: item, shape: .still, action: { resume(item) })
+                }
+            }
+            if !app.watchlist.isEmpty {
+                TVShelf("Watchlist", items: app.watchlist) { TVWatchlistTile(entry: $0) }
+            }
+            if !onNow.isEmpty {
+                TVShelf("On Now", items: onNow, onSeeAll: openGuide) { TVAiringTile(airing: $0) }
+            }
+            ForEach(app.homeHubs) { TVHubShelf(hub: $0) }
+        }
+        .task(id: RoomWatch(user: app.session?.user.uuid, isActive: scenePhase == .active)) {
+            if scenePhase == .active { await app.room.watchRooms() }
+        }
+    }
+
+    private var isEmpty: Bool {
+        app.room.rooms.isEmpty && app.continueWatching.isEmpty && app.watchlist.isEmpty && app.homeHubs.isEmpty
+    }
+
+    private var nothingYet: TVSpotlight {
+        TVSpotlight(
+            title: app.server?.name ?? "Home",
+            summary: "Nothing here yet. Add something in Plex and it shows up here."
+        )
+    }
+
+    private func resume(_ item: MediaItem) {
+        if item.playable == nil { app.open(item) } else { app.play(item) }
+    }
+
+    private func openGuide() {
+        guard let server = app.server else { return }
+        app.openLibrary(.liveTV(server: server.machineIdentifier))
+    }
+}
+
+/// An open Watch Together room: what it plays and who is in it.
+private struct TVRoomTile: View {
+    let room: Room
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    private static let maxAvatars = 5
+
+    var body: some View {
+        let media = app.room.media(for: room)
+        let people = WatchTogetherCopy.participantsSummary(for: room.users)
+        TVTile(
+            label: [media?.item.detailTitle ?? room.title, people].joined(separator: ", "),
+            artwork: app.artwork(media?.item.backdropPath, width: TVFrame.still * displayScale, aspect: MultiplexTile.Shape.still.aspect, from: media?.server),
+            shape: .still,
+            badge: .together,
+            activity: app.room.joiningRoomID == room.id ? WatchTogetherCopy.joining : nil,
+            spotlight: spotlight(media, people: people),
+            action: join
+        ) {
+            Color.clear.overlay(alignment: .bottomLeading) { avatars.padding(theme.gap / 2) }
+        }
+        .accessibilityHint("Opens this Watch Together room")
+        .contextMenu {
+            Button("Join", systemImage: "play.fill", action: join)
+            if app.room.isHosted(room) {
+                Button("Remove", systemImage: "trash", role: .destructive) {
+                    Task { await app.room.remove(room) }
+                }
+            }
+        }
+    }
+
+    private func spotlight(_ media: RoomModel.Media?, people: String) -> TVSpotlight {
+        var spotlight = media.map { app.spotlight(for: $0.item, on: $0.server) }
+            ?? TVSpotlight(title: room.title.isEmpty ? WatchTogetherCopy.title : room.title)
+        spotlight.facts.insert(people, at: 0)
+        return spotlight
+    }
+
+    private var avatars: some View {
+        let size = theme.gap * 2
+        return HStack(spacing: -size * 0.3) {
+            ForEach(room.users.prefix(Self.maxAvatars)) { user in
+                PersonAvatar(name: user.title, url: app.photo(ofUser: user.id), size: size)
+                    .overlay { Circle().strokeBorder(MultiplexTokens.dark.canvas.color, lineWidth: theme.hairline * 3) }
+            }
+        }
+    }
+
+    /// Presses while a join is running are ignored; disabling the tiles would throw focus away.
+    private func join() {
+        guard !app.room.isConnecting else { return }
+        if app.room.room?.id == room.id { return app.router.showLobby() }
+        Task { await app.room.join(room.id) }
+    }
+}
+
+/// A Watchlist title. Opens the matching library item when the current server has one.
+private struct TVWatchlistTile: View {
+    let entry: WatchlistItem
+    @Environment(AppModel.self) private var app
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let local = app.libraryItem(for: entry)
+        TVTile(
+            label: entry.title,
+            artwork: app.artwork(local?.thumb ?? entry.thumb, width: TVFrame.poster * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
+            shape: .poster,
+            spotlight: local.map { app.spotlight(for: $0) } ?? TVSpotlight(
+                title: entry.title,
+                facts: [entry.year.map(String.init), "Not in your libraries"].compactMap { $0 }
+            )
+        ) {
+            if let local {
+                app.open(local)
+            } else {
+                app.presentNotice("\"\(entry.title)\" is not in your libraries, so there is nothing to play yet. It stays on your Watchlist.")
+            }
+        }
+        .contextMenu {
+            if let local {
+                MediaItemMenu(app: app, item: local)
+            } else {
+                Button("Remove from Watchlist", systemImage: "bookmark.slash") {
+                    Task { await app.removeFromWatchlist(entry) }
+                }
+            }
+        }
+    }
+}
+
+/// A program on now. Tuning can take over ten seconds, so the tile shows it.
+private struct TVAiringTile: View {
+    let airing: EpgAiring
+    @Environment(AppModel.self) private var app
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let now = Date()
+        TVTile(
+            label: airing.title,
+            artwork: app.artwork(airing.item.art ?? airing.item.thumb ?? airing.item.grandparentThumb, width: TVFrame.still * displayScale, aspect: MultiplexTile.Shape.still.aspect),
+            shape: .still,
+            progress: airing.progress(at: now),
+            badge: .live,
+            activity: app.tuning == airing.channelIdentifier ? "Tuning" : nil,
+            spotlight: app.spotlight(for: airing, at: now)
+        ) {
+            Task { await app.watch(airing) }
+        }
+    }
+}
+
+extension AppModel {
+    /// A program as a title block: its channel, how long is left or when it starts, then the usual.
+    func spotlight(for airing: EpgAiring, at now: Date) -> TVSpotlight {
+        let channel = channels.first { $0.id == airing.channelIdentifier }?.displayName
+        var spotlight = spotlight(for: airing.item)
+        spotlight.facts = [channel, airing.timing(at: now), airing.item.episodeCode, airing.item.contentRating].compactMap { $0 }
+        return spotlight
+    }
+}
+#endif

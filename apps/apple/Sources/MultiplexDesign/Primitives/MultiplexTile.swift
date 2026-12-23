@@ -98,7 +98,7 @@ public struct MultiplexTile: View {
         }()
         Button(action: action) {
             VStack(alignment: .leading, spacing: isCompact ? theme.gap / 6 : theme.gap / 3) {
-                art
+                MultiplexTileArt(artwork: artwork, shape: shape, progress: progress, badge: badge, activity: activity)
                     .padding(.bottom, isCompact ? theme.gap / 6 : 0)
                 // Full-width, tail-truncated captions so long titles end in one clean `…`.
                 Text(title)
@@ -122,8 +122,32 @@ public struct MultiplexTile: View {
         .accessibilityLabel(subtitle.map { "\(title), \($0)" } ?? title)
         .accessibilityValue(activity ?? "")
     }
+}
 
-    private var art: some View {
+/// A tile's picture: artwork or its placeholder, with progress, a badge and work in progress on it.
+public struct MultiplexTileArt: View {
+    let artwork: URL?
+    let shape: MultiplexTile.Shape
+    let progress: Double?
+    let badge: MultiplexTile.Badge?
+    let activity: String?
+    @Environment(\.multiplexTheme) private var theme
+
+    public init(
+        artwork: URL?,
+        shape: MultiplexTile.Shape,
+        progress: Double? = nil,
+        badge: MultiplexTile.Badge? = nil,
+        activity: String? = nil
+    ) {
+        self.artwork = artwork
+        self.shape = shape
+        self.progress = progress
+        self.badge = badge
+        self.activity = activity
+    }
+
+    public var body: some View {
         let radius = theme.tileRadius
         return RoundedRectangle(cornerRadius: radius)
             .fill(theme.palette.surface3.color)
@@ -166,7 +190,7 @@ public struct MultiplexTile: View {
         .accessibilityHidden(true)
     }
 
-    private func badgeLabel(_ badge: Badge) -> some View {
+    private func badgeLabel(_ badge: MultiplexTile.Badge) -> some View {
         HStack(spacing: theme.gap / 6) {
             if badge == .together {
                 Image(systemName: "person.2")

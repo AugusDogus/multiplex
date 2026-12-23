@@ -1,4 +1,4 @@
-#if os(iOS) || os(tvOS)
+#if os(iOS)
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
@@ -39,7 +39,6 @@ public struct LiveTVView: View {
         }
         .navigationTitle(MediaKind.liveTV.label)
         .refreshable { await app.refreshGuide() }
-        #if os(iOS)
         .toolbar {
             if !embedded {
                 ToolbarItem(placement: .topBarLeading) {
@@ -48,7 +47,6 @@ public struct LiveTVView: View {
                 }
             }
         }
-        #endif
     }
 
     /// Channels down the side, hours across the top, and a line at the current minute. The channel
@@ -149,9 +147,6 @@ public struct LiveTVView: View {
             }
             ForEach(Array(app.channels.enumerated()), id: \.element.id) { row, channel in
                 programRow(grid, channel: channel, row: row)
-                    #if os(tvOS)
-                    .focusSection()
-                    #endif
             }
         }
         .frame(width: grid.width, alignment: .leading)

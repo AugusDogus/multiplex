@@ -70,7 +70,7 @@ public final class PlayerModel {
     @ObservationIgnored private let identity: ClientIdentity
     @ObservationIgnored private let tier: MultiplexTier
     @ObservationIgnored private let nowPlaying = NowPlayingBridge()
-    @ObservationIgnored private var episodeQueue: [MediaItem] = []
+    @ObservationIgnored private(set) var episodeQueue: [MediaItem] = []
     @ObservationIgnored private var upNextEpisodeQueue: [MediaItem] = []
     @ObservationIgnored private var timelineTask: Task<Void, Never>?
     @ObservationIgnored private var enrichTask: Task<Void, Never>?
@@ -580,11 +580,18 @@ public final class PlayerModel {
         }
     }
 
+    /// How long the current item runs; `nil` for Live TV or when nobody knows.
+    public var durationMs: UInt64? {
+        guard let current, current.playable != .live else { return nil }
+        let duration = effectiveDurationMs(for: current)
+        return duration > 0 ? duration : nil
+    }
+
+    /// Plex's own length comes first: a stream it is still converting can claim two hours for a
+    /// 24-minute episode.
     private func effectiveDurationMs(for item: MediaItem) -> UInt64 {
-        if let playerDuration = controller.state.durationMs, playerDuration > 0 {
-            return playerDuration
-        }
-        return UInt64(max(0, item.duration ?? 0))
+        if let listed = item.duration, listed > 0 { return UInt64(listed) }
+        return controller.state.durationMs ?? 0
     }
 
     private func snapshotCurrentTimeline() -> TimelineSnapshot? {

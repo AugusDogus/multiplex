@@ -69,12 +69,6 @@ public final class RoomModel {
     @ObservationIgnored private var nudgeReset: Task<Void, Never>?
     @ObservationIgnored private var inviteReset: Task<Void, Never>?
     @ObservationIgnored private var mediaTask: Task<Void, Never>?
-    /// iPhone and iPad wait in the lobby page until playback starts; Apple TV waits in the player.
-    #if os(iOS)
-    private static let opensPlayerOnJoin = false
-    #else
-    private static let opensPlayerOnJoin = true
-    #endif
     private static let log = Logger(subsystem: "gg.multiplex", category: "RoomModel")
 
     init(context: PlexContext) {
@@ -255,7 +249,7 @@ public final class RoomModel {
             player?.isRoomActive = true
             error = nil
             if let player {
-                player.prepareForRoom(item, presenting: Self.opensPlayerOnJoin)
+                player.prepareForRoom(item, presenting: false)
                 awaitReadiness(of: player, then: syncPlay)
                 reportReadiness(of: player, to: syncPlay)
             }
@@ -446,10 +440,8 @@ public final class RoomModel {
         inviteConfirmation = nil
         playerReady = false
         if syncPlay != nil { player?.controller.setRate(1) }
-        #if os(iOS)
         // Prepared behind the lobby and never opened: nothing is left to play it for.
         if syncPlay != nil, let player, !player.isFullScreen, case .video = player.presentation { player.stop() }
-        #endif
         syncPlay = nil
         room = nil
         roomItem = nil

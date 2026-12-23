@@ -30,6 +30,10 @@ enum AppRoute: Hashable, Sendable {
     case hub(title: String, key: String)
     case curated(CuratedList)
     case lobby
+    #if os(tvOS)
+    /// A library opened from All Libraries.
+    case library(LibraryRef)
+    #endif
 }
 
 /// A sheet over whichever page is showing. One at a time, presented by the shell.
@@ -45,6 +49,7 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     var id: AppSheet { self }
 }
 
+#if os(iOS)
 /// Where the iPhone and iPad app is: the selected tab, each tab's pages, and what is presented.
 @MainActor
 @Observable
@@ -72,6 +77,13 @@ public final class AppRouter {
         case .library: library.append(route)
         case .search: search.append(route)
         }
+    }
+
+    /// The app model made `ref` the current library: shows it.
+    func show(library ref: LibraryRef) {
+        library = []
+        sheet = nil
+        select(.library)
     }
 
     /// Shows the Watch Together lobby. It lives on Home, beside the room's card.
@@ -102,4 +114,5 @@ public final class AppRouter {
         tab = .home
     }
 }
+#endif
 #endif

@@ -250,6 +250,39 @@ struct LibraryBrowseTests {
         #expect(hubs[0].items.count == 1)
     }
 
+    @Test func relatedShelvesLeaveOutEmptyHubs() async throws {
+        let http = FakeHTTP(["\(pms)/library/metadata/42/related": FakeHTTP.json(#"""
+        {"MediaContainer":{"Hub":[
+          {"hubIdentifier":"movie.similar","type":"movie","title":"Related Movies","size":1,"Metadata":[{"ratingKey":"1","key":"/k","type":"movie","title":"X"}]},
+          {"hubIdentifier":"movie.same.actor","type":"movie","title":"More with Ana","size":0}]}}
+        """#)])
+        let hubs = try await LibraryClient.related(context(http), Fixtures.server, to: "42")
+        #expect(hubs.map(\.title) == ["Related Movies"])
+    }
+
+    @Test func lettersFindWhereTheirTitlesStart() async throws {
+        let http = FakeHTTP(["\(pms)/library/sections/1/firstCharacter": FakeHTTP.json(
+            ##"{"MediaContainer":{"Directory":[{"title":"#","size":9,"key":"%23"},{"title":"A","size":63},{"title":"C","size":4}]}}"##
+        )])
+        let byTitle = LibraryQuery(sectionType: "movie")
+        let letters = try await LibraryClient.letters(context(http), Fixtures.server, sectionKey: "1", query: byTitle)
+        #expect(letters.map { LibraryLetter.offset(of: $0, in: letters) } == [0, 9, 72])
+        #expect(query(try #require(await http.requests.first).url)["sort"] == nil)
+    }
+
+    @Test func titleArtAndChaptersComeFromAnItemsOwnMetadata() throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
+        {"ratingKey":"1","key":"/library/metadata/1","type":"movie","title":"X",
+         "Image":[{"type":"coverPoster","url":"/poster"},{"type":"clearLogo","url":"/logo"},{"type":"broken"}],
+         "Chapter":[{"index":1,"tag":"Opening","startTimeOffset":0,"thumb":"/c1"},{"index":2,"startTimeOffset":60000}]}
+        """#.utf8))
+        #expect(item.titleArtPath == "/logo")
+        #expect(item.chapters.map(\.label) == ["Opening", "Chapter 2"])
+        #expect(item.chapters.map(\.startMs) == [0, 60_000])
+        // Continue Watching is cached between launches, so both survive being written back.
+        #expect(try JSONDecoder().decode(MediaItem.self, from: JSONEncoder().encode(item)) == item)
+    }
+
     @Test func hubGridsFollowTheHubsOwnKey() async throws {
         let http = FakeHTTP(["\(pms)/library/sections/1/all": FakeHTTP.json(#"{"MediaContainer":{"totalSize":0}}"#)])
         _ = try await LibraryClient.hubPage(context(http), Fixtures.server, key: "/library/sections/1/all?type=1&sort=addedAt:desc")

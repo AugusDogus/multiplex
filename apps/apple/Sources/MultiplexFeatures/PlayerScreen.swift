@@ -64,7 +64,7 @@ private struct PlayerContent: View {
     private var isPlaying: Bool { state.status == .playing }
 
     private var durationMs: UInt64? {
-        state.durationMs ?? item?.duration.map { UInt64(max(0, $0)) }
+        app.player.durationMs
     }
 
     private var isWaiting: Bool {

@@ -29,7 +29,7 @@ public struct MultiplexRootView<Ready: View>: View {
             case .ready:
                 ready()
                     #if os(tvOS)
-                    .safeAreaInset(edge: .top, spacing: 0) { NoticeBanner() }
+                    .overlay(alignment: .bottom) { NoticeBanner() }
                     #endif
             }
         }
@@ -217,6 +217,10 @@ struct NoticeBanner: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
+    #if os(tvOS)
+    private static let readingTime = Duration.seconds(8)
+    #endif
+
     private var message: String? {
         if let raw = app.notice {
             return PlexError.sanitizeUserMessage(raw)
@@ -240,6 +244,7 @@ struct NoticeBanner: View {
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(5)
                     .multilineTextAlignment(.leading)
+                #if os(iOS)
                 Spacer(minLength: 0)
                 Button {
                     app.dismissNotice()
@@ -252,6 +257,7 @@ struct NoticeBanner: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss notice")
+                #endif
             }
             .padding(.horizontal, theme.gap)
             .padding(.vertical, theme.gap / 2)
@@ -259,7 +265,16 @@ struct NoticeBanner: View {
             .padding(.horizontal, theme.edgeInset)
             .padding(.top, theme.gap / 3)
             .padding(.bottom, theme.gap / 4)
+            #if os(iOS)
             .transition(.move(edge: .top).combined(with: .opacity))
+            #else
+            // Nothing on it to press: a remote would have to find its way there and back.
+            .transition(.opacity)
+            .task(id: notice) {
+                try? await Task.sleep(for: Self.readingTime)
+                if !Task.isCancelled { app.dismissNotice() }
+            }
+            #endif
         }
     }
 }

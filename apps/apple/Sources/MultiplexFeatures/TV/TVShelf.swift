@@ -1,0 +1,361 @@
+#if os(tvOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Tabs, the focused item's title block, and shelves that scroll one at a time into the same place.
+struct TVShelfPage<Tabs: View, Shelves: View>: View {
+    var resting: TVSpotlight?
+    var isLoading = false
+    @ViewBuilder let tabs: () -> Tabs
+    @ViewBuilder let shelves: () -> Shelves
+    @State private var position = ScrollPosition(edge: .top)
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        TVPage(resting: resting) { spotlight in
+            if let spotlight {
+                TVTitleBlock(spotlight: spotlight)
+                    .padding(.leading, TVFrame.inset)
+                    .padding(.top, TVFrame.inset)
+            }
+            ScrollViewReader { scroller in
+                ScrollView {
+                    // Not lazy: focus cannot move up into a shelf that does not exist yet. The rows
+                    // themselves are.
+                    VStack(alignment: .leading, spacing: theme.gap) { shelves() }
+                        .scrollTargetLayout()
+                        // The last shelf also scrolls all the way up.
+                        .padding(.bottom, TVFrame.poster / 2)
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .backToTop($position, isLoading: isLoading)
+                .modifier(HoldsShelfInPlace(scroller: scroller))
+                .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight - TVFrame.shelfTop)
+            }
+            .offset(y: TVFrame.shelfTop)
+            tabs()
+        }
+    }
+}
+
+/// Keeps the shelf with focus where the first one starts, also when a shelf appears above it.
+private struct HoldsShelfInPlace: ViewModifier {
+    let scroller: ScrollViewProxy
+    @Environment(TVStage.self) private var stage: TVStage?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: stage?.shelf) { _, shelf in
+                if let shelf { withAnimation { scroller.scrollTo(shelf, anchor: .top) } }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                if let shelf = stage?.shelf { scroller.scrollTo(shelf, anchor: .top) }
+            }
+    }
+}
+
+extension TVShelfPage where Tabs == EmptyView {
+    init(resting: TVSpotlight? = nil, isLoading: Bool = false, @ViewBuilder shelves: @escaping () -> Shelves) {
+        self.init(resting: resting, isLoading: isLoading, tabs: { EmptyView() }, shelves: shelves)
+    }
+}
+
+/// One titled row. It remembers its focused item, so coming back lands where you left.
+struct TVShelf<Item: Identifiable, Tile: View>: View {
+    let title: String
+    let items: [Item]
+    var onSeeAll: (() -> Void)?
+    @ViewBuilder let tile: (Item) -> Tile
+    @State private var remembered: Item.ID?
+    @FocusState private var focused: Item.ID?
+    @Environment(TVStage.self) private var stage: TVStage?
+    @Environment(\.multiplexTheme) private var theme
+
+    init(_ title: String, items: [Item], onSeeAll: (() -> Void)? = nil, @ViewBuilder tile: @escaping (Item) -> Tile) {
+        self.title = title
+        self.items = items
+        self.onSeeAll = onSeeAll
+        self.tile = tile
+    }
+
+    /// The remembered item, or the first once it is gone.
+    private var entry: Item.ID? {
+        items.contains { $0.id == remembered } ? remembered : items.first?.id
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.gap * 0.75) {
+            Text(title)
+                .font(theme.font(.body).weight(.bold))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .lineLimit(1)
+                .padding(.leading, TVFrame.inset)
+                .accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: TVFrame.gap) {
+                    ForEach(items) { item in
+                        tile(item).focused($focused, equals: item.id)
+                    }
+                    if let onSeeAll { TVSeeAllTile(action: onSeeAll) }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, TVFrame.inset, for: .scrollContent)
+            .focusSection()
+            .defaultFocus($focused, entry, priority: .userInitiated)
+        }
+        .id(title)
+        .onChange(of: focused) { _, now in
+            guard let now else { return }
+            remembered = now
+            stage?.shelf = title
+        }
+    }
+}
+
+/// A tile's words, when its page has no title block to say them.
+struct TVCaption: Equatable {
+    let title: String
+    var detail: String?
+}
+
+/// Artwork with the system's focus lift, parallax and shine. Focusing it puts it on the page's stage.
+struct TVTile<Overlay: View>: View {
+    let label: String
+    let artwork: URL?
+    let shape: MultiplexTile.Shape
+    var width: CGFloat?
+    var progress: Double?
+    var badge: MultiplexTile.Badge?
+    var activity: String?
+    var caption: TVCaption?
+    var spotlight: TVSpotlight?
+    let action: () -> Void
+    @ViewBuilder var overlay: () -> Overlay
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let width = width ?? TVFrame.tileWidth(for: shape)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                MultiplexTileArt(artwork: artwork, shape: shape, progress: progress, badge: badge, activity: activity)
+                    .overlay(alignment: .topTrailing) { overlay() }
+                    .hoverEffect(.highlight)
+                if let caption {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(caption.title)
+                            .font(theme.font(.overline).weight(.semibold))
+                            .foregroundStyle(theme.palette.textPrimary.color)
+                        Text(caption.detail ?? " ")
+                            .font(theme.font(.overline))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
+                    .lineLimit(1)
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            .modifier(TakesStage(spotlight: spotlight))
+        }
+        .buttonStyle(.borderless)
+        .modifier(OffersFocus())
+        .accessibilityLabel(label)
+        .accessibilityValue(activity ?? "")
+    }
+}
+
+extension TVTile where Overlay == EmptyView {
+    init(
+        label: String, artwork: URL?, shape: MultiplexTile.Shape, width: CGFloat? = nil, progress: Double? = nil,
+        badge: MultiplexTile.Badge? = nil, activity: String? = nil, caption: TVCaption? = nil,
+        spotlight: TVSpotlight? = nil, action: @escaping () -> Void
+    ) {
+        self.init(
+            label: label, artwork: artwork, shape: shape, width: width, progress: progress, badge: badge,
+            activity: activity, caption: caption, spotlight: spotlight, action: action, overlay: { EmptyView() }
+        )
+    }
+}
+
+/// Puts `spotlight` on the page's stage while the control around it has focus.
+struct TakesStage: ViewModifier {
+    let spotlight: TVSpotlight?
+    @Environment(TVStage.self) private var stage: TVStage?
+    @Environment(\.isFocused) private var isFocused
+
+    func body(content: Content) -> some View {
+        content.onChange(of: isFocused ? spotlight : nil, initial: true) { _, next in
+            if let next { stage?.show(next) }
+        }
+    }
+}
+
+/// A library item: its artwork, its progress, and the actions behind a long press.
+struct TVItemTile: View {
+    let item: MediaItem
+    var shape: MultiplexTile.Shape = .poster
+    var width: CGFloat?
+    var captioned = false
+    var source: VerifiedServer?
+    /// Replaces opening the item, for Continue Watching.
+    var action: (() -> Void)?
+    @Environment(AppModel.self) private var app
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let width = width ?? TVFrame.tileWidth(for: shape)
+        TVTile(
+            label: [item.detailTitle, item.detailSubtitle].compactMap { $0 }.joined(separator: ", "),
+            artwork: app.artwork(ItemTile.artworkPath(for: item, shape: shape), width: width * displayScale, aspect: shape.aspect, from: source),
+            shape: shape,
+            width: width,
+            progress: item.progressFraction,
+            badge: item.playable == .live ? .live : nil,
+            caption: captioned ? caption : nil,
+            spotlight: app.spotlight(for: item, on: source),
+            action: action ?? { app.open(item, on: source) }
+        ) {
+            if item.isWatched, item.tracksWatchedState { TVWatchedMark() }
+        }
+        .contextMenu {
+            if MediaItemMenu.applies(to: item), source == nil || source == app.server {
+                if action != nil {
+                    Button("Details", systemImage: "info.circle") { app.open(item) }
+                }
+                MediaItemMenu(app: app, item: item)
+            }
+        }
+    }
+
+    private var caption: TVCaption {
+        let detail = switch item.type {
+        case "episode": [item.episodeCode, item.title].compactMap { $0 }.joined(separator: " · ")
+        case "season": item.title
+        case "album", "track": item.parentTitle ?? item.grandparentTitle ?? ""
+        default: item.year.map(String.init) ?? ""
+        }
+        let server = source.flatMap { app.servers.count > 1 ? $0.name : nil }
+        return TVCaption(
+            title: item.detailTitle,
+            detail: [detail, server].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        )
+    }
+}
+
+/// Marks a watched item on its artwork.
+struct TVWatchedMark: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(theme.font(.caption))
+            .foregroundStyle(MultiplexTokens.dark.canvas.color, MultiplexTokens.dark.textPrimary.color)
+            .padding(theme.gap / 3)
+            .accessibilityLabel("Watched")
+    }
+}
+
+/// Ends a shelf the server has more of.
+private struct TVSeeAllTile: View {
+    let action: () -> Void
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Button(action: action) {
+            RoundedRectangle(cornerRadius: theme.tileRadius)
+                .fill(theme.palette.surface2.color)
+                .frame(width: TVFrame.poster, height: TVFrame.poster / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
+                .overlay {
+                    VStack(spacing: theme.gap / 2) {
+                        Image(systemName: "square.grid.2x2").font(theme.font(.title))
+                        Text("See All").font(theme.font(.caption).weight(.semibold))
+                    }
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                }
+                .hoverEffect(.highlight)
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
+/// One of the server's hubs as a shelf.
+struct TVHubShelf: View {
+    let hub: SearchHub
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        TVShelf(hub.title, items: hub.items, onSeeAll: seeAll) { TVItemTile(item: $0, shape: .hub(for: $0)) }
+    }
+
+    private var seeAll: (() -> Void)? {
+        guard hub.hasFullList, let key = hub.key else { return nil }
+        return { app.router.push(.hub(title: hub.title, key: key)) }
+    }
+}
+
+/// Answers the page's search for something to focus.
+struct OffersFocus: ViewModifier {
+    /// Not view state: scrolling must not redraw every tile.
+    private final class Place { var origin: CGPoint? }
+
+    @State private var place = Place()
+    @FocusState private var isFocused: Bool
+    @Environment(TVStage.self) private var stage: TVStage?
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { [place] in place.origin = $0 }
+            .onChange(of: isFocused) { _, now in
+                if now { stage?.lastFocused = ObjectIdentifier(place) }
+            }
+            .onChange(of: stage?.focusRequests) {
+                guard let stage, let origin = place.origin, origin.x >= 0, origin.y >= 0 else { return }
+                stage.offer(.init(origin: origin, wasLast: stage.lastFocused == ObjectIdentifier(place)) { isFocused = true })
+            }
+    }
+}
+
+/// Holds focus for content that is still loading; the page hands it to the first thing that arrives.
+struct HoldsFocus: ViewModifier {
+    @FocusState private var isFocused: Bool
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content
+            .focusable()
+            .focused($isFocused)
+            .focusEffectDisabled()
+            .onChange(of: isFocused) { _, now in
+                if now { app.router.awaitFocus() }
+            }
+    }
+}
+
+/// A shelf that is still loading. It takes focus, so focus has somewhere to be.
+struct TVSkeletonShelf: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.gap * 0.75) {
+            SkeletonBlock(width: TVFrame.poster * 1.5, height: theme.size(.body))
+            HStack(spacing: TVFrame.gap) {
+                ForEach(0..<7, id: \.self) { _ in
+                    SkeletonBlock(width: TVFrame.poster, height: TVFrame.poster / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
+                }
+            }
+        }
+        .padding(.leading, TVFrame.inset)
+        .frame(width: TVFrame.screenWidth, alignment: .leading)
+        .clipped()
+        .modifier(HoldsFocus())
+        .accessibilityElement()
+        .accessibilityLabel("Loading")
+    }
+}
+#endif

@@ -115,4 +115,17 @@ struct LiveTVAndHomePinTests {
             _ = try await LibraryClient.tune(ctx, Fixtures.server, dvr: dvr, channel: LiveChannel(id: "5.1", callSign: "KQED"))
         }
     }
+
+    @Test func programsKnowHowFarAlongTheyAre() throws {
+        let item = try JSONDecoder().decode(MediaItem.self, from: Data(#"""
+        {"ratingKey":"1","key":"/k","type":"episode","title":"X","Media":[{"id":1,"channelIdentifier":"3","beginsAt":1000,"endsAt":4600,"Part":[]}]}
+        """#.utf8))
+        let airing = try #require(EpgAiring(gridItem: item))
+        func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
+        #expect(airing.progress(at: at(999)) == nil)
+        #expect(airing.progress(at: at(2800)) == 0.5)
+        #expect(airing.timing(at: at(2800)) == "30m left")
+        #expect(airing.progress(at: at(4600)) == nil)
+        #expect(!airing.timing(at: at(0)).contains("left"))
+    }
 }

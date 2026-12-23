@@ -170,10 +170,8 @@ public final class AppModel {
         room.onRoomServer = { [weak self] server in
             await self?.switchServer(server)
         }
-        #if os(iOS)
         room.onJoined = { [weak self] in self?.router.showLobby() }
         room.onLeft = { [weak self] in self?.router.closeLobby() }
-        #endif
         connectivity.onReconnect = { [weak self] in
             guard let self, self.phase == .ready else { return }
             Task { await self.refresh() }
@@ -197,7 +195,9 @@ public final class AppModel {
         pendingDeepLink = nil
         switch link {
         case let .room(id):
+            #if os(iOS)
             requestedTab = .home
+            #endif
             await room.join(id)
         }
     }
@@ -478,10 +478,16 @@ public final class AppModel {
         }
         lastLibrary = ref
         if let data = try? JSONEncoder().encode(ref) { UserDefaults.standard.set(data, forKey: Self.lastLibraryDefaultsKey) }
-        router.library = []
-        router.sheet = nil
-        router.select(.library)
+        router.show(library: ref)
     }
+
+    #if os(tvOS)
+    /// Makes the server holding `ref` current, for a library picked from another server.
+    func useServer(of ref: LibraryRef) {
+        guard let owner = servers.first(where: { $0.machineIdentifier == ref.server }), activate(owner) else { return }
+        Task { await refresh() }
+    }
+    #endif
 
     /// Invites friends to watch `item`. A show or season invites them to the episode Play starts.
     func inviteToWatch(_ item: MediaItem) {
@@ -1034,8 +1040,8 @@ public final class AppModel {
     }
 
     /// Server image transcode using explicit physical Retina pixel dimensions (e.g. hero backdrops).
-    public func artwork(_ path: String?, pixelWidth: Int, pixelHeight: Int) -> URL? {
-        guard let server, let path, pixelWidth > 0, pixelHeight > 0 else { return nil }
+    public func artwork(_ path: String?, pixelWidth: Int, pixelHeight: Int, from source: VerifiedServer? = nil) -> URL? {
+        guard let server = source ?? server, let path, pixelWidth > 0, pixelHeight > 0 else { return nil }
         let w = min(3840, pixelWidth)
         let h = min(3840, pixelHeight)
         return try? LibraryClient.imageURL(server, path: path, width: w, height: h)

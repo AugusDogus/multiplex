@@ -1,0 +1,418 @@
+#if os(tvOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+import UIKit
+
+/// Where things sit on the shared 10-foot page (`spec/design/tv.md`), in points of tvOS's fixed
+/// 1920x1080 canvas.
+enum TVFrame {
+    private typealias Frame = MultiplexTokens.Primitive
+    private static let tier = MultiplexTokens.capabilities(for: .tier2)
+
+    static let inset = CGFloat(Frame.frameContentInsetPx)
+    static let shelfTop = CGFloat(Frame.frameShelfTopPx)
+    static let tabHeight = CGFloat(Frame.frameTabHeightPx)
+    /// On the line of the system's sidebar button.
+    static let tabTop = safe
+    static let copyWidth = CGFloat(Frame.frameCopyMaxWidthPx)
+    static let still = CGFloat(Frame.frameStillWidthPx)
+    static let avatar = CGFloat(Frame.frameAvatarPx)
+    static let action = CGFloat(Frame.frameActionButtonPx)
+    static let panel = CGFloat(Frame.framePanelWidthPx)
+    static let menuItem = CGFloat(Frame.frameMenuItemHeightPx)
+    static let gridColumns = Frame.frameGridColumns
+    static let screenWidth = CGFloat(tier.logicalWidth)
+    static let screenHeight = CGFloat(tier.logicalHeight)
+    static let gap = CGFloat(tier.posterGapPx)
+    static let poster = CGFloat(tier.posterWidth)
+    /// Title-safe edge, for chrome that sits outside the content column.
+    static let safe = screenHeight * CGFloat(tier.safeAreaPct) / 100
+
+    static func tileWidth(for shape: MultiplexTile.Shape) -> CGFloat {
+        shape.aspect.ratio > 1.2 ? still : poster
+    }
+}
+
+/// What a page's title block and backdrop describe: the focused item, or the page's own.
+struct TVSpotlight: Equatable {
+    var title: String
+    var subtitle: String?
+    var facts: [String] = []
+    var credit: String?
+    var summary: String?
+    var titleArt: URL?
+    var backdrop: URL?
+}
+
+extension AppModel {
+    /// `item` as a title block and backdrop.
+    func spotlight(for item: MediaItem, on source: VerifiedServer? = nil) -> TVSpotlight {
+        let backdrop = item.art ?? item.grandparentArt
+        let runtime = item.type == "episode" || item.type == "movie" ? item.timeLeft : nil
+        let facts = item.detailFacts.map { $0 == item.runtimeLabel ? (runtime ?? $0) : $0 }
+        return TVSpotlight(
+            title: item.detailTitle,
+            subtitle: item.detailSubtitle ?? (["album", "track"].contains(item.type) ? item.parentTitle : nil),
+            facts: facts + [item.ratingPercent].compactMap { $0 },
+            credit: item.directedBy,
+            summary: item.summary,
+            titleArt: artwork(item.titleArtPath, pixelWidth: Int(TVFrame.copyWidth), pixelHeight: Int(TVTitleBlock.artHeight), from: source),
+            backdrop: artwork(backdrop, width: TVFrame.screenWidth, aspect: MultiplexTokens.Primitive.tileStill, from: source)
+        )
+    }
+}
+
+/// The page's title block and backdrop follow whatever last reported focus. It also hands out focus
+/// when what had it is gone, which tvOS otherwise leaves nowhere.
+@MainActor
+@Observable
+final class TVStage {
+    private(set) var spotlight: TVSpotlight?
+    @ObservationIgnored var lastFocused: ObjectIdentifier?
+    /// The shelf with focus, which its page scrolls into place.
+    var shelf: String?
+    /// Every tile on screen answers a new request with `offer`.
+    private(set) var focusRequests = 0
+    @ObservationIgnored private var offers: [Offer] = []
+
+    struct Offer {
+        let origin: CGPoint
+        /// It is the one that had focus last.
+        let wasLast: Bool
+        let take: () -> Void
+    }
+
+    /// Gives focus back to what had it last, or, `fromTop` or when that is gone, to whatever is
+    /// nearest the page's top left.
+    func requestFocus(fromTop: Bool = false) async {
+        offers = []
+        focusRequests += 1
+        try? await Task.sleep(for: .milliseconds(50))
+        let first = offers.min { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }
+        (fromTop ? first : offers.first(where: \.wasLast) ?? first)?.take()
+        offers = []
+    }
+
+    func offer(_ offer: Offer) { offers.append(offer) }
+
+    func show(_ next: TVSpotlight) {
+        if spotlight != next { spotlight = next }
+    }
+}
+
+/// Every page: the ambient backdrop with the page's content over it, edge to edge.
+struct TVPage<Content: View>: View {
+    /// Shown until something on the page takes the stage.
+    var resting: TVSpotlight?
+    /// Grids fill the page, so behind them the artwork is only a tint.
+    var isTintOnly = false
+    /// The page is about one thing, whatever on it has focus.
+    var isPinned = false
+    @ViewBuilder let content: (TVSpotlight?) -> Content
+    @State private var stage = TVStage()
+    @State private var isShown = false
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let shown = isPinned ? resting : stage.spotlight ?? resting
+        // Laid over a color so it hangs from the screen's top left corner. By itself, a page of fixed
+        // height is centered in whatever the system leaves, which is shorter than the screen.
+        theme.palette.canvas.color
+            .overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    TVAmbient(url: shown?.backdrop, isTintOnly: isTintOnly)
+                    content(shown)
+                }
+                .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight, alignment: .topLeading)
+            }
+            .ignoresSafeArea()
+            .environment(stage)
+            .onAppear { isShown = true }
+            .onDisappear { isShown = false }
+            .task(id: isShown) { if isShown { await keepFocus() } }
+    }
+
+    /// Focus can end up nowhere, after the player closes or a refresh replaces the focused tile, and
+    /// then the next Back leaves the app. tvOS does not say so reliably, so the page looks.
+    private func keepFocus() async {
+        var wasLost = false
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let isLost = scene?.focusSystem.map { $0.focusedItem == nil } ?? false
+            if isLost, wasLost { await stage.requestFocus() }
+            wasLost = isLost
+        }
+    }
+}
+
+/// The focused item's backdrop, top right, fading into the canvas; its own colors tint the rest.
+private struct TVAmbient: View {
+    let url: URL?
+    let isTintOnly: Bool
+    @State private var shown: Loaded?
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Loaded: Equatable {
+        let url: URL
+        let image: UIImage
+    }
+
+    /// Focus passes over items on its way somewhere; only where it rests changes the picture.
+    private static let settle = Duration.milliseconds(250)
+    private static let widthShare: CGFloat = 0.72
+
+    var body: some View {
+        let canvas = theme.palette.canvas.color
+        ZStack(alignment: .topTrailing) {
+            canvas
+            if let shown {
+                ZStack(alignment: .topTrailing) {
+                    Image(uiImage: shown.image)
+                        .resizable()
+                        .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight)
+                        .blur(radius: TVFrame.inset, opaque: true)
+                        .opacity(MultiplexTokens.Primitive.frameAmbientTint)
+                    if !isTintOnly { picture(shown.image) }
+                }
+                .id(shown.url)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight)
+        .clipped()
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+        .task(id: url) {
+            if shown != nil { try? await Task.sleep(for: Self.settle) }
+            guard !Task.isCancelled else { return }
+            var next: Loaded?
+            if let url, let image = await TVImage.load(url) { next = Loaded(url: url, image: image) }
+            guard !Task.isCancelled, next != shown else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { shown = next }
+        }
+    }
+
+    private func picture(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: TVFrame.screenWidth * Self.widthShare, height: TVFrame.screenHeight * Self.widthShare)
+            .clipped()
+            .mask {
+                LinearGradient(colors: [.clear, .black.opacity(0.55), .black], startPoint: .leading, endPoint: UnitPoint(x: 0.75, y: 0.5))
+            }
+            .mask {
+                LinearGradient(stops: [.init(color: .black, location: 0.35), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+            }
+    }
+}
+
+enum TVImage {
+    static func load(_ url: URL) async -> UIImage? {
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        return await UIImage(data: data)?.byPreparingForDisplay()
+    }
+}
+
+/// Title art or title, one facts line, and up to three lines of summary.
+struct TVTitleBlock: View {
+    let spotlight: TVSpotlight
+    var showsCredit = false
+    @Environment(\.multiplexTheme) private var theme
+
+    /// The tallest title art gets; two lines of the display face take about as much.
+    static let artHeight = TVFrame.copyWidth / 5.5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            TVTitleArt(title: spotlight.title, url: spotlight.titleArt)
+            if let subtitle = spotlight.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(theme.font(.body).weight(.semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(1)
+            }
+            if !spotlight.facts.isEmpty {
+                Text(spotlight.facts.joined(separator: "   "))
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .lineLimit(1)
+            }
+            if let summary = spotlight.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(3)
+                    .lineSpacing(theme.gap / 8)
+            }
+            if showsCredit, let credit = spotlight.credit {
+                Text(credit)
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: TVFrame.copyWidth, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The title as the server's artwork, or in type when there is none or it does not load.
+private struct TVTitleArt: View {
+    let title: String
+    let url: URL?
+    @State private var art: UIImage?
+    @State private var failed = false
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Group {
+            if url == nil || failed {
+                Text(title)
+                    .font(theme.font(.display))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+            } else {
+                Color.clear
+                    .frame(height: TVTitleBlock.artHeight)
+                    .overlay(alignment: .bottomLeading) {
+                        if let art { Image(uiImage: art).resizable().scaledToFit() }
+                    }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isHeader)
+        .task(id: url) {
+            art = nil
+            failed = false
+            guard let url else { return }
+            let loaded = await TVImage.load(url)
+            guard !Task.isCancelled else { return }
+            art = loaded
+            failed = loaded == nil
+        }
+    }
+}
+
+/// The pill of sibling views above the title block. Resting on a tab shows it, as tvOS tabs do.
+struct TVTabs<Value: Hashable>: View {
+    let tabs: [(value: Value, label: String)]
+    @Binding var selection: Value
+    @FocusState private var focused: Value?
+    @Environment(\.multiplexTheme) private var theme
+
+    private static var settle: Duration { .milliseconds(200) }
+
+    var body: some View {
+        ScrollViewReader { scroller in
+            ScrollView(.horizontal) {
+                HStack(spacing: theme.gap / 4) {
+                    ForEach(tabs, id: \.value) { tab in
+                        Button(tab.label) { selection = tab.value }
+                            .buttonStyle(TVTabStyle(isSelected: selection == tab.value))
+                            .focused($focused, equals: tab.value)
+                            .accessibilityAddTraits(selection == tab.value ? .isSelected : [])
+                            .id(tab.value)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            // Centered while they fit; the system's sidebar button has the top left corner.
+            .defaultScrollAnchor(.center, for: .alignment)
+            .onAppear { scroller.scrollTo(selection, anchor: .center) }
+        }
+        .frame(width: TVFrame.screenWidth - TVFrame.poster * 3, height: TVFrame.tabHeight)
+        // More tabs than fit fade out instead of ending mid-letter.
+        .mask {
+            LinearGradient(
+                stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04), .init(color: .black, location: 0.96), .init(color: .clear, location: 1)],
+                startPoint: .leading, endPoint: .trailing
+            )
+        }
+        .frame(width: TVFrame.screenWidth)
+        .padding(.top, TVFrame.tabTop)
+        .focusSection()
+        .defaultFocus($focused, selection, priority: .userInitiated)
+        .task(id: focused) {
+            guard let focused, focused != selection else { return }
+            try? await Task.sleep(for: Self.settle)
+            if !Task.isCancelled { selection = focused }
+        }
+    }
+}
+
+private struct TVTabStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration, isSelected: isSelected) }
+
+    private struct Label: View {
+        let configuration: Configuration
+        let isSelected: Bool
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.multiplexTheme) private var theme
+
+        var body: some View {
+            configuration.label
+                .font(theme.font(.overline).weight(.semibold))
+                .foregroundStyle(isFocused ? theme.palette.onAccent.color : isSelected ? theme.palette.textPrimary.color : theme.palette.textSecondary.color)
+                .lineLimit(1)
+                .padding(.horizontal, theme.gap * 0.75)
+                .frame(height: TVFrame.tabHeight)
+                .background(isFocused ? theme.palette.accent.color : theme.palette.textPrimary.color.opacity(isSelected ? 0.16 : 0), in: Capsule())
+                .animation(MultiplexMotion.press, value: isFocused)
+        }
+    }
+}
+
+/// Menu / Back on a scrolled page returns to its top, focus and all. At the top the system opens the
+/// sidebar.
+private struct BackToTop: ViewModifier {
+    @Binding var position: ScrollPosition
+    let isLoading: Bool
+    @Environment(AppModel.self) private var app
+    @State private var isScrolled = false
+    @Environment(TVStage.self) private var stage: TVStage?
+
+    /// Long enough for the first row to be back on screen, where focus can land on it.
+    private static let scroll = Duration.milliseconds(350)
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 1 } action: { _, now in isScrolled = now }
+            .onChange(of: isLoading) { _, now in
+                // Focus sat on a placeholder that is now gone: the first real item takes it.
+                guard !now, app.router.takeAwaitedFocus() else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    await stage?.requestFocus(fromTop: true)
+                }
+            }
+            .onBack(when: isScrolled) {
+                withAnimation { position.scrollTo(edge: .top) }
+                Task {
+                    try? await Task.sleep(for: Self.scroll)
+                    await stage?.requestFocus(fromTop: true)
+                }
+            }
+    }
+}
+
+extension View {
+    func backToTop(_ position: Binding<ScrollPosition>, isLoading: Bool) -> some View {
+        modifier(BackToTop(position: position, isLoading: isLoading))
+    }
+
+    /// Runs `action` for Menu / Back while `isActive`; otherwise the system handles it.
+    func onBack(when isActive: Bool, perform action: @escaping () -> Void) -> some View {
+        onExitCommand(perform: isActive ? action : nil)
+    }
+}
+#endif

@@ -11,13 +11,14 @@ struct LiquidGlassLayerTests {
         "GlassAndLift.swift": 1, // the floating button style itself
         "MobileShell.swift": 2, // mini player, offline banner
         "MultiplexRoom.swift": 2, // room panel, notice pill above it
-        "MultiplexTV.swift": 1, // mini player
-        "MultiplexTransport.swift": 4, // tvOS deck: back, quiet play, forward, deck chip
         "PhotoLightboxView.swift": 1, // Close over the photo
         "PlaybackChrome.swift": 1, // round player buttons
         "PlayerParts.swift": 3, // error card, skip pill, Up Next card
         "PlayerScreen.swift": 4, // seek indicator, 2x badge, play, back and forward
         "RootView.swift": 2, // offline mini player, notice banner
+        "TVPanel.swift": 1, // side panel
+        "TVPlayerScreen.swift": 1, // sync chip over the video
+        "TVShell.swift": 1, // mini player
     ]
 
     @Test func glassAppearsOnlyOnKnownFloatingSites() throws {

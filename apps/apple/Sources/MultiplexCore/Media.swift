@@ -1554,6 +1554,44 @@ struct LossyArray<Element: Decodable>: Decodable {
     }
 }
 
+/// A `LossyArray` that can be stored and written back.
+struct LossyList<Element: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {
+    let elements: [Element]
+
+    init(from decoder: Decoder) throws {
+        elements = try LossyArray<Element>(from: decoder).elements
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(elements)
+    }
+}
+
+/// One of an item's pictures, by what it is for (`coverPoster`, `background`, `clearLogo`).
+struct MediaImage: Codable, Hashable, Sendable {
+    let type: String
+    let url: String
+}
+
+/// A chapter of a movie or episode.
+public struct MediaChapter: Codable, Hashable, Sendable, Identifiable {
+    public let index: Int
+    public let title: String?
+    public let startMs: UInt64
+    public let thumb: String?
+
+    public var id: UInt64 { startMs }
+    /// Files often leave chapters unnamed.
+    public var label: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "Chapter \(index)" }
+
+    enum CodingKeys: String, CodingKey {
+        case index, thumb
+        case title = "tag"
+        case startMs = "startTimeOffset"
+    }
+}
+
 /// A Plex library section ID, sent as a number or a numeric string depending on the endpoint.
 public struct SectionID: Codable, Sendable, Hashable {
     public let key: String
@@ -1614,6 +1652,8 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     /// Credits come only with an item's own `/library/metadata/{id}`, never on list rows.
     public let directors: [MediaTag]?
     public let cast: [MediaTag]?
+    private let images: LossyList<MediaImage>?
+    private let rawChapters: LossyList<MediaChapter>?
 
     public var id: String { ratingKey }
 
@@ -1632,8 +1672,14 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         case genres = "Genre"
         case directors = "Director"
         case cast = "Role"
+        case images = "Image"
+        case rawChapters = "Chapter"
     }
 
+    /// The title drawn as artwork, on a transparent ground. Movies and shows only.
+    public var titleArtPath: String? { images?.elements.first { $0.type == "clearLogo" }?.url }
+    /// Chapters in order; only on an item's own metadata, and only when its file has them.
+    public var chapters: [MediaChapter] { rawChapters?.elements ?? [] }
     public var rating: Double? { rawRating?.value }
     public var audienceRating: Double? { rawAudienceRating?.value }
     public var childCount: Int? { rawChildCount?.value.map { Int($0) } }
@@ -1903,6 +1949,23 @@ public struct EpgCell: Sendable, Equatable {
     public let airing: EpgAiring
     public let startSlot: Double
     public let spanSlots: Double
+}
+
+extension EpgAiring {
+    public func isOn(at now: Date) -> Bool { beginsAt <= now && now < endsAt }
+
+    /// How far through a program on now is; `nil` before it starts and after it ends.
+    public func progress(at now: Date) -> Double? {
+        guard isOn(at: now) else { return nil }
+        return now.timeIntervalSince(beginsAt) / endsAt.timeIntervalSince(beginsAt)
+    }
+
+    /// `22m left` while it is on, else its times, `8:00 PM to 8:30 PM`.
+    public func timing(at now: Date) -> String {
+        if isOn(at: now), let left = MediaFormat.duration(ms: endsAt.timeIntervalSince(now) * 1000) { return "\(left) left" }
+        let clock = Date.FormatStyle(date: .omitted, time: .shortened)
+        return "\(beginsAt.formatted(clock)) to \(endsAt.formatted(clock))"
+    }
 }
 
 public enum EpgGuide {
@@ -2242,7 +2305,7 @@ public enum LibraryClient {
         key: String,
         includeMarkers: Bool = true
     ) async throws(PlexError) -> MediaItem {
-        let query: [(String, String)] = includeMarkers ? [("includeMarkers", "1")] : []
+        let query: [(String, String)] = includeMarkers ? [("includeMarkers", "1"), ("includeChapters", "1")] : []
         let found = try await get(ctx, server, "Load \(key)", path: key, query: query, as: Metadata.self)
             .MediaContainer.Metadata?.first
         guard let found else { throw .itemNotFound(key: key, server: server.name) }

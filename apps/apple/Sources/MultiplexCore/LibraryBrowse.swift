@@ -88,6 +88,32 @@ public struct LibraryFilterValue: Decodable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// Titles under one letter of a library.
+public struct LibraryLetter: Decodable, Sendable, Hashable, Identifiable {
+    public let title: String
+    public let size: Int
+    public var id: String { title }
+
+    public init(title: String, size: Int) {
+        self.title = title
+        self.size = size
+    }
+
+    /// Where `letter`'s titles start in the whole list.
+    public static func offset(of letter: LibraryLetter, in letters: [LibraryLetter]) -> Int {
+        letters.prefix { $0 != letter }.reduce(0) { $0 + $1.size }
+    }
+
+    /// The letter the title at `index` is under.
+    public static func at(_ index: Int, in letters: [LibraryLetter]) -> LibraryLetter? {
+        var end = 0
+        return letters.first { letter in
+            end += letter.size
+            return index < end
+        }
+    }
+}
+
 /// An art tile on the Categories tab. `key` is a filtered listing of the same section.
 public struct LibraryCategory: Decodable, Sendable, Hashable, Identifiable {
     public let key: String
@@ -406,6 +432,27 @@ extension LibraryClient {
             key: "/hubs", items: [("count", String(max(1, count)))], as: Hubs.self
         ).MediaContainer.Hub ?? []
         return hubs.filter { !$0.isContinueWatching && !$0.items.isEmpty }
+    }
+
+    /// Shelves of titles like `ratingKey` (`GET /library/metadata/{id}/related`), without empty ones.
+    public static func related(_ ctx: PlexContext, _ server: VerifiedServer, to ratingKey: String, count: Int = 16) async throws(PlexError) -> [SearchHub] {
+        let hubs = try await load(
+            ctx, server, "Load titles related to \(ratingKey)",
+            key: "/library/metadata/\(PlexURL.encodePathSegment(ratingKey))/related",
+            items: [("count", String(max(1, count)))],
+            as: Hubs.self
+        ).MediaContainer.Hub ?? []
+        return hubs.filter { !$0.items.isEmpty }
+    }
+
+    /// How many titles start with each letter, in title order, for jumping through a library.
+    public static func letters(_ ctx: PlexContext, _ server: VerifiedServer, sectionKey: String, query: LibraryQuery) async throws(PlexError) -> [LibraryLetter] {
+        try await load(
+            ctx, server, "List first letters in library section \(sectionKey)",
+            key: "/library/sections/\(PlexURL.encodePathSegment(sectionKey))/firstCharacter",
+            items: query.items.filter { $0.0 != "sort" },
+            as: Directory<LibraryLetter>.self
+        ).MediaContainer.Directory ?? []
     }
 
     /// One page of a hub's full list, from its `key`.

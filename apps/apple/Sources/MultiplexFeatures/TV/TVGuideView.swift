@@ -1,0 +1,222 @@
+#if os(tvOS)
+import MultiplexCore
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// Live TV: channels down the side, half hours across, a line at the current time, and the focused
+/// program in the title block.
+struct TVGuideView: View {
+    /// The time being browsed. Moving up or down stays at it, however long the programs there are.
+    @State private var cursor = Date.distantPast
+    @FocusState private var focused: Cell?
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    private static let slotMinutes = MultiplexTokens.Primitive.epgSlotMinutes
+    private static let channelWidth = TVFrame.inset
+    private static let headerHeight = TVFrame.tabHeight
+    private static let rowHeight = TVFrame.menuItem + TVFrame.gap * 0.75
+    private static let spacing = TVFrame.gap / 4
+    private static let programsLeft = TVFrame.inset + channelWidth + spacing
+    private static let slotWidth = (TVFrame.screenWidth - programsLeft - TVFrame.safe) / CGFloat(AppModel.guideSlots)
+    private static let guideTop = TVFrame.shelfTop - TVFrame.gap * 2
+
+    /// A place in the guide; `airing` is `nil` on a channel without listings.
+    private struct Cell: Hashable {
+        let channel: LiveChannel.ID
+        let airing: EpgAiring.ID?
+    }
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let now = context.date
+            let start = EpgGuide.windowStart(containing: now, slotMinutes: 60)
+            TVPage(resting: resting) { spotlight in
+                if let spotlight {
+                    TVTitleBlock(spotlight: spotlight)
+                        .padding(.leading, TVFrame.inset)
+                        .padding(.top, TVFrame.inset)
+                }
+                if !app.channels.isEmpty {
+                    guide(start: start, now: now).offset(y: Self.guideTop)
+                }
+            }
+            // The guide starts at the top of the hour, so each new hour needs its own listings.
+            .task(id: start) { await app.refreshGuide() }
+            .onChange(of: focused) { previous, now in
+                guard let now, now.channel == previous?.channel, let airing = app.guide.first(where: { $0.id == now.airing }) else { return }
+                cursor = airing.beginsAt
+            }
+        }
+    }
+
+    private var resting: TVSpotlight {
+        app.channels.isEmpty
+            ? TVSpotlight(
+                title: MediaKind.liveTV.label,
+                summary: "\(app.server?.name ?? "This server") has no Live TV this account can watch. Set up a tuner in Plex, or ask the server's owner to share Live TV with you."
+            )
+            : TVSpotlight(title: MediaKind.liveTV.label, facts: [app.server?.name].compactMap { $0 })
+    }
+
+    private func guide(start: Date, now: Date) -> some View {
+        let height = TVFrame.screenHeight - Self.guideTop
+        return VStack(alignment: .leading, spacing: 0) {
+            header(start)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Self.spacing) {
+                    ForEach(app.channels) { row($0, start: start, now: now) }
+                }
+                .padding(.top, Self.spacing)
+                .padding(.bottom, TVFrame.safe)
+            }
+            .scrollIndicators(.hidden)
+            .focusSection()
+        }
+        .frame(width: TVFrame.screenWidth, height: height, alignment: .topLeading)
+        .overlay(alignment: .topLeading) { nowLine(start: start, now: now, height: height) }
+    }
+
+    private func header(_ start: Date) -> some View {
+        HStack(spacing: 0) {
+            Text(start, format: .dateTime.weekday(.wide))
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .frame(width: Self.programsLeft - TVFrame.inset, alignment: .leading)
+            ForEach(0..<AppModel.guideSlots, id: \.self) { slot in
+                Text(start.addingTimeInterval(TimeInterval(slot * Self.slotMinutes * 60)), format: .dateTime.hour().minute())
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .frame(width: Self.slotWidth, alignment: .leading)
+            }
+        }
+        .font(theme.font(.overline).weight(.semibold).monospacedDigit())
+        .frame(height: Self.headerHeight)
+        .padding(.leading, TVFrame.inset)
+    }
+
+    private func row(_ channel: LiveChannel, start: Date, now: Date) -> some View {
+        let cells = EpgGuide.row(app.guide, channel: channel.id, start: start, slots: AppModel.guideSlots, slotMinutes: Self.slotMinutes)
+        let isTuning = app.tuning == channel.id
+        let time = max(cursor, now)
+        let entry = cells.first { $0.airing.endsAt > time } ?? cells.last
+        return HStack(spacing: Self.spacing) {
+            TVChannelMark(channel: channel)
+                .frame(width: Self.channelWidth, height: Self.rowHeight)
+            ZStack(alignment: .leading) {
+                if cells.isEmpty {
+                    // Some channels list nothing; they can still be watched.
+                    Button { Task { await app.tune(channel) } } label: {
+                        program(title: "No listings", detail: "Watch \(channel.displayName)", isTuning: isTuning)
+                    }
+                    .buttonStyle(TVProgramStyle(isOn: true, spotlight: TVSpotlight(title: channel.displayName, facts: [channel.vcn].compactMap { $0 })))
+                    .focused($focused, equals: Cell(channel: channel.id, airing: nil))
+                }
+                ForEach(cells, id: \.airing.id) { cell in
+                    let isOn = cell.airing.isOn(at: now)
+                    Button { choose(cell.airing, on: channel, isOn: isOn) } label: {
+                        program(
+                            title: cell.airing.item.grandparentTitle ?? cell.airing.title,
+                            detail: cell.airing.timing(at: now),
+                            isTuning: isTuning && isOn
+                        )
+                    }
+                    .buttonStyle(TVProgramStyle(isOn: isOn, spotlight: app.spotlight(for: cell.airing, at: now)))
+                    .focused($focused, equals: Cell(channel: channel.id, airing: cell.airing.id))
+                    .frame(width: max(0, cell.spanSlots * Self.slotWidth - Self.spacing))
+                    .offset(x: cell.startSlot * Self.slotWidth)
+                    .accessibilityLabel("\(cell.airing.title) on \(channel.displayName), \(cell.airing.timing(at: now))")
+                    .accessibilityValue(isTuning && isOn ? "Tuning" : "")
+                }
+            }
+            .frame(width: Self.slotWidth * CGFloat(AppModel.guideSlots), height: Self.rowHeight, alignment: .leading)
+        }
+        .padding(.leading, TVFrame.inset)
+        .focusSection()
+        .defaultFocus($focused, Cell(channel: channel.id, airing: entry?.airing.id), priority: .userInitiated)
+    }
+
+    private func program(title: String, detail: String, isTuning: Bool) -> some View {
+        HStack(spacing: theme.gap / 3) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(theme.font(.overline).weight(.semibold))
+                Text(detail).font(theme.fineFont).opacity(0.7)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if isTuning { ProgressView() }
+        }
+    }
+
+    private func choose(_ airing: EpgAiring, on channel: LiveChannel, isOn: Bool) {
+        guard isOn else {
+            return app.presentNotice("\(airing.title) has not started. It is on \(channel.displayName) from \(airing.timing(at: Date())).")
+        }
+        Task { await app.watch(airing) }
+    }
+
+    private func nowLine(start: Date, now: Date, height: CGFloat) -> some View {
+        let slots = now.timeIntervalSince(start) / TimeInterval(Self.slotMinutes * 60)
+        return theme.palette.live.color
+            .frame(width: CGFloat(MultiplexTokens.Primitive.epgNowLineWidthPx), height: height - Self.headerHeight)
+            .offset(x: Self.programsLeft + CGFloat(slots) * Self.slotWidth, y: Self.headerHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A channel's logo, or its name and number.
+private struct TVChannelMark: View {
+    let channel: LiveChannel
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: theme.tileRadius)
+            .fill(theme.palette.surface2.color)
+            .overlay {
+                AsyncImage(url: app.artwork(channel.thumb, width: TVFrame.inset * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) { image in
+                    image.resizable().scaledToFit().padding(theme.gap / 4)
+                } placeholder: {
+                    VStack(spacing: 0) {
+                        if let number = channel.vcn { Text(number).font(theme.font(.caption).weight(.semibold)) }
+                        Text(channel.displayName).font(theme.fineFont).foregroundStyle(theme.palette.textSecondary.color)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, theme.gap / 4)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([channel.vcn, channel.displayName].compactMap { $0 }.joined(separator: " "))
+    }
+}
+
+private struct TVProgramStyle: ButtonStyle {
+    let isOn: Bool
+    let spotlight: TVSpotlight
+
+    func makeBody(configuration: Configuration) -> some View { Look(configuration: configuration, isOn: isOn, spotlight: spotlight) }
+
+    private struct Look: View {
+        let configuration: Configuration
+        let isOn: Bool
+        let spotlight: TVSpotlight
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.multiplexTheme) private var theme
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(isFocused ? theme.palette.onAccent.color : theme.palette.textPrimary.color)
+                .padding(.horizontal, theme.gap / 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .background(
+                    isFocused ? theme.palette.accent.color : theme.palette.textPrimary.color.opacity(isOn ? 0.18 : 0.08),
+                    in: RoundedRectangle(cornerRadius: theme.tileRadius)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
+                .modifier(TakesStage(spotlight: spotlight))
+        }
+    }
+}
+#endif

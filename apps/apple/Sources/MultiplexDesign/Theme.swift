@@ -220,7 +220,10 @@ private struct ThemeRoot: ViewModifier {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.multiplexTheme, theme)
             .tint(theme.palette.accent.color)
+            #if os(iOS)
+            // Not on Apple TV: the sidebar's icons would keep it on the focused row, white on white.
             .foregroundStyle(theme.palette.textPrimary.color)
+            #endif
             .background(theme.palette.canvas.color.ignoresSafeArea())
             .background {
                 // Measured past the keyboard: type must not shrink while someone is typing.
@@ -236,7 +239,12 @@ private struct ThemeRoot: ViewModifier {
                             metrics = newMetrics
                         }
                     }
+                    #if os(tvOS)
+                    // TV sizes are authored for the whole 1080-line screen, not the title-safe part.
+                    .ignoresSafeArea()
+                    #else
                     .ignoresSafeArea(.keyboard)
+                    #endif
             }
             .preferredColorScheme(MultiplexTokens.capabilities(for: tier).lightMode ? nil : .dark)
     }
