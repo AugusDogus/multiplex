@@ -37,10 +37,12 @@ import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.canMark
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.itemMenu
+import gg.multiplex.android.ui.screens.kindOf
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
 import kotlinx.coroutines.launch
 
@@ -58,7 +60,8 @@ internal enum class TvItemAction(val label: String) {
 internal fun itemActions(item: MediaItem, target: PlayState, watchlist: WatchlistToggle?): List<TvItemAction> = buildList {
     if (target != PlayState.Nothing) add(TvItemAction.Play)
     if (itemMenu(item, watchlist, canQueue = false, download = null).any { it.action == ItemAction.WatchTogether }) add(TvItemAction.WatchTogether)
-    if (canMark(item)) add(TvItemAction.Watched)
+    // Music counts plays too, but nobody marks an album watched.
+    if (canMark(item) && kindOf(item) != MediaKind.Music) add(TvItemAction.Watched)
     if (watchlist != null) add(TvItemAction.Watchlist)
     add(TvItemAction.More)
 }

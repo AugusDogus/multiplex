@@ -396,7 +396,7 @@ private fun LibraryPanel(panel: TvPanel.LibraryOptions, viewModel: AppViewModel,
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     val pin = source.pin
     val entries = buildList {
-        add(PanelEntry("open", "Open", icon = Icons.Default.PlayArrow) { nav.select(libraryPage(source)) })
+        add(PanelEntry("open", "Open", icon = Icons.Default.PlayArrow) { nav.push(libraryPage(source)) })
         if (pin != null) {
             val pinned = pins.isPinned(pin.identity)
             add(PanelEntry("pin", if (pinned) "Unpin from Menu" else "Pin to Menu", icon = Icons.Default.PushPin, busy = pins.isSaving(pin.identity)) { viewModel.togglePinnedLibrary(source) })

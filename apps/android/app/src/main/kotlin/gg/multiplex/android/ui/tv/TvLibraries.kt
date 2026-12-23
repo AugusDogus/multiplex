@@ -62,7 +62,7 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
             if (rows.isEmpty()) return@Box Box(Modifier.padding(start = Tv.inset)) { TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading libraries", Modifier.size(gridCardWidth(LIBRARIES_ACROSS, Tv.safeX), Tv.action * 2)) }
             // Server names ride along with their first line, so scrolling to a line shows whose it is.
-            TvColumn(rows.map { it.key }, rest = shelfHeader) {
+            TvColumn(rows.map { it.key }, rest = shelfHeader + Tv.half, top = Tv.half) {
                 shelves.forEach { shelf ->
                     val libraries = shelf.libraries
                     if (libraries is Remote.Loading || libraries is Remote.Idle) item(key = shelf.id) { ServerName(shelf.name) { BusySpinner(Modifier.size(Tv.gap).semantics { contentDescription = "Connecting to ${shelf.name}" }) } }
@@ -84,7 +84,7 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
                                     if (index == 0) ServerName(shelf.name)
                                     Row(Modifier.padding(start = Tv.inset), Arrangement.spacedBy(Tv.gap)) {
                                         line.forEach { source ->
-                                            LibraryTile(FocusSpot("${shelf.id}:$index", source.ref.saved), source, pinned = source.pin?.let { pins.isPinned(it.identity) } == true, onOpen = { nav.select(libraryPage(source)) }) { nav.openPanel(TvPanel.LibraryOptions(source)) }
+                                            LibraryTile(FocusSpot("${shelf.id}:$index", source.ref.saved), source, pinned = source.pin?.let { pins.isPinned(it.identity) } == true, onOpen = { nav.push(libraryPage(source)) }) { nav.openPanel(TvPanel.LibraryOptions(source)) }
                                         }
                                     }
                                 }

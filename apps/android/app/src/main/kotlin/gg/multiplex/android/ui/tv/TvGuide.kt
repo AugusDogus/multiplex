@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -213,7 +214,7 @@ private fun GuideGrid(tv: LiveTv, server: VerifiedServer, now: Long, viewModel: 
                         }
                     }
                 }
-                NowLine(slot * ((now - tv.windowStartMs).toFloat() / SLOT_MS), scroll, Modifier.padding(start = Tv.inset + channelWidth))
+                NowLine(slot * ((now - tv.windowStartMs).toFloat() / SLOT_MS), scroll, Modifier.padding(start = Tv.inset + channelWidth).heightIn(max = (rowHeight + Tv.quarter) * lines.size))
             }
         }
     }

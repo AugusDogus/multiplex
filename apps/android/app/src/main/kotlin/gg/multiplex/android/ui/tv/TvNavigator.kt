@@ -160,6 +160,7 @@ internal class TvNavigator(private val viewModel: AppViewModel) : RoomNavigation
     fun push(next: TvPage) {
         clearPanels()
         if (page.key == next.key) return
+        if (next is TvPage.Library) viewModel.lastLibrary = next.source.ref
         // A page already below is taken from there, so the stack never holds one twice.
         focuses.remove(next.key)
         pages = pages.filterNot { it.key == next.key }.ifEmpty { listOf(TvPage.Home) } + next

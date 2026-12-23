@@ -20,8 +20,12 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -55,6 +59,16 @@ internal fun TvTextField(
     val keyboard = LocalSoftwareKeyboardController.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    // Compose opens the keyboard for a remote's OK only when the remote is a physical device, which a
+    // phone acting as one is not. Typing starts here instead, and ends when focus moves on.
+    var typing by remember { mutableIntStateOf(0) }
+    LaunchedEffect(focused) { if (!focused) typing = 0 }
+    LaunchedEffect(typing) {
+        if (typing > 0) {
+            withFrameNanos {}
+            keyboard?.show()
+        }
+    }
     val outline = if (focused) BorderStroke(MultiplexTokens.Focus.OutlineWidth, palette.accent) else BorderStroke(Tv.px(Multiplex.env.caps.minStrokePx), palette.surface4)
     val typed = MaterialTheme.typography.titleSmall.copy(color = palette.textPrimary)
     val done = KeyboardActionHandler {
@@ -65,7 +79,7 @@ internal fun TvTextField(
         .fillMaxWidth()
         .onPreviewKeyEvent { event ->
             if (event.key != Key.DirectionCenter && event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-            if (event.type == KeyEventType.KeyUp) keyboard?.show()
+            if (event.type == KeyEventType.KeyUp) typing++
             true
         }
         .focusSpot(spot.row, spot.item)
@@ -79,7 +93,7 @@ internal fun TvTextField(
             inner()
         }
     }
-    val keys = options.copy(showKeyboardOnFocus = false)
+    val keys = options.copy(showKeyboardOnFocus = typing > 0)
     val cursor = SolidColor(palette.accent)
     if (secret) {
         BasicSecureTextField(state, field, inputTransformation = accepts, textStyle = typed, keyboardOptions = keys, onKeyboardAction = done, interactionSource = interaction, cursorBrush = cursor, decorator = frame)

@@ -59,7 +59,7 @@ internal fun searchShelves(results: SearchResults, several: Boolean): List<TvShe
                     hit.item,
                     if (hit.item.type == "episode") CardShape.Still else CardShape.of(hit.item.type),
                     siblings = found.filter { it.server == hit.server }.map { it.item },
-                    captions = listOfNotNull(MediaFacts.searchLine(hit.item), hit.server.name.takeIf { several }),
+                    captions = MediaFacts.cardLines(hit.item) + listOfNotNull(hit.server.name.takeIf { several }),
                     key = "${hit.server.machineIdentifier}/${hit.item.ratingKey}",
                 )
             },
