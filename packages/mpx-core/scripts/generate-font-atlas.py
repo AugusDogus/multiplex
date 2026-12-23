@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import unicodedata
 from pathlib import Path
 from typing import List, Tuple
 
@@ -22,21 +23,19 @@ from PIL import Image, ImageDraw, ImageFont
 
 FONT_PATH = "/usr/share/fonts/inter/InterVariable.ttf"
 
-# Pixel size, weight, interlaced. Only the first group receives CRT filtering.
+# Pixel size, weight, interlaced, icons. Sizes are the tier2/3/4 font tokens
+# (MPX_TIER*_FONT_PX_*). Only the first group receives CRT filtering, and only
+# the sizes that label controls carry the icon set.
 FACES = [
-    (14, 500, True),
-    (18, 600, True),
-    (28, 600, True),
-    (14, 500, False),
-    (18, 600, False),
-    (20, 500, False),
-    (22, 600, False),
-    (24, 600, False),
-    (28, 600, False),
-    (36, 600, False),
-    (40, 700, False),
-    (56, 700, False),
-    (58, 700, False),
+    (20, 600, True, True),
+    (29, 600, True, False),
+    (20, 500, False, True),
+    (23, 500, False, False),
+    (26, 600, False, False),
+    (28, 500, False, True),
+    (39, 600, False, False),
+    (43, 700, False, False),
+    (65, 700, False, False),
 ]
 
 # Character set:
@@ -48,7 +47,153 @@ FACES = [
 #   99    : U+2318 Multiplex Command logo '⌘' (Lucide Command path, supersampled SDF)
 #   100   : U+203A single right-pointing angle quote '›' (shelf header chevron)
 SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6, 0x2318, 0x203A]
-GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS)
+
+# Our own icons, drawn on a 24x24 grid with 2-unit round strokes. Codepoints are
+# U+E000 plus the index, and must match MPX_ICON_* in mpx_core.h.
+ICONS = [
+    "search", "home", "library", "tv", "person", "people", "check", "bookmark",
+    "bookmark_on", "more", "pause", "subtitles", "settings", "cross", "circle",
+    "square", "triangle", "delete", "space", "lock", "grid", "server", "leave",
+    "invite", "check_on", "sort",
+]
+ICON_BASE = 0xE000
+GLYPH_COUNT = 95 + len(SPECIAL_CODEPOINTS) + len(ICONS)
+
+
+def draw_icon(name: str, px: int) -> Image.Image:
+    """One icon as a supersampled px x px alpha image."""
+    ss = 8
+    k = px * ss / 24.0
+    img = Image.new("L", (px * ss, px * ss), 0)
+    d = ImageDraw.Draw(img)
+    half = max(1.0, 24.0 / px * (1.05 if px >= 24 else 0.95))
+
+    def dot(x: float, y: float, r: float = half, fill: int = 255) -> None:
+        d.ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], fill=fill)
+
+    def line(*pts: float, fill: int = 255) -> None:
+        xy = list(zip(pts[::2], pts[1::2]))
+        for (x0, y0), (x1, y1) in zip(xy, xy[1:]):
+            steps = max(2, int(math.hypot(x1 - x0, y1 - y0) * 6))
+            for i in range(steps + 1):
+                t = i / steps
+                dot(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, fill=fill)
+
+    def ring(x: float, y: float, r: float) -> None:
+        dot(x, y, r + half)
+        dot(x, y, r - half, 0)
+
+    def box(x0: float, y0: float, x1: float, y1: float, r: float = 2.5) -> None:
+        o = half
+        d.rounded_rectangle([(x0 - o) * k, (y0 - o) * k, (x1 + o) * k, (y1 + o) * k], (r + o) * k, fill=255)
+        d.rounded_rectangle([(x0 + o) * k, (y0 + o) * k, (x1 - o) * k, (y1 - o) * k], max(0.0, r - o) * k, fill=0)
+
+    def solid(x0: float, y0: float, x1: float, y1: float, r: float = 1.0) -> None:
+        d.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], r * k, fill=255)
+
+    def person(cx: float) -> None:
+        ring(cx, 8, 3.6)
+        d.arc([(cx - 7) * k, 14 * k, (cx + 7) * k, 28 * k], 180, 360, fill=255, width=int(2 * half * k))
+
+    if name == "search":
+        ring(10.5, 10.5, 6.5)
+        line(15.5, 15.5, 21, 21)
+    elif name == "home":
+        line(3, 11, 12, 3.5, 21, 11)
+        line(5.5, 10, 5.5, 20.5, 18.5, 20.5, 18.5, 10)
+    elif name == "library":
+        line(4, 4, 4, 20)
+        line(9.5, 4, 9.5, 20)
+        line(15, 5, 20, 19.5)
+    elif name == "tv":
+        box(3, 7, 21, 19.5)
+        line(8, 2.5, 12, 6, 16, 2.5)
+    elif name == "person":
+        person(12)
+    elif name == "people":
+        person(8.5)
+        ring(17.5, 9, 2.6)
+        d.arc([13 * k, 14.5 * k, 23 * k, 26 * k], 250, 360, fill=255, width=int(2 * half * k))
+    elif name == "check":
+        line(4.5, 12.5, 10, 18, 20, 6.5)
+    elif name in ("bookmark", "bookmark_on"):
+        if name == "bookmark_on":
+            d.polygon([(6 * k, 3.5 * k), (18 * k, 3.5 * k), (18 * k, 20.5 * k), (12 * k, 16 * k), (6 * k, 20.5 * k)], fill=255)
+        line(6, 3.5, 18, 3.5, 18, 20.5, 12, 16, 6, 20.5, 6, 3.5)
+    elif name == "more":
+        for x in (5, 12, 19):
+            dot(x, 12, 2.0)
+    elif name == "pause":
+        solid(6, 4.5, 10, 19.5)
+        solid(14, 4.5, 18, 19.5)
+    elif name == "subtitles":
+        box(2.5, 5, 21.5, 19)
+        line(6.5, 11, 12, 11)
+        line(16, 11, 17.5, 11)
+        line(6.5, 15, 8.5, 15)
+        line(12.5, 15, 17.5, 15)
+    elif name == "settings":
+        for y, x in ((6, 15), (12, 8), (18, 15)):
+            line(3.5, y, 20.5, y)
+            dot(x, y, 3.0)
+    elif name == "cross":
+        line(5, 5, 19, 19)
+        line(19, 5, 5, 19)
+    elif name == "circle":
+        ring(12, 12, 7.5)
+    elif name == "square":
+        box(5, 5, 19, 19, 0.5)
+    elif name == "triangle":
+        line(12, 4, 20.5, 18.5, 3.5, 18.5, 12, 4)
+    elif name == "delete":
+        line(8, 5, 21, 5, 21, 19, 8, 19, 2.5, 12, 8, 5)
+        line(11.5, 9.5, 16.5, 14.5)
+        line(16.5, 9.5, 11.5, 14.5)
+    elif name == "space":
+        line(3.5, 11, 3.5, 16.5, 20.5, 16.5, 20.5, 11)
+    elif name == "lock":
+        solid(5, 10.5, 19, 20.5, 2)
+        d.arc([8 * k, 3 * k, 16 * k, 15 * k], 180, 360, fill=255, width=int(2 * half * k))
+    elif name == "grid":
+        for x in (3.5, 14):
+            for y in (3.5, 14):
+                box(x, y, x + 6.5, y + 6.5, 1.5)
+    elif name == "server":
+        box(3, 4, 21, 10.5)
+        box(3, 13.5, 21, 20)
+    elif name == "leave":
+        line(10, 4, 4.5, 4, 4.5, 20, 10, 20)
+        line(10, 12, 20.5, 12)
+        line(16.5, 7.5, 20.8, 12, 16.5, 16.5)
+    elif name == "invite":
+        person(9.5)
+        line(19, 6, 19, 13)
+        line(15.5, 9.5, 22.5, 9.5)
+    elif name == "check_on":
+        dot(12, 12, 10)
+        line(7.5, 12.5, 10.8, 15.8, 16.8, 8.6, fill=0)
+    elif name == "sort":
+        line(7, 4, 7, 20)
+        line(3.5, 16.5, 7, 20, 10.5, 16.5)
+        line(14, 6.5, 21, 6.5)
+        line(14, 12, 19, 12)
+        line(14, 17.5, 17, 17.5)
+    else:
+        raise ValueError(name)
+    return img.resize((px, px), Image.Resampling.BOX)
+
+
+def rasterize_icon(
+    name: str, px_size: int, cap_height: int, deflicker: bool
+) -> Tuple[int, int, int, int, int, bytes]:
+    """Icons fill the em square and center on the capitals beside them."""
+    img = draw_icon(name, px_size)
+    rows = [[img.getpixel((x, y)) for x in range(px_size)] for y in range(px_size)]
+    if deflicker:
+        rows = deflicker_480i_column(rows, max_peak_delta=16)
+    top = -(cap_height + len(rows)) // 2
+    data = bytes(v for row in rows for v in row)
+    return (px_size, len(rows), 0, top, px_size + max(2, px_size // 8), data)
 
 
 def deflicker_480i_column(
@@ -332,7 +477,12 @@ def rasterize_glyph(
     ascent: int,
     cap_height: int,
     deflicker: bool,
+    icons: bool,
 ) -> Tuple[int, int, int, int, int, bytes]:
+    if codepoint >= ICON_BASE:
+        if not icons:
+            return (0, 0, 0, 0, 0, b"")
+        return rasterize_icon(ICONS[codepoint - ICON_BASE], px_size, cap_height, deflicker)
     if codepoint == 0x25B6:
         return rasterize_play_triangle(px_size, cap_height, deflicker)
     if codepoint == 0x2318:
@@ -426,15 +576,19 @@ def main() -> int:
         print(f"ERROR: font not found at {FONT_PATH}", file=sys.stderr)
         return 1
 
-    codepoints = list(range(32, 127)) + SPECIAL_CODEPOINTS
+    codepoints = (
+        list(range(32, 127))
+        + SPECIAL_CODEPOINTS
+        + [ICON_BASE + i for i in range(len(ICONS))]
+    )
     assert len(codepoints) == GLYPH_COUNT
 
-    assert {crt for _, _, crt in FACES} == {False, True}
-    assert len({(px, crt) for px, _, crt in FACES}) == len(FACES)
+    assert {crt for _, _, crt, _ in FACES} == {False, True}
+    assert len({(px, crt) for px, _, crt, _ in FACES}) == len(FACES)
     alpha_blob = bytearray()
     face_records = []
 
-    for px_size, weight, deflicker in FACES:
+    for px_size, weight, deflicker, icons in FACES:
         c_name = f"inter_{px_size}_{weight}_{'sd' if deflicker else 'hd'}"
         font = ImageFont.truetype(FONT_PATH, px_size)
         # InterVariable axes in file order: opsz (14..32), wght (100..900).
@@ -448,7 +602,7 @@ def main() -> int:
         face_start = len(alpha_blob)
         for cp in codepoints:
             w, h, bx, by, adv, pixels = rasterize_glyph(
-                font, cp, px_size, ascent, cap_height, deflicker
+                font, cp, px_size, ascent, cap_height, deflicker, icons
             )
             offset = len(alpha_blob)
             alpha_blob.extend(pixels)
@@ -570,6 +724,21 @@ def main() -> int:
     lines.append("};")
     lines.append("")
 
+    # Plain letter for U+00C0..U+017F, so accents never become question marks.
+    special = {"\u00c6": "A", "\u00e6": "a", "\u00d0": "D", "\u00f0": "d", "\u00d8": "O",
+               "\u00f8": "o", "\u00de": "P", "\u00fe": "p", "\u00df": "s", "\u00d7": "x",
+               "\u00f7": "/", "\u0110": "D", "\u0111": "d", "\u0126": "H", "\u0127": "h",
+               "\u0131": "i", "\u0138": "k", "\u0141": "L", "\u0142": "l", "\u014a": "N",
+               "\u014b": "n", "\u0149": "n", "\u0152": "O", "\u0153": "o", "\u0166": "T", "\u0167": "t"}
+    folded = "".join(
+        special.get(chr(cp), unicodedata.normalize("NFKD", chr(cp))[0]) for cp in range(0xC0, 0x180)
+    )
+    assert folded.isascii() and '"' not in folded and "\\" not in folded, folded
+    lines.append("static const char mpx_font_fold[] =")
+    for i in range(0, len(folded), 64):
+        lines.append(f'    "{folded[i : i + 64]}"' + (";" if i + 64 >= len(folded) else ""))
+    lines.append("")
+
     lines.append("""size_t mpx_font_atlas_slot(uint32_t codepoint) {
   if (codepoint >= 32u && codepoint <= 126u) {
     return (size_t)(codepoint - 32u);
@@ -591,6 +760,33 @@ def main() -> int:
   }
   if (codepoint == 0x203Au) {
     return 100u;
+  }
+  if (codepoint >= 0xE000u &&
+      codepoint < 0xE000u + (MPX_FONT_GLYPH_COUNT - 101u)) {
+    return (size_t)(codepoint - 0xE000u) + 101u;
+  }
+  /* Titles in other Latin languages keep their letters without the accents. */
+  if (codepoint >= 0xC0u && codepoint < 0x180u) {
+    return (size_t)(mpx_font_fold[codepoint - 0xC0u] - 32);
+  }
+  switch (codepoint) {
+  case 0x00A0u:
+    return 0u;
+  case 0x2018u:
+  case 0x2019u:
+    return 39u - 32u; /* Apostrophe. */
+  case 0x201Cu:
+  case 0x201Du:
+    return (size_t)('"' - 32);
+  case 0x2010u:
+  case 0x2011u:
+  case 0x2012u:
+  case 0x2013u:
+  case 0x2014u:
+  case 0x2212u:
+    return (size_t)('-' - 32);
+  default:
+    break;
   }
   return (size_t)('?' - 32);
 }
