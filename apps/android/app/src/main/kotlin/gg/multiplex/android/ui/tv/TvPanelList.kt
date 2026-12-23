@@ -7,11 +7,11 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -113,7 +113,7 @@ private fun Entries(entries: List<PanelEntry>) {
     val rest = with(LocalDensity.current) { (Multiplex.viewport.height * REST_FRACTION).toPx() }
     RevealRows(entries.map { it.key }, state)
     CompositionLocalProvider(LocalBringIntoViewSpec provides remember(rest) { PinnedScroll(rest) }) {
-        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = Tv.safeY)) {
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = Tv.safeY)) {
             items(entries, key = { it.key }) { entry ->
                 Column {
                     entry.heading?.let {

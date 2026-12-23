@@ -61,6 +61,7 @@ import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.tokens.MultiplexTokens
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** One channel's line of the guide. */
@@ -70,7 +71,7 @@ internal data class GuideLine(val channel: Channel, val cells: List<EpgCell>) {
 
     /** The program that is on at [atMs], else the nearest one. */
     fun at(atMs: Long): EpgCell = cells.firstOrNull { atMs in it.airing.startsAtMs until it.airing.endsAtMs }
-        ?: cells.minBy { minOf(kotlin.math.abs(it.airing.startsAtMs - atMs), kotlin.math.abs(it.airing.endsAtMs - atMs)) }
+        ?: cells.minBy { minOf(abs(it.airing.startsAtMs - atMs), abs(it.airing.endsAtMs - atMs)) }
 
     companion object {
         fun cellKey(cell: EpgCell): String = "${cell.airing.startsAtMs}:${cell.airing.ratingKey}"

@@ -132,7 +132,7 @@ internal val MessageRows = listOf(FocusRow(MESSAGE, listOf(MESSAGE), start = tru
 /** A page with nothing to show says why, and still has something to hold focus. */
 @Composable
 internal fun TvMessage(message: String, onRetry: (() -> Unit)?, modifier: Modifier = Modifier, action: String = "Retry") {
-    Column(modifier.padding(start = Tv.inset, end = Tv.safeX), verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
+    Column(modifier.padding(start = Tv.inset, top = gridRest, end = Tv.safeX), verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
         Text(message, Modifier.padding(end = Tv.gap), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary)
         TvButton(FocusSpot(MESSAGE, MESSAGE), if (onRetry == null) "OK" else action, onRetry ?: {})
     }

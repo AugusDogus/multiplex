@@ -51,6 +51,7 @@ import gg.multiplex.android.ui.screens.LocalPhotoOrigin
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.delay
 
 /** Multiplex on a television: the phone's view model and playback under a ten-foot interface. */
 @Composable
@@ -168,7 +169,7 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
     LaunchedEffect(awaited, active?.nowPlaying?.ratingKey, opening) {
         if (awaited == null) return@LaunchedEffect
         if (active?.nowPlaying?.ratingKey == awaited) nav.tuned(playing = true) else if (opening == null) {
-            kotlinx.coroutines.delay(TUNE_SETTLE_MS)
+            delay(TUNE_SETTLE_MS)
             nav.tuned(playing = false)
         }
     }

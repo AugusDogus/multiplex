@@ -69,7 +69,6 @@ import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
-import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
@@ -129,7 +128,7 @@ private fun OptionsPanel(panel: TvPanel.Options, viewModel: AppViewModel, nav: T
             }
             add(PanelEntry("details", "Details", icon = Icons.Outlined.Info) { nav.push(TvPage.Item(server, item)) })
         }
-        if (resuming) add(PanelEntry("restart", "Start Over", icon = Icons.Default.Replay) { target?.let { nav.play(server, it, startMs = 0) } })
+        if (resuming) add(PanelEntry("restart", "Start Over", icon = Icons.Default.Replay) { nav.play(server, target, startMs = 0) })
         if (panel.onPage && stage.summary != null) add(PanelEntry("summary", "Read Summary", icon = Icons.AutoMirrored.Outlined.Article) { nav.openPanel(TvPanel.Summary(stage)) })
         if (panel.onPage && item.type == "episode") {
             item.grandparentRatingKey?.let { show ->

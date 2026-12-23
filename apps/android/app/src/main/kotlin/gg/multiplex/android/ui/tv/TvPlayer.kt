@@ -312,13 +312,13 @@ private fun belowTitle(item: MediaItem?): String = if (item?.chapters?.isNotEmpt
 
 /** A film's chapters, or the rest of the season. A room stays on its own video. */
 @Composable
-private fun belowPlayer(item: MediaItem?, server: VerifiedServer?, synced: Boolean, viewModel: AppViewModel, nav: TvNavigator, onSeek: () -> Unit): List<Below> {
+private fun belowPlayer(item: MediaItem?, server: VerifiedServer?, synced: Boolean, viewModel: AppViewModel, nav: TvNavigator, onPick: () -> Unit): List<Below> {
     if (item == null) return emptyList()
     if (item.chapters.isNotEmpty()) {
         return item.chapters.mapIndexed { index, chapter ->
             Below("chapter:$index", chapter.label, formatClock(chapter.startTimeOffset), chapter.thumb) {
                 viewModel.seek(chapter.startTimeOffset)
-                onSeek()
+                onPick()
             }
         }
     }
@@ -328,7 +328,10 @@ private fun belowPlayer(item: MediaItem?, server: VerifiedServer?, synced: Boole
     val details by remember(seasonKey, server) { viewModel.catalog.details(server, season) }.collectAsStateWithLifecycle()
     LaunchedEffect(seasonKey, server) { if (details.children == null) viewModel.loadDetails(server, season) }
     return details.children.orEmpty().filter { it.type == "episode" && (it.index ?: 0) > (item.index ?: 0) }.map { next ->
-        Below("episode:${next.ratingKey}", next.title, episodeNumber(next), TvCardModel.still(next)) { nav.play(server, next) }
+        Below("episode:${next.ratingKey}", next.title, episodeNumber(next), TvCardModel.still(next)) {
+            nav.play(server, next)
+            onPick()
+        }
     }
 }
 

@@ -2,6 +2,8 @@
 
 Native Tier 1 Android client: Kotlin, Jetpack Compose Material 3 Expressive, `chrisbanes/haze` glass chrome, Media3 ExoPlayer and Coil 3. It talks to Plex directly (no Multiplex backend): `plex.tv` PIN auth, machine-ID-verified PMS discovery, `together.plex.tv` rooms and SyncPlay 1.6.4 over `syncplay.plex.tv`.
 
+One APK serves phones, tablets and televisions. On a television (`UiModeManager` reports `UI_MODE_TYPE_TELEVISION`) `MainActivity` shows `ui/tv/TvApp.kt` instead of the phone shell, over the same `AppViewModel`, clients, playback engine, rooms and downloads.
+
 ## Modules
 
 | Module  | Kind                | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -16,6 +18,30 @@ Native Tier 1 Android client: Kotlin, Jetpack Compose Material 3 Expressive, `ch
 `app/build.gradle.kts` registers `syncMultiplexTokens`, which copies `packages/tokens/generated/MultiplexTokens.kt` (package `gg.multiplex.tokens`) into `app/build/generated/kotlin/syncMultiplexTokens/` and adds it as a generated Kotlin source directory. Nothing is hand-copied: colors, radii, focus lift, motion, typography (vh-based), and primitive sizes all come from that file. Spacing is derived from the tier's `posterGapPx` token. Regenerate tokens with `bun run tokens:build` from the repo root.
 
 `glassAvailable()` in `ui/theme/MultiplexTheme.kt` mirrors the generated Swift `Glass.isAvailable(on:)` gate: Haze blur is applied to chrome only when the tier has `blur && alphaLayers`.
+
+## Television
+
+`ui/tv/` follows [`spec/design/tv.md`](../../spec/design/tv.md) on `androidx.tv` Material at the Tier 2 tokens. `Tv` in `TvTheme.kt` turns `primitive.Frame` pixels (a 1920x1080 page) into dp for any panel, so nothing there is a literal size.
+
+**Focus is data.** Every page, panel and overlay lists its `FocusRow`s, and `FocusMemory` alone decides where a press, a refresh or coming back leads. `TvFocus` carries that out on Compose focus, and `TvFocusScope` keeps exactly one element focused in whichever layer is `active`. To add something focusable:
+
+1. Put its key in the page's rows.
+2. Give it `Modifier.focusSpot(row, item)`, or use `TvCard`, `TvButton`, `TvPressable` or `TvRowItem`, which do.
+3. While it loads, list a skeleton row instead. A scope whose rows are all empty has nothing to focus.
+
+Only one layer may be active at a time: `TvShell` picks it (photos, panel, player, music, menu, page), and what is open but covered must be told it is not.
+
+| Remote           | What it does                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| Left at the edge | Opens the menu. Right or Back closes it.                                                         |
+| Back             | Closes the panel, then the page, then goes to the top, then opens the menu, then leaves the app. |
+| Long press, Menu | Options for the focused title, room or library.                                                  |
+| Play             | Plays the focused title.                                                                         |
+| Media keys       | Drive the player, through the room when there is one.                                            |
+
+`TvFocusTest` drives real Compose trees with remote keys on the JVM (Robolectric), `FocusMemoryTest` covers the decisions, and `TvPagesTest` holds menus, tabs, shelves, actions and settings to `tvNavigation` in the parity contract.
+
+An Android TV system image is needed to run it: `sdkmanager "system-images;android-36;android-tv;x86_64"`.
 
 ## Toolchain
 
@@ -74,7 +100,7 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 
 ## Emulator notes
 
-If the Android Emulator itself exits while the app scrolls, check its renderer with `adb shell dumpsys SurfaceFlinger | grep GLES`. The legacy "Google SwiftShader" GLES backend crashed repeatedly on an API 36 image; starting the AVD with `-gpu swangle -no-snapshot-load` did not.
+If the Android Emulator itself exits while the app scrolls (the Android TV 36 image did, twice, with `-gpu host`), check its renderer with `adb shell dumpsys SurfaceFlinger | grep GLES`. The legacy "Google SwiftShader" GLES backend crashed repeatedly on an API 36 image; starting the AVD with `-gpu swangle -no-snapshot-load` did not.
 
 ## Known gaps
 

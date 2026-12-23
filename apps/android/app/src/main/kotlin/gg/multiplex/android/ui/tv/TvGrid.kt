@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -25,6 +26,7 @@ import gg.multiplex.android.PagedItems
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -98,7 +100,7 @@ internal fun cardsOf(server: VerifiedServer, items: List<MediaItem>): List<TvCar
 @Composable
 internal fun PageTitle(title: String, detail: String? = null) {
     Box(Modifier.padding(start = Tv.inset, top = Tv.safeY * 2)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap), verticalAlignment = androidx.compose.ui.Alignment.Bottom) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap), verticalAlignment = Alignment.Bottom) {
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary, maxLines = 1)
         }
@@ -106,7 +108,7 @@ internal fun PageTitle(title: String, detail: String? = null) {
 }
 
 /** Where a titled grid starts. */
-internal val gridTop: Dp @Composable get() = Tv.safeY * 2 + Tv.action
+internal val gridTop: Dp @Composable get() = Tv.safeY * 2 + Tv.action + Tv.quarter
 
 /** Everything behind a shelf's title, or everything someone is in. */
 @Composable
@@ -123,7 +125,7 @@ internal fun TvGridPage(page: TvPage.Grid, viewModel: AppViewModel, nav: TvNavig
     }
     OnStage(null)
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
-        PageTitle(page.title, state.total?.takeIf { it > 0 }?.let(gg.multiplex.core.media.MediaFormat::itemCount))
+        PageTitle(page.title, state.total?.takeIf { it > 0 }?.let(MediaFormat::itemCount))
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
             when {
                 grid.lines.isNotEmpty() -> TvGridColumn(grid.lines.map { it.key }) {

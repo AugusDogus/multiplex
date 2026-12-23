@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -39,6 +39,7 @@ import gg.multiplex.android.LibraryTab
 import gg.multiplex.android.PagedItems
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.sectionPlaylists
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -193,7 +194,7 @@ internal fun GridSkeleton(label: String, reserved: Dp, shape: CardShape = CardSh
             Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
                 repeat(columns) { index ->
                     val size = Modifier.size(width, width / shape.aspect.ratio)
-                    if (line == 0 && index == 0) TvPlaceholder(FocusSpot(SKELETON, "0"), label, size) else gg.multiplex.android.ui.primitives.Skeleton(size)
+                    if (line == 0 && index == 0) TvPlaceholder(FocusSpot(SKELETON, "0"), label, size) else Skeleton(size)
                 }
             }
         }
@@ -246,7 +247,7 @@ private fun <T> TileGrid(remote: Remote<List<T>>, server: VerifiedServer, prefix
 }
 
 @Composable
-private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNavigator, focus: TvFocus, active: Boolean, tabs: TvTabSet, onRetry: () -> Unit, lines: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNavigator, focus: TvFocus, active: Boolean, tabs: TvTabSet, onRetry: () -> Unit, lines: LazyListScope.() -> Unit) {
     val content = when {
         grid.lines.isNotEmpty() -> grid.rows
         remote is Remote.Failed -> MessageRows

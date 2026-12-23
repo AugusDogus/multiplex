@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.ui.RoomNavigation
+import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
@@ -74,7 +75,7 @@ internal sealed interface TvPanel {
     data class LibraryOptions(val source: LibrarySource.OnServer) : TvPanel
     data class Program(val server: VerifiedServer, val dvr: Dvr, val channel: Channel, val airing: EpgAiring, val onNow: EpgAiring?) : TvPanel
     data object PlayerSettings : TvPanel
-    data class PlayerSetting(val pane: gg.multiplex.android.ui.screens.SettingsPane) : TvPanel
+    data class PlayerSetting(val pane: SettingsPane) : TvPanel
 }
 
 /** What owns focus. Only the topmost layer on screen does. */

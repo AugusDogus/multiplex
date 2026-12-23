@@ -33,11 +33,13 @@ import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.account.Friend
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
 import gg.multiplex.core.together.LobbyRoster
 import gg.multiplex.core.together.Participant
 import gg.multiplex.core.together.ParticipantStatus
+import gg.multiplex.tokens.MultiplexTokens
 
 /** Someone in the lobby, and what to say about them. */
 internal data class Seat(val participant: Participant, val ready: Boolean) {
@@ -57,8 +59,8 @@ internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean)
     "Leave",
 )
 
-private fun seats(room: TogetherState.InRoom, snapshot: RoomSnapshot, playing: Boolean, home: Home, viewModelFriends: List<gg.multiplex.core.account.Friend>): List<Seat> {
-    fun roster(names: Collection<String>) = LobbyRoster.of(room.room.users, names, playing, home.session.user, viewModelFriends)
+private fun seats(room: TogetherState.InRoom, snapshot: RoomSnapshot, playing: Boolean, home: Home, friends: List<Friend>): List<Seat> {
+    fun roster(names: Collection<String>) = LobbyRoster.of(room.room.users, names, playing, home.session.user, friends)
     // The roster matches seats to people; asked about the ready seats alone, it says who is ready.
     val ready = roster(snapshot.seats.filterValues { it.isReady == true }.keys).filter { it.status != ParticipantStatus.Invited && !it.isYou }.map { it.key }.toSet()
     val youReady = snapshot.seats[snapshot.machine.localDeviceId]?.isReady == true
@@ -106,7 +108,7 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
     }
 }
 
-private const val MAX_SEATS = gg.multiplex.tokens.MultiplexTokens.Primitive.RoomSeatsMax
+private const val MAX_SEATS = MultiplexTokens.Primitive.RoomSeatsMax
 
 @Composable
 private fun Person(seat: Seat) {

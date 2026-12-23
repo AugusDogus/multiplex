@@ -3,6 +3,7 @@ package gg.multiplex.android.ui.tv
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +25,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
-import gg.multiplex.android.ui.screens.listSummary
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFacts
@@ -113,10 +113,10 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
 
 @Composable
 private fun ChildrenSkeleton() {
-    androidx.compose.foundation.layout.Row(Modifier.padding(start = Tv.inset, top = shelfHeader), Arrangement.spacedBy(Tv.gap)) { repeat(MultiplexColumns) { TvSkeletonShape(CardShape.Poster) } }
+    Row(Modifier.padding(start = Tv.inset, top = shelfHeader), Arrangement.spacedBy(Tv.gap)) { repeat(SKELETON_COLUMNS) { TvSkeletonShape(CardShape.Poster) } }
 }
 
-private const val MultiplexColumns = 6
+private const val SKELETON_COLUMNS = 6
 
 private fun trackRow(index: Int, track: MediaItem) = "$index:${track.ratingKey}".let { FocusRow("track:$it", listOf(it)) }
 
