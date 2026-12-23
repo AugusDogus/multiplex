@@ -5,6 +5,7 @@ import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.DriftConfig
 import gg.multiplex.core.syncplay.Frames
 import gg.multiplex.core.syncplay.InboundFrame
+import gg.multiplex.core.syncplay.Latency
 import gg.multiplex.core.syncplay.LeaderCandidate
 import gg.multiplex.core.syncplay.LeaderElection
 import gg.multiplex.core.syncplay.LinkState
@@ -18,10 +19,12 @@ import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
 import kotlinx.coroutines.async
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -173,6 +176,26 @@ class SyncplayTest {
         assertTrue(reply.contains("\"ignoringOnTheFly\":{\"client\":0,\"server\":0}"))
         assertTrue(reply.contains("\"latencyCalculation\":1"))
         assertTrue(reply.contains("\"clientLatencyCalculation\":1.0"))
+    }
+
+    @Test
+    fun `a frame is as old as half the round trip plus what the server does not see`() {
+        val ping = Json.parseToJsonElement("""{"clientLatencyCalculation":10.0,"serverRtt":0.1}""").jsonObject
+        val even = Latency().measure(ping, 10_100)
+        assertEquals(50.0, even.forwardMs, 0.001)
+        assertEquals(200.0, Latency().measure(ping, 10_200).forwardMs, 0.001)
+        assertEquals("0.1", even.answer(ping)?.get("clientRtt").toString())
+        assertEquals(Latency(), Latency().measure(ping, 9_000))
+        assertEquals(Latency(), Latency().measure(null, 10_100))
+    }
+
+    @Test
+    fun `heartbeats are answered with where the player is unless it is far off`() {
+        val machine = SyncplayMachine("mine", 1, paused = false, positionMs = 0, lastUpdateMs = 0)
+        assertEquals(9_880L, machine.reportedPositionMs(10_000, paused = false, measuredMs = 9_880))
+        assertEquals(10_000L, machine.reportedPositionMs(10_000, paused = false, measuredMs = 0))
+        assertEquals(10_000L, machine.reportedPositionMs(10_000, paused = true, measuredMs = 9_880))
+        assertEquals(10_000L, machine.reportedPositionMs(10_000, paused = false, measuredMs = null))
     }
 
     @Test

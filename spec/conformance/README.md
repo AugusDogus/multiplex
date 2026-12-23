@@ -28,4 +28,6 @@ Golden protocol vectors and behavioral invariants shared across all five Multipl
   - When playing and `abs(driftMs) <= 40`: emit `none` at `playbackRate = 1.0`.
   - When playing and `40 < abs(driftMs) <= 400`: emit `soft_nudge` with proportional rate `clamp(1.0 + (driftMs / 400.0) * 0.03, 0.97, 1.03)`.
   - When playing and `abs(driftMs) > 400`: emit `hard_seek` at `playbackRate = 1.0`.
+- **Answering server ticks**: the live server adds network delay to the position a client reports, so a client that echoes the server's own number makes the room run about 1% fast. While playing, answer with the measured player position when it is within 400 ms of the room's; echo the room's position when paused, when nothing is measured, when acknowledging a peer's change, or when further off (loading), so one slow client never drags the rest back.
+- **Network delay**: each client measures its round trip from `ping.clientLatencyCalculation`, returns it as `ping.clientRtt`, and adds the forward delay (`average / 2 + max(0, clientRtt - serverRtt)`, average weight 0.85) to the position of a playing `State`.
 - **Leader election**: Capability-first (`canCreateRoom` desc), then `plexUserId` asc, then `deviceId` asc, filtering to `isPresent == true`.

@@ -232,6 +232,55 @@ impl Frames {
     }
 }
 
+/// Network delay to the SyncPlay server, measured from the pings both sides stamp. Milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Latency {
+    /// The last round trip; the server needs it to judge its own delay.
+    round_trip: f64,
+    average: f64,
+    /// How old a frame is by the time it arrives.
+    forward: f64,
+}
+
+impl Latency {
+    const AVERAGE_WEIGHT: f64 = 0.85;
+    /// A longer round trip is a clock change or a stale stamp, not a network.
+    const MAX_ROUND_TRIP: f64 = 60_000.0;
+
+    /// SyncPlay's own estimate: half the average round trip, plus any extra the server does not see.
+    fn measure(self, ping: &Value, now: u64) -> Self {
+        let stamp = |key: &str| ping.get(key).and_then(Value::as_f64).filter(|s| *s >= 0.0);
+        let (Some(sent), Some(server)) = (
+            stamp("clientLatencyCalculation").filter(|s| *s > 0.0),
+            stamp("serverRtt"),
+        ) else {
+            return self;
+        };
+        let round_trip = now as f64 - sent * 1000.0;
+        if !(0.0..=Self::MAX_ROUND_TRIP).contains(&round_trip) {
+            return self;
+        }
+        let average = if self.average == 0.0 {
+            round_trip
+        } else {
+            self.average * Self::AVERAGE_WEIGHT + round_trip * (1.0 - Self::AVERAGE_WEIGHT)
+        };
+        Self {
+            round_trip,
+            average,
+            forward: average / 2.0 + (round_trip - server * 1000.0).max(0.0),
+        }
+    }
+
+    /// The server's ping to echo, with our round trip once there is one.
+    fn answer(self, mut ping: Value) -> Value {
+        if self.round_trip > 0.0 && ping.is_object() {
+            ping["clientRtt"] = json!(self.round_trip / 1000.0);
+        }
+        ping
+    }
+}
+
 pub struct Syncplay {
     ws: Option<WebSocket<MaybeTlsStream<TcpStream>>>,
     pub state: WatchTogetherState,
@@ -239,6 +288,7 @@ pub struct Syncplay {
     source_uri: String,
     watchdog: LivenessWatchdog,
     before_claim: Option<SyncplayMachine>,
+    latency: Latency,
     pub last_pong: Option<u64>,
     last_ready: Option<bool>,
 }
@@ -371,6 +421,7 @@ impl Syncplay {
             source_uri: room.source_uri,
             watchdog: LivenessWatchdog::new(15_000, 5_000),
             before_claim: None,
+            latency: Latency::default(),
             last_pong: None,
             last_ready: None,
         };
@@ -555,16 +606,32 @@ impl Syncplay {
                 {
                     return Err(Error::Frame);
                 }
-                let position_ms = (playstate.position * 1000.0).round() as u64;
+                let ping = ping.unwrap_or_else(|| json!({}));
+                self.latency = self.latency.measure(&ping, now);
+                // The room played on while a playing frame was on its way.
+                let age = if playstate.paused {
+                    0.0
+                } else {
+                    self.latency.forward
+                };
+                let position_ms = (playstate.position * 1000.0 + age).round() as u64;
                 let counters = counters.unwrap_or_default();
                 let server = counters.server.unwrap_or_default();
                 // Acknowledge ticks even if a newer local command is pending.
+                let local_position_ms = sample();
                 if command.is_none() || server > 0 {
+                    // A peer's change moves this player too, so its old position means nothing yet.
+                    let measured = local_position_ms.filter(|_| server == 0);
+                    let reported = self.state.syncplay.reported_position_ms(
+                        position_ms,
+                        playstate.paused,
+                        measured,
+                    );
                     self.send(self.frames.acknowledge(
-                        playstate.position,
+                        reported as f64 / 1000.0,
                         playstate.paused,
                         server,
-                        ping.unwrap_or_else(|| json!({})),
+                        self.latency.answer(ping),
                         now,
                     )?)?;
                 }
@@ -573,7 +640,6 @@ impl Syncplay {
                 else {
                     return Ok(None);
                 };
-                let local_position_ms = sample();
                 let projected = local_position_ms
                     .unwrap_or_else(|| self.state.syncplay.projected_position_ms(now));
                 let outcome = self.state.syncplay.apply(SyncplayEvent::RemoteState {
@@ -612,6 +678,28 @@ impl Drop for Syncplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_is_as_old_as_half_the_round_trip_plus_what_the_server_does_not_see() {
+        let none = Latency::default();
+        let ping = json!({"clientLatencyCalculation": 10.0, "serverRtt": 0.1});
+        let even = none.measure(&ping, 10_100);
+        assert!((even.forward - 50.0).abs() < 0.001);
+        assert!((none.measure(&ping, 10_200).forward - 200.0).abs() < 0.001);
+        assert_eq!(even.answer(ping.clone())["clientRtt"], json!(0.1));
+        assert_eq!(none.measure(&ping, 9_000), none);
+        assert_eq!(none.measure(&json!({}), 10_100), none);
+    }
+
+    #[test]
+    fn heartbeats_are_answered_with_where_the_player_is_unless_it_is_far_off() {
+        let machine = SyncplayMachine::new("mine", 1, false, 0, 0, DriftConfig::default());
+        let reported = |paused, at| machine.reported_position_ms(10_000, paused, at);
+        assert_eq!(reported(false, Some(9_880)), 9_880);
+        assert_eq!(reported(false, Some(0)), 10_000);
+        assert_eq!(reported(true, Some(9_880)), 10_000);
+        assert_eq!(reported(false, None), 10_000);
+    }
 
     #[test]
     fn counter_only_frames_preserve_revision_and_match_the_outstanding_claim() {

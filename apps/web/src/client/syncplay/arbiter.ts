@@ -118,6 +118,17 @@ export const Arbiter = {
     };
   },
 
+  /**
+   * The position to answer a server tick with. The server adds network delay to whatever it is told,
+   * so echoing its own number back would run the room a little fast forever: a player following the
+   * room answers with where it really is. One still loading or far off echoes instead, so it catches
+   * up without dragging everyone else to it.
+   */
+  reportedPositionMs: (roomMs: number, paused: boolean, measuredMs: number | undefined) =>
+    paused || measuredMs === undefined || Math.abs(measuredMs - roomMs) > Drift.hardSeekThresholdMs
+      ? roomMs
+      : measuredMs,
+
   /** How long a soft nudge should hold its rate before returning to 1.0x, bounded. */
   nudgeDurationMs: (action: Extract<ArbiterAction, { kind: "soft_nudge" }>) => {
     const delta = Math.abs(action.rate - 1);

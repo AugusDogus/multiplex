@@ -1812,7 +1812,8 @@ impl DesktopState {
     }
 
     pub fn show_invitations(&mut self, rooms: Vec<crate::net::Room>) {
-        self.invitation_cursor = 0;
+        // The list refreshes by itself, which must not move the selection off a room still there.
+        self.invitation_cursor = self.invitation_cursor.min(rooms.len().saturating_sub(1));
         self.invitations = Some(rooms);
     }
 

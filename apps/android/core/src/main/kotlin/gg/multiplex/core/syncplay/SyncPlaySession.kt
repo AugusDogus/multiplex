@@ -169,6 +169,7 @@ class SyncPlaySession(
     private val link = AtomicReference<Link?>(null)
     private val pending = AtomicReference<CompletableDeferred<PlexResult<Unit>>?>(null)
     private val liveness = AtomicReference<LivenessWatchdog?>(null)
+    private val latency = AtomicReference(Latency())
     private val wakeup = AtomicReference<LivenessWakeup?>(null)
 
     /** Test seam for Tear's planted `stale-claim-survives-blackhole`; production always rolls back. */
@@ -189,6 +190,7 @@ class SyncPlaySession(
             val next = generation.incrementAndGet()
             disarm()
             pending.set(ready)
+            latency.set(Latency())
             link.getAndSet(null)?.socket?.close(1000, "Reconnecting")
             _state.update { recover(it).copy(link = LinkState.Connecting) }
             next
@@ -352,7 +354,14 @@ class SyncPlaySession(
     }
 
     /** Reduces one decoded frame. Internal so tests can drive it without a socket. */
-    internal fun receive(frame: InboundFrame) {
+    internal fun receive(received: InboundFrame) {
+        // The room played on while a playing frame was on its way.
+        val frame = if (received is InboundFrame.State) {
+            val measured = latency.updateAndGet { it.measure(received.ping, clock()) }
+            if (received.paused) received else received.copy(positionMs = received.positionMs + measured.forwardMs.toLong())
+        } else {
+            received
+        }
         when (frame) {
             is InboundFrame.Hello -> {
                 // As Plex clients do: the roster (live only; the emulator got it with Hello) and what we play.
@@ -365,7 +374,10 @@ class SyncPlaySession(
                 val now = clock()
                 // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
                 if (frame.commandId == null || frame.serverAck > 0) {
-                    link.get()?.socket?.send(Frames.serverAck(frame.serverAck, frame.paused, frame.positionMs, frame.ping, now))
+                    // A peer's change moves this player too, so its old position means nothing yet.
+                    val measured = if (frame.serverAck > 0) null else localPositionMs()
+                    val reported = _state.value.machine.reportedPositionMs(frame.positionMs, frame.paused, measured)
+                    link.get()?.socket?.send(Frames.serverAck(frame.serverAck, frame.paused, reported, latency.get().answer(frame.ping), now))
                 }
                 val started = frame.commandId?.let { it > 0 } ?: (!frame.paused || frame.positionMs > 0)
                 if (started) authoritative = true

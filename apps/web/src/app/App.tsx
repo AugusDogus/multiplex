@@ -1762,18 +1762,45 @@ function HomeWithRooms({
   readonly revision: number;
 }) {
   const [rooms, setRooms] = useState<readonly RoomData[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    void runResult(client.rooms.list(session)).then((result) => {
-      if (!cancelled && Result.isSuccess(result)) setRooms(result.success);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, session, revision]);
+  useEffect(
+    () =>
+      watchRooms(client, session, (result) => {
+        if (Result.isSuccess(result)) setRooms(result.success);
+      }),
+    [client, session, revision],
+  );
   return <Home {...props} rooms={rooms} />;
 }
 
+/** How often a room list on screen is read again. */
+const roomRefreshMs = 10_000;
+
+/**
+ * Read the account's rooms now and then again while the tab is showing: friends open and close them,
+ * and Plex sends nothing to say so. Returns the way to stop.
+ */
+function watchRooms(
+  client: WebClient,
+  session: Session,
+  onResult: (result: Result.Result<readonly RoomData[], { readonly message: string }>) => void,
+): () => void {
+  let stopped = false;
+  const read = () =>
+    void runResult(client.rooms.list(session)).then((result) => {
+      if (!stopped) onResult(result);
+    });
+  const readIfShowing = () => {
+    if (document.visibilityState === "visible") read();
+  };
+  read();
+  const timer = window.setInterval(readIfShowing, roomRefreshMs);
+  document.addEventListener("visibilitychange", readIfShowing);
+  return () => {
+    stopped = true;
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", readIfShowing);
+  };
+}
 /** The Plex Home's profiles, or none outside a Home. */
 function useHomeUsers(client: WebClient | undefined, session: Session | undefined) {
   const [users, setUsers] = useState<readonly HomeUser[]>([]);
@@ -1877,20 +1904,20 @@ function Rooms(props: {
 }) {
   const { client, session, revision } = props;
   const [rooms, setRooms] = useState<RoomList>({ kind: "Loading" });
-  useEffect(() => {
-    let cancelled = false;
-    runResult(client.rooms.list(session)).then((result) => {
-      if (!cancelled)
-        setRooms(
+  useEffect(
+    () =>
+      watchRooms(client, session, (result) =>
+        setRooms((shown) =>
           Result.isSuccess(result)
             ? { kind: "Loaded", rooms: result.success }
-            : { kind: "Failed", message: describe(result.failure) },
-        );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, session, revision]);
+            : // A refresh that fails keeps the list on screen; the next one tries again.
+              shown.kind === "Loaded"
+              ? shown
+              : { kind: "Failed", message: describe(result.failure) },
+        ),
+      ),
+    [client, session, revision],
+  );
   return <RoomsView rooms={rooms} onOpen={props.onOpen} />;
 }
 

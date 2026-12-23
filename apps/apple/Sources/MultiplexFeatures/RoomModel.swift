@@ -94,6 +94,15 @@ public final class RoomModel {
     /// The host's Start unlocks once everyone present is ready, as on Web and Desktop.
     public var canStart: Bool { link == .connected && WatchTogether.canStart(seats: roster) }
 
+    /// Keeps Home's rooms current while it is on screen: friends open and close them, and Plex sends
+    /// nothing to say so. Runs until cancelled.
+    public func watchRooms() async {
+        while !Task.isCancelled {
+            if room == nil { await refreshRooms() }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        }
+    }
+
     /// Reloads the account's rooms for Home. Home never waits on Watch Together: a failure keeps
     /// the last known list and is only logged.
     public func refreshRooms() async {
@@ -574,6 +583,8 @@ public final class RoomModel {
                 self.sync = .inSync
             }
         case let .hardSeek(target, paused):
+            // The room's clock runs on past the end; a finished video stays finished.
+            if !paused, controller.state.status == .ended, target + 500 >= controller.state.durationMs ?? .max { return }
             controller.setRate(1)
             controller.seek(toMs: target)
             if paused { controller.pause() } else { controller.play() }
@@ -585,5 +596,11 @@ public final class RoomModel {
             sync = .inSync
         }
     }
+}
+
+/// Restarts Home's room watch when the profile changes or the app comes back to the front.
+struct RoomWatch: Hashable {
+    let user: String?
+    let isActive: Bool
 }
 #endif

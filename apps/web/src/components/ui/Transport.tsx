@@ -228,6 +228,8 @@ const meter = (fraction: number): MeterVars => ({ "--left": fraction });
 /** Player behaviour, not styling: how long chrome lingers while playing, and the skip size. */
 const Player = {
   chromeIdleMs: 3000,
+  /** How close to its end a video counts as finished. */
+  endSlackSeconds: 0.5,
   skipSeconds: 10,
   rates: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
   /** Speed while the picture is held down. */
@@ -387,6 +389,11 @@ export function Transport(props: TransportProps) {
     // Before metadata loads, seeks and play() are lost; onLoadedMetadata re-applies.
     if (!el || !target || el.readyState < HTMLMediaElement.HAVE_METADATA) return;
     const { action } = target;
+    // The room's clock runs on past the end. Playing an ended video would start it over.
+    const beforeEnd =
+      action.kind === "hard_seek" &&
+      action.positionMs / 1000 < el.duration - Player.endSlackSeconds;
+    if (el.ended && !target.paused && !beforeEnd) return;
     // A reload (track or quality change) re-runs this on new metadata; never replay an old seek.
     if (action.kind === "hard_seek" && appliedSeq.current !== target.seq)
       el.currentTime = action.positionMs / 1000;

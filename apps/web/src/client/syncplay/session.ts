@@ -1,3 +1,4 @@
+import { Latency } from "./latency";
 import { Effect, Result } from "effect";
 import { SyncPlayError } from "../errors";
 import { Arbiter, type ArbiterState, type ArbiterStep } from "./arbiter";
@@ -101,6 +102,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
    * State (which never carries `commandId`) that is already playing or past the start.
    */
   let authoritative = false;
+  let latency: Latency = Latency.none;
   let seats = new Map<string, Seat>();
   const listeners = new Set<(event: SyncPlayEvent) => void>();
 
@@ -117,6 +119,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
   function remoteEvent(
     current: ArbiterState,
     frame: Extract<Inbound, { State: unknown }>["State"],
+    positionMs: number,
   ) {
     const { playstate, ignoringOnTheFly } = frame;
     const setBy = playstate.setBy ?? null;
@@ -124,7 +127,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
       kind: "remote_state" as const,
       nowMs: now(),
       paused: playstate.paused,
-      positionMs: playstate.position * 1000,
+      positionMs,
     };
     if (frame.commandId !== undefined)
       return { ...base, fromDeviceId: setBy, commandId: frame.commandId };
@@ -160,18 +163,25 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     // Live SyncPlay has no Ping/Pong; answering one there would be an unknown command.
     if ("Ping" in frame) return wire === "Emulator" ? reply(Frames.pong(frame.Ping)) : undefined;
     if ("State" in frame) {
-      const event = remoteEvent(state, frame.State);
+      const { paused, position } = frame.State.playstate;
+      const ping = frame.State.ping ?? {};
+      latency = Latency.measure(latency, ping, now());
+      // The room played on while this frame was on its way.
+      const roomMs = position * 1000 + (paused ? 0 : latency.forwardMs);
+      const event = remoteEvent(state, frame.State, roomMs);
       const serverAck = frame.State.ignoringOnTheFly?.server ?? 0;
+      const localPositionMs = options.localPositionMs?.();
       // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
       if (frame.State.commandId === undefined || serverAck > 0) {
-        const { paused, position } = frame.State.playstate;
-        reply(Frames.serverAck(serverAck, paused, position * 1000, frame.State.ping));
+        // A peer's change moves this player too, so its old position means nothing yet.
+        const measured = serverAck > 0 ? undefined : localPositionMs;
+        const reported = Arbiter.reportedPositionMs(roomMs, paused, measured);
+        reply(Frames.serverAck(serverAck, paused, reported, Latency.answer(latency, ping)));
       }
       if (!event) return;
       const { commandId, playstate } = frame.State;
       if (commandId === undefined ? !playstate.paused || playstate.position > 0 : commandId > 0)
         authoritative = true;
-      const localPositionMs = options.localPositionMs?.();
       const step = Arbiter.step(state, {
         ...event,
         ...(localPositionMs === undefined ? {} : { localPositionMs }),
@@ -214,6 +224,7 @@ export function connectSyncPlay(options: SyncPlayOptions) {
     const socket = new WebSocket(url.href);
     let welcomed = false;
     let settled = false;
+    latency = Latency.none;
     /** Set when the watchdog gave up on this socket: its late close event is not news. */
     let abandoned = false;
     const dog = watchdog(liveness, {

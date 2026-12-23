@@ -111,6 +111,28 @@ test("ordinary counter-only heartbeats get a State reply with ping", async () =>
   sync.close();
 });
 
+const answer = async (localPositionMs: number) => {
+  const { url, peers } = serve(tick(10, {}));
+  const sync = await Effect.runPromise(
+    connectSyncPlay({
+      url,
+      room: "r",
+      username: "alice",
+      localPositionMs: () => localPositionMs,
+    }),
+  );
+  await settle();
+  sync.close();
+  return peers[0]?.received.find((f) => typeof f === "object" && f !== null && "State" in f);
+};
+
+test("heartbeats are answered with where the player really is, unless it is far off", async () => {
+  // Echoing the server's own 10 s would run the whole room fast.
+  expect(await answer(9_880)).toMatchObject({ State: { playstate: { position: 9.88 } } });
+  // Still loading: catch up without pulling everyone back.
+  expect(await answer(0)).toMatchObject({ State: { playstate: { position: 10 } } });
+});
+
 test("a counter-only client ack confirms only the claim it names", async () => {
   const { url, peers } = serve(tick(10, {}));
   const sync = await Effect.runPromise(connectSyncPlay({ url, room: "r", username: "alice" }));

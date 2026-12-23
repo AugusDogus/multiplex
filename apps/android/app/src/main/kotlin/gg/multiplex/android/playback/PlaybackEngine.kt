@@ -140,6 +140,10 @@ interface PlaybackEngine {
         if (!step.accepted) return
         when (val action = step.action) {
             is SyncplayAction.HardSeek -> {
+                // The room's clock runs on past the end. Following it would replay the last instant forever.
+                val active = status.value as? PlaybackStatus.Active
+                val end = active?.durationMs?.minus(END_SLACK_MS)
+                if (end != null && !action.paused && action.targetPositionMs >= end && active.positionMs >= end) return
                 seekTo(action.targetPositionMs)
                 if (action.paused) pause() else play()
                 setRate(1.0)
@@ -150,3 +154,6 @@ interface PlaybackEngine {
         }
     }
 }
+
+/** How close to its end a video counts as finished. */
+private const val END_SLACK_MS = 500L

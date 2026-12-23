@@ -86,6 +86,7 @@ public actor SyncPlaySession {
     private var receiveTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var authoritative = false
+    private var latency = Latency()
 
     /// Whether the room has an authoritative timeline: a numbered command, or a live counter-only
     /// State (which never carries `commandId`) that is already playing or past the start.
@@ -126,6 +127,7 @@ public actor SyncPlaySession {
             items: options.token.map { [("X-Plex-Token", $0)] } ?? [],
             operation: "Open SyncPlay socket"
         )
+        latency = Latency()
         let connection = try await transport.connect(url: url, headers: [:])
         let timeout = options.timeout
         let result = await withTaskGroup(of: Handshake.self) { group in
@@ -325,7 +327,8 @@ public actor SyncPlaySession {
         machine: SyncplayMachine,
         username: String,
         nowMs: UInt64,
-        localPositionMs: UInt64?
+        localPositionMs: UInt64?,
+        roomMs: UInt64? = nil
     ) -> SyncplayEvent? {
         let from: String?
         let commandID: UInt64
@@ -347,7 +350,7 @@ public actor SyncPlaySession {
             fromDeviceID: from,
             commandID: commandID,
             paused: state.playstate.paused,
-            positionMs: state.positionMs,
+            positionMs: roomMs ?? state.positionMs,
             localPositionMs: localPositionMs
         )
     }
@@ -357,16 +360,23 @@ public actor SyncPlaySession {
         case let .hello(hello):
             continuation.yield(.welcome(username: hello.username))
         case let .state(state):
+            latency.measure(state.ping, nowMs: now())
+            // The room played on while a playing frame was on its way.
+            let roomMs = state.positionMs + (state.playstate.paused ? 0 : UInt64(latency.forwardMs))
+            let measured = await options.localPositionMs?()
             // Answer every counter-only tick (and server changes) so the live server keeps us in sync.
             if state.commandId == nil || state.serverAck > 0 {
+                // A peer's change moves this player too, so its old position means nothing yet.
+                let reported = machine.reportedPositionMs(
+                    roomMs: roomMs, paused: state.playstate.paused, measuredMs: state.serverAck > 0 ? nil : measured
+                )
                 await reply(
-                    try SyncPlayFrames.serverAck(state.serverAck, paused: state.playstate.paused, positionMs: state.positionMs, ping: state.ping, nowMs: now()),
+                    try SyncPlayFrames.serverAck(state.serverAck, paused: state.playstate.paused, positionMs: reported, ping: latency.answer(state.ping), nowMs: now()),
                     on: connection
                 )
             }
             if state.commandId.map({ $0 > 0 }) ?? (!state.playstate.paused || state.positionMs > 0) { authoritative = true }
-            let measured = await options.localPositionMs?()
-            guard let event = Self.remoteEvent(for: state, machine: machine, username: options.username, nowMs: now(), localPositionMs: measured) else {
+            guard let event = Self.remoteEvent(for: state, machine: machine, username: options.username, nowMs: now(), localPositionMs: measured, roomMs: roomMs) else {
                 return
             }
             let outcome = machine.apply(event)

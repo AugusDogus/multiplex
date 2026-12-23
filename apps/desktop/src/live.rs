@@ -447,7 +447,20 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     let mut retry = Instant::now();
     let mut last_reconnect: Option<Instant> = None;
     let mut last = Instant::now();
+    // The room list on screen, while someone still wants it.
+    let mut rooms: Option<(Weak<()>, Instant)> = None;
     loop {
+        if worker.room.is_none()
+            && let Some((request, at)) = &mut rooms
+            && at.elapsed() >= ROOM_REFRESH
+        {
+            *at = Instant::now();
+            if request.strong_count() > 0
+                && let Err(err) = worker.handle(Command::Rooms(request.clone()))
+            {
+                send(Update::Status(err.to_string()));
+            }
+        }
         if retry.elapsed() >= Duration::from_secs(20) {
             retry = Instant::now();
             send(Update::RetrySync);
@@ -471,6 +484,9 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
             },
             Ok(cmd) => {
                 changed = true;
+                if let Command::Rooms(request) = &cmd {
+                    rooms = Some((request.clone(), Instant::now()));
+                }
                 if let Err(err) = worker.handle(cmd) {
                     send(Update::Status(err.to_string()));
                 }
@@ -561,6 +577,12 @@ fn correct(player: &mut dyn PlaybackBackend, action: &SyncplayAction) -> Result<
             target_position_ms,
             paused,
         } => {
+            // The room's clock runs on past the end; a finished video stays finished.
+            let now = player.telemetry();
+            let end = now.duration_ms.saturating_sub(500);
+            if !*paused && end > 0 && *target_position_ms >= end && now.position_ms >= end {
+                return Ok(None);
+            }
             player.set_rate(1.0)?;
             player.seek_ms(*target_position_ms)?;
             if *paused {
@@ -648,6 +670,9 @@ fn select(details: &mut PlaybackDetails, kind: u8, id: u64) {
         }
     }
 }
+
+/// Friends open and close rooms while Home is on screen, and Plex sends nothing to say so.
+const ROOM_REFRESH: Duration = Duration::from_secs(10);
 
 struct Worker {
     details: PlaybackDetails,

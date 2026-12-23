@@ -269,6 +269,22 @@ impl SyncplayMachine {
         }
     }
 
+    /// The position to answer a server tick with. The server adds network delay to whatever it is
+    /// told, so echoing its own number back would run the room a little fast forever: a player
+    /// following the room answers with where it really is. One still loading or far off echoes
+    /// instead, so it catches up without dragging everyone else to it.
+    #[must_use]
+    pub fn reported_position_ms(
+        &self,
+        room_ms: u64,
+        paused: bool,
+        measured_ms: Option<u64>,
+    ) -> u64 {
+        measured_ms
+            .filter(|at| !paused && at.abs_diff(room_ms) <= self.drift.hard_seek_threshold_ms)
+            .unwrap_or(room_ms)
+    }
+
     fn apply_local(&mut self, now_ms: u64, paused: bool, position_ms: u64) -> SyncplayOutcome {
         self.command_id = self.command_id.saturating_add(1);
         self.authority = Authority::Claimed;

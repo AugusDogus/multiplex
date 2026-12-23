@@ -43,7 +43,7 @@ import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
 
 /** How often Home looks for rooms friends opened or closed. */
-private const val ROOM_REFRESH_MS = 30_000L
+private const val ROOM_REFRESH_MS = 10_000L
 
 const val CONTINUE_WATCHING = "Continue Watching"
 const val WATCHLIST = "Watchlist"

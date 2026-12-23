@@ -89,6 +89,15 @@ data class SyncplayMachine(
     fun projectedPositionMs(nowMs: Long): Long =
         if (paused) positionMs else positionMs + maxOf(0, nowMs - lastUpdateMs)
 
+    /**
+     * The position to answer a server tick with. The server adds network delay to whatever it is told,
+     * so echoing its own number back would run the room a little fast forever: a player following the
+     * room answers with where it really is. One still loading or far off echoes instead, so it catches
+     * up without dragging everyone else to it.
+     */
+    fun reportedPositionMs(roomMs: Long, paused: Boolean, measuredMs: Long?): Long =
+        if (paused || measuredMs == null || abs(measuredMs - roomMs) > drift.hardSeekThresholdMs) roomMs else measuredMs
+
     fun step(event: SyncplayEvent): SyncplayStep = when (event) {
         is SyncplayEvent.RemoteState -> remote(event)
         is SyncplayEvent.LocalSeek -> local(event.nowMs, paused, event.positionMs)

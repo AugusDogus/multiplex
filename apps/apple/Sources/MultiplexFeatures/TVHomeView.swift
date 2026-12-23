@@ -114,12 +114,8 @@ public struct TVHomeView: View {
                 }
                 .ignoresSafeArea(edges: .top)
                 .refreshable { await app.refresh() }
-                .task(id: app.session?.user.uuid) {
-                    await app.room.refreshRooms()
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    // Friends open rooms while the app is away, and Apple TV has no pull to refresh.
-                    if phase == .active { Task { await app.room.refreshRooms() } }
+                .task(id: RoomWatch(user: app.session?.user.uuid, isActive: scenePhase == .active)) {
+                    if scenePhase == .active { await app.room.watchRooms() }
                 }
             }
             // Pure canvas behind every shelf so the hero's bottom fade lands on the exact page

@@ -246,6 +246,16 @@ public struct SyncplayMachine: Sendable, Equatable {
         return outcome(accepted: true, reject: nil, action: action)
     }
 
+    /// The position to answer a server tick with. The server adds network delay to whatever it is told,
+    /// so echoing its own number back would run the room a little fast forever: a player following the
+    /// room answers with where it really is. One still loading or far off echoes instead, so it catches
+    /// up without dragging everyone else to it.
+    public func reportedPositionMs(roomMs: UInt64, paused: Bool, measuredMs: UInt64?) -> UInt64 {
+        guard !paused, let measuredMs else { return roomMs }
+        let apart = measuredMs > roomMs ? measuredMs - roomMs : roomMs - measuredMs
+        return apart > drift.hardSeekThresholdMs ? roomMs : measuredMs
+    }
+
     private mutating func recordConfirmedSnapshot() {
         lastConfirmed = ConfirmedState(
             commandID: commandID,
